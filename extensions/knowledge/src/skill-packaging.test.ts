@@ -69,8 +69,20 @@ it("packaged skills have discoverable metadata and self-contained readable refer
   }
 });
 
-// Bundled builds copy the manifest-declared skills directory recursively into
-// dist (scripts/copy-bundled-plugin-metadata.mts), so its tree is the payload.
+it("exposes the empty-lesson checkpoint refresh in the Scribe guide and tools", async () => {
+  const guide = await readFile(
+    path.join(root, "skills/knowledge-ingest/references/learning.md"),
+    "utf8",
+  );
+  const { plan_conversations: plan, finish_conversation: finish } = contract.operations;
+  for (const instructions of [guide, plan.description, finish.description]) {
+    expect(instructions).toContain("recoverBoundary");
+    expect(instructions).toContain("through");
+    expect(instructions).toContain("lessons: []");
+  }
+  expect(plan.description).toContain(finish.tool.name);
+});
+
 it("bundled skill payload includes all skill entrypoints, references and upstream attribution", async () => {
   const skillFiles = (await listDirectoryTreeStrict(path.join(root, "skills")))
     .filter((entry) => entry.dirent.isFile())
@@ -89,6 +101,11 @@ it("bundled skill payload includes all skill entrypoints, references and upstrea
       expect(files.has(`skills/${name}/references/source-manifest.md`)).toBeTruthy();
       expect(files.has(`skills/${name}/scripts/source-manifest.mjs`)).toBeTruthy();
       expect(files.has(`skills/${name}/scripts/discrawl-normalize.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/slack-read-normalize.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/notion-read-normalize.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/gmail-read.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/scripts/gmail-normalize.mjs`)).toBeTruthy();
+      expect(files.has(`skills/${name}/references/scribe-runs.md`)).toBeTruthy();
     }
   }
   await expect(readFile(path.join(root, "THIRD_PARTY_NOTICES.md"), "utf8")).resolves.toBeTruthy();

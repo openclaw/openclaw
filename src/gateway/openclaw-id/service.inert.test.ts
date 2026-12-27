@@ -1,8 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayOpenClawIdConfig } from "../../config/types.gateway.js";
 
-// Every way the OpenClaw ID owner could start a process, open a socket or reach
-// a remote service. With the Labs switch off none of them may run.
 const effects = vi.hoisted(() => ({
   spawn: vi.fn(),
   fork: vi.fn(),
@@ -107,12 +105,15 @@ describe("OpenClaw ID with the Labs switch off", () => {
   });
 
   it("returns to inert after the switch turns off again", async () => {
+    const { createOpenClawIdAuthority } = await import("./authority.js");
+    const { memoryStore } = await import("./openclaw-id.test-support.js");
     let config: GatewayOpenClawIdConfig | undefined = { enabled: true };
     const service = createOpenClawIdService({
       getConfig: () => config,
       getStateDir: () => "/nonexistent/openclaw-id-inert-test",
       getGatewayServer: () => undefined,
       log,
+      createAuthority: async () => createOpenClawIdAuthority(memoryStore()),
     });
     await service.reconcileRuntimePolicy();
     vi.clearAllMocks();

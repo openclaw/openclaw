@@ -15,28 +15,29 @@ import { resolvePendingFinalDeliveryCompletion } from "../auto-reply/reply/pendi
 import { cliRecoveryEntrypoints } from "../cli/cli-entrypoint.test-support.js";
 import { runCliProcessChild } from "../cli/cli-process-child.test-helpers.js";
 import { runStartupConfigPreflight } from "../commands/startup-config-preflight.js";
+import { getRuntimeConfig } from "../config/config.js";
 import { resetConfigRuntimeState } from "../config/runtime-snapshot.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { InternalSessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { getDatabaseProcessRole } from "../infra/database-engine/admission-scope.js";
 import { resetDatabaseEngineSelectionForTest } from "../infra/database-engine/context.test-support.js";
 import { computeBackoffMs } from "../infra/delivery-recovery.shared.js";
 import { migrateLegacyDesktopStreamOptOuts } from "../infra/device-pairing-node-desktop-migration.js";
 import { acquireGatewayLock } from "../infra/gateway-lock.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { markFinal } from "../infra/outbound/delivery-completion.shard-test-support.js";
-import {
-  enqueueDeliveryOnce,
-  markDeliveryPlatformOutcomeUnknown,
-} from "../infra/outbound/delivery-queue-storage.js";
+import { enqueueDeliveryOnce } from "../infra/outbound/delivery-queue-storage.js";
 import type { QueuedDelivery } from "../infra/outbound/delivery-queue-types.js";
 import { dropPostgresTestSchemas } from "../infra/postgres-sync/schema-cleanup.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { refreshCostUsageCacheForAgent } from "../infra/session-cost-usage-aggregation.js";
 import { resetLogger } from "../logging/logger.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { clearSecretsRuntimeSnapshot } from "../secrets/runtime.js";
 import { withSecureTestNodeCommand } from "../secrets/test-node-command.test-support.js";
+import type { SessionsUsageResult } from "../shared/usage-types.js";
 import { closeOpenClawAgentDatabasesAsync } from "../state/openclaw-agent-db.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths.js";
 import { executeExistingOpenClawStateRead } from "../state/openclaw-state-db-readonly.js";
@@ -55,13 +56,16 @@ import { writeSinkPlugin } from "./gateway.sessions-send-provenance.transport.te
 import {
   createDeliveryCrashPreload,
   createDeliveryCrashReader,
-  recoverNoticeCommitCrash,
   readPostgresAnchor,
 } from "./server-database-engine-delivery-crash.test-support.js";
 import { installGatewayDatabaseEngine } from "./server-database-engine.js";
+import { writeUsage } from "./server-methods/usage.test-support.js";
 import { prepareGatewayServerBootstrap } from "./server-startup-bootstrap.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
 import { createWorkerStartupRuntime } from "./server-worker-environment-startup.runtime.test-support.js";
+import { startGatewayServer } from "./server.js";
+import { connectGatewayClient, disconnectGatewayClient } from "./test-helpers.e2e.js";
+import { startClaimedGateway } from "./test-helpers.listener.js";
 
 const configured: unknown = getEnvironmentData("openclaw.test.state.conformance.connection");
 const connection = typeof configured === "string" ? configured : undefined;
@@ -121,7 +125,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     resetConfigRuntimeState();
     await closeStateDatabaseForTest();
     try {
-      // Real agent turns also create agent namespaces; drain owners before removing either family.
       await state?.restoreEnv();
       await dropPostgresTestSchemas(client, PREFIX);
     } finally {
@@ -191,12 +194,18 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
 
   it("reports invalid config with exit 78 through gateway run on PostgreSQL and SQLite", async () => {
     const { current, snapshot } = await bootstrapped();
-    const agents = { entries: { main: {}, helper: {} } };
-    await current.writeConfig({ ...snapshot.sourceConfig, agents });
+    const agents = { ownership: "explicit", entries: { main: {}, helper: {} } };
+    await current.writeConfig({
+      ...snapshot.sourceConfig,
+      agents,
+      gateway: { ...snapshot.sourceConfig.gateway, port: "invalid" },
+    });
     const sqliteConfigPath = current.path("sqlite-invalid.json");
-    await fs.writeFile(sqliteConfigPath, JSON.stringify({ gateway: { mode: "local" }, agents }));
-    const diagnostic =
-      'agents.ownership: multi-agent rosters require agents.ownership="explicit" or one legacy default=true marker; add agents.ownership="explicit" or run openclaw doctor';
+    await fs.writeFile(
+      sqliteConfigPath,
+      JSON.stringify({ gateway: { mode: "local", port: "invalid" }, agents }),
+    );
+    const diagnostic = "gateway.port: Invalid input: expected number, received string";
     const nodeExecutable = resolveTestNodeExecPath();
     for (const engine of ["sqlite", "postgres"]) {
       const result = await runCliProcessChild({
@@ -277,7 +286,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         await workers.store.close();
       }
       const context = captureOpenClawStateWorkerContext({ env: current.env });
-      // A captured lifetime must not re-resolve its SecretRef when a worker opens later.
       await withEnvAsync({ [DSN_ENV]: "postgresql://127.0.0.1:1/unreachable" }, async () => {
         await executeOpenClawStateWorker(context, {
           type: "machineState.write",
@@ -309,18 +317,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       expect(persisted).toEqual([{ value_json: JSON.stringify(PREFS_PATH) }]);
     }));
 
-  it.for([
-    "receipt-before-ack",
-    "acceptance-before-receipt",
-    "response-lost",
-    "notice-ack-reply-lost",
-    "notice-transcript-reply-lost",
-  ] as const)(
+  it.for(["receipt-before-ack", "acceptance-before-receipt", "response-lost"] as const)(
     "recovers a queued final after its Gateway dies at %s",
     { timeout: 90_000 },
     async (window, { signal }) => {
       const receiptCommitted = window === "receipt-before-ack";
-      const noticeCrash = window.startsWith("notice-");
       await using resources = new AsyncDisposableStack();
       type Boundary = { id: string; pid: number };
       const held = createDeferred<Boundary>();
@@ -333,7 +334,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           if (request.method === "POST" && request.url === "/sink") {
             deliveries.push(JSON.parse(body));
             if (window === "response-lost") {
-              // The sink accepted the request; the caller receives no response or identity.
               response.destroy();
               return;
             }
@@ -414,7 +414,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       await current.writeConfig(config);
       delete instance.env.VITEST;
       delete instance.env.NODE_ENV;
-      // Preflight owns migration completion; full runtime bootstrap belongs to the real Gateways.
       const preflight = await runStartupConfigPreflight({ gateway: true, observe: false });
       try {
         expect(preflight.snapshot.valid).toBe(true);
@@ -446,18 +445,7 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       const source: InternalSessionEntry = {
         sessionId: "final-receipt-crash",
         updatedAt: Date.now(),
-        ...(noticeCrash
-          ? {
-              delivery: {
-                kind: "external" as const,
-                route: { channel: "telegram", accountId: "default" },
-                context,
-                origin: {},
-              },
-            }
-          : {}),
       };
-      // Seed produced output through real workers; Gateway startup owns both transport settlements.
       await replaceSessionEntry(scope, source);
       await markFinal(scope, source, payloads, context);
       const completion = resolvePendingFinalDeliveryCompletion(payloads);
@@ -469,17 +457,11 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
         completion.deliveryId,
         current.stateDir,
       );
-      // Seed uncertain answer custody through its worker owner. The earlier windows
-      // prove remote answer acceptance; this case sends only the recovery notice.
-      if (noticeCrash) {
-        await markDeliveryPlatformOutcomeUnknown(completion.deliveryId, current.stateDir);
-      }
       await closeOpenClawAgentDatabasesAsync(current.stateDir);
       await closeStateDatabaseForTest();
-      const noticeId = `main-session-restart-recovery:pending-final:${completion.intentId}`;
       gatewayPrefix.push(
         "--import",
-        createDeliveryCrashPreload({ window, id: completion.deliveryId, noticeId, serverUrl }),
+        createDeliveryCrashPreload({ window, id: completion.deliveryId, serverUrl }),
       );
       await instance.startGateway();
       const firstChild = instance.child!;
@@ -494,30 +476,13 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (!anchor || !agentAnchor) {
         throw new Error("Gateway final delivery did not persist both PostgreSQL anchors");
       }
-      const reader = createDeliveryCrashReader(
+      const { readEntry, readQueue } = createDeliveryCrashReader(
         client,
         anchor.namespace,
         agentAnchor.namespace,
         sessionKey,
         boundary.id,
       );
-      const { readEntry, readQueue } = reader;
-      if (noticeCrash) {
-        await recoverNoticeCommitCrash({
-          transcriptCommitted: window === "notice-transcript-reply-lost",
-          reader,
-          instance,
-          completion,
-          noticeId,
-          gatewayPrefix,
-          serverUrl,
-          recovered: recovered.promise,
-          signal,
-          deliveries,
-          target,
-        });
-        return;
-      }
       const entry = await readEntry();
       expect(entry.sessionId).toEqual(expect.any(String));
       const queue = await readQueue();
@@ -565,8 +530,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       if (window !== "response-lost") {
         expect(crashed.availableAt).toEqual(expect.any(Number));
       }
-      // Advance past the persisted lease and retry deadline without rewriting custody.
-      // The heartbeat owner and its worker must observe the same epoch clock.
       gatewayPrefix[2] = createDeliveryCrashPreload({
         window,
         id: boundary.id,
@@ -602,15 +565,192 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
           deliveries: [{ id: boundary.id, state: "unknown" }],
         });
         expect(settledEntry.pendingFinalDelivery?.deliveries?.[0]?.receipt).toBeUndefined();
-        expect(settledEntry.pendingDeliveryNotice).toMatchObject({
-          intentId: identity.intentId,
-          state: "owed",
-        });
       }
       await instance.stopGateway();
       expect(deliveries).toHaveLength(1);
     },
   );
+
+  it("serves recorded session usage over WebSocket on PostgreSQL", async () => {
+    const current = await fixture();
+    await using resources = new AsyncDisposableStack();
+    const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+    const token = "postgres-bootstrap-synthetic-token";
+    const gateway = await startClaimedGateway(claim, () =>
+      startGatewayServer(claim.port, {
+        bind: "loopback",
+        auth: { mode: "token", token },
+        controlUiEnabled: false,
+      }),
+    );
+    resources.defer(() => gateway.close({ reason: "PostgreSQL usage test complete" }));
+    await gateway.startupSettled;
+    const gatewayClient = await connectGatewayClient({
+      url: `ws://127.0.0.1:${claim.port}`,
+      token,
+      scopes: ["operator.admin"],
+    });
+    resources.defer(() => disconnectGatewayClient(gatewayClient));
+    const sessionKey = "agent:main:postgres-usage";
+    const sessionId = "postgres-usage";
+    const scope = {
+      agentId: "main",
+      sessionKey,
+      sessionId,
+      storePath: resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env }),
+    };
+    const at = Date.now() - 3_600_000;
+    await replaceSessionEntry(scope, { sessionId, updatedAt: at });
+    await writeUsage(scope, current.workspaceDir, 37, at);
+    await refreshCostUsageCacheForAgent({
+      config: getRuntimeConfig(),
+      agentId: "main",
+      waitForRefresh: true,
+    });
+
+    const usage = await gatewayClient.request<SessionsUsageResult>("sessions.usage", {
+      projection: "overview",
+      range: "7d",
+      mode: "specific",
+    });
+    expect(usage.totals.totalTokens).toBe(37);
+    expect(usage.sessions).toEqual([
+      expect.objectContaining({
+        key: sessionKey,
+        usage: expect.objectContaining({ totalTokens: 37 }),
+      }),
+    ]);
+  }, 90_000);
+
+  it("hot-reloads the agent roster with PostgreSQL shared state", async () => {
+    const current = await fixture();
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      await using resources = new AsyncDisposableStack();
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      const token = "postgres-bootstrap-synthetic-token";
+      const gateway = await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token },
+          controlUiEnabled: false,
+          hotReloadRecovery: () => {
+            throw new Error("agent roster reload unexpectedly required a restart");
+          },
+        }),
+      );
+      resources.defer(() => gateway.close({ reason: "PostgreSQL reload test complete" }));
+      await gateway.startupSettled;
+      const gatewayClient = await connectGatewayClient({
+        url: `ws://127.0.0.1:${claim.port}`,
+        token,
+        scopes: ["operator.admin"],
+      });
+      resources.defer(() => disconnectGatewayClient(gatewayClient));
+      const { hash } = await gatewayClient.request<{ hash: string }>("config.get", {});
+      await gatewayClient.request("config.patch", {
+        baseHash: hash,
+        raw: JSON.stringify({
+          agents: {
+            ownership: "explicit",
+            entries: { main: {}, helper: { workspace: current.path("helper") } },
+          },
+        }),
+      });
+      const { agents } = await gatewayClient.request<{ agents: Array<{ id: string }> }>(
+        "agents.list",
+        {},
+      );
+      expect(agents.map(({ id }) => id)).toContain("helper");
+    });
+  }, 90_000);
+
+  it("updates old machine chats when the Gateway starts on PostgreSQL", async () => {
+    const current = await fixture();
+    const startGateway = async () => {
+      const claim = await acquireTestPortBlock({ offsets: [0, 1, 2, 3, 4] });
+      return await startClaimedGateway(claim, () =>
+        startGatewayServer(claim.port, {
+          bind: "loopback",
+          auth: { mode: "token", token: "postgres-bootstrap-synthetic-token" },
+          controlUiEnabled: false,
+        }),
+      );
+    };
+    await withEnvAsync({ OPENCLAW_TEST_MINIMAL_GATEWAY: "0" }, async () => {
+      const firstGateway = await startGateway();
+      try {
+        await firstGateway.startupSettled;
+        // Keep startup orphan retirement from removing the migration fixtures.
+        const storePath = resolveOpenClawAgentSqlitePath({ agentId: "main", env: current.env });
+        for (const sessionId of ["active", "reclaimed", "failed", "local"]) {
+          await replaceSessionEntry(
+            { agentId: "main", sessionKey: `agent:main:${sessionId}`, storePath },
+            { sessionId, updatedAt: Date.now() },
+          );
+        }
+      } finally {
+        await firstGateway.close({ reason: "PostgreSQL schema created" });
+      }
+      await closeOpenClawAgentDatabasesAsync(current.stateDir);
+      await closeStateDatabaseForTest();
+      const anchor = await readPostgresAnchor(current);
+      if (!anchor) {
+        throw new Error("Gateway start did not open shared state");
+      }
+      const schema = quoteIdentifier(anchor.namespace);
+      await queryRows(
+        `INSERT INTO ${schema}.worker_environments (
+          environment_id, provider_id, profile_id, profile_snapshot_json, provision_operation_id,
+          state, created_at_ms, updated_at_ms, state_changed_at_ms
+        ) VALUES ('env-old', 'device', 'laptop', $1, 'op-old', 'failed', 1, 2, 3),
+          ('env-live', 'device', 'laptop', $1, 'op-live', 'failed', 1, 2, 3)`,
+        [JSON.stringify({ provider: "device", settings: {}, executionMode: "worker-turn" })],
+      );
+      await queryRows(
+        `INSERT INTO ${schema}.worker_session_placements (
+          session_id, agent_id, session_key, execution_mode, state, environment_id,
+          transition_generation, active_owner_epoch, workspace_base_manifest_ref,
+          remote_workspace_dir, worker_bundle_hash, recovery_error, created_at_ms, updated_at_ms,
+          state_changed_at_ms, terminal_at_ms
+        ) VALUES
+          ('active', 'main', 'agent:main:active', 'worker-turn', 'active', 'env-live',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, NULL),
+          ('reclaimed', 'main', 'agent:main:reclaimed', 'worker-turn', 'reclaimed', 'env-old',
+            4, 3, 'manifest-1', '/remote/workspace', 'bundle-1', NULL, 1, 2, 3, 5),
+          ('failed', 'main', 'agent:main:failed', NULL, 'failed', 'env-gone',
+            4, 3, NULL, NULL, NULL, 'worker lost', 1, 2, 3, 5),
+          ('local', 'main', 'agent:main:local', NULL, 'local', NULL,
+            0, NULL, NULL, NULL, NULL, NULL, 1, 2, 3, NULL)`,
+        [],
+      );
+      clearSecretsRuntimeSnapshot();
+      resetConfigRuntimeState();
+      resetDatabaseEngineSelectionForTest();
+      const gateway = await startGateway();
+      try {
+        await gateway.startupSettled;
+        expect(getDatabaseProcessRole()).toBe("gateway");
+        expect(
+          await queryRows(
+            `SELECT session_id AS id, execution_mode AS mode FROM ${schema}.worker_session_placements
+             UNION ALL
+             SELECT environment_id, profile_snapshot_json::jsonb ->> 'executionMode'
+             FROM ${schema}.worker_environments ORDER BY id`,
+            [],
+          ),
+        ).toEqual([
+          { id: "active", mode: "remote-exec" },
+          { id: "env-live", mode: "remote-exec" },
+          { id: "env-old", mode: "worker-turn" },
+          { id: "failed", mode: null },
+          { id: "local", mode: null },
+          { id: "reclaimed", mode: "worker-turn" },
+        ]);
+      } finally {
+        await gateway.close({ reason: "PostgreSQL old chat test complete" });
+      }
+    });
+  }, 90_000);
 
   it("refuses existing SQLite data and directs the operator to the port command", async () => {
     const current = await fixture();
@@ -637,7 +777,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
     await using claims = new AsyncDisposableStack();
     claims.defer(claim.release);
     await installGatewayDatabaseEngine(snapshot);
-    // Acquisition awaits the real heartbeat worker's initial durable renewal.
     const lock = await acquireGatewayLock({
       env: current.env,
       port: claim.port,
@@ -681,7 +820,6 @@ describe.skipIf(!connection)("Gateway PostgreSQL shared-state bootstrap", () => 
       /postgres|connection|connect|invalid URL|ECONNREFUSED/iu,
     );
     await closeStateDatabaseForTest();
-    // A failed PG connection may persist its anchor, but must not initialize SQLite state.
     await readPostgresAnchor(current);
   });
 });

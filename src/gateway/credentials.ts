@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { SecretRef } from "../config/types.secrets.js";
 import {
   createGatewayCredentialPlan,
   type GatewayCredentialPlan,
@@ -12,7 +13,6 @@ export type ExplicitGatewayAuth = {
   password?: string;
 };
 
-/** Trim caller-supplied Gateway credentials without consulting config or environment. */
 export function resolveExplicitGatewayAuth(auth?: ExplicitGatewayAuth): ExplicitGatewayAuth {
   return {
     token: trimToUndefined(auth?.token),
@@ -30,19 +30,24 @@ export type GatewayRemoteCredentialFallback = "remote-env-local" | "remote-only"
 
 const GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE = "GATEWAY_SECRET_REF_UNAVAILABLE"; // pragma: allowlist secret
 
-/** Raised when a command path needs Gateway credentials before secret refs were resolved. */
 export class GatewaySecretRefUnavailableError extends Error {
   readonly code = GATEWAY_SECRET_REF_UNAVAILABLE_ERROR_CODE;
   readonly path: string;
 
-  constructor(path: string) {
-    super(
-      [
-        `${path} is configured as a secret reference but is unavailable in this command path.`,
-        "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,",
-        "or run a gateway command path that resolves secret references before credential selection.",
-      ].join("\n"),
-    );
+  constructor(path: string, reason?: "provider-unavailable", ref?: SecretRef) {
+    const messageLines =
+      reason === "provider-unavailable"
+        ? [
+            `${path} is configured as a secret reference, but this process could not read it from its secret provider.`,
+            "Fix: check that the secret provider is configured, working, and accessible to this command.",
+          ]
+        : [
+            `${path} is configured as a secret reference but is unavailable in this command path.`,
+            ref?.source === "env"
+              ? `Fix: the environment variable ${ref.id} is missing, empty or not allowed by its secret provider in this process. Set or allow it, or pass explicit --token/--password, if the command accepts them.`
+              : "Fix: set OPENCLAW_GATEWAY_TOKEN/OPENCLAW_GATEWAY_PASSWORD, pass explicit --token/--password,\nor run a gateway command path that resolves secret references before credential selection.",
+          ];
+    super(messageLines.join("\n"));
     this.name = "GatewaySecretRefUnavailableError";
     this.path = path;
   }
@@ -125,8 +130,6 @@ function resolveLocalGatewayCredentials(params: {
       canWin: localPasswordCanWin,
     },
   ].filter(({ credential, canWin }) => credential.refPath && canWin);
-  // Config-first callers must not let an env fallback mask a configured but
-  // unresolved secret ref. Preserve that diagnostic ahead of missing-value errors.
   const unresolved =
     (localPrecedence === "config-first"
       ? candidates.find(({ credential, env }) => !credential.value && Boolean(env))
@@ -155,8 +158,6 @@ export function resolveGatewayCredentialsFromConfig(params: {
   if (explicitAuth.token || explicitAuth.password) {
     return explicitAuth;
   }
-  // Ad-hoc URLs cannot reuse configured credentials. Env overrides retain only
-  // credentials from the same environment; CLI overrides need explicit auth.
   if (trimToUndefined(params.urlOverride)) {
     return params.urlOverrideSource === "env" ? resolveGatewayCredentialsFromValues({ env }) : {};
   }
@@ -198,8 +199,6 @@ export function resolveGatewayCredentialsFromConfig(params: {
   const localPasswordFallback =
     remotePasswordFallback === "remote-only" ? undefined : plan.localPassword.value; // pragma: allowlist secret
 
-  // Remote-only probe paths intentionally ignore local fallback credentials;
-  // normal remote clients keep them as a last resort for older local config.
   if (plan.remoteToken.refPath && !token && !plan.envToken && !localTokenFallback && !password) {
     throw new GatewaySecretRefUnavailableError(plan.remoteToken.refPath);
   }
@@ -227,7 +226,6 @@ export function resolveGatewayCredentialsFromConfig(params: {
   return { token, password };
 }
 
-/** Resolve the stricter credential view used by Gateway probe paths. */
 export function resolveGatewayProbeCredentialsFromConfig(params: {
   cfg: OpenClawConfig;
   mode: GatewayCredentialMode;

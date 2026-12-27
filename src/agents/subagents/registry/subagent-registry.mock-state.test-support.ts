@@ -61,6 +61,7 @@ export function createSubagentRegistryMockState() {
           params?: Record<string, unknown>;
           scopes?: string[];
           timeoutMs?: number | null;
+          onDispatch?: () => void;
         }) => Promise<Record<string, unknown>>
       >(),
     onAgentEvent: vi.fn<(_handler: (event: AgentEventPayload) => void) => typeof noop>(() => noop),
@@ -149,7 +150,7 @@ export function createSubagentRegistryMockState() {
     getSubagentRunsSnapshotForChildSession: vi.fn(snapshotRuns),
     captureSubagentCompletionReply: vi.fn(async () => "final completion reply"),
     cleanupBrowserSessionsForLifecycleEnd: vi.fn(async () => {}),
-    runSubagentAnnounceFlow: vi.fn(async (): Promise<"delivered" | "retryable"> => "delivered"),
+    runSubagentAnnounceFlow: vi.fn(async (): Promise<"delivered" | "undelivered"> => "delivered"),
     getGlobalHookRunner: vi.fn(() => null),
     ensureContextEnginesInitialized: vi.fn(),
     loadAgentRuntimePluginRegistryHandle,

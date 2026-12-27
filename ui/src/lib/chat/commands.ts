@@ -3,6 +3,7 @@ import type { CommandEntry } from "../../../../packages/gateway-protocol/src/ind
 import type { CommandArgValues } from "../../../../src/auto-reply/commands-args.types.js";
 import {
   buildBuiltinChatCommands,
+  canRunWithoutModel,
   shouldForwardModelCommandToServer,
 } from "../../../../src/auto-reply/commands-registry.shared.js";
 import type { ChatCommandDefinition } from "../../../../src/auto-reply/commands-registry.types.js";
@@ -16,14 +17,12 @@ import { registerChatCommandsEnglish } from "../../i18n/locales/en-chat-commands
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
 import { registerChatGoalsEnglish } from "../../i18n/locales/en-chat-goals.ts";
 import { registerModelControlsEnglish } from "../../i18n/locales/en-model-controls.ts";
-import { registerSessionMenuEnglish } from "../../i18n/locales/en-session-menu.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
 import { registerEnglishCatalog } from "../reactive/i18n.ts";
 
 registerChatCommandsEnglish();
 registerEnglishCatalog(registerChatComposerEnglish);
 registerEnglishCatalog(registerChatGoalsEnglish);
-registerEnglishCatalog(registerSessionMenuEnglish);
 registerEnglishCatalog(registerSessionOrganizationSharedEnglish);
 registerEnglishCatalog(registerModelControlsEnglish);
 
@@ -40,14 +39,9 @@ export type SlashCommandDef = {
   args?: string;
   icon?: IconName;
   category?: SlashCommandCategory;
-  /** When true, the command is executed client-side via RPC instead of sent to the agent. */
   executeLocal?: boolean;
   modelIndependent?: ChatCommandDefinition["modelIndependent"];
-  /** Fixed argument choices for inline hints. */
   argOptions?: string[];
-  /** Whether a multi-word argument may execute from an inline prose position. */
-  allowsInlineMultiWordArgs?: boolean;
-  /** Progressive disclosure tier. Defaults to "standard" when omitted. */
   tier?: SlashCommandTier;
   source?: "native" | "plugin" | "skill";
   skillDisplayName?: string;
@@ -148,8 +142,6 @@ const COMMAND_PRESENTATION: Partial<Record<string, Pick<SlashCommandDef, "icon" 
   elevated: { category: "model" },
   queue: { category: "model" },
 };
-
-const INLINE_MULTI_WORD_COMMANDS = new Set(["dashboard"]);
 
 const LOCAL_COMMANDS = new Set([
   "btw",
@@ -274,7 +266,6 @@ function toSlashCommand(command: CommandLike, source: "local" | "remote"): Slash
     executeLocal: source === "local" && LOCAL_COMMANDS.has(command.key),
     modelIndependent: command.modelIndependent,
     argOptions: getArgOptions(command),
-    allowsInlineMultiWordArgs: INLINE_MULTI_WORD_COMMANDS.has(command.key),
     tier: source === "local" ? mapTier(command) : "standard",
     ...(resolvedSource ? { source: resolvedSource } : {}),
     ...(command.skillDisplayName ? { skillDisplayName: command.skillDisplayName } : {}),
@@ -310,8 +301,20 @@ export function buildFallbackSlashCommands(): SlashCommandDef[] {
   return [...builtins, ...UI_ONLY_COMMANDS];
 }
 
+const slashCommandListeners = new Set<() => void>();
+
+export function subscribeSlashCommands(listener: () => void) {
+  slashCommandListeners.add(listener);
+  return () => {
+    slashCommandListeners.delete(listener);
+  };
+}
+
 export function replaceSlashCommands(next: SlashCommandDef[]) {
   SLASH_COMMANDS.splice(0, SLASH_COMMANDS.length, ...next);
+  for (const listener of slashCommandListeners) {
+    listener();
+  }
 }
 
 export function buildSlashCommandsFromEntries(entries: CommandEntry[]): SlashCommandDef[] {
@@ -413,17 +416,19 @@ export function getSlashCommandCompletions(
   filter: string,
   options?: {
     inlineOnly?: boolean;
+    commands?: readonly SlashCommandDef[];
     allowImmediateInlineCommands?: boolean;
   },
 ): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter);
+  const catalog = options?.commands ?? SLASH_COMMANDS;
   let commands = options?.inlineOnly
-    ? SLASH_COMMANDS.filter(
+    ? catalog.filter(
         (command) =>
           isReferenceableSkill(command) ||
           (executesInlineImmediately(command) && options.allowImmediateInlineCommands !== false),
       )
-    : SLASH_COMMANDS;
+    : catalog;
   commands = lower
     ? commands.filter(
         (command) => getSlashCommandRelevance(command, lower) < NON_MATCHING_COMMAND_RANK,
@@ -448,14 +453,10 @@ export type InlineSlashCompletion = {
   argumentStart?: number;
 };
 
-/**
- * Finds the slash token being edited at the caret, including inside normal prose.
- * A leading token is the draft's own command even when prose follows it; only
- * tokens after other text (or an explicit `:` skill reference) are inline.
- */
 export function findInlineSlashCompletion(
   text: string,
   caret = text.length,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
 ): InlineSlashCompletion | null {
   const boundedCaret = Math.max(0, Math.min(caret, text.length));
   const prefix = text.slice(0, boundedCaret);
@@ -473,11 +474,9 @@ export function findInlineSlashCompletion(
     end += 1;
   }
   const query = match[1] ?? "";
-  // Text typed in front of existing prose (`/loo|Apply`) stays: the token only
-  // extends past the caret while the whole word can still name a command.
   if (end > boundedCaret) {
     const word = normalizeLowercaseStringOrEmpty(text.slice(start + 1, end).replace(/:$/u, ""));
-    if (!SLASH_COMMANDS.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
+    if (!commands.some((command) => getSlashCommandRelevance(command, word) <= 1)) {
       end = boundedCaret;
     }
   }
@@ -498,10 +497,14 @@ function isReferenceableSkill(command: SlashCommandDef): boolean {
   return command.source === "skill" && command.skillReferenceable === true;
 }
 
-export function getSkillCommandCompletions(filter: string): SlashCommandDef[] {
+export function getSkillCommandCompletions(
+  filter: string,
+  commands: readonly SlashCommandDef[] = SLASH_COMMANDS,
+): SlashCommandDef[] {
   const lower = normalizeLowercaseStringOrEmpty(filter).normalize("NFC");
   const normalized = lower.replace(/[\s_]+/gu, "-");
-  return SLASH_COMMANDS.filter(isReferenceableSkill)
+  return commands
+    .filter(isReferenceableSkill)
     .filter((command) => {
       const displayName = normalizeLowercaseStringOrEmpty(getSkillDisplayName(command)).normalize(
         "NFC",
@@ -560,7 +563,6 @@ export function parseSlashCommand(text: string): ParsedSlashCommand | null {
   return { command, args };
 }
 
-/** Stop and approval controls must remain usable while transcript admission is held. */
 export function isChatControlCommand(text: string): boolean {
   const key = parseSlashCommand(text)?.command.key;
   return normalizeLowercaseStringOrEmpty(text.trim()) === "/stop" || key === "approve";
@@ -584,10 +586,5 @@ export function isModelIndependentChatCommand(text: string): boolean {
         isModelIndependentDirectiveCommand(name, parsed.args))
     );
   }
-  return (
-    policy === "always" ||
-    (policy === "no-args"
-      ? parsed.args === ""
-      : typeof policy === "function" && policy(parsed.args))
-  );
+  return canRunWithoutModel(policy, parsed.args);
 }

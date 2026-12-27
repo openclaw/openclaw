@@ -10,6 +10,7 @@ scenario:
   objective: Verify session_status preserves arguments and result shape across OpenClaw and Codex.
   successCriteria:
     - Effective tools expose session_status.
+    - Live OpenClaw proof records catalog.search returning session_status before each target call.
     - Live Codex proof records matching tool_search call/output receipts linked to both target results.
     - The mock provider plans exactly one happy-path session_status call.
     - The mock provider plans one denied-input failure-path session_status call.
@@ -30,6 +31,7 @@ scenario:
       Exercise the session_status runtime tool family.
     config:
       toolName: session_status
+      requireCodeModeSearchDiscovery: true
       toolCoverage:
         family: session_status
         actualTool: session_status
@@ -41,6 +43,11 @@ scenario:
         qaImpact: P1
         action: hard gate searchable discovery and call/result proof in live Codex plus the core runtime-pair lane
         reason: session_status is deferred behind the OpenClaw namespace for Codex and must be discovered before its target call/result can count as live proof.
+      failurePrompt: >-
+        tool search qa failure target=session_status. Call session_status exactly once with
+        sessionKey="runtime-tool-fixture-missing-session" to exercise the unknown-session
+        rejection. Do not correct the key, call it with other arguments, or retry. Then
+        summarize the error.
       promptSnippet: "target=session_status"
       failurePromptSnippet: "failure target=session_status"
 

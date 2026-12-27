@@ -1,4 +1,3 @@
-/** Real Gateway + bundled iMessage, synthetic JSON-RPC bridge, frozen SQL observer. */
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -176,7 +175,6 @@ try {
     entries: {
       ...cfg.plugins?.entries,
       imessage: { enabled: true },
-      "memory-core": { config: { dreaming: { enabled: false } } },
     },
   };
   const configPath = writeGatewayBenchConfig(fixture, cfg, {

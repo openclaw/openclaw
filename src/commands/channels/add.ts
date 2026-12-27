@@ -1,6 +1,6 @@
 import { parseStrictNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
-// Implements guided and non-interactive `openclaw channels add` account setup.
 import { normalizeOptionalLowercaseString } from "@openclaw/normalization-core/string-coerce";
+import { sanitizeTerminalText } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   applyPreparedChannelAccountConfiguration,
   type ChannelAccountMutationPlugin,
@@ -14,12 +14,14 @@ import {
 import { parseOptionalDelimitedEntries } from "../../channels/plugins/helpers.js";
 import { getLoadedChannelPlugin, normalizeChannelId } from "../../channels/plugins/index.js";
 import type { ChannelId } from "../../channels/plugins/types.public.js";
-import { formatCliCommand } from "../../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../../cli/command-format.js";
 import {
   formatUnknownChannelMessage,
   formatUnsupportedChannelActionMessage,
 } from "../../cli/error-format.js";
+import { throwExpectedCliError } from "../../cli/expected-cli-error.js";
 import { isTerminalInteractive } from "../../cli/terminal-interactivity.js";
+import { normalizeOptionalAccountId } from "../../routing/account-id.js";
 import { defaultRuntime, type RuntimeEnv } from "../../runtime.js";
 import { createLazyPromise } from "../../shared/lazy-promise.js";
 import { createClackPrompter } from "../../wizard/clack-prompter.js";
@@ -42,7 +44,6 @@ export type ChannelsAddOptions = {
 
 const CHANNEL_ADD_CONTROL_OPTION_KEYS = new Set(["agent", "channel", "account"]);
 
-// CLI registration is selection-scoped; only legacy setup needs metadata coercion.
 function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "contract") {
   const valueMetadataByAttributeName =
     mode === "legacy"
@@ -79,14 +80,18 @@ function buildChannelSetupInput(opts: ChannelsAddOptions, mode: "legacy" | "cont
   return input;
 }
 
-/** Add or configure a channel account, using the wizard when no concrete flags are supplied. */
 export async function channelsAddCommand(
   opts: ChannelsAddOptions,
   runtime: RuntimeEnv = defaultRuntime,
   params?: { hasFlags?: boolean; beforePersistentEffect?: () => Promise<void> },
 ) {
   try {
-    parseAccountSelector(opts.account);
+    const account = parseAccountSelector(opts.account);
+    if (account !== undefined && !normalizeOptionalAccountId(account)) {
+      throwExpectedCliError(
+        "--account must be a valid account ID. Use --name for the display name.",
+      );
+    }
     const writeSnapshot = await requireValidConfigForWrite(runtime);
     if (!writeSnapshot) {
       return;
@@ -112,8 +117,8 @@ export async function channelsAddCommand(
       if (!isTerminalInteractive()) {
         runtime.error(
           channelOmitsEnvBackedSetupOption(opts.channel)
-            ? `Interactive channel setup requires a TTY. Run ${formatCliCommand(`openclaw channels add --channel ${opts.channel?.trim() || "<id>"} --help`)} to list the setup flags this channel accepts, then pass them for non-interactive setup.`
-            : "Interactive channel setup requires a TTY. Use `openclaw channels add --channel <id> --use-env` or pass the channel's credential flags for non-interactive setup.",
+            ? `Interactive channel setup requires a TTY. Run ${formatRecoveryCommand(`openclaw channels add --channel ${opts.channel?.trim() || "<id>"} --help`)} to list the setup flags this channel accepts, then pass them for non-interactive setup.`
+            : `Interactive channel setup requires a TTY. Use \`${formatRecoveryCommand("openclaw channels add --channel <id> --use-env")}\` or pass the channel's credential flags for non-interactive setup.`,
         );
         runtime.exit(1);
         return;
@@ -152,7 +157,6 @@ export async function channelsAddCommand(
           { cfg: nextConfig, workspaceDir: resolveWorkspaceDir() },
         )
       : undefined;
-    // May load a scoped plugin when the channel is not already registered.
     const loadScopedPlugin = async (
       channelId: ChannelId,
       pluginId?: string,
@@ -202,12 +206,25 @@ export async function channelsAddCommand(
           prompter,
           workspaceDir,
           promptInstall: false,
+          promptLocalFallback: isTerminalInteractive(),
+          failureOutput: "caller",
           ...effectContext(),
         });
-        nextConfig = result.cfg;
         if (!result.installed) {
+          const detail =
+            result.error ||
+            (result.status === "skipped"
+              ? "No usable install source."
+              : result.status === "timed_out"
+                ? "The install timed out."
+                : "");
+          runtime.error(
+            `Could not install the plugin for channel "${sanitizeTerminalText(catalogEntry.id)}". Install the plugin manually or verify the install source, then retry.${detail ? `\n${detail}` : ""}`,
+          );
+          runtime.exit(1);
           return;
         }
+        nextConfig = result.cfg;
         pluginRegistrySourceChanged = true;
         catalogEntry = {
           ...catalogEntry,
@@ -244,7 +261,7 @@ export async function channelsAddCommand(
         const prepared = await prepareChannelAccountConfiguration({
           cfg: nextConfig,
           plugin,
-          requestedAccountId: opts.account,
+          requestedAccountId: account,
           resolveInput: () =>
             buildChannelSetupInput(opts, plugin.setupContract ? "contract" : "legacy"),
           ...effectContext(),

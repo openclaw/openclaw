@@ -1,21 +1,27 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
+import * as cjk from "@openclaw/normalization-core/cjk-chars";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { Type } from "typebox";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createSolidPngBuffer } from "../../../../test/helpers/image-fixtures.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
-import type { Context, ImageContent, Model, SimpleStreamOptions } from "../../../llm/types.js";
+import { withScheduledNoticePrompt } from "../../../infra/scheduled-notice.js";
+import type { Context, ImageContent, Model } from "../../../llm/types.js";
 import type { PluginHookBeforeAgentRunEvent } from "../../../plugins/hook-types.js";
-import { createUserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.js";
+import { createHookRunner } from "../../../plugins/hooks.js";
+import { createMockPluginRegistry } from "../../../plugins/hooks.test-helpers.js";
 import { closeOpenClawAgentDatabasesForTest } from "../../../state/openclaw-agent-db.js";
 import {
   prepareSystemAgentRunAdmission,
   resolveAdmittedRunActiveAssertion,
 } from "../../admitted-run-context.js";
 import type { AgentRunAttemptTerminal } from "../../agent-run-terminal-outcome.js";
+import { prepareHarnessContextEnginePrompt } from "../../harness/context-engine-lifecycle.js";
+import { createContextEngine } from "../../harness/context-engine-lifecycle.test-support.js";
+import { AgentHarnessModelRequestPolicyError } from "../../harness/errors.js";
+import { MemoryScribeWork } from "../../knowledge-memory-scribe.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
 import {
   createAssistant,
@@ -25,10 +31,9 @@ import {
   streamMocks,
   testModel,
 } from "../../sessions/agent-session-loop-correctness.test-support.js";
-import type { CompactionRequestBudget } from "../../sessions/compaction/preparation.types.js";
-import { estimateCompactionHistoryTokens } from "../../sessions/context-token-pressure.js";
 import { SessionManager } from "../../sessions/session-manager.js";
-import { SettingsManager } from "../../sessions/settings-manager.js";
+import { buildUsageWithNoCost } from "../../stream-message-shared.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   retainEmbeddedSessionPromptState,
@@ -41,10 +46,8 @@ import type {
   PromptPreflightCall,
   PromptSubmissionCall,
 } from "./attempt-prompt-phase.test-support.js";
-import { prepareEmbeddedAttemptSessionBoundary } from "./attempt-session-prepare.js";
-import { buildRuntimeContextCustomMessage } from "./runtime-context-prompt.js";
+import { createEmbeddedRunContextRecoveryState } from "./context-recovery-state.js";
 
-// Register the shared module mocks before importing any runtime dependency.
 const { createFixture, mocks } = await vi.hoisted(
   async () => await import("./attempt-prompt-phase.test-support.js"),
 );
@@ -87,6 +90,80 @@ afterEach(() => {
 });
 
 describe("runEmbeddedAttemptPromptPhase", () => {
+  it("installs automatic request-boundary compaction on an enabled user turn", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    input.prepared.sessionRuntime.agentSession.compactionEnabled = true;
+    input.attempt.trigger = "user";
+
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+
+    expect(mocks.handlePromptError).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ compactBeforeRequest: expect.any(Function) }),
+    );
+  });
+
+  it.each([
+    { enabled: false, trigger: "user", operation: "attempt" },
+    { enabled: true, trigger: "memory", operation: "attempt" },
+    { enabled: true, trigger: "user", operation: "settled-tool-finalization" },
+  ] as const)(
+    "omits automatic compaction for $trigger with enabled=$enabled and operation=$operation",
+    async ({ enabled, trigger, operation }) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      input.prepared.sessionRuntime.agentSession.compactionEnabled = enabled;
+      input.attempt.trigger = trigger;
+      input.attempt.operation = operation;
+
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(mocks.submitPrompt.mock.calls[0]?.[0]).not.toHaveProperty("compactBeforeRequest");
+    },
+  );
+
+  it.each(["", "Required engine instructions. 中文。"])(
+    "reuses assembly pressure through foreground preparation (%s)",
+    async (systemPromptAddition) => {
+      const fixture = createFixture({ pendingImageCount: 0 });
+      const scan = vi.spyOn(cjk, "estimateStringTokenPressure");
+      onTestFinished(() => scan.mockRestore());
+      const systemPrompt = "Required instructions. 中文。".repeat(1000);
+      const warn = vi.fn();
+      const prepared = await prepareHarnessContextEnginePrompt({
+        sessionId: "pressure-carry",
+        modelId: "synthetic",
+        promptBudget: { contextTokens: 100_000, reserveTokens: 77, systemPrompt, prompt: "hello" },
+        messages: [],
+        contextEngine: createContextEngine({
+          info: { id: "legacy", name: "Synthetic assembly" },
+          assemble: async () => ({ messages: [], estimatedTokens: 0, systemPromptAddition }),
+        }),
+        repairToolUseResultPairing: false,
+        isOpenAIResponsesApi: false,
+        warn,
+      });
+      expect(warn).not.toHaveBeenCalled();
+      if (systemPromptAddition) {
+        expect(prepared.systemPrompt).toContain(systemPromptAddition);
+      }
+      fixture.input.preparedStreamRuntime.history = prepared;
+      fixture.input.prepared.sessionRuntime.state.systemPromptText = prepared.systemPrompt;
+      const context = mocks.preparePromptContext();
+      mocks.preparePromptContext.mockReturnValue({
+        ...context,
+        systemPromptForHook: prepared.systemPrompt,
+      });
+      await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+      expect(mocks.handlePromptError.mock.calls.map(([input]) => input.error)).toEqual([]);
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      expect(scan.mock.calls.filter(([text]) => text === systemPrompt)).toHaveLength(1);
+      if (systemPromptAddition) {
+        expect(scan.mock.calls.filter(([text]) => text === prepared.systemPrompt)).toHaveLength(1);
+      }
+    },
+  );
   it.each([false, true])(
     "gates prepared prompt-path images before inference (block: %s)",
     async (block) => {
@@ -136,7 +213,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
         if (event.images?.length && block) {
           return { outcome: "block", reason: "Image policy", message: "Image blocked." };
         }
-        // Approval binds prepared bytes, even if the source disappears or a hook edits its copy.
         await fs.unlink(imagePath);
         if (event.images?.[0]) {
           Object.assign(event.images[0], { data: "modified by hook" });
@@ -170,6 +246,30 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     },
   );
 
+  it("keeps the selected import runtime and writes measured usage to the transcript", async () => {
+    const { input, promptState } = createFixture({ pendingImageCount: 0 });
+    const manager = guardSessionManager(SessionManager.inMemory());
+    input.prepared.sessionRuntime.sessionManager = manager;
+    Object.assign(input.preparedStreamRuntime.stream, { subscription: { assistantTexts: [] } });
+    const work = new MemoryScribeWork(["daily-notes"]);
+    input.attempt.completionCheck = { unfinishedPlan: false, memoryScribe: work };
+    input.attempt.agentHarnessRuntimeOverride = "openclaw";
+    const run = vi.spyOn(work, "runSelected").mockResolvedValue({
+      text: "Scribe status: done",
+      usage: { input: 30, output: 5 },
+      transcriptUsage: buildUsageWithNoCost({ input: 30, output: 5 }),
+      modelIterations: 1,
+    });
+    await runEmbeddedAttemptPromptPhase(input, promptState);
+    expect(run).toHaveBeenCalledWith(
+      expect.objectContaining({ agentHarnessRuntimeOverride: "openclaw" }),
+    );
+    expect(manager.buildSessionContext().messages.at(-1)).toMatchObject({
+      role: "assistant",
+      usage: { totalTokens: 35 },
+    });
+  });
+
   it("submits an unchanged turn without a registered policy gate", async () => {
     const fixture = createFixture();
     const manager = guardSessionManager(SessionManager.inMemory());
@@ -185,78 +285,33 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(manager.buildSessionContext().messages).toEqual([]);
   });
 
-  it.each([
-    { name: "direct", enabled: true, supportsStore: true, proxy: false, clientCompacts: false },
-    { name: "disabled", enabled: false, supportsStore: true, proxy: false, clientCompacts: true },
-    { name: "no store", enabled: true, supportsStore: false, proxy: false, clientCompacts: true },
-    { name: "proxy", enabled: true, supportsStore: true, proxy: true, clientCompacts: true },
-  ])("preserves Responses threshold ownership ($name)", async (test) => {
-    const fixture = createFixture({ pendingImageCount: 0 });
-    const model = {
-      ...testModel,
-      provider: "openai",
-      baseUrl: test.proxy ? "https://example.test/v1" : "https://api.openai.com/v1",
-      contextWindow: 1_000_000,
-      compat: { supportsStore: test.supportsStore },
-    };
-    const { session, settingsManager, sessionManager } = await createTestSession({
-      model,
-      settingsManager: SettingsManager.inMemory({
-        compaction: { enabled: true, reserveTokens: 20_000 },
-        retry: { enabled: false },
-      }),
+  it("releases the hook history after the final preflight and before submitting the prompt", async () => {
+    const fixture = createFixture();
+    const history = [{ role: "user", content: "previous turn", timestamp: 1 }];
+    const context = { ...mocks.preparePromptContext(), hookMessagesForCurrentPrompt: history };
+    const projectionCounts: number[] = [];
+    mocks.preparePromptContext.mockClear().mockReturnValue(context);
+    mocks.preparePromptPreflight.mockImplementationOnce(async (call: PromptPreflightCall) => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
+      return call.state;
     });
-    let clientCompactions = 0;
-    session.subscribe((event) => {
-      if (event.type === "compaction_start") {
-        clientCompactions += 1;
-      }
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      projectionCounts.push(context.hookMessagesForCurrentPrompt.length);
     });
-    const runtime = fixture.input.prepared.sessionRuntime;
-    runtime.agentSession.activeSession = session;
-    runtime.agentSession.settingsManager = settingsManager;
-    runtime.sessionManager = sessionManager;
-    using promptStateLease = retainEmbeddedSessionPromptState("phase-server-threshold");
-    runtime.sessionPromptState = promptStateLease.state;
-    runtime.toolResultPromptProjectionState = promptStateLease.state.toolResults;
-    runtime.state.systemPromptText = session.systemPrompt;
-    runtime.transport.compactionReplayEnabled = true;
-    runtime.transport.effectiveExtraParams = {
-      responsesServerCompaction: test.enabled,
-      responsesCompactThreshold: 900_000,
-    };
-    Object.assign(fixture.input.attempt, {
-      model,
-      provider: model.provider,
-      modelId: model.id,
-      config: {},
-      sessionId: "phase-server-threshold",
-    });
-    fixture.input.preparedStreamRuntime.promptActiveSession = (prompt, options) =>
-      session.prompt(prompt, options);
-    const context = expectDefined(mocks.preparePromptContext.getMockImplementation(), "context");
-    mocks.preparePromptContext.mockImplementation(() => ({
-      ...context(),
-      contextTokenBudget: model.contextWindow,
-      runtimeContextMessageForCurrentTurn: buildRuntimeContextCustomMessage("Runtime facts"),
-      systemPromptForHook: session.systemPrompt,
-    }));
-    const { submitEmbeddedAttemptPrompt } = await vi.importActual<
-      typeof import("./attempt-prompt-submit.js")
-    >("./attempt-prompt-submit.js");
-    mocks.submitPrompt.mockImplementation(submitEmbeddedAttemptPrompt);
-    streamMocks.streamSimple.mockImplementation((requestModel: Model) =>
-      createAssistantResultStream(createAssistant(requestModel, "Done.", "stop", 800_000)),
-    );
 
     await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
 
-    expect(mocks.handlePromptError.mock.calls.map(([input]) => input.error)).toEqual([]);
-    expect(session.messages.filter((message) => message.role === "assistant")).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ stopReason: "error" })]),
+    expect(mocks.beforeAgentRun).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ messages: history }),
+      expect.anything(),
     );
-    expect(streamMocks.streamSimple).toHaveBeenCalledOnce();
-    expect(clientCompactions > 0).toBe(test.clientCompacts);
+    expect(mocks.preparePromptPreflight).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ hookMessagesForCurrentPrompt: history }),
+    );
+    expect(mocks.preparePromptContext).toHaveBeenCalledOnce();
+    expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+    expect(projectionCounts).toEqual([1, 0]);
+    expect(history).toHaveLength(1);
   });
 
   it("reuses the attempt during context assembly", async () => {
@@ -360,309 +415,61 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     );
   });
 
-  it.each([
-    { appendOnlyRuntimeContext: true, queued: false },
-    { appendOnlyRuntimeContext: false, queued: false },
-    { appendOnlyRuntimeContext: true, queued: true },
-    { appendOnlyRuntimeContext: false, queued: true },
-  ])(
-    "budgets submitted context with a recorded carrier (appendOnly=$appendOnlyRuntimeContext, queued=$queued)",
-    async ({ appendOnlyRuntimeContext, queued }) => {
-      const fixture = createFixture({ pendingPrompt: "hello", pendingImageCount: 0 });
-      const currentUser = {
-        role: "user" as const,
-        content: "hello",
-        timestamp: 1,
-        idempotencyKey: "current:user",
-        __openclaw: { modelPromptProjection: { version: 1, text: "hello" } },
-      };
-      const oldCarrier = buildRuntimeContextCustomMessage("Previously recorded context");
-      const nextCarrier = buildRuntimeContextCustomMessage(
-        "New transient context. ".repeat(queued ? 1 : 200),
-      );
-      if (!oldCarrier || !nextCarrier) {
-        throw new Error("Expected both runtime carriers");
-      }
-      const manager = SessionManager.inMemory();
-      if (queued) {
-        manager.appendMessage({
-          role: "user",
-          content: "Earlier project archive. ".repeat(1_500),
-          timestamp: 1,
-        });
-        manager.appendMessage(
-          createAssistant(testModel, [
-            { type: "text", text: "Recorded project facts. ".repeat(900) },
-          ]),
+  it.each([true, false])(
+    "retains only the latest foreground overflow facts (system hook: %s)",
+    async (hooked) => {
+      const { input, promptState } = createFixture({ pendingImageCount: 0 });
+      const state = createEmbeddedRunContextRecoveryState();
+      const accounting = state.beginAttempt(undefined);
+      input.attempt.onCompactionRequestBudget = accounting.onCompactionRequestBudget;
+      input.attempt.authProfileId = "one";
+      if (hooked) {
+        const assemble = expectDefined(
+          mocks.preparePromptAssembly.getMockImplementation(),
+          "prompt assembly",
         );
-        manager.appendMessage({
-          role: "user",
-          content: "Current project archive. ".repeat(1_500),
-          timestamp: 3,
-        });
-        const priorInput = Math.ceil(
-          JSON.stringify(
-            manager.buildSessionContext().messages.map((message) => {
-              if (message.role !== "user" && message.role !== "assistant") {
-                throw new Error("Expected seeded user/assistant history");
-              }
-              return { role: message.role, content: message.content };
-            }),
-          ).length / 4,
+        mocks.preparePromptAssembly.mockImplementationOnce(async (...args) => ({
+          ...(await assemble(...args)),
+          hasSystemPromptHook: true as const,
+        }));
+      }
+      mocks.submitPrompt.mockImplementationOnce(async (call: PromptSubmissionCall) => {
+        expect(state.readOverflowSystemPrompt?.(input.attempt.model, "one")).toBe(
+          hooked ? "system" : undefined,
         );
-        const priorText = "Recorded current facts. ".repeat(800);
-        const prior = createAssistant(
-          testModel,
-          [{ type: "text", text: priorText }],
-          "stop",
-          priorInput,
-        );
-        prior.usage.output = Math.ceil(priorText.length / 4);
-        prior.usage.totalTokens = priorInput + prior.usage.output;
-        prior.usage.contextUsage = {
-          state: "available",
-          promptTokens: priorInput,
-          totalTokens: prior.usage.totalTokens,
-        };
-        expect(prior.usage.totalTokens).toBeGreaterThan(24_576);
-        expect(prior.usage.totalTokens).toBeLessThan(testModel.contextWindow!);
-        manager.appendMessage(prior);
-      }
-      manager.appendMessage(currentUser);
-      manager.appendCustomMessageEntry(
-        oldCarrier.customType,
-        oldCarrier.content,
-        oldCarrier.display,
-        oldCarrier.details,
-      );
-      const { session, settingsManager } = await createTestSession({
-        sessionManager: manager,
-        ...(queued
-          ? {
-              settingsManager: SettingsManager.inMemory({
-                compaction: { enabled: true, reserveTokens: 8_192, keepRecentTokens: 20_000 },
-                retry: { enabled: false },
-              }),
-            }
-          : {}),
+        const pressure = expectDefined(call.prepareRequestTokenPressure, "foreground pressure");
+        pressure({ messages: [], systemPrompt: "After refresh" }, testModel);
+        const budget = state.compactionRequestBudget;
+        expect(budget).toBeDefined();
+        pressure({ messages: [], systemPrompt: "Nested checkpoint" });
+        expect(state.compactionRequestBudget).toBe(budget);
       });
-      const queuedContext = "Queued project material. ".repeat(1_120).trim();
-      const queuedMessage = {
-        role: "custom" as const,
-        customType: "test.ordinary-queued-context",
-        content: queuedContext,
-        display: false,
-        timestamp: 1,
-      };
-      if (queued) {
-        await session.sendCustomMessage(queuedMessage, { deliverAs: "nextTurn" });
-      }
-      const recorder = createUserTurnTranscriptRecorder({
-        message: currentUser,
-        target: () => undefined,
-      });
-      recorder.markRuntimePersisted(currentUser);
-      const { sessionRuntime } = fixture.input.prepared;
-      sessionRuntime.agentSession.activeSession = session;
-      sessionRuntime.agentSession.settingsManager = settingsManager;
-      sessionRuntime.sessionManager = manager;
-      sessionRuntime.preparedUserTurnMessage = currentUser;
-      sessionRuntime.state.systemPromptText = session.systemPrompt;
-      fixture.input.attempt = {
-        ...fixture.input.attempt,
-        model: testModel,
-        provider: testModel.provider,
-        modelId: testModel.id,
-        config: {},
-        userTurnTranscriptRecorder: recorder,
-      };
-      fixture.input.attempt.sessionId = "phase-context-replay";
-      using promptStateLease = retainEmbeddedSessionPromptState(fixture.input.attempt.sessionId);
-      const sessionPromptState = promptStateLease.state;
-      sessionRuntime.sessionPromptState = sessionPromptState;
-      sessionRuntime.toolResultPromptProjectionState = sessionPromptState.toolResults;
-      sessionRuntime.transcriptPolicy.appendOnlyRuntimeContext = appendOnlyRuntimeContext;
-      fixture.input.preparedStreamRuntime.promptActiveSession = (prompt, options) =>
-        session.prompt(prompt, options);
-      await prepareEmbeddedAttemptSessionBoundary({
-        activeSession: session,
-        appendOnlyRuntimeContext,
-        attempt: fixture.input.attempt,
-        getUserTranscriptContexts: () => undefined,
-        isRawModelRun: false,
-        preparedUserTurnMessage: currentUser,
-        sessionManager: manager,
-        setActiveSessionSystemPrompt: (prompt) => {
-          session.agent.state.systemPrompt = prompt;
-        },
-      });
-      const context = mocks.preparePromptContext.getMockImplementation()!;
-      mocks.preparePromptContext.mockImplementation((...args) => ({
-        ...context(...args),
-        contextTokenBudget: testModel.contextWindow,
-        runtimeContextMessageForCurrentTurn: nextCarrier,
-        systemPromptForHook: session.systemPrompt,
-      }));
-      const budgets: CompactionRequestBudget[] = [];
-      fixture.input.attempt.onCompactionRequestBudget = (budget) => {
-        if (budget) {
-          budgets.push(budget);
-        }
-      };
-      const { submitEmbeddedAttemptPrompt } = await vi.importActual<
-        typeof import("./attempt-prompt-submit.js")
-      >("./attempt-prompt-submit.js");
-      mocks.submitPrompt.mockImplementation(submitEmbeddedAttemptPrompt);
-      const requests: string[] = [];
-      const requestTokens: number[] = [];
-      streamMocks.streamSimple.mockImplementation(
-        (model: Model, providerContext: Context, options?: SimpleStreamOptions) => {
-          const wire = JSON.stringify({
-            system: providerContext.systemPrompt,
-            tools: providerContext.tools,
-            messages: providerContext.messages.map(({ role, content }) => ({ role, content })),
-          });
-          const tokens = Math.ceil(wire.length / 4);
-          const foreground = !session.isCompacting;
-          if (foreground) {
-            requests.push(JSON.stringify(providerContext.messages));
-            requestTokens.push(tokens);
-          }
-          const text = foreground
-            ? "done"
-            : "Project archive summary. "
-                .repeat(700)
-                .slice(0, (options?.maxTokens ?? model.maxTokens) * 4);
-          const response = createAssistant(model, [{ type: "text", text }], "stop", tokens);
-          response.usage.output = Math.ceil(text.length / 4);
-          response.usage.totalTokens = tokens + response.usage.output;
-          response.usage.contextUsage = {
-            state: "available",
-            promptTokens: tokens,
-            totalTokens: response.usage.totalTokens,
-          };
-          expect(response.usage.totalTokens).toBeLessThanOrEqual(model.contextWindow!);
-          return createAssistantResultStream(response);
-        },
-      );
+      await runEmbeddedAttemptPromptPhase(input, promptState);
+      expect(mocks.handlePromptError).not.toHaveBeenCalled();
+      expect(mocks.submitPrompt).toHaveBeenCalledOnce();
+      const read = state.readOverflowSystemPrompt;
+      expect(read?.(testModel, "one")).toBe(hooked ? "After refresh" : undefined);
+      expect(read?.(testModel, "two")).toBeUndefined();
+      expect(read?.({ ...testModel, id: "fallback" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, provider: "other" }, "one")).toBeUndefined();
+      expect(read?.({ ...testModel, baseUrl: "https://other.invalid" }, "one")).toBeUndefined();
+      expect(
+        read?.(
+          {
+            ...testModel,
+            api: testModel.api === "openai-responses" ? "openai-completions" : "openai-responses",
+          },
+          "one",
+        ),
+      ).toBeUndefined();
 
-      await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
-
-      expect(mocks.handlePromptError.mock.calls.map(([input]) => input.error)).toEqual([]);
-      expect(fixture.readState().promptError).toBeNull();
-      expect(requests).toHaveLength(1);
-      if (queued) {
-        const captured = budgets[0]!;
-        const completePendingTokens =
-          captured.pendingTokens + estimateCompactionHistoryTokens([queuedMessage]);
-        expect(
-          captured.contextWindow -
-            captured.reserveTokens -
-            captured.fixedTokens -
-            completePendingTokens,
-        ).toBeGreaterThan(0);
-        expect(requests[0]).toContain(queuedContext);
-        expect(manager.getEntries().some((entry) => entry.type === "compaction")).toBe(true);
-        expect(requestTokens[0], JSON.stringify({ requestTokens, budgets })).toBeLessThanOrEqual(
-          testModel.contextWindow! - settingsManager.getCompactionReserveTokens(),
-        );
-      }
-      expect(requests[0]).toContain(
-        appendOnlyRuntimeContext ? "Previously recorded context" : "New transient context.",
-      );
-      expect(requests[0]).not.toContain(
-        appendOnlyRuntimeContext ? "New transient context." : "Previously recorded context",
-      );
-      if (appendOnlyRuntimeContext) {
-        expect(budgets[0]?.pendingTokens).toBeLessThan(nextCarrier.content.length / 4);
-      } else {
-        expect(budgets[0]?.pendingTokens).toBeGreaterThan(nextCarrier.content.length / 4);
-      }
-      expect(budgets.at(-1)).toMatchObject({ pendingTokens: 0, pendingQueuedContextTokens: 0 });
-    },
-  );
-
-  it.each([
-    {
-      persisted: true,
-      skip: false,
-      pendingPrompt: "",
-      pendingImageCount: 1,
-      expectedKey: "current:user",
-    },
-  ])(
-    "captures pending text/images and exact ingress identity (persisted=$persisted, skip=$skip, images=$pendingImageCount)",
-    async ({ persisted, skip, pendingPrompt, pendingImageCount, expectedKey }) => {
-      const fixture = createFixture({ pendingPrompt, pendingImageCount });
-      const { activeSession } = fixture.input.prepared.sessionRuntime.agentSession;
-      const currentUser = {
-        role: "user" as const,
-        content: pendingPrompt,
-        timestamp: 1,
-        idempotencyKey: "current:user",
-      };
-      const recorder = createUserTurnTranscriptRecorder({
-        message: { ...currentUser, idempotencyKey: "draft:user" },
-        target: async () => undefined,
-      });
-      if (persisted) {
-        recorder.markRuntimePersisted(currentUser);
-      }
-      fixture.input.attempt.userTurnTranscriptRecorder = recorder;
-      fixture.input.attempt.skipPreparedUserTurnMessage = skip;
-      const budgets: CompactionRequestBudget[] = [];
-      fixture.input.attempt.onCompactionRequestBudget = (budget) => {
-        if (budget) {
-          budgets.push(budget);
-        }
-      };
-      const tool = {
-        name: "read",
-        label: "Read",
-        description: "Read a file",
-        parameters: Type.Object({ path: Type.String() }),
-        execute: async () => ({ content: [], details: {} }),
-      };
-      activeSession.agent.state.tools = [tool];
-      let compacting = false;
-      Object.defineProperty(activeSession, "isCompacting", { get: () => compacting });
-      mocks.preparePromptPreflight.mockImplementation(async (input: PromptPreflightCall) => {
-        expect(budgets).toHaveLength(1);
-        expect(budgets[0]).toMatchObject({ contextWindow: 32_000, reserveTokens: 77 });
-        expect(budgets[0]?.pendingTokens).toBeGreaterThan(0);
-        expect(budgets[0]?.pendingUserIdempotencyKey).toBe(expectedKey);
-        return input.state;
-      });
-      mocks.submitPrompt.mockImplementation(async (submission: PromptSubmissionCall) => {
-        expect(submission.compactionRequestBudget).toBe(budgets[0]);
-        const context = {
-          systemPrompt: "Current foreground context. ".repeat(200),
-          messages: [],
-          tools: [{ ...tool, description: "Complete schema guidance. ".repeat(100) }],
-        };
-        submission.prepareRequestTokenPressure!(context);
-        expect(budgets).toHaveLength(2);
-        expect(budgets[1]).toMatchObject({
-          contextWindow: 32_000,
-          reserveTokens: 77,
-          pendingTokens: 0,
-        });
-        expect(budgets[1]?.fixedTokens).toBeGreaterThan(budgets[0]?.fixedTokens ?? 0);
-        expect(budgets[1]?.pendingUserIdempotencyKey).toBeUndefined();
-        compacting = true;
-        submission.prepareRequestTokenPressure!({
-          systemPrompt: "Separate summarizer",
-          messages: [],
-          tools: [],
-        });
-        expect(budgets).toHaveLength(2);
-        compacting = false;
-      });
-
-      await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
-
-      expect(mocks.handlePromptError.mock.calls.map(([input]) => input.error)).toEqual([]);
-      expect(fixture.readState().promptError).toBeNull();
+      accounting.close();
+      const controller = new AbortController();
+      const next = state.beginAttempt(controller.signal);
+      accounting.onCompactionRequestBudget(undefined, read);
+      controller.abort();
+      next.onCompactionRequestBudget(undefined, read);
+      expect(state.readOverflowSystemPrompt).toBeUndefined();
     },
   );
 
@@ -699,7 +506,9 @@ describe("runEmbeddedAttemptPromptPhase", () => {
       expect(mocks.submitPrompt).not.toHaveBeenCalled();
       expect(mocks.handlePromptError).toHaveBeenCalledWith(
         expect.objectContaining({
-          error: expect.objectContaining({ message: "admitted run authority is no longer active" }),
+          error: expect.objectContaining({
+            message: "This agent run is no longer active. Start a new turn to retry.",
+          }),
         }),
       );
     } finally {
@@ -733,7 +542,6 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     runtime.sessionManager = sessionManager;
     runtime.sessionPromptState = state;
     runtime.toolResultPromptProjectionState = state.toolResults;
-    runtime.transcriptPolicy.inHistorySystemUpdates = true;
     const submit = expectDefined(
       mocks.submitPrompt.getMockImplementation(),
       "prompt submission fixture",
@@ -767,6 +575,29 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     ]);
   });
 
+  it("withholds llm_input and model submission when the notice handoff fails", async () => {
+    const { input, promptState } = createFixture();
+    const { observeEmbeddedAttemptPrompt } = await vi.importActual<
+      typeof import("./attempt-prompt-support.js")
+    >("./attempt-prompt-support.js");
+    mocks.observePrompt.mockImplementationOnce(observeEmbeddedAttemptPrompt);
+    const reader = vi.fn();
+    input.prepared.sessionRuntime.agentSession.hookRunner = createHookRunner(
+      createMockPluginRegistry([{ hookName: "llm_input", handler: reader }]),
+    );
+    const failure = new Error("Notice inbox is busy");
+    await withScheduledNoticePrompt(
+      input.attempt.runId,
+      () => Promise.reject(failure),
+      () => runEmbeddedAttemptPromptPhase(input, promptState),
+    );
+    expect(mocks.handlePromptError).toHaveBeenCalledWith(
+      expect.objectContaining({ error: failure }),
+    );
+    expect(reader).not.toHaveBeenCalled();
+    expect(mocks.submitPrompt).not.toHaveBeenCalled();
+  });
+
   it("honors a tool-policy failure published during prompt assembly", async () => {
     const fixture = createFixture();
     const failure = new Error("explicit tool allowlist is empty");
@@ -783,6 +614,7 @@ describe("runEmbeddedAttemptPromptPhase", () => {
     expect(fixture.readState().promptError).toBe(failure);
     expect(fixture.readState().promptErrorSource).toBe("precheck");
     expect(mocks.submitPrompt).not.toHaveBeenCalled();
+    expect(mocks.beforeAgentRun).not.toHaveBeenCalled();
   });
 
   it("reads yield state after submission fails and publishes abort state before recovery", async () => {
@@ -870,6 +702,20 @@ describe("runEmbeddedAttemptPromptPhase", () => {
 
     expect(fixture.readState().promptError).toBe(providerError);
     expect(fixture.readState().promptErrorSource).toBe("prompt");
+  });
+
+  it("surfaces a plugin denial even when the transport consumes the error", async () => {
+    const fixture = createFixture();
+    const { runId } = fixture.input.attempt;
+    onTestFinished(() => clearProviderPromptState(runId));
+    const denial = new AgentHarnessModelRequestPolicyError();
+    mocks.submitPrompt.mockImplementationOnce(async () => {
+      getProviderPromptState(runId).policyDenial = denial;
+    });
+
+    await runEmbeddedAttemptPromptPhase(fixture.input, fixture.promptState);
+
+    expect(fixture.readState().promptError).toBe(denial);
   });
 
   it("records a prompt assembly failure before context preparation", async () => {

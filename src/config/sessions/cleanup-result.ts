@@ -31,6 +31,7 @@ export type SessionCleanupSummary = {
 
 export type SessionsCleanupFailure = {
   target: SessionStoreTarget;
+  summary?: SessionCleanupSummary;
   message: string;
   lifecycleCommitted: boolean;
 };
@@ -59,6 +60,7 @@ export class SessionsCleanupFailureError extends Error {
 
 type SessionsCleanupPartialErrorDetail = {
   failingAgentId: string;
+  summary?: SessionCleanupSummary;
   failingStorePath: string;
   message: string;
   lifecycleCommitted: boolean;
@@ -80,21 +82,21 @@ export type SessionsCleanupResult =
   | (SessionsCleanupAggregateResult & { partialError?: never })
   | SessionsCleanupPartialResult;
 
+function serializeSummary(summary: SessionCleanupSummary): SessionCleanupSummary {
+  const { path } = resolveSqliteTargetFromSessionStorePath(summary.storePath, {
+    agentId: summary.agentId,
+  });
+  return { ...summary, storePath: path };
+}
+
 export function serializeSessionCleanupResult(params: {
   mode: ResolvedSessionMaintenanceConfig["mode"];
   dryRun: boolean;
   summaries: SessionCleanupSummary[];
   failure?: SessionsCleanupFailure;
 }): SessionsCleanupResult {
-  const summaries = params.summaries.map((summary) => ({
-    ...summary,
-    storePath: resolveSqliteTargetFromSessionStorePath(summary.storePath, {
-      agentId: summary.agentId,
-    }).path,
-  }));
+  const summaries = params.summaries.map(serializeSummary);
   const [summary] = summaries;
-  // A partial failure exists only after another store completed, so it always
-  // uses the aggregate shape and never fabricates a scalar store summary.
   if (summary && summaries.length === 1 && !params.failure) {
     return summary;
   }
@@ -107,6 +109,9 @@ export function serializeSessionCleanupResult(params: {
       ? {
           partialError: {
             failingAgentId: params.failure.target.agentId,
+            ...(params.failure.summary
+              ? { summary: serializeSummary(params.failure.summary) }
+              : {}),
             failingStorePath: resolveSqliteTargetFromSessionStorePath(
               params.failure.target.storePath,
               { agentId: params.failure.target.agentId },
@@ -157,6 +162,8 @@ export function isSessionsCleanupPartialResult(
     typeof value.dryRun === "boolean" &&
     Array.isArray(value.stores) &&
     value.stores.every(isSessionCleanupSummary) &&
+    (value.partialError.summary === undefined ||
+      isSessionCleanupSummary(value.partialError.summary)) &&
     typeof value.partialError.failingAgentId === "string" &&
     typeof value.partialError.failingStorePath === "string" &&
     typeof value.partialError.message === "string" &&

@@ -38,10 +38,7 @@ const placement: NewSessionPreference = {
 const preference = (choice: NewSessionPreference, browser = choice) => ({ choice, browser });
 it.each([
   preference(placement),
-  preference(
-    { ...placement, cyberAccessProgram: "standard", daybreakAccessProgram: "daybreak_red" },
-    placement,
-  ),
+  preference({ ...placement, cyberAccessProgram: "standard" }, placement),
   preference(
     {
       remoteProject: {
@@ -75,6 +72,17 @@ it.each([
   expect(load()).toBeNull();
   replace({ folder: "/gateway" });
   expect(load()).toEqual({ folder: "/gateway" });
+});
+
+it("ignores the retired remembered color in stored identity preferences", () => {
+  expect(
+    decode({
+      "new-session.v1:main": {
+        cyberAccessProgram: "standard",
+        daybreakAccessProgram: "daybreak_red",
+      },
+    }),
+  ).toEqual({ main: { cyberAccessProgram: "standard" } });
 });
 
 it("keeps a legacy cloud source after unavailable Git clears the stored worktree flag", () => {
@@ -144,6 +152,8 @@ it("preserves cleared placement fields without taking over model defaults or one
       agentId: "Main",
       selection: {
         ...selection,
+        where: { kind: "device", id: "ssh:Cedar" },
+        worktree: true,
         worktreeName: "foreground-task",
         model: "do-not-restore",
         thinkingLevel: "high",

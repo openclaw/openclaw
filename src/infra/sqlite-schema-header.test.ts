@@ -5,8 +5,7 @@ import { Duplex } from "node:stream";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   fixtureReceiptClientSource,
-  openFixtureReceiptChannel,
-  type FixtureReceiptChannel,
+  useFixtureReceipts,
 } from "../../test/helpers/fixture-receipts.js";
 import { withinTest } from "../../test/helpers/promise.js";
 import { createHotSqliteRollbackJournal } from "../../test/helpers/sqlite-hot-journal.js";
@@ -34,13 +33,7 @@ const dirs = useAutoCleanupTempDirTracker((cleanup) =>
   }),
 );
 
-let receipts: FixtureReceiptChannel;
-beforeAll(async () => {
-  receipts = await openFixtureReceiptChannel();
-});
-afterAll(async () => {
-  await receipts?.close();
-});
+const getReceipts = useFixtureReceipts(beforeAll, afterAll, "if-opened");
 
 function runSqliteChild(pathname: string, source: string) {
   return spawnSync(process.execPath, ["--input-type=module", "-e", source, pathname], {
@@ -68,7 +61,7 @@ describe("schema-header native reader lifetime", () => {
     const pathname = path.join(root, "source.sqlite");
     const writer = new (requireNodeSqlite().DatabaseSync)(pathname);
     writer.exec(
-      "CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT); INSERT INTO schema_meta VALUES('primary','committed'); PRAGMA user_version=7;",
+      "CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT, role TEXT, schema_version INTEGER, agent_id TEXT); INSERT INTO schema_meta VALUES('primary','committed','agent',7,'main'); PRAGMA user_version=7;",
     );
     writer.exec(
       "BEGIN IMMEDIATE; PRAGMA user_version=8; UPDATE schema_meta SET app_version='uncommitted';",
@@ -109,8 +102,8 @@ describe("schema-header native reader lifetime", () => {
       const pathname = path.join(root, "source.sqlite");
       const database = new (requireNodeSqlite().DatabaseSync)(pathname);
       database.exec(`
-      CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT);
-      INSERT INTO schema_meta VALUES('primary','committed');
+      CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT, role TEXT, schema_version INTEGER, agent_id TEXT);
+      INSERT INTO schema_meta VALUES('primary','committed','agent',7,'main');
       PRAGMA user_version=7;
     `);
       database.close();
@@ -140,7 +133,7 @@ describe("schema-header native reader lifetime", () => {
       const writer = new (requireNodeSqlite().DatabaseSync)(writerPath);
       try {
         writer.exec(
-          "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT); INSERT INTO schema_meta VALUES('primary','from-wal'); PRAGMA user_version=9;",
+          "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE schema_meta(meta_key TEXT PRIMARY KEY, app_version TEXT, role TEXT, schema_version INTEGER, agent_id TEXT); INSERT INTO schema_meta VALUES('primary','from-wal','agent',9,'main'); PRAGMA user_version=9;",
         );
         fs.copyFileSync(writerPath, pathname);
         fs.copyFileSync(writerPath + "-wal", pathname + "-wal");
@@ -159,8 +152,6 @@ describe("schema-header native reader lifetime", () => {
         userVersion: 9,
         writerAppVersion: "from-wal",
       });
-      // Complete quiescent families keep the existing native SHM coordination;
-      // an absent SHM must not be created beside the source.
       expect(fs.readdirSync(root).toSorted()).toEqual(
         [
           "source.sqlite",
@@ -194,12 +185,10 @@ describe("schema-header native reader lifetime", () => {
         INSERT INTO schema_meta VALUES('primary','writer-7','agent','owner-7',7);
         PRAGMA user_version=7;
       `);
-      const receiptRelay = `${fixtureReceiptClientSource(receipts.endpoint)}
+      const receiptRelay = `${fixtureReceiptClientSource(getReceipts().endpoint)}
         import { parentPort } from "node:worker_threads";
         parentPort.on("message", (phase) => sendReceipt(${JSON.stringify(root)}, phase));
       `;
-      // Faults and native pauses are installed in the actual child, not a
-      // production injection seam. The parent never opens a diagnostic source FD.
       fs.writeFileSync(
         preload,
         `
@@ -310,14 +299,13 @@ describe("schema-header native reader lifetime", () => {
           assertPhase,
         );
         return withinTest(
-          Promise.race([receipts.waitFor(root, phase), settledBeforeReceipt]),
+          Promise.race([getReceipts().waitFor(root, phase), settledBeforeReceipt]),
           signal,
         );
       };
       try {
         await waitForPhase("read");
         const readerPid = Number(fs.readFileSync(marker("reader-pid"), "utf8"));
-        // New version and ownership facts commit between the child's metadata queries.
         writer.exec(
           "BEGIN IMMEDIATE; PRAGMA user_version=8; UPDATE schema_meta SET app_version='writer-8', agent_id='owner-8', schema_version=8; COMMIT;",
         );
@@ -340,7 +328,11 @@ describe("schema-header native reader lifetime", () => {
             await expect(operation).resolves.toEqual({
               version: 7,
               ...(reader !== "agent-shape" ? { writerAppVersion: "writer-7" } : {}),
-              agentSchemaMeta: { role: "agent", agentId: "owner-7", schemaVersion: 7 },
+              agentSchemaMeta: {
+                role: "agent",
+                agentId: "owner-7",
+                schemaVersion: 7,
+              },
             });
           }
         }

@@ -22,14 +22,27 @@ import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { runtimeProcessEntrypoints } from "../infra/runtime-process-entrypoints.js";
 import { captureRuntimeWorkerSource } from "../infra/runtime-worker-generation.js";
 import { resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { withSessionColdBackupCustody } from "../infra/session-cold-backup-custody.js";
 import type { SqliteSnapshotValidator } from "../infra/sqlite-snapshot.types.js";
 import { resolveDefaultSecretProviderAlias } from "../secrets/ref-contract.js";
+import {
+  PostgresRetirementDeferredError,
+  pruneOrphanedPostgresCaptures,
+  verifyPostgresCaptureOnConnection,
+} from "./database-backup-core.worker.js";
 import type { BackupTask, Capture, Restore } from "./database-backup.operations.js";
 import type { PostgresExportEnvelope } from "./export-envelope.js";
 import type { GitBackupIdentity, GitBackupManifest } from "./git-backup-codec.js";
-export { captureDatabaseArtifact, assertDatabaseArtifact } from "./database-backup-core.worker.js";
-export { verifyMatchedPostgresBackup } from "./database-backup.operations.js";
-export { readBackupEngine, readBackupEngineImage };
+export {
+  captureDatabaseArtifact,
+  assertDatabaseArtifact,
+  syncPostgresCaptureParent,
+} from "./database-backup-core.worker.js";
+export {
+  inspectPostgresUpgrade,
+  verifyMatchedPostgresBackup,
+} from "./database-backup.operations.js";
+export { PostgresRetirementDeferredError, readBackupEngine, readBackupEngineImage };
 export type { BackupEngine };
 
 const offlineBackup = new AsyncLocalStorage<{
@@ -47,10 +60,8 @@ export async function runOfflineDatabaseBackup<T>(
         configSourcePath?: string;
         mapIncludePath?: (absolutePath: string) => string;
         env?: NodeJS.ProcessEnv;
-        /** Replaces only the captured `database.postgres.connection` with this env var for this run. */
         postgresConnectionEnv?: string;
       },
-  /** Archive capture reads a running owner's stores through per-store snapshots. */
   options?: { online?: true },
 ): Promise<T> {
   const existing = offlineBackup.getStore();
@@ -79,8 +90,6 @@ export async function runOfflineDatabaseBackup<T>(
     method: "backup.create",
     params: {},
     target: sourcePath,
-    // Captures only read the live stores: each PostgreSQL store exports from one
-    // repeatable-read snapshot, like the live SQLite snapshots of the same archive.
     onForeignOwner:
       captured && options?.online
         ? async ({ assertCurrent }) => runScoped(captured.config, captured.selection, assertCurrent)
@@ -117,7 +126,6 @@ export async function runOfflineDatabaseBackup<T>(
               ...config.database,
               postgres: {
                 ...config.database?.postgres,
-                // The captured config owns its env provider alias and allowlist.
                 connection: {
                   source: "env",
                   provider: resolveDefaultSecretProviderAlias(config, "env"),
@@ -137,7 +145,6 @@ export async function runOfflineDatabaseBackup<T>(
 
 async function runBackupTask<T>(task: BackupTask, assertCurrent: () => void): Promise<T> {
   assertCurrent();
-  // This one-shot worker is joined before publication; it never survives a runtime swap.
   const { WorkerTaskPool } = await import("../infra/worker-task-pool.js");
   const source = captureRuntimeWorkerSource(
     resolveRuntimeWorkerUrl(runtimeProcessEntrypoints.databaseBackup),
@@ -170,13 +177,13 @@ export function capturePostgresBackup(
     );
   }
   const { assertCurrent, ...input } = params;
-  return runBackupTask<PostgresExportEnvelope>(
-    { operation: "capture", params: input },
-    assertCurrent,
-  );
+  const capture = () =>
+    runBackupTask<PostgresExportEnvelope>({ operation: "capture", params: input }, assertCurrent);
+  return input.profile === "user-backup" && !input.carrier
+    ? withSessionColdBackupCustody(capture)
+    : capture();
 }
 
-/** Preserve the exact store and validate its captured rows before a migration can rewrite them. */
 export async function createVerifiedDatabaseMigrationBackup(params: {
   sourcePath: string;
   targetPath: string;
@@ -202,8 +209,6 @@ export async function createVerifiedDatabaseMigrationBackup(params: {
     config: params.config,
     assertCurrent: params.assertCurrent,
   });
-  // The exact export is a verified portable SQLite image, not the local PG anchor.
-  // Validate those captured rows rather than infer their contents from live fingerprints.
   using database = openNodeSqliteDatabase(path.join(params.targetPath, "database.sqlite"), {
     readOnly: true,
   });
@@ -222,6 +227,12 @@ export async function captureGitPostgresBackup(params: {
   if ((params.physicalEngine ?? readBackupEngine(params.snapshotPath).engine) !== "postgres") {
     return undefined;
   }
+  const { captureRuntimeConfigAsyncReader } = await import("../config/config.js");
+  const capturedConfig = await captureRuntimeConfigAsyncReader({
+    observe: false,
+    skipPluginValidation: true,
+  })();
+  const selection = await resolveDatabaseEngineSelection(capturedConfig);
   await fs.mkdir(params.outputPath, { mode: 0o700 });
   const exported = await runOfflineDatabaseBackup(
     params.snapshotPath,
@@ -234,6 +245,8 @@ export async function captureGitPostgresBackup(params: {
         assertCurrent,
         ...(params.excludeSecrets ? { gitIdentity: params.identity } : {}),
       }),
+    { config: capturedConfig, selection },
+    { online: true },
   );
   const { gitBackupRedaction } = await import("./git-backup-sanitizer.js");
   const redaction = gitBackupRedaction(
@@ -262,7 +275,6 @@ export function discardPostgresRestores(config: OpenClawConfig, namespaces: stri
   return runBackupTask<void>({ operation: "discard", params: { config, namespaces } }, () => {});
 }
 
-/** Drop the server copies of schema captures before their owner removes the directories. */
 export async function discardPostgresSchemaCaptures(
   config: OpenClawConfig,
   directories: readonly string[],
@@ -288,19 +300,48 @@ export function preparePostgresRestore({ assertCurrent, ...params }: Restore) {
   >({ operation: "restore", params }, assertCurrent);
 }
 
-/** Drop this store's marked schema captures whose directory under the prefix was removed. */
-export function prunePostgresSchemaCaptures(
-  sourcePath: string,
+export async function verifyPostgresCaptureRows(
   config: OpenClawConfig,
-  directoryPrefix: string,
+  manifest: PostgresExportEnvelope,
+  signal?: AbortSignal,
 ) {
-  return runBackupTask<string[]>(
-    { operation: "prune", params: { sourcePath, config, directoryPrefix } },
-    () => {},
+  signal?.throwIfAborted();
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  await withDatabasePortConnection(
+    config,
+    (db) => verifyPostgresCaptureOnConnection(db, manifest, config, signal),
+    undefined,
+    {
+      signal,
+      onSingleConnection() {
+        throw new PostgresRetirementDeferredError();
+      },
+    },
   );
 }
 
-/** Resolve physical family identity through the same provider admission as capture. */
+export async function prunePostgresSchemaCaptures(
+  config: OpenClawConfig,
+  params: Parameters<typeof pruneOrphanedPostgresCaptures>[1],
+) {
+  const { withDatabasePortConnection } = await import("../infra/database-engine/port-provider.js");
+  const commitAbort = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, commitAbort.signal])
+    : commitAbort.signal;
+  return withDatabasePortConnection(
+    config,
+    (client, reserveControl) =>
+      pruneOrphanedPostgresCaptures(
+        client,
+        { ...params, signal },
+        { config, reserveControl, commitAbort },
+      ),
+    undefined,
+    { signal, deferControl: true },
+  );
+}
+
 export function readPostgresBackupFamily(sourcePath: string, config: OpenClawConfig) {
   return runBackupTask<string>({ operation: "family", params: { sourcePath, config } }, () => {});
 }
@@ -312,6 +353,35 @@ export function fingerprintPostgresBackup(
 ) {
   return runBackupTask<string>(
     { operation: "fingerprint", params: { sourcePath, config, pluginOwners } },
+    () => {},
+  );
+}
+
+export function preflightPostgresUpgrade(sourcePaths: string[], config: OpenClawConfig) {
+  return runBackupTask<void>(
+    { operation: "preflight-upgrade", params: { sourcePaths, config } },
+    () => {},
+  );
+}
+
+export function clonePostgresUpgrade(
+  sourcePath: string,
+  anchorPath: string,
+  config: OpenClawConfig,
+) {
+  return runBackupTask<{ namespace: string }>(
+    { operation: "clone-upgrade", params: { sourcePath, anchorPath, config } },
+    () => {},
+  );
+}
+
+export function retirePostgresUpgrade(
+  anchorPath: string,
+  config: OpenClawConfig,
+  activeAnchors: string[],
+) {
+  return runBackupTask<void>(
+    { operation: "retire-upgrade", params: { anchorPath, config, activeAnchors } },
     () => {},
   );
 }

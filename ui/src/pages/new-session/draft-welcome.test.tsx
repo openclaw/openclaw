@@ -13,12 +13,19 @@ function row(id: string, label: string, time: number, agent = "main"): GatewaySe
 
 function roster(rows: GatewaySessionRow[], revision = 1) {
   const listeners = new Set<() => void>();
+  const listSnapshot = () => ({
+    result: sessionsResult(rows, revision),
+    loading: false,
+    error: null,
+    agentId: null,
+  });
   return {
-    state: { result: sessionsResult(rows, revision) },
+    listSnapshot,
     listeners,
-    subscribe(notify: () => void) {
-      listeners.add(notify);
-      return () => listeners.delete(notify);
+    subscribeList(_scope: unknown, notify: (snapshot: ReturnType<typeof listSnapshot>) => void) {
+      const update = () => notify(listSnapshot());
+      listeners.add(update);
+      return () => listeners.delete(update);
     },
     publish: () => listeners.forEach((notify) => notify()),
   };
@@ -76,15 +83,24 @@ it("prepares recents only for their owner and scope, parks display facts, and re
   expect(rosterReads).toBeGreaterThan(0);
   expect(recentName()).toBe("Moved newest");
   expect(view.container.textContent).toContain("Changed while hidden");
+  const recent = view.container.querySelector<HTMLButtonElement>(".agent-chat__recent")!;
+  recent.focus();
   oldest.label = "Visible newest";
   first.publish();
   flush();
   expect(recentName()).toBe("Visible newest");
+  expect(document.activeElement).toBe(recent);
+  oldest.sessionId = "replacement-session";
+  first.publish();
+  flush();
+  expect(recentName()).toBe("Visible newest");
+  expect(recent.isConnected).toBe(false);
 
   const second = roster([row("recent", "Other agent", 1, "other")], 2);
   owner = second;
   refresh({ sessionKey: "agent:other:main" });
   await waitForSolid(() => expect(recentName()).toBe("Other agent"));
+  expect(recent.isConnected).toBe(false);
   expect(first.listeners.size).toBe(0);
   expect(second.listeners.size).toBe(1);
   rosterReads = 0;

@@ -4,25 +4,31 @@ import { DatabaseSync } from "node:sqlite";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, test, vi } from "vitest";
 import type { SessionsCompanionStateResult } from "../../packages/gateway-protocol/src/index.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { resolveAgentWorkspaceDir } from "../agents/agent-scope.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { AgentHarnessSessionCleanupError } from "../agents/harness/errors.js";
 import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../agents/prepared-model-runtime.test-support.js";
 import {
+  resolveDefaultSessionStorePath,
+  resolveSessionStorePathCore,
+} from "../config/sessions/paths.js";
+import {
   loadSessionEntry,
   loadTranscriptEvents,
   replaceSessionEntrySync,
+  upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import * as sessionArchiveStore from "../config/sessions/session-accessor.sqlite-archive-store.js";
 import * as sessionArchive from "../config/sessions/session-accessor.sqlite-archive.js";
+import * as sqliteScope from "../config/sessions/session-accessor.sqlite-scope.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
+import { resolveDeletedSessionStateKey } from "../config/sessions/session-deleted-state-key.js";
+import * as deletedSessionState from "../config/sessions/session-deleted-state.js";
 import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
+import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import * as operationAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
 import {
@@ -35,8 +41,8 @@ import * as stateDb from "../state/openclaw-state-db.js";
 import * as repositoryWorkspaces from "../state/session-repository-workspaces.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
 import { disposeSessionReadContexts } from "./server-methods/sessions-read-cache.test-support.js";
+import { runGatewaySessionStartupMaintenance } from "./server-startup-session-migration.js";
 import { loadGatewayWorkerEnvironmentStartupState } from "./server-worker-environment-startup.js";
-import { defaultSessionCompanionContextReader } from "./session-companion-context.js";
 import {
   companionRuntimeConfig,
   observeCompanionCleanup,
@@ -44,9 +50,11 @@ import {
 } from "./session-companion-runtime.test-support.js";
 import { createSessionCompanion, type SessionCompanionService } from "./session-companion.js";
 import { writeSessionStore } from "./test-helpers.js";
+import { getGatewayTestHoistedState, testState } from "./test-helpers.runtime-state.js";
 import {
   directSessionReq,
   getGatewayConfigModule,
+  seedLinearSessionTranscript,
   sessionStoreEntry,
   setupGatewaySessionsHandlerTestHarness,
 } from "./test/server-sessions.test-helpers.js";
@@ -62,8 +70,6 @@ vi.mock("../agents/embedded-agent-runner/run-loop.js", () => ({
 
 function afterSessionStateMaterialization(after: () => void | Promise<void>) {
   const materialize = sessionArchive.materializeSessionStateDeletePlans;
-  // Earlier files can load the owner in this non-isolated shard. Observe its
-  // real export instead of replacing a module after that owner has captured it.
   vi.spyOn(sessionArchive, "materializeSessionStateDeletePlans").mockImplementation(
     async (...args) => {
       const result = await materialize(...args);
@@ -155,6 +161,371 @@ test.each(["sessions.reset", "sessions.delete"] as const)(
     }
   },
 );
+
+test("permanent purge removes indexed history without deleting a same-key successor", async () => {
+  const { sessionKey, sessionId, storePath } = await createStoredSession();
+  const query = "PurgeIndexNeedle";
+  await seedLinearSessionTranscript({ sessionKey, sessionId, storePath, contents: [query] });
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Purge fixture has no physical agent database");
+  }
+  using database = new DatabaseSync(databasePath, { readOnly: true });
+  const matches = database.prepare(
+    "SELECT session_id FROM session_transcript_fts WHERE session_id = ? AND session_transcript_fts MATCH ?",
+  );
+  const search = () => directSessionReq("sessions.search", { query, sessionKeys: [sessionKey] });
+  expect(matches.all(sessionId, query)).toEqual([{ session_id: sessionId }]);
+  expect(await search()).toMatchObject({
+    ok: true,
+    payload: { results: [{ sessionKey, sessionId }] },
+  });
+  const params = { key: sessionKey, purge: true, expectedSessionId: sessionId };
+  for (const rejected of [
+    { key: sessionKey, purge: true },
+    { ...params, expectedSessionId: null },
+    { ...params, expectedSessionId: "replaced-session" },
+    { ...params, deleteTranscript: false },
+    { ...params, deleteTranscript: true },
+  ]) {
+    expect(await directSessionReq("sessions.delete", rejected)).toMatchObject({ ok: false });
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
+  }
+  const response = await directSessionReq("sessions.delete", params);
+  expect(response).toMatchObject({
+    ok: true,
+    payload: { deleted: true, archived: [], purgeStatus: "purged" },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(matches.all(sessionId, query)).toEqual([]);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: true,
+    payload: { deleted: false, archived: [], purgeStatus: "already-absent" },
+  });
+  const successor = sessionStoreEntry("successor-generation");
+  replaceSessionEntrySync({ sessionKey, storePath }, successor);
+  expect(await directSessionReq("sessions.delete", params)).toMatchObject({
+    ok: false,
+    error: { details: { reason: "session-changed" } },
+  });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(successor.sessionId);
+});
+
+async function createLongStoredSession(stored?: Awaited<ReturnType<typeof createStoredSession>>) {
+  const { sessionKey, sessionId, storePath } = stored ?? (await createStoredSession());
+  const query = "LongPurgeNeedle";
+  await replaceTranscriptEvents({ sessionKey, sessionId, storePath }, [
+    { type: "session", id: sessionId },
+    ...Array.from({ length: 1_500 }, (_, index) => ({
+      type: "message" as const,
+      id: `event-${index}`,
+      parentId: index === 0 ? null : `event-${index - 1}`,
+      message: { role: "user", content: `${query} ${index}`, timestamp: index + 1 },
+    })),
+  ]);
+  const databasePath = resolveSqliteTargetFromSessionStorePath(storePath, { agentId: "main" }).path;
+  if (!databasePath) {
+    throw new Error("Long purge fixture has no physical agent database");
+  }
+  await waitForSessionTranscriptIndexReconcile({ agentId: "main", path: databasePath });
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  cleanups.push(() => database.close());
+  const tables = database
+    .prepare(
+      `SELECT m.name AS name FROM sqlite_schema m JOIN pragma_table_info(m.name) c
+       WHERE m.type = 'table' AND c.name = 'session_id' AND m.sql NOT LIKE 'CREATE VIRTUAL%'`,
+    )
+    .all()
+    .map(({ name }) => String(name));
+  const remaining = () =>
+    Object.fromEntries(
+      tables.flatMap((name) => {
+        const count = Number(
+          database
+            .prepare(`SELECT count(*) AS count FROM "${name}" WHERE session_id = ?`)
+            .get(sessionId)?.count,
+        );
+        return count > 0 ? [[name, count]] : [];
+      }),
+    );
+  const hiddenNodes = () =>
+    database
+      .prepare("SELECT session_key FROM session_nodes WHERE session_key LIKE ?")
+      .all("%:deleted-state:%");
+  expect(remaining()).toMatchObject({
+    session_transcript_fts_rows: 1_500,
+    session_transcript_active_events: 1_500,
+    transcript_events: 1_501,
+  });
+  const purge = (expectedSessionId = sessionId) =>
+    directSessionReq("sessions.delete", { key: sessionKey, purge: true, expectedSessionId });
+  const search = () => directSessionReq("sessions.search", { query });
+  return {
+    databasePath,
+    hiddenNodes,
+    purge,
+    remaining,
+    search,
+    sessionId,
+    sessionKey,
+    storePath,
+  };
+}
+
+test("permanent purge of a long chat saves other chats before every row is gone", async () => {
+  const { hiddenNodes, purge, remaining, storePath } = await createLongStoredSession();
+  const remainingRows = () => Object.values(remaining()).reduce((sum, count) => sum + count, 0);
+  const initialRows = remainingRows();
+  const purging = purge();
+  const observed: number[] = [];
+  let settled: boolean;
+  do {
+    const saving = upsertSessionEntryCore(
+      { sessionKey: "agent:main:neighbor", storePath },
+      { sessionId: "neighbor", updatedAt: observed.length + 1 },
+    );
+    settled = await Promise.race([purging.then(() => true), saving.then(() => false)]);
+    await saving;
+    observed.push(remainingRows());
+  } while (!settled);
+  expect(await purging).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(observed.some((count) => count > 0 && count < initialRows)).toBe(true);
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
+test("slow writes do not shrink the removal of a long chat to single rows", async () => {
+  const { purge, remaining } = await createLongStoredSession();
+  const write = sqliteScope.runExclusiveSqliteSessionWrite;
+  let batches = 0;
+  vi.spyOn(sqliteScope, "runExclusiveSqliteSessionWrite").mockImplementation(async (...args) => {
+    const result = await write(...args);
+    if (args[2] !== "session.deleted-state.sweep") {
+      return result;
+    }
+    batches += 1;
+    return Object.assign({}, result, { elapsedMs: 1_000 });
+  });
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(remaining()).toEqual({});
+  expect(batches).toBeGreaterThan(1);
+  expect(batches).toBeLessThan(50);
+});
+
+test("deleting a long archived chat replies before its history is gone", async () => {
+  const { hiddenNodes, remaining, sessionId, sessionKey, storePath } =
+    await createLongStoredSession();
+  expect(
+    await directSessionReq("sessions.patch", {
+      key: sessionKey,
+      archived: true,
+      expectedSessionId: sessionId,
+    }),
+  ).toMatchObject({ ok: true });
+  const finish = deletedSessionState.finishDeletedSessionState;
+  const started = Promise.withResolvers<void>();
+  let cleanup: ReturnType<typeof finish> | undefined;
+  vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockImplementationOnce((...args) => {
+    cleanup = started.promise.then(() => finish(...args));
+    return cleanup;
+  });
+
+  expect(
+    await directSessionReq("sessions.delete", {
+      key: sessionKey,
+      archivedOnly: true,
+      deleteTranscript: true,
+    }),
+  ).toMatchObject({ ok: true, payload: { deleted: true } });
+  expect(loadSessionEntry({ sessionKey, storePath })).toBeUndefined();
+  expect(remaining().transcript_events).toBe(1_501);
+  await expect(
+    upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 1 }),
+  ).rejects.toThrow("history is still being removed");
+
+  started.resolve();
+  await cleanup;
+  expect(remaining()).toEqual({ session_transcript_archives: 1 });
+  expect(hiddenNodes()).toEqual([]);
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
+  expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(sessionId);
+});
+
+test.each(["absent", "replaced"] as const)(
+  "repeating an interrupted purge removes the rest of a long chat when its key is %s",
+  async (state) => {
+    const { hiddenNodes, purge, remaining, sessionKey, storePath } =
+      await createLongStoredSession();
+    vi.spyOn(deletedSessionState, "finishDeletedSessionState")
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("interrupted"));
+    expect(await purge()).toMatchObject({ ok: false });
+    expect(remaining().transcript_events).toBe(1_501);
+    if (state === "replaced") {
+      await upsertSessionEntryCore(
+        { sessionKey, storePath },
+        { sessionId: "replacement", updatedAt: 1 },
+      );
+    }
+
+    expect(await purge()).toMatchObject(
+      state === "absent"
+        ? { ok: true, payload: { purgeStatus: "already-absent" } }
+        : { ok: false, error: { details: { reason: "session-changed" } } },
+    );
+    expect(remaining()).toEqual({});
+    expect(hiddenNodes()).toEqual([]);
+    expect(loadSessionEntry({ sessionKey, storePath })?.sessionId).toBe(
+      state === "absent" ? undefined : "replacement",
+    );
+  },
+);
+
+test("repeating an interrupted purge removes a long history from an earlier session", async () => {
+  const { hiddenNodes, purge, remaining, sessionKey, storePath } = await createLongStoredSession();
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId: "current", updatedAt: 1 });
+  vi.spyOn(deletedSessionState, "finishDeletedSessionState").mockImplementation(
+    async (_options, params) => {
+      if (params?.sessionId) {
+        throw new Error("interrupted");
+      }
+      return false;
+    },
+  );
+  expect(await purge("current")).toMatchObject({ ok: false });
+  expect(remaining().transcript_events).toBe(1_501);
+
+  vi.restoreAllMocks();
+  expect(await purge("current")).toMatchObject({
+    ok: true,
+    payload: { purgeStatus: "already-absent" },
+  });
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
+test("repeating an interrupted purge finishes in the store that held the long chat", async () => {
+  const { dir } = await createSessionStoreDir();
+  const configured = path.join(dir, "agents", "{agentId}", "sessions", "sessions.json");
+  testState.sessionStorePath = configured;
+  await writeSessionStore({
+    storePath: configured.replace("{agentId}", "main"),
+    entries: { "agent:main:other": sessionStoreEntry("other") },
+  });
+  const stored = {
+    sessionKey: "agent:main:second-store",
+    sessionId: "second-store-session",
+    storePath: resolveDefaultSessionStorePath("main"),
+  };
+  await upsertSessionEntryCore(stored, sessionStoreEntry(stored.sessionId));
+  const { hiddenNodes, purge, remaining } = await createLongStoredSession(stored);
+  const interrupted = vi
+    .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockImplementation(async (_options, params) => {
+      if (params?.sessionId) {
+        throw new Error("interrupted");
+      }
+      return false;
+    });
+  expect(await purge()).toMatchObject({ ok: false });
+  expect(remaining().transcript_events).toBe(1_501);
+
+  interrupted.mockRestore();
+  expect(await purge()).toMatchObject({
+    ok: true,
+    payload: { purgeStatus: "already-absent" },
+  });
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
+
+test.each([
+  "agent:main:discord:group:family",
+  "agent:main:discord:group:internal-session-effects:deleted-state:family",
+  `agent:main:discord:group:internal-session-effects:deleted-state:${"a".repeat(32)}`,
+])("Gateway startup keeps the saved history of %s", async (sessionKey) => {
+  const saved = await createStoredSession("saved-session", {}, sessionKey);
+  const { sessionId, storePath } = saved;
+  const { databasePath, remaining, search } = await createLongStoredSession(saved);
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, label: "Family" });
+  const history = await loadTranscriptEvents({ sessionKey, sessionId, storePath });
+  expect(history).toHaveLength(1_501);
+  const restart = () =>
+    runGatewaySessionStartupMaintenance({
+      databases: [
+        {
+          database: { agentId: "main", path: databasePath },
+          assertCurrent: () => {},
+          backfillSource: { assertCurrent: () => {}, readCustody: [] },
+        },
+      ],
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+
+  await restart();
+  expect(loadSessionEntry({ sessionKey, storePath })).toMatchObject({ sessionId, label: "Family" });
+  expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
+
+  const found = await search();
+  expect(found.payload).toMatchObject({ results: expect.arrayContaining([expect.anything()]) });
+
+  const rows = remaining();
+  expect(
+    await directSessionReq("sessions.delete", { key: sessionKey, deleteTranscript: false }),
+  ).toMatchObject({ ok: true, payload: { deleted: true } });
+  await restart();
+  expect(remaining()).toEqual(rows);
+  await upsertSessionEntryCore({ sessionKey, storePath }, { sessionId, updatedAt: 2 });
+  expect(await loadTranscriptEvents({ sessionKey, sessionId, storePath })).toEqual(history);
+});
+
+test("purging a long chat keeps a session that already uses its placeholder key", async () => {
+  const { purge, remaining, sessionId, storePath } = await createLongStoredSession();
+  const other = {
+    sessionKey: resolveDeletedSessionStateKey("main", sessionId),
+    sessionId: "other-session",
+    storePath,
+  };
+  await upsertSessionEntryCore(other, sessionStoreEntry(other.sessionId));
+  await replaceTranscriptEvents(other, [{ type: "session", id: other.sessionId }]);
+  const history = await loadTranscriptEvents(other);
+
+  expect(await purge()).toMatchObject({ ok: true, payload: { purgeStatus: "purged" } });
+  expect(remaining()).toEqual({});
+  expect(history).toHaveLength(1);
+  expect(await loadTranscriptEvents(other)).toEqual(history);
+});
+
+test("Gateway startup finishes an interrupted purge of a long chat", async () => {
+  const { databasePath, hiddenNodes, purge, remaining, search } = await createLongStoredSession();
+  const interrupted = vi
+    .spyOn(deletedSessionState, "finishDeletedSessionState")
+    .mockResolvedValueOnce(false)
+    .mockRejectedValueOnce(new Error("interrupted"));
+  expect(await purge()).toMatchObject({
+    ok: false,
+    error: { message: expect.stringContaining("Run the same purge again") },
+  });
+  expect(interrupted).toHaveBeenCalledTimes(2);
+  expect(remaining().transcript_events).toBe(1_501);
+  expect(await search()).toMatchObject({ ok: true, payload: { results: [] } });
+
+  const log = { info: vi.fn(), warn: vi.fn() };
+  await runGatewaySessionStartupMaintenance({
+    databases: [
+      {
+        database: { agentId: "main", path: databasePath },
+        assertCurrent: () => {},
+        backfillSource: { assertCurrent: () => {}, readCustody: [] },
+      },
+    ],
+    log,
+  });
+  expect(log.info).not.toHaveBeenCalled();
+  expect(remaining()).toEqual({});
+  expect(hiddenNodes()).toEqual([]);
+});
 
 test("repository ownership survives reset and archive, then permanent deletion releases it", async () => {
   const { storePath } = await createSessionStoreDir();
@@ -268,7 +639,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
       }
       const key = boundary === "folded sibling" ? sessionKey.toLowerCase() : sessionKey;
       const json = placeholder ? "{}" : "{";
-      // Malformed and historical fixtures intentionally bypass the canonical writer.
       peer.exec("BEGIN IMMEDIATE");
       try {
         insertNode.run(key, successor.sessionId, json, successor.updatedAt);
@@ -313,7 +683,6 @@ test.each(["owner grant", "retained placeholder", "folded sibling", "malformed r
         facts.workspace === undefined
       ) {
         nativeAbsent = wrapped !== undefined && wrapped.entry === undefined;
-        // Commit through the owner after host guards and before releasing the native grant.
         admit(request, () => {
           inject();
           return grant();
@@ -485,7 +854,6 @@ test.each(["archive-publication", "worker-queue"] as const)(
             generation: claim.placementGeneration,
             turnClaim: null,
           });
-          // The orphan wins FIFO after deletion's host check, before its worker CAS.
           await Promise.all([
             retire(...args).then(() => {
               retired = true;
@@ -511,37 +879,71 @@ async function createCompanion(runModel?: () => Promise<string>) {
     resolveAgentWorkspaceDir(originalConfig, "main"),
   );
   await publishCompanionRuntime(cfg, process.env.OPENCLAW_CONFIG_PATH);
+  // The Gateway test harness stubs the side fork for /btw tests; Side chat here needs the real one.
+  const { runSessionSideFork } = await vi.importActual<
+    typeof import("../agents/session-side-fork.js")
+  >("../agents/session-side-fork.js");
+  const sideFork = getGatewayTestHoistedState().runSessionSideFork;
+  // The harness types its stub loosely; this test only feeds it Side chat requests.
+  sideFork.mockImplementation((params) =>
+    runSessionSideFork(params as Parameters<typeof runSessionSideFork>[0]),
+  );
   const settleCleanup = observeCompanionCleanup();
   cleanups.push(async () => {
     await settleCleanup();
+    sideFork.mockReset();
     runLoop.mockReset();
     await resetPreparedModelRuntimeSnapshotsForTest();
   });
   runLoop.mockReset().mockImplementation(async () => ({
-    meta: {
-      durationMs: 1,
-      finalAssistantVisibleText: await (
-        runModel ?? (async () => "Synthetic answer from the selected session.")
-      )(),
-    },
+    payloads: [
+      { text: await (runModel ?? (async () => "Synthetic answer from the selected session."))() },
+    ],
+    meta: { durationMs: 1 },
   }));
   const service = createSessionCompanion({
     scheduler: createTestGatewayScheduler(),
     getConfig: getRuntimeConfig,
-    contextReader: defaultSessionCompanionContextReader,
-    sessionObserver: { getCompanionSnapshotAsync: async () => ({ agentId: "main", notes: [] }) },
   });
   companions.add(service);
   return service;
 }
 
-const ask = (
+/** Seeds a main-chat message (a fork needs saved context), then asks through the RPC. */
+async function ask(
   service: SessionCompanionService,
   sessionKey: string,
   question: string,
   agentId = "main",
-  // Unauthenticated direct requests resolve to the shared Side chat owner.
-) => service.ask({ agentId, sessionKey, question, connId: `conn-${agentId}`, ownerId: "shared" });
+) {
+  const { getRuntimeConfig } = await getGatewayConfigModule();
+  const storePath = resolveSessionStorePathCore(getRuntimeConfig().session?.store, { agentId });
+  const sessionId = loadSessionEntry({ agentId, sessionKey, storePath })?.sessionId;
+  if (!sessionId) {
+    throw new Error(`Side chat fixture has no session for ${sessionKey}`);
+  }
+  await seedLinearSessionTranscript({
+    agentId,
+    sessionKey,
+    sessionId,
+    storePath,
+    contents: ["Main chat message."],
+  });
+  const response = await directSessionReq<{ answer: string; ts: number }>(
+    "sessions.companion.ask",
+    { sessionKey, agentId, question },
+    {
+      context: { sessionCompanion: service },
+      client: { connId: `conn-${agentId}`, connect: { scopes: ["operator.admin"] } } as never,
+    },
+  );
+  if (!response.ok) {
+    throw Object.assign(new Error(response.error?.message), {
+      reason: (response.error?.details as { reason?: string } | undefined)?.reason,
+    });
+  }
+  return response.payload;
+}
 
 async function readState(service: SessionCompanionService, sessionKey: string, agentId = "main") {
   const response = await directSessionReq<SessionsCompanionStateResult>(
@@ -613,7 +1015,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
 }) => {
   const { sessionKey } = await createStoredSession("active-generation");
   const pending = createDeferred<string>();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const service = await createCompanion(() => {
     started.resolve();
     return pending.promise;
@@ -624,10 +1026,7 @@ test("sessions.delete cancels a prepared Side chat ask before its late answer", 
     pending.resolve("Late answer from the deleted session.");
     await active.catch(() => undefined);
   });
-  await withinTest(
-    awaitGateBeforeSettlement(started.promise, active, "Side chat settled before model start"),
-    signal,
-  );
+  await started.waitBefore(active, "Side chat settled before model start", signal);
   await deleteSession(sessionKey);
   expect(runLoop.mock.calls[0]?.[1].runParams.abortSignal?.aborted).toBe(true);
   pending.resolve("Late answer from the deleted session.");

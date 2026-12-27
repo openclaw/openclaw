@@ -138,7 +138,6 @@ it.each<[string, string | null, number, number, number]>([
       ]);
       expect(reads.counts.candidates).toBeLessThanOrEqual(maxSelects);
       expect(reads.rowCounts.candidates).toBeLessThanOrEqual(maxRows);
-      // The shared tracker counts all returned text, including metadata.
       expect(reads.textBytes.candidates).toBeGreaterThanOrEqual(
         Buffer.byteLength("the selected fact"),
       );

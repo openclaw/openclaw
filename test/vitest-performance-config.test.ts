@@ -78,14 +78,17 @@ describe("filesystem module cache ownership", () => {
     );
     const generation = path.join(root, "dependency-generation.txt");
     const transitionLock = (version: string) => {
-      // bun.lock is only a recognized hash input; no package manager is invoked.
       files.write("bun.lock", JSON.stringify({ version }));
       fs.writeFileSync(generation, version);
     };
     transitionLock("1.0.0");
     return { root, generation, transitionLock, ...files };
   };
-  const runCacheApi = (root: string, source: string) =>
+  const runCacheApi = (
+    root: string,
+    source: string,
+    cacheConfig = loadVitestPerformanceConfig({}, "linux", root),
+  ) =>
     runNode(
       root,
       root,
@@ -95,7 +98,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { createVitest } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("vitest/node")).href)};
 const root = ${JSON.stringify(root)};
-const cacheConfig = ${JSON.stringify(loadVitestPerformanceConfig({}, "linux", root))};
+const cacheConfig = ${JSON.stringify(cacheConfig)};
 const create = (options = {}, overrides = {}) => createVitest("test", {
   root, config: false, watch: false, ...cacheConfig, ...options,
 }, overrides);
@@ -106,6 +109,75 @@ const withContext = async (options, overrides, run) => {
 ${source}
 `),
     );
+
+  it.each([
+    { name: "explicit zero", env: { OPENCLAW_VITEST_FS_MODULE_CACHE: "0" }, platform: "linux" },
+    {
+      name: "explicit false",
+      env: { OPENCLAW_VITEST_FS_MODULE_CACHE: " FALSE " },
+      platform: "darwin",
+    },
+    { name: "Windows default", env: {}, platform: "win32" },
+    { name: "Windows runner", env: { RUNNER_OS: "Windows" }, platform: "linux" },
+  ] as const)("does not create filesystem transforms for $name", ({ env, platform }) => {
+    const { root, write } = prepareCacheFixture("disabled");
+    write("subject.js", "export const value = 42;");
+    runCacheApi(
+      root,
+      `
+await withContext({}, {}, async ctx => {
+  const { value } = await ctx.getRootProject().import("./subject.js");
+  assert.equal(value, 42);
+  assert.equal(ctx.config.fsModuleCache, false);
+});
+assert.equal(fs.existsSync(path.join(root, "node_modules", ".vitest-cache")), false);
+assert.equal(fs.existsSync(path.join(root, ".cache", "vitest")), false);
+`,
+      loadVitestPerformanceConfig(env, platform, root),
+    );
+  });
+
+  it("honors benchmark CLI opt-outs when the config enables both caches", () => {
+    const { root, write, read } = prepareCacheFixture("cli-disabled");
+    write("fixture.test.js", 'test("runs without caches", () => expect(42).toBe(42));');
+    write(
+      "vitest.config.mjs",
+      `export default ${JSON.stringify({
+        root,
+        test: {
+          globals: true,
+          include: ["fixture.test.js"],
+          maxWorkers: 1,
+          cache: true,
+          fsModuleCache: true,
+          fsModuleCachePath: path.join(root, "transforms"),
+        },
+      })};`,
+    );
+    runNode(
+      root,
+      root,
+      vitestArgs(root, [
+        "--no-cache",
+        "--no-fsModuleCache",
+        "--reporter=json",
+        "--outputFile",
+        path.join(root, "result.json"),
+      ]),
+    );
+    expect(JSON.parse(read("result.json"))).toMatchObject({
+      success: true,
+      numTotalTests: 1,
+      numPassedTests: 1,
+    });
+    for (const directory of [
+      "node_modules/.vite/vitest",
+      "node_modules/.vitest-cache",
+      "transforms",
+    ]) {
+      expect(fs.existsSync(path.join(root, directory)), directory).toBe(false);
+    }
+  });
 
   it("preserves each project's optimized dependency identity when reusing shared transforms", () => {
     const { root } = prepareCacheFixture("optimizer-identity");
@@ -237,8 +309,6 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
       const checkout = path.join(root, name);
       const { write } = filesAt(checkout);
       fs.mkdirSync(checkout);
-      // Stop Vite's workspace search before it reaches this repository. The
-      // symlink points only at this fixture's dependencies and writable cache.
       write("package.json", JSON.stringify({ name, type: "module", workspaces: [] }));
       fs.symlinkSync(sharedModules, path.join(checkout, "node_modules"), "junction");
       write("fixture.test.js", 'test("runs the fixture", () => expect(2 + 2).toBe(4));\n');
@@ -269,8 +339,6 @@ assert.deepEqual(counts(), [2, 6], 'shared plugin changes must invalidate both p
   it("reuses shared project transforms after a lock transition without serving a stale later project", () => {
     const { root, generation, transitionLock, write, read, append } =
       prepareCacheFixture("projects");
-    // Reporter imports precede test execution and must observe the same dependency
-    // generation as the selected projects after a lock transition.
     const reporterEvents = path.join(root, "reporter-events.txt");
     const versionSource = 'export const version = "__DEPENDENCY_VERSION__";\n';
     write("reporter-subject.js", versionSource);
@@ -381,7 +449,6 @@ export default {
     check(["B"], [2, 2, 2]);
     check(["B"], [2, 2, 2]);
 
-    // Reuse must still respect ordinary source and config invalidation.
     append("A/subject.js", "\n// source edit\n");
     check(["A", "B"], [3, 2, 2]);
     write(
@@ -452,26 +519,49 @@ await withContext({}, { plugins: [plugin] }, async ctx => {
       `
 ${generationHelpers}
 fs.writeFileSync(path.join(root, "first.js"), "export const value = 1;");
-fs.writeFileSync(path.join(root, "next.js"), 'export const value = 2; export const version = "__DEPENDENCY_VERSION__";');
+fs.writeFileSync(path.join(root, "first.test.js"), 'import { value } from "./first.js"; test("first", () => expect(value).toBe(1));');
+fs.writeFileSync(path.join(root, "pending.js"), "export const value = 3;");
+fs.writeFileSync(path.join(root, "next.test.js"), 'import { value } from "./next.ts"; test("next", () => expect(value).toBe(2));');
+fs.writeFileSync(path.join(root, "next.ts"), 'export const value = 2;\\nexport const version = "__DEPENDENCY_VERSION__";\\nexport function fail(): never {\\n  throw new Error("UTF-8: café 🦞");\\n}\\n');
+const cache = cacheConfig.fsModuleCachePath;
+const manifestModules = () => fs.globSync("_manifest-*.json", { cwd: cache }).flatMap(file => {
+  const { modules } = JSON.parse(fs.readFileSync(path.join(cache, file), "utf8"));
+  return Object.values(modules).flatMap(entries => Object.entries(entries));
+});
 const overrides = {
-  plugins: [versionPlugin("fixture-clear-generation", root, { "next.js": null })],
+  plugins: [versionPlugin("fixture-clear-generation", root, { "next.ts": null })],
 };
-await withContext({}, overrides, async ctx => {
-  assert.equal((await ctx.import("./first.js")).value, 1);
-  assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 1);
+const assertErrorStack = subject => assert.throws(() => subject.fail(), error => {
+  assert.equal(error.message, "UTF-8: café 🦞");
+  assert.match(error.stack, /UTF-8: café 🦞/u);
+  assert.match(error.stack, /next\\.ts:4:9/u);
+  return true;
+});
+await withContext({ globals: true }, overrides, async ctx => {
+  await ctx.start(["first.test.js"]);
+  assert.ok(manifestModules().some(([url]) => url.endsWith("first.js")));
+  assert.equal((await ctx.import("./pending.js")).value, 3);
+  assert.ok(fs.readdirSync(cache).length > 1);
   await ctx.waitForTestRunEnd();
   await ctx.clearCache();
-  assert.equal(fs.existsSync(cacheConfig.fsModuleCachePath), false);
-  const next = await ctx.import("./next.js");
+  assert.equal(fs.existsSync(cache), false);
+  const next = await ctx.import("./next.ts");
   assert.equal(next.value, 2);
   assert.equal(next.version, "1.0.0");
-  assert.ok(fs.readdirSync(cacheConfig.fsModuleCachePath).length > 0);
+  assertErrorStack(next);
+  assert.ok(fs.readdirSync(cache).length > 0);
+  await ctx.start(["next.test.js"]);
+  const modules = manifestModules();
+  assert.ok(modules.some(([url]) => url.endsWith("next.test.js")));
+  assert.deepEqual(modules.filter(([, target]) => !fs.existsSync(path.join(cache, target))), []);
+  assert.ok(!modules.some(([url]) => ["first.js", "first.test.js", "pending.js"].includes(path.basename(url))));
 });
 transitionLock("2.0.0");
-await withContext({}, overrides, async ctx => {
-  const current = await ctx.import("./next.js");
+await withContext({ globals: true }, overrides, async ctx => {
+  const current = await ctx.import("./next.ts");
   assert.equal(current.value, 2);
   assert.equal(current.version, "2.0.0", "post-clear entries must use the current generation after restart");
+  assertErrorStack(current);
 });
 `,
     );

@@ -211,7 +211,7 @@ This completes the record for all 17,675 analyzed PRs and commits in v2026.8.1. 
 - fix(release): preserve validation plan across reruns [#127343](https://github.com/openclaw/openclaw/pull/127343)
 - test(agents): canonicalize macOS tmpdir fixtures [#127366](https://github.com/openclaw/openclaw/pull/127366)
 - fix(qa): retain failed isolated scenarios in fail-fast results [#127715](https://github.com/openclaw/openclaw/pull/127715)
-- fix(ci): apply Kova runtime-major RSS calibration [#127763](https://github.com/openclaw/openclaw/pull/127763)
+- fix(ci): apply external performance evaluator runtime-major RSS calibration [#127763](https://github.com/openclaw/openclaw/pull/127763)
 - fix(codex): preserve child hooks across turns [#128485](https://github.com/openclaw/openclaw/pull/128485)
 - fix(deps): restore frozen installs for Anthropic SDK [#128671](https://github.com/openclaw/openclaw/pull/128671)
 - perf(ui): stop loading shimmers from repainting [#128687](https://github.com/openclaw/openclaw/pull/128687)

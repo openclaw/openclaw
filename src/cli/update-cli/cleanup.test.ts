@@ -9,6 +9,7 @@ import { readSourceConfigBestEffort } from "../../config/io.js";
 import { GatewayLockError } from "../../infra/gateway-lock.js";
 import { GatewayStateOwnerContentionError } from "../../infra/gateway-state-owner.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
+import { restoreMocksAndEnvs } from "../../test-utils/mock-cleanup.js";
 import { updateCleanupCommand } from "./cleanup.js";
 
 vi.mock(import("../../commands/doctor-session-sqlite-recovery-inventory.js"), async (original) => ({
@@ -31,10 +32,7 @@ beforeEach(() => {
   vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
   vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 function cleanupReport(status: "preview" | "complete" = "preview") {
   return summarizeRecoveryCleanup(
@@ -69,6 +67,24 @@ it("streams progress before one final JSON result", async () => {
   expectJson({ ...report, dryRun: false });
 });
 
+it.each([undefined, "default", "work"])(
+  "keeps refused cleanup recovery on profile %s",
+  async (profile) => {
+    vi.stubEnv("OPENCLAW_PROFILE", profile);
+    vi.stubEnv("OPENCLAW_CONTAINER_HINT", undefined);
+    const report = cleanupReport();
+    await expect(updateCleanupCommand({ json: true })).rejects.toEqual(new ExitError(1));
+    expectJson({ ...report, status: "refused", dryRun: false });
+    const command = profile
+      ? `openclaw --profile ${profile} update cleanup --dry-run`
+      : "openclaw update cleanup --dry-run";
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      `Nothing removed. Review with \`${command}\`; use --yes to acknowledge permanent rollback loss.`,
+    );
+    expect(retireSessionSqliteRecovery).not.toHaveBeenCalled();
+  },
+);
+
 it.each(["refused", "blocked"] as const)("reports %s once", async (status) => {
   const report = cleanupReport();
   vi.mocked(retireSessionSqliteRecovery).mockResolvedValue({ ...report, status: "blocked" });
@@ -83,7 +99,7 @@ it.each(["refused", "blocked"] as const)("reports %s once", async (status) => {
 });
 
 const stopFirst =
-  "Error: Stop the Gateway first (openclaw --profile work gateway stop), then retry.";
+  "Error: Stop the Gateway first (openclaw --profile work gateway stop --force), then retry.";
 it.each([
   [new Error("inventory unavailable"), "Error: inventory unavailable"],
   [new GatewayStateOwnerContentionError("/fixture/state/openclaw.sqlite"), stopFirst],

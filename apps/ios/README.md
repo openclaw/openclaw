@@ -24,6 +24,8 @@ Onboarding names the device from its iOS device idiom, so an iPad keeps iPad wor
 
 - Navigation uses the root view's available width and size classes, not the device type or orientation. Regular width and height with at least 800pt available default to a persistent sidebar (300pt sidebar plus at least 500pt detail), including expanded iPhone Duo windows. Compact space and accessibility text sizes use a drawer. The sidebar grows only to 320pt.
 - Hiding the persistent sidebar is remembered while the window narrows and widens. Entering a compact window closes the drawer; keyboard appearance does not change navigation mode.
+- An opened widget, code block, JSON or diagram follows the same space rules. Beside a persistent sidebar's space it takes half the window next to the chat; the sidebar steps aside unless sidebar, chat and artifact each stay readable. In a drawer layout a widget covers the window and the others open in a sheet. The live page moves between its row, the pane and the cover without reloading. Narrowing the window mid-message keeps the chat in front.
+- Where the system places toolbar items in a vertical bar, as on the closed iPhone Duo, the drawer fills the window beside that bar.
 - The detail view stays mounted across navigation layout changes. In regular width and height, native Chat messages, composer, and progress content use a centered column capped at 760pt within the remaining detail space. Assistant answers, including streaming output, use this shared column instead of a nested 560pt cap. Detail-pane margins grow from 12pt to 24pt with available width. Compact space, including narrow iPad windows, uses compact chat spacing. User bubbles retain their 560pt maximum.
 
 ## Talk microphone mute
@@ -125,6 +127,29 @@ fails the run. `OpenClawUITests` selectors run through their own scheme. Set
 `IOS_SIM` to a simulator name or UDID to choose the device. The command prints
 failures and counts; the full log and `.xcresult` stay in
 `apps/ios/build/TestResults`.
+
+The **iOS Release E2E** workflow's manual `capability_fidelity` option runs one fresh
+stock/SimSlim pair through `OpenClawUITests/SimulatorCapabilityFidelityUITests`.
+It checks a satisfied network path and an owned loopback response, then actual
+Notification Center delivery and exact-request removal in the foreground app,
+preserving a separate delivered notification and a pending probe request.
+The UI tests launch the app with isolated fixture data and observe a Debug-only
+probe; they do not grant permissions or dismiss permission prompts. Notification permission
+is provisional, so this does not qualify alerts, sounds, Health, StoreKit, or
+paired Watch behavior. The workflow owns and deletes both simulators; do not run
+the opt-in suite against a daily-use simulator. Its proof is functional evidence,
+not a performance comparison or release UI qualification.
+Simulator boot/readiness and cleanup remain required. CPU-idle admission belongs
+to the timing runs; this functional card can run while the host is busy.
+The capability card owns a loopback mock and does not install or start a Gateway.
+Cold notification-service admission allows up to 60 seconds for the initial
+settings read and requires an undecided permission state. Authorization and each
+delivery/removal operation retain their 10-second limits. The notification UI
+test allows 160 seconds to observe the complete sequence. The manual workflow
+counts setup against a 75-minute execution budget from its first step, leaving
+headroom within the 90-minute job for cancellation, owned cleanup and upload.
+Setup steps are individually bounded; their combined capability-mode limits are
+under 70 minutes, so a stalled installer cannot consume the finalization window.
 
 Run `OpenClawWatchTests` through the `OpenClawWatchApp` scheme for configuration,
 call lifecycle, and native codec coverage. These tests and signed simulator

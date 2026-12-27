@@ -1,4 +1,3 @@
-// Claude Auth Status tests cover claude auth status script behavior.
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";

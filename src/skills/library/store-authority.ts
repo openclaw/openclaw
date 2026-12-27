@@ -32,18 +32,21 @@ function owner(admission: OpenClawStateDatabaseReadAdmission) {
   return store;
 }
 
-/** Read facts and prepared selections share the owning writer's committed revision. */
+export function getSkillLibraryCatalogRevision(admission: OpenClawStateDatabaseReadAdmission) {
+  return owner(admission).revision;
+}
+
 export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabaseReadAdmission) {
   const store = owner(admission);
   const revision = store.revision;
   const profileVersion = readUserProfileVersion();
+  const isCurrent = () =>
+    stores.get(admission.coordinationKey) === store &&
+    store.revision === revision &&
+    !store.pending;
   const assertCurrent = () => {
     admission.assertCurrent();
-    if (
-      stores.get(admission.coordinationKey) !== store ||
-      store.revision !== revision ||
-      store.pending
-    ) {
+    if (!isCurrent()) {
       throw new SkillLibraryError(
         "CONFLICT",
         "Skill library access changed during preparation. Refresh and retry.",
@@ -53,6 +56,7 @@ export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabas
   assertCurrent();
   return {
     assertCurrent,
+    isCurrent,
     read(key: string): CachedReply | undefined {
       assertCurrent();
       const cached = store.reads.get(key);
@@ -70,7 +74,6 @@ export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabas
       if (profileVersion !== readUserProfileVersion()) {
         return;
       }
-      // Bound arbitrary query parameters and retain caller-owned result objects.
       if (store.reads.size >= 128) {
         store.reads.delete(store.reads.keys().next().value!);
       }
@@ -83,7 +86,6 @@ export function captureSkillLibraryAuthorityRead(admission: OpenClawStateDatabas
   };
 }
 
-/** Fence before granting COMMIT; publish inside the writer FIFO after native settlement. */
 export function fenceSkillLibraryMutationAuthority(admission: OpenClawStateDatabaseReadAdmission) {
   const store = owner(admission);
   store.pending += 1;
@@ -94,7 +96,6 @@ export function fenceSkillLibraryMutationAuthority(admission: OpenClawStateDatab
     }
     settled = true;
     store.pending -= 1;
-    // Only a confirmed rollback preserves an earlier prepared selection.
     if (outcome !== "rolled-back") {
       store.revision = {};
       store.reads.clear();

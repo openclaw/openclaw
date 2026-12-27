@@ -38,13 +38,10 @@ extension DashboardManager {
             return try await testPrimaryEndpointProvider(mode)
         }
         #endif
-        if let endpoint = Self.immediateDashboardEndpoint(mode: mode) {
+        if mode == .local, let endpoint = try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false) {
             return endpoint
         }
-        return try await Task.detached(priority: .userInitiated) {
-            await GatewayEndpointStore.shared.refresh()
-            return try await GatewayEndpointStore.shared.requireEndpoint()
-        }.value
+        return try await GatewayEndpointStore.shared.requireEndpoint()
     }
 
     func profileEndpoint(profileID: String) async throws -> GatewayConnection.EndpointSnapshot {
@@ -73,36 +70,6 @@ extension DashboardManager {
         return try await DashboardGatewayCatalog.loadEntries()
     }
 
-    static func immediateDashboardEndpoint(
-        mode: AppState.ConnectionMode) -> GatewayConnection.EndpointSnapshot?
-    {
-        let root = OpenClawConfigFile.loadDict()
-        let resolution = GatewayRemoteConfig.resolveTransportResolution(root: root)
-        // An OpenClaw ID claw resolves through the endpoint store, which owns its tunnel route.
-        if mode == .remote,
-           resolution.transport == .direct,
-           let url = resolution.directURL,
-           !MacOpenClawIDOperatorRoute.shared.serves(url)
-        {
-            return GatewayConnection.EndpointSnapshot(
-                config: (
-                    url,
-                    GatewayRemoteConfig.resolveTokenString(root: root),
-                    GatewayRemoteConfig.resolvePasswordString(root: root)),
-                tls: GatewayTLSRoute.resolve(
-                    url: url,
-                    connectionMode: mode,
-                    configuredFingerprint: GatewayRemoteConfig.resolveTLSFingerprint(root: root)),
-                routeAuthority: nil)
-        }
-
-        if mode == .local {
-            return try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false)
-        }
-
-        return nil
-    }
-
     /// The card's native update path only makes sense when the app owns the
     /// local gateway and the post-relaunch repair is allowed to run; otherwise
     /// (external CLI, write-disabled launchd, extended-stable pin) the card
@@ -126,8 +93,58 @@ extension DashboardManager {
         self.alertPresenter.present(alert, over: window ?? self.frontmostDashboard()?.controller.window)
     }
 
-    func presentGatewayError(_ error: Error, title: String, over window: NSWindow? = nil) {
-        self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+    /// An ended OpenClaw ID sign-in offers Sign In, then runs `retry` once it succeeds.
+    func presentGatewayError(
+        _ error: Error,
+        title: String,
+        over window: NSWindow? = nil,
+        retry: (@MainActor () -> Void)? = nil)
+    {
+        guard let issue = MacOpenClawIDConnectionIssue.current(error) else {
+            self.presentGatewayError(title: title, message: error.localizedDescription, over: window)
+            return
+        }
+        guard issue.offersSignIn else {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = issue.title
+            alert.informativeText = ([issue.message] + issue.details).joined(separator: "\n\n")
+            guard issue.action != .tryAgain else {
+                alert.addButton(withTitle: String(localized: "OK"))
+                self.alertPresenter.present(alert, over: window ?? self.frontmostDashboard()?.controller.window)
+                return
+            }
+            alert.addButton(withTitle: issue.label(issue.action))
+            alert.addButton(withTitle: String(localized: "Cancel"))
+            let host = window ?? self.frontmostDashboard()?.controller.window
+            self.alertPresenter.present(alert, over: host) { response in
+                guard response == .alertFirstButtonReturn else { return }
+                MacOpenClawIDIssueActions.perform(issue.action, over: host)
+            }
+            return
+        }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = issue.message
+        alert.addButton(withTitle: String(localized: "Sign In…"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
+        let host = window ?? self.frontmostDashboard()?.controller.window
+        self.alertPresenter.present(alert, over: host) { [weak self] response in
+            guard response == .alertFirstButtonReturn else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    try await MacOpenClawIDDeviceStore.shared.signInAgain()
+                    retry?()
+                } catch {
+                    guard let message = MacOpenClawIDConnectionIssue.signInFailure(error) else { return }
+                    self?.presentGatewayError(
+                        title: String(localized: "Couldn’t Sign In"),
+                        message: message,
+                        over: host)
+                }
+            }
+        }
     }
 
     func immediateWindowConfiguration()
@@ -135,7 +152,7 @@ extension DashboardManager {
     {
         let mode = AppStateStore.shared.connectionMode
         guard mode == .local,
-              let endpoint = Self.immediateDashboardEndpoint(mode: mode),
+              let endpoint = try? GatewayEndpointStore.localEndpoint(hostingBesideRemotePrimary: false),
               let url = try? GatewayEndpointStore.dashboardURL(
                   for: (url: endpoint.config.url, token: nil, password: nil),
                   mode: mode)
@@ -184,6 +201,7 @@ extension DashboardManager {
         -> (target: DashboardGatewayTarget, controller: DashboardWindowController)?
     {
         let controllers = self.dashboardControllers().filter(\.controller.isWindowOpen)
+        guard !controllers.isEmpty else { return nil }
         if let key = controllers.first(where: { $0.controller.window?.isKeyWindow == true }) {
             return key
         }

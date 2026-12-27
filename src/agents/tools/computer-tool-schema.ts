@@ -5,6 +5,7 @@ import {
   COMPUTER_USE_V1_ACTION_NAMES,
   type ComputerUseV2ActionName,
 } from "../../plugins/computer-use-contract.js";
+import { ComputerWindowStepsSchema } from "../../plugins/computer-use-schemas.js";
 import { createCachedToolSchema } from "../schema/cached-schema.js";
 import {
   optionalFiniteNumberSchema,
@@ -34,7 +35,6 @@ export function availableComputerActions(
   const available = hasCleanupOwner
     ? actions
     : actions.filter((action) => !EXECUTION_OWNED_ACTIONS.has(action));
-  // Local pacing uses snapshot authority; providers need no native wait action.
   return available.includes("screenshot") && !available.includes("wait")
     ? [...available, "wait"]
     : available;
@@ -80,7 +80,6 @@ function buildComputerToolSchema(
       ? "get_accessibility_tree"
       : "Accessibility observations";
   return Type.Object({
-    // Attached desktops arbitrate control on the Gateway, independently of provider actions.
     action: stringEnum(actions.includes("screenshot") ? [...actions, "take_control"] : actions),
     ...(targetScope !== "session"
       ? {
@@ -102,8 +101,6 @@ function buildComputerToolSchema(
           ),
         }
       : {}),
-    // Codex accepts a single schema in array `items`, not tuple item arrays.
-    // Fixed bounds preserve the coordinate-pair contract across runtimes.
     coordinate: coordinatePair("[x, y] target in pixels of the most recent screenshot."),
     startCoordinate: coordinatePair("left_click_drag: [x, y] drag origin in screenshot pixels."),
     destinationCoordinate: coordinatePair(
@@ -126,6 +123,7 @@ function buildComputerToolSchema(
         ? `Seconds. hold_key: >0 to ${MAX_HOLD_SECONDS}; wait: 0 to ${MAX_WAIT_SECONDS}.`
         : `Seconds. wait: 0 to ${MAX_WAIT_SECONDS}; this does not extend a key tap.`,
     }),
+    ...(actions.includes("run_steps") ? { steps: Type.Optional(ComputerWindowStepsSchema) } : {}),
     screenIndex: optionalNonNegativeIntegerSchema(),
     frameId: describedString(
       "Desktop coordinate actions: exact frame id returned by the most recent screenshot result.",

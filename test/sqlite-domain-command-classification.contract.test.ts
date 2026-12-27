@@ -11,7 +11,6 @@ type DomainCommands<Backend extends { execute: (...args: never[]) => unknown }> 
   true
 >;
 
-// Exhaustive against each backend contract: new commands must enter the diagnostic census.
 const domains = {
   "extensions/memory-core/src/memory-entry-origins.worker.ts": {
     delete: true,
@@ -39,6 +38,7 @@ const domains = {
     "database.stage.start": true,
     "index.facts": true,
     "index.upgradeProviderKey": true,
+    "index.writeEmbeddingRefusal": true,
     "index.writeMetadata": true,
     "schema.admit": true,
     "source.chunks": true,
@@ -48,6 +48,7 @@ const domains = {
     "source.replace": true,
     "source.replace.group": true,
     "source.replace.inline": true,
+    "source.restoreFileProvenance": true,
     "source.state": true,
     "stage.append": true,
     "stage.discard": true,
@@ -168,7 +169,6 @@ const domains = {
     "session.transcript.lock.commit": true,
     "session.transcript.lock.facts": true,
     "session.transcript.lock.prepare": true,
-    "session.transcript.lock.read": true,
     "session.transcript.manualCompact": true,
   } satisfies DomainCommands<
     ReturnType<
@@ -183,6 +183,7 @@ const domains = {
     "owner.assign": true,
     participant: true,
     remove: true,
+    "set-access": true,
     "suggestion.add": true,
     "suggestion.claim": true,
     "suggestion.finalize": true,
@@ -204,6 +205,7 @@ const domains = {
     claim: true,
     deleteChunk: true,
     finalize: true,
+    listPendingSessions: true,
     preflight: true,
     sweep: true,
   } satisfies DomainCommands<

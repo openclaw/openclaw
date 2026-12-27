@@ -1,4 +1,6 @@
-import type { AssistantMessage } from "../../llm/types.js";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { asDateTimestampMs } from "@openclaw/normalization-core/number-coercion";
+import type { AssistantHistoryMessage } from "../../llm/types.js";
 import { isTerminalAssistantError } from "../../llm/utils/retry.js";
 import { extractErrorHttpStatus } from "../../shared/assistant-error-format.js";
 import { failoverReasonFromClassification } from "../failover/classification-rules.js";
@@ -10,13 +12,14 @@ import {
 } from "../failover/classify.js";
 import type { PreparedProviderFailoverOwner } from "../failover/provider-patterns.js";
 import { resolveRetryAfterMs } from "../failover/retry-evidence.js";
+import { serviceFailures } from "../failover/service-failures.generated.js";
 import { extractFailoverSignalDetails } from "../failover/signal-details.js";
 import type { FailoverReason, FailoverSignal } from "../failover/signal.js";
 export function buildAssistantFailoverSignal(
-  msg: AssistantMessage,
-  opts?: { provider?: string },
+  msg: AssistantHistoryMessage,
+  opts?: { provider?: string; nowMs?: number },
 ): FailoverSignal {
-  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, Date.now(), msg.errorBody);
+  const textRetryAfterMs = resolveRetryAfterMs(msg.errorMessage, opts?.nowMs, msg.errorBody);
   const retryAfterMs =
     msg.retryAfterMs === null
       ? Infinity
@@ -34,30 +37,75 @@ export function buildAssistantFailoverSignal(
   };
 }
 export function classifyAssistantFailoverReason(
-  msg: AssistantMessage | undefined,
+  msg: AssistantHistoryMessage | undefined,
   opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
 ): FailoverReason | null {
-  if (!msg || msg.stopReason !== "error" || isTerminalAssistantError(msg)) {
-    return null;
-  }
-  // Runtime preparation carries the resolved owner here so packaged runs do
-  // not rediscover provider policy through a source-relative loader.
-  const providerOwner = opts?.providerOwner;
-  const classification = classifyFailoverSignal(
-    buildAssistantFailoverSignal(msg, { provider: providerOwner?.id ?? opts?.provider }),
-    { providerPlugin: providerOwner },
-  );
-  return failoverReasonFromClassification(classification);
+  return resolveAssistantFailoverFacts(msg, opts)?.reason ?? null;
 }
-export function isRateLimitAssistantError(msg: AssistantMessage | undefined): boolean {
+
+function matchesServiceFailure(signal: FailoverSignal, errorBody: string | undefined): boolean {
+  const rule = serviceFailures.find((candidate) => candidate.provider === signal.provider);
+  if (
+    !rule ||
+    signal.status !== rule.status ||
+    (signal.code !== undefined && signal.code !== rule.code) ||
+    signal.errorType?.trim().toLowerCase() === rule.excludedErrorType
+  ) {
+    return false;
+  }
+  const body = signal.message?.match(rule.messageBody)?.[1];
+  const detail = body ? safeParseJsonRecord(body)?.detail : undefined;
+  const response = safeParseJsonRecord(errorBody ?? "");
+  return (
+    typeof detail === "string" &&
+    response?.detail === detail &&
+    (response?.param === undefined || response.param === null) &&
+    rule.detail.test(detail)
+  );
+}
+
+export function resolveAssistantFailoverFacts(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+) {
+  if (!msg || msg.stopReason !== "error" || isTerminalAssistantError(msg)) {
+    return undefined;
+  }
+  const providerOwner = opts?.providerOwner;
+  const nowMs = Date.now();
+  const signal = buildAssistantFailoverSignal(msg, {
+    provider: providerOwner?.id ?? opts?.provider,
+    nowMs,
+  });
+  const classifiedReason = failoverReasonFromClassification(
+    classifyFailoverSignal(signal, { providerPlugin: providerOwner }),
+  );
+  const reason =
+    classifiedReason === "format" && matchesServiceFailure(signal, msg.errorBody)
+      ? "server_error"
+      : classifiedReason;
+  const retryAfterMs = signal.retryAfterMs;
+  return {
+    reason,
+    status: signal.status,
+    rateLimitResetAt:
+      reason === "rate_limit" && retryAfterMs !== undefined && retryAfterMs > 0
+        ? asDateTimestampMs(nowMs + retryAfterMs)
+        : undefined,
+  };
+}
+export function isRateLimitAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isRateLimitErrorMessage(msg.errorMessage ?? "");
 }
-export function isBillingAssistantError(msg: AssistantMessage | undefined): boolean {
+export function isBillingAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isBillingErrorMessage(msg.errorMessage ?? "");
 }
-export function isAuthAssistantError(msg: AssistantMessage | undefined): boolean {
+export function isAuthAssistantError(msg: AssistantHistoryMessage | undefined): boolean {
   return msg?.stopReason === "error" && isAuthErrorMessage(msg.errorMessage ?? "");
 }
-export function isFailoverAssistantError(msg: AssistantMessage | undefined): boolean {
-  return classifyAssistantFailoverReason(msg) !== null;
+export function isFailoverAssistantError(
+  msg: AssistantHistoryMessage | undefined,
+  opts?: { provider?: string; providerOwner?: PreparedProviderFailoverOwner | null },
+): boolean {
+  return classifyAssistantFailoverReason(msg, opts) !== null;
 }

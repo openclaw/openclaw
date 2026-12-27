@@ -35,7 +35,6 @@ const workerUrl = new NodeURL("../../../../public/pdf-preview-worker.js", import
 const workerProgram = fs.readFileSync(workerUrl, "utf8");
 
 function stubObjectUrls() {
-  // jsdom has no Worker. Keep its URL API separate: reverting to app-created PDF URLs must fail.
   const createObjectURL = vi.fn(() => `blob:${location.origin}/pdf-preview`);
   const revokeObjectURL = vi.fn();
   class TestWorker extends EventTarget {
@@ -130,6 +129,19 @@ it.each(["metadata", "timeout"] as const)("declines a PDF after %s rejection", a
   }
 });
 
+it.each([
+  ["report.PDF", "application/octet-stream"],
+  ["report.pdf", ""],
+  ["report.bin", "Application/PDF; version=1.7"],
+])("previews a document attachment named %s with type %s", async (title, mimeType) => {
+  stubObjectUrls();
+  const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response("%PDF-1.7"));
+  vi.stubGlobal("fetch", fetcher);
+  const panel = await mountAttachment({ title, mimeType });
+  await waitForSolid(() => expect(panel.querySelector("iframe")?.title).toBe(title));
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
 it("aborts an interrupted PDF load and reloads it after reconnect", async () => {
   const objectUrls = stubObjectUrls();
   const download = vi.fn();
@@ -159,9 +171,14 @@ it("aborts an interrupted PDF load and reloads it after reconnect", async () => 
   expect(download).not.toHaveBeenCalled();
   expect(objectUrls.createObjectURL).toHaveBeenCalledOnce();
   expect(objectUrls.revokeObjectURL).not.toHaveBeenCalled();
-  expect(panel.querySelector("iframe")?.getAttribute("src")).toBe(
-    `blob:${location.origin}/pdf-preview`,
-  );
+  const frameSrc = new URL(panel.querySelector("iframe")!.src);
+  const viewerOptions = new URLSearchParams(frameSrc.hash.slice(1));
+  expect(viewerOptions.get("view")).toBe("FitH");
+  expect(viewerOptions.get("navpanes")).toBe("0");
+  expect(viewerOptions.get("zoom")).toBe("page-width");
+  expect(viewerOptions.get("pagemode")).toBe("none");
+  frameSrc.hash = "";
+  expect(frameSrc.href).toBe(`blob:${location.origin}/pdf-preview`);
   expect(panel.querySelector("iframe")).toHaveProperty("title", "brief.pdf");
   expect(fetchMock).toHaveBeenCalledWith(
     source,
@@ -188,7 +205,6 @@ it.each(["oversized", "read failure", "grant failure"] as const)(
     expect(panel.querySelector("iframe")).toBeNull();
     expect(fetcher).toHaveBeenCalledTimes(failure === "read failure" ? 1 : 0);
     expect(download).toHaveBeenCalledTimes(failure === "oversized" ? 0 : 1);
-    // Explicit download reauthorizes instead of reusing the failed/expired preview grant.
     vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
     const button = panel.querySelector<HTMLButtonElement>("[role=alert] button");
     expect(button).not.toBeNull();
@@ -255,7 +271,7 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
       file: change === "unchanged" ? file : undefined,
     });
     const query = (selector: string) => panel.querySelector(selector);
-    const readerSource = () => query("iframe")?.getAttribute("src");
+    const readerSource = () => query("iframe")?.getAttribute("src")?.split("#", 1)[0];
     const expectSource = (src: string) => waitForSolid(() => expect(readerSource()).toBe(src));
     await expectSource(`blob:${location.origin}/original`);
     const frame = query("iframe")!;
@@ -330,9 +346,7 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
       });
       recovered.resolve(new Response(bytes));
       await waitForSolid(() => {
-        expect(panel.querySelector("iframe")?.getAttribute("src")).toBe(
-          `blob:${location.origin}/replacement`,
-        );
+        expect(readerSource()).toBe(`blob:${location.origin}/replacement`);
         expect(panel.querySelector("iframe")).not.toBe(frame);
         expect(urls.createObjectURL).toHaveBeenCalledTimes(2);
         expect(urls.revokeObjectURL).toHaveBeenCalledExactlyOnceWith(
@@ -343,6 +357,56 @@ it.each(["unchanged", "changed", "failed", "identity", "oversized"] as const)(
     }
   },
 );
+
+it("keeps PDF bytes when a media notification republishes the same ticket", async () => {
+  const urls = stubObjectUrls();
+  urls.createObjectURL
+    .mockReturnValueOnce(`blob:${location.origin}/original`)
+    .mockReturnValue(`blob:${location.origin}/renewed`);
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(new Response("%PDF-1.7 original"))
+    .mockResolvedValueOnce(new Response("%PDF-1.7 renewed!"));
+  vi.stubGlobal("fetch", fetchMock);
+  let sourceChanged!: () => void;
+  let resolvedSrc = source;
+  let resolutions = 0;
+  const panel = await mountAttachment({
+    src: undefined,
+    sourceIdentity: "attachment:brief",
+    resolveSource: (onSourceChange) => {
+      sourceChanged = onSourceChange;
+      resolutions += 1;
+      return { status: "ready", src: resolvedSrc };
+    },
+  });
+  const query = (selector: string) => panel.querySelector(selector);
+  const readerSource = () => query("iframe")?.getAttribute("src")?.split("#", 1)[0];
+  await waitForSolid(() => expect(readerSource()).toBe(`blob:${location.origin}/original`));
+  const frame = query("iframe")!;
+  expect(fetchMock).toHaveBeenCalledOnce();
+
+  const beforeNotification = resolutions;
+  sourceChanged();
+  await waitForSolid(() => expect(resolutions).toBeGreaterThan(beforeNotification));
+  // The model object is republished, but the ticket values are unchanged.
+  expect(fetchMock).toHaveBeenCalledOnce();
+  expect(query("iframe")).toBe(frame);
+  expect(readerSource()).toBe(`blob:${location.origin}/original`);
+  expect(urls.revokeObjectURL).not.toHaveBeenCalled();
+
+  resolvedSrc = "/__openclaw__/assistant-media?mediaTicket=renewed";
+  sourceChanged();
+  await waitForSolid(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+  expect(fetchMock).toHaveBeenLastCalledWith(
+    "/__openclaw__/assistant-media?mediaTicket=renewed",
+    expect.objectContaining({ credentials: "same-origin", redirect: "error" }),
+  );
+  await waitForSolid(() => expect(readerSource()).toBe(`blob:${location.origin}/renewed`));
+  expect(query("iframe")).toBe(frame);
+  expect(urls.createObjectURL).toHaveBeenCalledTimes(2);
+  expect(urls.revokeObjectURL).toHaveBeenCalledOnce();
+});
 
 it("previews a local Blob without bypassing the file download owner", async () => {
   const urls = stubObjectUrls();

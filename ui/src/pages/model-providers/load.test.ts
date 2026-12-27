@@ -86,7 +86,7 @@ it("keeps failed provider outcomes from a fulfilled explicit refresh", async () 
   }));
   expect(await h.load(true)).toMatchObject({
     providerOutcomes: [{ provider: "ollama", status: "unavailable" }],
-    catalogError: "Couldn’t load models from ollama. Try again.",
+    catalogError: "Couldn’t load models from Ollama. Try again.",
     error: null,
   });
   expect(h.cached(true)?.models).toEqual([retained]);
@@ -175,7 +175,6 @@ it("retires the provider usage request when aborted while pending", async () => 
   const controller = new AbortController();
   const loading = Promise.allSettled([requestProviderUsage(client, { signal: controller.signal })]);
   try {
-    // Local session usage belongs to the Usage page; Models reads only provider usage.
     expect(sent.map(({ method }) => method)).toEqual(["usage.status"]);
     expect(sent[0]?.params).toBeUndefined();
     expect(pending.hasPending).toBe(true);
@@ -183,7 +182,6 @@ it("retires the provider usage request when aborted while pending", async () => 
     expect(pending.hasPending).toBe(false);
     expect(await loading).toMatchObject([{ status: "rejected" }]);
   } finally {
-    // Release a leaked wait even if cancellation regresses.
     pending.flush(new Error("test cleanup"));
     await loading;
   }

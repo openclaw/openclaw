@@ -56,6 +56,7 @@ import {
 } from "./manager-embedding-cache.js";
 import {
   upgradeMemoryIndexProviderKey,
+  writeMemoryEmbeddingRefusal,
   writeMemoryIndexMetadata,
 } from "./manager-index-metadata.js";
 import { readMemoryIndex } from "./manager-index-read.js";
@@ -92,7 +93,7 @@ import {
   type MemorySourceIndexHeader,
   type MemorySourceIndexRow,
 } from "./manager-source-index-kernel.js";
-import { refreshMemorySessionSourceState } from "./manager-source-state.js";
+import { refreshMemorySourceState, restoreMemoryFileProvenance } from "./manager-source-state.js";
 
 type PublicationConnection =
   | MemoryShadowConnection
@@ -101,7 +102,6 @@ type PublicationConnection =
       pragmas: MemoryShadowConnection["pragmas"];
     };
 
-// Schema admission restores the foreign-key policy captured from the agent owner.
 const agentConnectionPragmas = new WeakMap<DatabaseSync, MemoryShadowConnection["pragmas"]>();
 const loadedExtensions = new WeakMap<DatabaseSync, string>();
 const embeddingCacheSizes = new WeakMap<
@@ -178,13 +178,15 @@ async function openShadowBackend(
   }
 }
 
-/** Agent publication borrows its executor connection; only private shadows open their own. */
 export function bindSqliteWorkerBackend(
   input: MemoryPublicationConnection,
   context: {
     databasePath: string;
     database: EngineConnection;
-    admitSearchExtensions?: (definitions: Readonly<Record<string, SearchSchema>>) => void;
+    admitSearchExtensions?: (
+      definitions: Readonly<Record<string, SearchSchema>>,
+      options?: { rebuild: true },
+    ) => void;
     admit(stage: "transaction" | "commit"): void;
   },
 ) {
@@ -226,12 +228,9 @@ function createPublicationBackend(
       );
     }
   }
-  // Agent handles are admitted by the database owner; private shadows are checked once on open.
   if (!("kind" in input)) {
     assertMemoryShadowIdentity(databasePath, input.fileIdentity);
   }
-  // Each agent run binds its own backend; shadow runs use the private writer queue.
-  // Large sources stay in worker memory without per-fragment SQLite I/O.
   let staged:
     | (StagedPublication &
         (
@@ -287,7 +286,6 @@ function createPublicationBackend(
         db,
         () => {
           hooks.onBegin();
-          // Index writes do not change session facts. DDL still invalidates all scopes.
           return withSqliteDatabaseWriteScope(db, scopes, run);
         },
         { withCommit: hooks.withCommit },
@@ -299,7 +297,6 @@ function createPublicationBackend(
     let committed = false;
     try {
       admit("transaction");
-      // Autocommit makes the statement the effect boundary.
       admit("commit");
       const value = withSqliteDatabaseWriteScope(db, [MEMORY_INDEX_WRITE_SCOPE], () =>
         runSqliteSingleStatementSync(db, statement),
@@ -319,7 +316,6 @@ function createPublicationBackend(
       return result;
     }
     const facts = readMemoryDatabaseFacts(db);
-    // DDL receipts carry the admitted SQL verbatim, including sqlite-vec's exact declaration.
     const schema = includeSearchSchema && getAdmittedSqliteSchemaFacts(db)!.tableSql;
     return {
       ...result,
@@ -354,7 +350,6 @@ function createPublicationBackend(
     run: (size: MemoryEmbeddingCacheSize) => MemoryEmbeddingCacheSize,
     recountBelow?: number,
   ): MemoryPublicationResult<boolean> => {
-    // Register the scope before write decides whether this connection tracks scoped receipts.
     const token = readSqliteDatabaseScopedWriteToken(db, MEMORY_EMBEDDING_CACHE_WRITE_SCOPE);
     const result = write(
       () => run(cacheSize(recountBelow, token)),
@@ -379,8 +374,6 @@ function createPublicationBackend(
       if (loadedPath && (!extensionPath || extensionPath === loadedPath)) {
         return;
       }
-      // Module resolution can yield; the executor awaits preparation before
-      // entering its synchronous operation and transaction admission.
       const loaded = await loadSqliteVecExtension({ db, extensionPath });
       if (!loaded.ok || !loaded.extensionPath) {
         throw new Error(loaded.error ?? "unknown sqlite-vec load error");
@@ -419,14 +412,10 @@ function createPublicationBackend(
         return readMemoryIndex(db, command).value;
       }
       if (command.type === "schema.admit") {
-        // Request-owned managers reopen this worker for every search. Retain repair
-        // proof on the existing database admission, invalidated by index/import writes.
-        // The existing writer reservation still owns serialization; a receipt is not a lock.
         admit("transaction");
         const schema = { ...command.input, db };
         const writeToken = readSqliteDatabaseScopedWriteToken(db, MEMORY_INDEX_WRITE_SCOPE);
         const repaired = readRepairedMemoryIndexSchema(schema, writeToken);
-        // Storage/STRICT migration must disable foreign keys before BEGIN.
         if (!repaired) {
           db.exec("PRAGMA foreign_keys = OFF");
         }
@@ -475,10 +464,18 @@ function createPublicationBackend(
       if (command.type === "index.writeMetadata") {
         return withFacts(writeSingleStatement(() => writeMemoryIndexMetadata(db, command.input)));
       }
-      if (command.type === "source.refresh") {
+      if (command.type === "index.writeEmbeddingRefusal") {
+        return withFacts(
+          writeSingleStatement(() => writeMemoryEmbeddingRefusal(db, command.input)),
+        );
+      }
+      if (command.type === "source.refresh" || command.type === "source.restoreFileProvenance") {
         return withFacts(
           write(() => {
-            const changed = refreshMemorySessionSourceState(db, command.input);
+            const changed =
+              command.type === "source.refresh"
+                ? refreshMemorySourceState(db, command.input)
+                : restoreMemoryFileProvenance(db, command.input);
             if (changed) {
               advanceMemoryIndexRevision(db);
             }
@@ -682,7 +679,7 @@ function createPublicationBackend(
         if (staged?.kind !== "source") {
           throw new Error("Memory publication input was not started");
         }
-        header = staged.header;
+        header = { ...staged.header, verifiedFile: command.input.verifiedFile };
         rows = readStagedRows<MemorySourceIndexRow>(staged);
       }
       let facts: ReturnType<typeof readMemoryDatabaseFacts> | undefined;

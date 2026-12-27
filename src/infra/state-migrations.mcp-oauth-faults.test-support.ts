@@ -6,7 +6,6 @@ import { observeHostDataSql } from "../../test/helpers/sqlite-statement-executio
 import { requireNodeSqlite } from "./node-sqlite.js";
 import * as workerCpu from "./worker-cpu.js";
 
-/** Fault only the real import for this exact source; preserve admission messages and SQL. */
 export function observeLegacyMcpOAuthImport(
   sourceKey: string,
   mode: "observe" | "publication-error" | "result-delivery-error" | "native-exit",
@@ -109,7 +108,6 @@ export function observeLegacyMcpOAuthImport(
   };
 }
 
-/** Calibrate separately, then measure the entire migration with its target database still cold. */
 export async function measureMcpMigrationHostSql<T>(run: () => Promise<T>) {
   const { DatabaseSync } = requireNodeSqlite();
   const calibration = new DatabaseSync(":memory:");

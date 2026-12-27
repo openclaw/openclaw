@@ -31,12 +31,24 @@ export function ChatPermissionCard(
   );
 }
 
+const CreatedAutomations = lazy(() => import("./chat-created-automations.tsx"), {
+  export: "ChatCreatedAutomations",
+});
+
+export function AutomationCreationCard(
+  props: Parameters<typeof import("./chat-created-automations.tsx").ChatCreatedAutomations>[0],
+) {
+  return (
+    <ChatLazyBoundary>
+      <CreatedAutomations {...props} />
+    </ChatLazyBoundary>
+  );
+}
+
 const TemplatePluginReceipt = lazy(() => import("./chat-template-plugin-card.tsx"), {
   export: "ChatTemplatePluginCards",
 });
 
-// Pending New Session images use this adapter; transcript images render with the row.
-// Empty collections keep deferred renderers and their players asleep.
 export function MessageImages(
   props: Parameters<typeof import("./chat-message-images-solid.tsx").MessageImages>[0],
 ) {

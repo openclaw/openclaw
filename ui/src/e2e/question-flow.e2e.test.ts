@@ -1,19 +1,25 @@
-import type { Question, QuestionResolveResult } from "@openclaw/gateway-protocol";
+import type { QuestionResolveResult } from "@openclaw/gateway-protocol";
 import type { BrowserContext, Locator, Page } from "playwright";
 import { afterEach, expect, it } from "vitest";
 import { SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD } from "../../../src/gateway/control-ui-contract.js";
 import type { GatewaySessionRow, SessionsListResult } from "../api/types.ts";
-import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/scroll.ts";
+import { CHAT_TRANSCRIPT_END_THRESHOLD_PX } from "../pages/chat/components/chat-transcript-scroll-events.ts";
 import { selectChatLayoutAction } from "../test-helpers/chat-layout-menu.ts";
-import {
-  controlUiSessionUrl,
-  installMockGateway,
-  type MockGatewayControls,
-} from "../test-helpers/control-ui-e2e.ts";
+import { controlUiSessionUrl, installMockGateway } from "../test-helpers/control-ui-e2e.ts";
 import { navigationDrawerToggle } from "../test-helpers/control-ui-navigation.ts";
 import { chatThreadDistanceFromBottom, waitForChatScrollIdle } from "./chat-flow.test-support.ts";
 import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  button,
+  expectResolution,
+  mainSessionKey,
+  panelFor,
+  questionRecord,
+  questionSessionKey,
+  showQuestion,
+} from "./question-flow.test-support.ts";
 import { defineQuestionFooterTests } from "./question-footer.test-support.ts";
+import { defineQuestionMarkdownTests } from "./question-markdown.test-support.ts";
 
 const suite = createControlUiE2eSuite({
   name: "Control UI Gateway question flow",
@@ -24,37 +30,8 @@ const suite = createControlUiE2eSuite({
 
 const composerSelector = ".agent-chat__composer-combobox textarea";
 const tooltipSelector = "openclaw-tooltip .tooltip-surface[popover]:popover-open";
-const mainSessionKey = "agent:main:main";
-const questionSessionKey = "agent:main:question-proof";
 
 let context: BrowserContext | undefined;
-function questionRecord(id: string, question: Partial<Question> | Question[] = {}) {
-  const createdAtMs = Date.now();
-  return {
-    id,
-    questions: Array.isArray(question)
-      ? question
-      : [
-          {
-            questionId: "deploy_target",
-            header: "Deploy",
-            question: "Where should I deploy?",
-            options: [{ label: "Staging" }, { label: "Production" }],
-            ...question,
-          },
-        ],
-    agentId: "main",
-    sessionKey: questionSessionKey,
-    createdAtMs,
-    expiresAtMs: createdAtMs + 15 * 60_000,
-    status: "pending" as const,
-  };
-}
-
-async function expectResolution(gateway: MockGatewayControls, params: unknown, after = 0) {
-  expect((await gateway.waitForRequest("question.resolve", { after })).params).toEqual(params);
-}
-
 async function expectSecretInput(input: Locator, type: string, value: string) {
   expect([await input.getAttribute("type"), await input.inputValue()]).toEqual([type, value]);
 }
@@ -113,6 +90,7 @@ async function openQuestionPage(
   viewport = { height: 900, width: 1440 },
   hasTouch = false,
   extraSessions: GatewaySessionRow[] = [],
+  assistantMessage?: string,
 ) {
   const page = await newPage(viewport, hasTouch);
   const gateway = await installMockGateway(page, {
@@ -120,6 +98,7 @@ async function openQuestionPage(
       "chat.abort",
       "chat.metadata",
       "chat.startup",
+      "chat.steerNow",
       "question.get",
       "question.list",
       "question.resolve",
@@ -127,7 +106,16 @@ async function openQuestionPage(
       "sessions.patch",
       SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD,
     ],
-    historyMessages: historyMessages(),
+    historyMessages:
+      assistantMessage === undefined
+        ? historyMessages()
+        : [
+            {
+              role: "assistant",
+              content: [{ type: "text", text: assistantMessage }],
+              timestamp: 1_750_000_011_000,
+            },
+          ],
     methodResponses: {
       "question.list": { questions: [] },
       [SESSION_PULL_REQUESTS_SUBSCRIBE_METHOD]: { subscribed: true },
@@ -152,8 +140,6 @@ async function openQuestionPage(
         ],
       } satisfies SessionsListResult,
     },
-    // The handshake must advertise the genuine canonical main; the question
-    // lives in its own existing thread so the real sidebar can render its row.
     sessionKey: mainSessionKey,
   });
   await page.goto(controlUiSessionUrl(suite.server.baseUrl, questionSessionKey));
@@ -167,13 +153,10 @@ async function openQuestionPage(
     .locator(`[data-session-key="${questionSessionKey}"]`)
     .first()
     .waitFor({ state: compactMobileViewport ? "attached" : "visible" });
-  // The mounted chat and sidebar share one authoritative question hydration.
   await expect.poll(async () => (await gateway.getRequests("question.list")).length).toBe(1);
   return { gateway, page };
 }
 
-const button = (root: Page | Locator, name: string) =>
-  root.getByRole("button", { name, exact: true });
 const expectCount = async (locator: Locator, count: number) =>
   expect.poll(() => locator.count()).toBe(count);
 const expectFocused = async (locator: Locator) =>
@@ -186,21 +169,6 @@ async function expectSecretNotEchoed(page: Page, secret: string, markup = false)
       secret,
     );
   }
-}
-
-function panelFor(page: Page, prompt: string) {
-  return page.locator("openclaw-chat-question-panel").filter({ hasText: prompt });
-}
-
-async function showQuestion(
-  page: Page,
-  gateway: MockGatewayControls,
-  request: ReturnType<typeof questionRecord>,
-) {
-  await gateway.emitGatewayEvent("question.requested", request);
-  const panel = panelFor(page, request.questions[0]!.question);
-  await panel.waitFor();
-  return panel;
 }
 
 async function openExternalStep(page: Page, activate: () => Promise<void>) {
@@ -250,8 +218,16 @@ suite.define(() => {
     context = undefined;
   });
 
+  defineQuestionMarkdownTests({
+    suite,
+    openQuestionPage: (message) =>
+      openQuestionPage({ width: 1440, height: 1100 }, false, [], message),
+    questionRecord,
+    expectQuestionAttention,
+  });
+
   it.each(["own", "child"] as const)(
-    "supersedes a pending %s question only after a new prompt sends",
+    "leaves a pending %s question with the Gateway after a composer reply",
     async (source) => {
       const childKey = "agent:main:dashboard:superseded-question";
       const { gateway, page } = await openQuestionPage(undefined, false, [
@@ -291,14 +267,24 @@ suite.define(() => {
         question: "Which replacement workflow should I use?",
       });
       await gateway.emitGatewayEvent("question.requested", next);
-      await gateway.setMethodResponse("question.resolve", { status: "cancelled" });
       await gateway.resolveDeferred("chat.send", { status: "started", runId: "replacement-run" });
-      await expectResolution(gateway, { id: request.id, cancel: true });
-      await expectCount(panel, 0);
-      await panelFor(page, next.questions[0]!.question).waitFor();
-      expect(await gateway.getRequests("question.resolve")).toHaveLength(1);
+      await expectCount(
+        page
+          .locator(".chat-group.user")
+          .filter({ hasText: "Use the supported browser workflow instead." }),
+        1,
+      );
+      expect(await gateway.getRequests("question.resolve")).toHaveLength(0);
+      await panel.waitFor();
       if (source === "own") {
-        await page.locator(".chat-question-summary").filter({ hasText: "Skipped" }).waitFor();
+        await gateway.emitGatewayEvent("question.resolved", {
+          id: request.id,
+          status: "cancelled",
+          resolvedBy: "chat-composer-replacement",
+        });
+        await expectCount(panel, 0);
+        await panelFor(page, next.questions[0]!.question).waitFor();
+        await expectCount(page.locator(".chat-question-summary"), 0);
       }
     },
   );
@@ -327,7 +313,6 @@ suite.define(() => {
     await gateway.emitGatewayEvent("question.requested", request);
     await navigationDrawerToggle(page).tap();
     await expectQuestionAttention(page, request.questions[0]!.question);
-    // The drawer's initial focus move must finish before opening the tooltip.
     await page.locator(".shell-nav:focus, .shell-nav :focus").waitFor();
     const row = page.locator(`[data-session-key="${questionSessionKey}"]`).first();
     const shell = page.locator(".shell");
@@ -452,7 +437,6 @@ suite.define(() => {
         );
         await page.getByRole("textbox", { name: "Chat composer", exact: true }).waitFor();
       }
-      // The answered question belongs to the child's transcript, not the parent's.
       await expectCount(
         page
           .getByRole("region", { name: "Chat", exact: true })
@@ -475,6 +459,13 @@ suite.define(() => {
 
   it("opens an external question step without answering until completion is submitted", async () => {
     const { gateway, page } = await openQuestionPage();
+    const submissionCodeLoaded = () =>
+      page.evaluate(() =>
+        performance
+          .getEntriesByType("resource")
+          .some((entry) => entry.name.includes("question-prompt-submission")),
+      );
+    expect(await submissionCodeLoaded()).toBe(false);
     const url = "https://chatgpt.com/apps/github/connector_question_proof";
     const prompt = "Sign in to GitHub on ChatGPT to use it in Codex.";
     await page.context().route(url, (route) =>
@@ -507,7 +498,6 @@ suite.define(() => {
     expect(await button(panel, "Submit").isDisabled()).toBe(true);
 
     await panel.getByRole("radio", { name: /I've completed this step/ }).click();
-    // Opening the link with Enter must not trigger the panel's Enter-to-submit shortcut.
     const keyboardPopup = await openExternalStep(page, () => link.press("Enter"));
     await keyboardPopup.close();
     await panel.waitFor();
@@ -520,6 +510,7 @@ suite.define(() => {
     } satisfies QuestionResolveResult);
     await button(panel, "Submit").click();
     await expectResolution(gateway, { id: request.id, answers });
+    expect(await submissionCodeLoaded()).toBe(true);
     expect(await gateway.getRequests("question.resolve")).toHaveLength(1);
     await expectCount(panel, 0);
     await expectQuestionAttention(page, null);
@@ -784,8 +775,7 @@ suite.define(() => {
       suite.server.baseUrl,
     );
     await page.goto(documentUrl.toString());
-    const getRequest = await gateway.waitForRequest("question.get");
-    expect(getRequest.params).toEqual({ id: request.id });
+    expect((await gateway.waitForRequest("question.get")).params).toEqual({ id: request.id });
 
     const document = page.locator("openclaw-question-page");
     await document.waitFor();
@@ -810,12 +800,70 @@ suite.define(() => {
       secretStoreAllowedHosts: ["api.example.test"],
     });
     const outcomeHeading = document.getByRole("heading", { name: "Answered", exact: true });
-    await outcomeHeading.waitFor();
     await expectFocused(outcomeHeading);
+    const promptLeft = await document
+      .locator(".chat-question-summary__prompt")
+      .evaluate((prompt) => {
+        const range = prompt.ownerDocument.createRange();
+        range.selectNodeContents(prompt);
+        return range.getBoundingClientRect().left;
+      });
+    const labelLeft = await document
+      .locator(".chat-question-summary__line strong")
+      .evaluate((label) => label.getBoundingClientRect().left);
+    expect(Math.abs(promptLeft - labelLeft)).toBeLessThan(1);
     expect(await page.title()).toBe("Answered — OpenClaw");
     expect(await document.textContent()).not.toContain(fakeSecret);
     expect(await document.textContent()).not.toContain("stored");
-    expect(new URL(page.url()).pathname).toBe(`/operator/ask/${request.id}`);
+    await document.getByRole("link", { name: "Open OpenClaw", exact: true }).click();
+    await page.waitForURL((url) => url.pathname === "/operator/chat/main/question-proof");
+    await page.locator("openclaw-app-shell").waitFor();
+  });
+
+  it("keeps the file field and question actions inside the phone panel before and after selection", async () => {
+    const page = await newPage({ width: 390, height: 844 }, true);
+    const request = questionRecord("file-question-layout", {
+      header: "Notes file",
+      question: "Which notes file should be included?",
+      options: [],
+      presentation: "form",
+      isOther: true,
+      resource: { viewId: "file-review", selection: "explicit", userOptions: { kind: "file" } },
+    });
+    const name =
+      "chapter07_revision0426_reviewannotations_editorialreadingorder_sourceappendix.txt";
+    await installMockGateway(page, {
+      featureMethods: ["question.get", "mcp.app.formResource"],
+      methodResponses: {
+        "question.get": { question: request },
+        "mcp.app.formResource": { resources: [{ uri: "review://notes", name }] },
+      },
+    });
+    await page.goto(new URL("ask/" + request.id, suite.server.baseUrl).toString());
+    const panel = page.locator(".chat-question-panel");
+    const input = panel.getByLabel("Notes file");
+    const remove = button(panel, "Remove");
+    await input.waitFor();
+    const checkFit = async () => {
+      const overflow = await panel.evaluate((el) => el.scrollWidth - el.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(1);
+    };
+    await checkFit();
+    await input.setInputFiles({ name, mimeType: "text/plain", buffer: Buffer.from("Notes") });
+    await remove.waitFor();
+    await checkFit();
+    const filename = panel.getByText(name, { exact: true });
+    const label = await filename.boundingBox();
+    const action = await remove.boundingBox();
+    expect(await filename.getAttribute("title")).toBe(name);
+    expect(await filename.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
+    expect(label!.x + label!.width).toBeLessThan(action!.x);
+    expect(label!.y).toBeGreaterThanOrEqual(action!.y - 1);
+    expect(label!.y + label!.height).toBeLessThanOrEqual(action!.y + action!.height + 1);
+    await remove.tap();
+    await remove.waitFor({ state: "detached" });
+    await checkFit();
+    expect(await button(panel, "Submit").isDisabled()).toBe(true);
   });
 
   it("keeps a long /ask document on one scroller with reachable answers at phone width", async () => {
@@ -952,5 +1000,51 @@ suite.define(() => {
     await expectQuestionAttention(page, null);
     await page.locator(composerSelector).waitFor();
     await expect.poll(() => favicon.getAttribute("href")).toBe(originalFavicon);
+  });
+
+  it("keeps the keyboard focus ring of a pending question inside the composer clip", async () => {
+    const { gateway, page } = await openQuestionPage();
+    const request = questionRecord("focus-ring-clip");
+    const panel = await showQuestion(page, gateway, request);
+    const group = panel.locator(".chat-question-panel");
+    await group.waitFor();
+
+    // Keyboard focus must reach the panel through the composer context well, the
+    // scroll container that clips any outline painted outside the panel box.
+    await page.locator(composerSelector).focus();
+    await page.keyboard.press("Shift+Tab");
+    await expect
+      .poll(() => group.evaluate((element) => element.contains(document.activeElement)))
+      .toBe(true);
+    await group.focus();
+    await expectFocused(group);
+    expect(await group.evaluate((element) => element.matches(":focus-visible"))).toBe(true);
+
+    const geometry = await group.evaluate((element) => {
+      const clip = element.closest<HTMLElement>(".chat-footer__context")!;
+      const style = getComputedStyle(element);
+      const clipStyle = getComputedStyle(clip);
+      return {
+        panel: element.getBoundingClientRect().toJSON(),
+        clip: clip.getBoundingClientRect().toJSON(),
+        clipsOverflow: /auto|scroll|hidden|clip/.test(clipStyle.overflow + clipStyle.overflowY),
+        outlineOffset: Number.parseFloat(style.outlineOffset),
+        outlineWidth: Number.parseFloat(style.outlineWidth),
+      };
+    });
+
+    // The well must actually clip, and the panel must sit flush against its edges,
+    // so any outward ring reach would be cut off.
+    expect(geometry.clipsOverflow).toBe(true);
+    expect(geometry.outlineWidth).toBeGreaterThan(0);
+    expect(geometry.panel.left).toBeCloseTo(geometry.clip.left, 0);
+    expect(geometry.panel.right).toBeCloseTo(geometry.clip.right, 0);
+
+    // The ring must paint all four edges inside the clip. A positive offset pushes
+    // the side and bottom segments past the well edge and breaks these bounds.
+    const reach = geometry.outlineWidth + geometry.outlineOffset;
+    expect(geometry.panel.left - reach).toBeGreaterThanOrEqual(geometry.clip.left - 0.5);
+    expect(geometry.panel.right + reach).toBeLessThanOrEqual(geometry.clip.right + 0.5);
+    expect(geometry.panel.bottom + reach).toBeLessThanOrEqual(geometry.clip.bottom + 0.5);
   });
 });

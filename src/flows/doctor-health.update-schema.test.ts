@@ -1,4 +1,3 @@
-// Install fixture mocks before importing the real maintenance owners.
 import "./doctor-health.test-support.js";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,6 +9,7 @@ import { createTranscriptEventInserter } from "../config/sessions/transcript-pay
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot-source.js";
+import { updateDoctorMigrationContext } from "../infra/update-doctor-migration-context.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
 import { createUpdateRun, recordUpdateRunStep } from "../infra/update-run-ledger.js";
 import { buildUpdateDoctorEnv } from "../infra/update-runner-doctor.js";
@@ -93,6 +93,33 @@ beforeEach(() => {
 });
 
 it.each([
+  { update: false, limits: { maxEntries: 2 } },
+  { update: false, limits: undefined },
+  { update: true, limits: { maxEntries: 2 } },
+])(
+  "admits server capture cleanup only in standalone Doctor (update: $update, limits: $limits)",
+  async ({ update, limits }) => {
+    vi.stubEnv("OPENCLAW_UPDATE_IN_PROGRESS", update ? "1" : "0");
+    await withDoctorState(async (state) => {
+      await state.writeConfig({
+        plugins: { enabled: false },
+        database: {
+          postgres: { recoveryCaptures: "server", recoveryCaptureRetention: limits },
+        },
+      });
+      mocks.runContributions.mockImplementation(async () => {
+        expect(getOpenClawDatabaseMaintenanceScope()?.ownsSchemaMaintenance).toBe(true);
+        expect(updateDoctorMigrationContext.getStore()?.postgresRetention?.limits).toEqual(
+          update ? undefined : (limits ?? {}),
+        );
+      });
+      await runDoctorHealthFlow(createDoctorRuntime(), repairOptions);
+      expect(mocks.runContributions).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each([
   "orphan",
   "other foreign key",
   "orphan and other foreign key",
@@ -144,11 +171,11 @@ it.each([
       original = readRows(db);
     }
     const runtime = createDoctorRuntime();
-    const doctor = runDoctorHealthFlow(runtime, repairOptions);
+    // `openclaw doctor --fix` always requests a check (quick by default).
+    const doctor = runDoctorHealthFlow(runtime, { ...repairOptions, integrityCheck: "quick" });
     if (damage === "orphan") {
       await doctor;
       expect(readDatabase(shared).version).toBe(OPENCLAW_STATE_SCHEMA_VERSION);
-      // Scoped archives retain source versions in metadata; inspect the full image here.
       const migrationBackups = backupPaths(shared, "openclaw.sqlite.pre-startup-migration-").filter(
         (name) => name.endsWith(".bak") && !name.endsWith(".scoped.bak"),
       );
@@ -263,7 +290,6 @@ it.each([
     const shared = openOpenClawStateDatabase({ env: state.env }).path;
     const run = createUpdateRun({ trigger: "cli", before: { version: driver } });
     await closeOpenClawStateDatabaseAsync();
-    // The restored credential tables belong to the schema before their local-owner cutover.
     const sourceVersion = CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION - 1;
     {
       using predecessor = new DatabaseSync(shared);
@@ -321,7 +347,6 @@ it.each([
       });
     }
     await closeDatabases();
-    // Frozen v24 storage preserves the exact input to the candidate schema migration.
     fs.unlinkSync(agent);
     {
       using seed = new DatabaseSync(agent);
@@ -380,7 +405,6 @@ it.each([
         return prepared;
       });
     const runtime = createDoctorRuntime();
-    // Observe the actual capture owner without replacing its implementation.
     const capture = vi.spyOn(originalCapture, "preserveDoctorOriginalState");
     mocks.runContributions.mockImplementation(async () => {
       const scope = getOpenClawDatabaseMaintenanceScope();
@@ -400,7 +424,6 @@ it.each([
           code: "update-schema-bump-unfenced",
         });
       } else {
-        // The actual CLI preflight must not cache state-only facts as a full fleet.
         const preflight = await preflightUpdateDoctorCli({});
         expect(preflight).toBeUndefined();
         const doctor = runDoctorHealthFlow(runtime, repairOptions, undefined, preflight);

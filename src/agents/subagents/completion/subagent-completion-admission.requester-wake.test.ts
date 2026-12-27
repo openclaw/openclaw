@@ -1,24 +1,42 @@
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core/expect";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { observeHostDataSql } from "../../../../test/helpers/sqlite-statement-execution-counter.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../../config/runtime-snapshot.js";
+import * as sessionAccessor from "../../../config/sessions/session-accessor.js";
 import {
   loadTranscriptEvents,
   replaceSessionEntry,
 } from "../../../config/sessions/session-accessor.js";
+import { SqliteWorkerError } from "../../../infra/sqlite-worker-contract.js";
+import * as operationAdmission from "../../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe as probe } from "../../../infra/sqlite-worker-owner-probe.test-support.js";
+import {
+  createSqliteWorkerTransferOwner,
+  SQLITE_WORKER_TRANSFER_FRAME_BYTES,
+} from "../../../infra/sqlite-worker-transfer.js";
 import { runOpenClawStateWriteTransaction } from "../../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../../state/openclaw-state-worker-context.js";
+import * as stateWorker from "../../../state/openclaw-state-worker-store.js";
 import { loadPendingFinalDeliveryPayload } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../registry/subagent-registry-persistence.js";
 import { subscribeSubagentRunChanges } from "../registry/subagent-registry-publication.js";
+import {
+  mutateRequesterSettleWakeBatch,
+  type RequesterWakeMutationReceipt,
+} from "../registry/subagent-registry-requester-wake-mutation.js";
 import { loadSubagentRegistryFromSqlite as loadRegistry } from "../registry/subagent-registry-state.fixture.test-support.js";
-import { bindSubagentRunRecord } from "../registry/subagent-registry.store.codec.js";
-import { writeSubagentRunValuesInDatabase } from "../registry/subagent-registry.store.kernel.js";
 import type { SubagentRunRecord } from "../registry/subagent-registry.types.js";
+import { getSubagentRunRuntimeKey } from "../registry/subagent-run-generation.js";
 import { useCompletionDatabase } from "./completion-database.test-support.js";
 import { registerRequesterWakeOwnershipTests } from "./subagent-completion-admission.requester-wake-ownership.test-support.js";
 import {
-  blockSubagentCompletionDelivery,
+  settleSubagentCompletionInHistory,
   mutateRequesterCompletionBatch,
 } from "./subagent-completion-admission.store.js";
 import {
@@ -31,6 +49,7 @@ import {
   records,
   requesterWakeDriver,
   observeRequesterOutcomePublication,
+  seedSubagentCompletionDelivery,
   seedSubagentCompletionOwner,
   settleRequesterCompletionBatch,
   updateCompletionOwner,
@@ -57,7 +76,6 @@ describe("persisted subagent requester wakes", () => {
     settleRequesterCompletionBatch({
       entries: [input.subagent],
       outcome,
-      databaseOptions: { database: db.value },
     });
   const expectNoRejection = (driver: ReturnType<typeof requesterWakeDriver>) =>
     expect(driver.warn).not.toHaveBeenCalledWith(
@@ -78,11 +96,341 @@ describe("persisted subagent requester wakes", () => {
   }
 
   registerRequesterWakeOwnershipTests({ database: () => db.value, persistOwner });
+
+  it("releases a child source receipt captured only by archive cleanup", async () => {
+    setRuntimeConfigSnapshot({});
+    onTestFinished(clearRuntimeConfigSnapshot);
+    const input = records();
+    input.subagent.cleanup = "delete";
+    input.subagent.cleanupCompletedAt = Date.now() - 1_000;
+    input.subagent.archiveAtMs = Date.now() - 1;
+    input.subagent.expectsCompletionMessage = false;
+    input.subagent.completion = { required: false };
+    input.subagent.delivery = { status: "delivered", deliveredAt: Date.now() - 1_000 };
+    await replaceSessionEntry(
+      { agentId: "main", sessionKey: input.subagent.childSessionKey },
+      { ...input.subagent.childSessionIdentity!, updatedAt: Date.now() },
+    );
+    persistOwner(input);
+    using driver = requesterWakeDriver([input]);
+    const key = getSubagentRunRuntimeKey(subagentRuns.get(input.subagent.runId)!);
+    const capture = driver.controller.captureChildCleanupSource;
+    using captured = vi
+      .spyOn(driver.controller, "captureChildCleanupSource")
+      .mockImplementation((...args) => {
+        const selected = capture(...args);
+        expect(driver.controller.childSessionCleanupSources.has(key)).toBe(true);
+        return selected;
+      });
+    await driver.sweep();
+    expect(captured).toHaveBeenCalledOnce();
+    expect(subagentRuns.has(input.subagent.runId)).toBe(false);
+    expect(driver.controller.childSessionCleanupSources.has(key)).toBe(false);
+  });
+
+  it("keeps delete-cleanup results until the requester history entry commits", async () => {
+    const batch = wakeBatch("optional", "delivered", "required");
+    const optional = expectDefined(batch[0], "optional child");
+    const delivered = expectDefined(batch[1], "delivered child");
+    const input = expectDefined(batch[2], "required child");
+    optional.subagent.expectsCompletionMessage = false;
+    optional.subagent.delivery = { status: "not_required" };
+    optional.subagent.retireAfterSettle = true;
+    delivered.subagent.delivery = { status: "delivered" };
+    input.subagent.retireAfterSettle = true;
+    input.subagent.cleanup = "delete";
+    input.subagent.execution.outcome = { status: "error", error: "Gateway stopped" };
+    for (const member of batch) {
+      member.subagent.requesterStorePath = path.join(
+        process.env.OPENCLAW_STATE_DIR!,
+        "sessions.json",
+      );
+    }
+    const scope = {
+      agentId: "main",
+      sessionKey: input.subagent.requesterSessionKey,
+      storePath: input.subagent.requesterStorePath,
+      sessionId: "restart-requester",
+    };
+    await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
+    persistOwner(input);
+    persistOwner(optional);
+    persistOwner(delivered);
+    const append = vi
+      .spyOn(sessionAccessor, "appendSessionTranscriptReport")
+      .mockRejectedValueOnce(new Error("synthetic notice write failure"));
+    onTestFinished(() => append.mockRestore());
+    const outcome = {
+      delivered: false,
+      path: "direct",
+    } as const;
+    const settle = () =>
+      settleRequesterCompletionBatch({
+        entries: batch.map(({ subagent }) => subagent),
+        outcome,
+      });
+    await expect(settle()).rejects.toThrow("synthetic notice write failure");
+    expect(stored(input)?.requesterSettleWake).toBeDefined();
+    append.mockRestore();
+    await settle();
+    expect(stored(input)).toBeUndefined();
+    const notices = (await loadTranscriptEvents(scope)).filter(
+      (event) =>
+        isRecord(event) &&
+        event.type === "custom_message" &&
+        event.customType === "subagent-completion",
+    );
+    expect(notices).toHaveLength(1);
+    expect(notices[0]).toMatchObject({
+      display: false,
+      content: expect.stringContaining(input.subagent.childSessionKey),
+    });
+    expect(notices[0]).not.toHaveProperty("excludeFromContext");
+    expect(notices[0]).toMatchObject({ content: expect.stringContaining("Gateway restart") });
+  });
+
+  function oversizedRequesterBatch(kind: "settle" | "complete") {
+    const inputs = wakeBatch("first", "second", "retired");
+    const entries = inputs.map(({ subagent }) => subagent);
+    for (const input of inputs) {
+      const { subagent } = input;
+      subagent.taskRunId = subagent.runId;
+      subagent.delivery = { status: "pending", generation: 1 };
+      if (subagent.runId === "completion-retired") {
+        subagent.retireAfterSettle = true;
+      } else {
+        subagent.task = subagent.runId + "x".repeat(16 * 1024 * 1024);
+      }
+      persistOwner(input);
+    }
+    const driver = requesterWakeDriver(inputs);
+    const receipt: RequesterWakeMutationReceipt = {};
+    const context = captureOpenClawStateWorkerContext();
+    const published = vi.fn();
+    const settle = () =>
+      mutateRequesterSettleWakeBatch(
+        driver.controller,
+        entries,
+        1,
+        kind === "settle" ? { kind, outcome: { delivered: true, path: "direct" } } : { kind },
+        context,
+        receipt,
+        published,
+      );
+    return { entries, receipt, published, settle, [Symbol.dispose]: driver[Symbol.dispose] };
+  }
+
+  it.each(["settle", "complete"] as const)(
+    "settles and reconciles requester siblings larger than one worker receipt (%s)",
+    async (kind) => {
+      using batch = oversizedRequesterBatch(kind);
+      const { entries, receipt, settle, published } = batch;
+      const grants: string[] = [];
+      let sequence = 0;
+      using _ = probe.admission(operationAdmission, (request, grant, admit) => {
+        const { facts, stage } = request;
+        if (isRecord(facts) && facts.kind === "requester-completion") {
+          const envelope = facts.transfer;
+          if (!isRecord(envelope) || !Array.isArray(envelope.frames)) {
+            throw new Error("Missing requester frame");
+          }
+          const frame: unknown = envelope.frames[0];
+          if (!isRecord(frame) || envelope.frames.length !== 1) {
+            throw new Error("Expected one requester frame per admission");
+          }
+          expect(frame.sequence).toBe(sequence++);
+          if (frame.done) {
+            expect(stage).toBe("commit");
+            expect(sequence).toBeGreaterThan(2);
+            sequence = 0;
+          } else {
+            expect(stage).toBe("transaction");
+            if (!ArrayBuffer.isView(frame.bytes)) {
+              throw new Error("Missing requester frame payload");
+            }
+            expect(frame.bytes.byteLength).toBeLessThanOrEqual(SQLITE_WORKER_TRANSFER_FRAME_BYTES);
+          }
+          expect(published).toHaveBeenCalledTimes(grants.length);
+          if (stage === "commit") {
+            grants.push(String(facts.writeId));
+          }
+        }
+        admit(request, grant);
+      });
+      const emptyReplies: boolean[] = [];
+      let lostReply = false;
+      const commands = probe.command(stateWorker, async (command, options, scope) => {
+        const reply = await scope.execute(command, options);
+        if (command.type === "sessionDelivery.mutateSubagentCompletion") {
+          emptyReplies.push(reply === undefined);
+          if (kind === "settle" && !lostReply) {
+            lostReply = true;
+            throw new SqliteWorkerError("Lost requester reply after commit", "outcome-unknown");
+          }
+        }
+        return reply;
+      });
+      onTestFinished(() => commands.mockRestore());
+      expect(await settle()).toBe(true);
+      expect(lostReply).toBe(kind === "settle");
+      expect(published).toHaveBeenCalledOnce();
+      const committed = expectDefined(receipt.committed, "committed requester batch");
+      expect(committed.result.retiredRunIds).toEqual(["completion-retired"]);
+      const first = expectDefined(
+        committed.result.records.find(({ subagent }) => subagent.runId === "completion-first"),
+        "first sibling receipt",
+      );
+      seedSubagentCompletionDelivery({
+        subagent: { ...first.subagent, label: "newer stored label" },
+        databaseOptions: { database: db.value },
+      });
+      const version = db.value.db.prepare("PRAGMA data_version");
+      const before = version.get();
+      expect(await settle()).toBe(true);
+      expect(version.get()).toEqual(before);
+      expect(new Set(grants).size).toBe(2);
+      expect(grants).toHaveLength(2);
+      expect(emptyReplies).toEqual([true, true]);
+      expect(published).toHaveBeenCalledTimes(2);
+      expect(subagentRuns.get("completion-first")?.label).toBe("newer stored label");
+      db.value = await reopenOwners();
+      expect(subagentRuns.has("completion-retired")).toBe(false);
+      for (const entry of entries.slice(0, 2)) {
+        const restored = expectDefined(subagentRuns.get(entry.runId), "retained sibling");
+        expect(restored.delivery?.status).toBe(kind === "settle" ? "delivered" : "pending");
+        expect(restored.requesterSettleWake).toBeUndefined();
+        expect(restored.task === entry.task).toBe(true);
+      }
+    },
+  );
+
+  it.each(["mid-transfer", "before grant", "owner lost"] as const)(
+    "rolls back every requester sibling when interrupted %s",
+    async (cut) => {
+      using batch = oversizedRequesterBatch("settle");
+      let interrupted = false;
+      let frames = 0;
+      using _ = probe.admission(operationAdmission, (request, grant, admit) => {
+        const { facts, stage } = request;
+        if (isRecord(facts) && facts.kind === "requester-completion") {
+          if (cut === "mid-transfer" && stage === "transaction" && ++frames === 2) {
+            interrupted = true;
+            throw new Error("Interrupted requester transfer");
+          }
+          if (cut !== "mid-transfer" && stage === "commit") {
+            interrupted = true;
+            if (cut === "before grant") {
+              return admit(request, () => false);
+            }
+            subagentRuns.delete("completion-second");
+          }
+        }
+        admit(request, grant);
+      });
+      await expect(batch.settle()).rejects.toMatchObject({ outcome: "not-committed" });
+      expect(interrupted).toBe(true);
+      expect(batch.receipt.committed).toBeUndefined();
+      expect(batch.published).not.toHaveBeenCalled();
+      db.value = await reopenOwners();
+      for (const entry of batch.entries) {
+        const restored = expectDefined(subagentRuns.get(entry.runId), "rolled back sibling");
+        expect(restored.requesterSettleWake?.rearmGeneration).toBe(1);
+        expect(restored.delivery?.status).toBe("pending");
+      }
+    },
+  );
+
+  it.each([
+    ["partial transfer", "not-committed"],
+    ["missing sibling", "not-committed"],
+    ["duplicate retirement", "not-committed"],
+    ["missing marker", "unknown"],
+    ["wrong transfer", "committed"],
+    ["stale write", "committed"],
+  ] as const)("never publishes a requester candidate with a %s", async (cut, outcome) => {
+    const input = armRequesterWake(records());
+    input.subagent.retireAfterSettle = true;
+    persistOwner(input);
+    const kind = "requester-completion";
+    const runId = input.subagent.runId;
+    const retiredRunIds = cut === "missing sibling" ? [] : [runId];
+    if (cut === "duplicate retirement") {
+      retiredRunIds.push(runId);
+    }
+    let granted = false;
+    let markerReplaced = false;
+    const owner = createSqliteWorkerTransferOwner();
+    using requests = probe.admission(operationAdmission, (request, grant, admit) => {
+      if (request.stage !== "commit" || typeof request.facts !== "string") {
+        return admit(request, grant);
+      }
+      const writeId = request.facts;
+      const value = { writeId, applied: true, records: [], retiredRunIds };
+      const handle = owner.start([{ kind, value }].values(), { kinds: [kind] });
+      const frame = () => ({
+        kind,
+        writeId,
+        transfer: { handle, frames: [owner.next(handle.id)] },
+      });
+      try {
+        admit({ stage: "transaction", facts: frame() }, () => true);
+        admit({ stage: "commit", facts: cut === "partial transfer" ? writeId : frame() }, () => {
+          granted = grant();
+          return granted;
+        });
+      } finally {
+        owner.cancel();
+      }
+    });
+    using _ = probe.command(stateWorker, async (command, options, scope) => {
+      const reply = await scope.execute(command, options);
+      if (command.type === "sessionDelivery.mutateSubagentCompletion") {
+        const result = requests.mock.results.at(-1);
+        if (result?.type !== "return") {
+          throw new Error("Missing requester admission");
+        }
+        const native = result.value.committed?.facts;
+        if (!isRecord(native) || typeof native.writeId !== "string") {
+          throw new Error("Missing native inline receipt");
+        }
+        const facts = {
+          kind,
+          writeId: cut === "stale write" ? "previous-write" : native.writeId,
+          transferId: cut === "wrong transfer" ? 2 : 1,
+        };
+        Object.defineProperty(result.value, "committed", {
+          value: cut === "missing marker" ? undefined : { facts },
+        });
+        markerReplaced = true;
+      }
+      return reply;
+    });
+    const published = vi.fn();
+    const committed = vi.fn();
+    await expect(
+      settleRequesterCompletionBatch({
+        entries: [input.subagent],
+        onPublished: published,
+        onCommitted: committed,
+      }),
+    ).rejects.toMatchObject({ outcome });
+    expect(granted).toBe(outcome !== "not-committed");
+    expect(markerReplaced).toBe(granted);
+    expect(published).not.toHaveBeenCalled();
+    expect(committed).not.toHaveBeenCalled();
+    expect(subagentRuns.get(runId)).toBe(input.subagent);
+    expect(loadRegistry().has(runId)).toBe(!granted);
+    if (granted) {
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      expect(subagentRuns.has(runId)).toBe(false);
+    }
+  });
+
   it("reconciles an acknowledged retirement without even a no-op data write", async () => {
     const input = armRequesterWake(records());
     input.subagent.expectsCompletionMessage = false;
     input.subagent.delivery = { status: "not_required" };
-    input.subagent.requesterSettleWake!.retireAfterSettle = true;
+    input.subagent.retireAfterSettle = true;
     persistOwner(input);
     let committed: RequesterWakeCommittedWrite | undefined;
     await expect(
@@ -122,7 +470,6 @@ describe("persisted subagent requester wakes", () => {
           const selectedPreparations = sql.calls[0]!.mock.calls.filter(
             ([query]) => typeof query === "string" && isSelectedRead(query),
           ).length;
-          // Count actual executions beyond prepares of these same SELECTs, including cached reads.
           expect(sql.queries.filter(isSelectedRead).length).toBeGreaterThan(selectedPreparations);
           expect(
             sql.queries.filter((query) => /^\s*(?:insert|update|delete)\b/i.test(query)),
@@ -137,7 +484,7 @@ describe("persisted subagent requester wakes", () => {
   });
 
   it.each([true, false])(
-    "keeps active cleanup unless requester delivery is blocked (delivered=%s)",
+    "keeps active cleanup after requester settlement (delivered=%s)",
     async (delivered) => {
       const input = armRequesterWake(records());
       input.subagent.cleanupCompletedAt = undefined;
@@ -151,7 +498,7 @@ describe("persisted subagent requester wakes", () => {
         error: delivered ? undefined : "requester unavailable",
       });
 
-      expect(driver.controller.isCleanupAttemptCurrent(input.subagent, generation)).toBe(delivered);
+      expect(driver.controller.isCleanupAttemptCurrent(input.subagent, generation)).toBe(true);
       expect(currentRun(input).requesterSettleWake).toBeUndefined();
       expect(stored(input)?.cleanupHandled).toBe(false);
     },
@@ -226,94 +573,6 @@ describe("persisted subagent requester wakes", () => {
     },
   );
 
-  it.each(["parent", "yielded"] as const)(
-    "records exhausted retryable delivery as a visible terminal failure across reopen (%s)",
-    async (kind) => {
-      const input = armRequesterWake(records());
-      if (kind === "parent") {
-        input.subagent.completionTarget = "parent";
-      } else {
-        input.subagent.requesterSettleWake!.requesterYieldBatch = true;
-      }
-      input.subagent.delivery = { status: "failed", disposition: "retryable" };
-      input.subagent.completionRequesterSessionId = "requester-session";
-      input.subagent.requesterStorePath = path.join(
-        process.env.OPENCLAW_STATE_DIR!,
-        "sessions.json",
-      );
-      const scope = {
-        agentId: input.subagent.requesterAgentId,
-        sessionKey: input.subagent.requesterSessionKey,
-        storePath: input.subagent.requesterStorePath,
-        sessionId: "requester-session",
-      };
-      await replaceSessionEntry(scope, { sessionId: scope.sessionId, updatedAt: Date.now() });
-      persistOwner(input);
-      using driver = requesterWakeDriver([input]);
-      driver.wake.mockImplementation(async (params) => {
-        await params.completeBatch(
-          [params.settledEntry],
-          params.settledEntry.requesterSettleWake?.rearmGeneration,
-          {
-            delivered: false,
-            path: "direct",
-            reason: "requester_timed_out",
-            disposition: "permanent_failure",
-            error: "worker task timed out",
-          },
-        );
-        return false;
-      });
-      await driver.run();
-      db.value = await reopenOwners();
-      const restored = subagentRuns.get(input.subagent.runId)!;
-      expect(restored.requesterSettleWake).toBeUndefined();
-      expect(restored.delivery).toMatchObject({
-        status: "failed",
-        disposition: "permanent_failure",
-      });
-      const notices = (await loadTranscriptEvents(scope)).filter((event) =>
-        JSON.stringify(event).includes("The child result couldn't be delivered"),
-      );
-      expect(notices).toHaveLength(1);
-      expect(notices[0]).toMatchObject({
-        customType: "run-failed-before-reply",
-        display: true,
-      });
-    },
-  );
-
-  it("settles lost operator authority without discarding child results or queuing a notice", async () => {
-    const input = armRequesterWake(records());
-    input.subagent.cleanupCompletedAt = undefined;
-    persistOwner(input);
-    const before = structuredClone(input.subagent);
-
-    await settleOne(input, {
-      delivered: false,
-      path: "none",
-      disposition: "permanent_failure",
-      reason: "operator_authority_unavailable",
-      error: "The original operator no longer has access",
-    });
-
-    db.value = await reopenOwners();
-    const restored = subagentRuns.get(input.subagent.runId)!;
-    expect(restored.execution).toEqual(before.execution);
-    expect(restored.completion).toEqual(before.completion);
-    expect(restored).toMatchObject({
-      delivery: {
-        status: "failed",
-        disposition: "permanent_failure",
-        lastError: "The original operator no longer has access",
-      },
-      suppressCompletionDelivery: true,
-    });
-    expect(restored.requesterSettleWake).toBeUndefined();
-    expect(restored.delivery?.queueId).toBeUndefined();
-    expect(systemEvents(db.value)).toEqual([]);
-  });
-
   it("settles a rejected dispatch transition after rollback without another wake", async () => {
     const input = armRequesterWake(records());
     persistOwner(input);
@@ -332,8 +591,8 @@ describe("persisted subagent requester wakes", () => {
     await driver.run();
     expect(currentRun(input).requesterSettleWake).toBeUndefined();
     expect(currentRun(input).delivery).toMatchObject({
-      status: "failed",
-      lastError: expect.stringContaining("dispatch write failed"),
+      status: "delivered",
+      disposition: "delivered",
     });
     db.value.db.exec("DROP TRIGGER reject_dispatch");
     db.value = await reopenOwners();
@@ -390,7 +649,7 @@ describe("persisted subagent requester wakes", () => {
       const inputs = wakeBatch("run", "second");
       for (const input of inputs) {
         if (cut === "retirement") {
-          input.subagent.requesterSettleWake!.retireAfterSettle = true;
+          input.subagent.retireAfterSettle = true;
         }
         persistOwner(input);
       }
@@ -462,7 +721,7 @@ describe("persisted subagent requester wakes", () => {
     "records the settled completion outcome before retention or retirement (retire=%s)",
     async (retire) => {
       const input = armRequesterWake(records());
-      input.subagent.requesterSettleWake!.retireAfterSettle = retire;
+      input.subagent.retireAfterSettle = retire ? true : undefined;
       const receipt = input.subagent.delivery!;
       receipt.payload = loadPendingFinalDeliveryPayload(input.subagent);
       receipt.attemptCount = 2;
@@ -519,7 +778,7 @@ describe("persisted subagent requester wakes", () => {
       const [first, second, third] = [inputs[0]!, inputs[1]!, inputs[2]!];
       for (const input of inputs) {
         if (input === second && change === "blocked retirement") {
-          input.subagent.requesterSettleWake!.retireAfterSettle = true;
+          input.subagent.retireAfterSettle = true;
         }
         input.subagent.requesterSettleWake!.status = "dispatching";
         input.subagent.requesterSettleWake!.attemptCount = 1;
@@ -574,11 +833,8 @@ describe("persisted subagent requester wakes", () => {
         const blocked = change.startsWith("blocked");
         if (blocked) {
           expect(
-            await blockSubagentCompletionDelivery({
+            await settleSubagentCompletionInHistory({
               subagent: second.subagent,
-
-              reason: "B was independently closed",
-              databaseOptions: { database: db.value },
             }),
           ).toBe(true);
           expect(currentRun(second).requesterSettleWake?.rearmGeneration).toBe(1);
@@ -625,7 +881,7 @@ describe("persisted subagent requester wakes", () => {
         );
         for (const input of [first, third]) {
           expect(currentRun(input).requesterSettleWake).toBeUndefined();
-          expect(currentRun(input).delivery?.status).toBe(delivered ? "delivered" : "failed");
+          expect(currentRun(input).delivery?.status).toBe("delivered");
         }
         expect(finalized).toHaveBeenCalledOnce();
         if (change !== "retired" && change !== "blocked retirement") {
@@ -633,7 +889,7 @@ describe("persisted subagent requester wakes", () => {
             change === "blocked" ? undefined : newerWake,
           );
           expect(currentRun({ subagent: successor }).delivery?.status).toBe(
-            blocked ? "failed" : cut === "committed" ? "delivered" : "in_progress",
+            blocked ? "delivered" : cut === "committed" ? "delivered" : "in_progress",
           );
         } else {
           expect(subagentRuns.has(second.subagent.runId)).toBe(false);
@@ -684,7 +940,7 @@ describe("persisted subagent requester wakes", () => {
           cleanupCompletedAt: undefined,
         });
         input.subagent.execution.outcome = undefined;
-        input.subagent.requesterSettleWake!.retireAfterSettle = true;
+        input.subagent.retireAfterSettle = true;
       }
       persistOwner(input);
       const before = structuredClone(input.subagent);
@@ -713,79 +969,44 @@ describe("persisted subagent requester wakes", () => {
     },
   );
 
-  it.each(["missing outcome", "paused"] as const)(
-    "does not settle uncaptured completion with %s evidence",
-    async (change) => {
-      const input = failedRecords("failed", { status: "error" });
-      input.subagent.completion = { required: true };
-      if (change === "missing outcome") {
-        input.subagent.execution.outcome = undefined;
-      } else if (change === "paused") {
-        input.subagent.pauseReason = "sessions_yield";
-      }
+  it("settles a delivered pause notice across reopen", async () => {
+    const paused = records();
+    const sibling = records();
+    sibling.subagent.runId = "running-sibling";
+    sibling.subagent.childSessionKey = "agent:main:subagent:sibling";
+    sibling.subagent.execution = { status: "running", startedAt: Date.now() };
+    const batchRunIds = [paused.subagent.runId, sibling.subagent.runId];
+    for (const input of [paused, sibling]) {
+      armRequesterWake(input, batchRunIds);
+    }
+    paused.subagent.pauseReason = "sessions_yield";
+    paused.subagent.execution.outcome = undefined;
+    paused.subagent.completion = { required: true };
+    paused.subagent.delivery = { status: "pending" };
+    paused.subagent.cleanupHandled = false;
+    paused.subagent.cleanupCompletedAt = undefined;
+    const completionWake = structuredClone(paused.subagent.requesterSettleWake);
+    paused.subagent.requesterSettleWake!.pauseNotice = { acknowledgment: "Need a continuation." };
+    for (const input of [paused, sibling]) {
       persistOwner(input);
-      const before = structuredClone(input);
-      await expect(
-        blockSubagentCompletionDelivery({
-          subagent: input.subagent,
-          reason: "requester unavailable",
-        }),
-      ).resolves.toBe(false);
-      db.value = await reopenOwners();
-      expect(subagentRuns.get(input.subagent.runId)).toEqual(before.subagent);
-      expect(systemEvents(db.value)).toEqual([]);
-    },
-  );
+    }
+    const siblingBefore = structuredClone(sibling.subagent);
 
-  it.each(["delivered", "operator authority lost"] as const)(
-    "settles a pause notice across reopen (%s)",
-    async (settlement) => {
-      const paused = records();
-      const sibling = records();
-      sibling.subagent.runId = "running-sibling";
-      sibling.subagent.childSessionKey = "agent:main:subagent:sibling";
-      sibling.subagent.execution = { status: "running", startedAt: Date.now() };
-      const batchRunIds = [paused.subagent.runId, sibling.subagent.runId];
-      for (const input of [paused, sibling]) {
-        armRequesterWake(input, batchRunIds);
-      }
-      paused.subagent.pauseReason = "sessions_yield";
-      paused.subagent.execution.outcome = undefined;
-      paused.subagent.completion = { required: true };
-      paused.subagent.delivery = { status: "pending" };
-      paused.subagent.cleanupHandled = false;
-      paused.subagent.cleanupCompletedAt = undefined;
-      const completionWake = structuredClone(paused.subagent.requesterSettleWake);
-      paused.subagent.requesterSettleWake!.pauseNotice = { acknowledgment: "Need a continuation." };
-      for (const input of [paused, sibling]) {
-        persistOwner(input);
-      }
-      const siblingBefore = structuredClone(sibling.subagent);
+    await settleOne(paused, {
+      delivered: true,
+      path: "direct",
+    });
+    db.value = await reopenOwners();
+    const restored = subagentRuns.get(paused.subagent.runId)!;
+    expect(restored.requesterSettleWake).toEqual(completionWake);
+    expect(restored.pauseReason).toBe("sessions_yield");
+    expect(restored.execution.outcome).toBeUndefined();
+    expect(restored.delivery).toEqual({ status: "pending" });
+    expect(subagentRuns.get(sibling.subagent.runId)).toEqual(siblingBefore);
+    expect(systemEvents(db.value)).toEqual([]);
+  });
 
-      await settleOne(paused, {
-        delivered: settlement === "delivered",
-        path: "direct",
-        ...(settlement === "operator authority lost"
-          ? {
-              disposition: "permanent_failure" as const,
-              reason: "operator_authority_unavailable" as const,
-            }
-          : {}),
-      });
-      db.value = await reopenOwners();
-      const restored = subagentRuns.get(paused.subagent.runId)!;
-      expect(restored.requesterSettleWake).toEqual(
-        settlement === "delivered" ? completionWake : undefined,
-      );
-      expect(restored.pauseReason).toBe("sessions_yield");
-      expect(restored.execution.outcome).toBeUndefined();
-      expect(restored.delivery).toEqual({ status: "pending" });
-      expect(subagentRuns.get(sibling.subagent.runId)).toEqual(siblingBefore);
-      expect(systemEvents(db.value)).toEqual([]);
-    },
-  );
-
-  it.each(["unchanged", "newer sibling", "run generation"])(
+  it.each(["unchanged", "run generation"])(
     "reconciles a retired cancellation wake only with its current owner: %s",
     async (change) => {
       const input = failedRecords("cancelled", { status: "error", error: "stopped" });
@@ -801,40 +1022,26 @@ describe("persisted subagent requester wakes", () => {
       using driver = requesterWakeDriver([input]);
       driver.wake.mockImplementation(async () => {
         if (change !== "unchanged") {
-          const updated = structuredClone(input.subagent);
-          if (change === "newer sibling") {
-            updated.runId = "newer-child-run";
-          }
-          updated.generation = (updated.generation ?? 0) + 1;
-          writeSubagentRunValuesInDatabase(db.value, [bindSubagentRunRecord(updated)], []);
+          await updateCompletionOwner(input.subagent.runId, (current) => ({
+            ...current,
+            generation: (current.generation ?? 0) + 1,
+          }));
         }
         throw new Error("requester unavailable");
       });
       await driver.run();
-      if (change === "unchanged") {
-        expectNoRejection(driver);
-      } else {
-        expect(driver.warn).toHaveBeenCalledWith(
-          "failed to persist requester settle wake rejection",
-          expect.any(Object),
-        );
-      }
+      expectNoRejection(driver);
       db.value = await reopenOwners();
       const restored = subagentRuns.get(input.subagent.runId)!;
       expect(restored.execution).toEqual(before.execution);
       expect(restored.cleanupCompletedAt).toBe(endedAt);
       if (change === "unchanged") {
         expect(restored.requesterSettleWake).toBeUndefined();
-        expect(restored.completion).toEqual({
-          required: true,
-          resultText: null,
-          capturedAt: endedAt,
-        });
+        expect(restored.completion).toEqual(before.completion);
         expect(restored.delivery).toMatchObject({
-          status: "failed",
-          lastError: "requester unavailable",
+          status: "delivered",
+          disposition: "delivered",
         });
-        expect(restored.suppressCompletionDelivery).toBe(true);
       } else {
         expect(restored.requesterSettleWake).toBeDefined();
         expect(restored.completion).toEqual(before.completion);
@@ -850,7 +1057,6 @@ describe("persisted subagent requester wakes", () => {
     input.subagent.suppressCompletionDelivery = true;
     input.subagent.delivery = {
       status: "not_required",
-      disposition: "intentional_non_delivery",
       generation: 1,
     };
     input.subagent.requesterSettleWake!.requesterYieldBatch = true;

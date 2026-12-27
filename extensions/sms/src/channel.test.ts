@@ -237,13 +237,15 @@ describe("smsPlugin outbound", () => {
     });
   });
 
-  it("resolves the configured default SMS target for outbound delivery", () => {
-    expect(
-      smsPlugin.outbound?.resolveTarget?.({
-        cfg: createConfig({ defaultTo: TO }),
-        to: "",
-      }),
-    ).toEqual({ ok: true, to: TO });
+  it("reports no thread placement, so core keeps replies in the current conversation", async () => {
+    const result = await smsPlugin.outbound?.sendText?.({
+      cfg: createConfig(),
+      to: TO,
+      text: "hi",
+    });
+
+    expect(result?.receipt?.threadId).toBeUndefined();
+    expect(result?.receipt?.parts.map((part) => part.threadId)).toEqual([undefined]);
   });
 
   it("hosts and sends outbound media as MMS with an ordered multipart receipt", async () => {

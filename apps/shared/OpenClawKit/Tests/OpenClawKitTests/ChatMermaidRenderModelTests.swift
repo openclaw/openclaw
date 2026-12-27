@@ -22,6 +22,55 @@ struct ChatMermaidRenderModelTests {
         #expect(!self.request(width: 8192, scale: 2).isValid)
     }
 
+    @Test func `render selection ignores duplicate requests`() {
+        var selection = ChatMermaidRenderSelection()
+        let portrait = self.request(width: 370)
+        let landscape = self.request(width: 702)
+        let cases: [(request: ChatMermaidRequest?, retry: Bool, expected: Bool)] = [
+            (nil, false, false),
+            (portrait, false, true),
+            (self.request(width: 370), false, false),
+            (landscape, false, true),
+            (self.request(width: 702, scale: 3), false, true),
+            (portrait, false, true),
+            (portrait, true, true),
+            (nil, false, true),
+            (portrait, false, true),
+        ]
+        for step in cases {
+            let changed = selection.update(step.request, retry: step.retry)
+            #expect(changed == step.expected)
+        }
+    }
+
+    @Test(arguments: [
+        ("flowchart LR\nA-->B", "flowchart TB\nA-->B"),
+        ("  graph RL;A-->B", "  graph TB;A-->B"),
+        (
+            "---\ntitle: LR\n---\n%% flowchart LR\n%%{init: {}}%%\nflowchart LR\nsubgraph S\ndirection LR\nend",
+            "---\ntitle: LR\n---\n%% flowchart LR\n%%{init: {}}%%\nflowchart TB\nsubgraph S\ndirection LR\nend"),
+        ("flowchart TD\nA-->B", nil),
+        ("flowchart\nLR-->B", nil),
+        ("stateDiagram-v2\ndirection LR\nA-->B", nil),
+        ("sequenceDiagram\nA->>B: graph LR", nil),
+    ] as [(String, String?)])
+    func `only a sideways flowchart turns upright`(source: String, upright: String?) {
+        #expect(ChatMermaidSource.upright(source) == upright)
+    }
+
+    @Test func `a tall diagram fits the bitmap limit through its visible part`() throws {
+        let id = UUID()
+        let body = try self.message(id: id, width: 320, height: 4000)
+        var request = self.request()
+        #expect(throws: ChatMermaidFailure.tooLarge) {
+            try ChatMermaidResponse(body: body, expectedID: id, request: request)
+        }
+        request.visibleHeight = 280
+        let response = try #require(try ChatMermaidResponse(body: body, expectedID: id, request: request))
+        #expect(response.size.height == 4000)
+        #expect(response.bitmapSize.height == 280)
+    }
+
     @Test func `old bridge responses cannot settle a newer job`() throws {
         let body = try self.message(id: UUID(), width: 320, height: 120)
         #expect(try ChatMermaidResponse(body: body, expectedID: UUID(), request: self.request()) == nil)
@@ -67,6 +116,16 @@ struct ChatMermaidRenderModelTests {
         #expect(throws: ChatMermaidFailure.rendering(error, retryable: retryable)) {
             try ChatMermaidResponse(
                 body: String(decoding: data, as: UTF8.self), expectedID: id, request: self.request())
+        }
+    }
+
+    @Test func `a diagram over the size limits is reported as too large`() throws {
+        let id = UUID()
+        let body = """
+        {"id":"\(id.uuidString)","success":false,"error":"Too large.","retryable":false,"tooLarge":true}
+        """
+        #expect(throws: ChatMermaidFailure.tooLarge) {
+            try ChatMermaidResponse(body: body, expectedID: id, request: self.request())
         }
     }
 

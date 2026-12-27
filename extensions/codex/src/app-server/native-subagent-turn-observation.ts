@@ -11,8 +11,23 @@ import {
 } from "./native-subagent-assignment.js";
 import { readNativeTurnEnd } from "./native-subagent-history-recovery.js";
 import type { ChildState, NativeExecutionWait } from "./native-subagent-monitor-types.js";
-import type { CodexServerNotification } from "./protocol.js";
-import { isJsonObject } from "./protocol.js";
+import { isJsonObject, type CodexServerNotification, type CodexThreadItem } from "./protocol.js";
+
+export function readCollaborationWait(item: CodexThreadItem | undefined) {
+  if (
+    item?.type !== "collabAgentToolCall" ||
+    normalizeIdentifier(item.tool ?? undefined) !== "wait" ||
+    !Array.isArray(item.receiverThreadIds)
+  ) {
+    return undefined;
+  }
+  const receivers = [
+    ...new Set(readNativeSubagentThreadIds(item.receiverThreadIds).map((id) => id.trim())),
+  ];
+  return { itemId: item.id, receivers: receivers.slice(0, 32), pendingCount: receivers.length };
+}
+
+export type CollaborationWait = NonNullable<ReturnType<typeof readCollaborationWait>>;
 
 type NativeSubagentTurnObservationCallbacks = {
   emitTaskEvent: (
@@ -21,6 +36,7 @@ type NativeSubagentTurnObservationCallbacks = {
   ) => void;
   currentChild: (threadId: string) => ChildState | undefined;
   dependencyRunId: (parentThreadId: string, childThreadId: string) => string | undefined;
+  onTurnStarted: (childState: ChildState) => void;
   onTurnEnded: (childState: ChildState) => ChildState | undefined;
 };
 
@@ -76,9 +92,26 @@ export class CodexNativeSubagentTurnObservation {
     }
     const wait = { ...activityWait.wait, dependencies };
     childState.activityWait = { ...activityWait, wait };
-    // Attention flags can temporarily overlay a native wait without ending it.
     if (this.projectedActivityWaits.has(childState)) {
       this.observeActivity(childState, "waiting", wait);
+    }
+  }
+
+  startWait(child: ChildState, item: CollaborationWait, project = true): void {
+    const wait: NativeExecutionWait = item.pendingCount
+      ? {
+          kind: "children",
+          dependencies: item.receivers.map((id) => ({
+            runId:
+              this.callbacks.dependencyRunId(child.parentThreadId, id) ??
+              codexNativeSubagentRunId(id),
+          })),
+          pendingCount: item.pendingCount,
+        }
+      : { kind: "agent_messages" };
+    child.activityWait = { itemId: item.itemId, wait };
+    if (project) {
+      this.observeActivity(child, "waiting", wait);
     }
   }
 
@@ -128,7 +161,7 @@ export class CodexNativeSubagentTurnObservation {
       childState.activityWait = undefined;
     } else if (turnId && childState.nativeTurnId && turnId !== childState.nativeTurnId) {
       return;
-    } else if (turnId && childState.nativeTurnState && childState.nativeTurnState !== "active") {
+    } else if (childState.nativeTurnState && childState.nativeTurnState !== "active") {
       return;
     } else if (turnId) {
       childState.nativeTurnId ??= turnId;
@@ -137,13 +170,12 @@ export class CodexNativeSubagentTurnObservation {
       this.observeActivity(childState, state, wait);
     if (notification.method === "turn/started") {
       observe("running");
+      this.callbacks.onTurnStarted(childState);
       return;
     }
     if (notification.method === "turn/completed") {
       childState.nativeTurnState = readNativeTurnEnd(turn);
       childState.activityWait = undefined;
-      // Ending a native turn does not settle its task. The completion owner
-      // still resolves the result, and interrupted children can receive input.
       observe("unknown");
       const current = this.callbacks.onTurnEnded(childState);
       if (current?.nativeTurnId !== turnId && current?.nativeTurnState === "active") {
@@ -194,31 +226,11 @@ export class CodexNativeSubagentTurnObservation {
       return;
     }
     const item = readItem(params.item);
-    if (
-      item?.type === "collabAgentToolCall" &&
-      normalizeIdentifier(item.tool ?? undefined) === "wait" &&
-      Array.isArray(item.receiverThreadIds)
-    ) {
+    const wait = readCollaborationWait(item);
+    if (wait) {
       if (notification.method === "item/started") {
-        const receivers = [
-          ...new Set(readNativeSubagentThreadIds(item.receiverThreadIds).map((id) => id.trim())),
-        ];
-        // V2 has no target IDs; V1 exposes its selected children explicitly.
-        const wait: NativeExecutionWait =
-          receivers.length > 0
-            ? {
-                kind: "children",
-                dependencies: receivers.slice(0, 32).map((id) => ({
-                  runId:
-                    this.callbacks.dependencyRunId(childState.parentThreadId, id) ??
-                    codexNativeSubagentRunId(id),
-                })),
-                pendingCount: receivers.length,
-              }
-            : { kind: "agent_messages" };
-        childState.activityWait = { itemId: item.id, wait };
-        observe("waiting", wait);
-      } else if (childState.activityWait?.itemId === item.id) {
+        this.startWait(childState, wait);
+      } else if (childState.activityWait?.itemId === wait.itemId) {
         childState.activityWait = undefined;
         observe("running");
       }

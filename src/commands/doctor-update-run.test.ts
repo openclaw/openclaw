@@ -138,7 +138,6 @@ it("repairs config after update history discovery cannot launch its runtime", as
         expectHistoryNote("EACCES");
         return state.statePath("state", "openclaw.sqlite");
       } finally {
-        // Physical admissions outlive handles; retire this fixture before its files are deleted.
         await state.restoreEnv();
         retireSqliteDatabaseAdmissionForPath(state.statePath("state", "openclaw.sqlite"));
       }
@@ -176,15 +175,19 @@ it("keeps foreign-destination remediation visible until a later successful updat
     reason: "global-install-foreign-destination",
     target: { kind: "package", version: "2026.9.4" },
     before: { version: "2026.7.1-2" },
+    origin: {
+      nextAction:
+        "https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions",
+    },
     steps: [{ step: "global-install-foreign-destination", status: "failed" }],
   });
   listRuns.mockImplementation(async (input) => (input?.active ? [] : [latest]));
   readCandidate.mockResolvedValue(latest);
   await noteStaleUpdateRuns({});
   expect(note).toHaveBeenCalledOnce();
-  expectHistoryNote("OpenClaw update failed: global-install-foreign-destination.");
+  expectHistoryNote("(global-install-foreign-destination).");
   expectHistoryNote(
-    "https://docs.openclaw.ai/install/update-troubleshooting#node-and-global-install-permissions",
+    "https://docs.openclaw.ai/cli/update/repair-and-recovery#node-and-global-install-permissions",
   );
 
   latest = {
@@ -288,7 +291,6 @@ it.each(["completed", "skipped", undefined] as const)(
         recordUpdateRunStep(run.runId, { step: "finalize:doctor:model-retirement", status });
       }
       const history = finishUpdateRun(run.runId, { status: "succeeded" });
-      // Another run's completion must not settle the selected history's warning.
       const active = createUpdateRun({ trigger: "cli" });
       recordUpdateRunStep(active.runId, {
         step: "finalize:doctor:model-retirement",

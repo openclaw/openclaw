@@ -13,6 +13,7 @@ import {
 import { deriveSessionMetaPatch } from "../../config/sessions/metadata.js";
 import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import { listSessionReactions } from "../../config/sessions/session-reaction-store.test-support.js";
+import { markSessionTranscriptIndexDirtyInTransaction } from "../../config/sessions/session-transcript-index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createCurrentPromptReaction } from "../../gateway/current-prompt-reaction.js";
 import {
@@ -31,11 +32,14 @@ import {
 } from "../../sessions/user-turn-transcript-admission.js";
 import { attachRuntimeUserTurnTranscriptContext } from "../../sessions/user-turn-transcript-runtime-context.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
 import { createOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { prepareSystemAgentRunAdmission as prepareRun } from "../admitted-run-context.js";
 import { isDeliveredMessageToolOnlySourceReplyResult } from "../embedded-agent-message-tool-source-reply.js";
+import { repairRejectedThinkingReplayInSessionManager } from "../embedded-agent-runner/thinking-replay-repair.js";
 import { guardSessionManager } from "../session-tool-result-guard-wrapper.js";
 import { SessionManager } from "../sessions/session-manager.js";
+import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
   withGatewayToolCallerIdentity,
@@ -388,14 +392,10 @@ it("rolls back a reaction when its capability expires at SQLite commit", async (
   expectNoReaction();
 });
 
-it.each([
-  ["run close", () => run.close()],
-  ["revocation", () => revoke(token)],
-  ["expiry", () => vi.spyOn(Date, "now").mockReturnValue(Number.MAX_SAFE_INTEGER)],
-] as const)("fences retained tools after %s", async (_reason, invalidate) => {
+it("fences retained tools after revocation", async () => {
   await persist();
   const selected = tool();
-  invalidate();
+  revoke(token);
   await expect(execute({}, selected)).rejects.toThrow();
   const rebuilt = tool();
   expect(rebuilt.description).toBe(selected.description);
@@ -485,6 +485,51 @@ it("moves a retained tool to a steered prompt only after native transcript consu
   await expect(execute({ remove: true }, selected)).rejects.toThrow(
     "Original prompt authority revoked",
   );
+});
+
+it("moves a retained tool to a prompt steered while the transcript index is rebuilding", async () => {
+  const originalId = await persist();
+  const selected = tool();
+  const original = required(recorder.getAdmissionReceipt());
+  const target = { ...scope, storePath: original.storePath };
+  const manager = guardSessionManager(await SessionManager.openAsync(target, state.workspaceDir), {
+    ...scope,
+    runId,
+    config,
+  });
+  await manager.appendMessageAsync(
+    makeAgentAssistantMessage({
+      content: [
+        { type: "thinking", thinking: "Earlier thought", thinkingSignature: "rejected" },
+        { type: "text", text: "Earlier answer" },
+      ],
+    }),
+  );
+  const steered = prompt("Steered prompt");
+  bindSource(steered);
+  const prepared = required(await steered.resolveMessage());
+  await expect(
+    repairRejectedThinkingReplayInSessionManager({ sessionManager: manager }),
+  ).resolves.toMatchObject({ repaired: true });
+  runOpenClawAgentWriteTransaction(
+    ({ db }) => markSessionTranscriptIndexDirtyInTransaction(db, target.sessionId),
+    { agentId: target.agentId, path: target.storePath },
+  );
+  await manager.appendMessageAsync(
+    attachRuntimeUserTurnTranscriptContext(makeUserMessage("Steered prompt", Date.now()), {
+      message: prepared,
+      recorder: steered,
+    }),
+  );
+  expect(steered.getAdmissionReceipt()).toBeUndefined();
+  await expect(execute({}, selected)).rejects.toThrow(
+    "Current WebChat prompt has not been committed.",
+  );
+  await steered.waitForRuntimePersistence();
+  const steeredId = required(steered.getAdmissionReceipt()).entryId;
+  const result = await execute({}, selected);
+  expect(result.details).toMatchObject({ messageId: steeredId, changed: true });
+  expect(reactions()[originalId]).toBeUndefined();
 });
 
 it("rejects reactions after session reset instead of adopting the successor prompt", async () => {

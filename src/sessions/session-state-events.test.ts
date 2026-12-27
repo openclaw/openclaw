@@ -39,6 +39,7 @@ import {
   sweepSessionStateWatchNotices,
 } from "./session-state-events.js";
 import {
+  pruneSessionStateEventsInDatabase,
   recordSessionStateEventsInDatabase,
   type SessionStateEventRow,
 } from "./session-state-events.kernel.js";
@@ -114,6 +115,75 @@ afterEach(async () => {
 });
 
 describe("session state events", () => {
+  it("skips event writes when nothing is old enough or over the row limit", () => {
+    const database = createDatabaseOptions();
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
+    runOpenClawStateWriteTransaction(
+      ({ db: writer }) =>
+        recordSessionStateEventsInDatabase(writer, [{ event: eventInput(), now: 100 }]),
+      database,
+    );
+    const writes = trackSqliteStatementExecutions(db, ["events"], (sql) =>
+      /\b(?:update "session_state_heads"|delete from "session_state_events")/i.test(sql)
+        ? "events"
+        : null,
+    );
+    try {
+      runOpenClawStateWriteTransaction(
+        ({ db: writer }) => pruneSessionStateEventsInDatabase(writer, 200),
+        database,
+      );
+    } finally {
+      writes.restore();
+    }
+    expect(writes.counts.events).toBe(0);
+  });
+
+  it("advances pruned heads for every agent in one update and keeps events at the cutoff", () => {
+    const database = createDatabaseOptions();
+    const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
+    const event = (agentId: string, now: number) => ({
+      event: eventInput({ agentId, sessionKey: "global", watcherSessionKeys: [] }),
+      now,
+    });
+    const { rows } = runOpenClawStateWriteTransaction(
+      ({ db: writer }) =>
+        recordSessionStateEventsInDatabase(writer, [
+          ...Array.from({ length: 101 }, (_, index) => event(`agent-${index}`, 100)),
+          event("agent-0", 150),
+          event("agent-0", 200),
+        ]),
+      database,
+    );
+    const writes = trackSqliteStatementExecutions(db, ["heads"], (sql) =>
+      /\bupdate\s+"session_state_heads"/i.test(sql) ? "heads" : null,
+    );
+    try {
+      runOpenClawStateWriteTransaction(
+        ({ db: writer }) => pruneSessionStateEventsInDatabase(writer, 200 + 30 * 24 * 60 * 60_000),
+        database,
+      );
+    } finally {
+      writes.restore();
+    }
+    expect(db.prepare("SELECT sequence FROM session_state_events").all()).toEqual([
+      { sequence: rows.at(-1)!.sequence },
+    ]);
+    const heads = db
+      .prepare(
+        "SELECT agent_id, pruned_max_sequence FROM session_state_heads ORDER BY pruned_max_sequence",
+      )
+      .all();
+    const latestExpiredByAgent = rows.slice(1, -1);
+    expect(heads).toEqual(
+      latestExpiredByAgent.map((row) => ({
+        agent_id: row.agent_id,
+        pruned_max_sequence: row.sequence,
+      })),
+    );
+    expect(writes.counts.heads).toBe(1);
+  });
+
   it("publishes the inserted head and notice once, leaving replay state unchanged", () => {
     const database = createDatabaseOptions();
     const input = eventInput({
@@ -458,7 +528,7 @@ describe("session state events", () => {
 });
 
 describe("session state watcher cursor batches", () => {
-  it("advances watcher fanout with bounded cursor reads and preserves excluded cursors", async () => {
+  it("advances watcher fanout with bounded cursor work and preserves excluded cursors", async () => {
     const database = createDatabaseOptions();
     await seedChild(database, nestedWatcher);
     const db = requireNativeSqliteDatabase(openOpenClawStateDatabase(database).db);
@@ -480,9 +550,12 @@ describe("session state watcher cursor batches", () => {
     insert.run(stale, child, 1, Date.now());
     insert.run(missing, "other-target", 1, Date.now());
     const staleBefore = readCursor(database, stale);
-    const reads = trackSqliteStatementExecutions(db, ["cursors"], (sql) =>
-      /^select\b/i.test(sql) && /\bfrom\s+"session_watch_cursors"/i.test(sql) ? "cursors" : null,
-    );
+    const statements = trackSqliteStatementExecutions(db, ["reads", "writes"], (sql) => {
+      if (/^select\b.*\bfrom "session_watch_cursors"/i.test(sql)) {
+        return "reads";
+      }
+      return /^insert into "session_watch_cursors"/i.test(sql) ? "writes" : null;
+    });
     let event: SessionStateEventRow | undefined;
     try {
       event = runOpenClawStateWriteTransaction(
@@ -500,7 +573,7 @@ describe("session state watcher cursor batches", () => {
         database,
       );
     } finally {
-      reads.restore();
+      statements.restore();
     }
     expect(event?.sequence).toBeGreaterThan(1);
     for (const [index, key] of watchers.entries()) {
@@ -515,7 +588,8 @@ describe("session state watcher cursor batches", () => {
       expect(readCursor(database, key)).toEqual(staleBefore);
     }
     expect(readCursor(database, missing, "other-target")).toEqual(staleBefore);
-    expect(reads.counts.cursors).toBeLessThanOrEqual(4);
+    expect(statements.counts.reads).toBeLessThanOrEqual(4);
+    expect(statements.counts.writes).toBeLessThanOrEqual(11);
   });
 
   it("preserves sequential store custody when watcher strings share a SQLite binding", () => {

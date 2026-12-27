@@ -1,6 +1,7 @@
 import { cleanup, render } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it } from "vitest";
+import { navigationFilledIconNames } from "../icon-data-navigation.ts";
 import { BrandIcon, Icon, KeyboardIcon, type IconName } from "./icon.tsx";
 
 afterEach(cleanup);
@@ -87,6 +88,21 @@ describe("Solid icons", () => {
     );
     expect(new Set(masks).size).toBe(2);
     expect(references).toEqual(masks.map((id) => `url(#${id})`));
+  });
+
+  it("keeps filled navigation shapes stroke-free so translucent ink never double-composites", () => {
+    for (const filledName of Object.values(navigationFilledIconNames)) {
+      const view = render(() => <Icon name={filledName} />);
+      const filledShapes = [...view.container.querySelectorAll('svg [fill="currentColor"]')];
+      expect(filledShapes.length, filledName).toBeGreaterThan(0);
+      for (const shape of filledShapes) {
+        const ownOrGroupStroke =
+          shape.getAttribute("stroke") ??
+          shape.closest("[stroke]:not(svg)")?.getAttribute("stroke");
+        expect(ownOrGroupStroke, `${filledName} ${shape.tagName}`).toBe("none");
+      }
+      view.unmount();
+    }
   });
 
   it("keeps independent instances and only exposes explicitly named icons to assistive technology", () => {

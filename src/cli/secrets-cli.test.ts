@@ -306,6 +306,66 @@ describe("secrets CLI", () => {
     expect(mockFirstObjectArg(runSecretsAudit).allowExec).toBe(true);
   });
 
+  it.each([
+    ["configure", false],
+    ["apply", false],
+    ["dry-run", false],
+    ["configure", true],
+    ["apply", true],
+  ] as const)(
+    "prints %s warnings before completion without duplication (JSON=%s)",
+    async (mode, json) => {
+      const warning =
+        'Auth profile "other-account" retains its plaintext credential. Add an explicit auth-profile target to migrate this account.';
+      const applyOnlyWarning = "Additional apply warning.";
+      const result = {
+        ...createSecretsApplyResult({ mode: mode === "dry-run" ? "dry-run" : "write" }),
+        warningCount: 4,
+        warnings: [warning, applyOnlyWarning, warning, applyOnlyWarning],
+      };
+      const output = json ? runtimeErrors : runtimeLogs;
+      runSecretsApply.mockImplementation(
+        async ({
+          write,
+          onWarnings,
+        }: Parameters<typeof import("../secrets/apply.js").runSecretsApply>[0]) => {
+          if (write) {
+            await onWarnings?.(result.warnings);
+            expect(output).toContain(`- warning: ${applyOnlyWarning}`);
+            expect(runtimeLogs.some((line) => line.startsWith("Secrets applied"))).toBe(false);
+            expect(defaultRuntime.writeJson).not.toHaveBeenCalled();
+          }
+          return result;
+        },
+      );
+      if (mode === "configure") {
+        const configured = createConfigureInteractiveResult();
+        runSecretsConfigureInteractive.mockResolvedValue({
+          ...configured,
+          preflight: { ...configured.preflight, warningCount: 2, warnings: [warning, warning] },
+        });
+        await runSecrets(["secrets", "configure", "--apply", "--yes", ...(json ? ["--json"] : [])]);
+      } else {
+        await withPlanFile(async (planPath) => {
+          await runSecrets([
+            "secrets",
+            "apply",
+            "--from",
+            planPath,
+            ...(mode === "dry-run" ? ["--dry-run"] : []),
+            ...(json ? ["--json"] : []),
+          ]);
+        });
+      }
+      expect(output.filter((line) => line === `- warning: ${warning}`)).toHaveLength(1);
+      expect(output.filter((line) => line === `- warning: ${applyOnlyWarning}`)).toHaveLength(1);
+      if (json) {
+        expect(runtimeLogs).toHaveLength(1);
+        expect(JSON.parse(runtimeLogs[0] ?? "")).toEqual(result);
+      }
+    },
+  );
+
   it("shows the irreversibility warning before applying configured targets (#83883)", async () => {
     const configured = createConfigureInteractiveResult({
       changed: true,
@@ -333,6 +393,7 @@ describe("secrets CLI", () => {
       plan: configured.plan,
       write: true,
       allowExec: false,
+      onWarnings: expect.any(Function),
     });
     expect(runtimeLogs.at(-1)).toContain("Secrets applied");
   });
@@ -341,8 +402,8 @@ describe("secrets CLI", () => {
     runSecretsConfigureInteractive.mockResolvedValue(
       createConfigureInteractiveResult({ changed: true }),
     );
-    confirm.mockResolvedValueOnce(true); // Apply this plan now?
-    confirm.mockResolvedValueOnce(false); // decline the irreversibility warning
+    confirm.mockResolvedValueOnce(true);
+    confirm.mockResolvedValueOnce(false);
 
     await runSecrets(["secrets", "configure"]);
 
@@ -447,9 +508,27 @@ describe("secrets CLI", () => {
           plan,
           write: true,
           allowExec: false,
+          onWarnings: expect.any(Function),
         });
       },
       JSON.stringify(plan) + "\r\n",
+    );
+  });
+
+  it.each([
+    { scrubEnv: false },
+    { scrubAuthProfilesForProviderTargets: false },
+    { options: { scrubEnv: "false" } },
+  ])("rejects invalid scrub options before applying (%j)", async (options) => {
+    await withPlanFile(
+      async (planPath) => {
+        await expect(runSecrets(["secrets", "apply", "--from", planPath])).rejects.toThrow(
+          "__exit__:1",
+        );
+        expect(runSecretsApply).not.toHaveBeenCalled();
+        expect(runtimeErrors.join("\n")).toContain("booleans inside plan.options");
+      },
+      JSON.stringify({ ...createManualSecretsPlan(), ...options }),
     );
   });
 

@@ -6,7 +6,6 @@ import {
   validateEnvironmentsSessionStatusParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
-  captureGatewayToolCallerAssertion,
   getGatewayToolCallerIdentity,
   resolveGatewayPersonalToolParticipant,
 } from "../../agents/tools/gateway-caller-context.js";
@@ -25,7 +24,15 @@ import type { GatewayRequestHandlerOptions, GatewayRequestHandlers } from "./typ
 import { dispatchUiCommandToRequester } from "./ui-command.js";
 import { defineValidatedGatewayMethod } from "./validation.js";
 
-/** Binds machine effects to the authenticated conversation and its current incarnation. */
+export function readSessionEnvironmentToolCaller(client: GatewayRequestHandlerOptions["client"]) {
+  const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
+  return (
+    client?.internal?.agentToolCaller ??
+    client?.internal?.agentRuntimeIdentity ??
+    (ambient?.operationalRunInstance ? ambient : undefined)
+  );
+}
+
 export async function resolveSessionEnvironmentCaller(
   options: GatewayRequestHandlerOptions,
   requested: { sessionKey?: string; agentId?: string } = {},
@@ -37,10 +44,8 @@ export async function resolveSessionEnvironmentCaller(
 }> {
   const { context, client } = options;
   const tool = client?.internal?.agentToolCaller;
-  const runtime = client?.internal?.agentRuntimeIdentity;
   const ambient = client?.internal?.syntheticClient ? getGatewayToolCallerIdentity() : undefined;
-  const assertAmbient = ambient ? captureGatewayToolCallerAssertion() : undefined;
-  const owner = tool ?? runtime ?? (assertAmbient ? ambient : undefined);
+  const owner = readSessionEnvironmentToolCaller(client);
   if (!client || (client.internal?.syntheticClient && !owner)) {
     throw new Error(
       "Conversation environments require an authenticated operator or admitted agent run",
@@ -112,19 +117,12 @@ export async function resolveSessionEnvironmentCaller(
         throw new Error("Conversation environment requester is no longer active");
       }
       tool?.assertCurrent?.();
-      if (ambient) {
-        if (
-          !assertAmbient ||
-          (ambient.gatewayContextResolver && ambient.gatewayContextResolver() !== context)
-        ) {
-          throw new Error(
-            "Conversation environment tool belongs to a different or retired Gateway",
-          );
-        }
-        assertAmbient();
-      }
-      if (runtime && context.validateAgentRuntimeApprovalAuthority?.(runtime) !== true) {
-        throw new Error("Conversation environment agent run is no longer active");
+      if (
+        ambient &&
+        (!ambient.operationalRunInstance ||
+          (ambient.gatewayContextResolver && ambient.gatewayContextResolver() !== context))
+      ) {
+        throw new Error("Conversation environment tool belongs to a different or retired Gateway");
       }
       const cfg = context.getRuntimeConfig();
       const facts = read.readCurrent(cfg);

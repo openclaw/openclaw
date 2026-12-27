@@ -14,12 +14,196 @@ import {
   isOpenAICompatibleThinkingEnabled as thinkingEnabled,
   normalizeOpenAICompatibleReasoningPayload as normalizeReasoning,
   normalizeOpenAICompatibleReasoningReplay as normalizeReplay,
+  resolveOpenAICompatibleEffortTiers,
   setQwenChatTemplateThinking as setQwenThinking,
   stripTrailingAnthropicAssistantPrefillWhenThinking as stripPrefill,
   transformProviderStreamMessages as transformMessages,
 } from "./provider-stream-shared.js";
 
 type StreamEvent = { type: string } & Record<string, unknown>;
+
+it("keeps proxy overrides distinct from generated effort tiers", () => {
+  const tiers = ["high", "max"] as const;
+  for (const supported of [undefined, [], ["high"], ["high", "none", "low"]]) {
+    for (const value of ["none", "low", "max"]) {
+      const result = resolveOpenAICompatibleEffortTiers(
+        { compat: { supportedReasoningEfforts: supported } },
+        "high",
+        tiers,
+        "high",
+        { extraBody: { reasoning_effort: value } },
+      );
+      expect(result.allowed).toEqual(tiers.filter((tier) => supported?.includes(tier) !== false));
+      const excluded = supported?.includes(value) === false;
+      expect(result.declared).toBe(supported !== undefined);
+      expect(result.override).toBe(excluded ? undefined : value);
+      expect(result.disabled).toBe(excluded && value === "none");
+    }
+  }
+});
+
+it("keeps a configured null effort distinct from an omitted or edited scalar", () => {
+  for (const configured of [null, undefined, "high"]) {
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { supportedReasoningEfforts: ["high"] } },
+      "off",
+      ["high"],
+      "off",
+      { extra_body: { reasoning_effort: configured } },
+    );
+    expect(plan.clearsEffort(null)).toBe(configured === null);
+    expect(plan.acceptsEdit(null)).toBe(configured === null);
+    expect(plan.clearsEffort(undefined)).toBe(false);
+    expect(plan.clearsEffort("high")).toBe(false);
+  }
+});
+
+it("intersects declared aliases with every subset of account efforts", () => {
+  const tiers = ["low", "high", "xhigh"] as const;
+  for (let mask = 0; mask < 1 << tiers.length; mask++) {
+    const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+    const row = {
+      thinkingLevelMap: { max: "high", xhigh: null },
+      compat: { reasoningEffortMap: { MAX: " xhigh " }, supportedReasoningEfforts },
+    };
+    const aliased = resolveOpenAICompatibleEffortTiers(row, "max", tiers);
+    expect(aliased.acceptsEdit("xhigh")).toBe(supportedReasoningEfforts.includes("xhigh"));
+    expect(aliased).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      declared: true,
+      mapped: "xhigh",
+      disabled: false,
+      allowed: supportedReasoningEfforts,
+    });
+    const excluded = { ...row, thinkingLevelMap: { max: null, xhigh: null } };
+    const hidden = resolveOpenAICompatibleEffortTiers(excluded, "max", tiers);
+    expect(hidden.acceptsEdit("xhigh")).toBe(false);
+    expect(hidden).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      declared: true,
+      mapped: undefined,
+      disabled: false,
+      allowed: supportedReasoningEfforts.filter((tier) => tier !== "xhigh"),
+    });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { ...row, compat: { ...row.compat, supportsReasoningEffort: false } },
+        "max",
+        tiers,
+      ).allowed,
+    ).toEqual([]);
+  }
+  for (const alias of ["none", "off", " NONE ", " oFF "]) {
+    expect(
+      resolveOpenAICompatibleEffortTiers({ thinkingLevelMap: { high: alias } }, "high", tiers),
+    ).toMatchObject({ mapped: undefined, disabled: true });
+    expect(
+      resolveOpenAICompatibleEffortTiers(
+        { compat: { reasoningEffortMap: { max: alias }, supportedReasoningEfforts: ["high"] } },
+        "high",
+        tiers,
+        "max",
+      ),
+    ).toEqual({
+      acceptsEdit: expect.any(Function),
+      clearsEffort: expect.any(Function),
+      switchDisabled: expect.any(Function),
+      applySwitch: expect.any(Function),
+      mapped: undefined,
+      disabled: true,
+      allowed: ["high"],
+      declared: true,
+    });
+  }
+});
+
+it("preserves an explicit proxy switch without a format and checks edited tiers independently", () => {
+  for (const extra_body of [{ enable_thinking: false }, { reasoning: { enabled: false } }]) {
+    const plan = resolveOpenAICompatibleEffortTiers(
+      { compat: { supportedReasoningEfforts: ["low", "high"] } },
+      "off",
+      ["high", "max"],
+      "off",
+      { extra_body },
+    );
+    const payload = {};
+    expect(plan.configuredSwitch).toBe(false);
+    plan.applySwitch(payload, false);
+    expect(payload).toEqual(extra_body);
+    expect(plan.switchDisabled(payload)).toBe(true);
+    plan.applySwitch(payload, true);
+    expect(plan.switchDisabled(payload)).toBe(false);
+    expect(plan.allowed).toEqual(["high"]);
+    expect(plan.acceptsEdit("low")).toBe(true);
+    expect(plan.acceptsEdit("max")).toBe(false);
+  }
+});
+
+it.each(["openrouter", "together"] as const)(
+  "keeps unrelated %s reasoning options when enforcing a configured switch",
+  (thinkingFormat) => {
+    for (const enabled of [true, false]) {
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat, supportedReasoningEfforts: ["low"] } },
+        "high",
+        ["high"],
+        "high",
+        { extra_body: { reasoning: { enabled, exclude: false } } },
+      );
+      for (const effort of ["low", "max"]) {
+        const original = Object.freeze({
+          exclude: true,
+          enabled: !enabled,
+          effort,
+          max_tokens: 1024,
+        });
+        const payload = { reasoning: original };
+        plan.applySwitch(payload, enabled);
+        expect(payload.reasoning).toEqual({
+          enabled,
+          exclude: true,
+          ...(enabled ? { max_tokens: 1024 } : {}),
+          ...(enabled && effort === "low" ? { effort } : {}),
+        });
+      }
+    }
+  },
+);
+
+it.each(["configured", "encoded"])(
+  "keeps a %s template effort only for an enabled switch and an admitting account",
+  (source) => {
+    const tiers = ["low", "high", "xhigh"] as const;
+    const template = Object.freeze({ reasoning_effort: "low", preserve_thinking: false });
+    for (let mask = 0; mask < 1 << tiers.length; mask++) {
+      const supportedReasoningEfforts = tiers.filter((_, i) => mask & (1 << i));
+      const plan = resolveOpenAICompatibleEffortTiers(
+        { compat: { thinkingFormat: "qwen-chat-template", supportedReasoningEfforts } },
+        "high",
+        tiers,
+        "high",
+        source === "configured" ? { chat_template_kwargs: template } : undefined,
+      );
+      for (const enabled of [true, false]) {
+        const payload = { chat_template_kwargs: template };
+        plan.applySwitch(payload, enabled);
+        expect(payload.chat_template_kwargs).toEqual({
+          enable_thinking: enabled,
+          preserve_thinking: false,
+          ...(enabled && supportedReasoningEfforts.includes("low")
+            ? { reasoning_effort: "low" }
+            : {}),
+        });
+      }
+    }
+  },
+);
 
 type AssistantContent = string | Array<Record<string, unknown>>;
 
@@ -156,7 +340,7 @@ function createPayloadCapture(initialReasoningEffort?: string) {
   return { baseStreamFn, payloads };
 }
 
-async function collectEvents(events: EventFixture[], toolNames = ["read"]): Promise<StreamEvent[]> {
+async function collectEvents(events: EventFixture[]): Promise<StreamEvent[]> {
   const outputSource = createAssistantMessageEventStream();
   queueMicrotask(() => {
     for (const event of events) {
@@ -165,11 +349,7 @@ async function collectEvents(events: EventFixture[], toolNames = ["read"]): Prom
     outputSource.end();
   });
   const wrapped = toolCallWrapper(() => outputSource);
-  const stream = await wrapped(
-    streamTestModel,
-    { tools: toolNames.map((name) => ({ name })) } as never,
-    {},
-  );
+  const stream = await wrapped(streamTestModel, { tools: [{ name: "read" }] } as never, {});
   const output: StreamEvent[] = [];
   for await (const event of stream as AsyncIterable<unknown>) {
     output.push(event as StreamEvent);
@@ -224,6 +404,53 @@ it("transforms checkpoints and final results while preserving sparse deltas", as
   expect((await stream.result()).usage.cacheTelemetry).toEqual({ state: "available" });
 });
 
+it.each([undefined, false, true])(
+  "opts into error transforms only when requested: %s",
+  async (includeError) => {
+    const error: AssistantMessage = {
+      role: "assistant",
+      api: "openai-completions",
+      provider: "test",
+      model: "upstream",
+      content: [],
+      usage: createZeroUsageFixture(),
+      stopReason: "error",
+      timestamp: 1,
+      errorMessage: "original failure",
+    };
+    const source = createAssistantMessageEventStream();
+    const event = { type: "error", reason: "error", error } as const;
+    source.push(event);
+    const originalIterator = source[Symbol.asyncIterator]();
+    const returned = { done: true, value: undefined } as const;
+    const returnIterator = vi.fn(async () => returned);
+    const throwIterator = vi.fn(async (reason: unknown) => {
+      throw reason;
+    });
+    originalIterator.return = returnIterator;
+    originalIterator.throw = throwIterator;
+    vi.spyOn(source, Symbol.asyncIterator).mockReturnValue(originalIterator);
+    const wrapped = transformMessages(
+      source,
+      (message) => {
+        message.model = "catalog";
+      },
+      includeError === undefined ? undefined : { includeError },
+    );
+    expect(wrapped).toBe(source);
+    const iterator = wrapped[Symbol.asyncIterator]();
+    expect((await iterator.next()).value).toBe(event);
+    expect(event.error).toBe(error);
+    expect(error.model).toBe(includeError ? "catalog" : "upstream");
+    expect(error.errorMessage).toBe("original failure");
+    const reason = Object.freeze({ reason: "original cleanup" });
+    await expect(iterator.throw?.(reason)).rejects.toBe(reason);
+    expect(throwIterator).toHaveBeenCalledWith(reason);
+    expect(await iterator.return?.()).toBe(returned);
+    expect(returnIterator).toHaveBeenCalledOnce();
+  },
+);
+
 it("defaults tool_stream on when absent", () => {
   expect(toolStreamParams()).toEqual({ tool_stream: true });
   expect(toolStreamParams({ fastMode: true })).toEqual({
@@ -269,6 +496,24 @@ it.each([{ max_tokens: 256 }, { effort: "low", summary: "auto" }])(
     expect(payload).toEqual({ reasoning });
   },
 );
+
+it("keeps configured replay messages intact across disabled and enabled requests", () => {
+  const retained = Object.freeze({ role: "assistant", reasoning_content: "keep" });
+  const plain = Object.freeze({ role: "assistant", content: "text" });
+  const messages = Object.freeze([retained, plain]);
+  const first = { messages };
+  normalizeReplay(first, { thinkingEnabled: false });
+  expect(first.messages[0]).not.toHaveProperty("reasoning_content");
+  expect(first.messages[1]).toBe(plain);
+  const next = { messages };
+  normalizeReplay(next, { thinkingEnabled: true });
+  expect(next.messages[0]).toBe(retained);
+  expect(next.messages[0]).toHaveProperty("reasoning_content", "keep");
+  expect(next.messages[1]).toHaveProperty("reasoning_content", "");
+  expect(plain).not.toHaveProperty("reasoning_content");
+  normalizeReplay(next, { thinkingEnabled: false });
+  expect(retained.reasoning_content).toBe("keep");
+});
 
 it("honors provider-owned tool-call replay selection", () => {
   const payload = {

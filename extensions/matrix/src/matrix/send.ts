@@ -1,7 +1,6 @@
-import { parseBuffer, type IFileInfo } from "music-metadata";
 import type { MessageReceiptPartKind } from "openclaw/plugin-sdk/channel-outbound";
 import { isVoiceMessageCompatibleAudio } from "openclaw/plugin-sdk/media-runtime";
-import { loadOutboundMediaFromUrl } from "openclaw/plugin-sdk/outbound-media";
+import { loadOutboundMediaFromUrl, readMediaDurationMs } from "openclaw/plugin-sdk/outbound-media";
 import { requireRuntimeConfig } from "openclaw/plugin-sdk/plugin-config-runtime";
 import type { PollInput } from "openclaw/plugin-sdk/poll-runtime";
 import { asOptionalObjectRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
@@ -53,65 +52,6 @@ export { resolveMatrixMentionsForBody } from "./send/formatting.js";
 export { resolveMatrixRoomId } from "./send/targets.js";
 
 type MatrixClientResolveOpts = Parameters<typeof withResolvedMatrixControlClient>[0];
-
-const AIFC_IMA4_BYTES_PER_CHANNEL_PACKET = 34;
-const AIFC_IMA4_FRAMES_PER_PACKET = 64;
-
-function resolveAifcIma4DurationSeconds(buffer: Buffer, sampleRate?: number): number | undefined {
-  if (
-    !sampleRate ||
-    !Number.isFinite(sampleRate) ||
-    buffer.length < 12 ||
-    buffer.toString("ascii", 0, 4) !== "FORM" ||
-    buffer.toString("ascii", 8, 12) !== "AIFC"
-  ) {
-    return undefined;
-  }
-
-  let channels: number | undefined;
-  let declaredFrameCount: number | undefined;
-  let soundDataBytes: number | undefined;
-  for (let offset = 12; offset + 8 <= buffer.length;) {
-    const chunkType = buffer.toString("ascii", offset, offset + 4);
-    const chunkSize = buffer.readUInt32BE(offset + 4);
-    const chunkStart = offset + 8;
-    if (chunkSize > buffer.length - chunkStart) {
-      return undefined;
-    }
-    if (chunkType === "COMM") {
-      if (chunkSize < 22 || buffer.toString("ascii", chunkStart + 18, chunkStart + 22) !== "ima4") {
-        return undefined;
-      }
-      channels = buffer.readUInt16BE(chunkStart);
-      declaredFrameCount = buffer.readUInt32BE(chunkStart + 2);
-    } else if (chunkType === "SSND") {
-      if (chunkSize < 8) {
-        return undefined;
-      }
-      const soundDataOffset = buffer.readUInt32BE(chunkStart);
-      if (soundDataOffset > chunkSize - 8) {
-        return undefined;
-      }
-      soundDataBytes = chunkSize - 8 - soundDataOffset;
-    }
-    offset = chunkStart + chunkSize + (chunkSize & 1);
-  }
-
-  if (!channels || !declaredFrameCount || !soundDataBytes) {
-    return undefined;
-  }
-  const packetSize = channels * AIFC_IMA4_BYTES_PER_CHANNEL_PACKET;
-  if (soundDataBytes % packetSize !== 0) {
-    return undefined;
-  }
-  const packetCount = soundDataBytes / packetSize;
-  if (packetCount !== declaredFrameCount) {
-    return undefined;
-  }
-  // Apple AIFC stores IMA4 packet count in COMM; each packet decodes to 64
-  // sample frames. Other encoders can store decoded frames, so verify SSND first.
-  return (packetCount * AIFC_IMA4_FRAMES_PER_PACKET) / sampleRate;
-}
 
 function resolvePreviousThreadId(previousEvent: unknown): string | undefined {
   const content = asOptionalObjectRecord(asOptionalObjectRecord(previousEvent)?.content);
@@ -233,31 +173,10 @@ export async function sendMessageMatrix(
             contentType: media.contentType,
             filename: media.fileName,
           });
-          let durationMs: number | undefined;
-          if (media.kind === "audio" || media.kind === "video") {
-            try {
-              const fileInfo: IFileInfo | string | undefined =
-                media.contentType || media.fileName
-                  ? {
-                      mimeType: media.contentType,
-                      size: media.buffer.byteLength,
-                      path: media.fileName,
-                    }
-                  : undefined;
-              const metadata = await parseBuffer(media.buffer, fileInfo, {
-                duration: true,
-                skipCovers: true,
-              });
-              const durationSeconds =
-                resolveAifcIma4DurationSeconds(media.buffer, metadata.format.sampleRate) ??
-                metadata.format.duration;
-              if (typeof durationSeconds === "number" && Number.isFinite(durationSeconds)) {
-                durationMs = Math.max(0, Math.round(durationSeconds * 1000));
-              }
-            } catch {
-              // Duration is optional; ignore parse failures.
-            }
-          }
+          const durationMs =
+            media.kind === "audio" || media.kind === "video"
+              ? await readMediaDurationMs(media.buffer, media)
+              : undefined;
           const baseMsgType = resolveMatrixMsgType(media.contentType);
           const useVoice = opts.audioAsVoice === true && isVoiceMessageCompatibleAudio(media);
           const msgtype = useVoice ? MsgType.Audio : baseMsgType;
@@ -283,7 +202,6 @@ export async function sendMessageMatrix(
               ...(typeof durationMs === "number" ? { duration: durationMs } : {}),
             },
           };
-          // Encrypted media should only include the "file" payload, not top-level "url".
           if (!uploaded.file && uploaded.url) {
             content.url = uploaded.url;
           }
@@ -350,7 +268,6 @@ export async function sendMessageMatrix(
         if (!eventId) {
           continue;
         }
-        // Media captions and text follow-ups can intentionally have different reply relations.
         const eventReplyToId = resolveMatrixReplyToEventId(planned.content);
         const acceptedEvent: MatrixReceiptEvent = {
           messageId: eventId,
@@ -468,7 +385,6 @@ export async function sendSingleTextMessageMatrix(
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
     extraContent?: MatrixExtraContentFields;
-    /** When true, marks the message as a live/streaming update (MSC4357). */
     live?: boolean;
   },
 ): Promise<MatrixSendResult> {
@@ -516,8 +432,6 @@ export async function sendSingleTextMessageMatrix(
         includeMentions: opts.includeMentions,
         tableMode,
       });
-      // MSC4357: mark the initial message as live so supporting clients start
-      // rendering a streaming animation immediately.
       if (opts.live) {
         (content as Record<string, unknown>)[MSC4357_LIVE_KEY] = {};
       }
@@ -553,7 +467,6 @@ export async function editMessageMatrix(
     msgtype?: MatrixTextMsgType;
     includeMentions?: boolean;
     extraContent?: MatrixExtraContentFields;
-    /** When true, marks the edit as a live/streaming update (MSC4357). */
     live?: boolean;
   },
 ): Promise<string> {
@@ -607,15 +520,11 @@ export async function editMessageMatrix(
         event_id: originalEventId,
       };
       if (threadId) {
-        // Matrix applies m.new_content while preserving the original relation.
-        // Edits can update threaded events, but cannot add or move thread membership.
         if (resolvePreviousThreadId(previousEvent) !== threadId) {
           throw new Error("Matrix edit cannot add or change the original event thread relation.");
         }
       }
 
-      // Spread newContent into the outer event so clients that don't support
-      // m.new_content still see properly formatted text (with HTML).
       const content: Record<string, unknown> = {
         ...newContent,
         body: `* ${newContent.body}`,
@@ -629,10 +538,6 @@ export async function editMessageMatrix(
         content["m.mentions"] = replaceMentions;
       }
 
-      // MSC4357: mark in-progress edits so supporting clients can render a
-      // streaming animation. The marker is placed in both the outer content
-      // (for unencrypted rooms / server-side aggregation) and inside
-      // m.new_content (for E2EE rooms where only decrypted content is read).
       if (opts.live) {
         content[MSC4357_LIVE_KEY] = {};
         (content["m.new_content"] as Record<string, unknown>)[MSC4357_LIVE_KEY] = {};

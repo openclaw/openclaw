@@ -3,8 +3,10 @@ import {
   resolveMaintenanceConfigFromInput,
   resolveSessionColdStorageConfig,
 } from "../config/sessions/store-maintenance.js";
+import { resolveStateDir } from "../config/state-dir.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
+import { createHostIoPressureProbe } from "../infra/host-io-pressure.js";
 import {
   isGatewayWorkAdmissionClosed,
   runWithGatewayDetachedWorkAdmission,
@@ -12,8 +14,9 @@ import {
 
 type MaintenanceStatus = SessionsStorageStatusResult["maintenance"];
 type MaintenanceOwner = {
-  run: () => Promise<void>;
+  run: (options?: { automatic: boolean }) => Promise<void>;
   status: () => MaintenanceStatus;
+  nextStart: () => AbortSignal;
   stop: () => Promise<void>;
 };
 const owners = new WeakMap<() => OpenClawConfig, MaintenanceOwner>();
@@ -37,7 +40,6 @@ function idleStatus(): MaintenanceStatus {
   };
 }
 
-/** One sweep owner per Gateway, shared by periodic and explicit maintenance. */
 export function startSessionColdStorageMaintenance(params: {
   scheduler: GatewayScheduler;
   getRuntimeConfig: () => OpenClawConfig;
@@ -45,11 +47,14 @@ export function startSessionColdStorageMaintenance(params: {
 }): MaintenanceOwner {
   const previousDrain = owners.get(params.getRuntimeConfig)?.stop();
   const scheduler = params.scheduler.scope();
+  const hasIoPressure = createHostIoPressureProbe({ reservationRoot: resolveStateDir });
   let inFlight: Promise<void> | undefined;
+  let nextStart = new AbortController();
   const status = idleStatus();
   const owner: MaintenanceOwner = {
     status: () => ({ ...status }),
-    run: () => {
+    nextStart: () => nextStart.signal,
+    run: (options) => {
       const config = params.getRuntimeConfig();
       if (scheduler.signal.aborted || !hasTranscriptMaintenanceWork(config)) {
         throw new Error("Chat history maintenance is disabled");
@@ -70,27 +75,43 @@ export function startSessionColdStorageMaintenance(params: {
         }
       };
       status.running = true;
+      nextStart.abort();
+      nextStart = new AbortController();
       status.lastStartedAt = scheduler.now();
       status.lastError = null;
       status.archivedTranscripts = 0;
       status.externalizedTranscripts = 0;
+      delete status.detachedSessions;
       inFlight = runWithGatewayDetachedWorkAdmission(
         async () => {
           await previousDrain;
           assertCurrent();
           const { runSessionColdStorageMaintenance } =
             await import("../config/sessions/session-cold-storage.js");
+          const deferIdlePageReclamation =
+            options?.automatic === true &&
+            resolveSessionColdStorageConfig(config.session?.maintenance).enabled &&
+            (await hasIoPressure());
           assertCurrent();
           const result = await runSessionColdStorageMaintenance({
             config,
+            deferIdlePageReclamation,
             assertCurrent,
+            signal: scheduler.signal,
             onProgress: (progress) => {
               status.archivedTranscripts = progress.archivedTranscripts;
               status.externalizedTranscripts = progress.externalizedTranscripts;
+              if (progress.detachedSessions !== undefined) {
+                status.detachedSessions = progress.detachedSessions;
+              }
             },
           });
           status.archivedTranscripts = result.archivedTranscripts;
           status.externalizedTranscripts = result.externalizedTranscripts;
+          status.lastError = result.detachError ?? null;
+          if (result.detachedSessions !== undefined) {
+            status.detachedSessions = result.detachedSessions;
+          }
         },
         "runtime:session-cold-storage",
         scheduler.signal,
@@ -108,7 +129,6 @@ export function startSessionColdStorageMaintenance(params: {
     },
     stop: async () => {
       await scheduler.stop();
-      // A worker must relinquish its writer admission before database teardown.
       await inFlight?.catch(() => {});
       await previousDrain;
       if (owners.get(params.getRuntimeConfig) === owner) {
@@ -130,7 +150,9 @@ export function startSessionColdStorageMaintenance(params: {
       ) {
         return undefined;
       }
-      return owner.run().catch((error: unknown) => params.onError(String(error)));
+      return owner
+        .run({ automatic: true })
+        .catch((error: unknown) => params.onError(String(error)));
     },
   });
   return owner;
@@ -142,6 +164,10 @@ export function getSessionColdStorageMaintenanceStatus(
   return owners.get(getRuntimeConfig)?.status() ?? idleStatus();
 }
 
+export function getSessionColdStorageNextStart(getRuntimeConfig: () => OpenClawConfig) {
+  return owners.get(getRuntimeConfig)?.nextStart();
+}
+
 export function requestGatewaySessionColdStorageMaintenance(
   getRuntimeConfig: () => OpenClawConfig,
 ): void {
@@ -149,6 +175,5 @@ export function requestGatewaySessionColdStorageMaintenance(
   if (!owner) {
     throw new Error("Chat history maintenance is not running; wait for Gateway startup to finish");
   }
-  // The lifecycle owner records completion/errors and drains this job on shutdown.
   void owner.run().catch(() => {});
 }

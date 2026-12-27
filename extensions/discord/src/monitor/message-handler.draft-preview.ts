@@ -40,7 +40,6 @@ export function createDiscordDraftPreviewController(params: {
   discordConfig: DiscordConfig;
   accountId: string;
   abortSignal?: AbortSignal;
-  isPolicyCurrent?: () => boolean;
   sourceRepliesAreToolOnly: boolean;
   groupThread?: boolean;
   isRoomEvent?: boolean;
@@ -50,13 +49,9 @@ export function createDiscordDraftPreviewController(params: {
   replyReference: DraftReplyReference;
   log: (message: string) => void;
 }) {
-  // Capture the channel owner before per-reply delivery binds a requester assertion.
-  // Retained work restores this scope, never a settled requester or child tool scope.
   const runInChannelScope = AsyncLocalStorage.snapshot();
   const assertChannelAuthority = captureDiscordRequestAuthority();
   const discordStreamMode = resolveChannelPreviewStreamMode(params.discordConfig, "progress");
-  // Provider drafts are visible before outbound modifiers run. Keep them off whenever a hook
-  // can rewrite or cancel so the original payload cannot flash before durable delivery.
   const hookRunner = getGlobalHookRunner();
   const allowProviderPreview =
     !params.groupThread &&
@@ -106,9 +101,6 @@ export function createDiscordDraftPreviewController(params: {
     Boolean(draftStream) &&
     discordStreamMode === "progress" &&
     resolveChannelStreamingProgressNarration(params.discordConfig);
-  // Narration model input follows the channel's command-text display policy:
-  // "status" hides raw exec/bash text from viewers, so it must not reach the
-  // utility model either.
   const narrationHideCommandText =
     narrationProgressEnabled &&
     resolveChannelStreamingPreviewCommandText(params.discordConfig) === "status";
@@ -134,7 +126,6 @@ export function createDiscordDraftPreviewController(params: {
       if (options?.flush) {
         await draftStream.flush();
       }
-      // REST-backed draft work is pending until Discord returns a message id.
       return Boolean(draftStream.messageId());
     },
     deleteCurrent: async () => {
@@ -202,7 +193,6 @@ export function createDiscordDraftPreviewController(params: {
   const beginNewProgressTurn = (options?: { force?: boolean }) => {
     const beganNewTurn = progressDraft.beginNewTurn(options);
     if (beganNewTurn) {
-      // A retained continuation owns its old stream; queued work needs a new one.
       if (!draftStream && canStreamDraft) {
         draftStream = createDraftStream();
       }
@@ -268,7 +258,6 @@ export function createDiscordDraftPreviewController(params: {
       }
       const snapshot = progressDraft.getSnapshot();
       const text = progressDraft.getText().trimEnd();
-      // No label-only card can substitute for the required waiting reply.
       if (
         !text ||
         (!progressDraft.hasStatusHeadline &&
@@ -281,8 +270,6 @@ export function createDiscordDraftPreviewController(params: {
         params.abortSignal?.throwIfAborted();
         info.assertPlatformSendAuthorized?.();
       };
-      // beforeDeliver freezes the producer. Publish its existing state without
-      // reopening callbacks, then transfer only confirmed transport custody.
       freezeProgress();
       await withDiscordRequestAuthority(assertCurrent, async () => {
         await info.onPlatformSendDispatch?.();
@@ -302,20 +289,11 @@ export function createDiscordDraftPreviewController(params: {
       assertCurrent();
       const retainedEntry = params.discordConfig;
       const retainedLog = params.log;
-      const retainedIsPolicyCurrent = params.isPolicyCurrent;
       let retired = false;
-      const assertChannelCurrent = () => {
-        // Explicit flushes may run outside the captured async scope. The transport
-        // still revalidates its original channel owner at every admission.
-        assertChannelAuthority?.();
-        if (retainedIsPolicyCurrent?.() === false) {
-          throw new Error("Discord channel policy is no longer current");
-        }
-      };
       const assertRetainedCurrent = () => {
-        assertChannelCurrent();
+        assertChannelAuthority?.();
         if (retired) {
-          throw new Error("Discord retained progress authority is no longer current");
+          throw new Error("Discord retained progress ended. Start a new turn to retry.");
         }
       };
       const retainedCompositor = createChannelProgressDraftCompositor({
@@ -331,7 +309,6 @@ export function createDiscordDraftPreviewController(params: {
           if (retired) {
             return false;
           }
-          // The REST scheduler rechecks this exact custody before admission/retries.
           stream.update(retainedText, { complete: true, assertCurrent: assertRetainedCurrent });
           if (options.flush) {
             await stream.flush();
@@ -368,7 +345,7 @@ export function createDiscordDraftPreviewController(params: {
             retired = true;
             retainedCompositor.markFinalReplyStarted();
             enqueue(() =>
-              withDiscordRequestAuthority(assertChannelCurrent, async () => {
+              withDiscordRequestAuthority(assertChannelAuthority, async () => {
                 await stream.clear();
                 await stream.cleanupPendingMessages();
               }),
@@ -395,14 +372,13 @@ export function createDiscordDraftPreviewController(params: {
       if (!progressText) {
         return false;
       }
-      // Seal the draft on its own last content. The finished draft is the turn
-      // record, so nothing synthesized gets appended to it.
       lifecycle.retainPreview();
       draftStream.update(progressText);
       await draftStream.stop();
       return Boolean(draftStream.messageId());
     },
     disableBlockStreamingForDraft: draftStream ? true : undefined,
+    canStreamDraft,
     pushToolEvent: progressDraft.pushToolEvent,
     pushItemEvent: progressDraft.pushItemEvent.bind(progressDraft),
     pushApprovalEvent: progressDraft.pushApprovalEvent.bind(progressDraft),
@@ -467,7 +443,6 @@ export function createDiscordDraftPreviewController(params: {
       });
     },
     handleAssistantMessageBoundary() {
-      // Queued/followup turns need a fresh progress draft after the primary final.
       return beginNewProgressTurn();
     },
     resetReasoningProgress: progressDraft.resetReasoningProgress,

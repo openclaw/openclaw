@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { parse } from "yaml";
 import { collectPackagePatchViolations } from "../../scripts/check-package-patches.mts";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { createNestedGitEnv, writeJsonFile } from "../helpers/temp-repo.js";
@@ -40,15 +41,12 @@ it("allows approved pnpm patches together", () => {
     ["proper-lockfile@4.1.2", "patches/proper-lockfile@4.1.2.patch"],
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
-    ["@openclaw/crabline@0.2.0", "patches/@openclaw__crabline@0.2.0.patch"],
-    ["playwright-core@1.64.1", "patches/playwright-core@1.64.1.patch"],
-    ["minizlib@3.1.0", "patches/minizlib@3.1.0.patch"],
+    ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
     ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
-    ["vitest@5.0.5", "patches/vitest@5.0.5.patch"],
+    ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
+    ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
     ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
     ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
-    ["@solidjs/web@2.0.0-rc.18", "patches/@solidjs__web@2.0.0-rc.18.patch"],
-    ["@solidjs/signals@2.0.0-rc.18", "patches/@solidjs__signals@2.0.0-rc.18.patch"],
   ] as const;
   const dir = makeRepo();
   const hash = "a9aea1790d2c65b1ae543c77faca4119bbfb91ee3b6ca6c38d1cad4f5702ada2";
@@ -72,6 +70,8 @@ it.each([
   ["matrix-js-sdk@42.4.1", "patches/matrix-js-sdk@42.4.1.patch"],
   ["matrix-js-sdk@43.0.0", "patches/matrix-js-sdk@43.0.0.patch"],
   ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0-other.patch"],
+  ["tinyglobby@0.2.16", "patches/tinyglobby@0.2.16.patch"],
+  ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17-other.patch"],
 ])("rejects unapproved workspace patch %s -> %s", (specifier, patchPath) => {
   const dir = makeRepo();
   writePatches(dir, "pnpm-workspace.yaml", [[specifier, patchPath]]);
@@ -128,4 +128,35 @@ it.each([
   rmSync(path.join(dir, file));
 
   expect(collectPackagePatchViolations(dir)).toEqual([]);
+});
+
+it("keeps Dependabot version updates off exactly the patched packages and their exact pins", () => {
+  const readYaml = (file: string) =>
+    parse(readFileSync(new URL(`../../${file}`, import.meta.url), "utf8"));
+  const patched = Object.keys(readYaml("pnpm-workspace.yaml").patchedDependencies).map(
+    (specifier) => specifier.slice(0, specifier.lastIndexOf("@")),
+  );
+  const npm = readYaml(".github/dependabot.yml").updates.find(
+    (update: { "package-ecosystem": string }) => update["package-ecosystem"] === "npm",
+  );
+  const withExactPins = new Map([
+    ["playwright-core", ["playwright-core", "playwright"]],
+    ["vitest", ["vitest", "@vitest/*"]],
+  ]);
+  const byName = (left: Record<string, unknown>, right: Record<string, unknown>) =>
+    String(left["dependency-name"]).localeCompare(String(right["dependency-name"]));
+
+  expect(npm.ignore.toSorted(byName)).toEqual(
+    patched
+      .flatMap((name) => withExactPins.get(name) ?? [name])
+      .map((name) => ({
+        "dependency-name": name,
+        "update-types": [
+          "version-update:semver-major",
+          "version-update:semver-minor",
+          "version-update:semver-patch",
+        ],
+      }))
+      .toSorted(byName),
+  );
 });

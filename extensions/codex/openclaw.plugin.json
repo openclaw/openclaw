@@ -2,9 +2,52 @@
   "id": "codex",
   "categories": ["agent-runtimes"],
   "providers": ["codex"],
+  "providerNames": {
+    "codex": "Codex"
+  },
   "syntheticAuthRefs": ["codex"],
   "providerCatalogEntry": "./provider-discovery.ts",
   "backupResources": [
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/state_5.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/goals_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/memories_v2_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/queue_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/thread_history_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/agent_message_board_1.sqlite"
+    },
+    {
+      "disposition": "include",
+      "scope": "agent",
+      "relativePath": "codex-home/message_board_guardian_1.sqlite"
+    },
     {
       "disposition": "regenerable",
       "scope": "agent",
@@ -19,6 +62,11 @@
       "disposition": "regenerable",
       "scope": "agent",
       "relativePath": "codex-home/.tmp/bundled-marketplaces"
+    },
+    {
+      "disposition": "regenerable",
+      "scope": "agent",
+      "relativePath": "codex-home/.sqlite-maintenance.lock"
     },
     {
       "disposition": "regenerable",
@@ -75,6 +123,9 @@
   ],
   "name": "Codex",
   "description": "Codex app-server harness and native session catalog.",
+  "homepage": "https://openai.com/codex/",
+  "privacyPolicyUrl": "https://openai.com/policies/privacy-policy/",
+  "termsOfServiceUrl": "https://openai.com/policies/service-terms/",
   "cliCommands": [
     {
       "name": "codex",
@@ -428,6 +479,10 @@
               "credentialDirectory": { "type": "string" }
             }
           },
+          "directToolEndpoints": {
+            "type": "array",
+            "items": { "type": "string", "format": "uri", "pattern": "^https?://[^/?#@\\\\\\s]+(?:/[^?#\\\\\\s]*)?$" }
+          },
           "codeModeOnly": {
             "type": "boolean",
             "default": false
@@ -518,6 +573,10 @@
     }
   },
   "configContracts": {
+    "argvPaths": [
+      { "path": "appServer.args", "normalization": "trim-drop-empty" },
+      "supervision.endpoints.*.args"
+    ],
     "secretInputs": {
       "paths": [
         { "path": "appServer.authToken", "expected": "string" },
@@ -528,7 +587,7 @@
   "uiHints": {
     "sessionCatalog": {
       "label": "Native Session Discovery",
-      "help": "Controls whether Codex sessions from this Gateway and paired nodes appear in the sidebar. Disabling also removes this host's paired-node catalog commands without disabling the Codex provider or harness. Node-list failures usually indicate a Gateway pairing-store or node-registry problem; verify Settings > Devices or run openclaw nodes list. Changes require a Gateway restart."
+      "help": "Controls whether Codex sessions from this Gateway and paired nodes appear in the sidebar. Disabling also removes this host's paired-node catalog commands without disabling the Codex provider or harness. Node-list failures usually indicate a Gateway pairing-store or node-registry problem; verify Settings > Devices or run openclaw nodes list."
     },
     "sessionCatalog.enabled": {
       "label": "Discover Codex Sessions",
@@ -536,7 +595,7 @@
     },
     "sessionCatalog.homes": {
       "label": "Additional Codex Homes",
-      "help": "Existing local Codex home directories to include in native session discovery. String paths use the last directory name of the resolved path as their label; object entries can override it with label. Paths are resolved and duplicates are removed. Requires appServer.transport=stdio and a Gateway restart.",
+      "help": "Existing local Codex home directories to include in native session discovery. String paths use the last directory name of the resolved path as their label; object entries can override it with label. Paths are resolved and duplicates are removed. Requires appServer.transport=stdio.",
       "advanced": true
     },
     "codexDynamicToolsLoading": {
@@ -746,6 +805,11 @@
     "appServer.remoteWorkspaceRoot": {
       "label": "Remote Workspace Root",
       "help": "Remote Codex app-server workspace root used to project OpenClaw cwd suffixes before starting Codex threads.",
+      "advanced": true
+    },
+    "appServer.directToolEndpoints": {
+      "label": "Direct Tool Endpoints",
+      "help": "Native inference base URLs that require ordinary function tools instead of Codex code mode. Match the complete base URL, including its path.",
       "advanced": true
     },
     "appServer.codeModeOnly": {

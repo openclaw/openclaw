@@ -1,18 +1,17 @@
 import type { MentionInboxItem } from "../../../packages/gateway-protocol/src/index.js";
+import { isIncognitoSessionKey } from "../../../src/shared/incognito-session-key.js";
 import type { NavigationRouteId } from "../app-navigation.ts";
-import type { ScopeUpgradeState } from "../app/device-scope-upgrade-availability.ts";
 import type { ExecApprovalRequest } from "../app/exec-approval.ts";
 import type { CustodianAlert } from "./custodian-alert-contract.ts";
 import type { IconName } from "./icon-data.ts";
-import {
-  resolveScopeUpgradeDismissal,
-  type SidebarAttentionDismissal,
-  type SidebarAttentionKind,
+import type {
+  SidebarAttentionDismissal,
+  SidebarAttentionKind,
 } from "./sidebar-attention-dismissals.ts";
 import type { IssueTab } from "./sidebar-issues-tabs.ts";
 
 type SidebarInboxEntryBase<
-  Category extends Exclude<IssueTab, "all"> | "automations",
+  Category extends Exclude<IssueTab, "all">,
   Severity extends "error" | "warning" | "neutral" = "error" | "warning",
 > = {
   category: Category;
@@ -21,20 +20,34 @@ type SidebarInboxEntryBase<
   severity: Severity;
 };
 
-export type SidebarAttentionItem = SidebarInboxEntryBase<"automations" | "system"> & {
+export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals"> & {
   type: "attention";
-  kind: Exclude<SidebarAttentionKind, "scopeUpgrade" | "updateAvailable" | "outbox">;
+  kind:
+    | Exclude<SidebarAttentionKind, "outbox">
+    | "reefFriend"
+    | "reefReview"
+    | "automationReset"
+    | "nodeSecurity"
+    | "pluginHealth"
+    | "channelAuth"
+    | "channelIngress"
+    | "channelRecovery"
+    | "configWatcher"
+    | "gatewayOverload"
+    | "stateDisk";
   icon: IconName;
   label: string;
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
   action:
-    | { kind: "navigate"; routeId: NavigationRouteId; search?: string }
+    | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }
+    | { kind: "gatewayHealth"; facts: string[]; canOpenChat: boolean; repair?: boolean }
     | { kind: "openClawIdRecovery"; label: string }
-    | { kind: "openClawIdBrowserApproval"; remote: boolean; label: string };
-  inlineAction?: { label: string; routeId: NavigationRouteId };
+    | { kind: "openClawIdStandby" }
+    | { kind: "openClawIdBrowserApproval"; remote: boolean; enrollment?: boolean; label: string };
+  inlineAction?: { label: string; routeId: "model-providers"; agentId: string | null };
   signature: string;
 };
 
@@ -43,10 +56,6 @@ export type SidebarInboxEntry =
   | (SidebarInboxEntryBase<"approvals"> & {
       type: "approval";
       approval: ExecApprovalRequest;
-    })
-  | (SidebarInboxEntryBase<"system"> & {
-      type: "scopeUpgrade";
-      state: Exclude<ScopeUpgradeState, { phase: "hidden" }>;
     })
   | (SidebarInboxEntryBase<"mentions", "neutral"> & { type: "mention"; mention: MentionInboxItem })
   | (SidebarInboxEntryBase<"system"> & {
@@ -59,26 +68,83 @@ export type SidebarInboxEntry =
     })
   | (SidebarInboxEntryBase<"system"> & {
       type: "update";
-      /** A stored dismissal kept while the row is shown without offering it. */
       retainedDismissal?: SidebarAttentionDismissal | null;
     });
 
-export function buildScopeUpgradeInboxEntry(params: {
-  scopes: readonly string[] | undefined;
-  state: ScopeUpgradeState;
-}): Extract<SidebarInboxEntry, { type: "scopeUpgrade" }> | null {
-  if (params.state.phase === "hidden") {
+export function isIncognitoInboxEntry(entry: SidebarInboxEntry): boolean {
+  const keys =
+    entry.type === "outbox"
+      ? [entry.sessionKey]
+      : entry.type === "approval"
+        ? [entry.approval.request.sessionKey, entry.approval.sourceSessionKey]
+        : entry.type === "mention"
+          ? [entry.mention.sessionKey]
+          : [];
+  return keys.some((key) => isIncognitoSessionKey(key));
+}
+
+export function inboxEntryIdentity(
+  entry: SidebarInboxEntry,
+  connectionRevision: number,
+  recoveryScope: string | undefined,
+): string {
+  switch (entry.type) {
+    case "approval":
+      return JSON.stringify([entry.type, entry.approval.id]);
+    case "mention":
+      return JSON.stringify([entry.type, entry.mention.id]);
+    case "attention":
+      return JSON.stringify([entry.type, entry.kind, entry.signature]);
+    case "outbox":
+      return JSON.stringify([
+        entry.type,
+        entry.id,
+        entry.sessionKey,
+        entry.agentId,
+        connectionRevision,
+        recoveryScope,
+      ]);
+    case "update":
+      return entry.type;
+  }
+  return entry satisfies never;
+}
+
+const SEEN_ATTENTION_KINDS: ReadonlySet<SidebarAttentionItem["kind"]> = new Set([
+  "automationOffer",
+  "modelAuthDeadline",
+  "openClawIdBrowserRequest",
+  "openClawIdRecoveryUse",
+  "openClawIdRequest",
+  "reefFriend",
+  "reefReview",
+]);
+
+export function inboxSeenId(entry: SidebarInboxEntry): string | null {
+  if (
+    entry.type === "update" ||
+    (entry.type === "attention" && !SEEN_ATTENTION_KINDS.has(entry.kind))
+  ) {
     return null;
   }
-  return {
-    type: "scopeUpgrade",
-    category: "system",
-    dismissal: resolveScopeUpgradeDismissal(params),
-    requiresAction: true,
-    severity:
-      params.state.phase === "error" || params.state.phase === "rejected" ? "error" : "warning",
-    state: params.state,
-  };
+  let hash = 0x811c9dc5;
+  for (const char of inboxEntryIdentity(entry, 0, undefined)) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+export function isNewInboxEntry(entry: SidebarInboxEntry, seen: ReadonlySet<string>): boolean {
+  const id = inboxSeenId(entry);
+  return entry.requiresAction && (id === null || !seen.has(id));
+}
+
+export function newInboxCount(
+  entries: readonly SidebarInboxEntry[],
+  seen: ReadonlySet<string>,
+): number {
+  return entries.filter((entry) => isNewInboxEntry(entry, seen)).length;
 }
 
 function inboxEntryArrivedAt(entry: SidebarInboxEntry): number | undefined {
@@ -99,7 +165,6 @@ export function buildSidebarInboxEntries(params: {
   attention: readonly SidebarAttentionItem[];
   outbox?: readonly Extract<SidebarInboxEntry, { type: "outbox" }>[];
   mentions: readonly MentionInboxItem[];
-  scopeUpgrade: Extract<SidebarInboxEntry, { type: "scopeUpgrade" }> | null;
   update: Extract<SidebarInboxEntry, { type: "update" }> | null;
 }): SidebarInboxEntry[] {
   const approvals: SidebarInboxEntry[] = params.approvals.map((approval) => ({
@@ -122,12 +187,10 @@ export function buildSidebarInboxEntries(params: {
       requiresAction: true,
       severity: "neutral",
     }));
-  // Newest first. Live states have no arrival time, so they stay on top; ties keep action order.
   const entries: SidebarInboxEntry[] = [
     ...approvals,
     ...(params.outbox ?? []),
     ...(params.update?.severity === "error" ? [params.update] : []),
-    ...(params.scopeUpgrade ? [params.scopeUpgrade] : []),
     ...errors,
     ...(params.update?.severity === "warning" ? [params.update] : []),
     ...warnings,
@@ -141,11 +204,7 @@ export function buildSidebarInboxEntries(params: {
 }
 
 export function sidebarInboxEntryMatchesTab(entry: SidebarInboxEntry, tab: IssueTab): boolean {
-  return (
-    tab === "all" ||
-    entry.category === tab ||
-    (tab === "system" && entry.category === "automations")
-  );
+  return tab === "all" || entry.category === tab;
 }
 
 export function sidebarInboxTabCounts(

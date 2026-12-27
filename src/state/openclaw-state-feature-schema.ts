@@ -7,7 +7,6 @@ import { OPENCLAW_STATE_SCHEMA_SQL } from "./openclaw-state-schema.js";
 
 type SchemaOptions = Parameters<typeof extractSqliteTableSchema>[2];
 
-// Feature-local DDL is relocated verbatim; callers retain their first-use timing.
 const featureLocalSql: Record<string, string> = {
   local_workspace_projections: [
     extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "local_workspace_projections"),
@@ -67,6 +66,33 @@ CREATE TABLE IF NOT EXISTS operator_approval_standing_grant_generations (
   job_definition_generation INTEGER NOT NULL CHECK (job_definition_generation >= 1)
 ) STRICT;
 `,
+  worker_guest_tickets: `
+CREATE TABLE IF NOT EXISTS worker_guest_tickets (
+  sequence INTEGER PRIMARY KEY,
+  operation_id TEXT NOT NULL UNIQUE,
+  principal_id TEXT NOT NULL,
+  chat_digest TEXT NOT NULL,
+  intent_digest TEXT NOT NULL,
+  expires_at_ms INTEGER NOT NULL,
+  granted_at_ms INTEGER,
+  held_seconds INTEGER NOT NULL DEFAULT 0,
+  stop_requested INTEGER NOT NULL DEFAULT 0,
+  outcome TEXT CHECK (outcome IN ('cancelled', 'expired', 'denied', 'never-created', 'destroyed')),
+  settled_at_ms INTEGER,
+  charged_seconds INTEGER NOT NULL DEFAULT 0,
+  receipt_id TEXT UNIQUE,
+  CHECK ((outcome IS NULL) = (settled_at_ms IS NULL)),
+  CHECK (held_seconds >= 0 AND charged_seconds >= 0)
+) STRICT;
+CREATE UNIQUE INDEX IF NOT EXISTS worker_guest_tickets_live_person
+ON worker_guest_tickets(principal_id) WHERE settled_at_ms IS NULL;
+CREATE INDEX IF NOT EXISTS worker_guest_tickets_pending
+ON worker_guest_tickets(granted_at_ms, sequence) WHERE settled_at_ms IS NULL;
+CREATE INDEX IF NOT EXISTS worker_guest_tickets_usage
+ON worker_guest_tickets(principal_id, granted_at_ms);
+CREATE INDEX IF NOT EXISTS worker_guest_tickets_retention
+ON worker_guest_tickets(settled_at_ms);
+`,
   worker_environment_session_attachments: `
 CREATE TABLE IF NOT EXISTS worker_environment_session_attachments (
   session_id TEXT PRIMARY KEY,
@@ -91,8 +117,7 @@ export function getOpenClawStateFeatureSchemaSql(table: string, options?: Schema
   }
   if (table === "skill_library_entries" && options === undefined) {
     return extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, table, {
-      endMarker: "-- End profile-owned skill library.",
-      includeEndMarker: false,
+      endMarker: extractSqliteTableSchema(OPENCLAW_STATE_SCHEMA_SQL, "skill_library_uploads"),
       errorMessage: "Canonical skill library schema missing.",
     });
   }
@@ -113,7 +138,6 @@ type OpenClawStateFeatureSchema = {
 };
 let declarations: readonly OpenClawStateFeatureSchema[] | undefined;
 
-/** One discoverable owner for SQLite first-use DDL and generated PostgreSQL fragments. */
 export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeatureSchema[] {
   if (declarations) {
     return declarations;
@@ -136,6 +160,7 @@ export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeature
       "operator_approval_standing_grants",
       "operator_approval_standing_grant_generations",
     ],
+    worker_guest_tickets: ["worker_guest_tickets"],
     worker_environment_session_attachments: ["worker_environment_session_attachments"],
   };
   const firstUseTables = new Set<string>(FIRST_USE_STATE_TABLES);
@@ -169,6 +194,7 @@ export function listOpenClawStateFeatureSchemas(): readonly OpenClawStateFeature
     ];
     const activation =
       tables.some((table) => firstUseTables.has(table)) ||
+      id === "worker_guest_tickets" ||
       id === "worker_environment_session_attachments"
         ? "first-use"
         : "version-additive";

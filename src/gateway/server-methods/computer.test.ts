@@ -4,6 +4,7 @@ import { ErrorCodes } from "../../../packages/gateway-protocol/src/index.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import type { GatewayComputerService } from "../desktop/computer-service.js";
+import { computerCapabilities } from "../desktop/computer.test-support.js";
 import { authorizeOperatorScopesForMethod } from "../method-scopes.js";
 import { createRemoteControlUiIngressTestContext } from "../remote-control-ui.test-support.js";
 import { gatewayConnect } from "../server/client-fixtures.test-support.js";
@@ -126,6 +127,25 @@ describe("Gateway computer RPC", () => {
     expect(owners[0]).toBe(owners[1]);
     expect(sideEffect).toHaveBeenCalledOnce();
   });
+  it("keeps the status action list readable by older clients", async () => {
+    const computerUse = computerCapabilities({ id: "test", label: "Desktop", generation: "test" }, [
+      "type",
+      "run_steps",
+    ]);
+    const service = {
+      status: async () => ({ configured: true, available: true, computerUse }),
+      invoke: vi.fn(),
+    };
+    const client = createClient();
+    expect((await invoke("computer.status", {}, service, { client }))?.[1]).toMatchObject({
+      computerUse: { actions: ["type"] },
+    });
+    const current = { ...client, connect: { ...client.connect, caps: ["computer-run-steps"] } };
+    expect((await invoke("computer.status", {}, service, { client: current }))?.[1]).toMatchObject({
+      computerUse: { actions: ["type", "run_steps"] },
+    });
+  });
+
   it("separates readable capability discovery from computer input authority", () => {
     expect([
       authorizeOperatorScopesForMethod("computer.status", ["operator.read"]),
@@ -169,38 +189,26 @@ describe("Gateway computer RPC", () => {
     expect(dispatch).not.toHaveBeenCalled();
   });
 
-  it.each(["invalidation", "disconnect", "revocation"] as const)(
-    "prevents desktop dispatch after operator %s during preparation",
-    async (retirement) => {
-      const client = createClient();
-      const controller = new AbortController();
-      const requestController = new AbortController();
-      client.connectionSignal = controller.signal;
-      const { entered, prepared, sideEffect, service } = deferredInput(controller.signal);
-      let current = true;
-      const result = invoke("computer.invoke", snapshot, service, {
-        client,
-        signal: requestController.signal,
-        hasCurrentClientAuthority: () => current,
-      });
-      await entered.promise;
-      if (retirement === "invalidation") {
-        client.invalidated = true;
-      } else if (retirement === "disconnect") {
-        controller.abort();
-      } else {
-        current = false;
-      }
-      prepared.resolve();
-      expect((await result)?.[0]).toBe(false);
-      expect(sideEffect).not.toHaveBeenCalled();
-    },
-  );
+  it("prevents desktop dispatch after operator disconnect during preparation", async () => {
+    const client = createClient();
+    const controller = new AbortController();
+    const requestController = new AbortController();
+    client.connectionSignal = controller.signal;
+    const { entered, prepared, sideEffect, service } = deferredInput(controller.signal);
+    const result = invoke("computer.invoke", snapshot, service, {
+      client,
+      signal: requestController.signal,
+    });
+    await entered.promise;
+    controller.abort();
+    prepared.resolve();
+    expect((await result)?.[0]).toBe(false);
+    expect(sideEffect).not.toHaveBeenCalled();
+  });
 
-  it("keeps run ownership stable across connections and limits retired runs to owned cleanup", async () => {
+  it("keeps run ownership stable across connections", async () => {
     const identity = createIdentity();
     const owners: string[] = [];
-    let active = true;
     const dispatch = vi.fn(async (request: Parameters<GatewayComputerService["invoke"]>[0]) => {
       expect(request.ownerSignal).toBeUndefined();
       owners.push(request.owner);
@@ -212,31 +220,15 @@ describe("Gateway computer RPC", () => {
       invoke: dispatch,
       status: async () => ({ configured: true, available: true }),
     };
-    const context: Partial<GatewayRequestContext> = {
-      validateAgentRuntimeApprovalAuthority: (candidate: AgentRuntimeIdentity) =>
-        candidate === identity && active,
-    };
     const first = createClient(identity);
     first.connectionSignal = new AbortController().signal;
     const second = { ...createClient(identity), connId: "computer-next-connection" };
     for (const client of [first, second]) {
-      expect(await invoke("computer.invoke", snapshot, service, { client, context })).toEqual([
+      expect(await invoke("computer.invoke", snapshot, service, { client })).toEqual([
         true,
         { payload: { captured: true } },
       ]);
     }
     expect(owners[0]).toBe(owners[1]);
-    active = false;
-    const invokeRetired = (params: Record<string, unknown>) =>
-      invoke("computer.invoke", params, service, { client: second, context });
-    expect((await invokeRetired(snapshot))?.[0]).toBe(false);
-    expect(dispatch).toHaveBeenCalledTimes(2);
-    const closed = await invokeRetired({
-      ...snapshot,
-      command: "computer.act",
-      params: { action: "__close_execution", executionId: "execution-one" },
-    });
-    expect(closed?.[0]).toBe(true);
-    expect(owners[2]).toBe(owners[0]);
   });
 });

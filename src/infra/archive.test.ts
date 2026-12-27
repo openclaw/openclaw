@@ -222,7 +222,6 @@ describe("archive utils", () => {
 
       await expectRejectedCode(extract(), /^(?:destination-symlink-traversal|hardlink)$/u);
 
-      // Reject without unlinking or truncating the now-shared published inode.
       await expect(fs.readFile(outsideAlias, "utf8")).resolves.toBe("owned");
       await expect(fs.readFile(extractedPath, "utf8")).resolves.toBe("owned");
       expect((await fs.stat(extractedPath)).nlink).toBe(2);
@@ -261,7 +260,6 @@ describe("archive utils", () => {
     const inputDir = path.join(workDir, "input");
     const absolute = kind === "absolute";
     const outsideFile = path.join(absolute ? inputDir : workDir, "outside.txt");
-    await fs.mkdir(inputDir, { recursive: true });
     await fs.writeFile(outsideFile, absolute ? "owned" : "pwnd");
     await tar.c({ cwd: inputDir, file: archivePath, preservePaths: absolute }, [
       absolute ? outsideFile : "../outside.txt",

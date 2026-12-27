@@ -5,7 +5,7 @@ import {
   type StoredChatOutboxScope,
 } from "../../lib/chat/outbox-store-scope.ts";
 import { listen } from "../../lib/reactive/listener.ts";
-import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
+import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
@@ -18,6 +18,7 @@ import { hasDirectSessionRun, isChatBusy } from "./run-lifecycle.ts";
 
 const submissionActionIds = new WeakMap<Event, string>();
 type AttachmentAdmission = {
+  key: string;
   signatures: ReadonlySet<string>;
   isCurrent(): boolean;
 };
@@ -29,7 +30,6 @@ export type ChatSubmitGuard = {
 };
 
 function yieldChatSubmitToInput(): Promise<void> {
-  // The supported browser floor supplies MessageChannel for this input yield.
   return new Promise<void>((resolve) => {
     const channel = new MessageChannel();
     const stopListening = listen(channel.port1, "message", () => {
@@ -69,8 +69,6 @@ export async function withChatSubmitHandoff(
         !hasDirectSessionRun(host) &&
         host.chatQueue.find((item) => item.sendState !== "failed" || item.localCommandName)?.id ===
           queued.id));
-  // Admission is durable, but delivery has not made a transport attempt yet.
-  // Present that handoff inline without flashing the waiting-message tray.
   const submission =
     options.yieldToInput && host.connected && options.isCurrent()
       ? chatOutboxOwner(host).beginSubmission(host, queued.id, {
@@ -81,14 +79,11 @@ export async function withChatSubmitHandoff(
   try {
     let current = queued;
     if (options.yieldToInput && !options.pendingSettings) {
-      // The shared outbox retains foreground custody while the browser accepts
-      // input, including when terminal history settles before this task resumes.
       await yieldChatSubmitToInput();
       const pending =
-        options.isCurrent() && visibleSessionMatches(host, queued.sessionKey!, queued.agentId)
+        options.isCurrent() && visibleStoredSessionMatches(host, queued.sessionKey!, queued.agentId)
           ? readQueuedMessageById(host, queued.id)
           : null;
-      // Only position changes preserve the handoff; the drain owns ordering/edit holds.
       if (
         !pending ||
         !sameQueuedDeliveryVersion(queued, {
@@ -126,12 +121,18 @@ export async function withChatSubmitGuard<T>(
     guardKey = `${key}\0${actionId}`;
   }
   const guards = (host.chatSubmitGuards ??= new Set<string>());
-  if (guards.has(guardKey)) {
+  let pending = pendingAttachmentAdmissions.get(host);
+  if (
+    guards.has(guardKey) ||
+    (options.attachments?.length &&
+      [...(pending ?? [])].some((claim) => claim.key === key && claim.isCurrent()))
+  ) {
     return undefined;
   }
   guards.add(guardKey);
   const scopeKey = storedChatOutboxScopeKey(scope);
   const attachments: AttachmentAdmission = {
+    key,
     signatures: new Set(
       options.attachments?.map((attachment) => chatAttachmentDraftSignature("", [attachment])),
     ),
@@ -139,7 +140,6 @@ export async function withChatSubmitGuard<T>(
       options.isCurrent() &&
       storedChatOutboxScopeKey(resolveUiConversationIdentity(host, host.sessionKey)) === scopeKey,
   };
-  let pending = pendingAttachmentAdmissions.get(host);
   if (attachments.signatures.size) {
     pending ??= new Set();
     pending.add(attachments);

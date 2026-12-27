@@ -40,7 +40,6 @@ export function createWorkboardWidget(
       setRevision((value) => value + 1);
     };
     const sync = () => {
-      // The activation owns shared reads; each mount retains its own presentation.
       if (context.presented && !lease) {
         lease = acquireWidgetRuntime(activationHost, draw);
       }

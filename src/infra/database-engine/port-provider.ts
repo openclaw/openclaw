@@ -17,7 +17,6 @@ import { teamReportsPortProvider } from "./team-reports-port.js";
 import { workboardPortProvider } from "./workboard-port.js";
 export { assertDatabasePortNamespaceOwner } from "./postgres-store-metadata.js";
 
-/** The only registration point for portable database families. */
 export const databasePortProviders: readonly DatabasePortProvider[] = [
   workboardPortProvider,
   statePortProvider,
@@ -50,7 +49,7 @@ export function sqliteDatabasePortProvider(db: DatabaseSync) {
 
 export async function withDatabasePortConnection<T>(
   config: OpenClawConfig,
-  run: (client: Client) => Promise<T>,
+  run: (client: Client, reserveControl: () => Promise<boolean>) => Promise<T>,
   env: NodeJS.ProcessEnv = process.env,
   options?: Parameters<typeof withPostgresConnection>[2],
 ): Promise<T> {

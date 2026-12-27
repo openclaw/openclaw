@@ -2,6 +2,7 @@ import { StatementSync } from "node:sqlite";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { observeSqliteReadSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import type {
   SessionEventOptions,
   SessionEventOutcome,
@@ -134,12 +135,10 @@ function input(): Parameters<typeof runCronSessionTurn>[0] {
 
 function restoredSource(): RestoredGatewayOperatorAuthority {
   return {
-    authority: {
+    authority: createTestOperatorAuthority({
       profileId: "requester",
       scopes: ["operator.read"],
-      assertCurrent: vi.fn(() => {}),
-    },
-    assertPolicyCurrent: vi.fn(),
+    }),
     authenticatedUserProfile: {
       profileId: "requester",
       displayName: null,
@@ -147,8 +146,6 @@ function restoredSource(): RestoredGatewayOperatorAuthority {
       hasAvatar: false,
       updatedAt: 0,
     },
-    automationAdmin: true,
-    controlUiAdmin: false,
     release: vi.fn(),
   };
 }
@@ -256,6 +253,47 @@ describe("scheduled session prompts", () => {
     },
   );
 
+  it("does not bind a later send to the preview config when the route is unchanged", async () => {
+    const deliveryPlan = { source: "delivery", mode: "announce", requested: true } as const;
+    const resolvedDelivery = { ok: true, mode: "explicit", ...baseRoute } as const;
+    fixture.delivery.mockResolvedValue({
+      deliveryPlan,
+      resolvedDelivery,
+      deliveryRequested: true,
+      sourceDelivery: resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery }),
+      deliverySystemPrompt: undefined,
+      messageToolFormatPrompt: undefined,
+    });
+    const { terminal, enqueued } = captureSession();
+    const beforeAttempt = vi.fn(async () => {});
+    const original = fixture.config;
+    const run = runCronSessionTurn({
+      ...input(),
+      deliveryAttemptFence: { beforeAttempt, assertCurrent: () => {} },
+    });
+    try {
+      const options = await awaitGateBeforeSettlement(
+        enqueued.promise,
+        run,
+        "settled before enqueue",
+      );
+      const fence = options.scheduledAutomation?.deliveryAttemptFence;
+      assert(fence?.prepare);
+      await fence.prepare();
+      expect(beforeAttempt).not.toHaveBeenCalled();
+      fixture.config = { ...original };
+      fence.assertCurrent();
+      await fence.beforeAttempt();
+      expect(beforeAttempt).toHaveBeenCalledOnce();
+      fixture.config = { ...original };
+      expect(() => fence.assertCurrent()).toThrow("policy changed before send");
+    } finally {
+      fixture.config = original;
+      terminal.resolve({ status: "completed", executionStarted: true, delivered: false });
+      await run;
+    }
+  });
+
   it("resolves store off-thread before submitting localized job context", async () => {
     await withOpenClawTestState({ label: "cron-session-store-path" }, async (state) => {
       const storePath = state.statePath("cron", "jobs.json");
@@ -282,7 +320,7 @@ describe("scheduled session prompts", () => {
           sessionKey: prepared.sessionKey,
           notices: await prepareAutomationSystemEvents(
             prepared.sessionKey,
-            prepared.job.id,
+            prepared.job,
             prepared.job.state.runningAtMs,
           ),
           scratch: {
@@ -330,18 +368,20 @@ describe("scheduled session prompts", () => {
   });
 
   it.each([
-    { mode: "announce", messageToolAvailable: true },
-    { mode: "announce", messageToolAvailable: false },
-    { mode: "none", messageToolAvailable: true },
-    { mode: "none", messageToolAvailable: false },
+    { mode: "announce", chatType: "group", messageToolAvailable: true },
+    { mode: "announce", chatType: "group", messageToolAvailable: false },
+    { mode: "announce", chatType: "direct", messageToolAvailable: false },
+    { mode: "none", chatType: "group", messageToolAvailable: true },
+    { mode: "none", chatType: "group", messageToolAvailable: false },
   ] as const)(
-    "finalizes $mode delivery guidance with message tool available=$messageToolAvailable",
-    async ({ mode, messageToolAvailable }) => {
+    "finalizes $mode delivery guidance for $chatType with message tool available=$messageToolAvailable",
+    async ({ mode, chatType, messageToolAvailable }) => {
       const deliveryPlan = {
         source: "delivery" as const,
         mode,
         requested: mode === "announce",
       };
+      const sessionKey = `agent:main:telegram:${chatType}:scheduled-chat`;
       const resolvedDelivery = {
         ok: true as const,
         mode: "explicit" as const,
@@ -349,6 +389,14 @@ describe("scheduled session prompts", () => {
         to: "scheduled-chat",
         accountId: "scheduled-account",
         threadId: "42",
+        sessionRoute: {
+          sessionKey,
+          baseSessionKey: sessionKey,
+          peer: { kind: chatType, id: "scheduled-chat" },
+          chatType,
+          from: "telegram:scheduled-chat",
+          to: "scheduled-chat",
+        },
       };
       fixture.delivery.mockResolvedValue({
         deliveryPlan,
@@ -373,6 +421,7 @@ describe("scheduled session prompts", () => {
       expect(prompt).not.toContain("Routed formatting already supplied");
       if (mode === "announce") {
         expect(prompt).toContain("delivered automatically");
+        expect(prompt.includes("Keep registered project names private")).toBe(chatType === "group");
         if (messageToolAvailable) {
           expect(prompt).toContain("with an explicit target");
           expect(prompt).toContain('"target":"scheduled-chat"');
@@ -382,11 +431,10 @@ describe("scheduled session prompts", () => {
           expect(prompt).not.toContain("Use the message tool");
           expect(prompt).not.toContain("Message delivery destination metadata");
         }
-      } else if (messageToolAvailable) {
-        expect(prompt).toContain("Message-only channel formatting");
-        expect(prompt).not.toContain("delivered automatically");
       } else {
-        expect(prompt).toBe(candidatePrompt);
+        expect(prompt).toBe(
+          `${candidatePrompt}\n\nYour final reply appears in this conversation. No separate notification is sent.${messageToolAvailable ? "\n\nMessage-only channel formatting" : ""}`,
+        );
       }
     },
   );
@@ -407,7 +455,7 @@ describe("scheduled session prompts", () => {
         /<<<EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*Check the report\.[\s\S]*<<<END_EXTERNAL_UNTRUSTED_CONTENT id="[^"]+">>>[\s\S]*This is an unattended scheduled run/,
       );
       expect(text).not.toContain("the job's instructions win");
-      expect(text).not.toContain("remove it if your available tools allow");
+      expect(text).not.toContain("If this job is no longer needed");
     },
   );
 
@@ -497,12 +545,11 @@ describe("scheduled session execution custody", () => {
       await vi.advanceTimersByTimeAsync(120_000);
       expect(triggerTimeout).not.toHaveBeenCalled();
       options.scheduledAutomation?.onLaneWait?.({ waiting: false });
-      // The controller has the turn, but workspace/account preparation never finishes.
       await vi.advanceTimersByTimeAsync(59_999);
       expect(triggerTimeout).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       expect(triggerTimeout).toHaveBeenCalledExactlyOnceWith(
-        "cron: isolated agent setup timed out before runner start",
+        "cron: agent setup timed out before runner start — check this automation's run history for a later attempt before retrying.",
       );
     } finally {
       terminal.resolve({ status: "cancelled", executionStarted: false, delivered: false });
@@ -527,7 +574,6 @@ describe("scheduled session execution custody", () => {
     await accepted.promise;
     expect(source.release).not.toHaveBeenCalled();
     expect(options.scheduledAutomation?.operatorAuthority).toBe(source.authority);
-    expect(options.scheduledAutomation?.automationAdmin).toBe(true);
     expect(options.scheduledAutomation?.admissionSource).toBe("requester-schedule");
     options.scheduledAutomation?.onExecutionStarted?.({
       runId: "scheduled-run",
@@ -565,7 +611,7 @@ describe("scheduled session execution custody", () => {
     },
   );
 
-  it("refuses a source revoked while restoration was awaited", async () => {
+  it("refuses an occurrence stopped while source restoration was awaited", async () => {
     const source = restoredSource();
     const restoring = createDeferred();
     const restored = createDeferred<RestoredGatewayOperatorAuthority>();
@@ -573,13 +619,14 @@ describe("scheduled session execution custody", () => {
       restoring.resolve();
       return restored.promise;
     });
-    const run = runCronSessionTurn(input());
+    const params = input();
+    const run = runCronSessionTurn(params);
     await awaitGateBeforeSettlement(restoring.promise, run, "settled before restoring source");
-    vi.mocked(source.authority.assertCurrent).mockImplementation(() => {
-      throw new Error("original requester revoked");
+    vi.mocked(params.assertCurrent).mockImplementation(() => {
+      throw new Error("scheduled occurrence stopped");
     });
     restored.resolve(source);
-    await expect(run).rejects.toThrow("original requester revoked");
+    await expect(run).rejects.toThrow("scheduled occurrence stopped");
     expect(fixture.enqueue).not.toHaveBeenCalled();
     expect(source.release).toHaveBeenCalledOnce();
   });

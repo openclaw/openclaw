@@ -19,7 +19,6 @@ import { createRecoveryLog, readQueueStatus } from "./delivery-queue.test-helper
 const PLUGIN_ID = "notice-proof";
 const outbound = useOutboundFixture();
 
-/** Restart state: the posting plugin and the destination channel are loaded. */
 function restart() {
   const sendText = vi.fn(async (_ctx: ChannelMessageSendTextContext) =>
     matrixDeliveryResult("recovered-notice"),
@@ -58,8 +57,6 @@ async function recoverQueuedNotice(revokeDuringPreparation: boolean) {
   );
   const { sendText, revoke } = restart();
   const result = await recoverPendingDeliveries({
-    // The real delivery path; the plugin is unloaded after recovery's initial owner check,
-    // while recovery prepares the send and before the adapter handoff.
     deliver: async (params) => {
       if (revokeDuringPreparation) {
         revoke();
@@ -87,8 +84,7 @@ it("stops the recovered send at the adapter handoff when the plugin is unloaded 
   expect(readQueueStatus(outbound.tmpDir(), id)).not.toBe("pending");
 });
 
-/** Literal `entry_json` written by the v2026.10.9 queue writer (`createQueuedDelivery`). */
-function storedV2026109Row(id: string, extra: Record<string, unknown> = {}) {
+function storedV2026109Row(id: string, extra: Record<string, unknown>) {
   return JSON.stringify({
     id,
     enqueuedAt: 1,

@@ -1,7 +1,17 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
+import {
+  listAgentIds,
+  resolveAgentRunCwd,
+  resolveAgentWorkspaceDir,
+} from "../agents/agent-scope-config.js";
+import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
+import { hasActiveContainerUsage } from "../agents/sandbox/container-usage.js";
+import { readRegistry as readSandboxRegistry } from "../agents/sandbox/registry.js";
+import { resolvePreparedSandboxRuntimeStatus } from "../agents/sandbox/runtime-status.js";
+import { resolveSandboxSession } from "../agents/sandbox/session-selection.js";
+import { resolveSandboxWorkspaceLayoutPaths } from "../agents/sandbox/shared.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../agents/spawned-context.js";
 import { readWorktreeCleanupState } from "../agents/worktrees/registry-read.js";
 import {
@@ -16,6 +26,7 @@ import {
   listLiveAgentRunIds,
 } from "../infra/agent-run-registry.js";
 import { onGatewayWorkMetricsChanged } from "../infra/gateway-work-metrics-events.js";
+import { resolveUserPath } from "../infra/home-dir.js";
 import type { ScratchCleanupTarget } from "../infra/scratch-cleanup.js";
 import { listProjectRegistry } from "../projects/project-registry.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
@@ -72,8 +83,6 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
       ...mailbox.entries.flatMap((input) => input.source ?? []),
       ...(mailbox.claim?.sources ?? []),
     ];
-    // Bound queued sources retain their actual checkout alongside the current
-    // execution or any reservation that has not selected its directories yet.
     const paths = sourcePaths.get(key) ?? [];
     for (const { run } of sources) {
       for (const value of [run.workspaceDir, run.cwd, run.sessionRoot]) {
@@ -90,7 +99,6 @@ function currentLocalRunSessions(cfg: OpenClawConfig) {
   return { keys, sourcePaths, needsBinding, unboundSince, unboundPaths, startedAtByKey };
 }
 
-/** Read only current run bindings; scratch never consults transcripts or artifact references. */
 export async function prepareScratchMaintenanceTargets(
   cfg: OpenClawConfig,
 ): Promise<{ targets: ScratchCleanupTarget[]; release: () => void }> {
@@ -126,15 +134,15 @@ export async function prepareScratchMaintenanceTargets(
     placements.release();
   };
   try {
-    const [state, projects] = await Promise.all([
+    const [state, projects, sandboxes] = await Promise.all([
       readWorktreeCleanupState(process.env),
       listProjectRegistry(cfg),
+      readSandboxRegistry(),
     ]);
     assertInventory();
     const roots = new Map<string, string[]>();
     const createdAtByRoot = new Map<string, number>();
     const rootsBySession = new Map<string, string[]>();
-    // Registry rows are newest-first; a fresh prefix can consume every restarted pass.
     for (let index = state.records.length - 1; index >= 0; index--) {
       const record = state.records[index]!;
       if (record.removedAt === undefined) {
@@ -153,16 +161,56 @@ export async function prepareScratchMaintenanceTargets(
         }
       }
     }
-    for (const project of projects) {
-      const root = path.resolve(project.repoRoot);
+    const otherRoots = [
+      ...projects.map((project) => project.repoRoot),
+      ...listAgentIds(cfg).flatMap((id) => [
+        resolveAgentWorkspaceDir(cfg, id),
+        resolveAgentRunCwd(cfg, id),
+      ]),
+    ];
+    const sandboxRoots = new Set(
+      listAgentIds(cfg).flatMap((id) => {
+        const sandbox = resolveSandboxConfigForAgent(cfg, id);
+        return ["docker", "podman"].includes(sandbox.backend) ? [sandbox.workspaceRoot] : [];
+      }),
+    );
+    let hasSandboxWorkspaces = false;
+    for (const root of sandboxRoots) {
+      const directory = resolveUserPath(root);
+      otherRoots.push(directory);
+      const entries = await fs.readdir(directory, { withFileTypes: true }).catch(() => []);
+      hasSandboxWorkspaces ||= entries.length > 0;
+      for (const entry of entries) {
+        if (entry.isDirectory() && entry.name !== ".openclaw") {
+          otherRoots.push(path.join(directory, entry.name));
+        }
+      }
+    }
+    const localSandboxes = new Map<string, typeof sandboxes.entries>();
+    for (const sandbox of sandboxes.entries) {
+      if (
+        sandbox.workspaceDir &&
+        (!sandbox.backendId || ["docker", "podman"].includes(sandbox.backendId))
+      ) {
+        const root = path.resolve(sandbox.workspaceDir);
+        otherRoots.push(root);
+        const entries = localSandboxes.get(root) ?? [];
+        entries.push(sandbox);
+        localSandboxes.set(root, entries);
+      }
+    }
+    hasSandboxWorkspaces ||= localSandboxes.size > 0;
+    for (const directory of otherRoots) {
+      if (!directory) {
+        continue;
+      }
+      const root = path.resolve(directory);
       if (!roots.has(root)) {
         roots.set(root, []);
         const stat = await fs.stat(root).catch(() => undefined);
         createdAtByRoot.set(root, stat && stat.birthtimeMs > 0 ? stat.birthtimeMs : Infinity);
       }
     }
-    // Inventory coherence is checked once; unrelated worktree turns must not
-    // invalidate this checkout during a paced sweep.
     const guards = new Map(
       Array.from(roots, ([root, ids]) => [
         root,
@@ -182,6 +230,11 @@ export async function prepareScratchMaintenanceTargets(
         if (placement.turnClaim) {
           current.keys.add(placement.sessionKey);
           current.needsBinding.add(placement.sessionKey);
+        }
+      }
+      if (hasSandboxWorkspaces) {
+        for (const key of current.keys) {
+          current.needsBinding.add(key);
         }
       }
       return current;
@@ -227,6 +280,33 @@ export async function prepareScratchMaintenanceTargets(
           entry?.sessionRoot,
           entry?.worktree && worktreesById.get(entry.worktree.id),
         ].filter((value): value is string => Boolean(value));
+        if (hasSandboxWorkspaces) {
+          const runtime = resolvePreparedSandboxRuntimeStatus({
+            cfg,
+            sessionKey: target.canonicalKey,
+            agentId: target.agentId,
+            preparedSessionEntry: entry ?? null,
+          });
+          const selected = await resolveSandboxSession({
+            config: cfg,
+            sessionKey: target.canonicalKey,
+            preparedRuntimeStatus: runtime,
+            skillsSnapshot: { librarySelections: entry?.skillLibrarySelections },
+          });
+          if (selected) {
+            for (const workspaceDir of [...paths, ...(current.sourcePaths.get(key) ?? [])]) {
+              paths.push(
+                resolveSandboxWorkspaceLayoutPaths({
+                  cfg: selected.cfg,
+                  rawSessionKey: selected.rawSessionKey,
+                  agentId: target.agentId,
+                  isolationSubject: selected.runtime.isolationSubject,
+                  workspaceDir,
+                }).workspaceDir,
+              );
+            }
+          }
+        }
         pathsByKey.set(key, paths);
         pathsByKey.set(target.canonicalKey, paths);
       }
@@ -239,8 +319,6 @@ export async function prepareScratchMaintenanceTargets(
     const isLive = (root: string, worktreeIds: readonly string[]) => {
       guards.get(root)!();
       placements.assertCurrent();
-      // This pass consumes prepared custody facts until their owners publish a change.
-      // Custody checks do not rescan every run or query session storage.
       if (runsChanged) {
         const currentRoots = new Set<string>();
         const current = runSessions();
@@ -252,7 +330,6 @@ export async function prepareScratchMaintenanceTargets(
           paths.push(...(binding ?? []), ...(current.sourcePaths.get(key) ?? []));
           if (current.needsBinding.has(key) && (!binding || allChanged || changedKeys.has(key))) {
             pending = true;
-            // Churn retains this session's possible owners, not every unrelated checkout.
             const owned = rootsBySession.get(key) ?? [];
             paths.push(...owned);
             if (!binding?.length && !owned.length) {
@@ -287,6 +364,7 @@ export async function prepareScratchMaintenanceTargets(
         (runsChanged && worktreeIds.length === 0) ||
         worktreeIds.some((id) => liveScopes.has(`worktree-run:${id}`)) ||
         liveRoots.has(root) ||
+        (localSandboxes.get(root)?.some(hasActiveContainerUsage) ?? false) ||
         (unboundSince < Infinity && createdAtByRoot.get(root)! >= unboundSince)
       );
     };
@@ -296,7 +374,6 @@ export async function prepareScratchMaintenanceTargets(
       prepare,
       isLive: () => isLive(root, ids),
     }));
-    // Coverage has no checkout/run binding; unrelated activity is not a retention veto.
     targets.push({ root: os.tmpdir(), kind: "coverage", isLive: () => false });
     return { targets, release };
   } catch (error) {

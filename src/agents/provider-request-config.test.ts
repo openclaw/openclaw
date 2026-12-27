@@ -1,3 +1,4 @@
+import { calculateUsageCost } from "@openclaw/llm-core";
 import { describe, expect, it } from "vitest";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import type { ConfiguredProviderRequest } from "../config/types.provider-request.js";
@@ -26,7 +27,7 @@ import {
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 
 function buildProviderMetadataOwners(
-  endpoints: NonNullable<PluginMetadataSnapshotOwnerMaps["providerEndpoints"]> = [],
+  endpoints: NonNullable<PluginMetadataSnapshotOwnerMaps["providerEndpoints"]>,
   requests: NonNullable<PluginMetadataSnapshotOwnerMaps["providerRequests"]> = new Map(),
 ): PluginMetadataSnapshotOwnerMaps {
   const empty = new Map<string, readonly string[]>();
@@ -63,6 +64,51 @@ const tenantHeaders = { "X-Tenant": "acme" };
 const bearerAuth = { mode: "authorization-bearer", token: "secret" } as const;
 
 describe("provider request config", () => {
+  it("fills only missing bucket rates for the selected credential and exact route", () => {
+    const model = {
+      provider: "provider",
+      id: "model",
+      baseUrl: "https://api.example/v1",
+      cost: {
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        unpriced: ["output", "cacheWrite"] as ("output" | "cacheWrite")[],
+      },
+    };
+    const auth = {
+      fallbackPricing: {
+        provider: model.provider,
+        modelId: model.id,
+        baseUrl: model.baseUrl,
+        rates: { input: 7, output: 3 },
+      },
+    };
+    expect(applyPreparedRuntimeAuthToModel(model, auth).cost).toEqual({
+      ...model.cost,
+      output: 3,
+      unpriced: ["cacheWrite"],
+    });
+    for (const other of [
+      { ...model, baseUrl: "https://proxy.example/v1" },
+      { ...model, id: "other" },
+      { ...model, headers: { "X-API-Key": "fixture" } },
+      attachModelProviderRequestTransport(model, {
+        auth: { mode: "authorization-bearer", token: "fixture" },
+      }),
+    ]) {
+      expect(applyPreparedRuntimeAuthToModel(other, auth).cost).toBe(model.cost);
+    }
+    // Tier rates win over base rates, so a quote cannot price a tiered model.
+    const tier = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, range: [0] as [number] };
+    const tiered = { ...model, cost: { ...model.cost, tieredPricing: [tier] } };
+    const { cost } = applyPreparedRuntimeAuthToModel(tiered, auth);
+    expect(calculateUsageCost({ output: 1_000_000 }, cost)).toMatchObject({
+      total: 0,
+      status: "unavailable",
+    });
+  });
   it("carries lifecycle plugin metadata ownership through model projections", () => {
     const owners = buildProviderMetadataOwners(
       [],
@@ -369,7 +415,7 @@ describe("provider request config", () => {
     const resolved = resolveProviderRequestHeaders({
       provider: "custom-openai",
       callerHeaders: {
-        __proto__: "polluted",
+        ["__proto__"]: "polluted",
         constructor: "polluted",
         "X-Custom": "1",
       } as Record<string, string>,

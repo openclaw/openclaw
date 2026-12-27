@@ -112,7 +112,6 @@ export function currentNativeModelExecution(
   return owners.values().next().value;
 }
 
-/** A native image header names only a turn; it cannot choose its source thread. */
 export function resolveNativeModelThreadId(
   turnId: string,
   parents: ReadonlyMap<string, ParentState>,

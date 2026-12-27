@@ -62,7 +62,7 @@ it.each([
   "packages/gateway-protocol/src/index.ts",
   "packages/gateway-protocol/src/schema/channels.ts",
   "packages/gateway-protocol/src/validators/integrations.ts",
-  "packages/gateway-protocol/src/compiled/protocol.generated/validators-integrations.js",
+  "scripts/generate-gateway-validators.mts",
 ])("selects the directly exercised retained-settings owner %s", (file) => {
   expect(hasMlxNativeProofInputs([file])).toBe(true);
   expect(hasMlxNativeProofInputs([`${file}.unrelated`])).toBe(false);
@@ -121,7 +121,6 @@ it.each<[string | string[], string, boolean?]>([
   ["docs/reference/templates/AGENTS.md", "Node"],
   [["src/config/defaults.ts", "docs/docs.json"], "Node"],
   [".crabbox.yaml", "Node"],
-  ["config/test-lines-allocations/regression.txt", "Node"],
   ["src/skills/runtime/refresh.ts", "Node MacosNode Windows"],
   [".github/actions/setup-android-toolchain/action.yml", "Node Android"],
   ["apps/macos/Sources/Foo.swift", "Macos MacosNode"],
@@ -138,6 +137,7 @@ it.each<[string | string[], string, boolean?]>([
   ["scripts/lib/macos-mlx-settings-producer.mts", "Node Macos MacosNode"],
   ["test/scripts/macos-mlx-settings-producer.test.ts", "Node Macos MacosNode"],
   ["skills/skill-creator/scripts/test_quick_validate.py", "Node SkillsPython"],
+  [".pre-commit-config.yaml", "Node SkillsPython"],
   [".github/workflows/ci.yml", "Node Windows UiTests"],
   ["scripts/lib/ci-test-runtime.mts", "Node UiTests"],
   ["scripts/ci-xcodebuild.py", "Node IosBuild"],

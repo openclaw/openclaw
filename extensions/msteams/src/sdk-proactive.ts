@@ -26,7 +26,6 @@ type MSTeamsSdkReferenceSource = {
   activityId?: string;
   user?: MSTeamsAccountRef;
   agent?: MSTeamsAccountRef | null;
-  /** Legacy imported rows may only carry `bot`; see StoredConversationReference.bot. */
   bot?: MSTeamsAccountRef | null;
   conversation: { id: string; conversationType?: string; tenantId?: string };
   channelId?: string;
@@ -127,7 +126,6 @@ export async function getMSTeamsTeamDetailsWithReference(
   teamId: string,
   options?: MSTeamsProactiveOptions & MSTeamsSendHandoff,
 ): Promise<{ aadGroupId?: string }> {
-  // Metadata reads carry cancellation through token preparation without marking a send.
   return withMSTeamsConnectorHandoff(
     { assertDirectAdapterHandoff: options?.assertDirectAdapterHandoff },
     async (handoff) => {
@@ -138,14 +136,11 @@ export async function getMSTeamsTeamDetailsWithReference(
   );
 }
 
-/** Opens (or returns) the bot's personal chat with a user who has the app installed. */
 export async function createMSTeamsPersonalConversation(
   app: MSTeamsApp,
   params: { serviceUrl: string; userId: string; tenantId: string },
   options: Pick<MSTeamsSendHandoff, "assertDirectAdapterHandoff">,
 ): Promise<{ id: string }> {
-  // Opening the chat is not a message dispatch: authority is checked after token
-  // preparation and at HTTP submit, without marking the send dispatched.
   return withMSTeamsConnectorHandoff(options, async (handoff) => {
     assertMSTeamsSendHandoff(handoff);
     return app.api.fromServiceUrl({ serviceUrl: params.serviceUrl }).conversations.create({
@@ -214,7 +209,6 @@ export async function sendMSTeamsActivityWithReference(
       ? await activities.createTargeted(activityWithRef)
       : await activities.create(activityWithRef);
     const conversationId = ref.conversation.id.split(";")[0] ?? ref.conversation.id;
-    // The effective Connector destination proves whether this send created a channel root.
     if (
       res.id &&
       activityWithRef.type === "message" &&

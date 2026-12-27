@@ -10,6 +10,9 @@ const DatabaseFamilyEngineSchema = z.enum(["sqlite", "postgres"]).register(confi
 
 const DatabaseFamilySchema = z.strictObject({ engine: DatabaseFamilyEngineSchema }).optional();
 
+const postgresSchemaPrefixRules =
+  "Use 1–27 lowercase letters, digits, or underscores, starting with a letter or underscore. The prefix pg and prefixes starting with pg_ generate reserved PostgreSQL schema names.";
+
 export const DatabaseConfigSchema = z
   .strictObject({
     engine: z.enum(["sqlite", "postgres"]).optional().register(configUiMetadata, {
@@ -43,16 +46,26 @@ export const DatabaseConfigSchema = z
           }),
         schemaPrefix: z
           .string()
-          .regex(/^[a-z_][a-z0-9_]{0,26}$/)
+          .regex(/^(?!pg(?:_|$))[a-z_][a-z0-9_]{0,26}$/, postgresSchemaPrefixRules)
           .optional()
           .register(configUiMetadata, {
             label: "PostgreSQL Schema Prefix",
-            help: "Prefix for new PostgreSQL store schemas (default: openclaw). Use 1–27 lowercase letters, digits, or underscores, starting with a letter or underscore. Existing anchors retain their schema.",
+            help: `Prefix for new PostgreSQL store schemas (default: openclaw). ${postgresSchemaPrefixRules} Existing anchors retain their schema.`,
           }),
         recoveryCaptures: z.enum(["portable", "server"]).optional().register(configUiMetadata, {
           label: "PostgreSQL Recovery Captures",
           help: "Where update and Doctor rollback captures keep PostgreSQL rows (default: portable). portable writes a local SQLite export image. server keeps the rows in a restore_ schema on the same database and writes only the anchor and manifest locally; it saves local disk and export time but does not survive loss of the server. User backups stay portable.",
         }),
+        recoveryCaptureRetention: z
+          .strictObject({
+            maxEntries: z.number().int().min(2).optional(),
+            maxAgeDays: z.number().int().positive().optional(),
+          })
+          .optional()
+          .register(configUiMetadata, {
+            label: "PostgreSQL Recovery Capture Retention",
+            help: "Limits for Doctor's server recovery captures (default: keep all). After verifying a new capture, Doctor removes older verified captures beyond maxEntries (2 or more, counting protected copies) or maxAgeDays and drops their restore_ schemas. The first verified copy of each store in the current Doctor run and its newest copy are protected from both limits. Unverifiable captures are preserved and excluded from counting. Run standalone openclaw doctor --fix to finish staged or marked retirements, even without a migration. Copies not yet staged are reconsidered at the next standalone Doctor capture of that store. Loss of maintenance ownership or a changed anchor stops cleanup. Live schemas, update captures and portable copies are not affected.",
+          }),
         ownership: z
           .enum(["state-directory", "installation"])
           .optional()

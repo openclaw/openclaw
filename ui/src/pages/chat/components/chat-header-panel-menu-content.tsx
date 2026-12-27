@@ -15,11 +15,9 @@ import {
   sidebarMainPanel,
   toggleSidebarPanelExpanded,
 } from "../sidebar-layout.ts";
-import {
-  chatPaneLayoutModel,
-  ChatPaneLayoutHeaderActions,
-  type ChatPanelMenuContentProps,
-} from "./chat-header-panel-actions.tsx";
+import { ChatPaneLayoutHeaderActions } from "./chat-header-layout-actions.tsx";
+import { chatPaneLayoutModel } from "./chat-header-layout-model.ts";
+import type { ChatPanelMenuContentProps } from "./chat-header-panel-actions.tsx";
 import { useChatQuickActionEntries, type ChatQuickAction } from "./chat-quick-action.tsx";
 
 export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
@@ -27,7 +25,6 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
   const actions = createMemo((): ChatQuickAction[] => {
     const layout = props.sidebarLayout;
     const result: ChatQuickAction[] = [];
-    // The shared mobile host owns expansion without changing the retained desktop layout.
     if (!props.mobile && layout && props.onLayoutChange) {
       const main = sidebarMainPanel(layout);
       const dashboard = layout.columns
@@ -133,7 +130,6 @@ export function ChatDashboardMenuContent(inputs: ChatPanelMenuContentProps) {
     const currentSize = Object.entries(BOARD_SIZE_PRESETS).find(
       ([, size]) => size.w === page.widget.sizeW && size.h === page.widget.sizeH,
     )?.[0];
-    // These are fresh menu projections; widget state and action IDs stay native.
     for (const entry of entries) {
       if (entry.kind === "content" || entry.kind === "group") {
         continue;

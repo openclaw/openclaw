@@ -1,22 +1,18 @@
-import { createDeferredCore } from "../../../shared/deferred.js";
+import { createEnteredGate } from "../../../agents/entered-gate.test-support.js";
 
 export function createRequestGate(signal?: AbortSignal) {
-  const entered = createDeferredCore();
-  const released = createDeferredCore();
-  const release = () => released.resolve();
+  const enteredGate = createEnteredGate();
+  const release = () => enteredGate.release();
   const cleanup = () => signal?.removeEventListener("abort", release);
   signal?.addEventListener("abort", release, { once: true });
   return {
-    entered: entered.promise,
+    entered: enteredGate.entered,
     release,
-    wait: async () => {
-      entered.resolve();
-      await released.promise;
-    },
+    wait: enteredGate.wait,
     during: async (task: Promise<unknown>, inspect: () => void | Promise<void>, settled = task) => {
       try {
         await Promise.race([
-          entered.promise,
+          enteredGate.entered,
           task.then(() => {
             throw new Error("request settled before reaching its gate");
           }),

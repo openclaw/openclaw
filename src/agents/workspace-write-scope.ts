@@ -1,148 +1,434 @@
+import { isUtf8 } from "node:buffer";
 import fs from "node:fs";
 import asyncFs from "node:fs/promises";
 import path from "node:path";
-import { resolvePathPrefixSync } from "@openclaw/fs-safe/advanced";
-import { hasErrnoCode } from "../infra/errno.js";
-import { isPathInside } from "../infra/path-guards.js";
+import {
+  readFileHandleBounded,
+  resolvePathPrefix,
+  resolvePathPrefixSync,
+} from "@openclaw/fs-safe/advanced";
+import { readGitMetadataFile } from "../infra/git-root.js";
+import {
+  hasNodeErrorCode,
+  isNotFoundPathError,
+  isPathInside,
+  isPathStrictlyInside,
+} from "../infra/path-guards.js";
 
-function canonicalPath(filePath: string): string {
-  const { existingPath, unresolvedSegments } = resolvePathPrefixSync(filePath);
+type WorkspaceReads<T> = Generator<() => Promise<void>, T>;
+
+function* read<T>(
+  synchronous: boolean,
+  readSync: () => T,
+  readAsync: () => Promise<T>,
+): WorkspaceReads<T> {
+  if (synchronous) {
+    return readSync();
+  }
+  let result!: T;
+  yield async () => {
+    result = await readAsync();
+  };
+  return result;
+}
+
+function* canonicalPath(filePath: string, synchronous: boolean): WorkspaceReads<string> {
+  const { existingPath, unresolvedSegments } = yield* read(
+    synchronous,
+    () => resolvePathPrefixSync(filePath),
+    () => resolvePathPrefix(filePath),
+  );
   return path.resolve(existingPath, ...unresolvedSegments);
 }
 
-type WorkspaceReads<T> = Generator<string, T, string>;
+function* realpath(filePath: string, synchronous: boolean): WorkspaceReads<string> {
+  return yield* read(
+    synchronous,
+    () => fs.realpathSync.native(filePath),
+    () => asyncFs.realpath(filePath),
+  );
+}
+
+function* statPath(
+  filePath: string,
+  synchronous: boolean,
+  method: "stat" | "lstat" = "stat",
+): WorkspaceReads<fs.Stats | undefined> {
+  try {
+    return yield* read(
+      synchronous,
+      () => (method === "lstat" ? fs.lstatSync(filePath) : fs.statSync(filePath)),
+      () => asyncFs[method](filePath),
+    );
+  } catch (error) {
+    if (isNotFoundPathError(error) || (method === "stat" && hasNodeErrorCode(error, "ELOOP"))) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+const MAX_GIT_METADATA_BYTES = 1024 * 1024;
+
+async function readGitMetadataFileAsync(filePath: string): Promise<Buffer> {
+  await using handle = await asyncFs.open(
+    filePath,
+    fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK ?? 0),
+  );
+  const stat = await handle.stat();
+  if (!stat.isFile() || stat.size > MAX_GIT_METADATA_BYTES) {
+    throw new Error("Git metadata is not a bounded regular file");
+  }
+  const bytes = await readFileHandleBounded(handle, stat.size);
+  if (bytes.length !== stat.size) {
+    throw new Error("Git metadata changed during its read");
+  }
+  return bytes;
+}
+
+function* readGitText(filePath: string, synchronous: boolean): WorkspaceReads<string | undefined> {
+  try {
+    const bytes = yield* read(
+      synchronous,
+      () => readGitMetadataFile(filePath, MAX_GIT_METADATA_BYTES),
+      () => readGitMetadataFileAsync(filePath),
+    );
+    return isUtf8(bytes) && !bytes.includes(0) ? bytes.toString("utf8") : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function* readGitPath(
+  filePath: string,
+  synchronous: boolean,
+  kind: "gitfile" | "commondir" | "backlink",
+): WorkspaceReads<string | undefined> {
+  const contents = yield* readGitText(filePath, synchronous);
+  const prefix = kind === "gitfile" ? "gitdir: " : "";
+  if (!contents?.startsWith(prefix)) {
+    return undefined;
+  }
+  const suffix = kind === "backlink" ? /[\t-\r ]+$/u : /[\r\n]+$/u;
+  const target = contents.slice(prefix.length).replace(suffix, "");
+  if (!target) {
+    return undefined;
+  }
+  try {
+    const absolute = path.isAbsolute(target)
+      ? target
+      : `${path.dirname(filePath)}${path.sep}${target}`;
+    if (kind === "backlink") {
+      return absolute;
+    }
+    const resolved = yield* realpath(absolute, synchronous);
+    return (yield* statPath(resolved, synchronous))?.isDirectory() ? resolved : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function* hasGitStorage(directory: string, synchronous: boolean): WorkspaceReads<boolean> {
+  function* mayHave(name: string, type: "isDirectory" | "isFile"): WorkspaceReads<boolean> {
+    try {
+      const entry = yield* statPath(path.join(directory, name), synchronous);
+      return entry?.[type]() ?? false;
+    } catch {
+      return true;
+    }
+  }
+  if (
+    ((yield* mayHave("objects", "isDirectory")) && (yield* mayHave("refs", "isDirectory"))) ||
+    ((yield* mayHave("commondir", "isFile")) && (yield* mayHave("gitdir", "isFile")))
+  ) {
+    return true;
+  }
+  const head = yield* readGitText(path.join(directory, "HEAD"), synchronous);
+  return (
+    head !== undefined &&
+    /^(?:ref:[ \t]*refs\/\S+|[0-9a-f]{40}(?:[0-9a-f]{24})?)$/iu.test(head.trimEnd())
+  );
+}
+
 type Repository = {
   directory: string;
   gitFile: string;
   gitDir: string;
   commonDir: string;
-  linked: boolean;
+  kind: "primary" | "linked" | "metadata";
 };
 
-function* findRepository(start: string): WorkspaceReads<Repository | undefined> {
+type WorktreeAccess = "contained" | "sibling";
+
+function* hasDirectoryEntry(
+  directory: string,
+  synchronous: boolean,
+  physicalTarget?: string,
+): WorkspaceReads<boolean> {
+  const entries = yield* read(
+    synchronous,
+    () => fs.opendirSync(directory),
+    () => asyncFs.opendir(directory),
+  );
+  try {
+    for (;;) {
+      const entry = yield* read(
+        synchronous,
+        () => entries.readSync(),
+        () => entries.read(),
+      );
+      if (!entry) {
+        return false;
+      }
+      if (!physicalTarget) {
+        return true;
+      }
+      if (!entry.isSymbolicLink() && entry.name !== path.basename(physicalTarget)) {
+        continue;
+      }
+      try {
+        if ((yield* realpath(path.join(directory, entry.name), synchronous)) === physicalTarget) {
+          return true;
+        }
+      } catch {
+        continue;
+      }
+    }
+  } finally {
+    yield* read(
+      synchronous,
+      () => entries.closeSync(),
+      () => entries.close(),
+    );
+  }
+}
+
+function* findRepository(
+  start: string,
+  synchronous: boolean,
+  access: WorktreeAccess | "workspace" = "workspace",
+): WorkspaceReads<Repository | undefined> {
   for (let directory = start; ; directory = path.dirname(directory)) {
     const gitFile = path.join(directory, ".git");
-    let stat: fs.Stats | undefined;
     try {
-      stat = fs.lstatSync(gitFile);
-    } catch (error) {
-      if (!hasErrnoCode(error, "ENOENT") && !hasErrnoCode(error, "ENOTDIR")) {
-        return undefined;
+      const stat = yield* statPath(gitFile, synchronous, "lstat");
+      const symlink = stat?.isSymbolicLink();
+      const marker = symlink ? yield* realpath(gitFile, synchronous) : gitFile;
+      const entry = symlink ? yield* statPath(marker, synchronous) : stat;
+      if (
+        !stat ||
+        (access === "contained" &&
+          entry?.isDirectory() &&
+          !(yield* hasDirectoryEntry(marker, synchronous)))
+      ) {
+        if (path.dirname(directory) === directory) {
+          return undefined;
+        }
+        continue;
       }
-    }
-    if (!stat) {
-      if (path.dirname(directory) === directory) {
-        return undefined;
-      }
-      continue;
-    }
-    try {
       if (stat.isDirectory()) {
-        const commonDir = fs.realpathSync(gitFile);
-        return { directory, gitFile, gitDir: commonDir, commonDir, linked: false };
+        const gitDir = yield* realpath(gitFile, synchronous);
+        return { directory, gitFile, gitDir, commonDir: gitDir, kind: "primary" };
       }
-      if (!stat.isFile()) {
+      const gitDir = entry?.isFile()
+        ? yield* readGitPath(gitFile, synchronous, "gitfile")
+        : entry?.isDirectory()
+          ? marker
+          : undefined;
+      if (!gitDir) {
         return undefined;
       }
-      const gitContents = yield gitFile;
-      const pointer = /^gitdir: (.+)$/.exec(gitContents.trim())?.[1];
-      if (!pointer) {
+      const commonPath = yield* readGitPath(
+        path.join(gitDir, "commondir"),
+        synchronous,
+        "commondir",
+      );
+      const commonDir =
+        commonPath && (yield* hasGitStorage(commonPath, synchronous)) ? commonPath : undefined;
+      if (!commonDir && !(yield* hasGitStorage(gitDir, synchronous))) {
         return undefined;
       }
-      const gitDirPath = path.resolve(directory, pointer);
-      const gitDir = fs.realpathSync(gitDirPath);
-      const commonFile = path.join(gitDir, "commondir");
-      const commonContents = yield commonFile;
-      const commonPath = path.resolve(gitDir, commonContents.trim());
-      const commonDir = fs.realpathSync(commonPath);
-      return { directory, gitFile, gitDir, commonDir, linked: true };
+      return {
+        directory,
+        gitFile: marker,
+        gitDir,
+        commonDir: commonDir ?? gitDir,
+        kind: commonDir && !symlink ? "linked" : "metadata",
+      };
     } catch {
       return undefined;
     }
   }
 }
 
-function* isRegisteredWorktree(repository: Repository): WorkspaceReads<boolean> {
-  if (path.dirname(repository.gitDir) !== path.join(repository.commonDir, "worktrees")) {
+function* isRegisteredWorktree(
+  repository: Repository,
+  synchronous: boolean,
+  access: WorktreeAccess,
+): WorkspaceReads<boolean> {
+  const registrations = path.join(repository.commonDir, "worktrees");
+  const relocated = path.dirname(repository.gitDir) !== registrations;
+  if (relocated && (access !== "contained" || repository.gitDir === repository.commonDir)) {
     return false;
   }
   try {
     const backpointer = path.join(repository.gitDir, "gitdir");
-    const contents = yield backpointer;
-    const registeredPath = path.resolve(repository.gitDir, contents.trim());
-    const registeredGitFile = fs.realpathSync(registeredPath);
-    const gitFile = fs.realpathSync(repository.gitFile);
-    return registeredGitFile === gitFile;
+    const backlink = yield* readGitPath(backpointer, synchronous, "backlink");
+    if (!backlink) {
+      return false;
+    }
+    if (
+      repository.kind === "metadata" &&
+      (yield* realpath(path.dirname(backlink), synchronous)) !== repository.directory
+    ) {
+      return false;
+    }
+    const registeredGitFile = yield* realpath(backlink, synchronous);
+    const gitFile = yield* realpath(repository.gitFile, synchronous);
+    return (
+      registeredGitFile === gitFile &&
+      (!relocated || (yield* hasDirectoryEntry(registrations, synchronous, repository.gitDir)))
+    );
   } catch {
-    // Missing, stale, or forged registration never expands the admitted root.
     return false;
   }
 }
 
-function* selectHostWorkspaceRoot(root: string, absolutePath: string): WorkspaceReads<string> {
+function* findRegisteredWorktree(
+  target: string,
+  commonDir: string,
+  synchronous: boolean,
+  access: WorktreeAccess,
+): WorkspaceReads<Repository | undefined> {
+  const candidate = yield* findRepository(target, synchronous, access);
+  if (
+    candidate?.commonDir === commonDir &&
+    (yield* isRegisteredWorktree(candidate, synchronous, access))
+  ) {
+    return candidate;
+  }
+  return undefined;
+}
+
+function* isGitMetadata(
+  repository: Repository,
+  target: string,
+  workspace: string,
+  synchronous: boolean,
+): WorkspaceReads<boolean> {
+  const { directory, gitFile, gitDir, commonDir } = repository;
+  function inStorage(root: string, checkout: string): boolean {
+    return (
+      isPathInside(root, target) &&
+      !(isPathStrictlyInside(root, checkout) && isPathInside(checkout, target))
+    );
+  }
+  if (target === gitFile) {
+    return true;
+  }
+  const inPrivate = gitDir !== commonDir && inStorage(gitDir, directory);
+  const inCommon = inStorage(commonDir, directory);
+  if (!inPrivate && !inCommon) {
+    return false;
+  }
+  if (!isPathInside(workspace, target)) {
+    return true;
+  }
+  const entry = yield* statPath(target, synchronous, "lstat");
+  const nested = yield* findRegisteredWorktree(
+    entry?.isDirectory() ? target : path.dirname(target),
+    commonDir,
+    synchronous,
+    "contained",
+  );
+  return (
+    !nested ||
+    (inPrivate && !isPathStrictlyInside(gitDir, nested.directory)) ||
+    (inCommon && !isPathStrictlyInside(commonDir, nested.directory)) ||
+    target === nested.gitFile ||
+    inStorage(nested.gitDir, nested.directory)
+  );
+}
+
+function gitMetadataError(absolutePath: string): Error {
+  return new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
+}
+
+export function assertNoGitPathSegment(target: string, requestedPath = target): void {
+  if (target.split(path.sep).some((segment) => segment.toLowerCase() === ".git")) {
+    throw gitMetadataError(requestedPath);
+  }
+}
+
+function* selectHostWorkspaceRoot(
+  root: string,
+  absolutePath: string,
+  strictWorkspaceRoot: boolean,
+  synchronous: boolean,
+): WorkspaceReads<string> {
   const resolvedRoot = path.resolve(root);
   const target = path.resolve(absolutePath);
-  // Resolve parents without following the final entry: unlink may remove a symlink.
-  const canonicalTarget = path.join(canonicalPath(path.dirname(target)), path.basename(target));
-  const repository = yield* findRepository(canonicalPath(resolvedRoot));
-  if (
-    [target, canonicalTarget].some((entry) =>
-      entry.split(path.sep).some((segment) => segment.toLowerCase() === ".git"),
-    ) ||
-    (repository &&
-      (isPathInside(repository.commonDir, canonicalTarget) ||
-        isPathInside(repository.gitDir, canonicalTarget)))
-  ) {
-    throw new Error(`Git metadata is outside the writable workspace: ${absolutePath}`);
+  const canonicalParent = yield* canonicalPath(path.dirname(target), synchronous);
+  const canonicalTarget = path.join(canonicalParent, path.basename(target));
+  const canonicalRoot = yield* canonicalPath(resolvedRoot, synchronous);
+  const repository = yield* findRepository(canonicalRoot, synchronous);
+  const inConfiguredRoot = isPathInside(resolvedRoot, target);
+  assertNoGitPathSegment(target, absolutePath);
+  if (canonicalTarget !== target) {
+    assertNoGitPathSegment(canonicalTarget, absolutePath);
   }
   if (
-    isPathInside(resolvedRoot, target) ||
+    repository &&
+    (yield* isGitMetadata(repository, canonicalTarget, canonicalRoot, synchronous))
+  ) {
+    throw gitMetadataError(absolutePath);
+  }
+  if (
+    strictWorkspaceRoot ||
+    inConfiguredRoot ||
     !repository ||
-    (repository.linked && !(yield* isRegisteredWorktree(repository)))
+    repository.kind === "metadata" ||
+    (repository.kind === "linked" &&
+      !(yield* isRegisteredWorktree(repository, synchronous, "sibling")))
   ) {
     return resolvedRoot;
   }
-  const candidate = yield* findRepository(canonicalTarget);
-  if (
-    !candidate?.linked ||
-    candidate.commonDir !== repository.commonDir ||
-    !(yield* isRegisteredWorktree(candidate))
-  ) {
-    return resolvedRoot;
-  }
-  return candidate.directory;
+  const candidate = yield* findRegisteredWorktree(
+    canonicalTarget,
+    repository.commonDir,
+    synchronous,
+    "sibling",
+  );
+  return candidate?.kind === "linked" ? candidate.directory : resolvedRoot;
 }
 
-/** Mutation effects require current registration inside fs-safe's synchronous guard. */
-export function resolveHostWorkspaceRoot(root: string, absolutePath: string): string {
-  const reads = selectHostWorkspaceRoot(root, absolutePath);
+export function resolveHostWorkspaceRoot(
+  root: string,
+  absolutePath: string,
+  strictWorkspaceRoot = false,
+): string {
+  const result = selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, true).next();
+  if (!result.done) {
+    throw new Error("Synchronous workspace root selection yielded filesystem work");
+  }
+  return result.value;
+}
+
+export async function resolveHostRootAsync(
+  root: string,
+  absolutePath: string,
+  strictWorkspaceRoot = false,
+): Promise<string> {
+  const reads = selectHostWorkspaceRoot(root, absolutePath, strictWorkspaceRoot, false);
   let step = reads.next();
   while (!step.done) {
-    let contents: string;
     try {
-      contents = fs.readFileSync(step.value, "utf8");
+      await step.value();
     } catch (error) {
       step = reads.throw(error);
       continue;
     }
-    step = reads.next(contents);
-  }
-  return step.value;
-}
-
-/** Git contents are async here; stat, realpath and fs-safe prefix traversal remain sync. */
-export async function resolveHostRootAsync(root: string, absolutePath: string): Promise<string> {
-  const reads = selectHostWorkspaceRoot(root, absolutePath);
-  let step = reads.next();
-  while (!step.done) {
-    let contents: string;
-    try {
-      contents = await asyncFs.readFile(step.value, "utf8");
-    } catch (error) {
-      step = reads.throw(error);
-      continue;
-    }
-    step = reads.next(contents);
+    step = reads.next();
   }
   return step.value;
 }

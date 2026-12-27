@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-// Questions use the same session-scoped controller in Gateway and embedded TUI modes.
 import type { OverlayHandle, TUI } from "@earendil-works/pi-tui";
 import {
   QuestionGetResultSchema,
@@ -14,7 +13,7 @@ import {
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { createTuiRefreshCoalescer } from "./coalesced-refresh.js";
-import { QuestionPrompt } from "./components/question-prompt.js";
+import { describeQuestionExpiry, QuestionPrompt } from "./components/question-prompt.js";
 import type { TuiBackend } from "./tui-backend.js";
 import { matchesOwnedTuiSession } from "./tui-session-events.js";
 import { TuiSnapshotJournal } from "./tui-snapshot-journal.js";
@@ -28,6 +27,7 @@ type TuiQuestionControllerDeps = {
   closeOverlay: (handle: OverlayHandle) => void;
   requestRender: () => void;
   onPendingChange: (text: string) => void;
+  screenReaderRows?: () => number;
 };
 type QuestionState = {
   record?: QuestionRecord;
@@ -75,7 +75,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
 
   function update(id: string, patch: QuestionState) {
     const state = { ...questions.get(id), ...patch };
-    // Resolved events can precede RPC completion; keep its admission/recovery locks.
     if (!disposed && (state.record || state.resolving || state.recovery)) {
       questions.set(id, state);
     } else {
@@ -197,24 +196,28 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
     if (!active && record) {
       const prompt =
         questions.get(record.id)?.prompt ??
-        new QuestionPrompt(record, {
-          onSubmit: (answers) =>
-            void resolve(record, { id: record.id, answers, resolutionId: randomUUID() }),
-          onSkip: () => void resolve(record, { id: record.id, cancel: true }),
-          onCollapse: () => {
-            if (active?.id !== record.id) {
-              return;
-            }
-            for (const question of questionRecords()) {
-              if (matchesSession(question)) {
-                update(question.id, { collapsed: true });
+        new QuestionPrompt(
+          record,
+          {
+            onSubmit: (answers) =>
+              void resolve(record, { id: record.id, answers, resolutionId: randomUUID() }),
+            onSkip: () => void resolve(record, { id: record.id, cancel: true }),
+            onCollapse: () => {
+              if (active?.id !== record.id) {
+                return;
               }
-            }
-            closeActive();
-            present();
+              for (const question of questionRecords()) {
+                if (matchesSession(question)) {
+                  update(question.id, { collapsed: true });
+                }
+              }
+              closeActive();
+              present();
+            },
+            requestRender: deps.requestRender,
           },
-          requestRender: deps.requestRender,
-        });
+          deps.screenReaderRows,
+        );
       update(record.id, { prompt });
       active = { id: record.id, handle: deps.openOverlay(prompt, { width: "100%" }) };
     }
@@ -222,7 +225,7 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
     const text = records.some((question) => questions.get(question.id)?.unconfirmed)
       ? "Answer confirmation unavailable · /question to check"
       : firstRecord
-        ? `Question pending${records.length > 1 ? ` (${records.length})` : ""} · ${Math.max(0, Math.ceil((firstRecord.expiresAtMs - Date.now()) / 1_000))}s · /question to open`
+        ? `Question pending${records.length > 1 ? ` (${records.length})` : ""} · ${deps.screenReaderRows ? `expires ${describeQuestionExpiry(firstRecord.expiresAtMs)}` : `${Math.max(0, Math.ceil((firstRecord.expiresAtMs - Date.now()) / 1_000))}s`} · /question to open`
         : "";
     if (text !== pendingText) {
       pendingText = text;
@@ -263,8 +266,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
         finish(record.id, result.status);
       }
     } catch (error) {
-      // This Gateway error is emitted only after the store write commits; an
-      // earlier resolved event must not hide its remaining runtime refresh failure.
       if (!disposed && isSecretStoreRefreshFailure(record, error)) {
         finish(record.id, "answered");
         if (matchesSession(record)) {
@@ -274,7 +275,6 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
         }
         return;
       }
-      // RPC errors may include submitted values. Never copy them into the terminal or chat.
       if (!disposed && questions.get(record.id)?.record) {
         update(record.id, { collapsed: true, unconfirmed: record });
         const outcome = await recover(record);
@@ -350,6 +350,14 @@ export function createTuiQuestionController(deps: TuiQuestionControllerDeps) {
       }
     },
     refresh,
+    awaitsAnswer: () =>
+      [...questions.values()].some(
+        ({ record, resolving }) =>
+          record !== undefined &&
+          !resolving &&
+          matchesSession(record) &&
+          !record.questions.some((question) => question.isSecret || question.secretStore),
+      ),
     sessionChanged() {
       present();
       return refresh();

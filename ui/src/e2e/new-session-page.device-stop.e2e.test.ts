@@ -48,6 +48,7 @@ suite.define(() => {
         workspace: "/workspace/project",
         workspaceGit: true,
         deferredMethods: ["sessions.dispatch"],
+        heldRequests: [{ method: "sessions.describe", match: { key } }],
         methodResponses: {
           "environments.list": {
             environments: [
@@ -82,6 +83,7 @@ suite.define(() => {
       expect(create.params).toMatchObject({ agentId: "main", message: "", worktree: true });
       const dispatch = await gateway.waitForRequest("sessions.dispatch");
       expect(dispatch.params).toEqual({ key, agentId: "main", deviceId: "paired-runner" });
+      await gateway.waitForRequest("sessions.describe", { match: { key } });
       await waitForCommittedChatRoute(page);
 
       const details = await openChatDetails(page);
@@ -91,7 +93,7 @@ suite.define(() => {
       const menuText = (await stop.textContent())?.trim();
       await stop.click();
       const workerStopConfirmation = page.locator("openclaw-modal-dialog").filter({
-        has: page.locator(".session-worker-stop"),
+        has: page.getByRole("dialog", { name: "Stop this session on the device?", exact: true }),
       });
       const dialog = await waitForConfirmModal(page, workerStopConfirmation);
       expect(menuText).toBe("Stop session on device…");
@@ -137,6 +139,7 @@ suite.define(() => {
           runner: { kind: "device", status: "available", deviceId: "paired-runner" },
         },
       });
+      await gateway.resolveDeferred("sessions.describe", undefined, { match: { key } });
       await pollText(stopNotice).toContain(
         "Device stop requested. Review the initial message before retrying.",
       );

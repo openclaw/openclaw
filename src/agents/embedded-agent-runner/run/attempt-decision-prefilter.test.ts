@@ -192,6 +192,14 @@ it("retains tools without retry on transport failure", async () => {
   expect((await evaluate()).shouldPruneTools).toBe(false);
   expect(mocks.evaluate).toHaveBeenCalledOnce();
 });
+it("keeps tools when the configured chat profile cannot assess the request", async () => {
+  mocks.evaluate.mockImplementationOnce(async (...args) => {
+    expect(args[7]).toEqual({ onProfileRejection: "unavailable" });
+    return { status: "unavailable", reason: "unsupported-input" };
+  });
+  expect((await evaluate()).shouldPruneTools).toBe(false);
+  expect(mocks.evaluate).toHaveBeenCalledOnce();
+});
 it("propagates unexpected contract errors", async () => {
   mocks.evaluate.mockRejectedValue(new Error("contract failure"));
   await expect(evaluate()).rejects.toThrow("contract failure");
@@ -211,6 +219,24 @@ it("omits a large older exchange without disabling a complete recent one", async
     },
   );
 });
+
+it("keeps tools when the scan stops inside an earlier tool exchange", async () => {
+  const attempt = [
+    assistant("", { content: [toolCall("check", "exec")], stopReason: "toolUse" }),
+    toolResult("check", "exec"),
+  ];
+  await expectProjection(
+    [
+      user("Run the checks"),
+      ...Array.from({ length: 31 }, () => attempt).flat(),
+      assistant("Waiting for the device."),
+      ...exchange(user("Where did we pause?"), "The last check is still pending."),
+    ],
+    false,
+    "It's connected now.",
+  );
+});
+
 type ProjectionCase = {
   name: string;
   messages: AgentMessage[];

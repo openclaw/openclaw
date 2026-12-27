@@ -1,14 +1,17 @@
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { getRuntimeConfig } from "../../config/config.js";
 import {
   assertRequiredWorkerDispatch,
   RequiredWorkerProfileError,
 } from "../../config/required-worker-profile.js";
+import { normalizeCapabilityProviderId } from "../../plugins/provider-registry-shared.js";
 import { getRepositoryIntegration } from "../../plugins/repository-integration-runtime.js";
 import { workerWorkspaceDurabilitySchema } from "../../plugins/worker-retention.js";
 import { resolveNodeCommandAllowlist } from "../node-command-policy.js";
 import { sessionLog } from "../session-log.js";
 import { startSlowRequestDiagnostics } from "../slow-request-diagnostics.js";
 import type { WorkerNodePlacementAuthority } from "./device-placement-eligibility.js";
+import { DEVICE_WORKER_PROVIDER_ID } from "./device-provider-identity.js";
 import { composePlacementAuthorization } from "./placement-authorization.js";
 import {
   createPlacementFailureActions,
@@ -21,6 +24,7 @@ import { createPlacementRecoveryActions } from "./placement-dispatch-recovery.js
 import {
   createWorkerPlacementDispatchStartup,
   type WorkerDevicePlacementRequirementResolver,
+  type WorkerDeviceReconnectWait,
 } from "./placement-dispatch-startup.js";
 import { createWorkerPlacementMoveAbandonment } from "./placement-move-abandon.js";
 import {
@@ -53,6 +57,10 @@ import type {
   WorkerPlacementReclaimSourceCheck,
 } from "./service-contract.js";
 import { deriveEnvironmentIntent } from "./service-contract.js";
+import {
+  requireInheritedWorkerProfileAuthorization,
+  snapshotWorkerAllocationProfile,
+} from "./service-validation.js";
 import type { WorkerEnvironmentService } from "./service.js";
 import { AcceptedWorkspacePublicationIndeterminateError } from "./workspace-accepted-publication.js";
 
@@ -66,6 +74,35 @@ type WorkerLocalDispatchBarrier = (params: {
   signal?: AbortSignal;
   startDispatch: () => Promise<WorkerDispatchPlacement>;
 }) => Promise<WorkerDispatchPlacement>;
+
+function resolvePairedDeviceDispatch(request: WorkerPlacementDispatchRequest) {
+  if (request.deviceId) {
+    return request;
+  }
+  const profiles = getRuntimeConfig().cloudWorkers?.profiles;
+  const configured =
+    profiles && Object.hasOwn(profiles, request.profileId)
+      ? profiles[request.profileId]
+      : undefined;
+  const inheritedProfile =
+    request.inheritedProfile ??
+    (configured && normalizeCapabilityProviderId(configured.provider) === DEVICE_WORKER_PROVIDER_ID
+      ? {
+          providerId: DEVICE_WORKER_PROVIDER_ID,
+          profileSnapshot: structuredClone(snapshotWorkerAllocationProfile(configured)),
+        }
+      : undefined);
+  const settings = inheritedProfile?.profileSnapshot.settings;
+  if (
+    inheritedProfile?.providerId !== DEVICE_WORKER_PROVIDER_ID ||
+    !isRecord(settings) ||
+    typeof settings.device !== "string" ||
+    !settings.device.trim()
+  ) {
+    return request;
+  }
+  return { ...request, deviceId: settings.device.trim(), inheritedProfile };
+}
 
 type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
   WorkerPlacementReclaimOptions &
@@ -93,6 +130,7 @@ type WorkerPlacementDispatchOptions = WorkerPlacementReclaimBarriers &
     resolveGitAuthor?: (agentId: string) => { name?: string; email?: string } | undefined;
     resolveDevicePlacementRequirement?: WorkerDevicePlacementRequirementResolver;
     isCurrentNodePlacement?: WorkerNodePlacementAuthority;
+    waitForDevice?: WorkerDeviceReconnectWait;
   };
 
 export function createWorkerPlacementDispatchService(options: WorkerPlacementDispatchOptions) {
@@ -101,8 +139,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
 
   const startup = createWorkerPlacementDispatchStartup(options);
 
-  // Background recovery observes previously requested cleanup; explicit Stop and
-  // Move retain their retry contract. Pending-result recovery must inherit this too.
   const recoveryEnvironments = { ...environments, destroy: environments.requestDestroy };
   const recovery = createPlacementRecoveryActions(
     {
@@ -116,17 +152,21 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
   );
 
   const dispatch = async (
-    request: WorkerPlacementDispatchRequest,
+    selection: WorkerPlacementDispatchRequest,
     onTransition?: (placement: WorkerDispatchPlacement) => void,
     authorize?: WorkerPlacementAuthorization,
     signal?: AbortSignal,
     awaitRequestedHandoff?: (signal?: AbortSignal) => Promise<void>,
+    waitForLostDevice = true,
   ): Promise<WorkerActiveDispatchPlacement> => {
+    const request = resolvePairedDeviceDispatch(selection);
     using diagnostics = startSlowRequestDiagnostics<string>(
       sessionLog,
       "slow placement dispatch",
       "sessions.dispatch",
       "admission",
+      undefined,
+      ["workspaceResolution", "projectIntentPreparation"],
     );
     let dispatchActive = true;
     const assertCurrent = composePlacementAuthorization(authorize, () => {
@@ -134,7 +174,16 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         throw new Error("Repository dispatch was released");
       }
       signal?.throwIfAborted();
-      assertRequiredWorkerDispatch(getRuntimeConfig(), request);
+      const config = getRuntimeConfig();
+      assertRequiredWorkerDispatch(config, request);
+      if (request.inheritedProfile?.providerId === DEVICE_WORKER_PROVIDER_ID) {
+        requireInheritedWorkerProfileAuthorization(
+          request.profileId,
+          request.inheritedProfile.providerId,
+          request.inheritedProfile.profileSnapshot.settings,
+          config.cloudWorkers?.profiles?.[request.profileId]?.provider,
+        );
+      }
     });
     assertCurrent();
     let placement: WorkerDispatchPlacement | undefined;
@@ -142,10 +191,12 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     const retainCredentialCleanup = (revoke: () => Promise<void>) => {
       credentialCleanups.add(revoke);
     };
-    // Source owners compose dispatch liveness with the original reader's admission and policy guard.
     const readNativeCredential = request.readNativeCredential;
     try {
       signal?.throwIfAborted();
+      if (request.expectedPlacement) {
+        await startup.validateDevicePlacement(request);
+      }
       placement = await options.runLocalBarrier({
         sessionId: request.sessionId,
         sessionKey: request.sessionKey,
@@ -172,8 +223,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         },
       });
       await awaitRequestedHandoff?.(signal);
-      // The requested transition can acknowledge a detached caller while setup continues.
-      // Revalidate that retained caller before any node or provider-side preparation.
       assertCurrent();
       if (
         !request.deviceId &&
@@ -194,16 +243,15 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         }
       }
       diagnostics?.mark("workspacePreparation");
+      const resolvedWorkspace = diagnostics?.observeSpan("workspaceResolution");
       const workspace = await options.resolveWorkspace(request);
+      resolvedWorkspace?.();
       if (workspace.kind === "repository" && workspace.repository.diskAuthority) {
         throw new Error(
           "Repository disk is already authoritative; resume the original resource instead of allocating a replacement",
         );
       }
-      if (
-        workspace.kind === "device-folder" &&
-        (request.deviceId !== workspace.deviceId || request.executionMode !== "worker-turn")
-      ) {
+      if (workspace.kind === "device-folder" && request.deviceId !== workspace.deviceId) {
         throw new Error(
           "Device folders require an explicit dispatch to their original paired device using the OpenClaw harness.",
         );
@@ -243,42 +291,46 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       const imageReserve =
         durability?.mode !== "retained-disk" && repositoryIntegration?.preparedCapacity === "image";
       const projectPath = workspace.kind === "local" ? workspace.path : undefined;
-      // Workspace preparation yields; fence the current paired node again before durable provision.
       await startup.validateDevicePlacement(request);
       assertCurrent();
-      const preparedIntent = !request.deviceId
-        ? await environments.prepareProjectIntent(request.profileId, {
-            machineClass: request.machineClass,
-            executionMode: request.executionMode,
-            assertCurrent,
-            inherited: request.inheritedProfile,
-            signal,
-            os: request.os,
-            ...(imageReserve
-              ? { imageReserve: true }
-              : {
-                  projectPath,
-                  readNativeCredential,
-                  retainCredentialCleanup,
-                  ...(workspace.kind === "repository"
-                    ? {
-                        repository: {
-                          agentId: request.agentId,
-                          workspaceId: workspace.repository.workspaceId,
-                          url: workspace.repository.url,
-                          ref: workspace.repository.requestedRef ?? undefined,
-                          baseCommit: workspace.repository.baseCommit ?? undefined,
-                        },
-                      }
-                    : {}),
-                  runSetupScript:
-                    workspace.kind === "repository"
-                      ? workspace.repository.runSetupScript && request.runSetupScript !== false
-                      : request.runSetupScript,
-                  setupAuthorized: request.runSetupScript !== undefined,
-                }),
-          })
-        : undefined;
+      const preparedProjectIntent = diagnostics?.observeSpan("projectIntentPreparation");
+      const prepareProjectIntent = async (reusePreparedSetup?: true) =>
+        !request.deviceId
+          ? await environments.prepareProjectIntent(request.profileId, {
+              machineClass: request.machineClass,
+              executionMode: request.executionMode,
+              assertCurrent,
+              inherited: request.inheritedProfile,
+              signal,
+              os: request.os,
+              ...(imageReserve
+                ? { imageReserve: true }
+                : {
+                    projectPath,
+                    readNativeCredential,
+                    retainCredentialCleanup,
+                    ...(workspace.kind === "repository"
+                      ? {
+                          repository: {
+                            agentId: request.agentId,
+                            workspaceId: workspace.repository.workspaceId,
+                            url: workspace.repository.url,
+                            ref: workspace.repository.requestedRef ?? undefined,
+                            baseCommit: workspace.repository.baseCommit ?? undefined,
+                          },
+                        }
+                      : {}),
+                    runSetupScript:
+                      workspace.kind === "repository"
+                        ? workspace.repository.runSetupScript && request.runSetupScript !== false
+                        : request.runSetupScript,
+                    setupAuthorized: request.runSetupScript !== undefined,
+                    reusePreparedSetup,
+                  }),
+            })
+          : undefined;
+      let preparedIntent = await prepareProjectIntent(request.reusePreparedSetup);
+      preparedProjectIntent?.();
       assertCurrent();
       diagnostics?.mark("reserveClaim");
       const prepared =
@@ -297,9 +349,16 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             })
           : undefined;
       assertCurrent();
+      if (
+        !prepared &&
+        request.reusePreparedSetup &&
+        preparedIntent?.profileSnapshot.project?.preparation?.setupRecipe
+      ) {
+        preparedIntent = await prepareProjectIntent();
+        assertCurrent();
+      }
       const idempotencyKey =
         request.idempotencyKey ?? `session-dispatch:${request.sessionId}:${placement.generation}`;
-      // Select the reserve before assigning a cold environment identity.
       const expectedEnvironmentId =
         prepared?.environment.environmentId ??
         deriveEnvironmentIntent(idempotencyKey).environmentId;
@@ -343,10 +402,12 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         placement,
         environment,
         expectedEnvironmentId,
+        admittedIntent: preparedIntent,
         workspace,
         onTransition,
         authorize: assertCurrent,
         signal,
+        waitForLostDevice,
         ...(prepared ? { admittedNode: prepared.admittedNode } : {}),
       });
     } catch (error) {
@@ -370,7 +431,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             await failure.teardownEnvironment({
               placement: current,
               environmentId: ownedEnvironment?.environmentId ?? null,
-              ownerEpoch: ownedEnvironment?.ownerEpoch ?? null,
               primaryError: error,
             });
           }
@@ -418,7 +478,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
       ) {
         throw new Error("Abandoned cloud worker move changed before Stop cleanup");
       }
-      // Stop owns live authority after the canceled Move settles; its committed disposition stays.
       return await options.runFailedReclaimBarrier({
         ...request,
         authorize,
@@ -432,13 +491,9 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     if (current?.state === "reclaimed") {
       return current;
     }
-    // Only a captured operation's successful result makes local an idempotent Stop.
-    // Its real cleanup has settled, and the lifecycle and exact tuple still match.
     if (current?.state === "local" && matchesWorkerPlacementTarget(current, completedOperation)) {
       return current;
     }
-    // The preparation/placement wait can span another completed failed cleanup.
-    // Its old generation classifies an idempotent result, never authorizes new teardown.
     const owned = current?.state === "local" && initial?.state === "failed" ? initial : current;
     if (owned?.state === "failed" || owned?.state === "provisioning") {
       return await options.runFailedReclaimBarrier({
@@ -458,7 +513,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             );
             reportPlacementTransition(onTransition, failedPlacement);
           }
-          // A preceding cleanup can finish while this request waits for the lifecycle fence.
           if (
             failedPlacement?.state === "local" &&
             owned.state === "failed" &&
@@ -496,7 +550,6 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
             } else if ((await options.resolveWorkspace(request)).kind === "repository") {
               throw new Error("Repository workspace Gateway materialization is unavailable");
             }
-            // Keep local admission closed until the accepted checkpoint is bound locally.
             assertCurrent();
           }
           const local = await placements.transition(
@@ -529,12 +582,13 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     pendingOperations?: WorkerPlacementPendingOperations,
     onTransition?: (placement: WorkerDispatchPlacement) => void,
   ): Promise<WorkerReclaimPlacement> => {
+    authorize?.();
+    if (request.recoverToGateway && getRuntimeConfig().cloudWorkers?.requiredProfile) {
+      throw new RequiredWorkerProfileError(
+        "Gateway recovery is disabled by the required worker profile policy; Stop retains the workspace for remote recovery.",
+      );
+    }
     const assertGatewayRecoverySource = (captured?: WorkerDispatchPlacement) => {
-      if (request.recoverToGateway && getRuntimeConfig().cloudWorkers?.requiredProfile) {
-        throw new RequiredWorkerProfileError(
-          "Gateway recovery is disabled by the required worker profile policy; Stop retains the workspace for remote recovery.",
-        );
-      }
       if (!request.recoverToGateway) {
         return;
       }
@@ -558,10 +612,36 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
         );
       }
     };
-    const initial = await placements.getAsync(request.sessionId);
-    authorize?.();
+    let initial = await placements.getAsync(request.sessionId);
     beforeDrain?.();
     assertGatewayRecoverySource(initial);
+    if (
+      (initial?.state === "active" || initial?.state === "draining") &&
+      initial.sessionKey === request.sessionKey &&
+      initial.agentId === request.agentId &&
+      initial.turnClaim
+    ) {
+      const facts = await placements.readProjection([request.sessionId], { current: true });
+      const pending = facts.pendingResults.get(request.sessionId);
+      if (
+        pending?.claimId === initial.turnClaim.claimId &&
+        pending.recoveryRequestedAtMs !== null
+      ) {
+        await recovery.reconcileActive(initial.environmentId, async (sessionIds, run) => {
+          if (!sessionIds.includes(request.sessionId)) {
+            return false;
+          }
+          await run("results-only");
+          return true;
+        });
+        initial = await placements.getAsync(request.sessionId);
+        if (initial?.turnClaim?.claimId === pending.claimId) {
+          throw new Error(
+            "Workspace recovery is still blocked. Resolve the recovery error in the conversation, then retry Stop.",
+          );
+        }
+      }
+    }
     if (initial) {
       reportPlacementTransition(onTransition, initial);
     }
@@ -574,7 +654,7 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     );
     return await options.runReclaimPreparation({
       ...request,
-      authorize,
+      authorize: authorize?.assertWorkerLifetime ?? authorize,
       beforeDrain: checkSource,
       pendingOperations,
       run: (reauthorize) =>
@@ -597,9 +677,16 @@ export function createWorkerPlacementDispatchService(options: WorkerPlacementDis
     placements,
     environments,
     runMoveBarrier: options.runMoveBarrier,
-    dispatch,
+    dispatch: (request, onTransition, authorize, signal) =>
+      dispatch(request, onTransition, authorize, signal, undefined, false),
     reclaimSource: (request, intent, authorize, onTransition) =>
-      reclaimOnce(request, intent, authorize, undefined, onTransition),
+      reclaimOnce(
+        request,
+        intent,
+        authorize?.assertWorkerLifetime ?? authorize,
+        undefined,
+        onTransition,
+      ),
     validateAbandonSource: abandonment.validateAbandonSource,
     abandonSource: abandonment.abandonSource,
     resolveDestination: options.resolveMoveDestination,

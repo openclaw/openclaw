@@ -9,7 +9,6 @@ import { MarkdownMessageComponent } from "./markdown-message.js";
 import { TuiImageRenderer, type TuiImageRendererOptions } from "./message-images.js";
 import { ToolExecutionComponent } from "./tool-execution.js";
 
-/** Event consumers use chat operations without depending on returned UI components. */
 export type ChatLogOperations = {
   [
     Method in
@@ -45,7 +44,6 @@ type TrackedAssistantRun = {
   latestText?: string;
 };
 
-/** Scrollback container that tracks pending users, streaming assistant runs, tools, and notices. */
 export class ChatLog extends Container {
   private readonly maxComponents: number;
   private readonly imageRenderer?: TuiImageRenderer;
@@ -64,7 +62,11 @@ export class ChatLog extends Container {
   private toolsExpanded = false;
   private repeatableSystemMessage: RepeatableSystemMessage | null = null;
 
-  constructor(maxComponents = 180, imageOptions?: TuiImageRendererOptions) {
+  constructor(
+    maxComponents = 180,
+    imageOptions?: TuiImageRendererOptions,
+    private readonly screenReader = false,
+  ) {
     super();
     this.maxComponents = Math.max(20, Math.floor(maxComponents));
     this.imageRenderer = imageOptions ? new TuiImageRenderer(imageOptions) : undefined;
@@ -86,8 +88,6 @@ export class ChatLog extends Container {
 
   private pruneOverflow(protectedComponents?: ReadonlySet<Component>) {
     while (this.children.length > this.maxComponents) {
-      // Protect only the inserted prompt, its reply, and tools owned by that run.
-      // If owned tools fill the log, evict the oldest tool, never the prompt or reply.
       const oldest = protectedComponents
         ? (this.children.find((component) => !protectedComponents.has(component)) ??
           this.children.find((component) => component instanceof ToolExecutionComponent))
@@ -96,7 +96,6 @@ export class ChatLog extends Container {
         return;
       }
       this.removeChild(oldest);
-      // Pruning must clear side maps so future stream/tool updates do not target detached components.
       for (const entries of [this.tools, this.pendingUsers]) {
         for (const [id, entry] of entries) {
           if (entry.component === oldest) {
@@ -162,13 +161,16 @@ export class ChatLog extends Container {
   private formatSystemText(text: string, count = 1) {
     const sanitized = sanitizeRenderableText(text);
     const visible = sanitized.trim() || (text ? "(no output)" : "");
-    return theme.system(count > 1 ? `${visible} x${count}` : visible);
+    const line = count > 1 ? `${visible} x${count}` : visible;
+    return this.screenReader ? `System: ${line}` : theme.system(line);
   }
 
   private createSystemMessage(text: string): RepeatableSystemMessage {
     const entry = new Container();
     const textNode = new Text(this.formatSystemText(text), 1, 0);
-    entry.addChild(new Spacer(1));
+    if (!this.screenReader) {
+      entry.addChild(new Spacer(1));
+    }
     entry.addChild(textNode);
     return {
       component: entry,
@@ -221,7 +223,7 @@ export class ChatLog extends Container {
       previous.setImages(options?.images ?? []);
       return previous;
     }
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
     component.setImages(options?.images ?? []);
     if (options?.messageId) {
       this.userComponents.set(options.messageId, component);
@@ -244,8 +246,6 @@ export class ChatLog extends Container {
       return this.addUser(text, options);
     }
 
-    // Persisted execution ownership can differ from the originating send;
-    // only the send identity may adopt its optimistic prompt.
     const pending = options.sendId ? this.pendingUsers.get(options.sendId) : undefined;
     if (pending && options.sendId && pending.text === text) {
       pending.component.setText(text);
@@ -255,7 +255,7 @@ export class ChatLog extends Container {
       return pending.component;
     }
 
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
     component.setImages(options.images ?? []);
     this.userComponents.set(options.messageId, component);
     const protectedComponents = new Set<Component>([component]);
@@ -278,14 +278,10 @@ export class ChatLog extends Container {
     );
     if (firstRunComponentIndex >= 0) {
       const firstRunComponent = this.children[firstRunComponentIndex];
-      // Scrollback may evict early reply segments before a peer prompt arrives;
-      // anchor before the earliest surviving reply or tool from the same run.
       this.repeatableSystemMessage = null;
       this.children.splice(firstRunComponentIndex, 0, component);
       const runId = options.runId;
       if (!(protectedComponents.size <= this.maxComponents)) {
-        // Keep live output and the sole reply; completed run history is the
-        // first choice when a delayed prompt needs a bounded scrollback slot.
         const streaming = runId ? this.assistantRuns.get(runId)?.streaming : undefined;
         const completedTools = new Set<ToolExecutionComponent>();
         for (const tool of this.tools.values()) {
@@ -328,14 +324,20 @@ export class ChatLog extends Container {
     return component;
   }
 
-  addPendingUser(runId: string, text: string) {
+  addPendingUser(runId: string, text: string, options?: { images?: readonly TuiImageSource[] }) {
     const existing = this.pendingUsers.get(runId);
     if (existing) {
       existing.text = text;
       existing.component.setText(text);
+      if (options?.images) {
+        existing.component.setImages(options.images);
+      }
       return existing.component;
     }
-    const component = new MarkdownMessageComponent("user", text, this.imageRenderer);
+    const component = this.newMessage("user", text, false);
+    if (options?.images?.length) {
+      component.setImages(options.images);
+    }
     this.pendingUsers.set(runId, { component, text });
     this.appendNonSystem(component);
     return component;
@@ -350,9 +352,6 @@ export class ChatLog extends Container {
     this.pendingUsers.delete(runId);
   }
 
-  // Re-key in place: the gateway can assign its own runId after the optimistic
-  // row is rendered. Swap the map key without re-mounting the component so the
-  // row keeps its transcript position even if a reply already rendered below it.
   rekeyPendingUser(fromRunId: string, toRunId: string) {
     if (fromRunId === toRunId) {
       return;
@@ -367,6 +366,15 @@ export class ChatLog extends Container {
 
   countPendingUsers() {
     return this.pendingUsers.size;
+  }
+
+  private newMessage(role: "user" | "assistant", text: string, streaming: boolean) {
+    return new MarkdownMessageComponent(
+      role,
+      text,
+      this.imageRenderer,
+      this.screenReader ? { streaming } : undefined,
+    );
   }
 
   private getAssistantRun(runId: string): TrackedAssistantRun {
@@ -417,8 +425,6 @@ export class ChatLog extends Container {
       return text.slice(committed.length).replace(/^(?:\r?\n)+/u, "");
     }
 
-    // A revised provider snapshot cannot be split at an obsolete tool boundary.
-    // Drop obsolete segments so the authoritative replacement lands after the tools.
     if (!run.frozen.size) {
       return text;
     }
@@ -456,7 +462,7 @@ export class ChatLog extends Container {
       return;
     }
     run.finalized.clear();
-    const component = new MarkdownMessageComponent("assistant", segmentText, this.imageRenderer);
+    const component = this.newMessage("assistant", segmentText, true);
     run.streaming = component;
     this.appendNonSystem(component);
   }
@@ -472,10 +478,10 @@ export class ChatLog extends Container {
     run.committedText = undefined;
     run.latestText = undefined;
     if (segmentText || images.length > 0) {
-      lastAssistant =
-        existing ?? new MarkdownMessageComponent("assistant", segmentText, this.imageRenderer);
+      lastAssistant = existing ?? this.newMessage("assistant", segmentText, false);
       if (existing) {
         existing.setText(segmentText);
+        existing.finish();
       } else {
         this.appendNonSystem(lastAssistant);
       }
@@ -494,12 +500,14 @@ export class ChatLog extends Container {
       }
     }
     if (finalized.size > 0) {
-      // Persisted peer prompts can trail finalization; retain every surviving
-      // reply segment so full scrollback cannot evict the tool-split tail.
       run.finalized = finalized;
       this.assistantRuns.set(effectiveRunId, run);
     }
     this.releaseAssistantRunIfEmpty(effectiveRunId, run);
+  }
+
+  finishAssistant(runId: string) {
+    this.assistantRuns.get(runId)?.streaming?.finish();
   }
 
   dropAssistant(runId?: string) {
@@ -517,6 +525,23 @@ export class ChatLog extends Container {
     this.assistantRuns.delete(effectiveRunId);
   }
 
+  retireAssistantDisplay(runId: string, text: string) {
+    const run = this.assistantRuns.get(runId);
+    if (!run) {
+      return;
+    }
+    const segments = [
+      ...new Set([...run.finalized, ...run.frozen, ...(run.streaming ? [run.streaming] : [])]),
+    ];
+    const last = segments.at(-1);
+    for (const segment of segments) {
+      segment.setText(segment === last ? text : "");
+      segment.setImages([]);
+    }
+    run.committedText = undefined;
+    run.latestText = undefined;
+  }
+
   showBtw(params: { question: string; text: string; isError?: boolean }) {
     if (this.btwMessage) {
       this.btwMessage.setResult(params);
@@ -530,6 +555,17 @@ export class ChatLog extends Container {
     this.btwMessage = component;
     this.appendNonSystem(component);
     return component;
+  }
+
+  captureBtw() {
+    const component = this.btwMessage;
+    if (!component) {
+      return undefined;
+    }
+    return () => {
+      this.btwMessage = component;
+      this.appendNonSystem(component);
+    };
   }
 
   dismissBtw() {
@@ -562,16 +598,21 @@ export class ChatLog extends Container {
       return existing.component;
     }
     const owningRunId = runId ?? this.resolveSingleStreamingRunId();
-    // Tool rows freeze earlier cumulative text so later deltas render below the tool.
     for (const run of this.assistantRuns.values()) {
       if (!run.streaming) {
         continue;
       }
+      run.streaming.finish();
       run.frozen.add(run.streaming);
       run.committedText = run.latestText ?? "";
       run.streaming = undefined;
     }
-    const component = new ToolExecutionComponent(toolName, args, this.imageRenderer);
+    const component = new ToolExecutionComponent(
+      toolName,
+      args,
+      this.imageRenderer,
+      this.screenReader,
+    );
     if (activity !== undefined) {
       component.setActivity(activity);
     }

@@ -12,6 +12,7 @@ import type { OpenClawConfig } from "../config/types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import * as sessionChangeEvent from "./server-methods/session-change-event.js";
 import * as gateway from "./server.auth.test-helpers.js";
+import * as deviceProvider from "./worker-environments/device-provider.js";
 import * as placementDispatch from "./worker-environments/placement-dispatch.js";
 import type { WorkerSessionPlacementRecord } from "./worker-environments/placement-record.js";
 
@@ -31,7 +32,7 @@ async function configureWriters(
   required = true,
   roles?: NonNullable<OpenClawConfig["gateway"]>["roles"],
 ) {
-  const dedicated = { provider: "device", settings: { device: "paired", inference: "worker" } };
+  const dedicated = { provider: "device", settings: { device: "paired" } };
   const auth: GatewayAuthConfig = {
     mode: "trusted-proxy",
     identityScopes,
@@ -88,7 +89,8 @@ test.each([false, true])(
   "session writers read only requested placement policy over authenticated RPC (required=%s)",
   async (required) => {
     const email = "writer@example.invalid";
-    await configureWriters({ [email]: writerScopes }, required);
+    const admin = "admin@example.invalid";
+    await configureWriters({ [email]: writerScopes, [admin]: ["operator.admin"] }, required);
     await gateway.withGatewayServer(async ({ port }) => {
       await waitForGatewayStartup(port);
       using connection = await connectWriter(port, email);
@@ -114,11 +116,18 @@ test.each([false, true])(
               requiredProfile: {
                 id: "dedicated",
                 providerId: "device",
-                executionModes: ["worker-turn"],
-                inference: "worker",
+                executionModes: ["worker-turn", "remote-exec"],
               },
             }
           : {},
+      );
+      using administrator = await connectWriter(port, admin, ["operator.admin"]);
+      const adminRoster = await gateway.rpcReq<{
+        sessionPlacement: { hasDispatchableCloudProfile?: true };
+      }>(administrator.ws, "agents.list", { includeSessionPlacement: true });
+      expect(adminRoster.ok).toBe(true);
+      expect(adminRoster.payload?.sessionPlacement.hasDispatchableCloudProfile).toBe(
+        required || undefined,
       );
       const ordinary = await gateway.rpcReq(ws, "agents.list", {});
       expect(ordinary.ok).toBe(true);
@@ -128,7 +137,7 @@ test.each([false, true])(
 );
 
 test.for(["before acknowledgment", "after acknowledgment"] as const)(
-  "required placement survives disconnect %s but stops setup when committed caller authority ends",
+  "required placement survives disconnect and role revocation %s but stops setup when its worker policy changes",
   async (timing, { signal }) => {
     const afterAcknowledgment = timing === "after acknowledgment";
     const admin = "admin@example.invalid";
@@ -157,8 +166,12 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
       },
     );
 
-    // Observe real provider setup, never replace it.
     const setupCalls: string[] = [];
+    const resolveDeviceAvailability = deviceProvider.resolveDeviceWorkerAvailability;
+    vi.spyOn(deviceProvider, "resolveDeviceWorkerAvailability").mockImplementation((...args) => {
+      setupCalls.push("resolveDeviceWorkerAvailability");
+      return resolveDeviceAvailability(...args);
+    });
     const dispatchErrors: string[] = [];
     let dispatchSettled: Promise<unknown> | undefined;
     let terminalPlacement: Promise<WorkerSessionPlacementRecord | undefined> | undefined;
@@ -208,7 +221,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
         return service;
       },
     );
-    // The requested acknowledgment and the failed dispatch's final transition each publish once.
     let settled: { remaining: number; done: Deferred } | undefined;
     const emitSessionsChanged = sessionChangeEvent.emitSessionsChanged;
     vi.spyOn(sessionChangeEvent, "emitSessionsChanged").mockImplementation((...args) => {
@@ -222,7 +234,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
       await waitForGatewayStartup(port);
       using adminConnection = await connectWriter(port, admin, ["operator.admin"]);
       const adminWs = adminConnection.ws;
-      // Exclude lazy handler loading from the disconnect/placement ordering check.
       const [{ coreGatewayHandlers }, { prepareGatewayRequestHandler }] = await Promise.all([
         import("./server-methods/core-handlers.js"),
         import("./server-methods/lazy-core-handlers.js"),
@@ -253,8 +264,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
         hold = { committed, resume: resume.promise, afterAck };
         settled = { remaining: 2, done: createDeferredCore() };
         const sessionKey = `agent:main:required-source-${timing.replaceAll(" ", "-")}-${email.split("@")[0]}`;
-        // This RPC is held across the placement boundary. Test cancellation owns its deadline,
-        // so a cold sessions.create cannot be mistaken for a disconnect.
         const created = gateway
           .rpcReq(ws, "sessions.create", { key: sessionKey }, signal)
           .catch((error: unknown) => {
@@ -266,7 +275,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
           if (afterAck) {
             const response = await created;
             expect(response, JSON.stringify(response.error)).toMatchObject({ ok: true });
-            // Release dispatch in finally even if the expected pause never arrives.
             await withinTest(committed.promise, signal);
             const published = await gateway.rpcReq<{
               sessions: Array<{ key: string }>;
@@ -306,7 +314,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
         }
         return { ws, created };
       };
-      // Detached setup keeps accepted custody after RPC acknowledgment and disconnect.
       const disconnected = await createThenEndAuthority(
         writers.disconnect,
         async (ws) => {
@@ -315,7 +322,7 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
           await closed;
         },
         /device worker is not a paired node host: paired/,
-        ["prepareProjectIntent", "createWithRequest"],
+        ["resolveDeviceWorkerAvailability"],
       );
       if (afterAcknowledgment) {
         expect((await disconnected.created).ok).toBe(true);
@@ -323,23 +330,6 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
         await expect(disconnected.created).rejects.toThrow(/closed/);
       }
 
-      const revoked = await createThenEndAuthority(
-        writers.scope,
-        async () => {
-          await commitConfigPatch({
-            raw: JSON.stringify({
-              gateway: { auth: { identityScopes: { [writers.scope]: null } } },
-            }),
-            replacePaths: [`gateway.auth.identityScopes.${writers.scope}`],
-          });
-        },
-        /^Gateway requester authority changed$/,
-      );
-      if (!afterAcknowledgment) {
-        await expect(revoked.created).rejects.toThrow(/gateway policy changed/);
-      }
-
-      // Restoring the role cannot restore authority accepted before its revocation.
       const reassigned = await createThenEndAuthority(
         writers.role,
         async (ws) => {
@@ -353,8 +343,8 @@ test.for(["before acknowledgment", "after acknowledgment"] as const)(
             expect(changed.ok, JSON.stringify(changed.error)).toBe(true);
           }
         },
-        // Role revocation also invalidates the client; either retained authority check may refuse first.
-        /^(?:Your operator role changed; reconnect before continuing\.|Gateway requester authority changed)$/,
+        /device worker is not a paired node host: paired/,
+        ["resolveDeviceWorkerAvailability"],
       );
       if (!afterAcknowledgment) {
         await expect(reassigned.created).rejects.toThrow(/closed|policy changed|role changed/);

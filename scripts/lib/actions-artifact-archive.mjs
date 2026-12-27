@@ -21,6 +21,7 @@ const DEFAULT_MAX_ACTIONS_ARTIFACT_EXPANDED_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MAX_JSON_BYTES = 2 * 1024 * 1024;
 const DEFAULT_TIMEOUT_MS = 60_000;
 const DEFAULT_TRANSFER_TIMEOUT_MS = 4 * 60_000;
+const MAX_DIGEST_ARCHIVE_TIMEOUT_MS = 10 * 60_000;
 const TRANSIENT_NETWORK_CODES = new Set([
   "ECONNREFUSED",
   "ECONNRESET",
@@ -37,13 +38,14 @@ const ARTIFACT_DIGEST_RE = /^sha256:[0-9a-f]{64}$/u;
 const ARTIFACT_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/u;
 const COMMIT_SHA_RE = /^[0-9a-f]{40}$/u;
 const REPOSITORY_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
-const ACTIVE_SAME_RUN_STATUSES = new Set([
+const ACTIVE_WORKFLOW_RUN_STATUSES = new Set([
   "in_progress",
   "pending",
   "queued",
   "requested",
   "waiting",
 ]);
+
 const SUPPORTED_ZIP_FLAGS = 0x0808;
 const ZIP_DATA_DESCRIPTOR_FLAG = 0x0008;
 const ZIP_UTF8_FLAG = 0x0800;
@@ -681,6 +683,14 @@ function requireArtifactIdentity(expected) {
     artifactId,
     artifactName,
     artifactSizeBytes,
+    ...(expected.artifactCreatedAt === undefined
+      ? {}
+      : {
+          artifactCreatedAt: assertTrimmedString(
+            expected.artifactCreatedAt,
+            "artifact creation time",
+          ),
+        }),
     repository,
     runId,
     workflowSha,
@@ -701,11 +711,23 @@ function requireExpectedBinding(params) {
   if (
     runStatePolicy !== "completed-success" &&
     runStatePolicy !== "completed-success-or-failure" &&
+    runStatePolicy !== "completed-producer-before-cutoff" &&
     runStatePolicy !== "same-run-producer-success" &&
     runStatePolicy !== "completed-producer-success"
   ) {
     throw new Error(`Unsupported workflow run-state policy: ${runStatePolicy}`);
   }
+  const publishedBefore =
+    expected.publishedBefore !== undefined || runStatePolicy === "completed-producer-before-cutoff"
+      ? assertTrimmedString(expected.publishedBefore, "artifact publication cutoff")
+      : undefined;
+  if (publishedBefore !== undefined && !Number.isFinite(Date.parse(publishedBefore))) {
+    throw new Error("Invalid artifact publication cutoff.");
+  }
+  const producerJobId =
+    runStatePolicy === "completed-producer-before-cutoff"
+      ? assertPositiveInteger(expected.producerJobId, "producer job ID")
+      : undefined;
   const consumerRunAttempt =
     runStatePolicy === "same-run-producer-success"
       ? assertPositiveInteger(expected.consumerRunAttempt, "consumer workflow run attempt")
@@ -716,10 +738,10 @@ function requireExpectedBinding(params) {
       ? assertTrimmedString(expected.producerJobName, "producer job name")
       : undefined;
   const producerStepName =
-    expected.producerStepName === undefined
+    expected.producerStepName === undefined && runStatePolicy !== "completed-producer-before-cutoff"
       ? undefined
       : assertTrimmedString(expected.producerStepName, "producer step name");
-  if (producerStepName && !producerJobName) {
+  if (producerStepName && !producerJobName && !producerJobId) {
     throw new Error("Producer step binding requires a producer-success policy.");
   }
   if (consumerRunAttempt !== undefined && runAttempt > consumerRunAttempt) {
@@ -729,8 +751,10 @@ function requireExpectedBinding(params) {
     ...identity,
     consumerRunAttempt,
     producerJobName,
+    ...(producerJobId ? { producerJobId } : {}),
     ...(producerStepName ? { producerStepName } : {}),
     runStatePolicy,
+    ...(publishedBefore ? { publishedBefore } : {}),
     runAttempt,
     workflowEvent,
     workflowHeadBranch,
@@ -738,7 +762,7 @@ function requireExpectedBinding(params) {
   };
 }
 
-function validateArtifactMetadata(artifact, expected) {
+export function validateArtifactMetadata(artifact, expected) {
   if (!artifact || typeof artifact !== "object" || Array.isArray(artifact)) {
     throw new Error("Actions artifact metadata must be an object.");
   }
@@ -750,11 +774,17 @@ function validateArtifactMetadata(artifact, expected) {
     (expected.artifactExpiresAt !== undefined &&
       artifact.expires_at !== expected.artifactExpiresAt) ||
     artifact.digest !== expected.artifactDigest ||
+    (expected.artifactCreatedAt !== undefined &&
+      artifact.created_at !== expected.artifactCreatedAt) ||
     artifact.workflow_run?.id !== expected.runId ||
     artifact.workflow_run?.head_sha !== expected.workflowSha
   ) {
     throw new Error("Actions artifact metadata does not match the immutable publication tuple.");
   }
+}
+
+export function isActiveActionsWorkflowRun(run) {
+  return ACTIVE_WORKFLOW_RUN_STATUSES.has(run.status) && run.conclusion === null;
 }
 
 export function validateActionsArtifactBinding(params) {
@@ -781,14 +811,34 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Actions workflow run does not match the immutable publication tuple.");
     }
   } else if (expected.runStatePolicy === "completed-success-or-failure") {
-    // Observation artifacts retain per-file completeness. An unrelated failed
-    // job must not discard those results; cancelled/in-progress runs stay out.
     if (run.status !== "completed" || !["success", "failure"].includes(run.conclusion)) {
       throw new Error("Observation workflow attempt must be completed successfully or failed.");
     }
+    if (
+      expected.publishedBefore &&
+      (typeof run.updated_at !== "string" ||
+        !Number.isFinite(Date.parse(run.updated_at)) ||
+        Date.parse(run.updated_at) >= Date.parse(expected.publishedBefore))
+    ) {
+      throw new Error("Observation workflow must finish before the consumer starts.");
+    }
+  } else if (expected.runStatePolicy === "completed-producer-before-cutoff") {
+    const active = isActiveActionsWorkflowRun(run);
+    const completed = run.status === "completed" && ["success", "failure"].includes(run.conclusion);
+    const startedAt = Date.parse(run.created_at);
+    const publishedAt = Date.parse(params.artifactMetadata.created_at);
+    if (
+      (!active && !completed) ||
+      typeof run.created_at !== "string" ||
+      typeof params.artifactMetadata.created_at !== "string" ||
+      !Number.isFinite(startedAt) ||
+      !Number.isFinite(publishedAt) ||
+      startedAt > publishedAt ||
+      publishedAt >= Date.parse(expected.publishedBefore)
+    ) {
+      throw new Error("Observation artifact must be published before the consumer starts.");
+    }
   } else if (expected.runStatePolicy === "completed-producer-success") {
-    // Protected recovery runs after the original workflow is terminal. Exact
-    // producer-step success preserves its artifacts even after cancellation.
     if (
       run.status !== "completed" ||
       typeof run.conclusion !== "string" ||
@@ -797,9 +847,7 @@ export function validateActionsArtifactBinding(params) {
       throw new Error("Producer workflow attempt must be completed.");
     }
   } else if (expected.runAttempt === expected.consumerRunAttempt) {
-    // Environment protection can expose any nonterminal Actions transition
-    // while approval propagates. Exact producer-job success remains mandatory.
-    const active = ACTIVE_SAME_RUN_STATUSES.has(run.status) && run.conclusion === null;
+    const active = isActiveActionsWorkflowRun(run);
     const sealedTerminal =
       run.status === "completed" && ["success", "failure"].includes(run.conclusion);
     if (!active && !sealedTerminal) {
@@ -819,7 +867,8 @@ export function validateActionsArtifactProducerJob(params) {
   const expected = requireExpectedBinding(params);
   if (
     expected.runStatePolicy !== "same-run-producer-success" &&
-    expected.runStatePolicy !== "completed-producer-success"
+    expected.runStatePolicy !== "completed-producer-success" &&
+    expected.runStatePolicy !== "completed-producer-before-cutoff"
   ) {
     return expected;
   }
@@ -835,18 +884,20 @@ export function validateActionsArtifactProducerJob(params) {
   ) {
     throw new Error("Actions workflow jobs inventory is incomplete.");
   }
-  const matches = response.jobs.filter((job) => job?.name === expected.producerJobName);
+  const matches = response.jobs.filter((job) =>
+    expected.producerJobId
+      ? job?.id === expected.producerJobId
+      : job?.name === expected.producerJobName,
+  );
   if (matches.length !== 1) {
     throw new Error("Actions artifact producer job must be unique.");
   }
   const [producerJob] = matches;
+  const observation = expected.runStatePolicy === "completed-producer-before-cutoff";
   const producerCompleted =
     producerJob.status === "completed" &&
     typeof producerJob.conclusion === "string" &&
     producerJob.conclusion.length > 0;
-  // A same-attempt consumer can authenticate an already-uploaded artifact while
-  // its own parent job is still running. This never substitutes job progress for
-  // the exact successful upload step, or admits a retained/other-attempt producer.
   const activeUpload =
     params.allowActiveJob === true &&
     expected.runStatePolicy === "same-run-producer-success" &&
@@ -859,13 +910,31 @@ export function validateActionsArtifactProducerJob(params) {
     producerJob.run_attempt !== expected.runAttempt ||
     producerJob.head_sha !== expected.workflowSha ||
     (!producerCompleted && !activeUpload) ||
-    (!expected.producerStepName && producerJob.conclusion !== "success")
+    (!observation && !expected.producerStepName && producerJob.conclusion !== "success")
   ) {
     throw new Error("Actions artifact producer job did not complete successfully.");
   }
+  if (observation) {
+    const startedAt = Date.parse(producerJob.started_at);
+    const completedAt = Date.parse(producerJob.completed_at);
+    const createdAt = Date.parse(params.artifactMetadata?.created_at);
+    if (
+      producerJob.check_run_url !==
+        `https://api.github.com/repos/${expected.repository}/check-runs/${expected.producerJobId}` ||
+      !["success", "failure"].includes(producerJob.conclusion) ||
+      typeof producerJob.started_at !== "string" ||
+      typeof producerJob.completed_at !== "string" ||
+      !Number.isFinite(startedAt) ||
+      !Number.isFinite(completedAt) ||
+      !Number.isFinite(createdAt) ||
+      startedAt > createdAt ||
+      createdAt > completedAt ||
+      completedAt >= Date.parse(expected.publishedBefore)
+    ) {
+      throw new Error("Actions artifact producer did not finish before the consumer starts.");
+    }
+  }
   if (expected.producerStepName) {
-    // A later publication/readback failure does not erase a completed immutable
-    // artifact upload. Require its exact successful step, not inferred progress.
     const steps = producerJob.steps?.filter((step) => step.name === expected.producerStepName);
     if (
       !Array.isArray(steps) ||
@@ -920,7 +989,6 @@ async function consumeBoundedResponseBody(response, params, consume) {
       [408, 500, 502, 503, 504].includes(response.status) ||
       (params.retryNotFound === true && response.status === 404)
     ) {
-      // GitHub requires a minute for rate limits without a retry/reset header.
       throw new RetryableArtifactTransferError(message, retryAfterMs ?? (rateLimited ? 60_000 : 0));
     }
     throw new Error(message);
@@ -1097,8 +1165,6 @@ function retainVerifiedArchive(archivePath, bytes, expected, maxBytes) {
   try {
     writeFileSync(temporary, bytes, { flag: "wx", mode: 0o600 });
     try {
-      // A create-only link exposes complete verified bytes without replacing a
-      // concurrent writer's file or allowing an interrupted download to look ready.
       linkSync(temporary, archivePath);
     } catch (error) {
       if (error?.code !== "EEXIST") {
@@ -1123,7 +1189,7 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
       ? timeoutMs
       : boundedLimit(
           params.archiveTimeoutMs,
-          DEFAULT_TRANSFER_TIMEOUT_MS,
+          digestOnly ? MAX_DIGEST_ARCHIVE_TIMEOUT_MS : DEFAULT_TRANSFER_TIMEOUT_MS,
           "GitHub archive request timeout",
         );
   const explicitDeadlineMs =
@@ -1138,8 +1204,6 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     params.retryDelayMs === undefined
       ? 250
       : boundedLimit(params.retryDelayMs, 5_000, "GitHub retry delay");
-  // Digest-only verification never retains or expands a payload. Its exact
-  // authenticated byte count is the transfer bound, including large OCI images.
   const maxArchiveBytes = digestOnly
     ? expected.artifactSizeBytes
     : boundedLimit(
@@ -1168,8 +1232,8 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     params.outerDeadlineMs === undefined
       ? Infinity
       : assertPositiveInteger(params.outerDeadlineMs, "Outer artifact acquisition deadline");
-  const phaseDeadlineMs = () =>
-    Math.min(outerDeadlineMs, explicitDeadlineMs ?? Date.now() + DEFAULT_TRANSFER_TIMEOUT_MS);
+  const phaseDeadlineMs = (budgetMs = DEFAULT_TRANSFER_TIMEOUT_MS) =>
+    Math.min(outerDeadlineMs, explicitDeadlineMs ?? Date.now() + budgetMs);
   return {
     json(endpoint, label, retryNotFound = false) {
       const deadlineMs = phaseDeadlineMs();
@@ -1186,10 +1250,8 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
     },
     async archive() {
       const label = "GitHub Actions artifact download";
-      const deadlineMs = phaseDeadlineMs();
+      const deadlineMs = phaseDeadlineMs(Math.max(DEFAULT_TRANSFER_TIMEOUT_MS, archiveTimeoutMs));
       remainingTransferMs(deadlineMs, label);
-      // Callers validate fresh remote identity and producer state before this
-      // content-only reuse; possession of a local archive never grants authority.
       if (archivePath) {
         const retained = readRetainedArchive(archivePath, expected, maxArchiveBytes);
         if (retained) {
@@ -1200,8 +1262,6 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
       const archiveBytes = await runBoundedRetry(
         label,
         async (remainingMs) => {
-          // Always resolve the immutable API endpoint again: signed redirect URLs
-          // may expire between attempts, but the artifact identity cannot change.
           accountGithubRequest();
           const response = await fetchImpl(
             `${apiRoot}/actions/artifacts/${expected.artifactId}/zip`,
@@ -1241,8 +1301,6 @@ function createArtifactTransfer(params, expected, digestOnly = false) {
   };
 }
 
-// Content verification only: callers still authenticate producer authority.
-// No file, ZIP parse, expanded payload, or whole-archive allocation is created.
 export async function verifyExactActionsArtifactDigest(params) {
   if (params.archivePath !== undefined || params.maxArchiveBytes !== undefined) {
     throw new Error("Digest-only verification does not accept archive storage or size overrides.");
@@ -1280,8 +1338,6 @@ export async function downloadExactActionsArtifactArchive(params) {
       await transfer.json(
         metadataRoute,
         "GitHub Actions artifact metadata",
-        // Reconcile a fresh list/detail visibility mismatch within the existing budget.
-        // Reuse the bounded retry owner without changing the selected artifact identity.
         params.retryMetadataNotFound === true,
       ),
     );
@@ -1293,8 +1349,6 @@ export async function downloadExactActionsArtifactArchive(params) {
   const archiveBytes = replay
     ? await replay.bytes(`actions/artifacts/${expected.artifactId}/zip`, () => transfer.archive())
     : await transfer.archive();
-  // Replay is content-only: metadata above stays live, and the selected tuple
-  // must authenticate the bytes even when the carrier itself was authentic.
   if (replay) {
     verifyArchiveBytes(archiveBytes, expected, "GitHub Actions artifact download");
   }
@@ -1315,7 +1369,14 @@ export async function downloadActionsArtifactArchive(params) {
   );
   validateActionsArtifactBinding({ artifactMetadata, expected, workflowRun });
   let workflowJobs;
-  if (
+  if (expected.runStatePolicy === "completed-producer-before-cutoff") {
+    const job = await transfer.json(
+      `actions/jobs/${expected.producerJobId}`,
+      "GitHub Actions artifact producer job",
+    );
+    workflowJobs = { total_count: 1, jobs: [job] };
+    validateActionsArtifactProducerJob({ expected, workflowJobs, artifactMetadata });
+  } else if (
     expected.runStatePolicy === "same-run-producer-success" ||
     expected.runStatePolicy === "completed-producer-success"
   ) {

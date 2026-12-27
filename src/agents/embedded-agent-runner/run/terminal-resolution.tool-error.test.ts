@@ -1,12 +1,11 @@
 import { expect, it, vi } from "vitest";
 import { makeTextToolResult } from "../../../../test/helpers/text-tool-result.js";
+import { getReplyPayloadMetadata } from "../../../auto-reply/reply-payload.js";
 import { classifyAgentExecResult } from "../../../commands/agent-exec-result.js";
+import { resolveSettledTurnFinalizationRequest } from "./incomplete-turn-recovery.js";
 import { toolAssistant } from "./settled-turn-fixtures.test-support.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";
-import {
-  resolveEmbeddedRunTerminal,
-  resolveSettledTurnFinalizationRequest,
-} from "./terminal-resolution.js";
+import { resolveEmbeddedRunTerminal } from "./terminal-resolution.js";
 import {
   expectComplete,
   makeTerminalInput,
@@ -126,3 +125,72 @@ it.each([
     }
   },
 );
+
+const rejectedAudio =
+  "We couldn't read the audio input. Please remove or replace the affected audio attachment and try again.";
+const rejectedAudioText = `⚠️ OpenClaw couldn’t finish this reply.\n\nError details: ${rejectedAudio}`;
+
+it.each([
+  { label: "read-only tool", mutatingAction: false, sourceReplyDeliveryMode: undefined },
+  { label: "mutating tool", mutatingAction: true, sourceReplyDeliveryMode: undefined },
+  {
+    label: "message-tool-only delivery",
+    mutatingAction: false,
+    sourceReplyDeliveryMode: "message_tool_only" as const,
+  },
+])(
+  "puts an unclassified terminal error before an earlier tool failure ($label)",
+  async ({ mutatingAction, sourceReplyDeliveryMode }) => {
+    const input = makeTerminalInput({
+      assistant: undefined,
+      runParams: { sourceReplyDeliveryMode },
+      attemptOverrides: {
+        assistantTexts: [],
+        terminal: { kind: "failed", source: "prompt", error: rejectedAudio },
+        lastToolError: { toolName: "remote_exec", error: "exit code 1", mutatingAction },
+        toolMetas: [
+          { toolName: "remote_exec", toolCallId: "failed", isError: true },
+          { toolName: "bash", toolCallId: "later", isError: false },
+        ],
+        itemLifecycle: { startedCount: 2, completedCount: 2, activeCount: 0 },
+        replayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+        currentAttemptReplayMetadata: { hadPotentialSideEffects: true, replaySafe: false },
+      },
+    });
+    input.prepared = await prepareAttempt(input);
+    const resolved = await resolveEmbeddedRunTerminal(input);
+    expectComplete(resolved);
+
+    const { payloads, meta } = resolved.result;
+    expect(payloads).toMatchObject([
+      { text: rejectedAudioText, isError: true },
+      { text: "⚠️ Remote Exec failed", isError: true },
+    ]);
+    expect(meta.error).toMatchObject({ kind: "incomplete_turn", message: rejectedAudio });
+    expect(
+      payloads?.map(
+        (payload) => getReplyPayloadMetadata(payload)?.deliverDespiteSourceReplySuppression,
+      ),
+    ).toEqual(sourceReplyDeliveryMode ? [true, true] : [undefined, undefined]);
+  },
+);
+
+it("does not report a terminal provider error for a cancelled turn", async () => {
+  const input = makeTerminalInput({
+    assistant: undefined,
+    attemptOverrides: {
+      assistantTexts: [],
+      terminal: {
+        kind: "aborted",
+        source: "external",
+        failure: { source: "prompt", error: rejectedAudio },
+      },
+      lastToolError: { toolName: "remote_exec", error: "exit code 1", mutatingAction: true },
+    },
+  });
+  const prepared = await prepareAttempt(input);
+  expect(prepared.payloads.map(({ text }) => text)).not.toContain(rejectedAudioText);
+  expect(
+    prepared.payloads.some((payload) => getReplyPayloadMetadata(payload)?.terminalProviderError),
+  ).toBe(false);
+});

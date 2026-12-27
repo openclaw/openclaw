@@ -15,6 +15,7 @@ import {
   invalidateSessionSlashCommands,
   refreshSlashCommands,
 } from "../../lib/chat/slash-command-catalog.ts";
+import { visibleSessionMatches } from "../../lib/sessions/navigation.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import {
   gatewayHelloForMethods,
@@ -22,6 +23,44 @@ import {
 } from "../../test-helpers/gateway-methods.ts";
 import { dispatchChatSlashCommand } from "./chat-commands.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { beginChatSending } from "./chat-send-state.ts";
+
+it("keeps a newer send busy when a delayed redirect is acknowledged", async () => {
+  const ack = createDeferred<{ status: string; runId: string }>();
+  const host = makeChatHost({
+    requestHandlers: { "chat.send": () => ack.promise },
+    renderLifecycle: {
+      afterCommit: (_effect, onCancel) => {
+        onCancel?.();
+        return () => undefined;
+      },
+    },
+  });
+  const redirect = dispatchChatSlashCommand(host, "redirect", "Change direction");
+  onTestFinished(async () => {
+    ack.resolve({ status: "started", runId: "redirect-run" });
+    await redirect;
+  });
+  await vi.waitFor(() =>
+    expect(host.request).toHaveBeenCalledWith(
+      "chat.send",
+      expect.objectContaining({ queueMode: "interrupt" }),
+      expect.anything(),
+    ),
+  );
+  const sendingSessionKey = host.sessionKey;
+  const finishSending = beginChatSending(
+    host,
+    () => visibleSessionMatches(host, sendingSessionKey, undefined),
+    { sessionKey: sendingSessionKey },
+  );
+  onTestFinished(finishSending);
+  ack.resolve({ status: "started", runId: "redirect-run" });
+  expect(await redirect).toBe("completed");
+  expect(host.chatSending).toBe(true);
+  finishSending();
+  expect(host.chatSending).toBe(false);
+});
 
 const commandByName = (name: string) => SLASH_COMMANDS.find((entry) => entry.name === name);
 const commandResult = (name: string) => ({ commands: [remoteCommand(name, name)] });
@@ -41,21 +80,13 @@ function catalogFixture() {
 }
 
 function resetHost(confirm: () => Promise<boolean>) {
-  const reset = vi.fn();
-  const request = vi.fn();
-  return {
-    request,
-    client: { request } as unknown as GatewayBrowserClient,
-    connected: true,
-    hello: sessionMutationGatewayHello(),
-    connectionEpoch: 1,
+  const host = makeChatHost({
+    requestHandlers: {},
     sessionKey: "agent:main:current",
-    chatRunId: null as string | null,
     confirmConversationReset: vi.fn(confirm),
-    sessions: { reset },
-    lastError: null as string | null,
-    chatError: null as string | null,
-  };
+  });
+  vi.spyOn(host.sessions, "reset");
+  return host;
 }
 
 function remoteCommand(name: string, description: string) {
@@ -111,7 +142,6 @@ describe("refreshSlashCommands", () => {
     request
       .mockResolvedValueOnce(commandResult("alpha_skill"))
       .mockResolvedValueOnce(commandResult("beta_skill"));
-    // Agent-scoped startup metadata must not stand in for a project's catalog.
     beginChatMetadataPublication(client, { agentId: "main" }).publish(commandResult("agent_only"));
     const refreshProject = (projectId?: string) =>
       refreshSlashCommands({ client, agentId: "main", projectId });
@@ -144,9 +174,7 @@ describe("refreshSlashCommands", () => {
     beginChatMetadataPublication(client, { agentId: "main", sessionKey }).publish(
       commandResult("agent_only"),
     );
-    // An existing session owns its project, so a stray projectId never selects a catalog.
     const projectId = "project-alpha";
-    // Sessions without an execution root keep the startup metadata catalog.
     await refreshSlashCommands({ client, agentId: "main", sessionKey, projectId });
     expect(commandByName("agent_only")).toBeDefined();
     expect(request).not.toHaveBeenCalled();
@@ -161,7 +189,6 @@ describe("refreshSlashCommands", () => {
       includeArgs: true,
       scope: "text",
     });
-    // A changed execution root is a different catalog, never the cached one.
     await refreshScoped('["wt",null]');
     expect(commandByName("rebound_session_skill")).toBeDefined();
     expect(request).toHaveBeenCalledTimes(2);
@@ -230,7 +257,44 @@ describe("refreshSlashCommands", () => {
   });
 });
 
-describe("local command loading", () => {
+describe("local command dispatch", () => {
+  const commandHost = () =>
+    makeChatHost({
+      requestHandlers: {},
+      renderLifecycle: { afterCommit: () => () => undefined },
+    });
+
+  it("keeps an unexpected command diagnostic separate from the transcript fallback", async () => {
+    const host = commandHost();
+    const executor = await import("./chat-command-executor.ts");
+    const execute = vi
+      .spyOn(executor, "executeSlashCommand")
+      .mockRejectedValueOnce(new Error("Example command exception"));
+    onTestFinished(() => {
+      execute.mockRestore();
+    });
+
+    await expect(dispatchChatSlashCommand(host, "help", "")).resolves.toBe("failed");
+    expect(host.chatMessages).toMatchObject([
+      { role: "system", content: "OpenClaw couldn’t finish `/help`." },
+    ]);
+    expect(host.chatError).toBe("Example command exception");
+  });
+
+  it("explains the /fast options without making a request for an invalid mode", async () => {
+    const host = commandHost();
+
+    await expect(dispatchChatSlashCommand(host, "fast", "turbo")).resolves.toBe("completed");
+    expect(host.chatMessages).toMatchObject([
+      {
+        role: "system",
+        content:
+          "“turbo” isn’t a fast mode option. Use on, off, auto, or default to change it, or status to check it.",
+      },
+    ]);
+    expect(host.request).not.toHaveBeenCalled();
+  });
+
   it("does not run a command after its Gateway changes while loading", async () => {
     const host = makeChatHost({ requestHandlers: {} });
     const pending = dispatchChatSlashCommand(host, "model", "example/model");
@@ -263,7 +327,6 @@ describe("conversation reset confirmation", () => {
         expect(host.request).toHaveBeenCalledWith("sessions.abort", {
           userInitiated: true,
           key: sessionKey,
-          clearQueued: true,
         });
       }
     },
@@ -275,13 +338,9 @@ describe("conversation reset confirmation", () => {
     ["compact", "sessions.compact"],
   ] as const)("rejects /%s without its exact operator scope", async (command, method) => {
     const host = resetHost(async () => true);
-    host.hello = {
-      ...host.hello,
-      auth: { role: "operator", scopes: ["operator.read"] },
-      features: { methods: [method] },
-    };
+    host.hello = gatewayHelloForMethods([method], ["operator.read"]);
     host.chatRunId = command === "stop" ? "run-1" : null;
-    const result = await dispatchChatSlashCommand(host as never, command, "");
+    const result = await dispatchChatSlashCommand(host, command, "");
     expect(result).toBe("failed");
     expect(host.request).not.toHaveBeenCalled();
     expect(host.sessions.reset).not.toHaveBeenCalled();
@@ -289,31 +348,28 @@ describe("conversation reset confirmation", () => {
   });
 
   it("propagates cancelled /new session creation", async () => {
-    const result = await dispatchChatSlashCommand(
-      { createChatSession: vi.fn(async () => false) } as never,
-      "new",
-      "",
-    );
+    const host = makeChatHost({ createChatSession: async () => false });
+    const result = await dispatchChatSlashCommand(host, "new", "");
     expect(result).toBe("cancelled");
   });
 
   it("cancels /clear before resetting a board-bearing session", async () => {
     const host = resetHost(async () => false);
-    expect(await dispatchChatSlashCommand(host as never, "clear", "")).toBe("cancelled");
+    expect(await dispatchChatSlashCommand(host, "clear", "")).toBe("cancelled");
     expect(host.sessions.reset).not.toHaveBeenCalled();
   });
 
   it.each([
     ["run", "deferred", null],
     ["Gateway", "failed", "connection changed"],
-    ["scope", "failed", "operator.admin"],
+    ["scope", "failed", "You don’t have permission to do this."],
   ] as const)(
     "does not clear when %s changes during confirmation",
     async (change, result, error) => {
       const { promise, resolve } = createDeferred<boolean>();
       const host = resetHost(() => promise);
       host.hello = gatewayHelloForMethods(["sessions.reset"]);
-      const pending = dispatchChatSlashCommand(host as never, "clear", "");
+      const pending = dispatchChatSlashCommand(host, "clear", "");
       await vi.waitFor(() => expect(host.confirmConversationReset).toHaveBeenCalledOnce());
       if (change === "run") {
         host.chatRunId = "new-run";

@@ -1,19 +1,23 @@
-// Install transport fixtures before publication owners enter the module cache.
 // oxfmt-ignore
 import { installGitHubPublicationTestHarness } from "./github-publication.test-support.js";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { expectDefined } from "@openclaw/normalization-core";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import {
   decodeGitHubPublicationRequester,
   encodeGitHubPublicationRequester,
 } from "../state/github-publication-requester.js";
+import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   ensureCanonicalUserProfileForOpenClawIdIdentity,
   mergeCanonicalUserProfiles,
+  setCanonicalUserProfileRole,
 } from "../state/user-profile-writes.js";
-import { GitHubPublicationRequesterUnavailableError } from "./github-publication-failure.js";
-import { GitHubPublicationRecoveryPendingError } from "./github-publication-git-index.js";
-import { restoreGitHubPublicationRequester } from "./github-publication-requester.js";
+import {
+  GitHubPublicationRecoveryPendingError,
+  GitHubPublicationRequesterUnavailableError,
+} from "./github-publication-failure.js";
+import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createRequesterPublicationFixture,
@@ -21,9 +25,13 @@ import {
   forPublicationBackends,
 } from "./github-publication-requester.test-support.js";
 import {
+  guardBrowserChannel,
+  isOpenClawIdTunnelPrincipalCurrent,
   setOpenClawIdTunnelPrincipalLookup,
   type OpenClawIdTunnelPrincipal,
+  type ScheduledOwnerLookup,
 } from "./openclaw-id/tunnel-principal.js";
+import { GatewayOperatorAccessUnavailableError } from "./operator-access-policy.js";
 
 const checkpoint = vi.hoisted(() => vi.fn());
 // mock-isolation: Repository checkpoints are external worker I/O; requester policy and storage are real.
@@ -80,11 +88,26 @@ it("refuses unattested membership and member-attributed System publication snaps
   ).toBeUndefined();
 });
 
+it("keeps stored requester records from before participation byte-identical", () => {
+  for (const stored of [
+    '{"version":1,"actor":{"kind":"operator","profileId":"profile"},"scopes":["operator.write"],"grant":null}',
+    '{"version":1,"actor":{"kind":"system"},"scopes":[],"grant":null}',
+    '{"version":1,"actor":{"kind":"operator","profileId":"profile"},"scopes":["operator.write"],"grant":null,"origin":{"agentId":"main","sessionKey":"agent:main:main","sessionId":"session","lifecycleRevision":null,"runId":"run"}}',
+  ]) {
+    const decoded = expectDefined(decodeGitHubPublicationRequester(stored), stored);
+    expect(decoded).not.toHaveProperty("participation");
+    expect(encodeGitHubPublicationRequester(decoded)).toBe(stored);
+  }
+});
+
 describe("member publication authority", () => {
   installGitHubPublicationTestHarness({
     creatorEmail: "publication-guest@example.test",
     sandbox: "required",
     realWorktree: true,
+  });
+  beforeEach(async () => {
+    onTestFinished((await prepareUserProfileCatalog()).release);
   });
 
   it.each(
@@ -92,13 +115,14 @@ describe("member publication authority", () => {
       ["recorded-source", "principal-only"].map((format) => ({ change, format })),
     ),
   )(
-    "uses the connection's membership on queued publication ($change, $format)",
+    "uses the canonical profile role and current membership on queued publication ($change, $format)",
     async ({ change, format }) => {
       const f = await createRequesterPublicationFixture(checkpoint, "repository");
       const linked = await ensureCanonicalUserProfileForOpenClawIdIdentity({
         accountId: "publication-member",
       });
       await mergeCanonicalUserProfiles(linked.id, f.guestProfile);
+      await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
       setOpenClawIdTunnelPrincipalLookup(() => principal);
       const captured = await createGitHubPublicationRequesterFixture({
         profileId: f.guestProfile,
@@ -127,11 +151,10 @@ describe("member publication authority", () => {
       };
       const json = encodeGitHubPublicationRequester(acceptedSnapshot);
       expect(decodeGitHubPublicationRequester(json)).toEqual(acceptedSnapshot);
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
@@ -146,7 +169,7 @@ describe("member publication authority", () => {
       ).toMatchObject({ requestId: accepted.requestId });
       expect(f.readRequester(accepted.requestId)).toEqual(acceptedSnapshot);
       captured.release();
-      expect(restored.assertCurrent).not.toThrow();
+      expect(restored.requester.assertCurrent).not.toThrow();
       if (change === "removed") {
         setOpenClawIdTunnelPrincipalLookup(() => undefined);
       } else if (change !== "allowed") {
@@ -160,22 +183,31 @@ describe("member publication authority", () => {
         setRuntimeConfigSnapshot(next);
       }
       if (change !== "allowed") {
-        expect(restored.assertCurrent).toThrow(GitHubPublicationRequesterUnavailableError);
+        expect(restored.requester.assertCurrent).not.toThrow();
         await expect(
-          restoreGitHubPublicationRequester(
-            json,
-            f.guestSource.session,
-            f.guestSource.context.getCommittedRuntimeConfig,
-          ),
-        ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
+          admitGitHubPublicationRequester(f.guestSource.session, {
+            stored: json,
+            getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+          }),
+        ).rejects.toThrow(
+          change === "policy required"
+            ? GatewayOperatorAccessUnavailableError
+            : GitHubPublicationRequesterUnavailableError,
+        );
       }
       await f.placements.releaseTurn(claim);
       const restarted = f.restart();
-      await restarted.resumeSessionRequests();
+      if (change === "policy required") {
+        await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
+      } else {
+        await restarted.resumeSessionRequests();
+      }
       expect(await restarted.readAsync(accepted.requestId)).toMatchObject(
         change === "allowed"
           ? { status: "published" }
-          : { status: "failed", code: "identity_changed" },
+          : change === "policy required"
+            ? { status: "requested" }
+            : { status: "failed", code: "identity_changed" },
       );
       expect(f.publishedTitles).toEqual(change === "allowed" ? ["member-publication"] : []);
       if (change !== "allowed") {
@@ -184,12 +216,13 @@ describe("member publication authority", () => {
     },
   );
   it.each(forPublicationBackends(["member", "linked owner", "nonmember"] as const))(
-    "rechecks parent-format $change provenance at recovery and write ($backend)",
+    "rechecks parent-format $change provenance at recovery, not during admitted work ($backend)",
     async ({ backend, change }) => {
       const f = await createRequesterPublicationFixture(checkpoint, backend);
       const config = structuredClone(f.config);
       delete config.gateway!.roles!.default;
       setRuntimeConfigSnapshot(config);
+      await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
       if (change === "linked owner") {
         setOpenClawIdTunnelPrincipalLookup(() => ownerPrincipal);
       }
@@ -208,11 +241,10 @@ describe("member publication authority", () => {
         scopes: ["operator.admin"],
         grant: null,
       });
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
@@ -226,26 +258,23 @@ describe("member publication authority", () => {
         });
         await mergeCanonicalUserProfiles(linked.id, f.guestProfile);
         if (change === "member") {
-          // The canonical identity remains OCID-bound even with remote access off.
           setOpenClawIdTunnelPrincipalLookup(undefined);
         }
-        const knownNonmember = await restoreGitHubPublicationRequester(
-          currentJson,
-          f.guestSource.session,
-          f.guestSource.context.getCommittedRuntimeConfig,
-        );
+        const knownNonmember = await admitGitHubPublicationRequester(f.guestSource.session, {
+          stored: currentJson,
+          getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+        });
         onTestFinished(knownNonmember.release);
-        expect(knownNonmember.assertCurrent).not.toThrow();
-        expect(restored.assertCurrent).toThrow(GitHubPublicationRequesterUnavailableError);
+        expect(knownNonmember.requester.assertCurrent).not.toThrow();
+        expect(restored.requester.assertCurrent).not.toThrow();
         await expect(
-          restoreGitHubPublicationRequester(
-            json,
-            f.guestSource.session,
-            f.guestSource.context.getCommittedRuntimeConfig,
-          ),
+          admitGitHubPublicationRequester(f.guestSource.session, {
+            stored: json,
+            getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+          }),
         ).rejects.toThrow(GitHubPublicationRequesterUnavailableError);
       } else {
-        expect(restored.assertCurrent).not.toThrow();
+        expect(restored.requester.assertCurrent).not.toThrow();
         expect(
           await f.coordinator.requestForSessionV2(
             f.request("historical-publication", captured.requester),
@@ -278,6 +307,9 @@ describe("member publication authority", () => {
         accountId: "publication-owner",
       });
       await mergeCanonicalUserProfiles(linked.id, f.guestProfile);
+      if (change === "other sign-in") {
+        await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
+      }
       setOpenClawIdTunnelPrincipalLookup(() => ownerPrincipal);
       const captured = await createGitHubPublicationRequesterFixture({
         profileId: f.guestProfile,
@@ -291,14 +323,13 @@ describe("member publication authority", () => {
       });
       const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
       expect(decodeGitHubPublicationRequester(json)).toEqual(captured.requester.snapshot);
-      const restored = await restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      );
+      const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
       onTestFinished(restored.release);
       expect(captured.requester.assertCurrent).not.toThrow();
-      expect(restored.assertCurrent).not.toThrow();
+      expect(restored.requester.assertCurrent).not.toThrow();
       const claim = await holdWorkerTurn(f);
       const accepted = await f.coordinator.requestForSessionV2(
         f.request("recorded-source-publication", captured.requester),
@@ -313,9 +344,9 @@ describe("member publication authority", () => {
       expect(f.publishedTitles).toEqual(["recorded-source-publication"]);
     },
   );
-  it("uses a nonadministrator member's role instead of the restrictive profile default", async () => {
+  it("uses the assigned nonadministrator profile role despite a stale member role label", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");
-    const writer = { ...principal, role: "writer" };
+    const writer = { ...principal, role: "stale-role-label" };
     const next = structuredClone(f.config);
     next.gateway!.roles!.definitions.writer = {
       scopes: ["operator.write"],
@@ -323,6 +354,7 @@ describe("member publication authority", () => {
       sessions: { others: "write" },
     };
     setRuntimeConfigSnapshot(next);
+    await setCanonicalUserProfileRole(f.guestProfile, "writer");
     setOpenClawIdTunnelPrincipalLookup(() => writer);
     const captured = await createGitHubPublicationRequesterFixture({
       profileId: f.guestProfile,
@@ -332,16 +364,75 @@ describe("member publication authority", () => {
     });
     expect(captured.requester.snapshot.grant).toBeNull();
     expect(captured.requester.assertCurrent).not.toThrow();
-    const restored = await restoreGitHubPublicationRequester(
-      encodeGitHubPublicationRequester(captured.requester.snapshot),
-      f.guestSource.session,
-      f.guestSource.context.getCommittedRuntimeConfig,
+    const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+      stored: encodeGitHubPublicationRequester(captured.requester.snapshot),
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
+    onTestFinished(restored.release);
+    expect(restored.requester.assertCurrent).not.toThrow();
+  });
+  it("captures a v2 owner on its live browser channel and stores the v2 authority", async () => {
+    const f = await createRequesterPublicationFixture(checkpoint, "repository");
+    await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
+    const authority = Object.freeze({
+      v: 2 as const,
+      clawId: "publication-claw",
+      generation: "g1",
+      grantId: "owner-grant",
+    });
+    const v2Owner: OpenClawIdTunnelPrincipal = Object.freeze({
+      kind: "owner",
+      peerKey: `iroh:${"ef".repeat(32)}`,
+      authority,
+    });
+    let connected = true;
+    guardBrowserChannel(v2Owner, () => connected);
+    const captured = await createGitHubPublicationRequesterFixture({
+      profileId: f.guestProfile,
+      scopes: ["operator.admin"],
+      ...f.guestSource.session,
+      openclawIdPrincipal: v2Owner,
+    });
+    const live = expectDefined(captured.requester.snapshot.openclawIdPrincipal, "live owner");
+    expect(live).toBe(v2Owner);
+    expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(true);
+    const claim = await holdWorkerTurn(f);
+    const accepted = await f.coordinator.requestForSessionV2(
+      f.request("v2-owner-publication", captured.requester),
+    );
+    expect(accepted.status).toBe("requested");
+    connected = false;
+    expect(isOpenClawIdTunnelPrincipalCurrent(live)).toBe(false);
+    const json = encodeGitHubPublicationRequester(captured.requester.snapshot);
+    expect(decodeGitHubPublicationRequester(json)?.openclawIdPrincipal).toEqual(v2Owner);
+    const recover = (owner: ScheduledOwnerLookup) => {
+      setOpenClawIdTunnelPrincipalLookup(() => undefined, undefined, owner);
+      return admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      });
+    };
+    await f.placements.releaseTurn(claim);
+    const restarted = f.restart();
+    await expect(recover(() => null)).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
+    await expect(restarted.resumeSessionRequests()).rejects.toBeInstanceOf(AggregateError);
+    expect(await restarted.readAsync(accepted.requestId)).toMatchObject({ status: "requested" });
+    expect(f.externalWrites).toEqual([]);
+    const restored = await recover((peerKey) =>
+      peerKey === v2Owner.peerKey ? { ...authority } : undefined,
     );
     onTestFinished(restored.release);
-    expect(restored.assertCurrent).not.toThrow();
+    expect(restored.requester.snapshot.openclawIdPrincipal).toEqual(v2Owner);
+    await restarted.resumeSessionRequests();
+    expect(await restarted.readAsync(accepted.requestId)).toMatchObject({ status: "published" });
+    expect(f.publishedTitles).toEqual(["v2-owner-publication"]);
+    await expect(recover(() => ({ ...authority, generation: "g2" }))).rejects.toBeInstanceOf(
+      GitHubPublicationRequesterUnavailableError,
+    );
   });
   it("waits for membership hydration rather than permanently revoking a valid requester", async () => {
     const f = await createRequesterPublicationFixture(checkpoint, "repository");
+    await setCanonicalUserProfileRole(f.guestProfile, "maintainer");
     setOpenClawIdTunnelPrincipalLookup(() => principal);
     const captured = await createGitHubPublicationRequesterFixture({
       profileId: f.guestProfile,
@@ -362,19 +453,17 @@ describe("member publication authority", () => {
       },
     );
     await expect(
-      restoreGitHubPublicationRequester(
-        json,
-        f.guestSource.session,
-        f.guestSource.context.getCommittedRuntimeConfig,
-      ),
+      admitGitHubPublicationRequester(f.guestSource.session, {
+        stored: json,
+        getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+      }),
     ).rejects.toBeInstanceOf(GitHubPublicationRecoveryPendingError);
     unavailable = false;
-    const restored = await restoreGitHubPublicationRequester(
-      json,
-      f.guestSource.session,
-      f.guestSource.context.getCommittedRuntimeConfig,
-    );
+    const restored = await admitGitHubPublicationRequester(f.guestSource.session, {
+      stored: json,
+      getCommittedRuntimeConfig: f.guestSource.context.getCommittedRuntimeConfig,
+    });
     onTestFinished(restored.release);
-    expect(restored.assertCurrent).not.toThrow();
+    expect(restored.requester.assertCurrent).not.toThrow();
   });
 });

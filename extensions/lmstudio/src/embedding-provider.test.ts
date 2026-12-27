@@ -1,7 +1,3 @@
-// LM Studio embedding provider tests cover preload context-length precedence.
-// Memory-core owns fallback selection and strips the primary endpoint and
-// credentials. The memory adapter passes `fallback: "none"` to this private
-// factory, so do not test fallback activation by bypassing the adapter.
 import type { OpenClawConfig } from "openclaw/plugin-sdk/plugin-entry";
 import { capturePluginRegistration } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +8,7 @@ import { LmstudioModelLoadError } from "./models.fetch.js";
 const prepareLmstudioModelForInferenceMock = vi.hoisted(() =>
   vi.fn(async (_params?: { requestedContextLength?: number }) => ({
     modelKey: "text-embedding-nomic-embed-text-v1.5",
+    contextLength: _params?.requestedContextLength ?? 2048,
   })),
 );
 const fetchLmstudioModelsMock = vi.hoisted(() =>
@@ -144,10 +141,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
   });
 
   it("keeps each query-batch service lease until its request settles", async () => {
+    const discoveryRelease = vi.fn();
     const firstRelease = vi.fn();
     const secondRelease = vi.fn();
     const acquireLocalService = vi
       .fn()
+      .mockResolvedValueOnce({ release: discoveryRelease })
       .mockResolvedValueOnce({ release: firstRelease })
       .mockResolvedValueOnce({ release: secondRelease });
     const { promise: secondResult, resolve: resolveSecond } = Promise.withResolvers<number[]>();
@@ -180,6 +179,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       acquireLocalService,
     });
 
+    expect(acquireLocalService).toHaveBeenCalledOnce();
+    expect(discoveryRelease).toHaveBeenCalledOnce();
+    expect(fetchLmstudioModelsMock).toHaveBeenCalledOnce();
+    expect(prepareLmstudioModelForInferenceMock).not.toHaveBeenCalled();
+    acquireLocalService.mockClear();
+
     const pending = provider.embedBatch(["first", "second"], { inputType: "query" });
     await expect(pending).rejects.toThrow("first query failed");
 
@@ -194,6 +199,7 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
       expect.objectContaining({ providerId: "lmstudio", baseUrl: "http://localhost:1234/v1" }),
       undefined,
     );
+    expect(fetchLmstudioModelsMock).toHaveBeenCalledOnce();
     expect(firstRelease).toHaveBeenCalledOnce();
     expect(secondRelease).not.toHaveBeenCalled();
     expect(remoteEmbedBatch).not.toHaveBeenCalled();
@@ -255,7 +261,12 @@ describe("createLmstudioEmbeddingProvider preload context length", () => {
   it("retains the discovered canonical model when its preload subsequently fails", async () => {
     const requestedVariant = `${EMBEDDING_MODEL}@q4_k_m`;
     prepareLmstudioModelForInferenceMock.mockRejectedValueOnce(
-      new LmstudioModelLoadError(EMBEDDING_MODEL, undefined, new Error("fixture preload rejected")),
+      new LmstudioModelLoadError(
+        EMBEDDING_MODEL,
+        2048,
+        false,
+        new Error("fixture preload rejected"),
+      ),
     );
 
     const result = await requireEmbeddingAdapter().create({

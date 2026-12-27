@@ -2,6 +2,10 @@ import type { Transferable, WorkerOptions } from "node:worker_threads";
 import type { RetainedOperation } from "./retained-operation.js";
 import type { WorkerLifecycle, RetainedNativeWorker } from "./worker-lifecycle.js";
 import type { WorkerComputeCapacity } from "./worker-task-capacity.js";
+import type {
+  WorkerTaskPoolOptions,
+  WorkerTaskPoolOwnerOptions,
+} from "./worker-task-pool.types.js";
 
 export type WorkerRetirementReason =
   | "idle_timeout"
@@ -21,45 +25,62 @@ export type WorkerRetirementReason =
 
 export type ResourceOwningPool = {
   startCloseResources(key?: string): RetainedOperation<void>;
+  getAdmissionSnapshot(): { tasks: number; inputBytes: number };
 };
 
 export type WorkerTaskObservation = { started(): void; completed(): void };
 
-/** Host facts and resource owners are supplied once, before a pool admits work. */
+export type WorkerPoolMemoryBudget = {
+  readonly floor: number;
+  isCurrent(): boolean;
+  admitGrowth(): boolean;
+  releaseGrowth(count: number): void;
+  reservePointReadFloor(): void;
+  waitStarted(): void;
+  waitFinished(elapsedMs: number): void;
+};
+
 export type WorkerTaskHost = {
-  /** Prepared host policy takes precedence over legacy caller sizing. */
   maxWorkers?: number;
-  /** Internal served workers acknowledge initialization; arbitrary SDK Workers do not. */
+  createMemoryBudget?(
+    pool: object,
+    url: URL,
+    maxWorkers: number,
+  ): WorkerPoolMemoryBudget | undefined;
   requiresReady?: true;
+  isSharedWorker?(worker: WorkerLifecycle): boolean;
+  sharedReader?(worker: WorkerLifecycle): RetainedNativeWorker | undefined;
+  stoppedByCoTenant?(worker: WorkerLifecycle): boolean;
   createWorker(
     url: URL,
     options: Omit<WorkerOptions, "eval">,
   ): { worker: WorkerLifecycle; native?: RetainedNativeWorker };
-  /** Coalesce only service owners known to be shared within this captured pass. */
   serviceNativeWorkers(workers: readonly RetainedNativeWorker[]): void;
   prepareResources(): Promise<unknown>;
   releaseTemporaryDirectory(directory: string): Promise<void>;
   captureTaskContext(worker: WorkerLifecycle): unknown;
   taskContextTransferList?(context: unknown): readonly Transferable[];
   createTaskObserver?(url: URL): (operation?: string) => WorkerTaskObservation;
-  /** Return only bounded, privacy-safe labels; never retain or serialize task input. */
   describeTask?(url: URL, input: unknown, operation?: string): string;
   receiveMessage(worker: WorkerLifecycle, message: unknown): boolean;
   observeResourceReply?(this: void): void;
-  /** Capture diagnostics before construction detaches from the task's async context. */
   captureWorkerStartObserver?(url: URL): (() => void) | undefined;
-  workerStarted(worker: WorkerLifecycle, pool: object): void;
+  workerStarted(
+    worker: WorkerLifecycle,
+    pool: object,
+    maxWorkers: number,
+    options: Pick<WorkerTaskPoolOptions<unknown>, "idleTimeoutMs" | "burstIdleTimeoutMs">,
+    owner: Pick<WorkerTaskPoolOwnerOptions, "retainOneIdleWorker" | "stalledTasks">,
+  ): void;
   workerRetiring(worker: WorkerLifecycle, reason: WorkerRetirementReason): void;
-  /** Join host effects accepted by this worker before releasing its execution capacity. */
   workerStopped?(worker: WorkerLifecycle): void | Promise<void>;
-  /** Best-effort telemetry before native stop; the host bounds waiting, including synchronous service. */
   flushWorkerDiagnostics?(
     worker: WorkerLifecycle,
     reason: WorkerRetirementReason,
   ): RetainedOperation<void> | undefined;
   computeCapacity: WorkerComputeCapacity;
   pools: {
-    register<T extends ResourceOwningPool>(pool: T): T;
+    register<T extends ResourceOwningPool>(pool: T, url: URL): T;
     close(
       pool: ResourceOwningPool,
       closures: readonly Promise<void>[],
@@ -68,7 +89,6 @@ export type WorkerTaskHost = {
   };
 };
 
-/** Capture before callbacks so nested servicing advances a fresh set of owners. */
 export function serviceNativeWorkerPass(
   host: Pick<WorkerTaskHost, "serviceNativeWorkers">,
   slots: Iterable<{ native?: RetainedNativeWorker }>,

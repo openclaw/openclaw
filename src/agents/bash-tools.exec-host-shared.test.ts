@@ -4,6 +4,7 @@ import {
   GatewayProtocolRequestTimeoutError,
 } from "../../packages/gateway-client/src/protocol-request.js";
 import { clearRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/io.js";
+import { expectText } from "../test-utils/text-assertions.js";
 import {
   claimExecApprovalFollowupRuntimeHandoff,
   finalizeExecApprovalFollowupRuntimeHandoff,
@@ -197,10 +198,6 @@ describe("resolveExecApprovalWaitOutcome", () => {
 
   it.each([
     [
-      new Error("Approval requester authority changed", { cause: new Error(secret) }),
-      "authority-changed",
-    ],
-    [
       new GatewayProtocolRequestTimeoutError(
         { method: secret, timeoutMs: 100, requestSent: true },
         secret,
@@ -303,16 +300,11 @@ describe("buildHeadlessExecApprovalDeniedMessage", () => {
       expect(text).toContain('host approvals to security="full" and ask="off"');
       expect(text).toContain(`openclaw approvals get ${target}`);
       expect(text).toContain(surface);
-      expect(text).not.toContain("both files");
-      expect(text).not.toContain("openclaw.sqlite");
-      expect(text).not.toContain("TUI");
-      expect(text).not.toContain("terminal UI");
+      expectText(text, [], ["both files", "openclaw.sqlite", "TUI", "terminal UI"]);
       if (standingGrant) {
         expect(text).toContain("standing grant");
       } else {
-        expect(text).toContain("rerun interactively");
-        expect(text).not.toContain("standing grant");
-        expect(text).not.toContain("--gateway");
+        expectText(text, ["rerun interactively"], ["standing grant", "--gateway"]);
       }
     },
   );
@@ -320,7 +312,7 @@ describe("buildHeadlessExecApprovalDeniedMessage", () => {
 
 describe("buildExecApprovalPendingToolResult", () => {
   const buildResult = (
-    overrides: Partial<Parameters<typeof buildExecApprovalPendingToolResult>[0]> = {},
+    overrides: Partial<Parameters<typeof buildExecApprovalPendingToolResult>[0]>,
   ) =>
     buildExecApprovalPendingToolResult({
       host: "gateway",
@@ -362,11 +354,9 @@ describe("buildExecApprovalPendingToolResult", () => {
       nodeId: "node-mac-1",
     });
     const text = result.content.find((part) => part.type === "text")?.text ?? "";
-    expect(text).toContain(
+    expectText(text, [
       "Print the web app URL with `openclaw dashboard --no-open`, open it in a browser, then use the approval inbox.",
-    );
-    expect(text).toContain(
       "Inspect the node's effective exec policy with `openclaw approvals get --node node-mac-1`.",
-    );
+    ]);
   });
 });

@@ -16,10 +16,10 @@ import {
 } from "./session-store-read-candidates.js";
 import { prepareSessionStoreCandidatesInWorker } from "./session-transcript-worker-resources.js";
 
-/** Prepare the original candidate identities before binding the selected physical database. */
 export async function captureSessionStoreReadTarget(
   scope: SessionAccessScope,
   changedMessage: string,
+  pointRead?: true,
 ) {
   const logical = resolveSqliteScope({ ...scope, storePath: undefined });
   const storePath =
@@ -31,7 +31,7 @@ export async function captureSessionStoreReadTarget(
   const prepared = admitted?.canonicalPath === storePath ? admitted : undefined;
   const candidates = prepared
     ? []
-    : (await prepareSessionStoreCandidatesInWorker({ storePath })).candidates;
+    : (await prepareSessionStoreCandidatesInWorker({ storePath }, pointRead)).candidates;
   const identities = captureSessionStoreCandidateIdentities(candidates);
   const nativeCandidates = candidates.map((candidate) => ({
     path: candidate.path,
@@ -45,15 +45,18 @@ export async function captureSessionStoreReadTarget(
         path: resolveOpenClawAgentSqlitePath(toDatabaseOptions(resolved)),
       };
       const validateRead = (sources: readonly { path: string; identity: DatabasePathIdentity }[]) =>
-        prepareSessionStoreCandidatesInWorker({
-          validate: {
-            readCustody: prepared
-              ? []
-              : [{ sourcePath: options.path, candidates: nativeCandidates }],
-            candidates: [],
-            sources,
+        prepareSessionStoreCandidatesInWorker(
+          {
+            validate: {
+              readCustody: prepared
+                ? []
+                : [{ sourcePath: options.path, candidates: nativeCandidates }],
+              candidates: [],
+              sources,
+            },
           },
-        });
+          pointRead,
+        );
       const selected = prepared ? undefined : await validateRead([]);
       const selectedPath =
         selected && "readPaths" in selected ? selected.readPaths?.[0] : undefined;
@@ -108,7 +111,6 @@ export async function captureSessionStoreReadTarget(
         },
         assertCurrent: () => {
           assertReadCurrent();
-          // Privileged consumers retain direct identity checks before write admission.
           if (prepared) {
             assertExistingDatabaseIdentity(options.path, identity.key, identity.birthtime);
           }

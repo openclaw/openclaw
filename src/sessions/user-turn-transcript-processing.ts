@@ -1,23 +1,25 @@
 import type { Result } from "@openclaw/normalization-core/result";
+import { isGatewayRestartUnavailableError } from "../../packages/gateway-protocol/src/restart-unavailable.js";
 import type { AgentRunTerminalOutcome } from "../agents/agent-run-terminal-outcome.types.js";
 import {
+  isAgentRunResetAbortReason,
   isUserInitiatedAgentRunAbortReason,
+  readAgentRunAbortCause,
   resolveAgentRunErrorLifecycleFields,
 } from "../agents/run-termination.js";
 import type { SessionPendingInputEndCause } from "../config/sessions/session-pending-input-end-cause.types.js";
 import type { SessionPendingInputReceipt } from "../config/sessions/session-pending-input-receipt.types.js";
+import { OperatorRefusalError } from "../gateway/operator-refusal.js";
 import {
   isOperatorAuthorityUnavailable,
   readOperatorAuthorityFailure,
+  SessionAccessRefusedError,
+  WorkTurnedOffError,
 } from "../infra/operator-authority-error.js";
-import {
-  GatewayDispatchUnavailableError,
-  GatewayOperatorRecoveryAuthorizationError,
-} from "../infra/restart-recovery-errors.js";
+import { GatewayDispatchUnavailableError } from "../infra/restart-recovery-errors.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import type { UserTurnTranscriptRecorder } from "./user-turn-transcript.types.js";
 
-/** Adapt the released synchronous callback only when no async companion is provided. */
 export async function completeUserTurnProcessing(
   recorder: UserTurnTranscriptRecorder | undefined,
   outcome: AgentRunTerminalOutcome,
@@ -35,30 +37,37 @@ export async function completeUserTurnProcessing(
   }
   return undefined;
 }
-/** Explicit terminal causes win; undefined leaves a transient outage queued. */
+const isAccessRefusal = (failure: unknown) =>
+  failure instanceof OperatorRefusalError ||
+  failure instanceof SessionAccessRefusedError ||
+  Boolean(readOperatorAuthorityFailure(failure));
+
 export function resolvePendingInputEndCause(
   signal?: AbortSignal,
   failure?: unknown,
   defaultEndCause: SessionPendingInputEndCause = "failed",
+  awaitingChatAdmission = false,
 ): SessionPendingInputEndCause | undefined {
   const reason = resolveAgentRunErrorLifecycleFields(failure, signal).stopReason;
-  if (isUserInitiatedAgentRunAbortReason(signal?.aborted ? signal.reason : failure)) {
+  const abort = signal?.aborted ? signal.reason : failure;
+  if (isUserInitiatedAgentRunAbortReason(abort)) {
     return "user-stop";
   }
   if (defaultEndCause === "delete" || defaultEndCause === "user-stop") {
     return defaultEndCause;
   }
-  if (
-    reason === "auth-revoked" ||
-    failure instanceof GatewayOperatorRecoveryAuthorizationError ||
-    readOperatorAuthorityFailure(failure)
-  ) {
+  if (reason === "auth-revoked" || isAccessRefusal(failure)) {
     return "revoked";
   }
-  if (reason === "superseded") {
+  if (failure instanceof WorkTurnedOffError) {
+    return "policy-refused";
+  }
+  if (reason === "superseded" || isAgentRunResetAbortReason(abort)) {
     return "reset";
   }
   if (
+    (awaitingChatAdmission &&
+      (reason === "restart" || isGatewayRestartUnavailableError(failure))) ||
     isOperatorAuthorityUnavailable(failure) ||
     (failure instanceof GatewayDispatchUnavailableError && failure.retryable)
   ) {
@@ -67,7 +76,16 @@ export function resolvePendingInputEndCause(
   return reason === "restart" ? "restart-unrecoverable" : defaultEndCause;
 }
 
-/** Accepted outages relinquish custody; pre-acceptance failures settle terminally. */
+export function resolveStoppedResultEndCause(reason: unknown): "revoked" | "user-stop" | undefined {
+  const cause = readAgentRunAbortCause(reason);
+  if (cause === "authority-revoked" || isAccessRefusal(reason)) {
+    return "revoked";
+  }
+  return cause === "user-stop" || cause === "rpc" || cause === "stop" || cause === "external_signal"
+    ? "user-stop"
+    : undefined;
+}
+
 export async function settleUserTurnPendingInput(
   recorder: UserTurnTranscriptRecorder | undefined,
   signal?: AbortSignal,
@@ -75,14 +93,14 @@ export async function settleUserTurnPendingInput(
   deleted = false,
   disposition: "cancelled" | "interrupted" = "cancelled",
   accepted = false,
-  explicitStop?: "user-stop",
+  explicitStop?: "revoked" | "user-stop",
 ): Promise<void> {
   const consumed = recorder?.isPendingInputConsumed?.();
   const endCause = consumed
     ? undefined
     : resolvePendingInputEndCause(signal, failure, deleted ? "delete" : explicitStop);
   try {
-    if (!consumed && endCause === undefined && accepted) {
+    if (!consumed && accepted && (endCause === undefined || endCause === "restart-unrecoverable")) {
       recorder?.relinquishPendingInput?.();
     } else if (consumed) {
       recorder?.releasePendingInput?.();
@@ -94,7 +112,6 @@ export async function settleUserTurnPendingInput(
   }
 }
 
-/** The recorder owns one completion attempt, including its failure and native settlement. */
 export function createUserTurnProcessingCompletion(
   readPendingInput: () => SessionPendingInputReceipt | undefined,
   sources: readonly UserTurnTranscriptRecorder[] | undefined,

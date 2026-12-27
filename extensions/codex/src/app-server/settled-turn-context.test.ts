@@ -175,8 +175,6 @@ it("captures source selection and the exact settled branch", async () => {
 });
 
 it("captures a turn whose internal prompt was never mirrored, anchored at its first tool call", async () => {
-  // A stranded-reply retry suppresses its system prompt and carries no recorder, so the
-  // transcript holds no `turn-2:prompt` row; the turn's evidence starts at its tool call.
   const prior = [
     user("Send the update to Alice.", "turn-1:prompt"),
     message(
@@ -218,6 +216,23 @@ it("still rejects a suppressed-prompt turn whose evidence carries a prompt row",
     warn.mockRestore();
   }
 });
+
+it.each([{ sizes: [65536] }, { sizes: [65537] }, { sizes: [32768, 32768] }])(
+  "keeps current tool output in the finalization context for $sizes bytes",
+  async ({ sizes }) => {
+    const turn = settledTurn();
+    const content = sizes.map((size) => ({ type: "text", text: "x".repeat(size) }));
+    turn[2] = message(
+      { role: "toolResult", toolCallId: "call-2", toolName: "message", content },
+      "turn-2:tool:call-2:result",
+    );
+    const context = await captureContext(turn);
+    expect(context?.data?.at(-1)).toMatchObject({
+      type: "function_call_output",
+      output: content.map((part) => part.text).join("\n"),
+    });
+  },
+);
 
 it.each([
   { budget: "items", overflow: 1 },

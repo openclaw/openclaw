@@ -61,13 +61,6 @@ function unfinishedProgressStep(steps: readonly ProgressCardStep[]): ProgressCar
   );
 }
 
-function isProgressCardStaleForRun(card: ProgressCard, startedAt?: number): boolean {
-  const runStart = asDateTimestampMs(startedAt);
-  const cardUpdate = asDateTimestampMs(card.updatedAt);
-  return runStart !== undefined && cardUpdate !== undefined && cardUpdate < runStart;
-}
-
-/** A session outcome only describes a plan written during that same run. */
 function progressCardRunOutcome(
   card: ProgressCard | null | undefined,
   sessionStatus?: SessionRunStatus,
@@ -96,7 +89,6 @@ export function progressCardHeadsUp(
   hasActiveSubagentRun = false,
   endedAt?: number,
 ): ProgressCardHeadsUp | null {
-  const staleForRun = card ? isProgressCardStaleForRun(card, startedAt) : false;
   if (!hasActiveSubagentRun && progressCardRunOutcome(card, sessionStatus, startedAt, endedAt)) {
     return null;
   }
@@ -110,7 +102,8 @@ export function progressCardHeadsUp(
   }
   const status =
     step.status === "in_progress" &&
-    (staleForRun || (!hasActiveSubagentRun && (!hasActiveRun || sessionStatus === "done")))
+    !hasActiveSubagentRun &&
+    (!hasActiveRun || sessionStatus === "queued")
       ? "paused"
       : step.status;
   return { ...counts, status, step: step.step };
@@ -126,7 +119,6 @@ function parseProgressMarkup(sanitizedHtml: string) {
   return { template, bars: template.content.querySelectorAll("progress") };
 }
 
-/** Compact previews share the full note parser but omit progress-bar fallback text. */
 export function progressCardNoteSummary(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
   for (const bar of bars) {
@@ -135,7 +127,6 @@ export function progressCardNoteSummary(sanitizedHtml: string): string {
   return template.content.textContent?.replace(/\s+/gu, " ").trim() ?? "";
 }
 
-/** Commentary-only surfaces keep the note copy and drop its progress bars. */
 export function removeProgressBars(sanitizedHtml: string): string {
   const { template, bars } = parseProgressMarkup(sanitizedHtml);
   for (const bar of bars) {
@@ -163,22 +154,13 @@ export function progressCardPresentation(
         total: String(counts.total),
       })
     : t("sessionProgressCard.noteLabel");
-  const validStartedAt = asDateTimestampMs(startedAt);
   const validEndedAt = asDateTimestampMs(endedAt);
   const validUpdatedAt = asDateTimestampMs(card.updatedAt);
   const runOutcome = progressCardRunOutcome(card, sessionStatus, startedAt, endedAt);
-  // A refreshed snapshot written after a run ended belongs to the new status
-  // check, not that run’s old completion time or outcome.
-  // A later run does not own durable progress last updated before it starts.
-  // Queued runs can retain the previous run's timestamps, but do not own its progress.
   const hasCurrentRunActivity =
     runtime?.connected !== false &&
     runtime?.known !== false &&
-    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "done")) &&
-    !isProgressCardStaleForRun(card, startedAt) &&
-    (validUpdatedAt === undefined ||
-      (sessionStatus !== "queued" &&
-        (validStartedAt !== undefined || sessionStatus === undefined)));
+    (runtime?.hasActiveSubagentRun === true || (hasActiveRun && sessionStatus !== "queued"));
   const terminalTimestamp =
     runOutcome &&
     !runtime?.hasActiveSubagentRun &&

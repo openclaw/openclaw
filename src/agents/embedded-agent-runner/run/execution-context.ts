@@ -1,13 +1,14 @@
 import type { TranscriptLease } from "../../../config/sessions/transcript-lease.js";
 import type { ContextEngine } from "../../../context-engine/types.js";
 import type { getGlobalHookRunner } from "../../../plugins/hook-runner-global.js";
+import type { ProjectMemoryBudget } from "../../../plugins/project-memory-budget.js";
 import type { createStageTimingTracker } from "../../../shared/stage-timing.js";
 import type { PreparedModelRuntimeSnapshot } from "../../prepared-model-runtime.js";
 import type { SessionSuspensionParams } from "../../session-suspension.js";
 import type { ToolOutcomeObserver } from "../../tool-outcome-observation.js";
 import type { resolveRunWorkspaceDir } from "../../workspace-run.js";
 import type { EmbeddedRunReplayState } from "../replay-state.js";
-import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
+import type { RunEmbeddedAgentParamsWithSessionFile, SummaryFallback } from "./internal-params.js";
 import type { createEmbeddedRunLaneController } from "./lane-controller.js";
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { createEmbeddedRunProgressController } from "./progress-controller.js";
@@ -19,7 +20,7 @@ import type { EmbeddedRunAttemptParams } from "./types.js";
 
 export type PreparedEmbeddedRunInput = {
   modelCallSequence?: { value: number };
-  /** Retain lazy-writer cleanup with this prepared runtime after its logical result. */
+  projectMemoryBudget?: ProjectMemoryBudget;
   onInitialWriterPrepared: (resource: AsyncDisposable) => void;
   preReplyGeneration?: TranscriptLease;
   runParams: RunEmbeddedAgentParamsWithSessionFile;
@@ -63,4 +64,5 @@ export type PreparedEmbeddedAttemptDispatchInput = {
   isTurnTainted: () => boolean;
   allocateToolOutcomeOrdinal: NonNullable<EmbeddedRunAttemptParams["allocateToolOutcomeOrdinal"]>;
   permissionChange?: EmbeddedRunAttemptParams["permissionChange"];
+  summaryFallback?: SummaryFallback | undefined;
 };

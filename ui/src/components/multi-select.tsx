@@ -16,10 +16,8 @@ import "../styles/multi-select.css";
 
 type MultiSelectProps = {
   options: readonly ModelPickerOption[];
-  /** Current values in display order. Controlled: the host owns them. */
   value: readonly string[];
   isExcluded: (value: string) => boolean;
-  /** The caller owns value identity; search remains case-insensitive. */
   getValueKey: (value: string) => string;
   placeholder: string;
   accessibleLabel: string;
@@ -196,7 +194,6 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
       event.preventDefault();
       openMenu();
     } else {
-      // The shared menu machine owns navigation while the text input keeps focus.
       menu.keydown(event);
     }
   };
@@ -234,6 +231,11 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
                   class="chip-remove"
                   aria-label={t("common.multiSelect.remove", { value: chipLabel() })}
                   disabled={props.disabled}
+                  onPointerDown={(event) => {
+                    if (event.button === 0) {
+                      event.preventDefault();
+                    }
+                  }}
                   onClick={() => removeAt(index())}
                 >
                   <Icon name="x" />
@@ -280,41 +282,43 @@ export function MultiSelect(initial: Partial<MultiSelectProps> & { class?: strin
         aria-label={label()}
       >
         <MenuNavigationError binding={menu} />
-        <For each={rows()}>
-          {(row) => {
-            const itemRef = menu.itemRef();
-            return (
-              <div
-                {...menu.item(row.value, row.disabled)}
-                ref={itemRef}
-                class="multi-select__option"
-                role="option"
-                aria-selected={menu.highlightedValue() === row.value ? "true" : "false"}
-                aria-disabled={row.disabled ? "true" : "false"}
-                data-value={row.value}
-                data-custom={row.custom ? "" : undefined}
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={() => select(row.value)}
-              >
-                <Show when={row.provider}>
-                  {(provider) => (
-                    <ModelProviderIcon provider={provider()} class="multi-select__option-icon" />
-                  )}
-                </Show>
-                <span class="picker-select__copy">
-                  <span class="picker-select__label">
-                    {row.custom
-                      ? t("common.multiSelect.addCustom", { value: row.value })
-                      : row.label}
-                  </span>
-                  <Show when={row.description}>
-                    <span class="picker-select__description">{row.description}</span>
+        <div {...menu.list()} class="oc-menu__list">
+          <For each={rows()} keyed={(row) => row.value}>
+            {(row) => {
+              const itemRef = menu.itemRef();
+              return (
+                <div
+                  {...menu.item(row().value, row().disabled)}
+                  ref={itemRef}
+                  class="multi-select__option"
+                  role="option"
+                  aria-selected={menu.highlightedValue() === row().value ? "true" : "false"}
+                  aria-disabled={row().disabled ? "true" : "false"}
+                  data-value={row().value}
+                  data-custom={row().custom ? "" : undefined}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => select(row().value)}
+                >
+                  <Show when={row().provider}>
+                    {(provider) => (
+                      <ModelProviderIcon provider={provider()} class="multi-select__option-icon" />
+                    )}
                   </Show>
-                </span>
-              </div>
-            );
-          }}
-        </For>
+                  <span class="picker-select__copy">
+                    <span class="picker-select__label">
+                      {row().custom
+                        ? t("common.multiSelect.addCustom", { value: row().value })
+                        : row().label}
+                    </span>
+                    <Show when={row().description}>
+                      <span class="picker-select__description">{row().description}</span>
+                    </Show>
+                  </span>
+                </div>
+              );
+            }}
+          </For>
+        </div>
         <Show when={rows().length === 0}>
           <div class="multi-select__empty">{t("common.multiSelect.noMatches")}</div>
         </Show>

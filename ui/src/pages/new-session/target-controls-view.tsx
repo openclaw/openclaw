@@ -5,7 +5,6 @@ import type { PopoverHandle } from "../../components/solid/popover.tsx";
 import { registerNewSessionSetupEnglish } from "../../i18n/locales/en-new-session-setup.ts";
 import { normalizeAgentTargetLabel } from "../../lib/agents/display.ts";
 import { t } from "../../lib/reactive/i18n.ts";
-import { liveValue } from "../../lib/reactive/live-value.ts";
 import { normalizeAgentId } from "../../lib/sessions/session-key.ts";
 import * as catalog from "./catalog-target.ts";
 import { CheckoutChip } from "./checkout-chip.tsx";
@@ -14,7 +13,7 @@ import "../../components/agent-select-registration.ts";
 import { resolveProjectChip } from "./project-chip.ts";
 import { ProjectChip } from "./project-chip.tsx";
 import type { AgentSelectOptions, NewSessionPlaceControlsOptions } from "./target-controls.ts";
-import { NewSessionTerminalHost } from "./terminal-start-view.tsx";
+import { NewSessionTerminalHostChip } from "./terminal-start-view.tsx";
 import { draftWhereChipParams, resolveWhereChip } from "./where-chip.ts";
 import { WhereChip } from "./where-chip.tsx";
 
@@ -42,12 +41,14 @@ export function AgentSelect(props: {
   params: AgentSelectOptions;
   ref?: (node: HTMLSpanElement) => void;
   focusTargetsRef?: AgentSelectElement["focusTargetsRef"];
+  interactionRef?: AgentSelectElement["interactionRef"];
 }) {
   return (
     <span class="new-session-page__select new-session-page__select--agent" ref={props.ref}>
       <openclaw-agent-select
         ref={(element) => {
           element.focusTargetsRef = props.focusTargetsRef;
+          element.interactionRef = props.interactionRef;
         }}
         prop:variant={props.params.variant ?? "compact"}
         prop:identityTargetsRef={props.params.identityTargetsRef}
@@ -122,39 +123,35 @@ export function NewSessionPlaceControls(props: {
   ref?: (elements: () => readonly HTMLElement[]) => void;
 }) {
   let required: HTMLSpanElement | undefined;
-  let terminal: HTMLElement | undefined;
+  let terminalStatus: HTMLElement | undefined;
   let where: PopoverHandle | undefined;
   let workspace: HTMLDivElement | undefined;
-  let deviceFolder: HTMLLabelElement | undefined;
   onSettled(() => {
     props.ref?.(() =>
       [
         required,
-        terminal,
+        terminalStatus,
         where?.overlay.trigger?.parentElement ?? undefined,
         where?.overlay.surface,
         workspace,
-        deviceFolder,
       ].filter((element): element is HTMLElement => element?.isConnected === true),
     );
   });
-  const folderValue = liveValue(() => props.params.place.folder);
-  const deviceFolderValue = liveValue(() => props.params.place.deviceFolder?.path ?? "");
   const view = createMemo(() => {
     const { context, data, gateway, place } = props.params;
     const browser = place.browser;
     const nativeTerminal = catalog.isTarget(data);
     const cloudProfiles = nativeTerminal ? [] : gateway.cloudProfiles;
-    const projects = nativeTerminal ? [] : browser.projects;
     const workspacePath = place.workspacePath();
-    const recents = nativeTerminal
-      ? []
-      : browser.resolveProjectRecents({
-          sessions: context?.sessions.state.result?.sessions ?? [],
-          workspace: workspacePath,
-          workspaceRoots: place.knownWorkspaceRoots(),
-          isAdmin: place.isAdmin(),
-        });
+    const recents =
+      nativeTerminal || browser.projectQuery.trim()
+        ? []
+        : browser.resolveProjectRecents({
+            sessions: context?.sessions.state.result?.sessions ?? [],
+            workspace: workspacePath,
+            workspaceRoots: place.knownWorkspaceRoots(),
+            isAdmin: place.isAdmin(),
+          });
     const whereState = resolveWhereChip(draftWhereChipParams(place, gateway, cloudProfiles));
     const agentRoster = context?.agents.state;
     const projectLabelPending = Boolean(
@@ -170,9 +167,8 @@ export function NewSessionPlaceControls(props: {
     const projectState = resolveProjectChip({
       folder: place.deviceFolder?.path ?? place.folder,
       workspace: workspacePath,
-      projectId: browser.projectId,
+      selectedProject: nativeTerminal ? undefined : browser.listedProject,
       selectedRemoteProject: browser.remoteProject,
-      projects,
       recents,
       projectQuery: browser.projectQuery,
       freshWorkspace: place.freshWorkspace,
@@ -183,8 +179,6 @@ export function NewSessionPlaceControls(props: {
       whereState,
       projectState,
       projectLabelPending,
-      // The mobile tray stacks above the composer. Reserve the possible
-      // checkout row while the default workspace's Git status is still unknown.
       checkoutPending:
         projectLabelPending && !nativeTerminal && !place.hostedEnvironment && place.canWrite(),
     };
@@ -201,15 +195,13 @@ export function NewSessionPlaceControls(props: {
       ) : (
         <>
           {view().nativeTerminal ? (
-            <NewSessionTerminalHost
-              ref={(element) => {
-                terminal = element;
+            <NewSessionTerminalHostChip
+              params={props.params}
+              statusRef={(element) => {
+                terminalStatus = element;
               }}
-              params={{
-                hosts: props.params.data?.terminalHosts,
-                hostId: props.params.place.terminalHostId,
-                submitting: props.params.submitting,
-                onSelect: (hostId) => props.params.place.selectTerminalHost(hostId),
+              ref={(handle) => {
+                where = handle;
               }}
             />
           ) : (
@@ -234,16 +226,6 @@ export function NewSessionPlaceControls(props: {
               >
                 {t("newSession.hostedWorkspace")}
               </span>
-            ) : view().nativeTerminal && props.params.place.terminalOnNode ? (
-              <label class="new-session-page__select new-session-page__menu-field">
-                <span>{t("newSession.terminalNodeFolder")}</span>
-                <input
-                  aria-label={t("newSession.terminalNodeFolder")}
-                  ref={folderValue}
-                  disabled={props.params.submitting}
-                  onInput={(event) => props.params.place.applyFolder(event.currentTarget.value)}
-                />
-              </label>
             ) : (
               <ProjectChip
                 params={props.params}
@@ -262,29 +244,6 @@ export function NewSessionPlaceControls(props: {
               )
             ) : undefined}
           </div>
-          {props.params.place.deviceFolder ? (
-            <label
-              class="new-session-page__select new-session-page__menu-field new-session-page__device-folder"
-              ref={(element) => {
-                deviceFolder = element;
-              }}
-            >
-              <span>{t("newSession.deviceFolderPath")}</span>
-              <input
-                aria-label={t("newSession.deviceFolderPath")}
-                placeholder={t("newSession.deviceFolderPathPlaceholder")}
-                ref={deviceFolderValue}
-                disabled={props.params.submitting || props.params.pendingPlacement}
-                onInput={(event) =>
-                  props.params.place.setDeviceFolderPath(event.currentTarget.value)
-                }
-              />
-              <span class="muted">
-                {props.params.place.deviceFolderRuntimeUnsupportedReason ??
-                  t("newSession.deviceFolderDescription")}
-              </span>
-            </label>
-          ) : undefined}
         </>
       )}{" "}
     </>

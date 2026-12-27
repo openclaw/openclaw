@@ -1,6 +1,5 @@
 import fs from "node:fs";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
 import { hasErrnoCode } from "../infra/errno.js";
 import { isPathInside } from "../infra/path-guards.js";
 import { getPluginCache } from "./plugin-cache.js";
@@ -8,10 +7,10 @@ import type { PluginCache } from "./plugin-cache.types.js";
 import {
   nativeAdmissionStateFor,
   queuePluginNativeAdmissionPublication,
-  releaseReplacedNamespaces,
   retainNativePath,
   snapshotOwners,
   startNativeAdmissionPublication,
+  updatePluginNativeAdmissionReceipt,
 } from "./plugin-native-admission-state.js";
 import {
   assertPluginNativeNamespaceHost,
@@ -24,6 +23,8 @@ import {
   pluginNativeNamespaceIsCurrent,
   pluginNativeNamespaceMemberPath,
   pluginNativeNamespaceMemberRelativePath,
+  refreshPluginNativeMemberIdentity,
+  writablePluginNativeMember,
 } from "./plugin-native-namespace.js";
 import {
   admitPluginNativeRecoveryReference,
@@ -62,7 +63,6 @@ export type PluginNativeRecovery = {
   dispose(): void;
   disposeAsync(): Promise<void>;
 };
-/** Native roots cross a worker boundary as independently owned leases, never cache authority. */
 export type PluginNativeRecoverySnapshot = {
   receipt: NativeReceipt;
   references: Map<string, PluginNativeArtifactFact>;
@@ -102,7 +102,6 @@ export function restorePluginNativeRecovery(
     snapshot.roots,
   );
 }
-// Recovery custody contains copied paths and native roots, never the retired registry or instance.
 function createNativeRecovery(
   receipt: NativeReceipt,
   references: Map<string, PluginNativeArtifactFact>,
@@ -198,7 +197,6 @@ function isNativeArtifact(
   known: boolean,
 ): boolean {
   return (
-    // WASI libraries can use .so; their bytes do not need a native companion namespace.
     (/\.(?:node|so(?:\.\d+)*|dylib|dll|exe|bin)$/i.test(source) &&
       (known || !/\.so(?:\.\d+)*$/i.test(source) || !isPluginWasmModule(source, boundary))) ||
     ((stat.mode & 0o111n) !== 0n &&
@@ -207,7 +205,6 @@ function isNativeArtifact(
   );
 }
 
-/** Admission is shared below registration; each generation still owns its module graph. */
 export function createPluginNativeAdmission(
   rootDir: string,
   directory: string,
@@ -237,7 +234,6 @@ export function createPluginNativeAdmission(
   let hostRoot: string | undefined;
   let finalReceipt: NativeReceipt | undefined;
   const namespaces = () => [...new Set(selected.values())];
-  // A newer receipt can prune the shared map while this admission's generation is still live.
   const owned = new Map<string, PluginNativeNamespaceFact>(recovery?.namespaces);
   const namespaceById = (id: string) => owned.get(id) ?? state.namespaces.get(id);
   for (const [alias, id] of recovery?.directories ?? []) {
@@ -246,10 +242,26 @@ export function createPluginNativeAdmission(
       selected.set(alias, namespace);
     }
   }
-  const namespaceFor = (source: string) =>
-    [...selected]
-      .toSorted(([left], [right]) => right.length - left.length)
-      .find(([alias]) => isPathInside(alias, source));
+  const namespaceFor = (source: string) => {
+    if (selected.size === 0) {
+      return undefined;
+    }
+    const resolved = process.platform === "win32" ? undefined : path.resolve(source);
+    let best: [string, PluginNativeNamespaceFact] | undefined;
+    for (const entry of selected) {
+      const [alias] = entry;
+      if (best && best[0].length >= alias.length) {
+        continue;
+      }
+      if (resolved !== undefined && !resolved.startsWith(path.resolve(alias))) {
+        continue;
+      }
+      if (isPathInside(alias, source)) {
+        best = entry;
+      }
+    }
+    return best;
+  };
   const resolvePreparedSource = (source: string) => {
     const file = files.get(path.resolve(source));
     if (file) {
@@ -315,20 +327,18 @@ export function createPluginNativeAdmission(
         (file): file is string => Boolean(file),
       ),
     });
-    // Overlapping managed namespaces share inodes; a new hardlink changes earlier captures too.
     for (const namespace of state.namespaces.values()) {
-      for (const [relative, member] of Object.entries(namespace.members)) {
-        const identity = changed.get(member.source);
+      for (const [relative, indexed] of Object.entries(namespace.members)) {
+        const identity = changed.get(indexed.source);
         const sourceChanged =
           identity !== undefined &&
-          pluginSourceIdentityChangedOnlyByCtime(member.sourceIdentity, identity);
+          pluginSourceIdentityChangedOnlyByCtime(indexed.sourceIdentity, identity);
         const captureChanged =
           identity !== undefined &&
-          pluginSourceIdentityChangedOnlyByCtime(member.capturedIdentity, identity);
+          pluginSourceIdentityChangedOnlyByCtime(indexed.capturedIdentity, identity);
         if (!identity || (!sourceChanged && !captureChanged)) {
           continue;
         }
-        // Only retired, entirely missing captures may be readmitted from installed bytes.
         if (
           !namespace.referenceRoot &&
           namespace !== previous &&
@@ -339,6 +349,7 @@ export function createPluginNativeAdmission(
         ) {
           break;
         }
+        const member = writablePluginNativeMember(namespace, relative)!;
         if (namespace !== previous || !captureChanged) {
           const capturedHash = hashPluginSourceFile(
             pluginNativeNamespaceMemberPath(namespace, relative),
@@ -376,25 +387,18 @@ export function createPluginNativeAdmission(
       retainNativePath(state, path.join(fact.namespace, "content"));
     }
     const used = new Set([...files.values()].map((fact) => fact.namespace));
-    // A newer receipt may have pruned a namespace this admission still publishes.
     for (const id of used) {
       state.namespaces.set(id, namespaceById(id)!);
     }
-    const next = structuredClone({
+    const next = updatePluginNativeAdmissionReceipt(state, key, {
       ...finalReceipt,
       nativeArtifacts: Object.fromEntries(files),
       nativeNamespaces: Object.fromEntries([...used].map((id) => [id, namespaceById(id)!])),
     });
-    const replaced = state.receipts.get(key);
-    const unchanged = isDeepStrictEqual(replaced, next);
-    if (!unchanged) {
-      state.receipts.set(key, next);
-      releaseReplacedNamespaces(state, replaced);
-    }
     if (!owner || !publishAdmission) {
       return;
     }
-    if (unchanged) {
+    if (!next) {
       startNativeAdmissionPublication(state, key);
       return;
     }
@@ -413,7 +417,6 @@ export function createPluginNativeAdmission(
   const refreshReference = (fact: PluginNativeArtifactFact, input: string, target: string) => {
     const namespace = namespaceById(fact.namespace)!;
     const relative = pluginNativeNamespaceMemberRelativePath(namespace, fact.capturedPath);
-    const member = namespace.members[relative]!;
     const linked = {
       ...fact,
       sourceIdentity: pluginSourceStatIdentity(fs.statSync(input, { bigint: true })),
@@ -423,13 +426,9 @@ export function createPluginNativeAdmission(
     } else {
       fileReferenceTargets.delete(target);
     }
-    const oldIdentity = member.capturedIdentity;
-    member.capturedIdentity = linked.capturedIdentity;
-    if (member.sourceIdentity === oldIdentity) {
-      member.sourceIdentity = linked.capturedIdentity;
-    }
-    fact.sourceIdentity = member.sourceIdentity;
-    fact.capturedIdentity = linked.capturedIdentity;
+    const { capturedIdentity } = linked;
+    fact.sourceIdentity = refreshPluginNativeMemberIdentity(namespace, relative, capturedIdentity);
+    fact.capturedIdentity = capturedIdentity;
     pendingTargets.add(target);
   };
   const assertReferenceNamespaces = (references: Iterable<string> = pendingTargets) => {
@@ -441,8 +440,8 @@ export function createPluginNativeAdmission(
       assertReference(target, fact, namespaceById(fact.namespace)!, hostRoot);
     }
   };
-  const linkHost = (selectedHost: string): void => {
-    hostRoot = fs.realpathSync(selectedHost);
+  const linkHost = (selectedHost: string, verifyOnly = false): void => {
+    hostRoot = selectedHost;
     for (const namespace of namespaces()) {
       if (namespace.referenceRoot) {
         assertPluginNativeNamespaceHost(namespace, hostRoot, rootDir);
@@ -450,14 +449,26 @@ export function createPluginNativeAdmission(
       }
       const link = path.join(namespace.capturedRoot, "node_modules", "openclaw");
       const present = fs.lstatSync(link, { throwIfNoEntry: false });
-      if (present && fs.realpathSync(link) !== hostRoot) {
+      let linkedHost: string | undefined;
+      if (present) {
+        try {
+          linkedHost = fs.realpathSync(link);
+        } catch (error) {
+          if (!present.isSymbolicLink() || !hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+        }
+      }
+      if (verifyOnly && linkedHost !== hostRoot) {
+        throw new Error(`Plugin native host link does not resolve to its prepared host: ${link}`);
+      }
+      if (present && linkedHost !== hostRoot) {
         const replacement = createNamespace(
           namespace.sourceDirectory,
           namespace.sourceDirectory,
           namespace.managed,
           namespace,
         );
-        // Inputs already captured from the old SDK namespace retain its freshly verified identities.
         priorNamespaces.add(namespace);
         fs.mkdirSync(path.join(replacement.capturedRoot, "node_modules"), {
           recursive: true,
@@ -503,9 +514,7 @@ export function createPluginNativeAdmission(
           if (!hasErrnoCode(error, "EEXIST")) {
             throw error;
           }
-          if (fs.realpathSync(link) !== hostRoot) {
-            return linkHost(hostRoot);
-          }
+          return linkHost(hostRoot);
         }
       }
     }
@@ -555,7 +564,6 @@ export function createPluginNativeAdmission(
       logicalSource = sourceForPrepared(source) ?? source,
     ) {
       const recovered = recoveredFiles.get(source);
-      const resolvedSource = sourceForPrepared(source) ?? source;
       const known = files.get(logicalSource) ?? state.files.get(logicalSource) ?? recovered;
       const identity = known && pluginSourceStatIdentity(stat);
       if (
@@ -577,6 +585,7 @@ export function createPluginNativeAdmission(
       ) {
         return undefined;
       }
+      const resolvedSource = sourceForPrepared(source) ?? source;
       const found = namespaceFor(resolvedSource);
       let namespace = recovered
         ? namespaceById(recovered.namespace)
@@ -587,11 +596,7 @@ export function createPluginNativeAdmission(
       if (!namespace) {
         const tree = [...state.managedRoots].find(([root]) => isPathInside(root, resolvedSource));
         const managed = Boolean(tree);
-        // Managed installs retain native names without copying bytes. Mutable checkouts get one
-        // bounded namespace snapshot so old generations keep their native bytes after an edit.
         const admittedBoundary = tree?.[0] ?? boundary;
-        // Native loaders resolve companion libraries relative to the addon. Preserve its
-        // location within the owning package, alongside that package's dependencies.
         const packageRoot = resolvePluginModulePackageRoot(resolvedSource);
         alias = isPathInside(admittedBoundary, packageRoot)
           ? packageRoot
@@ -659,19 +664,26 @@ export function createPluginNativeAdmission(
           : undefined,
         record(content: { contentHash: string; sizeBytes: number }) {
           Object.assign(fact, content);
-          Object.assign(member, content);
+          let current = namespace.members[relative]!;
+          if (
+            current.contentHash !== content.contentHash ||
+            current.sizeBytes !== content.sizeBytes
+          ) {
+            current = Object.assign(writablePluginNativeMember(namespace, relative)!, content);
+          }
           for (const other of namespaces()) {
-            for (const sibling of Object.values(other.members)) {
+            for (const name of Object.keys(other.members)) {
+              const sibling = other.members[name]!;
               if (sibling.sizeBytes !== content.sizeBytes || sibling.contentHash) {
                 continue;
               }
               if (
-                (sibling.source === member.source &&
-                  sibling.sourceIdentity === member.sourceIdentity) ||
+                (sibling.source === current.source &&
+                  sibling.sourceIdentity === current.sourceIdentity) ||
                 sibling.capturedIdentity.split(":").slice(0, 2).join(":") ===
-                  member.capturedIdentity.split(":").slice(0, 2).join(":")
+                  current.capturedIdentity.split(":").slice(0, 2).join(":")
               ) {
-                Object.assign(sibling, content);
+                Object.assign(writablePluginNativeMember(other, name)!, content);
               }
             }
           }
@@ -679,7 +691,6 @@ export function createPluginNativeAdmission(
       };
     },
     finish(receipt: NativeReceipt) {
-      // Preparation preserves admitted bytes. Only materialization adds native admission work.
       if (!pendingTargets.size) {
         return;
       }
@@ -694,10 +705,9 @@ export function createPluginNativeAdmission(
       publish();
       pendingTargets.clear();
     },
-    linkHost(selectedHost: string) {
-      // Explicit host selection is a new admission boundary, even without newly captured files.
+    linkHost(selectedHost: string, verifyOnly?: boolean) {
       assertReference = createPluginNativeReferenceValidator(directory, owner?.pluginId ?? rootDir);
-      linkHost(selectedHost);
+      linkHost(selectedHost, verifyOnly);
       assertReferenceNamespaces(fileReferenceTargets);
       publish();
       pendingTargets.clear();

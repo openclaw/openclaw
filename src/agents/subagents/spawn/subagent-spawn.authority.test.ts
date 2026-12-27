@@ -1,5 +1,5 @@
 import "./subagent-spawn-model.mocks.shared.js";
-// Preserve module setup before modules that consume it.
+
 // oxfmt-ignore
 import { installSpawnAuthorityFixture, waitForSubagentCleanupCompleted, observeSubagentRun } from "./subagent-spawn.authority.test-support.js";
 import { describe, expect, it, vi } from "vitest";
@@ -8,8 +8,10 @@ import { cleanupBrowserSessionsForLifecycleEnd } from "../../../browser-lifecycl
 import { getRuntimeConfig } from "../../../config/config.js";
 import { loadSessionEntry } from "../../../config/sessions/session-accessor.js";
 import { LegacyContextEngine } from "../../../context-engine/legacy.js";
+import { registerChatAbortController } from "../../../gateway/chat-abort.js";
 import { handleChatAbortRequest } from "../../../gateway/server-methods/chat-abort-handler.js";
 import { invokeChatAbortHandler } from "../../../gateway/server-methods/chat.abort.test-helpers.js";
+import type { GatewayContextResolver } from "../../../gateway/server-methods/shared-types.js";
 import type { GatewayRequestContext } from "../../../gateway/server-methods/types.js";
 import { emitAgentEvent } from "../../../infra/agent-events.js";
 import {
@@ -18,13 +20,14 @@ import {
 } from "../../../infra/agent-run-registry.js";
 import {
   bindGatewayContextResolver,
+  withPluginRuntimeGatewayContextResolver,
   withPluginRuntimeGatewayRequestScope,
 } from "../../../plugins/runtime/gateway-request-scope.js";
 import {
   beginSessionEffect,
+  captureSessionTarget,
   consumeSessionEffectHandoff,
 } from "../../../sessions/session-controller.lifecycle.js";
-import { observeSessionWorkAdmissionDrain } from "../../../sessions/session-lifecycle-admission.test-support.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
@@ -32,6 +35,7 @@ import {
 import { copyAgentToolMetadata } from "../../agent-tool-metadata.js";
 import { finalizeAgentTools } from "../../agent-tools.finalize.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
+import { createTestCheckpoint } from "../../entered-gate.test-support.js";
 import { createAgentsWaitTool } from "../../tools/agents-wait-tool.js";
 import {
   createAdmittedGatewayToolCallerIdentity,
@@ -47,6 +51,7 @@ import {
   isSameSubagentRunOwner,
 } from "../registry/subagent-run-generation.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
+import { markSubagentsStopping } from "../registry/subagent-stop-mark.js";
 import { releaseSwarmRun } from "../swarm/swarm-scheduler.js";
 import { enqueueSwarmRun } from "../swarm/swarm-scheduler.lifecycle.test-support.js";
 import { spawnSubagentDirect } from "./subagent-spawn.js";
@@ -145,7 +150,7 @@ function installDispatch(dispatch: (runId: unknown) => void, rollback?: () => Pr
 
 describe("pending spawn invocation authority", () => {
   it.each(["sibling", "nested sibling"] as const)(
-    "stops a fresh spawn below a completed persistent sibling while a %s drain remains pending",
+    "refuses a fresh spawn below a completed persistent sibling while a %s drain remains pending",
     async (slowBranch) => {
       const originalConfig = getRuntimeConfig();
       await fixture.configure({
@@ -210,7 +215,6 @@ describe("pending spawn invocation authority", () => {
         cleanup = waitForSubagentCleanupCompleted(registeredB).then(() => {
           ready = true;
         });
-        // Imports can be idle while completion still has not scheduled its cleanup tails.
         await vi.dynamicImportSettled();
         expect(ready, "task success is not cleanup readiness").toBe(false);
       } finally {
@@ -231,24 +235,12 @@ describe("pending spawn invocation authority", () => {
       expect(
         Array.from(subagentRuns.values()).some((entry) => entry.controllerSessionKey === key("b")),
       ).toBe(false);
-      const entered = createDeferred();
-      const resume = createDeferred();
+      const entered = createTestCheckpoint();
       const slow = await beginSessionEffect({
         scope: storePath,
         identities: [key(slowId), `${slowId}-session`],
         assertAllowed: () => {},
-        onInterrupt: () => slow.release(),
-      });
-      const restoreDrain = observeSessionWorkAdmissionDrain(async (params, released) => {
-        const matchesSlowTarget =
-          "target" in params
-            ? params.target.storeScope === storePath && params.target.aliases.includes(key(slowId))
-            : params.scope === storePath && Array.from(params.identities).includes(key(slowId));
-        if (matchesSlowTarget) {
-          expect(released).toBe(true);
-          entered.resolve();
-          await resume.promise;
-        }
+        onInterrupt: () => entered.resolve(),
       });
       const cancellation = abortParent(context);
       const freshAdmission = prepareSystemAgentRunAdmission(
@@ -269,8 +261,10 @@ describe("pending spawn invocation authority", () => {
         });
       };
       try {
-        // The sibling drain and B's delivery bookkeeping publish independently.
-        await entered.promise;
+        await entered.waitBefore(
+          cancellation,
+          "Cancellation settled before interrupting the pending sibling admission",
+        );
         expectCompletedSibling();
         const admitted = await freshAdmission.admit("embedded");
         bindGatewayContextResolver(admitted, () => context as unknown as GatewayRequestContext);
@@ -291,20 +285,22 @@ describe("pending spawn invocation authority", () => {
             tool.execute!("late-spawn", { ...queuedTask, task: "late child" }),
           ),
         );
-        expect(spawned).toMatchObject({ details: { status: "accepted" } });
-        const { runId } = spawned.details as { runId: string };
-        expect(subagentRuns.get(runId)).toMatchObject({
-          controllerSessionKey: key("b"),
-          requesterTurnRunId: "fresh-b",
-          execution: { status: "queued" },
+        expect(spawned).toMatchObject({
+          details: {
+            status: "error",
+            error: expect.stringContaining("its chat is being stopped"),
+          },
         });
+        const spawnedBelowB = () =>
+          [...subagentRuns.values()].filter((entry) => entry.controllerSessionKey === key("b"));
+        expect(spawnedBelowB()).toEqual([]);
         expect(getAdmittedRunDelegatedAuthority(admitted)).toBeDefined();
-        resume.resolve();
+        slow.release();
         expect(await cancellation).toHaveBeenCalledWith(
           true,
           expect.objectContaining({ aborted: true }),
         );
-        expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");
+        expect(spawnedBelowB()).toEqual([]);
         expectCompletedSibling();
         expect(freshInterrupted).not.toHaveBeenCalled();
         expect(fresh.isActive()).toBe(true);
@@ -313,13 +309,11 @@ describe("pending spawn invocation authority", () => {
         await Promise.resolve();
         expect(dispatch).not.toHaveBeenCalled();
       } finally {
-        resume.resolve();
         slow.release();
         fresh?.release();
         try {
           await cancellation;
         } finally {
-          restoreDrain();
           releaseSwarmRun("late-spawn-blocker");
           freshAdmission.close();
           admission.close();
@@ -329,6 +323,94 @@ describe("pending spawn invocation authority", () => {
       }
     },
   );
+
+  it("ends an accepted child run that Stop keeps from registering", async () => {
+    const { cfg, storePath, context, admission, parent } = await createBoundParent();
+    const middleKey = "agent:main:subagent:middle";
+    await fixture.writeSession(middleKey, "middle-session");
+    await registerSubagentRun({
+      runId: "middle",
+      childSessionKey: middleKey,
+      childAgentId: "main",
+      sessionEntry: { sessionId: "middle-session" },
+      requesterSessionKey: parentSessionKey,
+      requesterDisplayKey: parentSessionKey,
+      requesterTurnRunId: parentRunId,
+      task: "middle",
+      cleanup: "keep",
+      expectsCompletionMessage: false,
+    });
+    const middleAdmission = prepareSystemAgentRunAdmission(
+      cfg,
+      "middle",
+      "main",
+      "spawn-authority-test",
+    );
+    const admitted = await middleAdmission.admit("embedded");
+    bindGatewayContextResolver(admitted, () => context as unknown as GatewayRequestContext);
+    let child: ReturnType<typeof registerChatAbortController> | undefined;
+    let accepted: { sessionKey: string; runId: string } | undefined;
+    const dispatchSessionMethod = vi.fn(async (_method: string, _params: unknown) => ({
+      aborted: true,
+      runIds: [accepted?.runId],
+    }));
+    Object.assign(context.lifecycleRuntime!, { dispatchSessionMethod });
+    spawnTesting.setDepsForTest({
+      resolveContextEngine: async () => new LegacyContextEngine(),
+      dispatchGatewayMethodInProcess: async <T>(
+        _method: string,
+        params: Record<string, unknown>,
+        options?: { resolveGatewayContext?: GatewayContextResolver },
+      ) => {
+        accepted = {
+          sessionKey: String(params.sessionKey),
+          runId: String(params.idempotencyKey),
+        };
+        const { sessionId } = loadSessionEntry({ storePath, sessionKey: accepted.sessionKey })!;
+        child = withPluginRuntimeGatewayContextResolver(options?.resolveGatewayContext, () =>
+          registerChatAbortController({
+            ...accepted!,
+            target: captureSessionTarget({
+              storeScope: storePath,
+              sessionKey: accepted!.sessionKey,
+              incarnation: sessionId,
+              agentId: "main",
+            }),
+            sessionId,
+            agentId: "main",
+            timeoutMs: 60_000,
+          }),
+        );
+        return { runId: accepted.runId, status: "accepted" } as T;
+      },
+    });
+    const mark = markSubagentsStopping([subagentRuns.get("middle")!], {});
+    mark.accept();
+    try {
+      const tool = spawnTool(cfg, middleKey, "middle", new AbortController().signal);
+      const spawned = await asCaller(context, admitted, middleKey, () =>
+        tool.execute!("late-spawn", { task: "late child", context: "isolated" }),
+      );
+      expect(spawned).toMatchObject({
+        details: { status: "error", error: expect.stringContaining("its chat is being stopped") },
+      });
+      expect(accepted).toBeDefined();
+      expect(dispatchSessionMethod.mock.calls).toEqual([
+        ["chat.abort", expect.objectContaining(accepted!), expect.anything()],
+        [
+          "sessions.delete",
+          expect.objectContaining({ key: accepted!.sessionKey }),
+          expect.anything(),
+        ],
+      ]);
+    } finally {
+      mark.lift();
+      child?.cleanup();
+      middleAdmission.close();
+      admission.close();
+      parent.cleanup();
+    }
+  });
 
   it("settles child ownership when the parent aborts during registration", async () => {
     const { cfg, context, admission, parent, admitted } = await createBoundParent();
@@ -367,7 +449,6 @@ describe("pending spawn invocation authority", () => {
     );
     try {
       await pending;
-      // The source can finish its handoff even when the outer native wrapper is aborted.
       const accepted = await forwarded;
       expect(accepted).toMatchObject({ details: { status: "accepted" } });
       expect(registrationAbortRequested).toBe(true);
@@ -381,7 +462,6 @@ describe("pending spawn invocation authority", () => {
         runIds: [parentRunId],
       });
       expect(getAdmittedRunDelegatedAuthority(admitted)).toBeUndefined();
-      // Capacity is released by Gateway-owned work, outside the completed parent's caller.
       inGateway(context, () => releaseSwarmRun("handoff-blocker"));
       expect(dispatch).not.toHaveBeenCalled();
       expect(resolveSubagentSessionStatus(subagentRuns.get(runId))).toBe("killed");
@@ -436,7 +516,7 @@ describe("pending spawn invocation authority", () => {
         },
         assertAllowed: () => {},
       });
-      const interrupted = createDeferred();
+      const interrupted = createTestCheckpoint();
       lease = consumeSessionEffectHandoff({
         scope: storePath,
         identities,
@@ -456,11 +536,7 @@ describe("pending spawn invocation authority", () => {
         expectedGeneration: entry.generation,
         expectedOwnerKey: parentSessionKey,
       });
-      await awaitGateBeforeSettlement(
-        interrupted.promise,
-        cancellation,
-        "Cancellation returned before drain",
-      );
+      await interrupted.waitBefore(cancellation, "Cancellation returned before drain");
       const accepted = observeSubagentRun("accepted-task-run");
       try {
         response.resolve();

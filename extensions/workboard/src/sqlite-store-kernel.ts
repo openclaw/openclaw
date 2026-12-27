@@ -35,7 +35,12 @@ import type {
   WorkboardSubscriptionStore,
 } from "./persistence-types.js";
 import {
+  readLifecycleCandidateIds,
+  readLifecycleEventCandidateIds,
+} from "./sqlite-store-lifecycle-reads.js";
+import {
   blobToBase64,
+  findCardIdsByPrefix,
   jsonValue,
   loadCardChildRows,
   numberValue,
@@ -133,8 +138,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       if (!current) {
         return "conflict";
       }
-      // Child records cannot occupy an owner slot. Keep lease and owner decisions
-      // with the shared policy, after SQLite excludes archived and inactive cards.
       const candidates = query
         .selectFrom("workboard_cards")
         .select(["status", "agent_id", "claim_json", "execution_id", "execution_status"])
@@ -242,7 +245,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
               .where("agent_id", "=", scope.agentId)
               .where("status", "=", "done")
               .where("id", "!=", scope.cardId)
-              // Match the stable updated-time sort after the normal card order.
               .orderBy("updated_at", "desc")
               .orderBy("position", "asc")
               .orderBy("created_at", "asc")
@@ -256,9 +258,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
   }
 
   entries(scope?: WorkboardCardReadScope): Array<{ key: string; value: PersistedWorkboardCard }> {
-    // Keep lightweight selection and full hydration in one consistent snapshot.
     return scope?.kind === "worker-context" ||
       scope?.kind === "session-links" ||
+      scope?.kind === "lifecycle" ||
+      scope?.kind === "lifecycle-event" ||
       (scope?.kind === "page" && scope.sessionKey !== undefined)
       ? runEngineStoreReadSnapshot(this.db, () => this.readEntries(scope))
       : this.readEntries(scope);
@@ -310,7 +313,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     } else if (scope?.kind === "board") {
       query = query.where("board_id", "=", scope.boardId);
     } else if (scope?.kind === "session") {
-      // Empty direct keys decode as absent; execution keys require an execution record.
       query = query.where((eb) =>
         eb.or([
           eb("session_key", "=", scope.sessionKey),
@@ -327,6 +329,18 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
         return [];
       }
       query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle") {
+      const ids = readLifecycleCandidateIds(this.db, scope.boardId);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
+    } else if (scope?.kind === "lifecycle-event") {
+      const ids = readLifecycleEventCandidateIds(this.db, scope);
+      if (ids.length === 0) {
+        return [];
+      }
+      query = query.where("id", "in", sqliteStringSet(ids));
     } else if (scope?.kind === "worker-context") {
       const ids = this.workerContextCardIds(scope);
       if (ids.length === 0) {
@@ -338,7 +352,6 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
     if (scope !== undefined && rows.length === 0) {
       return [];
     }
-    // One query per child table for the selected cards instead of one per table per card.
     const preloaded = loadCardChildRows(
       this.db,
       scope === undefined ? undefined : rows.map((row) => requiredString(row, "id")),
@@ -347,6 +360,10 @@ class WorkboardSqliteCardStore implements SyncStore<WorkboardCardStore> {
       key: requiredString(row, "id"),
       value: { version: 1, card: readCard(this.db, row, preloaded) },
     }));
+  }
+
+  findCardIdsByPrefix(prefix: string): string[] {
+    return findCardIdsByPrefix(this.db, prefix);
   }
 
   listCardStatuses(ids: readonly string[]): Array<{ id: string; status: string }> {
@@ -539,7 +556,6 @@ class WorkboardSqliteBoardStore implements SyncStore<WorkboardKeyedStore<Persist
           throw new Error("board kind cannot be changed after creation.");
         }
       }
-      // Existing session specs are changed only by sessionsBoard.update, never an appearance upsert.
       write();
     });
   }
@@ -704,7 +720,6 @@ class WorkboardSqliteAttachmentStore implements SyncStore<
   }
 
   entries(): Array<{ key: string; value: PersistedWorkboardAttachment }> {
-    // Decode each BLOB before advancing so the list never retains a second full raw payload copy.
     return keyedEntries(
       iterateSqliteQuerySync(
         this.db,
@@ -729,7 +744,6 @@ export function createWorkboardSqliteKernel(
     subscriptions: new WorkboardSqliteSubscriptionStore(db),
     attachments: new WorkboardSqliteAttachmentStore(db),
     assertSettled() {
-      // Handled operation errors must not leave a dead connection available for reuse.
       assertTransactionUsable(db);
       if (!db.isOpen) {
         throw new Error("Workboard database is closed");

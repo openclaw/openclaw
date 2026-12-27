@@ -14,6 +14,7 @@ import {
 } from "vitest";
 import { WebSocket } from "ws";
 import type { WorkerComputerParams } from "../../../packages/gateway-protocol/src/schema/worker-computer.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import {
   releaseAgentRunDelegatedAuthority,
   resetAgentRunRegistryForTest,
@@ -269,25 +270,21 @@ describe("agent desktop takeover", () => {
       ownerEpoch: 7,
       close: viewerClose,
     });
-    const entered = createDeferredCore();
-    const resume = createDeferredCore();
-    f.h.state.afterDispatch = async () => {
-      entered.resolve();
-      await resume.promise;
-    };
+    const gate = createEnteredGate();
+    f.h.state.afterDispatch = gate.wait;
     try {
       const pending = f.transport.invoke(snapshot);
-      await entered.promise;
+      await gate.entered;
       await f.transport.invoke(takeover);
       expect(viewerClose).not.toHaveBeenCalled();
-      resume.resolve();
+      gate.release();
       await pending;
       await expect(f.transport.invoke(input)).rejects.toThrow("fresh screenshot");
       f.h.state.afterDispatch = undefined;
       await f.transport.invoke(snapshot);
       await expect(f.transport.invoke(input)).resolves.toEqual({ ok: true });
     } finally {
-      resume.resolve();
+      gate.release();
     }
   });
 

@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { expectDefined } from "@openclaw/normalization-core";
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewaySessionRow } from "../../api/types.ts";
@@ -394,7 +394,8 @@ describe("chat pane worker stop", () => {
       expect(actions.querySelector<HTMLButtonElement>(".btn[autofocus]")?.disabled).toBe(true);
       expect(actions.querySelector<HTMLButtonElement>(".btn.danger")?.disabled).toBe(true);
       expect(
-        document.querySelector<HTMLButtonElement>(".session-worker-stop__close")?.disabled,
+        document.querySelector<HTMLButtonElement>(".session-worker-stop-dialog .oc-dialog__close")
+          ?.disabled,
       ).toBe(true);
       answerConfirmDialog(actions, "confirm");
       await pane.changeHeaderPlacement(sessionA, "reclaim");
@@ -402,18 +403,15 @@ describe("chat pane worker stop", () => {
       expect(document.querySelector("openclaw-modal-dialog")).toBe(modal);
 
       state.sessionKey = sessionB.key;
-      const placementA = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionA,
-      });
-      const placementB = resolveChatPanePlacement({
-        gatewaySnapshot: pane.context.gateway.snapshot,
-        movingKey: null,
-        reclaimingKey: pane.headerPresentation.placementReclaimingKey,
-        row: sessionB,
-      });
+      const placementFor = (row: GatewaySessionRow) =>
+        resolveChatPanePlacement({
+          gatewaySnapshot: pane.context.gateway.snapshot,
+          movingKey: null,
+          reclaimingKey: pane.headerPresentation.placementReclaimingKey,
+          row,
+        });
+      const placementA = placementFor(sessionA);
+      const placementB = placementFor(sessionB);
       expect(placementA.reclaimDisabledReason).toBe(t("common.loading"));
       expect(placementB.reclaimDisabledReason).toBeUndefined();
 
@@ -428,6 +426,37 @@ describe("chat pane worker stop", () => {
 });
 
 describe("Machine and Stop owner contracts", () => {
+  it("keeps Move focused for the same placement and uses its latest handler", () => {
+    const first = activePlacementSession();
+    const onMove = vi.fn();
+    const nextMove = vi.fn();
+    const [session, update] = createSignal(first);
+    const view = mountSolid(() =>
+      createComponent(ChatMachine, {
+        get session() {
+          return session();
+        },
+        get onPlacementMove() {
+          return session() === first ? onMove : nextMove;
+        },
+      }),
+    );
+    const move = view.container.querySelector<HTMLButtonElement>(".chat-machine__action")!;
+    move.focus();
+    update({ ...first, label: "Renamed" });
+    flush();
+    expect(document.activeElement).toBe(move);
+    move.click();
+    expect(onMove).not.toHaveBeenCalled();
+    expect(nextMove).toHaveBeenCalledOnce();
+    update({
+      ...first,
+      placement: { ...first.placement, generation: first.placement.generation + 1 },
+    });
+    flush();
+    expect(move.isConnected).toBe(false);
+  });
+
   it.each([false, true])(
     "projects available machine facts and native actions with offline=%s",
     (offline) => {
