@@ -354,8 +354,11 @@ export async function createMcpOAuthClientProvider(params: {
       }
       const clientInformation = store.clientInformation;
       if (configuredClient && ctx?.issuer !== configuredClient.issuer) {
+        const advice = store.discoveryState?.resourceMetadata?.authorization_servers?.length
+          ? "Check oauth.issuer against the client registration."
+          : "The server did not provide protected-resource metadata that names its sign-in provider, so OpenClaw could only look at the server's own address. Ask the provider to publish metadata that lists your issuer, or connect through a bridge.";
         throw new McpOAuthClientConfigError(
-          `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. Check oauth.issuer against the client registration.`,
+          `MCP server "${params.identity.serverName}": the discovered issuer does not match the configured OAuth issuer. ${advice}`,
         );
       }
       const bound = isMcpOAuthStoreBoundToClient(store, configuredClient);

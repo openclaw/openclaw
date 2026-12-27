@@ -161,13 +161,14 @@ Otherwise it returns to `http://127.0.0.1:<gateway-port>/oauth/mcp/callback`.
 
 ### Sign-in problems
 
-| Problem                                   | Fix                                                                |
-| ----------------------------------------- | ------------------------------------------------------------------ |
-| `invalid_redirect_uri`                    | Ask the provider to allow OpenClaw's callback address.             |
-| `invalid_scope`                           | Check which scopes the provider supports.                          |
-| `insufficient_scope`                      | Run `openclaw mcp login <name>` again to approve more permissions. |
-| An older sign-in shows as needing sign-in | Sign in again once.                                                |
-| Files remain in `<state-dir>/mcp-oauth/`  | Run `openclaw doctor --fix` to import them.                        |
+| Problem                                   | Fix                                                                                    |
+| ----------------------------------------- | -------------------------------------------------------------------------------------- |
+| `invalid_redirect_uri`                    | Ask the provider to allow OpenClaw's callback address.                                 |
+| `invalid_scope`                           | Check which scopes the provider supports.                                              |
+| `insufficient_scope`                      | Run `openclaw mcp login <name>` again to approve more permissions.                     |
+| An older sign-in shows as needing sign-in | Sign in again once.                                                                    |
+| The server names no sign-in provider      | Ask the provider to publish [metadata for your issuer](#pre-registered-oauth-clients). |
+| Files remain in `<state-dir>/mcp-oauth/`  | Run `openclaw doctor --fix` to import them.                                            |
 
 Sign-ins are stored in `<state-dir>/state/openclaw.sqlite`. Protect this file: it
 contains access and refresh tokens.
@@ -188,6 +189,9 @@ client ID and exact issuer to the server's `oauth` settings. For a confidential 
 use a [SecretRef](/gateway/secrets) for the secret:
 
 The issuer must use HTTPS, except that a loopback issuer may use HTTP.
+If the issuer is on a different origin from the MCP server, the server must publish
+protected-resource metadata that lists that issuer. Without it, sign-in stops before
+using any credentials. Ask the provider to publish it, or connect through a bridge.
 With a client secret, sign-in and refresh always verify the certificates of the issuer and
 token endpoint, even with `sslVerify: false`. For a private CA, set
 [`NODE_EXTRA_CA_CERTS`](/help/environment) to its PEM file before OpenClaw starts.

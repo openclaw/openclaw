@@ -164,6 +164,7 @@ async function startOAuthFixture({
   selfSigned = false,
   endpoints,
   metadataRedirect,
+  resourceMetadata = true,
   onTokenRequest,
 }: {
   rejectRegistration?: boolean;
@@ -171,6 +172,7 @@ async function startOAuthFixture({
   selfSigned?: boolean;
   endpoints?: string;
   metadataRedirect?: { path: string; location: string };
+  resourceMetadata?: boolean;
   onTokenRequest?: () => void;
 } = {}) {
   let issuer = "";
@@ -185,7 +187,7 @@ async function startOAuthFixture({
     if (metadataRedirect && url.pathname.startsWith(metadataRedirect.path)) {
       return response.writeHead(302, { Location: metadataRedirect.location }).end();
     }
-    if (url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
+    if (resourceMetadata && url.pathname.startsWith("/.well-known/oauth-protected-resource")) {
       return reply({ resource: `${issuer}/mcp`, authorization_servers: [issuer] });
     }
     if (url.pathname === "/.well-known/oauth-authorization-server") {
@@ -1398,6 +1400,57 @@ it.each([
       } finally {
         vi.unstubAllEnvs();
         resetMcpStartupBackoff();
+        await fixture.close();
+      }
+    });
+  },
+);
+
+it.each([
+  { published: false, sameOrigin: false },
+  { published: true, sameOrigin: false },
+  { published: false, sameOrigin: true },
+])(
+  "explains which issuer a server names before using credentials: metadata $published, same origin $sameOrigin",
+  async ({ published, sameOrigin }) => {
+    await withTempHome("openclaw-mcp-issuer-", async () => {
+      const fixture = await startOAuthFixture({ registered: true, resourceMetadata: published });
+      const issuer = sameOrigin ? fixture.issuer : "https://login.example.test";
+      vi.stubEnv(secretRef.id, clientSecret);
+      const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
+      const error = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      const { run, set } = createCli();
+      try {
+        await set(
+          oauthServer(`${fixture.issuer}/mcp`, {
+            clientId,
+            issuer,
+            clientSecret: secretRef,
+            redirectUrl: `${fixture.issuer}/occupied`,
+          }),
+        );
+        log.mockClear();
+        const start = run("login", "fixture");
+        if (sameOrigin) {
+          await start;
+          expect(log).toHaveBeenCalledWith(expect.stringContaining(`${issuer}/authorize?`));
+          expect(error).not.toHaveBeenCalled();
+        } else {
+          await expect(start).rejects.toMatchObject({ code: 1 });
+          expect(log).not.toHaveBeenCalled();
+          const reported = error.mock.calls.map(([line]) => String(line)).join("\n");
+          expect(reported).toContain(
+            "the discovered issuer does not match the configured OAuth issuer",
+          );
+          expect(reported.includes("did not provide protected-resource metadata")).toBe(!published);
+          expect(reported.includes("Check oauth.issuer against the client registration")).toBe(
+            published,
+          );
+          expect(reported).not.toContain(clientSecret);
+        }
+        expect(fixture.tokenRequests).toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
         await fixture.close();
       }
     });
