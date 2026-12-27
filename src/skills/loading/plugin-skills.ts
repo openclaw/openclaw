@@ -4,6 +4,7 @@ import { isAcpRuntimeSpawnAvailable } from "../../acp/runtime/availability.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
+import { readBundleComponentPaths } from "../../plugins/bundle-manifest.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
 import type { PluginManifestRecord } from "../../plugins/manifest-registry.js";
 import {
@@ -212,10 +213,19 @@ function isPluginSkillPathInside(rootDir: string, candidate: string): boolean {
 }
 
 function* resolveDeclaredPluginSkillRoots(
-  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir">,
+  record: Pick<PluginSkillContribution, "id" | "origin" | "rootDir" | "bundleFormat">,
   roots: readonly string[],
 ): Generator<PluginSkillRoot> {
   const rejectHardlinks = shouldRejectHardlinkedPluginFiles(record);
+  const markdownRoots = new Set(
+    record.bundleFormat === "claude"
+      ? (["agents", "outputStyles"] as const).flatMap((component) =>
+          readBundleComponentPaths(record.rootDir, "claude", component).map((root) =>
+            path.resolve(record.rootDir, root),
+          ),
+        )
+      : [],
+  );
   for (const raw of roots) {
     const trimmed = raw.trim();
     if (!trimmed) {
@@ -230,7 +240,11 @@ function* resolveDeclaredPluginSkillRoots(
       log.warn(`plugin skill path escapes plugin root (${record.id}): ${candidate}`);
       continue;
     }
-    yield { dir: candidate, rejectHardlinks };
+    yield {
+      dir: candidate,
+      rejectHardlinks,
+      ...(markdownRoots.has(candidate) ? { markdown: true } : {}),
+    };
   }
 }
 
@@ -296,6 +310,7 @@ export async function readPluginSkill(
     pluginRoot,
     rootPath: path.relative(pluginRoot, matches[0]!.skill.baseDir).split(path.sep).join("/") || ".",
     name,
+    entryPath: path.basename(matches[0]!.skill.filePath),
     rejectHardlinks: shouldRejectHardlinkedPluginFiles(record),
     path: selection?.path,
   });

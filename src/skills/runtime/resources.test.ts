@@ -17,6 +17,7 @@ import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
+  resolveExplicitSkillResource,
 } from "./resources.js";
 
 const releases: (() => void | Promise<void>)[] = [];
@@ -110,6 +111,44 @@ async function expectFile(base: string, name: string, content: string, mode?: nu
     expect((await fs.stat(file)).mode & 0o777).toBe(mode);
   }
 }
+
+it("delivers the selected flat Markdown instructions rather than a sibling SKILL.md", async () => {
+  const directory = path.join(workspace, "agents");
+  await fs.mkdir(directory);
+  const files = new Map([
+    [
+      "reviewer.md",
+      "---\nname: reviewer\ndescription: " +
+        "Review code. ".repeat(200) +
+        "\n---\nReview the code.\n",
+    ],
+    ["tester.md", "---\nname: tester\ndescription: Review tests\n---\nReview the tests.\n"],
+    ["brief.md", "Keep responses brief.\n"],
+  ]);
+  await fs.writeFile(path.join(directory, "SKILL.md"), markdown);
+  for (const [file, content] of files) {
+    await fs.writeFile(path.join(directory, file), content);
+  }
+  const entries = [...files.keys()].flatMap((file) =>
+    loadSkillRootRecords({
+      dir: path.join(directory, file),
+      source: "openclaw-extra",
+      markdown: true,
+    }),
+  );
+  expect(entries.map(({ skill }) => skill.name)).toEqual(["reviewer", "tester", "brief"]);
+  const snapshot = await buildSkillSnapshot(workspace, { entries });
+  const delivery = (await prepare(snapshot))!;
+  const worker = await materialize(delivery);
+  for (const [file, content] of files) {
+    const name = path.basename(file, ".md");
+    const explicit = await resolveExplicitSkillResource({ name, path: path.join(directory, file) });
+    expect(explicit?.name).toBe(name);
+    expect(explicit?.filePath).toBe(path.join(directory, file));
+    const skill = worker.snapshot.resolvedSkills.find((entry) => entry.name === name)!;
+    await expectFile(skill.baseDir, "SKILL.md", content);
+  }
+});
 
 it("keeps an oversized skill catalog usable with whole instructions and a delivery note", async () => {
   let lastSupport = "";

@@ -169,6 +169,7 @@ export function loadSkillRootRecords(
     rejectHardlinks?: boolean;
     mode?: "audit";
     terminal?: true;
+    markdown?: true;
     acceptDirectChild?: Parameters<typeof discoverSkillCandidates>[0]["acceptDirectChild"];
     onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
   },
@@ -213,6 +214,7 @@ export function loadSkillRootRecords(
     unlimitedDirectSkills,
     allowedSymlinkTargetRealPaths,
     terminal: params.terminal,
+    markdown: params.markdown,
     acceptDirectChild: params.acceptDirectChild,
     onDiagnostic: params.onDiagnostic,
   });
@@ -222,6 +224,8 @@ export function loadSkillRootRecords(
     const record = loadContainedSkillRecord({
       skillDir: candidate.skillDir,
       fileName: candidate.fileName,
+      fallbackName: candidate.fileName ? candidate.name : undefined,
+      fallbackDescription: params.markdown && candidate.fileName ? candidate.name : undefined,
       rootRealPath: candidate.skillDirRealPath,
       nameQuery: accept ? { stat: candidate.skillFileStat, accept } : undefined,
       source: params.source,
@@ -238,7 +242,8 @@ export function loadSkillRootRecords(
         candidate.fileName &&
         loadedSkills.some(
           ({ skill }) =>
-            skill.name === record.skill.name || isPathInside(candidate.skillDir, skill.baseDir),
+            skill.name === record.skill.name ||
+            (!params.markdown && isPathInside(candidate.skillDir, skill.baseDir)),
         )
       ) {
         return null;
@@ -270,7 +275,14 @@ export function loadSkillRootRecords(
         }
         break;
       }
-      remaining.push(deferSkill(candidate.skillDir, (accept) => loadCandidate(candidate, accept)));
+      remaining.push(
+        deferSkill(
+          candidate.fileName
+            ? path.join(candidate.skillDir, candidate.fileName)
+            : candidate.skillDir,
+          (accept) => loadCandidate(candidate, accept),
+        ),
+      );
       continue;
     }
     const record = loadCandidate(candidate);
