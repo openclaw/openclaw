@@ -1,4 +1,5 @@
 import { projectProviderError } from "@openclaw/ai/internal/shared";
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   asOptionalObjectRecord,
   asOptionalRecord,
@@ -60,8 +61,17 @@ export function projectedAttemptBody(source: unknown): string | undefined {
   }
   const nested = asOptionalRecord(Object.getOwnPropertyDescriptor(record, "error")?.value);
   for (const body of [nested, record]) {
-    if (body && Array.isArray(Object.getOwnPropertyDescriptor(body, "attempts")?.value)) {
-      return projectProviderError({ error: body }).errorBody;
+    const attempts: unknown = body && Object.getOwnPropertyDescriptor(body, "attempts")?.value;
+    if (Array.isArray(attempts)) {
+      // A bounded preview can lose the last attempt to the character or
+      // key limit. Earlier diagnostics must never stand in for that failure.
+      const preview = projectProviderError({ error: body }).errorBody;
+      const projected = preview && safeParseJsonRecord(preview)?.attempts;
+      return Array.isArray(projected) &&
+        projected.length === attempts.length &&
+        asOptionalRecord(projected.at(-1))
+        ? preview
+        : undefined;
     }
   }
   return undefined;

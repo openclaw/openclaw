@@ -1562,6 +1562,10 @@ describe("formatAssistantErrorText", () => {
       [offer, undefined],
       [{ error: offer }, undefined],
       [{ details: offer }, "low"],
+      [
+        { details: { status: 429, body: { attempts: [{ status: 422, details: offer }] } } },
+        undefined,
+      ],
     ] as const) {
       const sdk = new APIError(
         422,

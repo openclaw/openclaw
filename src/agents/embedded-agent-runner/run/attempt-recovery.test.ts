@@ -845,6 +845,42 @@ describe("recoverEmbeddedRunAttempt", () => {
     },
   );
 
+  it.each(["preview", "keys", "missing"] as const)(
+    "ignores an earlier outage when the SDK lost the final attempt (%s)",
+    async (loss) => {
+      const busy = { status: 503, details: "Too many concurrent requests" };
+      const rejection = {
+        status: 422,
+        details: { param: "mode", message: "Unknown parameter: mode" },
+      };
+      const attempts = [
+        ...(loss === "keys" ? Array.from({ length: 63 }, () => null) : []),
+        loss === "preview" ? { ...busy, padding: "x".repeat(620) } : busy,
+        loss === "missing" ? null : rejection,
+      ];
+      const error = new APIError(
+        400,
+        { message: "Invalid request", attempts },
+        undefined,
+        new Headers(),
+      );
+      const preview = projectProviderError(error).errorBody;
+      expect(preview).toContain("Too many concurrent requests");
+      expect(preview).not.toContain("Unknown parameter");
+      expect(preview?.endsWith("[truncated]")).toBe(loss === "preview");
+      await expect(
+        recoverAfterTransportDrop({
+          ...promptError(error),
+          noTools: true,
+          replaySafe: true,
+          content: [],
+          diagnostics: [],
+        }),
+      ).rejects.toBe(error);
+      expect(sleepWithAbort).not.toHaveBeenCalled();
+    },
+  );
+
   const daily = "Daily limit reached.";
   const mode = `Invalid value for 'mode': "ultra"`;
   const quotedWait = `Invalid value for 'mode': "retry in 75 seconds"`;
@@ -853,6 +889,19 @@ describe("recoverEmbeddedRunAttempt", () => {
       [undefined, `Invalid value for 'mode': "daily"`, true],
       [undefined, `Invalid value for 'mode': "daily". Daily limit reached.`, false],
       [daily, mode, true],
+      [
+        undefined,
+        { body: { attempts: [{ details: mode }, { status: 429, details: daily }] } },
+        false,
+        429,
+      ],
+      [
+        undefined,
+        { body: { attempts: [{ details: daily }, { status: 429, details: mode }] } },
+        true,
+        503,
+      ],
+      ["Busy", { body: { attempts: [{ status: 429, details: "Retry in 75 seconds." }] } }, false],
       ["Busy", mode + ". " + daily, false],
       [undefined, quotedWait, true],
       [undefined, JSON.stringify({ message: quotedWait }), true],
@@ -861,9 +910,9 @@ describe("recoverEmbeddedRunAttempt", () => {
       ["Busy", mode + ". Please retry in 75 seconds.", false],
     ] as const)(
       `schedules a selected 429 from the ${source} using only its own quota and timing (%s, %s)`,
-      async (message, details, retry) => {
+      async (message, details, retry, status = 503) => {
         const error = new APIError(
-          503,
+          status,
           { ...(message ? { message } : {}), attempts: [{ status: 429, details }] },
           undefined,
           new Headers({ "retry-after": "2" }),

@@ -446,10 +446,17 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
       if (!isNonValidationClientStatus(innerStatus)) {
         innerStatus = clientStatus;
       }
-      return false;
+      // A 429 already owns the status, but the selected quota window and
+      // delay can live in the final attempt of a nested proxy response.
+      if (clientStatus !== 429 || !attempt) {
+        return false;
+      }
     }
     let rejected =
-      namesField && Object.hasOwn(diagnostic, "received") && isValidationRecord(diagnostic);
+      clientStatus === undefined &&
+      namesField &&
+      Object.hasOwn(diagnostic, "received") &&
+      isValidationRecord(diagnostic);
     // A field in the headline is provisional. The body may contain the
     // actual upstream attempts, even when the headline names a parameter.
     for (const key of ["message", "error", "detail", "body"]) {
@@ -470,7 +477,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
           return rejectsField(
             record,
             field || (!selection.attempts && namesField),
-            prefixStatus ?? selection.clientStatus,
+            clientStatus ?? prefixStatus ?? selection.clientStatus,
             selection.attempts,
             depth + 1,
           );
@@ -484,7 +491,7 @@ function rejectedInputKind(raw: string, { text, field: proseField }: RejectedTex
           continue;
         }
       }
-      if (typeof value === "string") {
+      if (clientStatus === undefined && typeof value === "string") {
         const cleaned = scanRejectedInput(value);
         prose.push(cleaned.text);
         rejected ||=
