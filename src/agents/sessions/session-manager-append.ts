@@ -522,10 +522,8 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
     admittedUserId: string | undefined,
     reload: (append?: CommittedAppendSelection) => void,
   ): { entry: T; anchor?: TranscriptEntryAnchor; lifecycleRevision?: string; appended: boolean } {
-    if (persistenceResult?.adoptedMessageId) {
-      reload();
-      canonicalEntry.id = persistenceResult.adoptedMessageId;
-    } else if (
+    if (
+      persistenceResult?.adoptedMessageId ||
       persistenceResult?.reloadAfterAppend ||
       (persistenceResult?.effectiveParentId !== undefined &&
         persistenceResult.effectiveParentId !== canonicalEntry.parentId)
@@ -541,11 +539,12 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
         }
         reload({
           expectedMutationAt: this.transcriptMutationAt,
-          expectedEntryId: canonicalEntry.id,
-          admittedUserId,
+          expectedEntryId: persistenceResult.adoptedMessageId ?? canonicalEntry.id,
+          admittedUserId: persistenceResult.adoptedMessageId ? undefined : admittedUserId,
           excludedFromContext: transcriptEventContextEligibility(canonicalEntry) === 0,
         });
       }
+      canonicalEntry.id = persistenceResult.adoptedMessageId ?? canonicalEntry.id;
     } else if (
       this.boundedContextIncomplete &&
       transcriptEventContextEligibility(canonicalEntry) === 0 &&

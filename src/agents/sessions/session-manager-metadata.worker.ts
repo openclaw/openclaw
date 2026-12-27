@@ -253,11 +253,19 @@ export function bindSqliteWorkerBackend(
       sessionMetadataAppendNeedsReload(command.input, outcome.value)
     ) {
       const { view } = command.input;
+      const { snapshot } = outcome.value;
+      const saved = snapshot.ok ? snapshot.value.result : undefined;
       try {
         outcome.value.reload = {
           ok: true,
           value: runWithSessionTranscriptReadFence(view.admission, () =>
-            readSessionManagerReload(scope, view.limits, view.admission !== undefined),
+            readSessionManagerReload(
+              scope,
+              view.limits,
+              view.admission !== undefined,
+              undefined,
+              saved && "messageId" in saved ? saved.messageId : event?.id,
+            ),
           ),
         };
         serialize(outcome);

@@ -784,6 +784,23 @@ export function createSessionTranscriptActiveContextReader(
         ? -1
         : selection.omittedRow.active_position - Number(sizes.has(selection.omittedRow.event_seq)),
     );
+    const savedEntryId = "savedEntryId" in options ? options.savedEntryId : undefined;
+    if (savedEntryId && !parents.has(savedEntryId) && !opaqueParents.has(savedEntryId)) {
+      const saved = executeSqliteQueryTakeFirstSync(
+        projection.database.db,
+        selectActiveTranscriptIdentityRows(projection.database)
+          .select(["identity.seq", "active.active_position"])
+          .where("identity.session_id", "=", projection.resolved.sessionId)
+          .where("identity.event_id", "=", savedEntryId),
+      );
+      const previous =
+        saved && saved.active_position > omittedPosition
+          ? asOptionalRecord(rows.findLast((row) => row.seq < saved.seq)?.event)
+          : undefined;
+      if (typeof previous?.id === "string") {
+        opaqueParents.set(savedEntryId, previous.id);
+      }
+    }
     const firstKeptRanges = readBoundedRetentionRanges(
       projection,
       rows,

@@ -401,7 +401,10 @@ export class SessionManagerPersistence extends SessionManagerNativePersistence {
             projected.reload = await readCommittedSessionManagerReload(
               target,
               this.boundedContextLimits,
-              { fence: getEffectiveSessionTranscriptWriterValidation(target) },
+              {
+                fence: getEffectiveSessionTranscriptWriterValidation(target),
+                savedEntryId: projected.result?.adoptedMessageId ?? entry.id,
+              },
             );
           } catch (error) {
             projected.viewFailure = toErrorObject(error, "Committed transcript read failed");

@@ -1138,9 +1138,63 @@ it.each([
   },
 );
 
-it.each(["assistant", "user"] as const)(
-  "places a save outside the context before a later %s message",
-  async (role) => {
+const excludedMessage = (text: string) =>
+  ({ ...buildAssistantMessage(text), excludeFromContext: true }) as Parameters<
+    SessionManager["appendMessageAsync"]
+  >[0];
+
+it.each(["async", "sync"] as const)(
+  "keeps the view when two saves outside the context follow each other through the %s append",
+  async (api) => {
+    const { dir, scope } = await createSessionScope("stale-view-two-excluded");
+    const first = SessionManager.open(scope).appendMessage(makeUserMessage("first", 1));
+    await withSelectedTranscriptReader(
+      scope,
+      async () => {
+        const manager = SessionManager.openBounded(scope, {
+          cwd: dir,
+          maxBytes: 64 * 1024,
+          maxEvents: 20,
+        });
+        const appendOther = (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+          SessionManager.open(scope).appendMessage(message);
+        const other = appendOther(buildAssistantMessage("from another writer"));
+        const readAsync = reloads.readCommittedSessionManagerReload;
+        const readSync = reloadKernel.readSessionManagerReload;
+        let later: string | undefined;
+        using asyncReload = vi
+          .spyOn(reloads, "readCommittedSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readAsync(...args);
+          });
+        using syncReload = vi
+          .spyOn(reloadKernel, "readSessionManagerReload")
+          .mockImplementationOnce((...args) => {
+            later = appendOther(excludedMessage("other mirror"));
+            return readSync(...args);
+          });
+        const mirror = excludedMessage("mirror");
+        await (api === "sync" ? manager.appendMessage(mirror) : manager.appendMessageAsync(mirror));
+        expect(api === "sync" ? syncReload : asyncReload).toHaveBeenCalledOnce();
+        expect(manager.getAppendParentId()).toBe(later);
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other]);
+        const next = await manager.appendMessageAsync(buildAssistantMessage("next"));
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, next]);
+      },
+      true,
+    );
+  },
+);
+
+it.each([
+  { excluded: false, role: "assistant" },
+  { excluded: false, role: "user" },
+  { excluded: true, role: "assistant" },
+  { excluded: true, role: "user" },
+] as const)(
+  "places a save outside the context before a later $role message (another excluded: $excluded)",
+  async ({ excluded, role }) => {
     const { dir, scope } = await createSessionScope("stale-view-excluded");
     const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
       await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
@@ -1159,15 +1213,15 @@ it.each(["assistant", "user"] as const)(
         using reload = vi
           .spyOn(reloads, "readCommittedSessionManagerReload")
           .mockImplementationOnce(async (...args) => {
+            if (excluded) {
+              await appendOther(excludedMessage("other mirror"));
+            }
             later = await appendOther(
               role === "user" ? makeUserMessage("later", 2) : buildAssistantMessage("later"),
             );
             return read(...args);
           });
-        const saved = await manager.appendMessageAsync({
-          ...buildAssistantMessage("mirror"),
-          excludeFromContext: true,
-        } as Parameters<SessionManager["appendMessageAsync"]>[0]);
+        const saved = await manager.appendMessageAsync(excludedMessage("mirror"));
         expect(reload).toHaveBeenCalledOnce();
         expect(manager.getAppendParentId()).toBe(role === "user" ? saved : later);
         expect(manager.getBranch().map(({ id }) => id)).toEqual(
@@ -1245,6 +1299,54 @@ it("adopts a staged user message under its stored ID when the branch projection 
     staged.release();
     await staged.settled?.();
   }
+});
+
+it("keeps a promoted user message selected when the refresh sees a newer user", async () => {
+  const { dir, scope } = await createSessionScope("stale-view-promoted");
+  const appendOther = async (message: Parameters<SessionManager["appendMessageAsync"]>[0]) =>
+    await (await SessionManager.openAsync(scope)).appendMessageAsync(message);
+  const first = await appendOther(makeUserMessage("first", 1));
+  await withSelectedTranscriptReader(
+    scope,
+    async () => {
+      const manager = await SessionManager.openBoundedAsync(scope, {
+        cwd: dir,
+        maxBytes: 64 * 1024,
+        maxEvents: 20,
+      });
+      const other = await appendOther(buildAssistantMessage("from another writer"));
+      const staged = await stageSessionPendingInput(scope, {
+        runId: "staged-steer",
+        message: { ...makeUserMessage("one more thing", 3), idempotencyKey: "staged-steer:user" },
+        assertCurrent() {},
+      });
+      if (!staged) {
+        throw new Error("Expected a staged input");
+      }
+      const read = reloads.readCommittedSessionManagerReload;
+      using reload = vi
+        .spyOn(reloads, "readCommittedSessionManagerReload")
+        .mockImplementationOnce(async (...args) => {
+          await appendOther(makeUserMessage("newer", 4));
+          return read(...args);
+        });
+      try {
+        const saved = await staged.run(() =>
+          manager.appendMessageWithTranscriptAnchorAsync(staged.message),
+        );
+        expect(reload).toHaveBeenCalledOnce();
+        expect(saved.appended).toBe(true);
+        expect(manager.getBranch().map(({ id }) => id)).toEqual([first, other, saved.entryId]);
+        await expect(
+          manager.appendMessageAsync(buildAssistantMessage("reply")),
+        ).rejects.toMatchObject({ name: "SqliteTranscriptMutationConflictError" });
+      } finally {
+        staged.release();
+        await staged.settled?.();
+      }
+    },
+    true,
+  );
 });
 
 it("preserves a newer published branch while recovering a committed message", async () => {

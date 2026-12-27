@@ -377,7 +377,13 @@ export class SessionManagerCore extends SessionManagerNavigation {
       return;
     }
     this.adoptPreparedTranscriptReload(
-      readSessionManagerReload(this.persistenceTarget, this.boundedContextLimits, true),
+      readSessionManagerReload(
+        this.persistenceTarget,
+        this.boundedContextLimits,
+        true,
+        undefined,
+        append.expectedEntryId,
+      ),
       append,
     );
   }
