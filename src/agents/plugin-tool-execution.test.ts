@@ -234,8 +234,8 @@ it("stops registering selected installations when the turn is cancelled", async 
   expect(attest).toHaveBeenCalledOnce();
 });
 
-it("runs a command for one installation when another selected installation has changed", async () => {
-  const { sandbox, snapshot, capabilities } = sandboxFixture();
+it("checks only the installations a live command consumes", async () => {
+  const { sandbox, snapshot, capabilities, finalize, terminate } = sandboxFixture();
   const first = snapshot.resolvedSkills![0]!;
   const second = { ...first, name: "other", filePath: "/managed/other/SKILL.md" };
   snapshot.resolvedSkills!.push(second);
@@ -259,6 +259,24 @@ it("runs a command for one installation when another selected installation has c
   ).resolves.toMatchObject({ stdout: "selected" });
   expect(checkSelected).toHaveBeenCalledOnce();
   expect(checkOther).not.toHaveBeenCalled();
+
+  const controller = new AbortController();
+  const stopped = new Error("Invocation stopped");
+  checkSelected.mockImplementationOnce(async () => controller.abort(stopped));
+  await expect(
+    commands.run({
+      argv: [
+        path.join(commands.installedSkillRoots[first.name]!, "helper"),
+        commands.installedSkillRoots[second.name]!,
+      ],
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(stopped);
+  expect(checkSelected).toHaveBeenCalledTimes(2);
+  expect(checkOther).not.toHaveBeenCalled();
+  expect(run).toHaveBeenCalledOnce();
+  expect(terminate).not.toHaveBeenCalled();
+  expect(finalize).toHaveBeenLastCalledWith(expect.objectContaining({ status: "failed" }));
 });
 
 it("withholds protected installations on the SSH backend's mutable upload view", async () => {
