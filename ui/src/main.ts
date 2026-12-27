@@ -31,7 +31,10 @@ if (
     .then(
       ({ startControlUi }) => startControlUi(initial, early),
       (error: unknown) => {
-        window.dispatchEvent(new Event("openclaw-control-ui-import-failed"));
+        // The import map names this file in a build; the dev server has none.
+        const file = "./main.runtime.ts";
+        const detail = import.meta.env.DEV ? new URL(file, import.meta.url).href : null;
+        window.dispatchEvent(new CustomEvent("openclaw-control-ui-import-failed", { detail }));
         throw error;
       },
     );

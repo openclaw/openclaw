@@ -1758,6 +1758,7 @@
         var recoveryNavigation = 0;
         var bootSettled = false;
         var importFailed = false;
+        var failedImport = null;
         var documentLoaded = document.readyState === "complete";
         var recoveryController;
 
@@ -1836,6 +1837,7 @@
               urls.push(new URL(imports[name], document.baseURI).href);
             });
           } catch (e) {}
+          if (failedImport) urls.push(failedImport);
           urls = urls.filter(function (url, index, all) {
             return url.indexOf(window.location.origin + "/") === 0 && all.indexOf(url) === index;
           });
@@ -1993,9 +1995,10 @@
         );
 
         // The app could not be imported, so waiting for the rest of the grace period can't help.
-        window.addEventListener("openclaw-control-ui-import-failed", function () {
+        window.addEventListener("openclaw-control-ui-import-failed", function (event) {
           if (bootSettled) return;
           importFailed = true;
+          failedImport = event.detail;
           documentLoaded = true;
           window.clearTimeout(timer);
           showFallback();

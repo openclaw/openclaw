@@ -355,7 +355,8 @@ describe("Control UI mount fallback", () => {
     elsewhere.rel = "modulepreload";
     elsewhere.href = "https://elsewhere.test/other.js";
     win.document.head.append(map, elsewhere);
-    win.dispatchEvent(new win.Event("openclaw-control-ui-import-failed"));
+    const failed = "http://localhost:3000/src/main.runtime.ts";
+    win.dispatchEvent(new win.CustomEvent("openclaw-control-ui-import-failed", { detail: failed }));
     await vi.advanceTimersByTimeAsync(0);
     const refreshed = fetch.mock.calls.filter(([url]) => url.includes("/assets/"));
     expect(refreshed).toEqual([
@@ -365,6 +366,7 @@ describe("Control UI mount fallback", () => {
       ],
     ]);
     expect(fetch.mock.calls.some(([url]) => url.includes("elsewhere"))).toBe(false);
+    expect(fetch.mock.calls.map(([url]) => url)).toContain(failed);
     expect(fallbackElement(win).hidden).toBe(false);
   });
 
