@@ -34,9 +34,6 @@ function findPreferredRangeEnd(text: string, start: number, end: number): number
     return paragraphEnd ?? start + slice.lastIndexOf("\n") + 1;
   }
 
-  if (!/\s/.test(slice)) {
-    return undefined;
-  }
   for (let index = end - 1; index > start; index -= 1) {
     if (/\s/.test(text.charAt(index))) {
       return index + 1;
