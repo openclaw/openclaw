@@ -6,6 +6,11 @@ import {
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
+import {
+  ADMITTED_DIRECTORY_PYTHON,
+  buildAdmittedDirectoryShellScript,
+  parseAdmittedDirectoryOutput,
+} from "./admitted-directory-listing.js";
 import type {
   SandboxBackendCommandParams,
   SandboxBackendCommandResult,
@@ -62,44 +67,6 @@ export type RemoteShellSandboxHandle = {
   remoteAgentWorkspaceDir: string;
   runRemoteShellScript(params: SandboxBackendCommandParams): Promise<SandboxBackendCommandResult>;
 };
-
-const ADMITTED_DIRECTORY_PYTHON = [
-  "import json, os, stat, sys",
-  "root = sys.argv[1]",
-  "relative = sys.argv[2]",
-  "o_path = getattr(os, 'O_PATH', os.O_RDONLY)",
-  "dir_flags = os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
-  "path_flags = o_path | getattr(os, 'O_DIRECTORY', 0) | getattr(os, 'O_NOFOLLOW', 0)",
-  "segments = [segment for segment in relative.split('/') if segment and segment != '.']",
-  "parent = None",
-  "try:",
-  "    if segments:",
-  "        parent = os.open(root, path_flags)",
-  "        for segment in segments[:-1]:",
-  "            next_fd = os.open(segment, path_flags, dir_fd=parent)",
-  "            os.close(parent)",
-  "            parent = next_fd",
-  "        fd = os.open(segments[-1], dir_flags, dir_fd=parent)",
-  "        os.close(parent)",
-  "        parent = None",
-  "    else:",
-  "        fd = os.open(root, dir_flags)",
-  "    try:",
-  "        entries = []",
-  "        for name in os.listdir(fd):",
-  "            entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)",
-  "            entries.append({",
-  "                'name': name,",
-  "                'isDirectory': stat.S_ISDIR(entry_stat.st_mode),",
-  "                'isFile': stat.S_ISREG(entry_stat.st_mode),",
-  "            })",
-  "        print(json.dumps(entries))",
-  "    finally:",
-  "        os.close(fd)",
-  "finally:",
-  "    if parent is not None:",
-  "        os.close(parent)",
-].join("\n");
 
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
@@ -373,9 +340,8 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     relativeParentPath: string,
     signal?: AbortSignal,
   ): Promise<AdmittedDirectoryEntry[]> {
-    const pythonScript = ADMITTED_DIRECTORY_PYTHON.replaceAll("'", "'\\''");
     const result = await this.runtime.runRemoteShellScript({
-      script: `exec python3 -c '${pythonScript}' "$1" "$2"`,
+      script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
       args: [mountRootPath, relativeParentPath],
       signal,
       allowFailure: true,
@@ -384,13 +350,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
       const stderr = result.stderr.toString("utf8").trim();
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);
     }
-    return parseDirectoryEntries(result.stdout.toString("utf8"), {
-      includeFileKind: true,
-    }).map((entry) => ({
-      name: entry.name,
-      isDirectory: entry.isDirectory,
-      isFile: entry.isFile === true,
-    }));
+    return parseAdmittedDirectoryOutput(result.stdout.toString("utf8"));
   }
 
   private async readAdmittedDirectoryEntries(params: {

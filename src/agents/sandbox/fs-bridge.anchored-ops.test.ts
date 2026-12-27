@@ -144,7 +144,7 @@ describe("sandbox fs bridge anchored ops", () => {
     ).rejects.toThrow("changed after authorization");
     const run = mockedExecDockerRaw.getMockImplementation()!;
     mockedExecDockerRaw.mockImplementation(async (args, options) =>
-      getDockerArg(args, 1) === "readdir"
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
         ? dockerExecResult(JSON.stringify([{ name: "child.txt", isDirectory: false }]))
         : run(args, options),
     );
@@ -157,7 +157,8 @@ describe("sandbox fs bridge anchored ops", () => {
     await fs.mkdir(path.join(workspaceDir, "openclaw-id"), { recursive: true });
     const run = mockedExecDockerRaw.getMockImplementation()!;
     mockedExecDockerRaw.mockImplementation(async (args, options) =>
-      getDockerArg(args, 1) === "readdir"
+      getDockerArg(args, 1) === "readdir" ||
+      getDockerScript(args).includes("openclaw-admitted-directory-listing")
         ? dockerExecResult(
             JSON.stringify([
               { name: "gateway-v2.key", isDirectory: false, isFile: true },

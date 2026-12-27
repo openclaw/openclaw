@@ -7,6 +7,11 @@ import { readFileDescriptorBounded } from "../../infra/boundary-file-read.js";
 import { parseDirectoryEntries, type DirectoryEntry } from "../../infra/directory-entries.js";
 import { isMissingPathError } from "../../infra/errors.js";
 import { assertNotOpenClawIdKey, omitOpenClawIdKeys } from "../openclaw-id-key-path.js";
+import {
+  ADMITTED_DIRECTORY_PYTHON,
+  buildAdmittedDirectoryShellScript,
+  parseAdmittedDirectoryOutput,
+} from "./admitted-directory-listing.js";
 import type {
   SandboxBackendCommandResult,
   SandboxFsBridgeContext,
@@ -194,6 +199,32 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       );
       target = resolved.target;
       canonicalHostPath = resolved.canonicalHostPath;
+    }
+    if (params.requireComplete === true) {
+      const pinnedDirectory = this.pathGuard.resolvePinnedDirectoryEntry(
+        target,
+        "list directories",
+      );
+      const listingResult = await this.sandbox.backend.runShellCommand({
+        script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
+        args: [pinnedDirectory.mountRootPath, pinnedDirectory.relativePath],
+        allowFailure: true,
+        signal: params.signal,
+      });
+      if (listingResult.code !== 0) {
+        const stderr = listingResult.stderr.toString("utf8").trim();
+        throw new Error(
+          stderr || `sandbox directory listing failed with code ${listingResult.code}`,
+        );
+      }
+      const entries = parseAdmittedDirectoryOutput(listingResult.stdout.toString("utf8"));
+      const visibleEntries = omitOpenClawIdKeys(canonicalHostPath, entries);
+      if (visibleEntries.length !== entries.length) {
+        throw new Error(
+          `Cannot copy sandbox directory completely: protected entries are omitted: ${target.containerPath}`,
+        );
+      }
+      return visibleEntries;
     }
     const result = await this.runCheckedCommand({
       ...buildPinnedMutationPlan({
