@@ -369,7 +369,7 @@ suite.define(() => {
     const blockers = page.locator(
       ".gateway-connection-view:visible, .connect-splash__status:visible, .agent-chat__composer-status-text:visible",
     );
-    const composer = pane.locator(".agent-chat__composer-combobox textarea");
+    let composer = pane.locator("#openclaw-boot-composer");
     const expectDraft = async (value: string) => {
       expect(
         await composer.evaluate((field, options) => field.checkVisibility(options), visibility),
@@ -378,11 +378,13 @@ suite.define(() => {
       expect(await composer.inputValue()).toBe(value);
       expect(await blockers.count()).toBe(0);
     };
-    await expect.poll(rows).toEqual([saved.content]);
     await expectDraft(draft);
     const edited = "Draft edited with the cached chat open";
     await composer.fill(edited);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
     await expectDraft(edited);
+    composer = pane.locator(".agent-chat__composer-combobox textarea");
+    expect(await rows()).toEqual([]);
     expect(await gateway.getRequests("chat.send")).toEqual([]);
     expect(await getInitialHistoryRequests(gateway)).toEqual([]);
     if (switched) {
@@ -405,7 +407,7 @@ suite.define(() => {
       });
       await gateway.resolveDeferred("connect");
       await page.waitForFunction(() => Reflect.has(window, "resumeDeviceTokenDigest"));
-      expect(await rows()).toEqual([saved.content]);
+      await expect.poll(rows).toEqual([saved.content]);
       await expectDraft(edited);
       expect(await pane.locator(".chat-send-btn--send").isDisabled()).toBe(true);
       expect(await gateway.getRequests("chat.send")).toEqual([]);

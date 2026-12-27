@@ -336,6 +336,7 @@ export function createControlUiTeamScaleFixture(input: FixtureOptions = {}) {
     ...(options.transcriptAvatars || options.paneChromeFacts || options.sidebarCachedParity
       ? { deviceToken: null, hasMultipleSessionSharingIdentities: true }
       : {}),
+    ...(input.paired && { authMethod: "device-token", authMode: "token", deviceToken: undefined }),
     assistantAgentId: "main",
     assistantName: "Harbor",
     agentModel: "gpt-5-mini",

@@ -12,6 +12,7 @@ import {
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.ts";
 import { bootComposerElement, finishBootFrame } from "../../app/boot-composer.ts";
 import { chatInputOwnerForContext } from "../../app/chat-input-owner.ts";
+import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import {
   availableLinkReaders,
   availableLinkPreviewReaders,
@@ -96,6 +97,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
+  const presentationOwner = gatewayPresentationScope(runtime.context.gateway);
+  const admitted = () =>
+    ready() &&
+    !projectGateway(runtime.context.gateway).read().snapshot.client?.offlineRecoveryPending &&
+    gatewayPresentationScope(runtime.context.gateway) === presentationOwner;
   let preparedInlineCommands: InlineCommandPresentation | undefined;
   let preparationError: string | undefined;
   let disposed = false;
@@ -540,7 +546,7 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
   }
 
   return (
-    <Show when={ready()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
+    <Show when={admitted()} fallback={<LoadingState route composer={runtime.ownsRouteComposer} />}>
       <PreparedPane />
     </Show>
   );

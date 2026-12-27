@@ -95,8 +95,7 @@ suite.define(() => {
           sessionKey: session.key,
           sessions: [parent, session],
           historyMessages: [{ role: "assistant", content: text }],
-          authMethod: "trusted-proxy",
-          authMode: "trusted-proxy",
+          authMethod: "device-token",
           deferredMethods: ["connect"],
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
@@ -257,8 +256,7 @@ suite.define(() => {
           [second.key]: { messages: [message("Original second-thread reply", "second")] },
           [other.key]: { messages: [message("Other conversation reply", "other")] },
         },
-        authMethod: "trusted-proxy",
-        authMode: "trusted-proxy",
+        authMethod: "device-token",
         deferredMethods: ["connect"],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));

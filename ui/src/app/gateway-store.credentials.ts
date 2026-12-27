@@ -51,6 +51,8 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
   let liveOwner: BootRecordOwner | undefined;
   let hasReceivedHello = false;
   return {
+    readPending: () =>
+      scope && capturedOwner ? readBootRecord(scope, () => "", capturedOwner) : null,
     get hasWarmBoot() {
       return capturedOwner !== undefined;
     },

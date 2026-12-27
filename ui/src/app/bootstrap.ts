@@ -34,7 +34,8 @@ import { ControlUiPluginRuntime } from "../plugins/control-ui-runtime.ts";
 import { createAgentSelectionCapability } from "./agent-selection.ts";
 import { selectShellRouteState } from "./app-host-route-state.ts";
 import { AssistantDock } from "./assistant-dock.ts";
-import { finishBootFrame } from "./boot-composer.ts";
+import { finishBootFrame, retireBootComposer } from "./boot-composer.ts";
+import { needsConfirmation } from "./boot-record.ts";
 import { prepareApplicationStartup } from "./bootstrap-connection.ts";
 import {
   applicationRouteLocation,
@@ -160,7 +161,12 @@ export function bootstrapApplication(
   );
   const chatSubmissions = createChatSubmissions();
   const router = createApplicationRouter();
-  const bootRecord = initial.bootRecord;
+  const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
+  const bootRecord = early ? early.readPending() : initial.bootRecord;
+  const pendingIdentity = bootRecord && needsConfirmation(bootRecord.scope, bootRecord);
+  if (early && !bootRecord) {
+    retireBootComposer();
+  }
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
   initial.prewarmChatSnapshot();
@@ -169,6 +175,9 @@ export function bootstrapApplication(
   }
   const stopWarmBootConnection = ownsWarmBoot
     ? subscribeWarmBootConnection(gateway, bootRecord, () => {
+        if (warmBoot && pendingIdentity) {
+          retireBootComposer();
+        }
         warmBoot = false;
         finishBootFrame();
       })
@@ -301,7 +310,7 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord,
+    bootRecord: pendingIdentity ? null : bootRecord,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot

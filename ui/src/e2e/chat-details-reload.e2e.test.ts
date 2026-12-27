@@ -84,6 +84,7 @@ suite.define(() => {
         { viewport: { width: closedDetails ? 1720 : 2200, height: 1180 }, serviceWorkers: "block" },
         async ({ page }) => {
           const fixture = createControlUiTeamScaleFixture({
+            paired: true,
             baseUrl: suite.server.baseUrl,
             transcriptMessages: 15,
             paneChromeFacts: true,

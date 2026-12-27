@@ -28,7 +28,7 @@ import {
   CONTROL_UI_ROLE_REFRESH_CAP,
   SESSION_REPLY_PARTS,
 } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import { resolveBootRecordAuth } from "../app/boot-record.ts";
+import { needsConfirmation, resolveBootRecordAuth } from "../app/boot-record.ts";
 import { reportBrowserAccessDenied } from "../app/browser-http.ts";
 import { trackForegroundActivity } from "../app/foreground-activity.ts";
 import { NativeGatewayAuthUnavailableError } from "../app/native-gateway-auth-contract.ts";
@@ -212,9 +212,11 @@ export class GatewayBrowserClient {
   #startupRetryPending = false;
 
   #opts: GatewayBrowserClientOptions;
+  offlineRecoveryPending: boolean;
 
   constructor(opts: GatewayBrowserClientOptions) {
     this.#opts = opts;
+    this.offlineRecoveryPending = needsConfirmation(opts.url, opts.offlineRecoveryAuth);
     if (this.#remoteIngress) {
       Object.assign(this.#opts, {
         token: undefined,
@@ -452,6 +454,7 @@ export class GatewayBrowserClient {
           return null;
         }
         client.#opts = options;
+        client.offlineRecoveryPending = needsConfirmation(options.url, options.offlineRecoveryAuth);
         client.#pendingOwner = undefined;
         pending.resolve();
         return client;
@@ -571,6 +574,7 @@ export class GatewayBrowserClient {
 
   inheritReconnectState(previous: GatewayBrowserClient) {
     this.#helloFeatureCatalog = previous.#helloFeatureCatalog;
+    this.offlineRecoveryPending = previous.offlineRecoveryPending;
     if (this.offlineRecoveryScope) {
       this.#opts.offlineRecoveryAuth = previous.#opts.offlineRecoveryAuth;
     }

@@ -61,6 +61,7 @@ suite.define(() => {
     "restores cached sidebar rows while a peer resolves its profile (hasTouch=%s)",
     async (hasTouch) => {
       const fixture = createControlUiTeamScaleFixture({
+        paired: true,
         baseUrl: suite.server.baseUrl,
         sidebarCachedParity: true,
       });

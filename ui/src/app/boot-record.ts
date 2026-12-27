@@ -5,10 +5,12 @@ import type { AgentsListResult } from "../api/types.ts";
 import { listen } from "../lib/reactive/listener.ts";
 import type { SessionGroupSettings } from "../lib/sessions/custom-groups.ts";
 import { getSafeLocalStorage } from "../local-storage.ts";
+import { isSameOriginGateway } from "./gateway-control-ui-reload.ts";
 
 const BOOT_RECORD_PREFIX = "openclaw.control.bootRecord.v1:";
 const BOOT_RECORD_MAX_BYTES = 64 * 1024;
 const BOOT_RECORD_MAX_AGE = 30 * 24 * 60 * 60 * 1000;
+const proxyAuth = { authMethod: "trusted-proxy", credential: "" };
 type BootRecordChange = {
   scope?: string;
   external?: true;
@@ -116,8 +118,7 @@ function isBootRecord(value: unknown): value is BootRecord {
     value.version === 2 &&
     (["token", "device-token"].includes(String(value.authMethod)) ||
       (["trusted-proxy", "tailscale", "password"].includes(String(value.authMethod)) &&
-        typeof value.recoveryScope === "string" &&
-        value.recoveryScope.length > 0)) &&
+        value.recoveryScope !== undefined)) &&
     (value.recoveryScope === undefined ||
       (typeof value.recoveryScope === "string" && value.recoveryScope.length > 0)) &&
     typeof value.credential === "string" &&
@@ -155,9 +156,16 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   }
 }
 
+export const needsConfirmation = (scope: string, auth?: ReturnType<typeof resolveBootRecordAuth>) =>
+  auth?.credential === "" ||
+  (auth?.authMethod === "device-token" &&
+    globalThis.document?.documentElement.dataset.openclawProxySessionEntry === "true" &&
+    isSameOriginGateway(scope));
+
 export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
+  owner?: BootRecordOwner,
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
   let key = bootRecordKey(scope, true);
@@ -171,13 +179,21 @@ export function readBootRecord(
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
+      const confirm = needsConfirmation(scope, record);
       try {
         const credential = credentialForMethod(record.authMethod);
         const matchesCredentialSelection = ["trusted-proxy", "tailscale", "password"].includes(
           record.authMethod,
         )
-          ? credential === ""
+          ? credential === "" && record.credential === ""
           : record.credential === credentialFingerprint(credential);
+        if (owner) {
+          const valid = matchesCredentialSelection || (!record.recoveryScope && confirm);
+          return valid && sameBootRecordOwner(owner, bootRecordOwner(record)) ? record : null;
+        }
+        if (matchesCredentialSelection && record.recoveryScope && credential && confirm) {
+          writeBootRecord(Object.assign(record, proxyAuth));
+        }
         return matchesCredentialSelection ? record : null;
       } catch {
         return null;
@@ -257,6 +273,7 @@ export function clearBootRecords(scope?: string, owner?: BootRecordOwner): void 
 }
 
 export type OfflineStorageClient = {
+  offlineRecoveryPending?: boolean;
   recoveryScope?: string;
   recoveryScopeReady?: boolean;
   offlineRecoveryScope?: string;
@@ -267,7 +284,7 @@ export function readOfflineStorageScope(host: {
   client?: OfflineStorageClient | null;
   connected?: boolean;
 }): string | undefined {
-  const client = host.client;
+  const client = host.client?.offlineRecoveryPending ? undefined : host.client;
   if (!client || client.offlineRecoveryRetired || (host.connected && !client.recoveryScopeReady)) {
     return undefined;
   }
@@ -299,8 +316,29 @@ function flushBootRecord(): void {
   if (!record) {
     return;
   }
+  writeBootRecord(record);
+}
+
+export function writeBootRecord(record: BootRecord, recoveryScope = record.recoveryScope): void {
   const storage = getSafeLocalStorage();
   const key = bootRecordKey(record.scope, record.authMethod === "token");
+  let next = record;
+  try {
+    if (storage && record.authMethod === "device-token" && recoveryScope) {
+      const marked =
+        record.recoveryScope && record.credential && needsConfirmation(record.scope, record);
+      const prior = marked ? null : parseBootRecord(storage.getItem(key), record.scope);
+      if (!record.recoveryScope && JSON.stringify(prior) !== JSON.stringify(record)) {
+        return;
+      }
+      const proxy = prior?.authMethod === "trusted-proxy" && prior.credential === "";
+      if (marked || !record.recoveryScope || (proxy && prior.recoveryScope === recoveryScope)) {
+        next = { ...record, ...proxyAuth, recoveryScope };
+      }
+    }
+  } catch {
+    return;
+  }
   try {
     const agents = {
       ...record.agents,
@@ -313,7 +351,7 @@ function flushBootRecord(): void {
         return { ...agent, identity };
       }),
     };
-    const json = JSON.stringify({ ...record, agents });
+    const json = JSON.stringify({ ...next, agents });
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
     } else if (storage) {
@@ -328,7 +366,7 @@ function flushBootRecord(): void {
       ) {
         storage.removeItem(ordinaryKey);
       }
-      notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(record) });
+      notifyBootRecordChange({ scope: record.scope, replacement: bootRecordOwner(next) });
     }
   } catch {
     removeOwnedBootRecord(record.scope, bootRecordOwner(record));

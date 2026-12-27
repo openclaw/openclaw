@@ -72,8 +72,7 @@ suite.define(() => {
           ]);
           const gateway = await installMockGateway(page, {
             sessionKey,
-            authMethod: "trusted-proxy",
-            authMode: "trusted-proxy",
+            authMethod: "device-token",
             presenceUsers: [{ id: "fixture-operator", self: true, name: "Fixture operator" }],
             heldMethods: ["connect", "board.get"],
             featureMethods: [...defaultControlUiFeatureMethods, "board.get"],

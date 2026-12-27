@@ -85,6 +85,7 @@ suite.define(() => {
     async (face) => {
       await suite.withPage({ viewport: { width: 1280, height: 900 } }, async ({ page }) => {
         const fixture = createControlUiTeamScaleFixture({
+          paired: true,
           baseUrl: suite.server.baseUrl,
           transcriptMessages: 4,
           archivedSession: true,

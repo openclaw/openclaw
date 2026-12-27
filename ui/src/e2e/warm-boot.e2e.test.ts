@@ -728,14 +728,19 @@ suite.define(() => {
         }
         await page.reload({ waitUntil: "commit" });
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
-        await sidebar.getByText("Cached only session", { exact: true }).waitFor();
-        await transcript.getByText(transcriptText, { exact: true }).waitFor();
+        if (profile === "trusted-proxy") {
+          await page.locator(".chat-pane-cache__pane--active #openclaw-boot-composer").waitFor();
+          expect(await sidebar.getByText("Cached only session", { exact: true }).count()).toBe(0);
+          expect(await transcript.getByText(transcriptText, { exact: true }).count()).toBe(0);
+        } else {
+          await sidebar.getByText("Cached only session", { exact: true }).waitFor();
+          await transcript.getByText(transcriptText, { exact: true }).waitFor();
+        }
         expect(await gateway.getRequests("sessions.list")).toEqual([]);
         expect(await gateway.getRequests("chat.startup")).toEqual([]);
         if (profile === "trusted-proxy") {
           await capture("bootstrap-before-hello.png");
           expect(bootstrapRequests).toBe(0);
-          await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
         }
         if (profile === "matching") {
           await expectOwnMessageAlignment(page);
@@ -865,6 +870,9 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.list");
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
         await sidebar.getByText("Live only session", { exact: true }).waitFor();
+        if (profile === "trusted-proxy") {
+          await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
+        }
         expect(await sidebar.getByText("Cached only session", { exact: true }).count()).toBe(0);
         const finalText =
           profile === "different" ? "This is profile B's conversation." : transcriptText;

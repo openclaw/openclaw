@@ -7,6 +7,8 @@ import {
   sameBootRecordOwner,
   subscribeBootRecordChanges,
   readOfflineStorageScope,
+  needsConfirmation,
+  writeBootRecord,
   persistBootRecord,
   resolveBootRecordAuth,
   type BootRecord,
@@ -30,6 +32,7 @@ export function subscribeWarmBootConnection(
 ): () => void {
   let connectionRevision = gateway.connectionRevision;
   let pendingBoot = record;
+  const confirm = record && needsConfirmation(record.scope, record);
   let retainedScope = record?.recoveryScope;
   let admittedOwner = record ? bootRecordOwner(record) : undefined;
   const stopRetirement = subscribeBootRecordChanges(
@@ -88,6 +91,14 @@ export function subscribeWarmBootConnection(
       retainedScope = undefined;
       admittedOwner = undefined;
     }
+    if (pendingBoot && confirm && !snapshot.lastErrorAuthReason) {
+      if (snapshot.phase === "connecting" && snapshot.lastErrorPairing?.waitForResolution) {
+        return;
+      }
+      if (!snapshot.client && snapshot.phase === "stopped") {
+        onRejected();
+      }
+    }
     if (
       pendingBoot &&
       (snapshot.lastErrorAuthReason ||
@@ -123,6 +134,11 @@ export function subscribeWarmBootConnection(
       if (captured) {
         void clearWarmBootState(scope, bootRecordOwner(captured));
       }
+    } else if (legacy && confirm && profile && retainedScope) {
+      writeBootRecord(legacy, retainedScope);
+    }
+    if (snapshot.client?.offlineRecoveryPending) {
+      snapshot.client.offlineRecoveryPending = false;
     }
   });
   return () => {

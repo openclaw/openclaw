@@ -273,6 +273,13 @@ describe("Control UI boot record", () => {
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(clearBootRecords).not.toThrow();
   });
+  it("keeps proxy confirmation when a queued device write replaces an expired record", async () => {
+    const { scope, key } = createConnection();
+    persistBootRecord(record({ scope, authMethod: "device-token", recoveryScope: "account-a" }));
+    localStorage.setItem(key, JSON.stringify({ ...accountRecord(scope), savedAt: 0 }));
+    await settleWrite();
+    expect(readBootRecord(scope, () => "")?.authMethod).toBe("trusted-proxy");
+  });
   it.each(["trusted-proxy", "tailscale", "password"])(
     "retains %s storage identity without a credential",
     async (method) => {

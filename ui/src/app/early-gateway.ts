@@ -85,7 +85,8 @@ export function startEarlyApplicationGateway(
   const entry = peekPrewarmedChatSnapshot();
   if (
     entry &&
-    entry.cacheKey === resolveChatSnapshotKey({ settings, client: transport.client }, route)
+    connection.offlineRecoveryScope &&
+    entry.cacheKey === resolveChatSnapshotKey({ settings, client: connection }, route)
   ) {
     void entry.ready?.then(() => {
       const snapshot = entry.prepared?.snapshot;

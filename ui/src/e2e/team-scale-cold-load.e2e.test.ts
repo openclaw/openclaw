@@ -145,6 +145,7 @@ suite.define(() => {
   it("loads a paged Team roster, pinned MCP dashboard, plugins, and inline widgets through a deep link", async () => {
     const sandboxConfig = sandbox("");
     const fixture = createControlUiTeamScaleFixture({
+      paired: true,
       baseUrl: suite.server.baseUrl,
       ...sandboxConfig,
       sandboxUrl: buildSandboxHostPath({
@@ -625,6 +626,12 @@ suite.define(() => {
         });
         await page.reload();
         await gateway.waitForRequest("connect");
+        expect(await thread.count()).toBe(0);
+        const live = ["sessions.resolve", "controlUi.sessionPreview", "forge.preview"];
+        await Promise.all(live.map((method) => gateway.setMethodDelay(method, "forever")));
+        expect((await gateway.getRequests()).map((request) => request.method)).toEqual(["connect"]);
+        await gateway.deferNext("sessions.messages.subscribe", { key: fixture.selectedSessionKey });
+        await gateway.resolveDeferred("connect");
         const text = thread.locator(".chat-group--inter-session .chat-bubble").last();
         await text.waitFor({ state: "attached" });
         await waitForLayoutSettled(page, ".chat-thread-inner");
@@ -675,9 +682,6 @@ suite.define(() => {
             counts: expect.objectContaining({ activity: 1 }),
           }),
         );
-        for (const method of ["sessions.resolve", "controlUi.sessionPreview"]) {
-          expect(await gateway.getRequests(method)).toHaveLength(0);
-        }
         expect(
           await thread
             .locator(".chat-image-frame img")
@@ -690,7 +694,8 @@ suite.define(() => {
             .slice(requests)
             .filter(({ url }) => /assistant-media|artifacts\/download/.test(url)),
         ).toEqual([]);
-        await gateway.resolveDeferred("connect");
+        await Promise.all(live.map((method) => gateway.setMethodDelay(method, null)));
+        await gateway.resolveDeferred("sessions.messages.subscribe");
         await page.waitForFunction(() =>
           Reflect.get(document.querySelector(".chat-pane-cache__pane--active")!, "transcriptReady"),
         );

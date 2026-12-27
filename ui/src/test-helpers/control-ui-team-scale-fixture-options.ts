@@ -4,6 +4,7 @@ import type { prepareTeamScalePaneFixture } from "./control-ui-team-scale-pane-f
 
 export type FixtureOptions = Parameters<typeof prepareTeamScalePaneFixture>[0]["options"] & {
   baseUrl?: string;
+  paired?: boolean;
   now?: number;
   sandboxUrl?: string;
   sandboxPort?: number;

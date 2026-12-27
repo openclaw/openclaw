@@ -30,9 +30,12 @@ export function gatewayPresentationScope(
   const ready = snapshot.phase === "connected" && snapshot.client?.recoveryScopeReady !== false;
   const user = snapshot.phase === "connected" ? snapshot.selfUser : undefined;
   const userId = user?.id;
-  const recoveryScope = snapshot.client?.offlineRecoveryRetired
+  const client = snapshot.client;
+  const recoveryScope = client?.offlineRecoveryRetired
     ? undefined
-    : (snapshot.hello?.auth?.recoveryScope ?? readOfflineStorageScope({ client: snapshot.client }));
+    : (snapshot.hello?.auth?.recoveryScope ??
+      readOfflineStorageScope(snapshot) ??
+      client?.offlineRecoveryScope);
   const previous = scopes.get(gateway);
   if (
     !previous ||

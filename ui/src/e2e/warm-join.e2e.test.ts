@@ -90,6 +90,7 @@ async function readNextFrame(
 
 async function prepareWarmPage(page: Page) {
   const fixture = createControlUiTeamScaleFixture({
+    paired: true,
     baseUrl: suite.server.baseUrl,
     transcriptMessages: 240,
     paneChromeFacts: true,

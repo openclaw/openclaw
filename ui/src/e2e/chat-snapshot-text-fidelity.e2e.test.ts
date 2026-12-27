@@ -65,8 +65,7 @@ suite.define(() => {
           const gateway = await installMockGateway(page, {
             sessionKey,
             sessions: [session],
-            authMethod: "trusted-proxy",
-            authMode: "trusted-proxy",
+            authMethod: "device-token",
             historyMessages: fixture.saved,
             deferredMethods: ["connect"],
             methodResponses: {
@@ -223,8 +222,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         sessions: [row],
-        authMethod: "trusted-proxy",
-        authMode: "trusted-proxy",
+        authMethod: "device-token",
         historyMessages: projectChatDisplayMessages([
           message,
           {

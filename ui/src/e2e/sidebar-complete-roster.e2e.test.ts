@@ -37,6 +37,7 @@ suite.define(() => {
     "keeps cached $face rows until the roster settles (changes=$changes, rootLast=$rootLast)",
     async ({ face, changes, rootLast }) => {
       const fixture = createControlUiTeamScaleFixture({
+        paired: true,
         baseUrl: suite.server.baseUrl,
         sidebarPersistentChildren: true,
         sidebarPresentation: true,

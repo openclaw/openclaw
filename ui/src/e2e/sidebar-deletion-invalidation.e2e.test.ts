@@ -215,8 +215,7 @@ suite.define(() => {
         const gateways: Array<Awaited<ReturnType<typeof installMockGateway>>> = [];
         for (const target of pages) {
           const gateway = await installMockGateway(target, {
-            authMethod: "trusted-proxy",
-            authMode: "trusted-proxy",
+            authMethod: "device-token",
             awaitInitialRoster: false,
             sessionKey: retained.key,
             sessions: [retained, deleted],

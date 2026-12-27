@@ -283,9 +283,8 @@ suite.define(() => {
       await suite.withPage(outputsOptions, async ({ page }) => {
         const gateway = await installMockGateway(page, {
           ...scenario,
-          authMethod: "trusted-proxy",
+          authMethod: "device-token",
           subscriptionInitialHistory: false,
-          authMode: "trusted-proxy",
           heldMethods: ["connect", "chat.startup"],
           methodResponses: {
             "artifacts.list": {

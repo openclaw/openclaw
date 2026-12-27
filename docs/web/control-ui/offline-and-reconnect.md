@@ -81,8 +81,8 @@ An unreachable Gateway shows **Gateway unreachable** guidance.
 ## Warm reload
 
 After a successful sign-in, the browser can reopen its cached sidebar,
-conversation, and drafts while the Gateway is unreachable. This works for token,
-device-token, trusted-proxy, Tailscale, and password sign-ins. Passwords are never
+conversation, and drafts offline with a matching token or device token. Other
+sign-ins need Gateway confirmation in a new tab or on reload. Passwords are never
 saved.
 
 - You can read, draft, and queue input offline. Everything else waits for the
