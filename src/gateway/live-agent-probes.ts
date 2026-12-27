@@ -11,6 +11,7 @@ import {
   isStandaloneRuntimeExecutable,
   resolveOpenClawCliInvocation,
 } from "../../cli-invocation.mjs";
+import { getPositiveIntFlagValue } from "../cli/argv.js";
 import { resolveTimeoutMs } from "../config/timeout-defaults.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
@@ -148,8 +149,13 @@ export async function runOpenClawCliJson<T>(args: string[], env: NodeJS.ProcessE
   delete childEnv.VITEST_MODE;
   delete childEnv.VITEST_POOL_ID;
   delete childEnv.VITEST_WORKER_ID;
-  const timeoutMs = resolveTimeoutMs("gateway.live-probe", 30_000);
-  const cliArgs = args.includes("--timeout") ? args : [...args, "--timeout", String(timeoutMs)];
+  const requestedTimeoutMs = getPositiveIntFlagValue(
+    [process.execPath, "openclaw", ...args],
+    "--timeout",
+  );
+  const timeoutMs = requestedTimeoutMs ?? resolveTimeoutMs("gateway.live-probe", 30_000);
+  const cliArgs =
+    requestedTimeoutMs === undefined ? [...args, "--timeout", String(timeoutMs)] : args;
   let invocation: ReturnType<typeof resolveOpenClawCliInvocation>;
   if (isStandaloneRuntimeExecutable()) {
     invocation = resolveOpenClawCliInvocation({ args: cliArgs });
