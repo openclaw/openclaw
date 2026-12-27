@@ -195,6 +195,19 @@ describe("mime detection", () => {
     const buffer = await zip.generateAsync({ type: "nodebuffer", compression: "STORE" });
     expect(await detectMime({ buffer })).toBe("application/zip");
   });
+
+  it.each([
+    ["fix.diff", Buffer.from("diff --git a/a.ts b/a.ts\n"), "text/x-diff"],
+    ["long.patch", Buffer.from(`a${"\u00e9".repeat(5000)}`), "text/x-diff"],
+    ["name-only.patch", undefined, "text/x-diff"],
+    ["binary.patch", Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]), undefined],
+    ["latin1.diff", Buffer.from("caf\u00e9\n", "latin1"), undefined],
+  ] as const)(
+    "uses the .diff/.patch name for %s only with UTF-8 text bytes",
+    async (filePath, buffer, expected) => {
+      expect(await detectMime({ buffer, filePath })).toBe(expected);
+    },
+  );
 });
 
 describe("getFileExtension", () => {

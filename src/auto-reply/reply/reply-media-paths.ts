@@ -4,7 +4,11 @@ import { isWindowsNetworkPath } from "@openclaw/fs-safe/advanced";
 import { mediaKindFromMime } from "@openclaw/media-core/constants";
 import { basenameFromAnyPath } from "@openclaw/media-core/file-name";
 import { isPassThroughRemoteMediaSource } from "@openclaw/media-core/media-source-url";
-import { detectMime, mimeTypeFromFilePath } from "@openclaw/media-core/mime";
+import {
+  detectMime,
+  fallbackMimeTypeFromFilePath,
+  mimeTypeFromFilePath,
+} from "@openclaw/media-core/mime";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { resolveSendableOutboundReplyParts } from "openclaw/plugin-sdk/reply-payload";
 import { resolveSessionAgentId } from "../../agents/agent-scope.js";
@@ -310,7 +314,8 @@ export function createReplyMediaSourcePreparer(
     })()
       .then((saved) => ({
         ...saved,
-        contentType: saved.contentType ?? mimeTypeFromFilePath(media) ?? "application/octet-stream",
+        contentType:
+          saved.contentType ?? fallbackMimeTypeFromFilePath(media) ?? "application/octet-stream",
       }))
       .catch((err: unknown) => {
         persistedMediaBySource.delete(cacheKey);

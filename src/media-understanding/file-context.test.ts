@@ -103,6 +103,16 @@ describe("renderInboundDocumentContext", () => {
     },
   );
 
+  it("does not decode unrecognized binary bytes named .patch", async () => {
+    const bytes = Buffer.from([0x9f, 0x10, 0x80, 0x07, 0xc3, 0x28, 0x01, 0xfe]);
+    const context = await renderInboundDocumentContext(
+      await localDocument(bytes, "binary.patch", "application/octet-stream", true),
+    );
+
+    expect(context.text).toContain("Unsupported document format");
+    expect(context.text).not.toContain('mime="text/x-diff"');
+  });
+
   it.each([
     ["utf8", ""],
     ["latin1", "text/plain"],
