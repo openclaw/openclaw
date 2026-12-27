@@ -804,6 +804,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
+    var presentationHidesWork = false
     var installerAutomationReceipt: ChatAutomationReceipt?
     var createdAutomations: [OpenClawCreatedAutomation]?
     var presentationMCPConnectActions: [ChatMCPConnectAction] = []

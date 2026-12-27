@@ -511,6 +511,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
             commitGuard();
             spawn?.signal?.throwIfAborted();
           },
+          markEffects: options.markSessionCreateEffects,
         })(target);
       };
     }
@@ -580,6 +581,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           },
           signal,
           commitGuard,
+          markEffects: options.markSessionCreateEffects,
           onTitleError: (error) =>
             sessionLog.warn(`worktree title failed: ${formatErrorMessage(error)}`),
           onTitleStateChanged: () =>
@@ -654,6 +656,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
       ...(p.toolOverrides !== undefined ? { toolOverrides: p.toolOverrides } : {}),
       ...(p.communication !== undefined ? { communication: p.communication } : {}),
       prepareLifecycle,
+      markEffects: options.markSessionCreateEffects,
       onLifecycleCleanupError: (error) =>
         sessionLog.warn(
           `failed to finalize session worktree lifecycle: ${formatErrorMessage(error)}`,
