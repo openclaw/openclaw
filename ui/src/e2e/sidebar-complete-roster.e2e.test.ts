@@ -5,6 +5,10 @@ import { asRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it } from "vitest";
 import { warmReloadProbe } from "../../../scripts/lib/control-ui-warm-reload-probe.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
+import {
+  CHILD_SESSION_ROSTER_PAGE_SIZE,
+  childSessionListQuery,
+} from "../lib/sessions/child-session-data.ts";
 import { evaluateControlUiContext } from "../test-helpers/control-ui-e2e-context.ts";
 import { controlUiE2eWaitTimeoutMs } from "../test-helpers/control-ui-e2e-readiness.ts";
 import { takeControlUiScreenshotFrame } from "../test-helpers/control-ui-e2e-screenshot.ts";
@@ -238,30 +242,32 @@ suite.define(() => {
               { top: commonTop, bottom: commonBottom },
             );
           const childMatch = { spawnedBy: parentKey };
-          await gateway.deferNext("sessions.list", childMatch);
           await gateway.deferNext("sessions.list", ownerMatch);
           if (rootLast) {
             await gateway.deferNext("sessions.list", { ownerFirst: true });
-            await gateway.setMethodDelay("sessions.groups.list", 150);
+          } else {
+            await gateway.deferNext("sessions.list", childMatch);
           }
           await gateway.waitForRequest("connect");
           await pauseVirtualClock(page);
           const connectedAt = await page.evaluate(() => performance.now());
           await gateway.resolveDeferred("connect");
-          const waitForList = async (match: Record<string, unknown>) => {
-            await expect
-              .poll(
-                async () => {
-                  await page.clock.runFor(20);
-                  return (await gateway.getRequests("sessions.list", match)).length;
-                },
-                { timeout: controlUiE2eWaitTimeoutMs },
-              )
-              .toBeGreaterThan(0);
-            return gateway.waitForRequest("sessions.list", { match });
-          };
-          const canonical = await waitForList({ ownerFirst: true });
-          const owned = await waitForList(ownerMatch);
+          await page.clock.runFor(100);
+          const canonical = await gateway.waitForRequest("sessions.list", {
+            match: { ownerFirst: true },
+          });
+          await expect
+            .poll(
+              async () => {
+                await page.clock.runFor(20);
+                return (await gateway.getRequests("sessions.list", ownerMatch)).length;
+              },
+              { timeout: controlUiE2eWaitTimeoutMs },
+            )
+            .toBeGreaterThan(0);
+          const owned = await gateway.waitForRequest("sessions.list", {
+            match: ownerMatch,
+          });
           expect(await sidebar.getAttribute("data-snapshot-state")).toBe("cached");
           await writeFile(
             path.join(suite.artifactDir, `${face}-cached-geometry.json`),
@@ -275,16 +281,28 @@ suite.define(() => {
               match: ownerMatch,
             },
           );
-          const childRequest = await waitForList(childMatch);
-          const childResult = lists.list(asRecord(childRequest.params)!).result;
+          await expect
+            .poll(
+              async () => {
+                await page.clock.runFor(20);
+                return (await gateway.getRequests("sessions.list", childMatch)).length;
+              },
+              { timeout: controlUiE2eWaitTimeoutMs },
+            )
+            .toBeGreaterThan(0);
+          const childRequest = await gateway.waitForRequest("sessions.list", { match: childMatch });
           await page.clock.runFor(3200);
           await capture("awaiting-live");
           expect(await sidebar.getAttribute("data-snapshot-state")).toBe("cached");
           let childReleased = false;
           const releaseChildren = async () => {
-            if (!childReleased) {
+            if (!rootLast && !childReleased) {
               childReleased = true;
-              await gateway.resolveDeferred("sessions.list", childResult, { match: childMatch });
+              await gateway.resolveDeferred(
+                "sessions.list",
+                lists.list(asRecord(childRequest.params)!).result,
+                { match: childMatch },
+              );
             }
           };
           const cachedVisibleRows = await sidebar.evaluateHandle((element, keys) => {
@@ -304,9 +322,6 @@ suite.define(() => {
             expect(
               await cachedVisibleRows.evaluate((rows) => rows.every((row) => row.isConnected)),
             ).toBe(true);
-            if (rootLast) {
-              await releaseChildren();
-            }
             await page.clock.runFor(1000);
             const beforeChildren = {
               state: await sidebar.getAttribute("data-snapshot-state"),
@@ -427,13 +442,24 @@ suite.define(() => {
               );
             }
 
-            await releaseChildren();
             if (rootLast) {
+              const childRows = await evaluateControlUiContext(
+                page,
+                (context, scope) =>
+                  context.sessions.listSnapshot(scope).result?.sessions.map((row) => row.key),
+                {
+                  ...childSessionListQuery(parentKey, CHILD_SESSION_ROSTER_PAGE_SIZE),
+                  source: "sidebar" as const,
+                },
+              );
+              expect(childRows).toEqual(expect.arrayContaining(childKeys));
               await gateway.resolveDeferred(
                 "sessions.list",
                 lists.list(asRecord(canonical.params)!).result,
                 { match: { ownerFirst: true } },
               );
+            } else {
+              await releaseChildren();
             }
             await page.clock.resume();
             await saved().waitFor();
