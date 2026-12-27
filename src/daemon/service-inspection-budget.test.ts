@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../test/helpers/promise.js";
+import { restoreTimersAndMocks } from "../test-utils/mock-cleanup.js";
 import {
   getServiceInspectionClock,
   runServiceInspectionGuard,
@@ -17,10 +18,7 @@ beforeEach(() => {
   now = 0;
   vi.spyOn(performance, "now").mockImplementation(() => now);
 });
-afterEach(() => {
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+afterEach(restoreTimersAndMocks);
 
 it("excludes nested guards and refusals, but charges async work", async () => {
   const budget = makeBudget();

@@ -198,6 +198,7 @@ export function createWhatsAppIngressMonitor(params: {
               (!batchIds &&
                 !snapshot.entries.length &&
                 !snapshot.truncated &&
+                !snapshot.replyTarget &&
                 !metadata.groupHistory?.[sessionKey])
             ) {
               return pending;

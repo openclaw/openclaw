@@ -18,6 +18,7 @@ type ExportTrajectoriesCommandOptions = {
   agent?: string;
   outputDir?: string;
   raw?: boolean;
+  list?: boolean;
   after?: string;
   limitRuns?: string;
   maxLogicalBytes?: string;
@@ -47,6 +48,7 @@ export async function exportTrajectoriesCommand(
       if (
         (opts.ack !== undefined && opts.status) ||
         opts.raw ||
+        opts.list ||
         opts.outputDir !== undefined ||
         opts.after !== undefined ||
         opts.limitRuns !== undefined ||
@@ -76,8 +78,12 @@ export async function exportTrajectoriesCommand(
       }
       return;
     }
-    const outputDir = opts.outputDir;
-    if (!opts.raw || !outputDir?.trim()) {
+    const outputDir = opts.outputDir ?? "";
+    if (opts.list) {
+      if (!opts.raw || opts.outputDir !== undefined || opts.maxLogicalBytes !== undefined) {
+        throw new Error("Use --list with --raw and without --output-dir or --max-logical-bytes");
+      }
+    } else if (!opts.raw || !outputDir.trim()) {
       throw new Error(
         "Export requires --raw and --output-dir; files can contain private runtime data",
       );
@@ -107,6 +113,20 @@ export async function exportTrajectoriesCommand(
         "Trajectory archive backfill is not complete; check --status on the local Gateway and retry",
       );
     }
+    if (opts.list) {
+      writeRuntimeJson(runtime, {
+        agentId,
+        acknowledgedThrough: page.acknowledgedThrough,
+        registeredThrough: page.registeredThrough,
+        runs: page.runs.map(({ cursor, sessionId, runId, lastSeq }) => ({
+          cursor,
+          sessionId,
+          runId,
+          lastSeq,
+        })),
+      });
+      return;
+    }
     let nextCursor = after ?? null;
     let logicalBytes = 0;
     const artifacts = [];
@@ -120,7 +140,13 @@ export async function exportTrajectoriesCommand(
       if (artifacts.length > 0) {
         await pause(READ_PAUSE_MS);
       }
-      const snapshot = await readTrajectoryArchiveRun({ ...database, cursor: candidate.cursor });
+      const snapshot = await readTrajectoryArchiveRun({
+        ...database,
+        cursor: candidate.cursor,
+        sessionId: candidate.sessionId,
+        runId: candidate.runId,
+        logRange: candidate.logRange,
+      });
       if (
         !snapshot ||
         snapshot.run.firstSeq !== candidate.firstSeq ||

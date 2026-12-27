@@ -15,6 +15,7 @@ import {
 } from "../../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
+import { NODE_WORKER_SANDBOX_EXEC_VERSION } from "../../infra/node-runner-inventory.js";
 import type { NodeWorkerSupervisorNodeProof } from "../node-registry-private.js";
 import { findCanonicalStoreMatch } from "../session-utils-store-selection.js";
 import * as sessionStoreWorker from "../session-utils-store-worker.js";
@@ -215,6 +216,7 @@ export function makeDispatchTestContext(
           capacity: { total: 2, available: 2 },
           capturedExecPolicy: true,
           promptContext: 1,
+          sandboxExec: NODE_WORKER_SANDBOX_EXEC_VERSION,
         },
         commands: observed?.commands ?? ["system.run", "codex.exec-server.stdio.v1"],
       };

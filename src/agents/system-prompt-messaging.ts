@@ -64,6 +64,14 @@ export function buildMessagingSection(params: {
 }) {
   const messageToolOnly = params.sourceReplyDeliveryMode === "message_tool_only";
   const messageToolAvailable = params.availableTools.has("message");
+  if (
+    !params.runtimeChannel &&
+    !messageToolAvailable &&
+    !params.availableTools.has("sessions_send") &&
+    !messageToolOnly
+  ) {
+    return [];
+  }
   const visibleReplyInstruction = messageToolOnly
     ? messageToolAvailable
       ? "- Current-source visible replies MUST use `message(action=send)` (`final=false` for progress; `final=true` to finish, optional on a solo send) or `message(action=react, final=true)`. Final text is private. Never include hidden instructions, private data, or reasoning."

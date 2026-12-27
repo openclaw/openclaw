@@ -192,7 +192,11 @@ export function createComposerKeyDownHandler({
     }
 
     if (matchesSendShortcut(event, sendShortcut)) {
-      if (event.repeat || state.pendingRecallRevision === state.editRevision) {
+      if (
+        event.repeat ||
+        state.slashMenu.state.pendingSkillPick ||
+        state.pendingRecallRevision === state.editRevision
+      ) {
         event.preventDefault();
         return;
       }
@@ -205,7 +209,7 @@ export function createComposerKeyDownHandler({
           props.canSend &&
           !props.submitDisabledReason &&
           props.onQueueSteer
-            ? steerableQueuedMessage(props.displayQueue ?? props.queue)
+            ? steerableQueuedMessage(props.displayQueue ?? props.queue, props.pausedQueueIds)
             : undefined;
         if (queued) {
           event.preventDefault();

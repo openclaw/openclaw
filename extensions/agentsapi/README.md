@@ -185,11 +185,10 @@ tool policies still apply. Use a runtime that supports per-turn restrictions whe
 hook's tool list must be enforced. Steering messages and isolated completions do not
 run these conversation prompt hooks.
 
-Memory Core dreaming can generate its diary narrative in a fresh Agents API
-session without an executor, supplied functions, native web search, vaults, or
-subagents. These calls use the prepared model and API key, do not reuse the
-conversation or workspace, and delete the temporary session after settlement.
-Cancellation waits for native work to settle before deletion.
+Agents API refuses an automation before starting a native turn if its
+tool restrictions cannot be enforced or its commands must run on the Gateway.
+Choose a runtime authorized for the automation that can honor the same
+restrictions. Changing chat tool settings does not replace the saved cap.
 
 Conversation-only API sessions require initial input during creation. If the
 service accepts creation but its response is lost, the Gateway may not receive

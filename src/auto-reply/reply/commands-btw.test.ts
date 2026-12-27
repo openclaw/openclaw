@@ -2,11 +2,17 @@ import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { describe, expect, it, vi, beforeEach, afterEach, onTestFinished } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import { AgentHarnessPreflightError } from "../../agents/harness/errors.js";
 import {
   SideQuestionUnavailableError,
   type runSessionSideFork,
 } from "../../agents/session-side-fork.js";
 import { resolveMessageActionTurnCapability } from "../../gateway/message-action-turn-capability.js";
+import {
+  prepareSessionParticipantInput,
+  sessionParticipantInput,
+  type SessionParticipantInputContext,
+} from "../../sessions/session-participant-input.js";
 import { mockFirstObjectArg } from "../../test-utils/mock-call-assertions.js";
 import { resolveAgentDirMock } from "./commands-agent-scope.test-support.js";
 import { buildCommandContextForTest } from "./commands-context.test-support.js";
@@ -82,10 +88,19 @@ describe("handleBtwCommand", () => {
 
   it("shows the runtime's own reason when this chat's runtime cannot answer side questions", async () => {
     const reason = "/btw can't answer in this chat: its runtime does not support it.";
-    runSessionSideForkMock.mockRejectedValue(new SideQuestionUnavailableError(reason));
+    runSessionSideForkMock.mockRejectedValue(
+      new SideQuestionUnavailableError("runtime-unsupported", reason),
+    );
     expect(await run(activeParams())).toEqual({
       shouldContinue: false,
       reply: { text: reason, btw: { question: "what changed?" }, isError: true },
+    });
+    runSessionSideForkMock.mockRejectedValue(
+      new AgentHarnessPreflightError("internal detail", { userMessage: "Send a message first." }),
+    );
+    expect((await run(activeParams()))?.reply).toMatchObject({
+      text: "Send a message first.",
+      isError: true,
     });
     runSessionSideForkMock.mockRejectedValue(new Error("provider refused"));
     expect((await run(activeParams()))?.reply).toMatchObject({
@@ -105,6 +120,20 @@ describe("handleBtwCommand", () => {
     const args = runnerArgs();
     expect(args.question).toBe("describe this");
     expect(args.images).toEqual([{ type: "image", data, mimeType: "image/png" }]);
+  });
+
+  it("counts whoever asks from the command menu as being in the chat", async () => {
+    const params = {
+      ...activeParams(),
+      storePath: path.join(tempDirs.make("btw-"), "sessions.json"),
+    };
+    const ctx: SessionParticipantInputContext = params.ctx;
+    prepareSessionParticipantInput(ctx, { type: "profile", id: "ben" });
+    runSessionSideForkMock.mockImplementation(async () => {
+      expect(ctx[sessionParticipantInput]).toMatchObject([{ recorded: true }]);
+      return { text: "nothing important" };
+    });
+    expectReply(await run(params), "nothing important", "what changed?");
   });
 
   it("delegates to the side-question runner", async () => {

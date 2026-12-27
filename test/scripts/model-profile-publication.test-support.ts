@@ -67,9 +67,13 @@ function expectNoPrivateMarkers(value: unknown): void {
 }
 
 export async function expectPublishedProfileDefaults(
-  params: ProfileCatalog & {
-    profileFile: string;
-  },
+  params: (
+    | ProfileCatalog
+    | (Pick<
+        ProfileCatalog,
+        "pluginDir" | "provider" | "modelId" | "providerCatalogEntry" | "expectedDefaults"
+      > & { bundled: true; profileId: string })
+  ) & { profileFile: string },
 ): Promise<void> {
   const root = path.join(repoRoot, "extensions", params.pluginDir);
   const sourceBytes = fs.readFileSync(path.join(root, "openclaw.plugin.json"), "utf8");
@@ -81,7 +85,7 @@ export async function expectPublishedProfileDefaults(
     fs.readFileSync(path.join(root, params.profileFile), "utf8"),
   );
   expect(profile.spec.common?.behavior?.chat?.defaults?.reasoning).toEqual({ level });
-  expect(params.installedProfiles[params.modelId]).toBe(
+  expect("bundled" in params ? params.profileId : params.installedProfiles[params.modelId]).toBe(
     `${profile.metadata.namespace}/${profile.metadata.name}`,
   );
   await using referenceCache = createPluginCache();
@@ -148,16 +152,28 @@ export async function expectPublishedProfileDefaults(
     };
     checkRows(models);
     checkPublicManifest(raw);
-    const packaged = expectDefined(
-      resolveAugmentedPluginNpmManifest({ repoRoot, packageDir: root }).manifest,
-      "package manifest",
-    );
+    // Plugins shipped only with the host publish a model catalog but have
+    // no separate npm runtime or installed-plugin admission path.
+    const bundled = "bundled" in params;
+    if (bundled) {
+      const pkg: unknown = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
+      expect(pkg).toHaveProperty("private", true);
+      expect(pkg).not.toHaveProperty("openclaw.build.bundledDist", false);
+    }
+    const packaged = bundled
+      ? undefined
+      : expectDefined(
+          resolveAugmentedPluginNpmManifest({ repoRoot, packageDir: root }).manifest,
+          "package manifest",
+        );
     const packageBefore = structuredClone(packaged);
-    checkPublicManifest(packaged);
     const packageBytes = JSON.stringify(packaged);
-    const serializedPackage: unknown = JSON.parse(packageBytes);
-    assert(isRecord(serializedPackage));
-    checkPublicManifest(serializedPackage);
+    if (packaged) {
+      checkPublicManifest(packaged);
+      const serializedPackage: unknown = JSON.parse(packageBytes);
+      assert(isRecord(serializedPackage));
+      checkPublicManifest(serializedPackage);
+    }
     const seeds = Array.from({ length: 100 }, (_, index) => ({ id: `seed-${index}` }));
     const published = await assembleModelCatalogBundle({
       manifests: [
@@ -205,7 +221,9 @@ export async function expectPublishedProfileDefaults(
     expect(fs.readFileSync(manifestPath, "utf8")).toBe(sourceBytes);
     return checkRows;
   });
-  await expectInstalledProfileDefault({ ...params, level, checkInstalledRows });
+  if (!("bundled" in params)) {
+    await expectInstalledProfileDefault({ ...params, level, checkInstalledRows });
+  }
 }
 
 function writeModule(root: string, entry: string, source: string) {

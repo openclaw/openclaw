@@ -5,7 +5,7 @@ import {
 } from "../qa-gateway-config.js";
 import type { RuntimeId } from "../runtime-id.js";
 import type { QaProviderMode } from "./index.js";
-import { getQaProvider, QA_DEFAULT_IMAGE_MODEL } from "./index.js";
+import { getQaProvider, defaultQaImageModel } from "./index.js";
 
 export function buildQaImageGenerationConfigPatch(input: {
   providerMode: QaProviderMode;
@@ -63,7 +63,7 @@ export function buildQaImageGenerationConfigPatch(input: {
       defaults: {
         mediaModels: {
           image: {
-            primary: QA_DEFAULT_IMAGE_MODEL,
+            primary: defaultQaImageModel(provider.kind),
           },
         },
       },

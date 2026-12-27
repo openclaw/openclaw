@@ -5,7 +5,8 @@ import { root as fsSafeRoot, type Root } from "@openclaw/fs-safe/root";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db.js";
 import { createSuiteTempRootTracker } from "../test-helpers/temp-dir.js";
@@ -440,7 +441,7 @@ describe("installPackageDir rollback", () => {
     const { leaseOptions, sourceDir, targetDir, retain } =
       await createFixture("rollback-removal-owner");
     const installOptions = updateOptions(sourceDir, targetDir);
-    const paused = createDeferred();
+    const paused = createTestCheckpoint();
     const release = createDeferred();
     let originalBackup = "";
     let rollback = Promise.resolve();
@@ -460,11 +461,7 @@ describe("installPackageDir rollback", () => {
       });
       rollback = transaction.rollback();
       void rollback.catch(() => undefined);
-      await awaitGateBeforeSettlement(
-        paused.promise,
-        rollback,
-        "rollback completed before recursive removal paused",
-      );
+      await paused.waitBefore(rollback, "rollback completed before recursive removal paused");
       return { assertOwned };
     });
     try {
@@ -835,14 +832,10 @@ describe("installPackageDir rollback", () => {
 
   it("retains and reports an update publication after the original lifecycle lease closes", async () => {
     const { leaseOptions, install, targetDir } = await createFixture("revoked-publication-owner");
-    const reachedPublication = createDeferred();
-    const resumeCleanup = createDeferred();
+    const reachedPublicationGate = createEnteredGate();
     const backup = recordBackup();
     let pendingInstall: ReturnType<typeof installPackageDir> | undefined;
-    const published = afterPublication(targetDir, async () => {
-      reachedPublication.resolve();
-      await resumeCleanup.promise;
-    });
+    const published = afterPublication(targetDir, reachedPublicationGate.wait);
 
     const lifecycle = withPluginLifecycleLease(leaseOptions, async (lease) => {
       const assertOwned = lease.assertOwned;
@@ -853,8 +846,7 @@ describe("installPackageDir rollback", () => {
         },
         assertOwned,
       );
-      await awaitGateBeforeSettlement(
-        reachedPublication.promise,
+      await reachedPublicationGate.waitForEntry(
         pendingInstall,
         "install finished before publication paused",
       );
@@ -865,7 +857,7 @@ describe("installPackageDir rollback", () => {
       const assertClosedOwner = await lifecycle;
       expect(assertClosedOwner).toThrow();
       const publishedIdentity = await fs.lstat(targetDir, { bigint: true });
-      resumeCleanup.resolve();
+      reachedPublicationGate.release();
       const result = await expectDefined(pendingInstall, "in-flight install");
       expect(published()).toBe(true);
       expectFailure(result, "published", targetDir, backup.path);
@@ -873,7 +865,7 @@ describe("installPackageDir rollback", () => {
       expect(backup.path).not.toBe("");
       await expectText(backup.path, "old");
     } finally {
-      resumeCleanup.resolve();
+      reachedPublicationGate.release();
       await lifecycle.catch(() => undefined);
       await pendingInstall?.catch(() => undefined);
     }

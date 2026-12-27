@@ -4,12 +4,17 @@ import {
   SKILL_LIBRARY_MAX_BUNDLE_BYTES,
   SKILL_LIBRARY_MAX_FILE_BYTES,
   SKILL_LIBRARY_MAX_FILES,
+  SKILL_LIBRARY_MAX_SELECTIONS,
 } from "../skill-library-limits.js";
 import { closedObject } from "./closed-object.js";
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-export { SKILL_LIBRARY_MAX_BUNDLE_BYTES, SKILL_LIBRARY_MAX_FILE_BYTES, SKILL_LIBRARY_MAX_FILES };
-export const SKILL_LIBRARY_MAX_SELECTIONS = 64;
+export {
+  SKILL_LIBRARY_MAX_BUNDLE_BYTES,
+  SKILL_LIBRARY_MAX_FILE_BYTES,
+  SKILL_LIBRARY_MAX_FILES,
+  SKILL_LIBRARY_MAX_SELECTIONS,
+};
 const id = Type.String({ pattern: "^[a-f0-9-]{36}$" });
 const revision = Type.String({ pattern: "^[a-f0-9]{64}$" });
 const slug = Type.String({ pattern: "^[a-z0-9][a-z0-9-]{0,62}$" });

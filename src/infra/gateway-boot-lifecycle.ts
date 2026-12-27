@@ -12,6 +12,7 @@ import {
   buildGatewayCrashLoopBreakerDecision,
   isRepairableMaintenanceStartupFailure,
 } from "./gateway-boot-lifecycle.kernel.js";
+import { recordGatewayBootRestart } from "./gateway-boot-restart.js";
 import {
   publishGatewayRecentCrashes,
   formatGatewayCrash,
@@ -129,8 +130,14 @@ async function readLastShutdownRecord(env: NodeJS.ProcessEnv, current?: boolean)
 const isInstallationReplacement = (reason: string | null | undefined): reason is string =>
   reason?.startsWith("gateway.installation_replaced:") === true;
 
-export async function readGatewayLastShutdownAsync(env = process.env) {
+export async function readGatewayLastShutdownAsync(
+  env = process.env,
+  options?: { plannedRestartOnly: boolean },
+) {
   const shutdown = await readLastShutdownRecord(env);
+  if (options?.plannedRestartOnly && shutdown?.outcome !== "planned_restart") {
+    return undefined;
+  }
   return shutdown && { reason: shutdown.reason, completedAtMs: shutdown.completedAtMs };
 }
 
@@ -181,6 +188,9 @@ export async function beginGatewayBootLifecycle(
     );
     if (result.crashes) {
       publishGatewayRecentCrashes(result.crashes);
+    }
+    if (result.restart) {
+      recordGatewayBootRestart(result.restart, nowMs);
     }
     return result;
   } catch (err) {

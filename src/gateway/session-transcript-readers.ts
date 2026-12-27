@@ -186,6 +186,7 @@ const readRecentSessionUsage = createHistoryPageReader(
           maxBytes,
           maxLines: 1000,
           maxMessages: 1000,
+          sinceUsageBoundary: true,
         })
       ).messages,
     ),

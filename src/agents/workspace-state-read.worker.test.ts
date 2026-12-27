@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
+import { withinTest } from "../../test/helpers/promise.js";
 import { useWorkspaceFilesystemBlock } from "../../test/helpers/workspace-filesystem-block.js";
 import * as workerAdmission from "../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../infra/sqlite-worker-owner-probe.test-support.js";
@@ -21,6 +21,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { DuplicateAgentError } from "./agent-create-error.js";
 import { resolveBootstrapFilesForPreparation as bootstrap } from "./bootstrap-files.js";
+import { waitForGate } from "./entered-gate.test-support.js";
 import { assertConfiguredWorkspaceStateReady as assertReady } from "./workspace-state-dirs.js";
 import * as workspaceGuard from "./workspace-state-guard.js";
 import { WorkspaceAliasRepointedError } from "./workspace-state-identity.js";
@@ -226,12 +227,10 @@ it("refuses commit when its owner retires during the worker filesystem observati
     },
   });
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(
-        blocked,
-        pending,
-        "Workspace worker did not reach its committing filesystem observation",
-      ),
+    await waitForGate(
+      blocked,
+      pending,
+      "Workspace worker did not reach its committing filesystem observation",
       signal,
     );
     current = false;

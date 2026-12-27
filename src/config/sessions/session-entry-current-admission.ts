@@ -38,6 +38,7 @@ function decodeSessionEntryCurrentFacts(
         ? value.clientCapabilities.filter((cap): cap is string => typeof cap === "string")
         : undefined,
       spawnedBy: value.spawnedBy,
+      forkSource: value.forkSource,
       spawnDepth: value.spawnDepth,
       completionOwnerSessionKey: value.completionOwnerSessionKey,
       subagentRole: value.subagentRole,

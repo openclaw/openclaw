@@ -26,6 +26,7 @@ import {
   runNativeTurn,
   sendNativeResponse,
 } from "./thread-native.test-support.js";
+import { prepareCodexThreadPrompt } from "./thread-prompt.js";
 
 vi.unmock("node:child_process");
 afterEach(() => {
@@ -50,7 +51,8 @@ function countPolicyHandoffs(input: unknown): number {
 
 type NativeTriggers = "cron" | "user";
 
-async function createPolicyResendHarness(context: TestContext) {
+const fileInstructions = "Synthetic policy resend file instructions.";
+async function createPolicyResendHarness(context: TestContext, authored = false) {
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
     context.onTestFinished(async () => {
       await closeOpenClawStateDatabaseAsync();
@@ -84,12 +86,22 @@ async function createPolicyResendHarness(context: TestContext) {
       });
     });
   });
+  const instructionFile = path.join(native.cwd, "model-instructions.md");
+  if (authored) {
+    await fs.writeFile(instructionFile, fileInstructions);
+  }
+  const provider = "policy-resend-proof";
   await fs.writeFile(
     path.join(native.codexHome, "config.toml"),
     nativeProviderConfig(
-      "policy-resend-proof",
+      provider,
       port,
-      ['sandbox_mode="read-only"', "allow_login_shell=false", "thread_unload_delay_secs=0"],
+      [
+        'sandbox_mode="read-only"',
+        "allow_login_shell=false",
+        "thread_unload_delay_secs=0",
+        ...(authored ? [`model_instructions_file=${JSON.stringify(instructionFile)}`] : []),
+      ],
       ["shell_snapshot=false"],
     ),
   );
@@ -105,8 +117,12 @@ async function createPolicyResendHarness(context: TestContext) {
   const bindingStore = createCodexAppServerBindingStore(
     createCodexTestBindingStateStore(storedBindings),
   );
+  const threadIds: string[] = [];
   let run = 0;
-  async function runCold(trigger: NativeTriggers, options: { compactFirst?: boolean } = {}) {
+  async function runCold(
+    trigger: NativeTriggers,
+    options: { compactFirst?: boolean; profileId?: "openclaw/base" | "openclaw/gpt-5" } = {},
+  ) {
     run += 1;
     const client = await createIsolatedCodexAppServerClient({
       startOptions: appServer.start,
@@ -116,17 +132,33 @@ async function createPolicyResendHarness(context: TestContext) {
       timeoutMs: 10_000,
     });
     try {
+      const attempt = options.profileId
+        ? {
+            ...params,
+            trigger,
+            provider,
+            config: { agents: { entries: { main: { modelProfile: options.profileId } } } },
+          }
+        : { ...params, trigger };
+      const preparedRuntimePrompt = options.profileId
+        ? prepareCodexThreadPrompt(attempt, { provider, modelId: attempt.modelId })
+        : undefined;
+      if (options.profileId) {
+        expect(preparedRuntimePrompt?.modelProfile?.resolved.profileId).toBe(options.profileId);
+      }
       const thread = await startOrResumeThread({
         bindingStore,
         cwd: native.cwd,
         dynamicTools: [],
         appServer,
         userMcpServersEnabled: false,
-        params: { ...params, trigger },
+        params: attempt,
+        preparedRuntimePrompt,
         client,
         signal: AbortSignal.timeout(20_000),
       });
       expect(thread.lifecycle?.action).toBe(run === 1 ? "started" : "resumed");
+      threadIds.push(thread.threadId);
       if (options.compactFirst) {
         await compactNatively(client, thread.threadId);
       }
@@ -138,7 +170,7 @@ async function createPolicyResendHarness(context: TestContext) {
       await client.closeAndWait();
     }
   }
-  return { captures, runCold, storedBindings };
+  return { captures, runCold, storedBindings, threadIds };
 }
 
 async function compactNatively(client: CodexAppServerClient, threadId: string) {
@@ -209,6 +241,71 @@ it(
     console.info(
       `[policy-resend] compaction requests=${captures.length - beforeCompaction - 2} policy visible after compaction`,
     );
+  },
+);
+
+it.for([false, true])(
+  "preserves native cache inputs across profile changes with authored instructions=%s",
+  { timeout: 60_000 },
+  async (authored, context) => {
+    const { captures, runCold, threadIds } = await createPolicyResendHarness(context, authored);
+    const gpt = "openclaw/gpt-5";
+    const base = "openclaw/base";
+    const profiles = [gpt, gpt, base, base, gpt] as const;
+    const handoffs: number[] = [];
+    for (const [i, profileId] of profiles.entries()) {
+      const input = await runCold("cron", { profileId, compactFirst: !authored && i === 3 });
+      const active = developerTexts(input).findLast((text) => text.includes("## Codex Runtime"));
+      expect(active).toBeDefined();
+      expect(active!.includes("<persona_latch>")).toBe(profileId === gpt);
+      handoffs.push(countPolicyHandoffs(input));
+    }
+    expect(new Set(threadIds).size).toBe(1);
+    expect(threadIds[0]).toBeTruthy();
+    expect(captures).toHaveLength(authored ? 5 : 6);
+    expect(handoffs).toEqual(authored ? [0, 0, 1, 1, 2] : [0, 0, 0, 0, 0]);
+
+    const prefixes: string[] = [];
+    const toolSets: string[] = [];
+    const marker = authored ? fileInstructions : "## Codex Runtime";
+    for (const [index, body] of captures.entries()) {
+      expect(body.model).toBe("gpt-5.6-luna");
+      expect(body.prompt_cache_key).toBe(threadIds[0]);
+      expect(body).not.toHaveProperty("tools");
+      // Responses Lite keeps the tool and base items stable within a history
+      // window. Compaction creates fresh items with the same tool definitions.
+      const input = Array.isArray(body.input) ? body.input : [];
+      const [toolItem, baseItem] = input;
+      if (
+        !isJsonObject(toolItem) ||
+        toolItem.type !== "additional_tools" ||
+        !Array.isArray(toolItem.tools)
+      ) {
+        throw new Error("Missing native tool prefix");
+      }
+      expect(toolItem.tools.length).toBeGreaterThan(0);
+      expect(baseItem).toMatchObject({ role: "developer" });
+      expect(JSON.stringify(baseItem)).toContain(marker);
+      toolSets.push(JSON.stringify(toolItem.tools));
+      prefixes.push(JSON.stringify([toolItem, baseItem]));
+
+      // Without a file, a profile switch appends a native replacement. The
+      // compaction request retains that history until the next request.
+      const items = developerTexts(input).filter((text) => text.includes(marker));
+      const replacement = !authored && (index === 2 || index === 3 || index === 5);
+      expect(items).toHaveLength(replacement ? 2 : 1);
+      if (replacement) {
+        expect(items[1]).toContain("<model_instructions>");
+        expect(items[1]!.includes("<persona_latch>")).toBe(index === 5);
+      }
+    }
+    expect(new Set(toolSets).size).toBe(1);
+    expect(new Set(prefixes.slice(0, authored ? 5 : 4)).size).toBe(1);
+    if (!authored) {
+      expect(prefixes[4]).toBe(prefixes[5]);
+      expect(prefixes[4]).not.toBe(prefixes[0]);
+      expect(JSON.stringify(captures[4]!.input)).not.toContain("<persona_latch>");
+    }
   },
 );
 

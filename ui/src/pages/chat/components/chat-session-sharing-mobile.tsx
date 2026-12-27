@@ -54,7 +54,7 @@ export type ChatSessionSharingMobileLabels = {
   hideSearch: string;
 };
 
-export type ChatSessionSharingModePresentation = Record<
+type ChatSessionSharingModePresentation = Record<
   SessionVisibility,
   { description: string; icon: () => JSX.Element }
 >;

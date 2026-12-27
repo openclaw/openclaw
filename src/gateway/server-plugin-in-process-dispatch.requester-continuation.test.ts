@@ -21,6 +21,7 @@ import {
 } from "../plugins/runtime/gateway-request-scope.js";
 import { createReplyTurnParticipants } from "../sessions/session-controller.tool-authority.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { expectCollected } from "../test-utils/retention.js";
 import {
   captureGatewayDeviceRevocation,
   invalidateGatewayDeviceRevocation,
@@ -386,5 +387,53 @@ describe("retained requester continuation", () => {
         }
       },
     );
+  });
+
+  it("does not retain the ended caller's tools or stop signal", async () => {
+    const context = createContext();
+    const resolveGatewayContext = () => context;
+    context.resolveGatewayContext = resolveGatewayContext;
+    const sessionKey = "agent:main:ended-requester";
+    // Declared outside `capture`: the request scope outlives the turn and must not close over it.
+    const requestScope = { context, resolveGatewayContext, isWebchatConnect: () => false };
+    const capture = async (stop: AbortController) => {
+      const session = { messages: ["last model request"] };
+      const captured = await withPluginRuntimeGatewayRequestScope(requestScope, () =>
+        withGatewayToolCallerIdentity(
+          {
+            agentId: "main",
+            sessionKey,
+            runtimePolicySessionKey: "agent:main:policy",
+            requesterOrigin: captureRequesterOrigin({ sessionKey }),
+            approvalSignals: [stop.signal],
+            assertToolAllowed: () => expect(session.messages).toHaveLength(1),
+          },
+          async () =>
+            await captureOperatorToolGatewayContinuationContext(undefined, {
+              retainRequester: true,
+            }),
+        ),
+      );
+      return {
+        captured: expectDefined(captured, "retained requester continuation"),
+        session: new WeakRef(session),
+        signal: new WeakRef(stop.signal),
+      };
+    };
+
+    const stopped = new AbortController();
+    stopped.abort(new Error("stopped before capture"));
+    await expect(capture(stopped)).rejects.toThrow("stopped before capture");
+
+    const { captured, session, signal } = await capture(new AbortController());
+    try {
+      await expectCollected(session, signal);
+      expect(captured.runtimePolicySessionKey).toBe("agent:main:policy");
+      await captured.runWithRequester(async () => {
+        expect(getGatewayToolCallerIdentity()?.sessionKey).toBe(sessionKey);
+      });
+    } finally {
+      captured.release();
+    }
   });
 });

@@ -183,6 +183,14 @@ describe("generateVoiceResponse", () => {
     },
   );
 
+  it("caps the callee's turn with the requesting session's tool policy", async () => {
+    const toolPolicyCeilingSessionKey = "agent:main:telegram:group:-100500";
+    const { args } = await generated({ toolPolicyCeilingSessionKey });
+    expect(args.toolPolicyCeilingSessionKey).toBe(toolPolicyCeilingSessionKey);
+    expect(args.toolBindings).toEqual({ voice_call: { kind: "call-turn", callId: "call-123" } });
+    expect(args.sessionKey).toBe(defaultSessionKey);
+  });
+
   it("keeps bounded audible opening context at external-user priority", async () => {
     const currentCallerSpeech = "My confirmation number is ABC-123";
     const { args } = await generated({

@@ -59,7 +59,7 @@ export function claimCompletedAgentDeletion(
             } catch {
               return;
             }
-            sessionChanges.emit({ all: true, scope: "stores" });
+            sessionChanges.emit({ all: true, scope: { agentId: facts.agentId, topology: true } });
           }
         });
         return owner;

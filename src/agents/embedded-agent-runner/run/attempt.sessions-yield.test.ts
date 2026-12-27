@@ -241,145 +241,99 @@ describe("runEmbeddedAttempt sessions_yield", () => {
   });
 });
 
-describe("a human turn in a kept child without wake sources", () => {
-  const sessionKey = "agent:main:subagent:kept-child";
-  const { hoisted, runAttempt } = useContextEngineAttemptHarness(sessionKey);
+for (const scenario of [
+  {
+    suite: "a human turn in a kept child without wake sources",
+    name: "returns the rejected yield to the model and continues to its reply",
+    sessionKey: "agent:main:subagent:kept-child",
+    sessionId: "kept-child",
+    callId: "empty-yield",
+    claim: { requesterTurnRunId: "direct-human-followup" },
+    attempt: { runId: "direct-human-followup", senderIsOwner: false },
+    setup: () => setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } }),
+  },
+  {
+    suite: "automation yield",
+    name: "keeps the automation turn going when nothing is pending",
+    sessionKey: "agent:main:cron:yield-job:run:turn",
+    sessionId: "embedded-session",
+    callId: "yield-call",
+    claim: {},
+    attempt: {},
+    setup: undefined,
+  },
+] as const) {
+  describe(scenario.suite, () => {
+    const { sessionKey } = scenario;
+    const { hoisted, runAttempt } = useContextEngineAttemptHarness(sessionKey);
 
-  it("returns the rejected yield to the model and continues to its reply", async () => {
-    setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
-    let requests = 0;
-    const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
-    hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => [
-      createSessionsYieldTool({
-        sessionId: "kept-child",
-        claimYield: createRequesterYieldCallback({
-          requesterSessionKey: sessionKey,
-          requesterAgentId: "main",
-          requesterTurnRunId: "direct-human-followup",
+    it(scenario.name, async () => {
+      scenario.setup?.();
+      let requests = 0;
+      const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
+      hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => [
+        createSessionsYieldTool({
+          sessionId: scenario.sessionId,
+          claimYield: createRequesterYieldCallback({
+            requesterSessionKey: sessionKey,
+            requesterAgentId: "main",
+            ...scenario.claim,
+          }),
+          onYield: options?.onYield,
         }),
-        onYield: options?.onYield,
-      }),
-    ]);
-    const result = await runAttempt({
-      attemptOverrides: {
-        runId: "direct-human-followup",
-        senderIsOwner: false,
-        disableTools: false,
-        config: { tools: { codeMode: false, toolSearch: false } },
-        sessionManager: SessionManager.inMemory(),
-      },
-      createSession: () =>
-        createAgentBackedAttemptSession((model, tools) => {
-          const agent = new Agent({
-            initialState: { model, tools },
-            streamFn: () => {
-              requests++;
-              if (requests === 2) {
-                expect(outcomes).toMatchObject([
-                  {
-                    toolName: "sessions_yield",
-                    result: {
-                      details: {
-                        status: "nothing_pending",
-                        message: expect.stringContaining("Reply to the user now"),
+      ]);
+      const result = await runAttempt({
+        attemptOverrides: {
+          ...scenario.attempt,
+          disableTools: false,
+          config: { tools: { codeMode: false, toolSearch: false } },
+          sessionManager: SessionManager.inMemory(),
+        },
+        createSession: () =>
+          createAgentBackedAttemptSession((model, tools) => {
+            const agent = new Agent({
+              initialState: { model, tools },
+              streamFn: () => {
+                requests++;
+                if (requests === 2) {
+                  expect(outcomes).toMatchObject([
+                    {
+                      toolName: "sessions_yield",
+                      result: {
+                        details: {
+                          status: "nothing_pending",
+                          message: expect.stringContaining("Reply to the user now"),
+                        },
                       },
                     },
-                  },
-                ]);
+                  ]);
+                }
+                return streamAttemptAssistant(
+                  model,
+                  requests === 1
+                    ? attemptToolCall(scenario.callId, "sessions_yield")
+                    : [{ type: "text", text: "The work is complete; here is the answer." }],
+                );
+              },
+            });
+            agent.subscribe((event) => {
+              if (event.type === "tool_execution_end") {
+                outcomes.push(event);
               }
-              return streamAttemptAssistant(
-                model,
-                requests === 1
-                  ? attemptToolCall("empty-yield", "sessions_yield")
-                  : [{ type: "text", text: "The work is complete; here is the answer." }],
-              );
-            },
-          });
-          agent.subscribe((event) => {
-            if (event.type === "tool_execution_end") {
-              outcomes.push(event);
-            }
-          });
-          return agent;
-        }),
-    });
-    expect(requests).toBe(2);
-    expect(result.yieldDetected).toBeUndefined();
-    expect(result.messagesSnapshot.at(-1)).toMatchObject({
-      role: "assistant",
-      content: [{ type: "text", text: "The work is complete; here is the answer." }],
-      stopReason: "stop",
+            });
+            return agent;
+          }),
+      });
+      expect(requests).toBe(2);
+      expect(result.yieldDetected).toBeUndefined();
+      expect(result.messagesSnapshot.at(-1)).toMatchObject({
+        role: "assistant",
+        content: [{ type: "text", text: "The work is complete; here is the answer." }],
+        stopReason: "stop",
+      });
     });
   });
-});
-
-describe("automation yield", () => {
-  const sessionKey = "agent:main:cron:yield-job:run:turn";
-  const { hoisted, runAttempt } = useContextEngineAttemptHarness(sessionKey);
-
-  it("keeps the automation turn going when nothing is pending", async () => {
-    const outcomes: Extract<AgentEvent, { type: "tool_execution_end" }>[] = [];
-    let requests = 0;
-    hoisted.createOpenClawCodingToolsMock.mockImplementation((options) => [
-      createSessionsYieldTool({
-        sessionId: "embedded-session",
-        claimYield: createRequesterYieldCallback({
-          requesterSessionKey: sessionKey,
-          requesterAgentId: "main",
-        }),
-        onYield: options?.onYield,
-      }),
-    ]);
-    const result = await runAttempt({
-      attemptOverrides: {
-        disableTools: false,
-        config: { tools: { codeMode: false, toolSearch: false } },
-        sessionManager: SessionManager.inMemory(),
-      },
-      createSession: () =>
-        createAgentBackedAttemptSession((model, tools) => {
-          const agent = new Agent({
-            initialState: { model, tools },
-            streamFn: () => {
-              requests++;
-              if (requests === 2) {
-                expect(outcomes).toMatchObject([
-                  {
-                    toolName: "sessions_yield",
-                    result: {
-                      details: {
-                        status: "nothing_pending",
-                        message: expect.stringContaining("Reply to the user now"),
-                      },
-                    },
-                  },
-                ]);
-              }
-              return streamAttemptAssistant(
-                model,
-                requests === 1
-                  ? attemptToolCall("yield-call", "sessions_yield")
-                  : [{ type: "text", text: "The work is complete; here is the answer." }],
-              );
-            },
-          });
-          agent.subscribe((event) => {
-            if (event.type === "tool_execution_end") {
-              outcomes.push(event);
-            }
-          });
-          return agent;
-        }),
-    });
-    expect(requests).toBe(2);
-    expect(result.yieldDetected).toBeUndefined();
-    expect(result.messagesSnapshot.at(-1)).toMatchObject({
-      role: "assistant",
-      content: [{ type: "text", text: "The work is complete; here is the answer." }],
-      stopReason: "stop",
-    });
-  });
-});
+}
 
 describe("embedded yield tool batch", () => {
   const { hoisted, runAttempt } = useContextEngineAttemptHarness("agent:main:yield-batch");

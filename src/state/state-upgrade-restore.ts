@@ -5,6 +5,7 @@ import { readBackupEngineImage } from "../infra/database-engine/physical-store-i
 import { hasErrnoCode } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
+import { parseOpenClawReleaseVersion } from "../infra/semver.js";
 import { retireSqliteDatabaseAdmissionForPath } from "../infra/sqlite-database-admission.js";
 import { copySqliteFile } from "../infra/sqlite-file-copy.js";
 import { truncateSqliteWal } from "../infra/sqlite-wal-checkpoint.js";
@@ -29,6 +30,12 @@ export type StateUpgradeRestore = {
 };
 export type StateUpgradeRecoveryCleanup = (signal: AbortSignal) => Promise<void>;
 const COMPANIONS = ["-wal", "-shm", "-journal", ".seal"] as const;
+const RECOVERY_IMAGE =
+  /^(.+)\.pre-((\d{4}\.\d+\.\d+(?:-(?:alpha|beta)\.\d+|-\d+)?)(?:-release)?(?:-[0-9a-f]{12})?(?:-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d(?:\.\d{3})?Z)?(?:\.convergence)?(?:\.tmp-\d+)?)(-wal|-shm|-journal|\.seal)?$/u;
+function parseRecoveryImage(name: string) {
+  const match = RECOVERY_IMAGE.exec(name);
+  return match && parseOpenClawReleaseVersion(match[3]!) ? match : undefined;
+}
 const log = createSubsystemLogger("state/upgrade");
 
 function invalid(file: string, cause?: unknown): Error {
@@ -345,16 +352,11 @@ export async function pruneGenerations(
       continue;
     }
     for (const name of fs.readdirSync(directory)) {
-      const match = /^(.*)\.pre-([^/]+)$/u.exec(name);
-      if (
-        !match ||
-        /\.pre-startup-migration-|\.scoped\.bak$|\.sqlite[^/]*\.bak$|^openclaw-media-persistence-recovery-/u.test(
-          name,
-        )
-      ) {
+      const match = parseRecoveryImage(name);
+      if (!match) {
         continue;
       }
-      const [, original, generation] = match;
+      const [, original, generation, , companion] = match;
       const absolute = path.join(directory, name);
       const live = path.join(directory, original!);
       if (!ownedFiles.has(live)) {
@@ -365,8 +367,10 @@ export async function pruneGenerations(
         keep ??= new Set([keepVersion, ...pinnedVersions()]);
         generations.push({
           absolute,
-          retained: keep.has(generation!) || keep.has(absolute),
-          database: databases.has(live) && !/\.tmp-\d+$/u.test(generation!),
+          retained:
+            keep.has(generation!) ||
+            keep.has(path.join(directory, `${original}.pre-${generation}`)),
+          database: databases.has(live) && !companion && !/\.tmp-\d+$/u.test(generation!),
           identity,
         });
       }

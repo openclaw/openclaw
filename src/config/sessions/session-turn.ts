@@ -191,6 +191,7 @@ export async function appendSessionTurnInWorker(
           assertOwnerCurrent();
         },
         plan.options.initialSessionEntry,
+        inputActor?.restoreSignal,
       );
     };
     if (!prepareColdTranscript && !restoreOnCold) {

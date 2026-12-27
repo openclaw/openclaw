@@ -31,7 +31,7 @@ export interface TooltipPolicyProps {
   openOnClick?: boolean;
   anchor?: HTMLElement | SVGElement | null;
 }
-export interface TooltipPolicyOptions {
+interface TooltipPolicyOptions {
   props: () => TooltipPolicyProps;
   trigger: () => HTMLElement | SVGElement | null;
   richContent: () => readonly Node[];

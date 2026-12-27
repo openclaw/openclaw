@@ -126,7 +126,7 @@ function readPixVerseStatus(payload: PixVerseVideoResultResponse): number {
 function buildPixVerseModeCapabilities(imageToVideo = false): VideoGenerationModeCapabilities {
   return {
     maxVideos: 1,
-    ...(imageToVideo ? { maxInputImages: 1 } : {}),
+    ...(imageToVideo ? { maxInputImages: 1, supportedImageRoles: ["first_frame"] } : {}),
     maxDurationSeconds: MAX_DURATION_SECONDS,
     supportedDurationSeconds: Array.from({ length: MAX_DURATION_SECONDS }, (_, index) => index + 1),
     ...(!imageToVideo ? { aspectRatios: [...PIXVERSE_TEXT_ASPECT_RATIOS] } : {}),
@@ -316,7 +316,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
       if (seed !== undefined) {
         body.seed = seed;
       }
-      if (req.audio !== undefined) {
+      if (req.audio !== undefined && !templateId) {
         body.generate_audio_switch = req.audio;
       }
 
@@ -344,6 +344,7 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         submitted.video_id,
         "PixVerse video generation response missing video_id",
       );
+      deadline.label = `PixVerse video generation task ${videoId}`;
       const readResult = (payload: PixVerseEnvelope<PixVerseVideoResultResponse>) =>
         readPixVerseSuccess(payload, "PixVerse video status request failed", headers);
       const completedEnvelope = await pollProviderOperationJson<
@@ -359,6 +360,14 @@ export function buildPixVerseVideoGenerationProvider(): VideoGenerationProvider 
         requestFailedMessage: "PixVerse video status request failed",
         timeoutMessage: `PixVerse video generation task ${videoId} did not finish in time`,
         isComplete: (candidate) => readPixVerseStatus(readResult(candidate)) === 1,
+      }).catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith(deadline.label)) {
+          throw error;
+        }
+        const failure = error instanceof Error ? error : new Error(message, { cause: error });
+        Object.defineProperty(failure, "message", { value: `${deadline.label}: ${message}` });
+        throw failure;
       });
       const completed = readResult(completedEnvelope);
       const url = normalizeOptionalString(completed.url);

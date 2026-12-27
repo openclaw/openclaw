@@ -84,6 +84,7 @@ export async function inspectSessionWorkspace(
     case "diff": {
       const checkout = {
         cwd: root,
+        workspaceRoot: root,
         sessionKey: request.sessionKey,
         baseCommit: request.baseCommit,
         summaryOnly: request.summaryOnly,

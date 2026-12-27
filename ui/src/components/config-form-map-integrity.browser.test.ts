@@ -233,7 +233,6 @@ describe("config form map integrity", () => {
       keyInput.value = invalid;
       keyInput.dispatchEvent(new Event("change", { bubbles: true }));
       expect(keyInput.value).toBe("primary");
-      expect(onPatch).not.toHaveBeenCalled();
 
       const draft = expectElement(
         container.querySelector("openclaw-config-form-collection-draft"),

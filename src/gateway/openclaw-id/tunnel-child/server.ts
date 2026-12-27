@@ -1,4 +1,5 @@
 import {
+  BROWSER_CHANNEL_ALPN,
   CONNECTION_CLOSE,
   HEAD_TIMEOUT_MS,
   MAX_CONCURRENT_STREAMS,
@@ -11,7 +12,9 @@ import {
   type IrohEndpointKey,
   type TunnelRequestHead,
 } from "../../../../packages/openclaw-id-protocol/src/index.js";
+import type { AnswerBrowserChannel } from "../tunnel-ipc.js";
 import type { IrohConnection, IrohEndpoint, IrohRecvStream, IrohSendStream } from "./addon.js";
+import { exchangeBrowserChannel } from "./browser-channel.js";
 import { FrameReader } from "./frames.js";
 import { upstreamHeaders } from "./headers.js";
 import { proxyHttp, type GatewayIngressTarget } from "./http-proxy.js";
@@ -20,7 +23,14 @@ import { proxyWs } from "./ws-proxy.js";
 
 export const TUNNEL_ALPN_BYTES = new TextEncoder().encode(TUNNEL_ALPN);
 
+export const BROWSER_CHANNEL_ALPN_BYTES = new TextEncoder().encode(BROWSER_CHANNEL_ALPN);
+
+type BrowserConnection = { id?: number; peerKey: IrohEndpointKey; controller: AbortController };
+
 export class IngressServer {
+  private nextChannelId = 0;
+  private pendingCount = 0;
+  private readonly channels = new Map<IrohConnection, BrowserConnection>();
   private readonly conns = new Map<string, Set<IrohConnection>>();
   private admitted = new Set<string>();
   private stopping = false;
@@ -28,6 +38,7 @@ export class IngressServer {
   constructor(
     private readonly params: {
       endpoint: IrohEndpoint;
+      answerBrowserChannel?: AnswerBrowserChannel;
       target: GatewayIngressTarget;
       proxyToken: string;
       forwardedProto: "http" | "https";
@@ -39,6 +50,11 @@ export class IngressServer {
 
   setMembership(admitted: readonly string[]): void {
     this.admitted = new Set(admitted);
+    for (const { peerKey, controller } of this.channels.values()) {
+      if (!this.admitted.has(peerKey)) {
+        controller.abort();
+      }
+    }
     for (const [peerKey, set] of this.conns) {
       if (!this.admitted.has(peerKey)) {
         this.conns.delete(peerKey);
@@ -80,6 +96,9 @@ export class IngressServer {
 
   async shutdown(): Promise<void> {
     this.stopping = true;
+    for (const { controller } of this.channels.values()) {
+      controller.abort();
+    }
     for (const set of this.conns.values()) {
       for (const conn of set) {
         conn.close(CONNECTION_CLOSE.shutdown, "shutdown");
@@ -104,11 +123,76 @@ export class IngressServer {
       this.params.log(`admission rejected: peer=${fp}`);
       return;
     }
+    if (
+      this.params.answerBrowserChannel &&
+      !(await this.admitBrowser(conn, peerKey, this.params.answerBrowserChannel))
+    ) {
+      conn.close(CONNECTION_CLOSE.not_a_member, "browser channel refused");
+      return;
+    }
     conn.setMaxConcurrentBiStreams(MAX_CONCURRENT_STREAMS);
     this.track(peerKey, conn);
     this.params.log(`admission allowed: peer=${fp} path=${conn.pathKind()}`);
     const peerAddress = await syntheticPeerAddress(peerKey);
     await this.serveStreams(conn, peerKey, peerAddress, fp);
+  }
+
+  private async admitBrowser(
+    conn: IrohConnection,
+    peerKey: IrohEndpointKey,
+    answer: AnswerBrowserChannel,
+  ): Promise<boolean> {
+    if (
+      this.pendingCount >= MAX_CONCURRENT_STREAMS ||
+      this.nextChannelId >= Number.MAX_SAFE_INTEGER
+    ) {
+      return false;
+    }
+    const controller = new AbortController();
+    const { signal } = controller;
+    const channel: BrowserConnection = { peerKey, controller };
+    const cancel = () => {
+      controller.abort();
+      this.channels.delete(conn);
+    };
+    this.pendingCount++;
+    this.channels.set(conn, channel);
+    const timer = setTimeout(cancel, HEAD_TIMEOUT_MS).unref();
+    const deadline = performance.now() + HEAD_TIMEOUT_MS;
+    try {
+      conn.setMaxConcurrentBiStreams(1);
+      void conn.closed().then(cancel, cancel);
+      await Promise.race([
+        exchangeBrowserChannel({
+          conn,
+          clientKey: peerKey,
+          serverKey: `iroh:${this.params.endpoint.id()}`,
+          answer: (facts) => {
+            channel.id = ++this.nextChannelId;
+            return answer({ ...facts, id: channel.id });
+          },
+          signal,
+        }),
+        new Promise<never>((_, reject) => {
+          signal.addEventListener(
+            "abort",
+            () => reject(new Error("Browser channel admission stopped", { cause: signal.reason })),
+            { once: true },
+          );
+        }),
+      ]);
+      if (signal.aborted || performance.now() >= deadline) {
+        cancel();
+        return false;
+      }
+      return true;
+    } catch {
+      cancel();
+      return false;
+    } finally {
+      clearTimeout(timer);
+      this.pendingCount--;
+    }
   }
 
   private track(peerKey: string, conn: IrohConnection): void {
@@ -166,7 +250,11 @@ export class IngressServer {
       await bi.send.reset(STREAM_RESET.bad_request).catch(() => {});
       return;
     }
-    if (!this.admitted.has(peerKey)) {
+    const channel = this.channels.get(conn);
+    if (
+      !this.admitted.has(peerKey) ||
+      (this.params.answerBrowserChannel && (!channel?.id || channel.controller.signal.aborted))
+    ) {
       conn.close(CONNECTION_CLOSE.revoked, "revoked");
       return;
     }
@@ -174,6 +262,7 @@ export class IngressServer {
       head.headers,
       {
         peerKey,
+        channelId: channel?.id,
         proxyToken: this.params.proxyToken,
         peerAddress,
         forwardedProto: this.params.forwardedProto,

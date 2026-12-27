@@ -315,6 +315,10 @@ describe("Mistral provider", () => {
     ["mistral-small-2603", "high", "reasoningEffort", "high", "promptMode"],
     ["mistral-medium-3-5", "minimal", "reasoningEffort", "none", "promptMode"],
     ["mistral-medium-3-5", "high", "reasoningEffort", "high", "promptMode"],
+    ["mistral-large-latest", undefined, "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-latest", "off", "promptMode", undefined, "reasoningEffort"],
+    ["mistral-large-latest", "low", "promptMode", "reasoning", "reasoningEffort"],
+    ["mistral-large-latest", "high", "promptMode", "reasoning", "reasoningEffort"],
     ["mistral-large-4", undefined, "promptMode", undefined, "reasoningEffort"],
     ["mistral-large-4", "off", "promptMode", undefined, "reasoningEffort"],
     ["mistral-large-4", "low", "promptMode", "reasoning", "reasoningEffort"],
@@ -611,5 +615,50 @@ describe("Mistral provider", () => {
     );
 
     expect(toolMessage()?.content).toEqual([{ type: "text", text: "(no tool output)" }]);
+  });
+
+  it("serializes Mistral AudioChunk input_audio only when audio input is admitted", async () => {
+    const { PROVIDER_CONTEXT_HANDOFF, PROVIDER_MODEL_INPUT } = await import("../provider-types.js");
+    const handoff = vi.fn(async () => ({
+      messages: [
+        {
+          role: "user" as const,
+          content: [
+            { type: "text" as const, text: "transcribe this" },
+            { type: "audio" as const, mimeType: "audio/wav", data: "UklGRg==" },
+            { type: "audio" as const, mimeType: "audio/ogg", data: "T2dnUw==" },
+          ],
+          timestamp: 1,
+        },
+      ],
+    }));
+
+    await runMistralFixture(context, {
+      apiKey: "fake",
+      [PROVIDER_MODEL_INPUT]: ["text", "audio"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof runMistralFixture>[1]);
+
+    expect(handoff).toHaveBeenCalledTimes(1);
+    expect(payload().messages).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "text", text: "transcribe this" },
+          { type: "input_audio", inputAudio: "UklGRg==" },
+          { type: "text", text: "(audio omitted: expected WAV or MP3 audio)" },
+        ],
+      },
+    ]);
+
+    mistralMockState.payloads.length = 0;
+    handoff.mockClear();
+    await runMistralFixture(context, {
+      apiKey: "fake",
+      [PROVIDER_MODEL_INPUT]: ["text"],
+      [PROVIDER_CONTEXT_HANDOFF]: handoff,
+    } as Parameters<typeof runMistralFixture>[1]);
+    expect(handoff).not.toHaveBeenCalled();
+    expect(payload().messages).toEqual([{ role: "user", content: "hello" }]);
   });
 });

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import { createEnteredGate } from "../../agents/entered-gate.test-support.js";
 import { getRuntimeConfig, setRuntimeConfigSnapshot } from "../../config/config.js";
 import {
   appendTranscriptMessage,
@@ -234,8 +234,7 @@ it.each<IdentityScenario>([
       observe: observeDispatch,
       hold: holdDispatch,
     } = holdProjectedChatDispatch();
-    const admissionOwned = createDeferred();
-    const resumeAdmission = createDeferred();
+    const admissionGate = createEnteredGate();
     let sending: Promise<void> | undefined;
     const context = createDirectChatContext({ getRuntimeConfig });
     let configReloaded = false;
@@ -304,16 +303,14 @@ it.each<IdentityScenario>([
         runId,
         scenario.writeDuringAdmission
           ? async () => {
-              admissionOwned.resolve();
-              await resumeAdmission.promise;
+              await admissionGate.hold();
               return true;
             }
           : undefined,
       );
       if (scenario.writeDuringAdmission) {
         try {
-          await awaitGateBeforeSettlement(
-            admissionOwned.promise,
+          await admissionGate.waitForEntry(
             sending,
             "chat.send settled before the admission callback",
           );
@@ -328,7 +325,7 @@ it.each<IdentityScenario>([
           expect(withCounterpart.rows[0]).toEqual(before.rows[0]);
           before = withCounterpart;
         } finally {
-          resumeAdmission.resolve();
+          admissionGate.release();
         }
       }
       await sending;
@@ -492,7 +489,7 @@ it.each<IdentityScenario>([
         expect(await snapshot()).toEqual(beforeRetry);
       }
     } finally {
-      resumeAdmission.resolve();
+      admissionGate.release();
       await Promise.allSettled(sending ? [sending] : []);
       const owned = observeDispatch.mock.calls.at(-1)?.[0];
       const settled = owned

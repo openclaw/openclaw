@@ -64,6 +64,24 @@ const select = (
 ) => selectHybridSearchResults({ merged, keyword, vectorCandidates, maxResults, minScore });
 
 describe("memory hybrid helpers", () => {
+  it("keeps an equal-score MMR ordering when a displayed excerpt resembles another hit", async () => {
+    const keyword = [
+      keywordHit("a", 1, { snippet: "inventory" }),
+      keywordHit("b", 1, { snippet: "recovery code" }),
+      keywordHit("c", 1, { snippet: "orange" }),
+    ];
+    const options = { keyword, mmr: { enabled: true, lambda: 0.7 } };
+    const before = await merge(options);
+    keyword[1]!.displaySnippet = "recovery code inventory";
+    const after = await merge(options);
+    expectPaths(after, "a", "b", "c");
+    expect(after.map(({ score }) => score)).toEqual(before.map(({ score }) => score));
+    expect(after[1]).toMatchObject({
+      displaySnippet: "recovery code inventory",
+      snippet: "recovery code",
+    });
+  });
+
   it("sorts private ranking tiers without copying them or mutating inputs", async () => {
     const keyword = [0, 1, 2, 3].flatMap((specificity) =>
       ["z", "a"].map((name) =>

@@ -4,8 +4,8 @@ import { expectNoNodeFsScans } from "../../src/test-utils/fs-scan-assertions.js"
 import { listGitTrackedFiles } from "../../src/test-utils/repo-files.js";
 import { databaseWorkerCoreTestFiles } from "../vitest/vitest.database-worker-core-paths.mjs";
 
-function listContractTests(rootDir = "src/plugins/contracts"): string[] {
-  const files = listGitTrackedFiles({ pathspecs: rootDir });
+function listContractTests(): string[] {
+  const files = listGitTrackedFiles({ pathspecs: "src/plugins/contracts" });
   expect(files).not.toBeNull();
   return (files ?? []).filter((line) => line.endsWith(".test.ts"));
 }

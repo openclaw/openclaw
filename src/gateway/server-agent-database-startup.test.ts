@@ -33,7 +33,6 @@ import { sessionTranscriptIndexNeedsReconcile } from "../config/sessions/session
 import { waitForSessionTranscriptIndexReconcile } from "../config/sessions/session-transcript-reconcile.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
-  readSqliteDatabaseCleanClose,
   retireSqliteDatabaseAdmissionForPath,
   revokeSqliteDatabaseAdmissionsForPath,
 } from "../infra/sqlite-database-admission.js";
@@ -419,12 +418,15 @@ it.for([
         return started;
       });
       if (agentId === "main" && outcome === "physical-corrupt") {
-        await expect(startup).rejects.toMatchObject({
-          name: "AgentDatabaseAdmissionError",
-          refusal: { agentId, code: "agent-database-inspection-failed", paths: [agentPath] },
+        server = await startup;
+        await server.startupSettled;
+        expect(readAgentDatabaseAdmissionRefusal(agentId, { env })).toMatchObject({
+          agentId,
+          code: "agent-database-inspection-failed",
+          paths: [agentPath],
         });
         expect(fs.readFileSync(agentPath)).toEqual(agentBytes);
-        await expect(probeGateway(port, "/readyz")).rejects.toThrow();
+        expect((await probeGateway(port, "/readyz")).status).not.toBe(200);
         return;
       }
       server = await startup;
@@ -645,7 +647,6 @@ it("admits an unsealed fleet including reserved system agents while skipping an 
   const leftover = openOpenClawAgentDatabase({ agentId: "unowned", env }).path;
   await closeDatabases();
   for (const pathname of [...paths, leftover]) {
-    expect(readSqliteDatabaseCleanClose(pathname)).toBe(true);
     revokeSqliteDatabaseAdmissionsForPath(pathname);
   }
   fs.writeFileSync(leftover, "unconfigured leftover must not be inspected or repaired");

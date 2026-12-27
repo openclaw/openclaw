@@ -98,12 +98,22 @@ function computeReplacements(
     let newSlice = chunk.newLines;
     let search = seekSequence(originalLines, pattern, lineIndex, chunk.isEndOfFile);
 
-    if (search.kind === "missing" && pattern[pattern.length - 1] === "") {
-      pattern = pattern.slice(0, -1);
-      if (newSlice.length > 0 && newSlice[newSlice.length - 1] === "") {
+    if (
+      search.kind === "missing" &&
+      !source.missingFinalEnding &&
+      pattern.length > 1 &&
+      pattern.at(-1) === "" &&
+      newSlice.length > 0 &&
+      newSlice.at(-1) === "" &&
+      chunk.contextOldIndexes[newSlice.length - 1] === pattern.length - 1
+    ) {
+      const trimmedPattern = pattern.slice(0, -1);
+      const eofSearch = seekSequence(originalLines, trimmedPattern, lineIndex, true);
+      if (eofSearch.kind === "found") {
+        pattern = trimmedPattern;
         newSlice = newSlice.slice(0, -1);
+        search = eofSearch;
       }
-      search = seekSequence(originalLines, pattern, lineIndex, chunk.isEndOfFile);
     }
 
     if (search.kind === "ambiguous") {
@@ -272,10 +282,7 @@ function seekSequence(
   eof: boolean,
   exact = false,
 ): SequenceSearch {
-  if (pattern.length === 0) {
-    return { kind: "found", index: start };
-  }
-  if (pattern.length > lines.length) {
+  if (pattern.length === 0 || pattern.length > lines.length) {
     return { kind: "missing" };
   }
 

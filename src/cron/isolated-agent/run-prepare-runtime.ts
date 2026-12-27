@@ -37,12 +37,16 @@ export type RunCronAgentTurnParams = {
   signal?: AbortSignal;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: CronLaneWaitCallback;
   providerRunSlot?: import("../service/timer-execution-timeout.js").CronProviderRunSlot;
   sessionKey: string;
   agentId?: string;
   lane?: string;
   executionIdentity?: import("../service/state.js").CronExecutionIdentityAdmission;
+  /** Receives each successful run for an automation review, which must call `release`. */
+  onRunCompleted?: (run: import("../review/review.js").CronCompletedRun) => void;
 };
 
 export type WithRunSession = (

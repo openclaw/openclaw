@@ -22,6 +22,7 @@ import type {
   PluginManifestDashboard,
   PluginManifestMcpServer,
 } from "./manifest.js";
+import { formatOfflinePluginUpdateHint } from "./offline-plugin-update-hint.js";
 import { isPluginLifecycleTraceEnabled } from "./plugin-lifecycle-trace.js";
 import { groupPluginRecords } from "./record-groups.js";
 import type { PluginRecord, PluginRegistry } from "./registry.js";
@@ -203,12 +204,12 @@ function resolvePluginImportHint(
         ),
       };
       const repair = sdkCompatibility.nestedSdk
-        ? "this plugin bundles an incompatible OpenClaw SDK; update it or contact its author"
+        ? "This plugin bundles an incompatible OpenClaw SDK; update it or contact its author."
         : /^[a-z0-9_][a-z0-9_.-]*$/i.test(record.id)
-          ? `run \`openclaw plugins update ${record.id}\``
-          : "update this plugin or contact its author";
+          ? formatOfflinePluginUpdateHint([record.id])
+          : "Update this plugin or contact its author.";
       return {
-        hint: `Plugin ${record.id} cannot import ${sdkCompatibility.seam} (built with OpenClaw ${record.builtWithOpenClawVersion ?? "unknown"}; running core ${VERSION}); ${repair}`,
+        hint: `Plugin ${record.id} cannot import ${sdkCompatibility.seam} (built with OpenClaw ${record.builtWithOpenClawVersion ?? "unknown"}; running core ${VERSION}). ${repair}`,
         sdkCompatibility,
       };
     }

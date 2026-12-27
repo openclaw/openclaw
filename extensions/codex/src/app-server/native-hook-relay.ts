@@ -111,7 +111,7 @@ export async function assertCodexNativeHookRelayAllowed(
 }
 
 export function scheduleCodexNativeHookRelayUnregister(params: {
-  relay: ReturnType<typeof registerNativeHookRelayForBundledRuntime>;
+  relay: CodexNativeHookRelay;
   hookTimeoutSec?: number;
 }): void {
   const hookTimeoutMs =
@@ -468,6 +468,9 @@ export function createCodexNativeHookRelay(params: {
   }
   return {
     ...relay,
+    get expiresAtMs() {
+      return relay.expiresAtMs;
+    },
     childRouteSignal: childRoutes.signal,
     unregister: () => {
       foregroundClosed = true;

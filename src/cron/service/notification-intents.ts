@@ -27,6 +27,7 @@ export type CronNotificationJob = Pick<
   | "wakeMode"
   | "owner"
 > & {
+  payloadKind?: CronJob["payload"]["kind"];
   state: Pick<
     CronJob["state"],
     "lastRunAtMs" | "lastFailureAlertAtMs" | "lastFailureNotificationId"
@@ -43,6 +44,7 @@ export function cronNotificationJob(job: CronStoredJob): CronNotificationJob {
     ...(job.sourceConversation && { sourceConversation: { ...job.sourceConversation } }),
     owner: job.owner ? { ...job.owner } : undefined,
     wakeMode: job.wakeMode,
+    payloadKind: job.payload.kind,
     state: {
       lastRunAtMs: job.state.lastRunAtMs,
       lastFailureAlertAtMs: job.state.lastFailureAlertAtMs,
@@ -135,7 +137,9 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
 
 type CronFailureAlertNotification = {
   kind: "failure-alert";
+  skipRepairAfterPost?: true;
   plainOnly?: true;
+  hadPotentialSideEffects?: true;
   job: CronNotificationJob;
   payload: ReplyPayload;
   runAtMs?: number;
@@ -148,7 +152,8 @@ export type CronNotificationIntent = { routing?: CronNotificationRouting } & (
       kind: "failure-repair";
       job: CronNotificationJob;
       text: string;
-      fallback: CronFailureAlertNotification;
+      fallback?: CronFailureAlertNotification;
+      repairId?: string;
     }
   | CronFailureAlertNotification
 );

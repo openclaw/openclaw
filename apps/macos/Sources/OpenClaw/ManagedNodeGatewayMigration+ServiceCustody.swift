@@ -13,8 +13,8 @@ extension ManagedNodeGatewayMigration {
             return authority
         }
 
-        var afterUninstall: Self {
-            Self(definition: self.definition.withoutPlist, runtimePin: nil)
+        func matchesUninstall(of original: Self) -> Bool {
+            self.runtimePin == nil && self.definition.matchesUninstall(of: original.definition)
         }
     }
 

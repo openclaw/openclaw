@@ -736,6 +736,42 @@ it.each(["worker", "released sync callback"] as const)(
   },
 );
 
+it("publishes committed Codex updates immediately while keeping callback updates deferred", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seed(env);
+    const updates: unknown[] = [];
+    const off = onInternalSessionTranscriptUpdate((update) => updates.push(update));
+    let publishLater: SessionTranscriptWriteLockContext["publishUpdate"] | undefined;
+    try {
+      await expect(
+        withCodexSessionTranscriptMirrorWrite(scope, async (transcript) => {
+          await transcript.appendMessageWithMessageSequence({
+            eventId: "committed",
+            message: { role: "assistant", content: "first" },
+          });
+          await transcript.publishUpdate({ messageId: "deferred" });
+          publishLater = transcript.publishCommittedUpdate;
+          await transcript.publishCommittedUpdate({ messageId: "committed" });
+          expect(updates).toMatchObject([
+            {
+              messageId: "committed",
+              target: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
+            },
+          ]);
+          throw new Error("Later operation failed");
+        }),
+      ).rejects.toThrow("Later operation failed");
+      assert(publishLater);
+      await expect(publishLater({ messageId: "late" })).rejects.toThrow("context is closed");
+      expect(messageIds(scope)).toEqual(["committed"]);
+      expect(updates).toHaveLength(1);
+    } finally {
+      off();
+    }
+  });
+});
+
 it("retains a committed append but suppresses queued publication when its callback fails", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async ({ env }) => {
     setRuntimeConfigSnapshot({});

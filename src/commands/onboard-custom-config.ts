@@ -486,14 +486,7 @@ export async function discoverCustomApiModelIds(params: {
       return undefined;
     }
     return result.kind === "success"
-      ? [
-          ...new Set(
-            result.rows.flatMap(({ model }) => {
-              const id = normalizeOptionalString(model.id);
-              return id ? [id] : [];
-            }),
-          ),
-        ]
+      ? result.catalogRows.filter(({ chat }) => chat !== false).map(({ id }) => id)
       : [];
   } catch {
     return [];

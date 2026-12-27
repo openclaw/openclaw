@@ -64,6 +64,7 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./exec-approvals.js").then((module) => module.execApprovalsHandlers),
   fs: () => import("./fs.js").then((module) => module.fsHandlers),
   health: () => import("./health.js").then((module) => module.healthHandlers),
+  "health-ping": async () => ({ "health.ping": ({ respond }) => respond(true) }),
   logs: () => import("./logs.js").then((module) => module.logsHandlers),
   "memory-search": () => import("./memory-search.js").then((module) => module.memorySearchHandlers),
   mentions: () => import("./mentions.js").then((module) => module.mentionHandlers),
@@ -142,6 +143,10 @@ const CORE_GATEWAY_HANDLER_MODULES = {
     import("./sessions-mutations.js").then((module) => module.sessionMutationHandlers),
   "session-processes": () =>
     import("./session-processes.js").then((module) => module.sessionProcessHandlers),
+  "sessions-list": () =>
+    import("./sessions-list.js").then((module) => ({
+      "sessions.list": module.sessionsListHandler,
+    })),
   "sessions-read": () => import("./sessions-read.js").then((module) => module.sessionReadHandlers),
   "sessions-rewind": () =>
     import("./sessions-rewind.js").then((module) => module.sessionRewindHandlers),

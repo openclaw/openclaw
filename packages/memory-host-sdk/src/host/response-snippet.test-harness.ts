@@ -5,6 +5,21 @@ import {
   withinTest,
 } from "../../../../test/helpers/promise.js";
 
+export function streamingTextResponse(params: {
+  body: string;
+  status: number;
+  headers?: HeadersInit;
+  onCancel: () => void;
+}): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode(params.body));
+    },
+    cancel: params.onCancel,
+  });
+  return new Response(stream, { status: params.status, headers: params.headers });
+}
+
 export async function expectPendingResponseAbort(params: {
   prefix?: string;
   status?: number;

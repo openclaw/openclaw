@@ -281,8 +281,12 @@ export async function resolveGatewayConnectProfileAdmission(params: {
       state.authMethod === "trusted-proxy" && state.authResult.openclawId?.kind === "member"
         ? state.authResult.openclawId
         : undefined;
-    const profile = state.authResult.delegation
-      ? await ensureCanonicalDelegatedUserProfile(state.authResult.delegation.identity, options)
+    const delegation = state.authResult.delegation;
+    const profile = delegation
+      ? await ensureCanonicalDelegatedUserProfile(
+          { ...delegation.identity, defaultDisplayName: delegation.accountProfile?.name },
+          options,
+        )
       : ownerProfileExpected
         ? await ensureCanonicalGatewayOwnerProfile(resolveHostAccountName, options)
         : member

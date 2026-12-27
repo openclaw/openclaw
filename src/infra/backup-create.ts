@@ -24,7 +24,10 @@ import { resolveGatewayLockDir } from "../config/paths.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createLazyRuntimeModule } from "../shared/lazy-runtime.js";
 import { runOfflineDatabaseBackup } from "../snapshot/database-backup.js";
-import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
+import {
+  withArtifactPreservingStateReads,
+  withLiveStateReads,
+} from "../state/artifact-preserving-state-reads.js";
 import { resolveHomeDir } from "../utils.js";
 import { resolveRuntimeServiceVersion } from "../version.js";
 import {
@@ -101,6 +104,17 @@ export type BackupCreateOptions = {
   log?: (message: string) => void;
   onSqliteSnapshots?: (facts: readonly BackupSqliteSnapshotFact[]) => void;
   onProgress?: ReportBackupProgress;
+};
+
+export type BackupCreatedSqliteIntegrityReceipt = {
+  sha256: string;
+  sizeBytes: number;
+} & ({ role: "global" } | { role: "agent"; agentId: string });
+
+type BackupArchiveCaptureOptions = BackupCreateOptions & {
+  onVerifiedSqliteContents?: (
+    receipts: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
+  ) => void;
 };
 
 type BackupManifestAgentRoot = Pick<BackupAgentRoot, "agentId" | "sourcePath">;
@@ -263,6 +277,7 @@ async function createConsistentStateSnapshotPlan(params: {
             postgresAnchors: [],
             discoveredSourcePaths: new Set<string>(),
             deferredContentChecks: new Map(),
+            verifiedContents: new Map(),
           }
         : await captureSqlite(params.tempDir),
     };
@@ -290,6 +305,23 @@ async function createConsistentStateSnapshotPlan(params: {
 export async function createBackupArchive(
   opts: BackupCreateOptions = {},
 ): Promise<BackupCreateResult> {
+  return createBackupArchiveWithOptions(opts);
+}
+
+export async function createBackupArchiveWithIntegrityReceipts(opts: BackupCreateOptions) {
+  let receipts: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt> = new Map();
+  const result = await createBackupArchiveWithOptions({
+    ...opts,
+    onVerifiedSqliteContents: (captured) => {
+      receipts = captured;
+    },
+  });
+  return { result, receipts };
+}
+
+async function createBackupArchiveWithOptions(
+  opts: BackupArchiveCaptureOptions,
+): Promise<BackupCreateResult> {
   const options = opts.localCompanion ? { ...opts, preserveSourceArtifacts: true } : opts;
   const capture = () =>
     withCommandProcessScope(() => createBackupArchiveInScope(options), options.signal);
@@ -298,13 +330,16 @@ export async function createBackupArchive(
     : capture());
 }
 
-async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<BackupCreateResult> {
+async function createBackupArchiveInScope(
+  opts: BackupArchiveCaptureOptions,
+): Promise<BackupCreateResult> {
   const nowMs = resolveDateTimestampMs(opts.nowMs);
   const onlyConfig = Boolean(opts.onlyConfig);
   const includeWorkspace = onlyConfig ? false : (opts.includeWorkspace ?? true);
   const options = { ...opts, nowMs, onlyConfig, includeWorkspace };
   opts.onProgress?.({ stage: "plan", phase: "start" });
-  const plan = await resolveBackupPlanFromDisk(options);
+  const readPlan = () => resolveBackupPlanFromDisk(options);
+  const plan = await (opts.dryRun ? withLiveStateReads(readPlan) : readPlan());
   opts.onProgress?.({ stage: "plan", phase: "done" });
   const selection = plan.databaseSelection;
   const captureArchive = () =>
@@ -340,7 +375,11 @@ async function createBackupArchiveInScope(opts: BackupCreateOptions): Promise<Ba
 }
 
 async function createBackupArchiveAttempt(
-  opts: BackupCreateOptions & { nowMs: number; onlyConfig: boolean; includeWorkspace: boolean },
+  opts: BackupArchiveCaptureOptions & {
+    nowMs: number;
+    onlyConfig: boolean;
+    includeWorkspace: boolean;
+  },
   plan: Awaited<ReturnType<typeof resolveBackupPlanFromDisk>>,
   requiredPaths: ReadonlySet<string>,
 ): Promise<BackupCreateResult> {
@@ -432,6 +471,7 @@ async function createBackupArchiveAttempt(
   }
   const tempArchivePath = publication.tempArchivePath;
   let snapshotFacts: readonly BackupSqliteSnapshotFact[] = [];
+  const verifiedSqliteReceipts = new Map<string, BackupCreatedSqliteIntegrityReceipt>();
   try {
     const configRemaps = await stageBackupConfigCapture(plan.configCapture, tempDir);
     const { legacyAuditSnapshots, stateSqliteBackup } = await createConsistentStateSnapshotPlan({
@@ -490,6 +530,14 @@ async function createBackupArchiveAttempt(
     const archivedContentChecks = new Map(
       [...deferredContentChecks].map(([source, check]) => [source, check.content]),
     );
+    if (opts.onVerifiedSqliteContents) {
+      for (const snapshot of stateSqliteBackup.snapshots) {
+        const content = stateSqliteBackup.verifiedContents.get(snapshot.sourcePath);
+        if (content) {
+          archivedContentChecks.set(path.resolve(snapshot.sourcePath), content);
+        }
+      }
+    }
     const verifiedContentPaths = new Set<string>();
     const checkConfiguredCaptureRoot = onlyConfig || plan.stateDir !== inventory.stateDir;
     const tarFilter = (entryPath: string, entryStat: Stats, identity: BigIntStats): boolean => {
@@ -726,6 +774,26 @@ async function createBackupArchiveAttempt(
     } catch (error) {
       throw formatBackupOutputFailure(error, outputPath, "publication");
     }
+    if (opts.onVerifiedSqliteContents) {
+      const captured = new Map(
+        stateSqliteBackup.snapshots.map((snapshot) => [
+          snapshot.archiveSourcePath,
+          snapshot.sourcePath,
+        ]),
+      );
+      for (const fact of snapshotFacts) {
+        const stagedPath = captured.get(fact.sourcePath);
+        const content = stagedPath && stateSqliteBackup.verifiedContents.get(stagedPath);
+        if (stagedPath && content && verifiedContentPaths.has(path.resolve(stagedPath))) {
+          verifiedSqliteReceipts.set(
+            buildBackupArchivePath(archiveRoot, fact.sourcePath),
+            fact.role === "agent"
+              ? { ...content, role: "agent", agentId: fact.agentId }
+              : { ...content, role: "global" },
+          );
+        }
+      }
+    }
   } finally {
     try {
       await cleanupBackupArchivePublication(publication, opts.log);
@@ -738,5 +806,6 @@ async function createBackupArchiveAttempt(
   }
 
   opts.onSqliteSnapshots?.(snapshotFacts);
+  opts.onVerifiedSqliteContents?.(verifiedSqliteReceipts);
   return result;
 }

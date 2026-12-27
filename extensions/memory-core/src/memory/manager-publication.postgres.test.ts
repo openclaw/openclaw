@@ -317,6 +317,54 @@ describe.skipIf(!connection)("PostgreSQL memory publication worker", () => {
       ).toMatchObject({ ok: true, value: false, facts: { revision: revision + 4 } });
     }));
 
+  it("restores file-only provenance without replacing PostgreSQL chunk embeddings", () =>
+    admitted(() => {
+      admit();
+      const source = replacement("quarantine");
+      source.chunks[0]!.provenance = {
+        originClass: "untrusted",
+        sessionKind: "unknown",
+        observedAt: 100,
+      };
+      expect(publishInline(source)).toMatchObject({ ok: true });
+      const before = pg()
+        .prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id")
+        .all();
+      const provenanceBeforeRefresh = pg()
+        .prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id")
+        .all();
+      expect(
+        backend.execute({
+          type: "source.refresh",
+          input: {
+            path: source.entry.path,
+            source: "memory",
+            expectedHash: source.entry.hash,
+            hash: source.entry.hash,
+            mtime: 200,
+            size: source.entry.size,
+          },
+        }),
+      ).toMatchObject({ ok: true, value: true });
+      expect(
+        pg().prepare("SELECT * FROM memory_index_chunk_provenance ORDER BY chunk_id").all(),
+      ).toEqual(provenanceBeforeRefresh);
+      const restore = (expectedHash: string) =>
+        backend.execute({
+          type: "source.restoreFileProvenance",
+          input: { path: source.entry.path, expectedHash, observedAt: 100 },
+        });
+      expect(restore("stale")).toMatchObject({ ok: true, value: false });
+      expect(restore(source.entry.hash)).toMatchObject({ ok: true, value: true });
+      expect(restore(source.entry.hash)).toMatchObject({ ok: true, value: false });
+      expect(
+        pg().prepare("SELECT id, embedding FROM memory_index_chunks ORDER BY id").all(),
+      ).toEqual(before);
+      expect(pg().prepare("SELECT origin_class FROM memory_index_chunk_provenance").all()).toEqual([
+        { origin_class: "agent" },
+      ]);
+    }));
+
   registerPublicationBatchTests(
     { pg, replacement, state, metadata },
     () => backend,

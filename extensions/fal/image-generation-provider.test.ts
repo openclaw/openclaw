@@ -139,29 +139,33 @@ describe("fal image-generation provider", () => {
   it.each([
     {
       model: "krea/v2/medium/text-to-image",
+      outputFormat: "jpeg",
       requested: "21:9",
       applied: "2.35:1",
       mode: "generate",
     },
     {
       model: "krea/v2/large/text-to-image",
+      outputFormat: "png",
       requested: "21:9",
       applied: "2.35:1",
       mode: "style",
     },
     {
       model: "fal-ai/nano-banana-2",
+      outputFormat: "jpeg",
       requested: "2.35:1",
       applied: "21:9",
       mode: "generate",
     },
     {
       model: "fal-ai/nano-banana-2/edit",
+      outputFormat: "png",
       requested: "2.35:1",
       applied: "21:9",
       mode: "edit",
     },
-  ])("normalizes unsupported $model geometry before provider submission", async (testCase) => {
+  ] as const)("applies only supported geometry and output options for $model", async (testCase) => {
     const image = sourceImage("reference");
     const inputImages = testCase.mode === "generate" ? undefined : [image];
     fetchWithSsrFGuardMock
@@ -179,6 +183,7 @@ describe("fal image-generation provider", () => {
         },
         prompt: "preserve the closest native image shape",
         aspectRatio: testCase.requested,
+        outputFormat: testCase.outputFormat,
         ...(inputImages ? { inputImages } : {}),
       },
       {
@@ -187,6 +192,11 @@ describe("fal image-generation provider", () => {
       },
     );
 
+    const krea = testCase.model.startsWith("krea/");
+    const referenceUrl = `data:image/png;base64,${image.buffer.toString("base64")}`;
+    expect(result.ignoredOverrides).toEqual(
+      krea ? [{ key: "outputFormat", value: testCase.outputFormat }] : [],
+    );
     expect(result.normalization?.aspectRatio).toEqual({
       requested: testCase.requested,
       applied: testCase.applied,
@@ -196,22 +206,14 @@ describe("fal image-generation provider", () => {
       body: {
         prompt: "preserve the closest native image shape",
         aspect_ratio: testCase.applied,
+        ...(krea
+          ? { creativity: "medium" }
+          : { num_images: 1, output_format: testCase.outputFormat }),
         ...(testCase.mode === "style"
-          ? {
-              creativity: "medium",
-              image_style_references: [
-                { image_url: `data:image/png;base64,${image.buffer.toString("base64")}` },
-              ],
-            }
+          ? { image_style_references: [{ image_url: referenceUrl }] }
           : testCase.mode === "edit"
-            ? {
-                num_images: 1,
-                output_format: "png",
-                image_urls: [`data:image/png;base64,${image.buffer.toString("base64")}`],
-              }
-            : testCase.model.startsWith("krea/")
-              ? { creativity: "medium" }
-              : { num_images: 1, output_format: "png" }),
+            ? { image_urls: [referenceUrl] }
+            : {}),
       },
     });
   });
@@ -331,6 +333,37 @@ describe("fal image-generation provider", () => {
     );
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    [undefined, "image/png", "ffd8ffe0", "image/jpeg", "jpg"],
+    [
+      "application/octet-stream; charset=binary",
+      undefined,
+      "524946460400000057454250",
+      "image/webp",
+      "webp",
+    ],
+    ["binary/octet-stream", "IMAGE/JPEG; charset=binary", "0102", "image/jpeg", "jpg"],
+    [undefined, "text/html", "0102", "image/png", "png"],
+    ["image/png", "image/webp", "ffd8ffe0", "image/png", "png"],
+  ] as const)(
+    "names a fal image using the download %s and hint %s",
+    async (header, hint, bytes, mimeType, extension) => {
+      const buffer = Buffer.from(bytes, "hex");
+      const release = vi.fn(async () => {});
+      fetchWithSsrFGuardMock
+        .mockResolvedValueOnce(
+          releasedJson({ images: [{ url: "https://v3.fal.media/out", content_type: hint }] }),
+        )
+        .mockResolvedValueOnce({
+          response: new Response(buffer, { headers: header ? { "content-type": header } : {} }),
+          release,
+        });
+      const result = await provider.generateImage({ ...defaultRequest, outputFormat: "png" });
+      expect(result.images).toEqual([{ buffer, mimeType, fileName: `image-1.${extension}` }]);
+      expect(release).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it("keeps the image/png fallback for downloads without a content type", async () => {
     const buffer = Buffer.from("png-data");
@@ -784,11 +817,6 @@ describe("fal image-generation provider", () => {
       name: "multi-image for Flux edit",
       request: { inputImages: [sourceImage("one"), sourceImage("two")] },
       error: "at most one reference image",
-    },
-    {
-      name: "aspect ratio for Flux edit",
-      request: { aspectRatio: "16:9", inputImages: [sourceImage("one")] },
-      error: "does not support size, aspectRatio, or resolution overrides",
     },
     {
       name: "fal-ai/nano-banana edits above its reference limit",

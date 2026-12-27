@@ -36,6 +36,7 @@ import { recordLaunchAgentOperatorDisable } from "./launchd-operator-disable.js"
 import { LAUNCH_AGENT_EXIT_TIMEOUT_SECONDS } from "./launchd-plist.js";
 import { scheduleDetachedLaunchdMaintenancePark } from "./launchd-restart-handoff.js";
 import {
+  assertNotMacAppLoginItem,
   probeLaunchAgentState,
   readLaunchAgentProgramArguments,
   readLaunchAgentRuntime,
@@ -179,6 +180,7 @@ export async function stopLaunchAgent({
   const serviceTarget = `${domain}/${label}`;
   const reportMutation = createGatewayLifecycleMutationReporter(onMutation);
 
+  await assertNotMacAppLoginItem(serviceEnv, !persistDisable);
   const updateOwned = isUpdateOwnedGatewayServiceCommand();
   let intentEnv = serviceEnv;
   const assertNativeCurrent = () => {

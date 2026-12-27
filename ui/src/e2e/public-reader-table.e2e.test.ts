@@ -5,13 +5,13 @@ import { renderPublicSessionDocument } from "../../../src/gateway/control-ui-pub
 const { available, executablePath, wsEndpoint } = inject("controlUiE2eChromium");
 
 it.skipIf(!available)(
-  "keeps words readable in wide public transcript tables without widening the page",
+  "keeps wide tables and scrollable code readable in public transcripts on phones",
   async () => {
     const browser = wsEndpoint
       ? await chromium.connect(wsEndpoint)
       : await chromium.launch({ executablePath });
     try {
-      const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+      const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true });
       const identifier = "north-coast_" + "fieldwork".repeat(24);
       const html = renderPublicSessionDocument({
         title: "Field guide",
@@ -26,6 +26,10 @@ it.skipIf(!available)(
               "| Identifier | Start |",
               "| --- | --- |",
               "| " + identifier + " | 08:30 |",
+              "",
+              "~~~sh",
+              "python survey.py --site north-coast --from 2026-12-01 --output observations.csv",
+              "~~~",
             ].join("\n"),
           },
         ],
@@ -57,6 +61,16 @@ it.skipIf(!available)(
       expect(
         await identifiers.evaluate((element) => element.scrollWidth <= element.clientWidth + 1),
       ).toBe(true);
+      const code = page.locator("pre");
+      const copy = page.getByRole("button", { name: "Copy to clipboard" });
+      await page.keyboard.press("Tab");
+      expect(await code.evaluate((element) => element === document.activeElement)).toBe(true);
+      await page.keyboard.press("ArrowRight");
+      await expect.poll(() => code.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+      const right = await code.evaluate((element) => element.getBoundingClientRect().right);
+      expect(right).toBeLessThanOrEqual(
+        await copy.evaluate((element) => element.getBoundingClientRect().left),
+      );
     } finally {
       await browser.close();
     }

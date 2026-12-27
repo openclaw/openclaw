@@ -25,6 +25,7 @@ type PendingInputStageRead = PendingInputIdentity & {
 export type PendingInputSourceRead = PendingInputIdentity & {
   kind: "source";
   pendingOnly: boolean;
+  requesterSettleOnly?: true;
   includeCompletion?: boolean;
 };
 
@@ -33,6 +34,7 @@ export type PendingInputSourceSnapshot = {
   current: boolean;
   pending?: SessionPendingInputRow;
   committed?: PersistedUserTurnMessage;
+  committedRequesterSettle?: true;
   committedMessageSeq?: number;
   completion?: AgentRunTerminalOutcome;
 };

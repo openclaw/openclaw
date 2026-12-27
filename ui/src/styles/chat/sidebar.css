@@ -297,15 +297,15 @@
   min-height: 0;
   overflow: hidden;
   background: var(--bg);
-}
 
-.sidebar-pdf-preview__surface > .sidebar-attachment-preview__unavailable {
-  flex: 1;
-  padding: 16px;
-}
+  & > .sidebar-attachment-preview__unavailable {
+    flex: 1;
+    padding: 16px;
+  }
 
-.sidebar-pdf-preview__surface > .sidebar-attachment-preview__loading {
-  flex: 1;
+  & > .sidebar-attachment-preview__loading {
+    flex: 1;
+  }
 }
 
 .sidebar-pdf-preview__frame {

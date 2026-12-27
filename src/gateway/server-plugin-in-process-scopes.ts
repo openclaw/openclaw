@@ -40,9 +40,12 @@ export function resolveInProcessSyntheticScopes({
   const syntheticScopeMode = options?.syntheticScopeMode;
   const cronScope = agentRuntimeIdentity && resolveAgentRuntimeCronScope(method);
   const cronScopes = cronScope
-    ? ((method === "cron.add" || method === "cron.update" ? operatorScopes : undefined) ?? [
-        cronScope,
-      ])
+    ? ((method === "cron.add" ||
+      method === "cron.update" ||
+      method === "cron.run" ||
+      method === "cron.runs"
+        ? operatorScopes
+        : undefined) ?? [cronScope])
     : undefined;
   const requestedSyntheticScopes = (
     (syntheticScopeMode === "minimum" ? cronScopes : undefined) ??

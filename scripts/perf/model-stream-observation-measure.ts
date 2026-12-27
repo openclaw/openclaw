@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
-import type { HeapProfiler } from "node:inspector";
 import { Session } from "node:inspector/promises";
 import path from "node:path";
 import { monitorEventLoopDelay, PerformanceObserver } from "node:perf_hooks";
@@ -19,7 +18,7 @@ import { getModelTransportContext } from "../../src/llm/model-transport-context.
 import type { AssistantMessage, AssistantMessageEvent } from "../../src/llm/types.js";
 import { getPluginExecutionFrame } from "../../src/plugins/plugin-instance-invocation.js";
 import { PluginInstance } from "../../src/plugins/plugin-instance.js";
-import { startCollectedHeapSampling } from "../lib/heap-sampling.ts";
+import { startCollectedHeapSampling, sumSampledHeapBytes } from "../lib/heap-sampling.ts";
 import { parseStrictIntegerOption } from "../lib/strict-integer-option.ts";
 
 const { values } = parseArgs({
@@ -297,11 +296,13 @@ let allocation: { sampledBytes: number; samples: number; profilePath: string } |
 if (values.mode === "allocation") {
   const { profile } = await inspector.post("HeapProfiler.stopSampling");
   inspector.disconnect();
-  const sum = (node: HeapProfiler.SamplingHeapProfileNode): number =>
-    node.selfSize + node.children.reduce((total, child) => total + sum(child), 0);
   const profilePath = `${output}.heapprofile`;
   await writeFile(profilePath, JSON.stringify(profile));
-  allocation = { sampledBytes: sum(profile.head), samples: profile.samples.length, profilePath };
+  allocation = {
+    sampledBytes: sumSampledHeapBytes(profile.head),
+    samples: profile.samples.length,
+    profilePath,
+  };
 }
 const tail = (samples: number[]) => {
   const sorted = samples.toSorted((a, b) => a - b);

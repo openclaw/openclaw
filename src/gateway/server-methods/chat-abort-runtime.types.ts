@@ -12,6 +12,8 @@ import type { ChatAbortRequester } from "./chat-abort-authorization.js";
 import type { ChatAbortSessionSnapshot } from "./chat-aborted-partial.js";
 import type { GatewayRequestContext } from "./types.js";
 
+export type ChatAbortPhase = "prepare" | "descendants" | "stopSettlement" | "terminalPersistence";
+
 export type ChatSessionAbortParams = {
   context: GatewayRequestContext;
   ops: ChatAbortOps;
@@ -36,8 +38,10 @@ export type ChatSessionAbortParams = {
   keepQueued?: true;
   yieldedRequesterRunId?: string;
   includeProtectedRuns?: boolean;
+  onSessionQueueClearApplied?: () => void;
   onControllerTargets?: (targets: Array<{ runId: string; entry: RpcSourceRef }>) => void;
   onCancellationStarted?: () => void;
+  markPhase?: (phase: ChatAbortPhase) => void;
 };
 
 export type ChatSessionAbortResult = {
@@ -49,6 +53,7 @@ export type ChatSessionAbortResult = {
 };
 
 export type ChatAbortLifecycle = {
+  pointRead?: true;
   onExactRunAborted?: (runId: string) => void;
   onDescendantsCancelled?: (
     result: NonNullable<Awaited<ReturnType<typeof abortControlledSubagents>>>,
@@ -57,4 +62,5 @@ export type ChatAbortLifecycle = {
   keepQueued?: true;
   yieldedRequesterRunId?: string;
   hookContext?: SessionStopHookContext;
+  markPhase?: (phase: ChatAbortPhase) => void;
 };

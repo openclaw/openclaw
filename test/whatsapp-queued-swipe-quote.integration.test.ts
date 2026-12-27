@@ -44,21 +44,43 @@ import { withOpenClawTestState } from "../src/test-utils/openclaw-test-state.js"
 
 it.each([
   "standalone",
+  "late-mentioned-edit",
+  "reprojected-revert",
   "first-part",
   "last-part",
   "contact-without-preview",
   "contact-last-without-preview",
+  "quoted-contact",
+  "revoked-contact",
   "newer-native-preview",
 ] as const)("keeps queued WhatsApp quote context current (%s)", async (kind) => {
+  const multipleQuestions = kind === "standalone" || kind === "late-mentioned-edit";
   const isLastContact = kind === "contact-last-without-preview";
-  const isContact = kind === "contact-without-preview" || isLastContact;
+  const revokedContact = kind === "revoked-contact";
+  const quotedContact = kind === "quoted-contact" || revokedContact;
+  const isContact = kind === "contact-without-preview" || isLastContact || quotedContact;
   const nativePreviewIsNewer = kind === "newer-native-preview";
-  const batched = kind === "first-part" || kind === "last-part" || isContact;
+  const reprojectedRevert = kind === "reprojected-revert";
+  const batched =
+    kind === "first-part" ||
+    kind === "last-part" ||
+    (isContact && !quotedContact) ||
+    reprojectedRevert;
   const contact: WhatsAppStructuredContactContext = {
     kind: "contact",
     total: 1,
     contacts: [{ name: "Dispatch Desk", phones: ["+12025550110", "+12025550120"] }],
   };
+  if (kind === "quoted-contact") {
+    contact.kind = "contacts";
+    contact.contacts.push(
+      ...Array.from({ length: 40 }, (_, index) => ({
+        name: `Example shared contact ${index}`,
+        phones: [`+120255501${30 + index}`],
+      })),
+    );
+    contact.total = contact.contacts.length;
+  }
   await withOpenClawTestState({ label: "wa-edited-quote" }, async () => {
     const group = "123@g.us";
     const cfg: OpenClawConfig = {
@@ -72,6 +94,8 @@ it.each([
     };
     const backgroundTasks = new Set<Promise<unknown>>();
     const queued: ReturnType<typeof createQueueTestRun>[] = [];
+    const projections: Array<() => ReturnType<typeof buildInboundUserContext>> = [];
+    const requeues: Array<() => ReturnType<typeof createQueueTestRun>> = [];
     const handler = createWebOnMessageHandler({
       cfg,
       buildContext: buildChannelInboundEventContext,
@@ -85,28 +109,30 @@ it.each([
       backgroundTasks,
       replyResolver: async () => undefined,
       dispatchReplyFromConfig: async ({ ctx, replyOptions }) => {
-        const { text, pendingGroupHistory } = buildInboundUserContext(
-          ctx,
-          undefined,
-          undefined,
-          replyOptions?.pendingGroupHistory,
-        );
-        const run = createQueueTestRun(
-          { prompt: ctx.RawBody!, currentInboundContext: { text } },
-          { sessionKey: ctx.SessionKey! },
-        );
-        bindQueuedGroupHistory(run, pendingGroupHistory);
-        expect(
-          enqueueFollowupRun(
-            run.run.sessionKey!,
-            run,
-            { mode: "followup", debounceMs: 0 },
-            "none",
-            undefined,
-            false,
-          ),
-        ).toBe(true);
-        queued.push(run);
+        const project = () =>
+          buildInboundUserContext(ctx, undefined, undefined, replyOptions?.pendingGroupHistory);
+        const enqueue = () => {
+          const { text, pendingGroupHistory } = project();
+          const run = createQueueTestRun(
+            { prompt: ctx.RawBody!, currentInboundContext: { text } },
+            { sessionKey: ctx.SessionKey! },
+          );
+          bindQueuedGroupHistory(run, pendingGroupHistory);
+          expect(
+            enqueueFollowupRun(
+              run.run.sessionKey!,
+              run,
+              { mode: "followup", debounceMs: 0 },
+              "none",
+              undefined,
+              false,
+            ),
+          ).toBe(true);
+          return run;
+        };
+        projections.push(project);
+        requeues.push(enqueue);
+        queued.push(enqueue());
         return { queuedFinal: false, counts: { final: 0, block: 0, tool: 0 } };
       },
     });
@@ -145,7 +171,9 @@ it.each([
         note.payload.body = parts.map((part) => part.body).join("\n");
         note.group!.batchedMessages = parts;
       }
-      await handler(note);
+      if (kind !== "quoted-contact") {
+        await handler(note);
+      }
       const edit = inbound("note", "Delivery is Friday", "111");
       edit.event.revision = "edit";
       const questionText = isContact
@@ -155,19 +183,49 @@ it.each([
       question.quote = {
         context: {
           id: "note",
-          body: isContact
-            ? "[quoted message unavailable]"
-            : nativePreviewIsNewer
-              ? "Delivery is Friday"
-              : "Delivery is Thursday",
+          body: quotedContact
+            ? "<contact>"
+            : isContact
+              ? "[quoted message unavailable]"
+              : nativePreviewIsNewer
+                ? "Delivery is Friday"
+                : "Delivery is Thursday",
           sender: { jid: "111@s.whatsapp.net", label: "Alice" },
+          ...(quotedContact ? { contact } : {}),
         },
       };
       await handler(question);
+      if (revokedContact) {
+        const revoke = inbound("note", "", "111");
+        revoke.event.revision = "revoke";
+        await handler(revoke);
+      }
+      if (multipleQuestions) {
+        const secondQuestion = inbound("ask-again", "@123 Confirm the delivery day?", "222");
+        secondQuestion.quote = question.quote;
+        await handler(secondQuestion);
+      }
       if (!isContact && !nativePreviewIsNewer) {
         await handler(edit);
       }
-      expect(queued).toHaveLength(1);
+      expect(queued).toHaveLength(multipleQuestions ? 2 : 1);
+      if (!isContact && !nativePreviewIsNewer) {
+        for (const project of projections) {
+          const { text } = project();
+          expect(text).not.toContain("Thursday");
+          expect(text.match(/Friday/g)).toHaveLength(1);
+        }
+      }
+      if (reprojectedRevert) {
+        clearFollowupQueue(queued[0]!.run.sessionKey!, "reset");
+        queued[0] = requeues[0]!();
+        const siblingEdit = inbound("dock", "Dock 9", "111");
+        siblingEdit.event.revision = "edit";
+        await handler(siblingEdit);
+        const revert = inbound("note", "Delivery is Thursday", "111");
+        revert.event.revision = "edit";
+        await handler(revert);
+      }
       const run = queued[0]!;
       const prompt = buildCurrentInboundPrompt({
         context: consumePendingGroupHistory(run),
@@ -175,20 +233,54 @@ it.each([
       });
       expect(prompt).toContain(questionText);
       expect(prompt).toContain('"message_id":"note","sender_label":"Alice"');
-      if (isContact) {
+      if (revokedContact) {
+        for (const text of [prompt, ...projections.map((project) => project().text)]) {
+          expect(text).not.toMatch(/Dispatch Desk|\+12025550110|\+12025550120/);
+        }
+      } else if (isContact) {
+        if (quotedContact) {
+          expect(prompt).toContain("Example shared contact 20");
+          expect(prompt).toContain("+12025550150");
+        }
         expect(prompt).toContain("Dispatch Desk");
         expect(prompt).toContain("+12025550110");
         expect(prompt).toContain("+12025550120");
       } else if (nativePreviewIsNewer) {
         expect(prompt).toContain("Delivery is Friday");
+      } else if (reprojectedRevert) {
+        expect(prompt).toContain('"body":"Delivery is Thursday"');
+        expect(prompt).not.toContain("Friday");
       } else {
         expect(prompt).not.toContain("Thursday");
         expect(prompt.match(/Friday/g)).toHaveLength(1);
+      }
+      if (multipleQuestions) {
+        if (kind === "late-mentioned-edit") {
+          const lateEdit = inbound("note", "@123 Delivery is Saturday", "111");
+          lateEdit.event.revision = "edit";
+          lateEdit.wasMentioned = true;
+          await handler(lateEdit);
+          expect(queued).toHaveLength(2);
+        }
+        const second = queued[1]!;
+        const secondPrompt = buildCurrentInboundPrompt({
+          context: consumePendingGroupHistory(second),
+          prompt: second.prompt,
+        });
+        expect(secondPrompt).toContain("Confirm the delivery day?");
+        expect(secondPrompt).toContain('"message_id":"note","sender_label":"Alice"');
+        expect(secondPrompt).not.toContain("Thursday");
+        expect(
+          secondPrompt.match(kind === "late-mentioned-edit" ? /Saturday/g : /Friday/g),
+        ).toHaveLength(1);
       }
       if (isLastContact) {
         expect(prompt).toMatch(/#note[^\n]*Dock 7[^\n]*Dispatch Desk/);
         expect(prompt).not.toMatch(/#dock[^\n]*Dispatch Desk/);
         expect(prompt).not.toMatch(/#note[^\n]*\[reply target\]/);
+      } else if (reprojectedRevert) {
+        expect(prompt).toContain("Dock 9");
+        expect(prompt).not.toContain("Dock 7");
       } else if (batched) {
         expect(prompt).toMatch(/#dock[^\n]*: Dock 7/);
         expect(prompt).not.toMatch(/#note[^\n]*Dock 7/);

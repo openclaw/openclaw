@@ -31,6 +31,7 @@ import { disposePluginRegistryInstances } from "../../src/plugins/runtime.js";
 import { withPluginRuntimeGenerationRegistryScope } from "../../src/plugins/runtime/generation-state.js";
 import { createPluginRuntime } from "../../src/plugins/runtime/index.js";
 import type { OpenClawPluginApi } from "../../src/plugins/types.js";
+import { expectedProfileThinking } from "../helpers/expected-thinking-selection.js";
 import { expectPublishedProfileDefaults } from "./model-profile-publication.test-support.js";
 
 const extensions = path.resolve(import.meta.dirname, "../../extensions");
@@ -40,7 +41,8 @@ const expectedDefaults = {
   "k3-256k": "high",
   "k3.1-pro": "high",
   "k3.1-pro-highspeed": "high",
-  "kimi-for-coding": undefined,
+  "k3.2-flash": "high",
+  "kimi-for-coding": "high",
   "kimi-for-coding-highspeed": undefined,
 } as const;
 
@@ -49,6 +51,13 @@ const installedProfiles = {
   "k3-256k": "openclaw/kimi-k3-256k",
   "k3.1-pro": "openclaw/kimi-k3-1-pro",
   "k3.1-pro-highspeed": "openclaw/kimi-k3-1-pro",
+  "k3.2-flash": "openclaw/kimi-k3-2-flash",
+  "kimi-for-coding": "openclaw/kimi-k2-8-preview",
+};
+const enabledOnlyProfileFiles: Record<string, string> = {
+  "openclaw/kimi-k3-1-pro": "model-profiles/k3-1-pro.yml",
+  "openclaw/kimi-k3-2-flash": "model-profiles/k3-2-flash.yml",
+  "openclaw/kimi-k2-8-preview": "model-profiles/k2-8-preview.yml",
 };
 const leaves = Object.entries(installedProfiles);
 const ids = Object.keys(installedProfiles).toSorted();
@@ -56,15 +65,15 @@ const ids = Object.keys(installedProfiles).toSorted();
 it.each(leaves)(
   "publishes and installs %s without changing siblings",
   async (modelId, profileId) => {
-    const pro = profileId === "openclaw/kimi-k3-1-pro";
+    const enabledOnlyFile = enabledOnlyProfileFiles[profileId];
     await expectPublishedProfileDefaults({
       pluginDir: "kimi-coding",
       provider: "kimi",
-      profileFile: pro ? "model-profiles/k3-1-pro.yml" : `model-profiles/${modelId}.yml`,
+      profileFile: enabledOnlyFile ?? `model-profiles/${modelId}.yml`,
       modelId,
       providerCatalogEntry: null,
       installedProfiles,
-      alternate: pro ? "low" : "off",
+      alternate: enabledOnlyFile ? "low" : "off",
       expectedDefaults,
     });
   },
@@ -183,6 +192,26 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             catalog.models.map(({ id, compat }) => [id, compat?.defaultThinkingLevel]),
           ),
         ).toStrictEqual(expectedDefaults);
+        for (const id of ["kimi-for-coding-highspeed"]) {
+          const coding = catalog.models.find((r) => r.id === id);
+          assert(coding);
+          expect(hasProfileDefaultOrigin(coding.compat)).toBe(false);
+          const preparedModelProfile = prepareCandidateModelProfile({
+            provider: providerId,
+            modelId: id,
+            wireModelId: id,
+            runtime: "openclaw",
+          });
+          expect(preparedModelProfile.modelProfile.resolved.profileId).toBe("openclaw/kimi-coding");
+          const selected = resolveThinkingSelectionForModel({
+            provider: providerId,
+            model: id,
+            agentRuntime: "openclaw",
+            catalog: [{ ...coding, api: catalog.api, provider: providerId }],
+            preparedModelProfile,
+          });
+          expect(selected).toStrictEqual(expectedProfileThinking("low", "low", true));
+        }
         const raw = modelId === "k3" ? "k3[1m]" : modelId;
         const ref = parseModelRef(`${providerId}/${raw}`, "kimi", {
           manifestPlugins: registry.plugins,
@@ -216,7 +245,7 @@ it.each(leaves)("keeps %s across aliases and both Anthropic hooks", async (model
             config: { agents: { defaults: { modelProfile: profileId } } },
           }).modelProfile.resolved.profileId,
         ).toBe(profileId);
-        const alternate = profileId === "openclaw/kimi-k3-1-pro" ? "low" : "off";
+        const alternate = enabledOnlyProfileFiles[profileId] ? "low" : "off";
         for (const [preparedModelProfile, expected] of [
           [authored, "high"],
           [prepareThinkingProfileFixture({ ...route, level: alternate }), alternate],

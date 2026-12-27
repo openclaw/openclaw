@@ -96,6 +96,8 @@ export function createVoiceCallCommandService(ensureRuntime: () => Promise<Voice
         brief: parsedBrief.data,
         dtmfSequence: params.dtmfSequence,
         ...(params.requesterSessionKey ? { requesterSessionKey: params.requesterSessionKey } : {}),
+        ...(params.senderIsOwner === false ? { senderIsOwner: false } : {}),
+        ...(params.placingCallId ? { placingCallId: params.placingCallId } : {}),
         ...(params.agentId ? { agentId: params.agentId } : {}),
         ...(params.sessionCreation ? { sessionCreation: params.sessionCreation } : {}),
       });

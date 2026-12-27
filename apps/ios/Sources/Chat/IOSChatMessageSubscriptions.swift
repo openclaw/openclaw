@@ -44,7 +44,9 @@ actor IOSChatMessageSubscriptions {
                 if approvals { params["includeApprovals"] = AnyCodable(true) }
                 var bundled = requestingOpeningPage && scope == target && !self.rejectsOpeningPage
                 if bundled {
-                    let initialHistory: [String: AnyCodable] = [:]
+                    let initialHistory: [String: AnyCodable] = [
+                        "maxBytes": AnyCodable(IOSGatewayChatTransport.historyPageMaxBytes),
+                    ]
                     params["initialHistory"] = AnyCodable(initialHistory)
                 }
                 let data: Data
@@ -119,6 +121,7 @@ actor IOSChatMessageSubscriptions {
               let history = response.initialHistory, history.ok, let page = history.payload,
               page.sessionKey == response.key, page.kind != "reset", page.kind != "delta",
               page.messages != nil else { return nil }
+        if IOSGatewayChatTransport.requiresDefaultOpeningHistoryWindow(page) { return nil }
         return page
     }
 

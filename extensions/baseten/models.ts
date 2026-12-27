@@ -14,9 +14,10 @@ import {
   filterStringEntries,
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
+import { BASETEN_BINARY_TEMPLATE_DEFAULT_THINKING_LEVEL } from "./model-profiles/binary-template.generated.js";
 import { BASETEN_GLM_52_DEFAULT_THINKING_LEVEL } from "./model-profiles/glm-5-2.generated.js";
 import manifest from "./openclaw.plugin.json" with { type: "json" };
-import { BASETEN_GLM_52_MODEL_IDS } from "./provider-policy-api.js";
+import { BASETEN_GLM_52_MODEL_IDS, BASETEN_NEMOTRON_ID } from "./provider-policy-api.js";
 
 const declaredCatalog = manifest.modelCatalog.providers.baseten;
 export const BASETEN_DECISION_MODEL_IDS = new Set(
@@ -36,17 +37,19 @@ const BASETEN_MODEL_COMPAT = new Map(
 );
 const DEFAULT_CONTEXT_WINDOW = 128_000;
 
+// Account-only template IDs share the transport default. Only the exact
+// bundled Nemotron ID also has profile ownership during model selection.
 const BINARY_TEMPLATE_MODEL_IDS = new Set([
   "zai-org/glm-4.7",
   "moonshotai/kimi-k2.6",
   "moonshotai/kimi-k2.7-code",
-  "nvidia/nvidia-nemotron-3-ultra-550b-a55b",
+  BASETEN_NEMOTRON_ID.toLowerCase(),
 ]);
 
 const GLM_52_IDS = new Set(BASETEN_GLM_52_MODEL_IDS.map((id) => id.toLowerCase()));
 const BINARY_PROFILE = {
   levels: [{ id: "off" }, { id: "low", label: "on" }],
-  defaultLevel: "off",
+  defaultLevel: BASETEN_BINARY_TEMPLATE_DEFAULT_THINKING_LEVEL,
 } as const;
 const GLM_52_PROFILE = {
   levels: [{ id: "off" }, { id: "high" }, { id: "max" }],

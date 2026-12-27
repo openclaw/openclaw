@@ -2,7 +2,9 @@ import type { ProviderModelProfileClassesContext } from "openclaw/plugin-sdk/plu
 
 export const BASETEN_FLASH_MODEL_ID = "deepseek-ai/DeepSeek-V4.1-Flash";
 export const BASETEN_GLM_52_MODEL_IDS = ["zai-org/GLM-5.2", "zai-org/GLM-5.2-Fast"];
+export const BASETEN_NEMOTRON_ID = "nvidia/NVIDIA-Nemotron-3-Ultra-550B-A55B";
 const profileClasses = new Map<string, string>([
+  [BASETEN_NEMOTRON_ID, "openclaw:baseten-binary-template"],
   [BASETEN_FLASH_MODEL_ID, "openclaw:baseten-deepseek-v4-1-flash"],
   ...BASETEN_GLM_52_MODEL_IDS.map((id) => [id, "openclaw:baseten-glm-5-2"] as const),
 ]);

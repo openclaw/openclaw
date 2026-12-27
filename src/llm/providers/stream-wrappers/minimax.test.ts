@@ -14,7 +14,7 @@ const enabledThinking = { type: "enabled", budget_tokens: 1024 };
 const disabledThinking = { type: "disabled" };
 
 function captureThinkingPayload(
-  model: Model = minimaxModel,
+  model: Model,
   payload: Record<string, unknown> = {},
   thinkingLevel?: ThinkLevel,
   options: Parameters<StreamFn>[2] = {},

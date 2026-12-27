@@ -108,14 +108,14 @@ export async function prepareSessionFileReadPath(
   }
 }
 
-export async function resolveSessionFileReadTarget(
+type SessionFileReadCandidate =
+  | { root: string; path: string; absolutePath: string; outside: false }
+  | { absolutePath: string; outside: true };
+
+export async function resolveSessionFileReadCandidate(
   boundary: SessionFileReadBoundary,
   filePath: string,
-): Promise<
-  | { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean }
-  | "outside_session_boundary"
-  | undefined
-> {
+): Promise<SessionFileReadCandidate | "outside_session_boundary" | undefined> {
   if (!boundary.root) {
     return undefined;
   }
@@ -131,6 +131,18 @@ export async function resolveSessionFileReadTarget(
   if (!(await boundary.authorizeHostRead?.())) {
     return "outside_session_boundary";
   }
+  return { absolutePath, outside: true };
+}
+
+export async function openSessionFileReadCandidate(
+  candidate: SessionFileReadCandidate,
+): Promise<
+  { root: string | WorkspaceRoot; path: string; absolutePath: string; outside: boolean } | undefined
+> {
+  if (!candidate.outside) {
+    return candidate;
+  }
+  const { absolutePath } = candidate;
   try {
     const { canonicalPath } = await resolveAbsolutePathForRead(absolutePath, {
       symlinks: "follow",
@@ -145,4 +157,14 @@ export async function resolveSessionFileReadTarget(
   } catch {
     return undefined;
   }
+}
+
+export async function resolveSessionFileReadTarget(
+  boundary: SessionFileReadBoundary,
+  filePath: string,
+) {
+  const candidate = await resolveSessionFileReadCandidate(boundary, filePath);
+  return candidate && candidate !== "outside_session_boundary"
+    ? await openSessionFileReadCandidate(candidate)
+    : candidate;
 }

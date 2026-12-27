@@ -34,7 +34,9 @@ import type { CodexThreadResumeParams } from "./protocol.js";
 import { instructionPathKey } from "./remote-workspace-path.js";
 import {
   CodexAppServerScopedRequestRejectedError,
+  isCodexThreadArchivedError,
   isCodexThreadClosingError,
+  isCodexThreadMissingError,
   isCodexThreadReadMissingError,
 } from "./rpc-error.js";
 import type { CodexAppServerThreadBinding } from "./session-binding.js";
@@ -45,6 +47,7 @@ import {
   readActiveCodexTurnIdsFromResume,
 } from "./thread-fingerprints.js";
 import {
+  CodexThreadArchivedError,
   CodexThreadBindingConflictError,
   CodexThreadClientReplacementError,
   CodexThreadStartRequestError,
@@ -335,6 +338,7 @@ export async function resumeExistingCodexThread(
         response.modelProvider ?? requestModelProvider ?? startModelProvider,
       ),
       ...buildCodexThreadBindingPolicy(params, context),
+      reasoningEffort: response.reasoningEffort,
       webSearchThreadConfigFingerprint,
       mcpServersFingerprint:
         params.mcpServersFingerprintEvaluated === true
@@ -380,6 +384,10 @@ export async function resumeExistingCodexThread(
       ...resumeBinding,
       threadId: response.thread.id,
       ...resumePatch,
+      admittedModelIdentity: {
+        model: response.model,
+        modelProvider: response.modelProvider ?? undefined,
+      },
       liveThreadConfigFingerprint: fingerprintCodexThreadConfig(
         resumeParams,
         authProfileId,
@@ -460,8 +468,17 @@ export async function resumeExistingCodexThread(
       }
       acceptedConfiguration.assertConfigured();
     }
+    if (isCodexThreadArchivedError(error, resumeBinding.threadId)) {
+      throw new CodexThreadArchivedError(resumeBinding.threadId, error);
+    }
     if (
-      (!acceptedConfiguration && resumeBinding.historyCoveredThrough !== undefined) ||
+      (!acceptedConfiguration &&
+        resumeBinding.historyCoveredThrough !== undefined &&
+        !isCodexThreadMissingError(
+          error,
+          resumeBinding.threadId,
+          params.client.getServerVersion(),
+        )) ||
       resumeBinding.pendingResumeConfiguration ||
       resumeBinding.preserveNativeModel ||
       resumeBinding.connectionScope === "supervision" ||
@@ -645,6 +662,7 @@ export async function startFreshCodexThread(
           ),
         }
       : {}),
+    reasoningEffort: response.reasoningEffort,
     restrictedThreadConfigFingerprint,
     threadPolicyFingerprint: fingerprintCodexThreadPolicy({
       developerInstructions: startParams.developerInstructions,
@@ -714,6 +732,10 @@ export async function startFreshCodexThread(
   );
   return {
     ...startedBinding,
+    admittedModelIdentity: {
+      model: response.model,
+      modelProvider: response.modelProvider ?? undefined,
+    },
     modelProvider:
       response.modelProvider ?? requestModelProvider ?? startModelProvider ?? modelProvider,
     preparedOpenClawBaseInstructions: baseInstructions,

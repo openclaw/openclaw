@@ -500,9 +500,13 @@ export class MemoryIndexDatabase {
   executePublication<Key extends keyof MemoryPublicationOperations>(
     command: { type: Key; input: MemoryPublicationOperations[Key]["input"] },
     assertCurrent: () => void,
+    options?: { signal?: AbortSignal },
   ): Promise<MemoryPublicationOperations[Key]["output"]> {
     return this.withPublicationWorker(
-      (store) => store.execute(command, assertCurrent),
+      (store) =>
+        options
+          ? store.execute(command, assertCurrent, options)
+          : store.execute(command, assertCurrent),
       assertCurrent,
     );
   }
@@ -634,6 +638,17 @@ export class MemoryIndexDatabase {
     );
   }
 
+  restoreFileProvenance(
+    input: MemoryPublicationOperations["source.restoreFileProvenance"]["input"],
+    assertCurrent: () => void,
+  ) {
+    return this.withSourceMutation(() =>
+      this.settlePublication(() =>
+        this.executePublication({ type: "source.restoreFileProvenance", input }, assertCurrent),
+      ),
+    );
+  }
+
   refreshSourceState(
     input: MemoryPublicationOperations["source.refresh"]["input"],
     assertCurrent: () => void,
@@ -679,6 +694,7 @@ export class MemoryIndexDatabase {
       extensionPath?: string;
     },
     assertCurrent: () => void,
+    options?: { signal?: AbortSignal },
   ) {
     await this.settlePublication(() =>
       this.executePublication(
@@ -693,6 +709,7 @@ export class MemoryIndexDatabase {
           },
         },
         assertCurrent,
+        options,
       ),
     );
   }

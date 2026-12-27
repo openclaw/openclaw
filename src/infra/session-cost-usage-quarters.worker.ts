@@ -1,5 +1,8 @@
 import { isMainThread } from "node:worker_threads";
-import type { DB } from "../state/openclaw-agent-db.generated.js";
+import {
+  hasSessionUsageTables,
+  type UsageTablesDatabase,
+} from "../state/openclaw-agent-session-usage-schema.js";
 import { chunkItems } from "../utils/chunk-items.js";
 import {
   executeSqliteQuerySync,
@@ -34,10 +37,10 @@ import {
   type UsageCostRollupEnvelope,
   type UsageCostRollupFacts,
 } from "./session-cost-usage-rollup-codec.js";
-import type { EngineConnection } from "./sql-connection.js";
+import { isPostgresSqlConnection, type EngineConnection } from "./sql-connection.js";
 import { withSqliteDatabaseWriteScope } from "./sqlite-database-admission.js";
 
-type CacheDatabase = Pick<DB, "cache_entries">;
+type CacheDatabase = UsageTablesDatabase;
 
 const KEY_BATCH_SIZE = 2_000;
 
@@ -429,8 +432,18 @@ export function writeSessionCostUsageQuartersInDatabase(
       writeForkRecountCompleteInDatabase(db, input.forkRecountCompletedAt);
     }
     const kysely = getNodeSqliteKysely<CacheDatabase>(db);
+    const hasUsageTables = !isPostgresSqlConnection(db) && hasSessionUsageTables(db);
     const current = input.usage.filter(
       (write) =>
+        (hasUsageTables &&
+          executeSqliteQuerySync(
+            db,
+            kysely
+              .selectFrom("session_usage_sources")
+              .select("rollup_key")
+              .where("rollup_key", "=", write.rollupId)
+              .where("rollup_updated_at", "=", write.updatedAt),
+          ).rows.length > 0) ||
         executeSqliteQuerySync(
           db,
           kysely
