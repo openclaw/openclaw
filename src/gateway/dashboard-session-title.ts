@@ -65,8 +65,9 @@ const WORKTREE_SESSION_TITLE_WAIT_MS = 30_000;
 const DASHBOARD_SESSION_TITLE_PROMPT =
   "Generate a concise session title (3-6 words, max 60 characters) from the supplied source message. Use the language the message is written in, not the language of quoted literals, in sentence case: capitalize only the first word and words that language always capitalizes. No emoji. Return only the title.";
 
-export function sessionTitleModelDeadline(cfg: OpenClawConfig): number {
-  return monotonicDeadlineAfter(resolveTimeoutMs("session-title", 15_000, cfg));
+export function sessionTitleModelDeadline(cfg: OpenClawConfig): number | undefined {
+  const configured = resolveTimeoutMs("session-title", 0, cfg);
+  return configured ? monotonicDeadlineAfter(configured) : undefined;
 }
 
 export function sessionTitleWaitMs(cfg: OpenClawConfig, defaultWaitMs: number): number {
@@ -344,8 +345,9 @@ async function generateDashboardSessionTitle(params: {
         await import("../auto-reply/reply/conversation-label-generator.js");
       params.assertCurrent?.();
       params.abortSignal?.throwIfAborted();
-      const timeoutMs = Math.ceil(remainingMonotonicMs(deadline));
-      if (timeoutMs <= 0) {
+      const timeoutMs =
+        deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
+      if (timeoutMs !== undefined && timeoutMs <= 0) {
         return null;
       }
       return await generateConversationLabelWithFallback({
@@ -377,15 +379,22 @@ async function generateDashboardSessionTitle(params: {
   };
   let title = await generateLabel();
   if (!title && retryAfter) {
-    const remaining = Math.ceil(remainingMonotonicMs(deadline));
+    const remaining =
+      deadline === undefined ? undefined : Math.ceil(remainingMonotonicMs(deadline));
     const ready =
-      remaining > 0 &&
-      (await raceWithTimeout(
-        retryAfter.then(() => true),
-        remaining,
-        () => false,
-        { signal: params.abortSignal, onAbort: () => false, ref: false },
-      ));
+      remaining === undefined
+        ? await retryAfter.then(() => true)
+        : remaining > 0 &&
+          (await raceWithTimeout(
+            retryAfter.then(() => true),
+            remaining,
+            () => false,
+            {
+              signal: params.abortSignal,
+              onAbort: () => false,
+              ref: false,
+            },
+          ));
     params.assertCurrent?.();
     params.abortSignal?.throwIfAborted();
     if (ready) {
@@ -531,7 +540,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       : undefined;
     const persisted = await (params.retryFailedJoin ? existing.catch(() => false) : existing);
     assertMemoryCurrent();
-    return !persisted && deadline !== undefined && remainingMonotonicMs(deadline) > 0
+    return !persisted &&
+      params.retryFailedJoin &&
+      (deadline === undefined || remainingMonotonicMs(deadline) > 0)
       ? await maybeGenerateSessionTitle({ ...params, deadline, retryFailedJoin: false })
       : false;
   }

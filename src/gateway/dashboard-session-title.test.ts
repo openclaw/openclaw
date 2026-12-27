@@ -432,6 +432,24 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     },
   );
 
+  it("retries after a long opening turn when no title deadline was configured", async () => {
+    vi.useFakeTimers();
+    const first = pendingLabel(true);
+    const reply = createDeferredCore();
+    const pending = maybeGenerateDashboardSessionTitle({
+      ...titleParams(),
+      retryAfter: reply.promise,
+    });
+    await first.started;
+    await vi.advanceTimersByTimeAsync(15_000);
+    first.reject(new Error("Endpoint busy"));
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    reply.resolve();
+    await expect(pending).resolves.toBe(true);
+    expect(mocks.load().displayName).toBe("Release Planning");
+  });
+
   it.each([400, 1_000])(
     "does not restart the model budget after a %s ms retry wait",
     async (elapsed) => {

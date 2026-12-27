@@ -121,6 +121,11 @@ function fixedTimeouts(source: ts.SourceFile) {
   }
   function visit(node: ts.Node) {
     if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+      const owner = node.parent.parent;
+      if (!ts.isCallExpression(owner) && !ts.isNewExpression(owner)) {
+        node.forEachChild(visit);
+        return;
+      }
       const name = getPropertyNameText(node.name);
       if (name && /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u.test(name)) {
         if (ts.isPropertyAssignment(node)) {

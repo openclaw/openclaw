@@ -55,6 +55,11 @@ it("rejects new fixed runtime deadlines but permits defaults, delays and existin
     "ui/src/request.ts:1 fixed requestTimeoutMs: 3000",
   ]);
   expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
+  write(
+    "src/configurable.ts",
+    "const defaults = { timeoutMs: 1000 }; request({ timeoutMs: options.timeoutMs ?? defaults.timeoutMs });",
+  );
+  expect(findNewFixedTimeouts(root, ["--base", "HEAD"])).toEqual([]);
   write("apps/ios/Client.swift", "request.timeoutInterval = 42");
   write("apps/android/Client.kt", "withTimeout(2_000L) { fetch() }");
   write("apps/linux/worker.py", "request(url, timeout=3)");
