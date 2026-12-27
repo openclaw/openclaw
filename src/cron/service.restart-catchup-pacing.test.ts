@@ -66,6 +66,80 @@ describe("CronService restart catch-up with dynamic cadence", () => {
         "Settings:\n- Conversations: active and archived, from any time.\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
     },
   });
+  it("backs off throughput limits and resumes learning after possible writes", async () => {
+    const { storePath } = await makeStorePath();
+    const run = vi
+      .fn<CronServiceDeps["runIsolatedAgentJob"]>()
+      .mockResolvedValueOnce({
+        status: "error",
+        provider: "openai",
+        error: "Rate limit reached on requests per minute (RPM). Please try again in 45s.",
+      })
+      .mockResolvedValueOnce({
+        status: "error",
+        provider: "openai",
+        error: "Rate limit reached on requests per minute (RPM).",
+        rateLimitResetAt: FIRST_RUN_AT + 135000,
+      })
+      .mockResolvedValue({
+        status: "error",
+        provider: "openai",
+        error:
+          "Rate limit reached for model in organization example on tokens per min (TPM): Limit 10000, Used 9800, Requested 400. Please try again in 128ms.",
+        hadPotentialSideEffects: true,
+      });
+    const cron = restartService(storePath, { runIsolatedAgentJob: run });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      let due = FIRST_RUN_AT;
+      for (const gap of [45000, 90000, 300000]) {
+        vi.setSystemTime(due);
+        await cron.run(job.id, "due");
+        due += gap;
+        expect(await cron.readJob(job.id)).toMatchObject({
+          enabled: true,
+          state: { nextRunAtMs: due },
+        });
+      }
+      run.mockImplementationOnce(productiveRun());
+      vi.setSystemTime(due);
+      await cron.run(job.id, "due");
+      expect((await cron.readJob(job.id))?.state).toMatchObject({
+        consecutiveErrors: 0,
+        nextRunAtMs: due + 2000,
+      });
+    } finally {
+      cron.stop();
+    }
+  });
+  it.each([
+    "HTTP 429 Too Many Requests",
+    "insufficient_quota: You exceeded your current quota",
+    "Rate limit (TPM): Limit 100, Requested 200",
+    "Rate limit (RPM). Try again in 1m30s.",
+  ])("pauses on %s", async (error) => {
+    const { storePath } = await makeStorePath();
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => ({
+        status: "error",
+        provider: error.startsWith("HTTP") ? undefined : "openai",
+        error,
+      }),
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      expect(await cron.readJob(job.id)).toMatchObject({
+        enabled: false,
+        state: { lastError: expect.stringContaining("Paused: provider limit") },
+      });
+    } finally {
+      cron.stop();
+    }
+  });
   it("settles callback-only writes before webhook delivery and failure alerts", async () => {
     const { storePath } = await makeStorePath();
     const sendCronWebhook = vi.fn<NonNullable<CronServiceDeps["sendCronWebhook"]>>(async () => ({
