@@ -968,7 +968,7 @@ export function createGatewayCronTargetResolver(
     if (!agentId || !sessionKey) {
       throw new Error("Session event has no configured owner");
     }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, plainOnly, ...eventOpts } =
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, noticeMode, ...eventOpts } =
       opts ?? {};
     if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
       return Promise.resolve({
@@ -977,6 +977,10 @@ export function createGatewayCronTargetResolver(
       });
     }
     const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
+      const postFailed = {
+        ok: false,
+        error: "The notice writer could not post to the original conversation.",
+      } as const;
       let posted = false;
       if (jobId !== undefined && expectedTarget?.sessionId) {
         const { storePath, sessionId, lifecycleRevision } = expectedTarget;
@@ -1007,15 +1011,12 @@ export function createGatewayCronTargetResolver(
               : {}),
           });
           if (result.status === "skipped") {
-            return {
-              ok: false as const,
-              error: "The notice writer could not post to the original conversation.",
-            };
+            return postFailed;
           }
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (skipRepairAfterPost || plainOnly) {
+          if (skipRepairAfterPost || noticeMode) {
             return { ok: true as const };
           }
           posted = true;
@@ -1023,7 +1024,12 @@ export function createGatewayCronTargetResolver(
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
-      if (plainOnly) {
+      // System events enter the next model prompt. Instructions for the owner
+      // must stay in the transcript or report the failed post.
+      if (noticeMode === "owner-post") {
+        return postFailed;
+      }
+      if (noticeMode === "post-or-queue") {
         enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
         return { ok: true as const };
       }

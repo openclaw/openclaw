@@ -2,6 +2,7 @@ import "../test-utils/prepare-compiled-subprocesses.js";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { expect, it, vi } from "vitest";
 import * as sessionEventHandoff from "../auto-reply/reply/session-event-handoff.js";
+import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { getRuntimeConfigSnapshot, setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -156,7 +157,7 @@ it.each(["failed", "no exact session"] as const)(
           agentId: "main",
           sessionKey,
           jobId: job.id,
-          plainOnly: true,
+          noticeMode: "post-or-queue",
         }),
       ).toEqual({ ok: true });
       expect(peekSystemEvents(sessionKey)).toContain(text);
@@ -167,6 +168,31 @@ it.each(["failed", "no exact session"] as const)(
     }
   },
 );
+
+it("reports an unavailable owner conversation without queuing instructions for a future turn", async () => {
+  const { job } = await createNoticeFixture();
+  const sessionKey = "agent:main:missing-owner-notice";
+  const resolver = createGatewayCronTargetResolver(process.env, { warn: vi.fn() });
+  using post = vi.spyOn(sessionNotice, "postSessionNotice");
+  try {
+    expect(
+      await resolver.enqueueSessionEvent("Renew from the original account.", {
+        agentId: "main",
+        sessionKey,
+        jobId: job.id,
+        requireExactSessionKey: true,
+        noticeMode: "owner-post",
+      }),
+    ).toEqual({
+      ok: false,
+      error: "The notice writer could not post to the original conversation.",
+    });
+    expect(post).not.toHaveBeenCalled();
+    expect(peekSystemEvents(sessionKey)).toEqual([]);
+  } finally {
+    drainSystemEvents(sessionKey);
+  }
+});
 
 it.each(["unavailable", "not delivered"] as const)(
   "queues the generated possible-write warning without a model turn when alert transport is %s",
@@ -222,6 +248,7 @@ it.each([
   { route: "webhook", failedPost: false },
   { route: "webhook", failedPost: true },
   { route: "unavailable", failedPost: false },
+  { route: "unavailable", failedPost: true },
   { route: "disabled", failedPost: false },
   { route: "disabled with Gateway", failedPost: false },
   { route: "below threshold", failedPost: false },
@@ -362,7 +389,7 @@ it.each([
       expect(enqueue.mock.calls[0]?.[1]).toMatchObject({
         agentId: "main",
         sessionKey: SESSION,
-        plainOnly: true,
+        noticeMode: "owner-post",
         requireExactSessionKey: true,
       });
       if (route === "webhook" || route === "channel") {
@@ -376,14 +403,29 @@ it.each([
         expect(send.mock.calls[0]?.[0].payload.text).toContain("Last error: ");
         expect(send.mock.calls[0]?.[0].payload.text).not.toContain("choose a future time");
       }
-      await expect(enqueue.mock.results[0]?.value).resolves.toEqual({ ok: true });
+      const result = await enqueue.mock.results[0]?.value;
       await vi.waitFor(() => expect(getActiveGatewayRootWorkCount()).toBe(0));
       expect(post).toHaveBeenCalledOnce();
       expect(handoff).not.toHaveBeenCalled();
       const text = enqueue.mock.calls[0]?.[0];
       expect(text).toContain('toolsAllowMode to "exact"');
       expect(text).toContain("enable this one-time automation again for one fresh attempt");
-      expect(peekSystemEvents(SESSION)).toEqual(failedPost ? [text] : []);
+      expect(
+        await drainFormattedSystemEvents({
+          cfg: getRuntimeConfigSnapshot()!,
+          agentId: "main",
+          sessionKey: SESSION,
+          isMainSession: true,
+          isNewSession: false,
+        }),
+      ).toBeUndefined();
+      expect(result).toEqual(
+        failedPost
+          ? { ok: false, error: "The notice writer could not post to the original conversation." }
+          : { ok: true },
+      );
+      expect(context.cron.getJob(job.id)?.state.lastError).toBe(error);
+      expect(peekSystemEvents(SESSION)).toEqual([]);
       expect(peekSystemEvents(dashboard)).toEqual([]);
       expect(await readProjectedMessages(dashboard)).toEqual([]);
       expect(await readProjectedMessages(SESSION)).toMatchObject(

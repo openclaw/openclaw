@@ -143,9 +143,9 @@ export type ResolvedFailureAlert = CronFailureAlertRoute & {
   includeSkipped: boolean;
 };
 
-type CronSessionNotice = {
+export type CronSessionNotice = {
   skipRepairAfterPost?: true;
-  plainOnly?: true;
+  noticeMode?: "owner-post" | "post-or-queue";
 };
 
 type CronFailureAlertNotification = CronSessionNotice & {

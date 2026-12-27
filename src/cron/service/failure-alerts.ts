@@ -62,6 +62,7 @@ import { isJobEnabled } from "./jobs-scheduling.js";
 import {
   cronNotificationJob,
   type CronNotificationIntent,
+  type CronSessionNotice,
   type ResolvedFailureAlert,
 } from "./notification-intents.js";
 import type { CronJobPolicyContext, DeferredCronNotifications } from "./state.js";
@@ -1084,11 +1085,12 @@ function maybeEmitFailureAlert(
     transportOnly ||= notification === "retry";
   }
   const job = cronNotificationJob(params.job);
-  const sessionNotice =
-    missingCreatorChannel || params.hadPotentialSideEffects || transportOnly
-      ? { plainOnly: true as const }
+  const sessionNotice: CronSessionNotice = missingCreatorChannel
+    ? { noticeMode: "owner-post" }
+    : params.hadPotentialSideEffects || transportOnly
+      ? { noticeMode: "post-or-queue" }
       : ownerConversation
-        ? { skipRepairAfterPost: true as const }
+        ? { skipRepairAfterPost: true }
         : {};
   const payloadFor = (route: ResolvedFailureAlert) =>
     buildFailureAlertPayload({
@@ -1121,13 +1123,8 @@ function maybeEmitFailureAlert(
     ...(transportOnly && !params.hadPotentialSideEffects ? { skipSessionFallback: true } : {}),
     job,
     payload,
-    ...(missingCreatorChannel && !transportOnly
-      ? {
-          ownerFallbackText: (alertConfig.mode === "webhook"
-            ? payloadFor(AGENT_SESSION_NOTICE)
-            : payload
-          ).text,
-        }
+    ...(missingCreatorChannel && !transportOnly && alertConfig.mode === "webhook"
+      ? { ownerFallbackText: payloadFor(AGENT_SESSION_NOTICE).text }
       : {}),
     runAtMs: params.runAtMs,
     route: alertConfig,

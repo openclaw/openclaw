@@ -626,7 +626,7 @@ describe("CronService failure repair", () => {
           expectNotifications(f, 0, 0, 1);
           expect(f.enqueueSessionEvent).toHaveBeenCalledWith(
             expect.stringContaining('toolsAllowMode to "exact"'),
-            expect.objectContaining({ sessionKey: ownerSessionKey, plainOnly: true }),
+            expect.objectContaining({ sessionKey: ownerSessionKey, noticeMode: "owner-post" }),
           );
           const text = f.enqueueSessionEvent.mock.calls[0]?.[0];
           expect(

@@ -50,6 +50,7 @@ import type {
   CronNotificationIntent,
   CronNotificationJob,
   CronNotificationRouting,
+  CronSessionNotice,
   ResolvedFailureAlert,
 } from "./notification-intents.js";
 
@@ -167,13 +168,11 @@ export type CronServiceDeps = {
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,
-    opts?: {
+    opts?: CronSessionNotice & {
       agentId?: string;
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
-      skipRepairAfterPost?: true;
-      plainOnly?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;

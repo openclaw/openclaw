@@ -85,7 +85,7 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(notices).toMatchObject([
         {
           kind: "failure-alert",
-          plainOnly: true,
+          noticeMode: "post-or-queue",
           payload: { text: expect.stringContaining("This run may have made changes") },
         },
       ]);
@@ -107,7 +107,7 @@ describe("resolveTransientCronRetryDecision", () => {
       expect(notices).toMatchObject([
         {
           kind: "failure-alert",
-          plainOnly: true,
+          noticeMode: "post-or-queue",
           payload: { text: expect.stringContaining("Cause: automation-owner-removed") },
         },
       ]);

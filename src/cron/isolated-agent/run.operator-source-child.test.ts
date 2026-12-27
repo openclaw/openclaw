@@ -179,7 +179,7 @@ it.each([
         expect.stringContaining(
           retained ? "original Gateway authorization" : "creator's conversation",
         ),
-        expect.objectContaining({ sessionKey, plainOnly: true }),
+        expect.objectContaining({ sessionKey, noticeMode: "owner-post" }),
       );
 
       const runId = "renew-from-owner-chat";

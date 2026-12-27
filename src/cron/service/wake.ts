@@ -289,9 +289,7 @@ export async function enqueueCronNotification(
   const owner = resolveCronNotificationQueueOwner(
     job,
     kind,
-    kind === "failure-alert"
-      ? notification.ownerFallbackText !== undefined
-      : notification.plainOnly,
+    notification.noticeMode === "owner-post",
   );
   const agentId = owner.agentId ?? normalizeOptionalAgentId(routing.defaultAgentId);
   if (!agentId) {
@@ -321,7 +319,7 @@ export async function enqueueCronNotification(
     sessionKey,
     contextKey: `cron:${job.id}:${kind}`,
     jobId: job.id,
-    ...(notification.plainOnly ? { plainOnly: true as const } : {}),
+    ...(notification.noticeMode ? { noticeMode: notification.noticeMode } : {}),
     ...(notification.skipRepairAfterPost ? { skipRepairAfterPost: true as const } : {}),
     ...(session.conversationKey ? { requireExactSessionKey: true as const } : {}),
     ...(privateFallback ? { deliver: false as const } : {}),
