@@ -10,6 +10,11 @@ type Capture = DiscordVoiceTranscriptCapture | undefined;
 const MAX_REALTIME_RECORDING_BYTES = 1024 * 1024;
 const MAX_REALTIME_RECORDING_FINALS = 1_000;
 
+export type DiscordReplySource = {
+  capture: DiscordVoiceTranscriptCapture | null;
+  input?: DiscordRealtimeRecordingInput;
+};
+
 export class DiscordRealtimeRecordingInput {
   initialReceipt: DiscordVoiceAudioReceipt | undefined;
   capture: Capture;
@@ -175,7 +180,6 @@ export class DiscordRealtimeRecording {
     this.bytes += bytes;
     const stored = createDeferred<void>();
     for (const input of candidates) {
-      // A missing final can leave an older input in the candidate list.
       input.participantWrite ??= stored.promise;
     }
     if (this.latestInput) {

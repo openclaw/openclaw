@@ -11,6 +11,7 @@ import {
 import { createSubsystemLogger } from "openclaw/plugin-sdk/runtime-env";
 import { createDiscordPcmToRealtimeConverter } from "./audio.js";
 import type { DiscordRealtimePlaybackPort } from "./realtime-playback.js";
+import type { DiscordReplySource } from "./realtime-recording.js";
 import { mergeRealtimePartialTranscript } from "./realtime-transcript.js";
 import type {
   VoiceRealtimeSpeakerContext,
@@ -63,6 +64,7 @@ export class DiscordRealtimeTurns {
         text: string,
         speakerContext: DiscordRealtimeSpeakerContext | undefined,
         providerEpoch: number,
+        source: DiscordReplySource,
       ) => Promise<void>;
       playback: DiscordRealtimePlaybackPort;
       providerEpoch: () => number;
@@ -131,7 +133,7 @@ export class DiscordRealtimeTurns {
     this.params.playback.sendWakeNameAck(wakeNameResult);
   }
 
-  async handleFinalUserTranscript(text: string): Promise<void> {
+  async handleFinalUserTranscript(text: string, source: DiscordReplySource): Promise<void> {
     if (!this.lastSpeakerTurn || this.params.stopped()) {
       return;
     }
@@ -166,7 +168,12 @@ export class DiscordRealtimeTurns {
     if (wakeNameResult.allowed) {
       this.pendingWakeNameFollowup = undefined;
     }
-    await this.params.onAcceptedTranscript(acceptedText, forcedSpeakerContext, providerEpoch);
+    await this.params.onAcceptedTranscript(
+      acceptedText,
+      forcedSpeakerContext,
+      providerEpoch,
+      source,
+    );
   }
 
   resetPartialWakeNameTracking(): void {

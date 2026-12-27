@@ -28,6 +28,7 @@ import type { DiscordRealtimePlayer } from "./realtime-player.js";
 import {
   DiscordRealtimeRecording,
   type DiscordRealtimeRecordingInput,
+  type DiscordReplySource,
 } from "./realtime-recording.js";
 import { resolveDiscordRealtimeSpeakerConfig } from "./realtime-speaker-config.js";
 import { DiscordRealtimeTurns } from "./realtime-turns.js";
@@ -76,6 +77,7 @@ export class DiscordRealtimeSpeakerSession {
   private unansweredInput: DiscordRealtimeRecordingInput | undefined;
   private responseInput: DiscordRealtimeRecordingInput | undefined;
   private responseStartedAt: number | undefined;
+  private responseCapture: DiscordVoiceTranscriptCapture | null | undefined;
   private inferredResponse = false;
   private assistantTail: Promise<void> | undefined;
   private assistantPending = 0;
@@ -173,10 +175,11 @@ export class DiscordRealtimeSpeakerSession {
           surfaceLabel: "the Discord voice channel",
         }),
       markProviderGenerationObserved: () => this.markProviderGenerationObserved(),
+      speechSource: () => this.speechSource(),
       onAudibleOutput: () => {
         if (this.responseStartedAt === undefined && this.unansweredInput) {
           this.responseInput = this.unansweredInput;
-          this.responseStartedAt = Date.now();
+          this.observeResponseStart();
           this.inferredResponse = true;
         }
       },
@@ -197,8 +200,8 @@ export class DiscordRealtimeSpeakerSession {
         }
         return this.params.player.handleBargeIn("active-speaker-audio");
       },
-      onAcceptedTranscript: (text, speakerContext, providerEpoch) =>
-        this.consults.handleAcceptedTranscript(text, speakerContext, providerEpoch),
+      onAcceptedTranscript: (text, speakerContext, providerEpoch, source) =>
+        this.consults.handleAcceptedTranscript(text, speakerContext, providerEpoch, source),
       playback: this.playback,
       recordInputAudio: (audio) => this.harness.recordInputAudio(audio),
       wakeNames: () => this.policy.wakeNames,
@@ -210,6 +213,7 @@ export class DiscordRealtimeSpeakerSession {
       consultToolsAllow: () => this.policy.consultToolsAllow,
       debounceMs: () => this.realtimeConfig?.debounceMs,
       isAgentProxy: () => this.params.mode === "agent-proxy" && !this.policy.handlesAgentConsult,
+      acceptedSource: () => this.acceptedSource(),
       playback: this.playback,
       runAgentTurn: (turn) => this.trackOperation(() => this.params.runAgentTurn(turn)),
       turns: this.turns,
@@ -331,7 +335,8 @@ export class DiscordRealtimeSpeakerSession {
         if (this.policy.handlesAgentConsult) {
           return;
         }
-        void this.trackOperation(() => this.turns.handleFinalUserTranscript(text)).catch(
+        const source = this.acceptedSource();
+        void this.trackOperation(() => this.turns.handleFinalUserTranscript(text, source)).catch(
           (error: unknown) => this.logRealtimeError(formatErrorMessage(error)),
         );
       },
@@ -557,11 +562,11 @@ export class DiscordRealtimeSpeakerSession {
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
     this.playback.transferPendingSpeechTo({
-      deliverRetainedSpeech: (text) => {
+      deliverRetainedSpeech: (text, source) => {
         if (this.recordingOrigin !== undefined) {
           replacement.noteRecordingOrigin(this.recordingOrigin);
         }
-        replacement.playback.deliverRetainedSpeech(text);
+        replacement.playback.deliverRetainedSpeech(text, source);
       },
     });
   }
@@ -653,7 +658,23 @@ export class DiscordRealtimeSpeakerSession {
     this.unansweredInput = undefined;
     this.responseInput = undefined;
     this.responseStartedAt = undefined;
+    this.responseCapture = undefined;
     this.inferredResponse = false;
+  }
+
+  private acceptedSource(): DiscordReplySource {
+    return { capture: this.recordingOrigin ?? null, input: this.latestInput };
+  }
+
+  private speechSource(): DiscordReplySource {
+    const live = this.params.entry.transcripts ?? null;
+    const heardOther = this.recordingOrigin !== undefined && this.recordingOrigin !== live;
+    return { capture: heardOther ? null : live, input: this.latestInput };
+  }
+
+  private observeResponseStart(): void {
+    this.responseStartedAt = Date.now();
+    this.responseCapture = this.params.entry.transcripts ?? null;
   }
 
   private recordQuestionFinal(text: string): void {
@@ -665,10 +686,16 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   private recordAssistantFinal(text: string): void {
-    const input = this.responseStartedAt === undefined ? this.latestInput : this.responseInput;
+    const speech = this.playback.takeSpeechSource(text);
+    const started = this.responseStartedAt !== undefined;
+    const observedInput = started ? this.responseInput : this.latestInput;
+    const input = speech ? speech.source.input : observedInput;
     const throughInput = this.latestInput;
     const acceptedWrite = input?.participantWrite;
-    const capture = this.recordingOrigin;
+    const trusted = speech
+      ? speech.confirmed || speech.source.capture === this.recordingOrigin
+      : this.responseCapture === undefined || this.responseCapture === this.recordingOrigin;
+    const capture = trusted ? (speech ? speech.source.capture : this.recordingOrigin) : null;
     const trimmed = text.trim();
     if (this.assistantIsClosed || !this.outputEnabled || !trimmed || !capture?.isCurrent()) {
       return;
@@ -703,7 +730,6 @@ export class DiscordRealtimeSpeakerSession {
           clearTimeout(timer);
         }
       }
-      // A final covering a later batch cannot be a prerequisite for this reply.
       const write = throughInput === this.latestInput ? input?.participantWrite : acceptedWrite;
       if (write) {
         await write;
@@ -788,7 +814,7 @@ export class DiscordRealtimeSpeakerSession {
     }
     if (event.direction === "server" && event.type === "response.created") {
       this.inferredResponse = false;
-      this.responseStartedAt = Date.now();
+      this.observeResponseStart();
       this.responseInput = this.latestInput;
       this.playback.beginResponse();
     }
