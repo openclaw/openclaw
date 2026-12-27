@@ -59,6 +59,8 @@ const painted = (row: Element | null | undefined): row is HTMLElement =>
 // Matches the rule in chat/layout.css that holds the indicator still while the column moves.
 const HELD_INDICATOR = ".chat-virtual-row[data-streaming-row] .chat-agent-run-body > :last-child";
 
+const FOLLOW_TIMING = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
+
 function contentAbove(indicator: HTMLElement): HTMLElement | undefined {
   let element = indicator.previousElementSibling;
   while (element instanceof HTMLElement && !element.offsetHeight) {
@@ -273,7 +275,8 @@ export class TranscriptReadingPosition {
   };
 
   private growth?: Animation;
-  private reveals: Animation[] = [];
+  private growthOffset = 0;
+  private growthCompanions: Animation[] = [];
   private readonly tails = new WeakMap<HTMLElement, HTMLElement | undefined>();
 
   private trackContent(): ReadonlySet<HTMLElement> {
@@ -305,7 +308,6 @@ export class TranscriptReadingPosition {
         : 0;
     this.cancelGrowth();
     let offset = Math.min(120, remaining + delta * 0.85);
-    const timing = { duration: 116, easing: "cubic-bezier(0.24, 0.48, 0.36, 1)" };
     const revealed: HTMLElement[] = [];
     for (const indicator of this.host.messageElements.workingIndicators) {
       const row = indicator.closest(".chat-virtual-row");
@@ -324,18 +326,40 @@ export class TranscriptReadingPosition {
         revealed.push(above);
       }
     }
-    this.reveals = revealed.map((element) =>
-      element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, timing),
+    this.growthOffset = offset;
+    this.growth = this.follow(column);
+    this.growthCompanions = [
+      ...revealed.map((element) =>
+        element.animate({ clipPath: [`inset(0 0 ${offset}px)`, "inset(0 0 0px)"] }, FOLLOW_TIMING),
+      ),
+      ...Array.from(this.host.messageElements.workingIndicators, (indicator) =>
+        this.follow(indicator),
+      ),
+    ];
+  }
+
+  private follow(element: HTMLElement): Animation {
+    return element.animate(
+      { "--chat-follow-offset": [`${this.growthOffset}px`, "0px"] },
+      FOLLOW_TIMING,
     );
-    this.growth = column.animate({ "--chat-follow-offset": [`${offset}px`, "0px"] }, timing);
+  }
+
+  holdIndicator(indicator: HTMLElement): void {
+    if (this.growth?.playState !== "running") {
+      return;
+    }
+    const hold = this.follow(indicator);
+    hold.startTime = this.growth.startTime ?? hold.startTime;
+    this.growthCompanions.push(hold);
   }
 
   private cancelGrowth(): void {
     this.growth?.cancel();
-    for (const reveal of this.reveals) {
-      reveal.cancel();
+    for (const companion of this.growthCompanions) {
+      companion.cancel();
     }
-    this.reveals = [];
+    this.growthCompanions = [];
   }
 
   private overscrolled(): boolean {
