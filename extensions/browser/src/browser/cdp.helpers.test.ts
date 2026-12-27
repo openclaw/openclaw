@@ -534,6 +534,41 @@ it("retries websocket failures before any CDP command is sent", async () => {
   expect(callback).toHaveBeenCalledOnce();
 });
 
+it("retries without the configured query when the handshake rejects it", async () => {
+  const upgradePaths: string[] = [];
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      upgradePaths.push(info.req.url ?? "");
+      callback(info.req.url?.includes("?") !== true);
+    },
+  });
+  onCommand(server, (message, socket) =>
+    socket.send(JSON.stringify({ id: message.id, result: { echoed: message.method } })),
+  );
+  const callback = vi.fn(async (send: CdpSendFn) => send("Test.afterOpen"));
+  await expect(
+    withCdpSocket(`${wsUrl(server).replace("/TEST", "/PAGE1")}?lane=1`, callback),
+  ).resolves.toEqual({ echoed: "Test.afterOpen" });
+  expect(upgradePaths).toEqual(["/devtools/browser/PAGE1?lane=1", "/devtools/browser/PAGE1"]);
+  expect(callback).toHaveBeenCalledOnce();
+});
+
+it("reports the rejected handshake when the endpoint needs the configured query", async () => {
+  const upgradePaths: string[] = [];
+  const server = await startWsServer({
+    verifyClient: (info, callback) => {
+      upgradePaths.push(info.req.url ?? "");
+      callback(info.req.url?.includes("token=") === true);
+    },
+  });
+  const callback = vi.fn(async () => "unexpected");
+  await expect(
+    withCdpSocket(`${wsUrl(server).replace("/TEST", "/PAGE1")}?token=fixture`, callback),
+  ).resolves.toBe("unexpected");
+  expect(upgradePaths).toEqual(["/devtools/browser/PAGE1?token=fixture"]);
+  expect(callback).toHaveBeenCalledOnce();
+});
+
 it("aborts an authenticated 503 retry before opening another socket", async () => {
   const controller = new AbortController();
   let rejectedHandshakes = 0;
