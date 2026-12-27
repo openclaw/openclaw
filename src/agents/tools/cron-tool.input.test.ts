@@ -80,17 +80,22 @@ it("shows the nested reminder fields and leaves the planned slot available for a
   const tool = createTestCronTool({ requireCreationPlan: true });
   const name = "Parcel";
   const text = "Pick up the parcel";
-  await tool.execute("plan", { action: "plan", names: [name] });
-  for (const input of [{ name }, { name, schedule: "tomorrow at 9 am", text }]) {
-    await expect(tool.execute("invalid", { action: "add", ...input })).rejects.toThrow(
-      /"schedule":\{"kind":"at".*"tz":.*"payload":\{"kind":"systemEvent"/,
-    );
+  await tool.execute("plan", { action: "plan", names: [name, "Bins"] });
+  const add = { action: "add", position: 1 };
+  const malformed = { name, schedule: "tomorrow at 9 am", text };
+  const hint =
+    /"schedule":\{"kind":"at".*"tz":.*"payload":\{"kind":"systemEvent".*position.*planId.*slotId/;
+  for (const input of [{ name }, { job: {} }, malformed, { job: malformed }]) {
+    await expect(tool.execute("invalid", { ...add, ...input })).rejects.toThrow(hint);
+  }
+  for (const job of [malformed, JSON.stringify(malformed)]) {
+    expect(() => tool.prepareArguments?.({ ...add, job })).toThrow(hint);
   }
   expect(callGatewayMock).not.toHaveBeenCalled();
 
   const payload = { kind: "systemEvent", text };
   const schedule = { kind: "at", at: "2026-12-05T09:00", tz: "UTC" };
-  await tool.execute("retry", { action: "add", job: { name, schedule, payload } });
+  await tool.execute("retry", { ...add, job: { name, schedule, payload } });
   expect(callGatewayMock).toHaveBeenCalledOnce();
   expect(readGatewayCall()).toMatchObject({
     method: "cron.add",

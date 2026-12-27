@@ -51,12 +51,35 @@ function createInvocation(nextCheckEnabled = false, getToolResultMaxBytes?: () =
   };
 }
 
+function createDispatch(tool: ReturnType<typeof createTestCronTool>) {
+  const catalogRef = createToolSearchCatalogRef();
+  registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
+  return expectDefined(
+    createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
+    "dispatch",
+  );
+}
+
 describe("automation invocation tools", () => {
   installCronToolTestFixture();
+
   afterEach(() => {
     releaseAgentRunContext(runId, ownedClaim);
     clearAgentRunContext(runId);
     ownedClaim = undefined;
+  });
+
+  it("offers a reminder retry when dispatch rejects a nested schedule before execution", async () => {
+    const tool = createTestCronTool({ requireCreationPlan: true });
+    const dispatch = createDispatch(tool);
+    const job = { name: "Parcel", schedule: "tomorrow at 9 am" };
+    await expect(
+      dispatch.execute("add", { id: tool.name, args: { action: "add", position: 1, job } }),
+    ).rejects.toThrow(/job\.schedule.*"kind":"at".*position.*planId.*slotId/);
+    await expect(
+      dispatch.execute("update", { id: tool.name, args: { action: "update", jobId, job } }),
+    ).rejects.toThrow(/job\.schedule.*tool_describe/);
+    expect(callGatewayMock).not.toHaveBeenCalled();
   });
 
   it.each(["inactive", "active", "paced"] as const)(
@@ -400,12 +423,7 @@ describe("automation invocation tools", () => {
     }
     expect(Buffer.byteLength(block.text)).toBeLessThanOrEqual(budget);
     expect(JSON.parse(block.text).scratch.content).toBe(content);
-    const catalogRef = createToolSearchCatalogRef();
-    registerHeadlessToolSearchCatalog({ catalogRef, tools: [tool] });
-    const dispatch = expectDefined(
-      createToolSearchTools({ catalogRef }).find((t) => t.name === TOOL_CALL_RAW_TOOL_NAME),
-      "dispatch",
-    );
+    const dispatch = createDispatch(tool);
     const call = await dispatch.execute("dispatched", { id: tool.name, args: first });
     expect(call.content).toEqual(direct.content);
   });
