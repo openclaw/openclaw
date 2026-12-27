@@ -8,8 +8,9 @@ import { StringDecoder } from "node:string_decoder";
 import { checkServerIdentity } from "node:tls";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { type ClientOptions, WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { resolveCodexAppServerUserHomeDir, type CodexAppServerStartOptions } from "./config.js";
-import type { CodexAppServerTransport, CodexTimeoutConfig } from "./transport.js";
+import type { CodexAppServerTransport } from "./transport.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const WEBSOCKET_HANDSHAKE_TIMEOUT_MS = 10_000;

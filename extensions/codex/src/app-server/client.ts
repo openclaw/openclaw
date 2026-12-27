@@ -43,6 +43,7 @@ import {
 } from "./client-notifications.js";
 import { dispatchCodexAppServerResponse } from "./client-response.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import {
   type CodexAppServerRequestMethod,
@@ -71,7 +72,6 @@ import {
   hasCodexAppServerNaturalExit,
   type CodexAppServerCloseResult,
   type CodexAppServerTransport,
-  type CodexTimeoutConfig,
 } from "./transport.js";
 
 const CODEX_APP_SERVER_STDERR_TAIL_MAX = 2_000;

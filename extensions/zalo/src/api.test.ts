@@ -179,43 +179,57 @@ describe("Zalo API request methods", () => {
     expect(init.headers).toEqual({ "Content-Type": "application/json" });
   });
 
-  it("keeps the default request deadline active while reading a hanging send response body", async () => {
-    vi.useFakeTimers();
-    try {
-      let bodyAborted = false;
-      const fetcher = vi.fn<ZaloFetch>(async (_input, init) => {
-        const signal = init?.signal;
-        if (!(signal instanceof AbortSignal)) {
-          throw new Error("expected Zalo request abort signal");
-        }
-        return signalAbortedZaloJsonResponse(signal, () => {
-          bodyAborted = true;
+  it.each([undefined, 1_000, 55_000])(
+    "keeps the total send deadline active across headers and a stalled response body (%s)",
+    async (timeoutMs) => {
+      vi.useFakeTimers();
+      try {
+        let bodyAborted = false;
+        const fetcher = vi.fn<ZaloFetch>(async (_input, init) => {
+          const signal = init?.signal;
+          if (!(signal instanceof AbortSignal)) {
+            throw new Error("expected Zalo request abort signal");
+          }
+          if (timeoutMs !== undefined) {
+            await new Promise<void>((resolve) => {
+              setTimeout(resolve, timeoutMs / 2);
+            });
+          }
+          return signalAbortedZaloJsonResponse(signal, () => {
+            bodyAborted = true;
+          });
         });
-      });
 
-      const promise = sendMessage(
-        "test-token",
-        {
-          chat_id: "chat-123",
-          text: "hello",
-        },
-        fetcher,
-      );
-      const rejected = expect(promise).rejects.toThrow("zalo body aborted");
+        const promise = sendMessage(
+          "test-token",
+          {
+            chat_id: "chat-123",
+            text: "hello",
+          },
+          fetcher,
+          undefined,
+          timeoutMs === undefined
+            ? undefined
+            : { timeouts: { "plugin.zalo.api-request": timeoutMs } },
+        );
+        const rejected = expect(promise).rejects.toThrow("zalo body aborted");
 
-      await vi.advanceTimersByTimeAsync(ZALO_DEFAULT_REQUEST_TIMEOUT_MS);
+        await vi.advanceTimersByTimeAsync((timeoutMs ?? ZALO_DEFAULT_REQUEST_TIMEOUT_MS) - 1);
+        expect(bodyAborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
 
-      await rejected;
-      const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo send request");
-      if (!init?.signal) {
-        throw new Error("expected Zalo send request abort signal");
+        await rejected;
+        const [, init] = expectDefined(fetcher.mock.calls[0], "Zalo send request");
+        if (!init?.signal) {
+          throw new Error("expected Zalo send request abort signal");
+        }
+        expect(init.signal.aborted).toBe(true);
+        expect(bodyAborted).toBe(true);
+      } finally {
+        vi.useRealTimers();
       }
-      expect(init.signal.aborted).toBe(true);
-      expect(bodyAborted).toBe(true);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
+    },
+  );
 
   it("caps oversized sendChatAction timeouts before scheduling the timer", async () => {
     using setTimeoutMock = vi.spyOn(globalThis, "setTimeout");

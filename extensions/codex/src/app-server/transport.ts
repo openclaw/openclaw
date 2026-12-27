@@ -2,10 +2,9 @@ import { finished } from "node:stream/promises";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { StdioBrokerGeneration } from "openclaw/plugin-sdk/process-runtime";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { terminateCodexAppServerDescendants } from "./transport-process-containment.js";
 import { waitForCodexAppServerProcessRegistrationCleanup } from "./transport-process-registration.js";
-
-export type CodexTimeoutConfig = NonNullable<Parameters<typeof resolveTimeoutMs>[2]>;
 
 export type CodexAppServerCloseResult =
   | { exited: true; cleanup: "closed" | "terminated" | "uncertain" }

@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import * as googleMeetOAuth from "./oauth.js";
 import type { GoogleMeetRuntime } from "./runtime.js";
 import * as cli from "./test-support/cli-harness.js";
 import { MEET_URL, meetSession } from "./test-support/fixtures.test-helpers.js";
@@ -552,7 +551,9 @@ it.each([
   async ({ args, expected }) => {
     vi.stubEnv("OPENCLAW_TIMEOUTS", JSON.stringify({ "plugin.google-meet.oauth.callback": 943 }));
     const stop = new Error("stop before opening a listener");
-    const wait = vi.spyOn(googleMeetOAuth, "waitForGoogleMeetAuthCode").mockRejectedValue(stop);
+    const wait = vi
+      .spyOn(await import("./oauth.js"), "waitForGoogleMeetAuthCode")
+      .mockRejectedValue(stop);
     await expect(run(["auth", "login", "--client-id", "client-id", ...args])).rejects.toBe(stop);
     expect(wait).toHaveBeenCalledWith(expect.objectContaining({ timeoutMs: expected }));
   },

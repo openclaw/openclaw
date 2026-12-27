@@ -12,6 +12,7 @@ import {
   readCodexVersionFromUserAgent,
 } from "./client-initialize.js";
 import type { CodexAppServerStartOptions } from "./config-contracts.js";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import {
   INSTALLED_CODEX_PROBE_TIMEOUT_MS as HANDSHAKE_TIMEOUT_MS,
   resolveManagedCodexInterpreter,
@@ -20,7 +21,6 @@ import {
   resolveCodexAppServerSpawnEnv,
   resolveCodexAppServerSpawnInvocation,
 } from "./transport-stdio.js";
-import type { CodexTimeoutConfig } from "./transport.js";
 
 const HANDSHAKE_MAX_OUTPUT_CHARS = 1024 * 1024;
 const HANDSHAKE_EXIT_TIMEOUT_MS = 2_000;

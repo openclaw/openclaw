@@ -2673,54 +2673,73 @@ describe("google-meet plugin", () => {
       expect(browser.notes).toEqual(["Permission prompt detected."]);
     });
 
-    it("reuses an existing browser create tab instead of opening duplicates", async () => {
-      const { methods, nodesInvoke } = setupCreate(
-        {},
-        {
-          fullConfig: { timeouts: { "plugin.google-meet.browser.create-step": 24_000 } },
-          nodesInvokeHandler: createBrowserProxyHandler({
-            tabs: [
-              {
-                targetId: "existing-create-tab",
-                title: "Meet",
-                url: "https://meet.google.com/new",
+    it.each([
+      [undefined, 10_000],
+      [1_500, 1_500],
+      [24_000, 24_000],
+    ] as const)(
+      "reuses the existing create tab with the resolved step budget (%s)",
+      async (configured, expected) => {
+        const { methods, nodesInvoke } = setupCreate(
+          {},
+          {
+            fullConfig:
+              configured === undefined
+                ? {}
+                : { timeouts: { "plugin.google-meet.browser.create-step": configured } },
+            nodesInvokeHandler: createBrowserProxyHandler({
+              tabs: [
+                {
+                  targetId: "existing-create-tab",
+                  title: "Meet",
+                  url: "https://meet.google.com/new",
+                },
+              ],
+              navigateTo: {
+                targetId: "navigated-create-tab",
+                url: "https://meet.google.com/new?hl=en",
               },
-            ],
-            navigateTo: {
-              targetId: "navigated-create-tab",
-              url: "https://meet.google.com/new?hl=en",
-            },
-            act: () => browserCreateResult("https://meet.google.com/reu-sedx-tab"),
+              act: () => browserCreateResult("https://meet.google.com/reu-sedx-tab"),
+            }),
+          },
+        );
+        const payload = requireRecord(
+          await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", { join: false }),
+          "response payload",
+        );
+        expect(payload.source).toBe("browser");
+        expect(payload.meetingUri).toBe("https://meet.google.com/reu-sedx-tab");
+        expect(payload.joined).toBe(false);
+        const browser = requireRecord(payload.browser, "browser payload");
+        expect(browser.nodeId).toBe("node-1");
+        expect(browser.targetId).toBe("navigated-create-tab");
+        expectBrowserProxyCall(nodesInvoke, "/tabs/focus", {
+          targetId: "existing-create-tab",
+        });
+        expectBrowserProxyCall(nodesInvoke, "/navigate", {
+          targetId: "existing-create-tab",
+          url: "https://meet.google.com/new?hl=en",
+        });
+        expect(nodesInvoke).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: "browser.proxy",
+            params: expect.objectContaining({
+              path: "/act",
+              timeoutMs: expected,
+              body: expect.objectContaining({
+                timeoutMs: expected,
+                targetId: "navigated-create-tab",
+              }),
+            }),
           }),
-        },
-      );
-      const payload = requireRecord(
-        await invokeGoogleMeetGatewayMethodForTest(methods, "googlemeet.create", { join: false }),
-        "response payload",
-      );
-      expect(payload.source).toBe("browser");
-      expect(payload.meetingUri).toBe("https://meet.google.com/reu-sedx-tab");
-      expect(payload.joined).toBe(false);
-      const browser = requireRecord(payload.browser, "browser payload");
-      expect(browser.nodeId).toBe("node-1");
-      expect(browser.targetId).toBe("navigated-create-tab");
-      expectBrowserProxyCall(nodesInvoke, "/tabs/focus", {
-        targetId: "existing-create-tab",
-      });
-      expectBrowserProxyCall(nodesInvoke, "/navigate", {
-        targetId: "existing-create-tab",
-        url: "https://meet.google.com/new?hl=en",
-      });
-      expectBrowserProxyCall(nodesInvoke, "/act", {
-        timeoutMs: 24_000,
-        targetId: "navigated-create-tab",
-      });
-      expect(nodesInvoke).not.toHaveBeenCalledWith(
-        expect.objectContaining({
-          command: "browser.proxy",
-          params: expect.objectContaining({ path: "/tabs/open" }),
-        }),
-      );
-    });
+        );
+        expect(nodesInvoke).not.toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: "browser.proxy",
+            params: expect.objectContaining({ path: "/tabs/open" }),
+          }),
+        );
+      },
+    );
   });
 });

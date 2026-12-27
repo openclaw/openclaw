@@ -132,7 +132,12 @@ export default definePluginEntry({
       const create = await loadGoogleMeetCreateModule();
       return shouldJoinCreatedMeet(raw)
         ? create.createAndJoinMeetFromParams({ config, runtime: api.runtime, raw, ensureRuntime })
-        : create.createMeetFromParams({ config, runtime: api.runtime, raw });
+        : create.createMeetFromParams({
+            config,
+            fullConfig: api.config,
+            runtime: api.runtime,
+            raw,
+          });
     });
 
     registerGatewayMethod("googlemeet.status", async ({ params }) => {

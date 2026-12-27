@@ -6,7 +6,7 @@ import type {
 } from "openclaw/plugin-sdk/qa-runtime";
 import { shellEscape as shellQuote } from "openclaw/plugin-sdk/string-normalization-runtime";
 import { withTempDir } from "openclaw/plugin-sdk/test-env";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { runQaDockerUp as runQaDockerUpDefault } from "./docker-up.runtime.js";
 
 const io = vi.hoisted(() => ({
@@ -293,63 +293,77 @@ describe("runQaDockerUp", () => {
     });
   });
 
-  it("falls back to the container IP when the host gateway port is unreachable", async () => {
-    const fetchCalls: string[] = [];
-    const fetchSignals: AbortSignal[] = [];
-    await withDocker(async ({ composeFile, calls, up }) => {
-      const result = await up(
-        {
-          gatewayPort: 18889,
-          qaLabPort: 43124,
-          skipUiBuild: true,
-          usePrebuiltImage: true,
-        },
-        {
-          async runCommand(command, args, cwd) {
-            calls.push([command, ...args, `@${cwd}`].join(" "));
-            const joined = args.join(" ");
-            if (joined.includes("ps --format json openclaw-qa-gateway")) {
-              return healthy;
-            }
-            if (joined.includes("ps -q openclaw-qa-gateway")) {
-              return { stdout: "gateway-container\n", stderr: "" };
-            }
-            if (command === "docker" && args[0] === "inspect") {
-              return { stdout: "192.168.165.4\n", stderr: "" };
-            }
-            return empty;
-          },
-          fetchImpl: vi.fn(async (input: string, init?: Pick<RequestInit, "signal">) => {
-            fetchCalls.push(input);
-            if (init?.signal) {
-              fetchSignals.push(init.signal);
-            }
-            if (input === "http://127.0.0.1:18889/healthz") {
-              return { ok: false };
-            }
-            return {
-              ok:
-                input === "http://127.0.0.1:43124/healthz" ||
-                input === "http://192.168.165.4:18789/healthz",
-            };
-          }),
-        },
+  it.each([undefined, 250, 5_000])(
+    "falls back to the container IP when the host probe times out (override: %s)",
+    async (override) => {
+      const timeoutMs = override ?? 2_000;
+      vi.stubEnv(
+        "OPENCLAW_TIMEOUTS",
+        JSON.stringify({ "plugin-sdk.qa-docker-health-request": override }),
       );
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      onTestFinished(() => {
+        vi.useRealTimers();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      });
+      const hostProbeAborted: Array<boolean | undefined> = [];
+      const fetch = vi.fn(async (input: string, init?: RequestInit) => {
+        if (input === "http://127.0.0.1:18889/healthz") {
+          vi.advanceTimersByTime(timeoutMs - 1);
+          hostProbeAborted.push(init?.signal?.aborted);
+          vi.advanceTimersByTime(1);
+          hostProbeAborted.push(init?.signal?.aborted);
+          throw new Error("gateway unreachable");
+        }
+        return new Response();
+      });
+      vi.stubGlobal("fetch", fetch);
+      await withDocker(async ({ composeFile, calls, up }) => {
+        const result = await up(
+          {
+            gatewayPort: 18889,
+            qaLabPort: 43124,
+            skipUiBuild: true,
+            usePrebuiltImage: true,
+          },
+          {
+            async runCommand(command, args, cwd) {
+              calls.push([command, ...args, `@${cwd}`].join(" "));
+              const joined = args.join(" ");
+              if (joined.includes("ps --format json openclaw-qa-gateway")) {
+                return healthy;
+              }
+              if (joined.includes("ps -q openclaw-qa-gateway")) {
+                return { stdout: "gateway-container\n", stderr: "" };
+              }
+              if (command === "docker" && args[0] === "inspect") {
+                return { stdout: "192.168.165.4\n", stderr: "" };
+              }
+              return empty;
+            },
+            fetchImpl: undefined,
+          },
+        );
 
-      expect(calls).toEqual([
-        `docker compose -f ${composeFile} down --remove-orphans @${repoRoot}`,
-        `docker compose -f ${composeFile} up -d @${repoRoot}`,
-        `docker compose -f ${composeFile} ps --format json openclaw-qa-gateway @${repoRoot}`,
-        `docker compose -f ${composeFile} ps -q openclaw-qa-gateway @${repoRoot}`,
-        `docker inspect --format {{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}} gateway-container @${repoRoot}`,
-      ]);
-      expect(fetchCalls).toEqual([
-        "http://127.0.0.1:43124/healthz",
-        "http://127.0.0.1:18889/healthz",
-        "http://192.168.165.4:18789/healthz",
-      ]);
-      expect(fetchSignals).toHaveLength(3);
-      expect(result.gatewayUrl).toBe("http://192.168.165.4:18789/");
-    });
-  });
+        expect(calls).toEqual([
+          `docker compose -f ${composeFile} down --remove-orphans @${repoRoot}`,
+          `docker compose -f ${composeFile} up -d @${repoRoot}`,
+          `docker compose -f ${composeFile} ps --format json openclaw-qa-gateway @${repoRoot}`,
+          `docker compose -f ${composeFile} ps -q openclaw-qa-gateway @${repoRoot}`,
+          `docker inspect --format {{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}} gateway-container @${repoRoot}`,
+        ]);
+        expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+          "http://127.0.0.1:43124/healthz",
+          "http://127.0.0.1:18889/healthz",
+          "http://192.168.165.4:18789/healthz",
+        ]);
+        expect(hostProbeAborted).toEqual([false, true]);
+        for (const [, init] of fetch.mock.calls) {
+          expect(init?.signal).toBeInstanceOf(AbortSignal);
+        }
+        expect(result.gatewayUrl).toBe("http://192.168.165.4:18789/");
+      });
+    },
+  );
 });

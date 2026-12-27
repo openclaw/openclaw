@@ -27,11 +27,12 @@ async function readJsonResponse<T>(response: Response, label: string): Promise<T
   }
 }
 
+function fetchDashboard(path: string, init: RequestInit) {
+  return fetch(path, { ...init, signal: dashboardRequestSignal() });
+}
+
 export async function getJson<T>(path: string, cache?: RequestCache): Promise<T> {
-  const response = await fetch(path, {
-    cache,
-    signal: dashboardRequestSignal(),
-  });
+  const response = await fetchDashboard(path, { cache });
   if (!response.ok) {
     throw new Error(`${response.status} ${response.statusText}`);
   }
@@ -39,11 +40,10 @@ export async function getJson<T>(path: string, cache?: RequestCache): Promise<T>
 }
 
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetchDashboard(path, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-    signal: dashboardRequestSignal(),
   });
   if (!response.ok) {
     const payload: { error?: string } = await readJsonResponse<{ error?: string }>(

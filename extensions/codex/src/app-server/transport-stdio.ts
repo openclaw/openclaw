@@ -9,6 +9,7 @@ import {
   resolveWindowsSpawnProgram,
   type WindowsSpawnInvocation,
 } from "openclaw/plugin-sdk/windows-spawn";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { appendCodexGitConfigParameters } from "./config-utils.js";
 import type { CodexAppServerStartOptions } from "./config.js";
 import { normalizeCodexAppServerArgs } from "./launch-args.js";
@@ -21,11 +22,7 @@ import { observeManagedCodexLauncherFailure } from "./managed-launcher-failure.j
 import { getCodexAppServerSpawnFailure, recordCodexAppServerSpawnFailure } from "./spawn-error.js";
 import { spawnCodexStdio, type CodexStdioChild } from "./stdio-worker.js";
 import { prepareCodexAppServerProcessRegistration } from "./transport-process-registration.js";
-import {
-  closeCodexAppServerTransportAndWait,
-  type CodexAppServerTransport,
-  type CodexTimeoutConfig,
-} from "./transport.js";
+import { closeCodexAppServerTransportAndWait, type CodexAppServerTransport } from "./transport.js";
 
 const UNSAFE_ENVIRONMENT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const RUNTIME_INJECTION_ENVIRONMENT_KEYS = new Set([

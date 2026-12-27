@@ -5,7 +5,11 @@ import {
   CodexAppServerUnsafeSubscriptionError,
 } from "./attempt-client-cleanup.js";
 import { unsubscribeCodexAppServerLiveThread } from "./client-runtime.js";
-import { CodexAppServerRpcError, type CodexAppServerClient } from "./client.js";
+import {
+  CodexAppServerRpcError,
+  isCodexAppServerRequestTimeoutError,
+  type CodexAppServerClient,
+} from "./client.js";
 import { buildCodexAppServerConnectionFingerprint } from "./plugin-app-cache-key.js";
 import {
   checkCodexThreadAppAvailability,
@@ -130,11 +134,13 @@ export async function materializePendingSupervisionBranch(
   params.throwIfAborted();
 
   const historyDeadline = performance.now() + params.appServer.requestTimeoutMs;
+  const historyTimeoutError = (cause?: unknown) =>
+    new Error("Codex supervision history read timed out", { cause });
   const remainingHistoryMs = () => {
     params.throwIfAborted();
     const timeoutMs = Math.ceil(historyDeadline - performance.now());
     if (timeoutMs <= 0) {
-      throw new Error("Codex supervision history read timed out");
+      throw historyTimeoutError();
     }
     return timeoutMs;
   };
@@ -148,9 +154,14 @@ export async function materializePendingSupervisionBranch(
         })),
         pending.sourceThreadId,
         { throughTurnId: pending.lastTurnId ?? null },
-      ),
+      ).catch((cause: unknown) => {
+        if (isCodexAppServerRequestTimeoutError(cause)) {
+          params.throwIfAborted();
+          throw historyTimeoutError(cause);
+        }
+        throw cause;
+      }),
   );
-  // The request waiter has a 100 ms floor. A late final page must not authorize a fork.
   remainingHistoryMs();
   if (
     !pending.lastTurnId &&

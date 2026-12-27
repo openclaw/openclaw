@@ -1,3 +1,4 @@
+import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { runUtf8CommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   resolveQaConvexBrokerConnection,
@@ -6,29 +7,34 @@ import {
 } from "./qa-credentials-bootstrap.js";
 
 const runQaConvexCliLookup: QaConvexLookup = async (args, options) =>
-  runQaConvexLookup(args, options, async (command, argv, execution) => {
-    const result = await runUtf8CommandWithTimeout([command, ...argv], {
-      cwd: execution.cwd,
-      baseEnv: execution.env,
-      env: {},
-      signal: execution.signal,
-      timeoutMs: execution.timeoutMs,
-      maxOutputBytes: 64 * 1024,
-      killProcessTree: true,
-      requireProcessTreeExtinction: true,
-    });
-    if (result.cleanup === "uncertain") {
-      throw Object.assign(new Error("Convex helper cleanup was not confirmed."), {
-        code: "CLEANUP_UNCONFIRMED",
+  runQaConvexLookup(
+    args,
+    options,
+    async (command, argv, execution) => {
+      const result = await runUtf8CommandWithTimeout([command, ...argv], {
+        cwd: execution.cwd,
+        baseEnv: execution.env,
+        env: {},
+        signal: execution.signal,
+        timeoutMs: execution.timeoutMs,
+        maxOutputBytes: 64 * 1024,
+        killProcessTree: true,
+        requireProcessTreeExtinction: true,
       });
-    }
-    return {
-      status: result.code,
-      stdout: result.stdout,
-      stderr: result.stderr,
-      timedOut: result.termination === "timeout" || result.termination === "no-output-timeout",
-    };
-  });
+      if (result.cleanup === "uncertain") {
+        throw Object.assign(new Error("Convex helper cleanup was not confirmed."), {
+          code: "CLEANUP_UNCONFIRMED",
+        });
+      }
+      return {
+        status: result.code,
+        stdout: result.stdout,
+        stderr: result.stderr,
+        timedOut: result.termination === "timeout" || result.termination === "no-output-timeout",
+      };
+    },
+    (key, fallbackMs) => resolveTimeoutMs(key, fallbackMs),
+  );
 
 export async function resolveQaConvexCredentialEnv(
   env: NodeJS.ProcessEnv,

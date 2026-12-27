@@ -17,6 +17,7 @@ import {
   WebSocket,
   WebSocketServer,
 } from "openclaw/plugin-sdk/websocket-runtime";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import { splitCacheRoute } from "./inference-cache-route.js";
 import { createCodexInferenceContext } from "./inference-context.js";
 import {
@@ -51,7 +52,6 @@ import {
   createCodexInferenceUpstream,
   type CodexInferenceUpstreamOptions,
 } from "./inference-upstream.js";
-import type { CodexTimeoutConfig } from "./transport.js";
 import { codexWebSocketDataToBuffer } from "./websocket-data.js";
 
 const MAX_ERROR_BODY_BYTES = 1024 * 1024;

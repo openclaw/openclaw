@@ -21,9 +21,9 @@ import {
   runUtf8CommandWithTimeout,
 } from "openclaw/plugin-sdk/process-runtime";
 import { parse as parseSemver } from "semver";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import type { CodexAppServerStartOptions, CodexManagedCommandOrder } from "./config.js";
 import { resolveMacOSDesktopCodexAppServerCommandCandidates } from "./desktop-app-paths.js";
-import type { CodexTimeoutConfig } from "./transport.js";
 import { CODEX_APP_SERVER_VERSION, MANAGED_CODEX_APP_SERVER_PACKAGE } from "./version.js";
 
 export const CODEX_VERSION_TIMEOUT_MS = 5_000;

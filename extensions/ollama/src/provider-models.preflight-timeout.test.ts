@@ -26,6 +26,7 @@ describe("fetchOllamaModels preflight timeout", () => {
 
   it.each([
     { opts: undefined, budget: TAGS_TIMEOUT_MS },
+    { opts: { config: { timeouts: { "plugin.ollama.model-list": 250 } } }, budget: 250 },
     { opts: { config: { timeouts: { "plugin.ollama.model-list": 7_500 } } }, budget: 7_500 },
     {
       opts: { timeoutMs: 150, config: { timeouts: { "plugin.ollama.model-list": 100 } } },

@@ -16,6 +16,7 @@ import { resolveTrustedOnePasswordCli } from "./onepassword-op-path.js";
 import { resolveOnePasswordSecretReference } from "./onepassword-secret-id.js";
 
 const OP_READ_CONCURRENCY = 4;
+const DEFAULT_OP_READ_TIMEOUT_MS = 7_000;
 const MAX_SECRET_REFS_PER_REQUEST = 32;
 const MAX_SECRET_VALUE_BYTES = 64 * 1024;
 const MAX_ERROR_DETAIL_CHARS = 512;
@@ -162,7 +163,7 @@ function opEnvironment(token) {
 }
 
 async function runOpRead(opCommand, token, secretReference) {
-  const timeoutMs = resolveTimeoutMs("plugin.onepassword.secret-read", 7_000);
+  const timeoutMs = resolveTimeoutMs("plugin.onepassword.secret-read", DEFAULT_OP_READ_TIMEOUT_MS);
   const result = await runCommandBuffered(
     [opCommand, "read", "--cache=false", "--no-newline", secretReference],
     {

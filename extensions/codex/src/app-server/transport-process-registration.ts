@@ -9,6 +9,7 @@ import { resolveTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import type { OpenClawPluginService } from "openclaw/plugin-sdk/plugin-entry";
 import { resolveStateDir } from "openclaw/plugin-sdk/state-paths";
 import { z } from "zod";
+import type { CodexTimeoutConfig } from "./config-contracts.shared.js";
 import type { CodexStdioChild } from "./stdio-worker.js";
 import { terminateCodexAppServerOrphan } from "./transport-process-containment.js";
 import {
@@ -18,7 +19,6 @@ import {
   readCodexAppServerProcessCommand,
   readCodexAppServerProcessSnapshot,
 } from "./transport-process-snapshot.js";
-import type { CodexTimeoutConfig } from "./transport.js";
 
 const loadPluginStateStoreRuntime = createLazyRuntimeModule(
   () => import("openclaw/plugin-sdk/plugin-state-store-runtime"),

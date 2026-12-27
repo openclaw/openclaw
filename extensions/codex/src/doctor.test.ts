@@ -307,20 +307,32 @@ it("ignores managed commands for agents whose effective runtime is not Codex", a
   const deps = managedDeps();
   await expect(createCheck().check.detect(context(cfg))).resolves.toEqual([]);
   expect(deps.resolveStartOptions).toHaveBeenCalledTimes(2);
-  expect(deps.runVersionCommand.mock.calls).toEqual([["/candidate/plugin/codex-native", {}]]);
+  expect(deps.runVersionCommand.mock.calls).toEqual([
+    ["/candidate/plugin/codex-native", {}, 5_000],
+  ]);
 });
 
-it("still validates a package fallback selected after desktop-first resolution", async () => {
-  const deps = managedDeps("0.146.0");
-  deps.resolveStartOptions.mockImplementationOnce(async (start) => ({
-    ...start,
-    command: "/candidate/plugin/codex",
-    commandSource: "resolved-managed" as const,
-  }));
-  expectFinding(await createCheck().check.detect(context(config({ homeScope: "user" }))), {
-    checkId: CODEX_MANAGED_APP_SERVER_CHECK_ID,
-    severity: "error",
-    path: "/candidate/plugin/codex-native",
-    message: `Managed Codex app-server version mismatch: expected ${CODEX_APP_SERVER_VERSION}, detected 0.146.0.`,
-  });
-});
+it.each([250, 12_000])(
+  "validates a package fallback with the configured %i ms version deadline",
+  async (timeoutMs) => {
+    const deps = managedDeps("0.146.0");
+    deps.resolveStartOptions.mockImplementationOnce(async (start) => ({
+      ...start,
+      command: "/candidate/plugin/codex",
+      commandSource: "resolved-managed" as const,
+    }));
+    const cfg = {
+      ...config({ homeScope: "user" }),
+      timeouts: { "plugin.codex.binary.version": timeoutMs },
+    };
+    expectFinding(await createCheck().check.detect(context(cfg)), {
+      checkId: CODEX_MANAGED_APP_SERVER_CHECK_ID,
+      severity: "error",
+      path: "/candidate/plugin/codex-native",
+      message: `Managed Codex app-server version mismatch: expected ${CODEX_APP_SERVER_VERSION}, detected 0.146.0.`,
+    });
+    expect(deps.runVersionCommand.mock.calls).toEqual([
+      ["/candidate/plugin/codex-native", {}, timeoutMs],
+    ]);
+  },
+);
