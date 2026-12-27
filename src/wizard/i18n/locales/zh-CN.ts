@@ -347,8 +347,11 @@ export const zh_CN = {
       applyFailedFallback: "应用设置时出了问题：{detail}\n我们改为在聊天中一起完成吧。",
       browserHandoffContinuing: "仪表盘已连接 — 请在浏览器中继续。",
       browserHandoffCopy: "请在浏览器中打开此 URL：\n\n{url}\n\n正在等待仪表盘连接…",
+      browserHandoffFallback: "如果没有打开页面，请在浏览器中打开此 URL：\n\n{url}",
       browserHandoffOpening: "正在打开 Control UI 仪表盘并等待连接…",
       browserHandoffReady: "浏览器已准备好 — 之后可以在设置中找到我。",
+      browserHandoffTerminalContinue: "在终端中继续",
+      browserHandoffTerminalPrompt: "准备好后请按 Enter 键。",
       browserHandoffTimedOut:
         "仪表盘没有连接，设置将在终端中继续。之后可运行 `{dashboardCommand}` 打开它。",
       browserHandoffTitle: "在浏览器中继续",

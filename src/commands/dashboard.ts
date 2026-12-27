@@ -370,13 +370,13 @@ export async function dashboardCommand(
         ? await openUrlPrivately(browserUrl, browser.openOptions)
         : await openUrlPrivately(browserUrl);
     }
-    // A Windows opener that did not deliver from WSL keeps the no-opener recovery.
-    const noOpener = !opened && !(await detectBrowserOpenSupport()).ok;
-    if (noOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
+    const noConfirmedOpener = !(await detectBrowserOpenSupport()).ok;
+    if (noConfirmedOpener || (!opened && (!copied || !browser.canOpen) && isRemoteEnvironment())) {
       hint = formatControlUiSshHint({
         port,
         basePath,
         tlsEnabled: tlsConfig?.enabled === true,
+        ...(opened ? { browserOpened: true } : {}),
       });
     } else if (!browser.canOpen) {
       hint = copied
@@ -393,19 +393,18 @@ export async function dashboardCommand(
     hint = "Browser launch disabled (--no-open).";
   }
 
-  const handoffDeliveryFailed = !copied && !opened;
-
   if (opened) {
     runtime.log(
       "Opened the one-time browser pairing URL in your browser. Keep that tab to control OpenClaw.",
     );
-  } else if (hint) {
+  }
+  if (hint) {
     runtime.log(hint);
   }
 
-  if (handoffDeliveryFailed) {
+  if (!copied && (!opened || hint)) {
     runtime.log(
-      `One-time pairing URL not delivered. Run ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
+      `${opened ? "To pair manually, run" : "One-time pairing URL not delivered. Run"} ${cli("openclaw dashboard --json --browser-only")} and open its \`browserUrl\` within ten minutes.`,
     );
     runtime.log("Treat `browserUrl` as a credential; do not share it in logs or support requests.");
   }

@@ -225,6 +225,27 @@ it("keeps SSH tunnel advice when only the Windows opener was available and it fa
   expect(formatControlUiSshHint).toHaveBeenCalledOnce();
 });
 
+it.each([true, false])(
+  "keeps manual recovery after an unconfirmed Windows browser launch (copied=%s)",
+  async (copied) => {
+    detectBrowserOpenSupport.mockImplementation(async (options) => ({
+      ok: options?.localFile === true,
+    }));
+    copyToClipboard.mockResolvedValue(copied);
+    formatControlUiSshHint.mockReturnValue("ssh hint");
+
+    await dashboardCommand(runtime);
+
+    expect(formatControlUiSshHint).toHaveBeenCalledWith(
+      expect.objectContaining({ browserOpened: true }),
+    );
+    expect(output()).toContain("Opened the one-time browser pairing URL in your browser.");
+    expect(output()).toContain("ssh hint");
+    expect(output().includes("To pair manually, run")).toBe(!copied);
+    expect(output()).not.toContain("not delivered");
+  },
+);
+
 it("reports opener failure without claiming the host has no GUI", async () => {
   mockSnapshot("shhhh");
   openUrlPrivately.mockResolvedValue(false);

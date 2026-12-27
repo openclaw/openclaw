@@ -39,7 +39,7 @@ type BrowserHatchTarget = {
   config: OpenClawConfig;
   links: ControlUiHandoffTarget["links"];
   documentUrl: string;
-  sshHint?: string;
+  formatSshHint?: (browserOpened: boolean) => string;
   port: number;
   loopbackAliasHost?: string;
   tlsConfig?: ControlUiHandoffTarget["tlsConfig"];
@@ -120,7 +120,6 @@ export async function runBrowserHatchHandoff(params: {
   suppressTokenOutput?: boolean;
   agentId?: string;
   sessionKey?: string;
-  // Set by callers that switch to the terminal UI when the dashboard does not connect.
   announceTerminalFallback?: boolean;
 }): Promise<boolean> {
   const env = process.env;
@@ -152,11 +151,13 @@ export async function runBrowserHatchHandoff(params: {
       ...(shared.tlsConfig ? { tlsConfig: shared.tlsConfig } : {}),
       ...(shared.bind === "loopback" || shared.tlsConfig?.enabled !== true
         ? {
-            sshHint: formatControlUiSshHint({
-              port: shared.port,
-              ...(shared.basePath ? { basePath: shared.basePath } : {}),
-              tlsEnabled: shared.tlsConfig?.enabled === true,
-            }),
+            formatSshHint: (browserOpened: boolean) =>
+              formatControlUiSshHint({
+                port: shared.port,
+                ...(shared.basePath ? { basePath: shared.basePath } : {}),
+                tlsEnabled: shared.tlsConfig?.enabled === true,
+                browserOpened,
+              }),
           }
         : {}),
       ...(token ? { token } : {}),
@@ -224,12 +225,14 @@ export async function runBrowserHatchHandoff(params: {
       opened = false;
     }
   }
+  const noConfirmedOpener = !canOpenBrowser || !(await detectBrowserOpenSupport()).ok;
   if (opened) {
     await params.prompter.note(
       t("wizard.guided.browserHandoffOpening"),
       t("wizard.guided.browserHandoffTitle"),
     );
-  } else {
+  }
+  if (!opened || noConfirmedOpener) {
     const bind = target.config.gateway?.bind;
     const remoteBind = bind === "lan" || bind === "tailnet" || bind === "custom";
     const remoteSession = Boolean(
@@ -240,11 +243,9 @@ export async function runBrowserHatchHandoff(params: {
       env.CODESPACES,
     );
     const directRemoteDisplay = remoteBind && target.tlsConfig?.enabled === true;
-    // A Windows opener that did not deliver from WSL keeps the no-opener recovery.
-    const noOpener = !canOpenBrowser || !(await detectBrowserOpenSupport()).ok;
     const tunnelHint =
-      !directRemoteDisplay && (noOpener || remoteSession)
-        ? (target.sshHint ??
+      !directRemoteDisplay && (noConfirmedOpener || remoteSession)
+        ? (target.formatSshHint?.(opened) ??
           (remoteBind
             ? formatControlUiSshHint({
                 port: target.port,
@@ -252,6 +253,7 @@ export async function runBrowserHatchHandoff(params: {
                   ? { basePath: target.config.gateway.controlUi.basePath }
                   : {}),
                 tlsEnabled: target.tlsConfig?.enabled === true,
+                browserOpened: opened,
               })
             : undefined))
         : undefined;
@@ -274,14 +276,15 @@ export async function runBrowserHatchHandoff(params: {
     visible.hash = fragment.toString();
     const visibleUrl = visible.toString();
     await params.prompter.note(
-      `${t("wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
+      `${t(opened ? "wizard.guided.browserHandoffFallback" : "wizard.guided.browserHandoffCopy", { url: visibleUrl })}${sshHint}`,
       t("wizard.guided.browserHandoffTitle"),
     );
   }
 
   const baselineClientKeys = new Set(baseline);
-  const deadline = monotonicNow() + (opened ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
-  // Say why the terminal takes over instead of leaving the waiting note on screen.
+  const deadline =
+    monotonicNow() +
+    (opened && !noConfirmedOpener ? GUI_HANDOFF_TIMEOUT_MS : HEADLESS_HANDOFF_TIMEOUT_MS);
   const stopWaiting = async () => {
     if (params.announceTerminalFallback === true) {
       await params.prompter.note(
@@ -290,6 +293,10 @@ export async function runBrowserHatchHandoff(params: {
         }),
         t("wizard.guided.browserHandoffTitle"),
       );
+      await params.prompter.select({
+        message: t("wizard.guided.browserHandoffTerminalPrompt"),
+        options: [{ value: "terminal", label: t("wizard.guided.browserHandoffTerminalContinue") }],
+      });
     }
     return false;
   };

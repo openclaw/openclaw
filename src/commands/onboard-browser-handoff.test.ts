@@ -207,6 +207,33 @@ it("falls back to the SSH hint and manual timeout when the browser opener reject
     "The dashboard didn't connect, so setup continues here in the terminal. Open it later with `openclaw dashboard`.",
     "Continue in your browser",
   );
+  expect(prompter.select).toHaveBeenCalledOnce();
+});
+
+it("holds the timeout message on screen until the user continues in the terminal", async () => {
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  let confirmTerminal: (() => void) | undefined;
+  vi.mocked(prompter.select).mockImplementation(
+    async () =>
+      await new Promise((resolve) => {
+        confirmTerminal = () => resolve("terminal" as never);
+      }),
+  );
+  let settled = false;
+  const result = runBrowserHatchHandoff({
+    config: {},
+    prompter,
+    announceTerminalFallback: true,
+  }).finally(() => {
+    settled = true;
+  });
+  await vi.advanceTimersByTimeAsync(300_000);
+  await vi.waitFor(() => expect(prompter.select).toHaveBeenCalledOnce());
+  await vi.advanceTimersByTimeAsync(600_000);
+  expect(displayedNotes()).toContain("setup continues here in the terminal");
+  expect(settled).toBe(false);
+  confirmTerminal!();
+  expect(await result).toBe(false);
 });
 
 it("names the selected profile in the terminal fallback message", async () => {
@@ -221,6 +248,7 @@ it("leaves the timeout message to callers that do not switch to the terminal UI"
   expect(await runHandoff({}, 300_000)).toBe(false);
   expect(displayedNotes()).toContain("Waiting for the dashboard to connect");
   expect(displayedNotes()).not.toContain("setup continues here in the terminal");
+  expect(prompter.select).not.toHaveBeenCalled();
 });
 
 it("keeps SSH tunnel advice when only the Windows opener was available and it failed", async () => {
@@ -231,6 +259,25 @@ it("keeps SSH tunnel advice when only the Windows opener was available and it fa
   await runHandoff({});
   expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
   expect(displayedNotes()).toContain("ssh -N -L 18789:127.0.0.1:18789");
+});
+
+it("keeps manual recovery and the manual timeout after an unconfirmed Windows browser launch", async () => {
+  sharedMocks.detectBrowserOpenSupport.mockImplementation(async (options) => ({
+    ok: options?.localFile === true,
+  }));
+  sharedMocks.callGateway.mockReset().mockResolvedValue([]);
+  expect(await runHandoff({}, 300_000)).toBe(false);
+  expect(Date.now()).toBe(300_000);
+  expect(sharedMocks.openUrlPrivately).toHaveBeenCalledOnce();
+  const displayed = displayedNotes();
+  expect(displayed).toContain("Opening the Control UI dashboard");
+  expect(displayed).toContain(
+    `If no page opens, open this URL in your browser:\n\n${links.httpUrl}`,
+  );
+  expect(displayed).toContain("#bootstrapToken=one-time-bootstrap");
+  expect(displayed).toContain("If the page does not load, use an SSH tunnel");
+  expect(displayed).toContain("ssh -N -L 18789:127.0.0.1:18789");
+  expect(displayed).not.toContain("No GUI detected");
 });
 
 it.each([false, true])("uses secure headless custom-bind links (TLS=%s)", async (tls) => {

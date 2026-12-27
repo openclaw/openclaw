@@ -165,16 +165,25 @@ export function formatControlUiSshHint(params: {
   port: number;
   basePath?: string;
   tlsEnabled: boolean;
+  browserOpened?: boolean;
 }): string {
   const basePath = normalizeControlUiBasePath(params.basePath);
   const uiPath = basePath ? `${basePath}/` : "/";
   const protocol = params.tlsEnabled ? "https" : "http";
   const localUrl = `${protocol}://localhost:${params.port}${uiPath}`;
-  return [
-    "No GUI detected. Open from your computer:",
+  const tunnel = [
     terminalText`ssh -N -L ${params.port}:127.0.0.1:${params.port} <user>@<host>`,
     "Then open:",
     terminalText`${localUrl}`,
+  ];
+  if (params.browserOpened) {
+    return ["If the page does not load, use an SSH tunnel from your computer:", ...tunnel].join(
+      "\n",
+    );
+  }
+  return [
+    "No GUI detected. Open from your computer:",
+    ...tunnel,
     "BYOH note: lan, tailnet, and custom bind are currently IPv4-only.",
     "If your host is IPv6-only, use an IPv4 sidecar or proxy in front of the Gateway.",
     "Docs:",
