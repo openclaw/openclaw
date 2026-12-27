@@ -560,6 +560,61 @@ it("waits for a result that a refused group delivery is still saving", () =>
     await Promise.all([settling, waiting]);
   }));
 
+it("makes Stop wait for a paused subagent notice that is still being saved", () =>
+  withOpenClawTestState({ label: "child-status-paused-stop" }, async (state) => {
+    setRuntimeConfigSnapshot({});
+    const scope = await seedRequester(state);
+    await SessionManager.openAsync(scope);
+    const input = armRequesterWake({ subagent: completedChild(scope) });
+    const child = input.subagent;
+    child.pauseReason = "sessions_yield";
+    child.execution.outcome = undefined;
+    child.delivery = { status: "pending" };
+    child.requesterSettleWake!.pauseNotice = { acknowledgment: "Which grammar should I use?" };
+    seedSubagentCompletionOwner(input);
+    const saving = createDeferred();
+    const releaseSave = createDeferred();
+    const append = sessionAccessor.appendSessionTranscriptReport;
+    using observer = vi.spyOn(sessionAccessor, "appendSessionTranscriptReport");
+    observer.mockImplementationOnce(async (...args) => {
+      saving.resolve();
+      await releaseSave.promise;
+      return append(...args);
+    });
+    const settling = settleRequesterCompletionBatch({
+      entries: [child],
+      outcome: { delivered: false, path: "direct", error: refusal },
+    });
+    await saving.promise;
+    const reported = createDeferred();
+    const onSaveWait = vi.fn(() => reported.resolve());
+    let stopped = false;
+    const stopping = killSessionSubagentRuns({
+      cfg: {},
+      sessionKey: scope.sessionKey,
+      agentId: scope.agentId,
+      storePath: scope.storePath,
+      onSaveWait,
+    }).finally(() => {
+      stopped = true;
+    });
+    try {
+      await Promise.race([reported.promise, stopping]);
+      expect(onSaveWait).toHaveBeenCalledOnce();
+      await Promise.race([
+        stopping,
+        new Promise<void>((resolve) => {
+          setTimeout(resolve, 1_000);
+        }),
+      ]);
+      expect(stopped).toBe(false);
+    } finally {
+      releaseSave.resolve();
+      await Promise.allSettled([settling, stopping]);
+    }
+    await expect(stopping).resolves.toMatchObject({ status: "ok" });
+  }));
+
 function setPendingGeneration(runId: string, generation: number) {
   return updateCompletionOwner(runId, (current) => ({
     ...current,
