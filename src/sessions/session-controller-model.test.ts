@@ -22,6 +22,8 @@ import type { ReplyMessageInjectionAttempt } from "./session-controller.contract
 import { createReplyOperation, getSessionControllerOperation } from "./session-controller.js";
 import {
   beginSessionEffect,
+  captureSessionTarget,
+  shouldDeferImplicitReset,
   startSessionControllerInterruption,
 } from "./session-controller.lifecycle.js";
 import {
@@ -359,6 +361,79 @@ describe("session controller executable pilot", () => {
       ],
     },
   ])("$name", async ({ name, events }) => replay(events, name));
+
+  it.each(["failed", "aborted"])(
+    "defers rollover through %s delivery on an alias",
+    async (outcome) => {
+      const sessionKey = `agent:main:pilot-delivery-${outcome}`;
+      const alias = `${sessionKey}-alias`;
+      const sessionId = "delivering-session";
+      const replacementId = "replacement-session";
+      const storeScope = "pilot-store";
+      const target = captureSessionTarget({ sessionKey, storeScope, aliases: [alias] });
+      const lookup = captureSessionTarget({ sessionKey: alias, storeScope });
+      const operation = createReplyOperation({
+        sessionKey,
+        sessionId,
+        target,
+        resetTriggered: false,
+      });
+      const delivery = createDeferredCore();
+      try {
+        operation.setPhase("running");
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(true);
+        operation.updateSessionId(replacementId);
+        expect(operation.hasOwnedSessionId(sessionId)).toBe(true);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
+        if (outcome === "failed") {
+          operation.fail("run_failed", new Error("dispatch failed"));
+        } else {
+          operation.abortByUser();
+        }
+        operation.completeWithAfterClearBarrier(delivery.promise);
+        expect(operation.result?.kind).toBe(outcome);
+        expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+        expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(true);
+      } finally {
+        delivery.resolve();
+        operation.complete();
+        await operation.ownerSettlement;
+      }
+      expect(shouldDeferImplicitReset(lookup, sessionId)).toBe(false);
+      expect(shouldDeferImplicitReset(lookup, replacementId)).toBe(false);
+    },
+  );
+
+  it("does not mistake fenced cleanup or retained execution for delivery", async () => {
+    const sessionKey = "agent:main:pilot-fenced";
+    const target = captureSessionTarget({ sessionKey, storeScope: "pilot-store" });
+    const sessionId = "fenced-session";
+    const operation = createReplyOperation({
+      sessionKey,
+      sessionId,
+      target,
+      resetTriggered: false,
+    });
+    const releaseExecution = operation.retainExecution();
+    const delivery = createDeferredCore();
+    try {
+      operation.setPhase("running");
+      operation.registerTerminalProducerFence(async () => true);
+      expect(await operation.retireAdmissionAfterFencing()).toBe(true);
+      operation.fail("run_failed", new Error("fenced"));
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(false);
+      operation.completeWithAfterClearBarrier(delivery.promise);
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(false);
+      releaseExecution();
+      expect(shouldDeferImplicitReset(target, sessionId)).toBe(true);
+    } finally {
+      releaseExecution();
+      delivery.resolve();
+      operation.complete();
+      await operation.ownerSettlement;
+    }
+  });
 
   it("keeps a restart-interrupted lifecycle lease until the actual owner and delivery settle", async () => {
     const operation = operationFor("agent:main:pilot-lease", "pilot-lease");

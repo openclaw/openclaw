@@ -152,6 +152,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
     upstreamAbortHandler = undefined;
   };
   const ownedSessionIds = new Set([sessionId]);
+  const usesSession = (candidateSessionId: string) => candidateSessionId === currentSessionId;
   const recordActivity = () => {
     lastActivityAtMs = Date.now();
     watchdog.progress("transport");
@@ -339,6 +340,13 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
 
   const operation: LiveSessionControllerOperation = {
     [sessionControllerOperationState]: {
+      defersImplicitReset(candidateSessionId) {
+        return (
+          usesSession(candidateSessionId) &&
+          ((owner.active === operation && state.phase !== "queued") ||
+            (executionCustody.completed && ownerCompletionBarrier !== undefined && !ownerSettled))
+        );
+      },
       get sourceReplyProgress() {
         return sourceReply.progress;
       },
@@ -492,7 +500,7 @@ export function createReplyOperation(params: CreateReplyOperationParams): ReplyO
         return;
       }
       const normalizedNextSessionId = normalizeOptionalString(nextSessionId);
-      if (!normalizedNextSessionId || normalizedNextSessionId === currentSessionId) {
+      if (!normalizedNextSessionId || usesSession(normalizedNextSessionId)) {
         return;
       }
       recordActivity();

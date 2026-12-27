@@ -1,7 +1,11 @@
 import { racePromiseWithAbortSignal } from "../../packages/retry/src/index.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { sourceSettlements } from "./session-controller.context.js";
-import type { SessionEffectRef, SessionEffectInterrupt } from "./session-controller.contracts.js";
+import {
+  operationDefersImplicitReset,
+  type SessionEffectRef,
+  type SessionEffectInterrupt,
+} from "./session-controller.contracts.js";
 import {
   selectedClaims,
   selectedEffects,
@@ -67,6 +71,22 @@ export function captureSessionControllerSettlement(params: TargetInput): Promise
   void settled.catch(() => {});
   return settled;
 }
+
+export function shouldDeferImplicitReset(
+  target: SessionTarget,
+  staleSessionId: string | undefined,
+): boolean {
+  if (!staleSessionId) {
+    return false;
+  }
+  for (const operation of selectedOperations([target])) {
+    if (operationDefersImplicitReset(operation, staleSessionId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function isSessionControllerWorkActive(
   scope: string,
   identities: Iterable<string | undefined>,

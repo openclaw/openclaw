@@ -74,7 +74,10 @@ import {
   ModelSelectionLockedError,
 } from "../../sessions/model-overrides.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.js";
-import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
+import {
+  captureSessionTarget,
+  shouldDeferImplicitReset,
+} from "../../sessions/session-controller.lifecycle.js";
 import { acknowledgeReplySessionTransition } from "../../sessions/session-controller.session-reader.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import { recordAcceptedSessionParticipantInput } from "../../sessions/session-participant-input-recording.js";
@@ -458,17 +461,16 @@ async function initSessionStateAttemptLocked(
       canReuseExistingEntry) ||
       (entryFreshness?.fresh ?? false)) &&
       !terminalMainTranscriptNewerThanRegistry);
-  const activeReplyOperation = getSessionControllerOperation(
-    sessionKey,
-    captureSessionTarget({ storeScope: storePath, sessionKey, agentId }),
-  );
+  const rolloverTarget = captureSessionTarget({ storeScope: storePath, sessionKey, agentId });
+  const activeReplyOperation = getSessionControllerOperation(sessionKey, rolloverTarget);
   const deferImplicitRolloverForActiveRun =
     !resetTriggered &&
     !freshEntry &&
     canReuseExistingEntry &&
     entryFreshness?.fresh === false &&
-    activeReplyOperation?.phase !== "queued" &&
-    activeReplyOperation?.sessionId === entry?.sessionId;
+    ((activeReplyOperation?.phase !== "queued" &&
+      activeReplyOperation?.sessionId === entry?.sessionId) ||
+      shouldDeferImplicitReset(rolloverTarget, entry?.sessionId));
   // An implicit reset must not append a boundary or interrupt this exact active writer.
   // A bare stale result is the legacy updatedAt=0 pending-reset tombstone.
   const effectiveFreshEntry = deferImplicitRolloverForActiveRun || freshEntry;
