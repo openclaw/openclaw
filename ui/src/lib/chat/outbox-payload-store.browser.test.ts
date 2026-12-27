@@ -79,9 +79,9 @@ async function seed(charges: unknown[], rowOwner = { ...owner, gatewayOwner: "an
 }
 
 async function count(database?: IDBDatabase) {
-  database ??= await openControlUiDatabase();
+  const db = database ?? (await openControlUiDatabase());
   return await requestResult(
-    database.transaction("outboxPayloads").objectStore("outboxPayloads").count(),
+    db.transaction("outboxPayloads").objectStore("outboxPayloads").count(),
   );
 }
 
