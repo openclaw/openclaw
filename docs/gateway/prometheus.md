@@ -179,6 +179,14 @@ These cover signed-in WebSocket requests, including rejected ones. `method` is t
 
 These are elapsed times. They do not include connecting, signing in or CLI startup. A request that has not finished has no handler sample yet.
 
+`openclaw_gateway_rpc_failures_total{method,error_code}` counts the error responses that Gateway RPC diagnostics record. Unlike `openclaw_gateway_rpc_outcomes_total`, it also counts an error frame sent after a first reply, such as the real failure of a long operation that first answered `accepted`. `method` follows the same rule as above. `error_code` is a protocol code such as `UNAVAILABLE` or `INVALID_REQUEST`, or `other`. Rank methods by their rate of error responses, here filtered to `UNAVAILABLE`:
+
+```promql
+topk(10, sum by (method) (rate(openclaw_gateway_rpc_failures_total{error_code="UNAVAILABLE"}[5m])))
+```
+
+The counter counts error responses when they are sent, and `openclaw_gateway_rpc_requests_total` counts requests when they arrive. A long operation can fail in a later window than the one it started in, so treat the two as independent rates, not as a failure ratio. `UNAVAILABLE` covers both failed work and expected refusals. The counter includes `connect` refusals on the validated connect paths, such as during startup, a suspension or a restart. It does not include a dedicated worker's refused hello, or a first frame that is not a valid `connect` request: those replies have no RPC diagnostics event.
+
 ### Control UI interaction timing
 
 `openclaw_control_ui_interaction_seconds{interaction,outcome}` measures the time from a click to the visible result, in real browsers. It is recorded when the plugin is enabled.

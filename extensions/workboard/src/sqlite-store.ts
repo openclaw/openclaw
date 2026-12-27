@@ -135,6 +135,8 @@ export function createWorkboardSqliteStores(options: {
       lookup: bindOperation("cards.lookup"),
       delete: bindOperation("cards.delete", true),
       entries: bindOperation("cards.entries"),
+      maxPosition: bindOperation("cards.maxPosition"),
+      listReferencingCardIds: bindOperation("cards.listReferencingCardIds"),
       findCardIdsByPrefix: bindOperation("cards.findCardIdsByPrefix"),
       listCardStatuses: bindOperation("cards.listCardStatuses"),
       listBoardAggregates: bindOperation("cards.listBoardAggregates"),

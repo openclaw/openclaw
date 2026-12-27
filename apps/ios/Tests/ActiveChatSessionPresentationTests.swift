@@ -32,7 +32,6 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         }
         for revision in 1...4 {
             withObservationTracking {
-                // The previous native readers looked up these facts directly in the roster.
                 _ = model.currentSessionEntry()
                 _ = model.currentSessionReasoningVisible
                 _ = model.activeSessionEntry()
@@ -54,7 +53,7 @@ final class ActiveChatSessionPresentationTests: XCTestCase {
         let before = rosterInvalidations.withLock { $0 }
         let after = presentationInvalidations.withLock { $0 }
         print("Active chat metadata invalidations for four admitted B revisions: roster=\(before) projection=\(after)")
-        XCTAssertEqual(before, 4)
+        XCTAssertEqual(before, 0)
         XCTAssertEqual(after, 0)
         XCTAssertEqual(owner.activeSessionPresentation?.header?.title, "Active")
 

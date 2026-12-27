@@ -30,6 +30,7 @@ import {
   resolveAuthenticatedPersonalGatewayProfileId,
 } from "./gateway-personal-caller.js";
 import {
+  connectionVerifiedEmail,
   existingProfileLink,
   matchesConnectionEmail,
   resolveVerifiedProfileLink,
@@ -203,7 +204,7 @@ async function linkRunnerProfile(
 
 /**
  * The held sign-in this admin obtained through this Gateway. An account that neither a profile link
- * nor a verified email ties to them can become the owner only after they confirm it by ID. Resuming
+ * nor a verified email ties to them can become the owner only after they confirm it. Resuming
  * needs neither check: the saved setup already fixes the owner, and only that account can finish it.
  */
 async function verifySetupAccount(
@@ -350,7 +351,15 @@ async function handleSetup(
     opts.context.logGateway.warn(`openclaw-id: setup failed (${code})`);
     fail(code);
     if (failure) {
-      refuse(opts, { code: failure.code, detail: failure.message });
+      const signInEmail =
+        failure.code === "account_unconfirmed" ? connectionVerifiedEmail(opts.client) : undefined;
+      opts.respond(
+        false,
+        undefined,
+        errorShape(ErrorCodes.INVALID_REQUEST, failure.message, {
+          details: { code: failure.code, ...(signInEmail ? { signInEmail } : {}) },
+        }),
+      );
       return;
     }
     opts.respond(

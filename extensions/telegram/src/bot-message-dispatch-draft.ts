@@ -14,6 +14,7 @@ import type {
 } from "./bot-message-dispatch.types.js";
 import type { TelegramDraftPreview } from "./draft-stream-message.js";
 import { createTelegramDraftStream } from "./draft-stream.js";
+import { isTelegramInlineButtonsAvailableInChat } from "./inline-buttons.js";
 import type { DraftLaneState, LaneName } from "./lane-delivery-text-deliverer.js";
 import {
   clearWithheldAnswer,
@@ -79,6 +80,11 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
         }
       : { text, markdownSource: { text, tableMode: params.tableMode } };
 
+  const stopButtonAvailable = isTelegramInlineButtonsAvailableInChat({
+    cfg: params.cfg,
+    accountId: params.context.route.accountId,
+    isGroup: params.context.isGroup,
+  });
   const createLaneStream = (laneName: LaneName) =>
     createTelegramDraftStream({
       api: params.bot.api,
@@ -94,6 +100,9 @@ export function createDraftState(params: TurnConfig): TelegramDraftStateSlice {
       richMessages: params.richMessages,
       linkPreview: params.telegramCfg.linkPreview,
       minInitialChars: DRAFT_MIN_INITIAL_CHARS,
+      ...(laneName === "answer" && stopButtonAvailable
+        ? { stopButtonAccountId: params.context.route.accountId }
+        : {}),
       renderText: renderDraftText,
       onRetainedPage: (page) => {
         lanes[laneName].retainedPromptContextPages.push({
@@ -530,4 +539,5 @@ export async function cleanupDrafts(turn: Turn, superseded: boolean): Promise<vo
   await turn.previewLifecycle.cleanup({
     failed: superseded || turn.dispatchError != null || turn.agentRunFailed,
   });
+  await turn.answerLane.stream?.removeStopButton();
 }

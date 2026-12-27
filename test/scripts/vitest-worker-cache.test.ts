@@ -189,7 +189,7 @@ it("restores identical executable bytes into the same reserved generation path",
 
   const reader = await f.cache();
   const restored = await reader.restore();
-  expect(restored).toBeDefined();
+  expect(restored, reader.missReason).toBeDefined();
   expect(reader.missReason).toBeUndefined();
   expect(restored!.outputs).toEqual(manifest.outputs);
   expect(fs.readFileSync(path.join(f.directory, "dist/nested/deeper.js"), "utf8")).toBe(
@@ -452,8 +452,12 @@ it.each([
 ])("restores captured compiler facts despite changes to %s", async (change) => {
   const f = fixture();
   const manifest = await f.compile();
+  const captured = structuredClone(manifest);
   if (change === "runtime-written metadata") {
-    fs.writeFileSync(path.join(f.directory, "manifest.json"), "{}");
+    fs.writeFileSync(
+      path.join(f.directory, "manifest.json"),
+      JSON.stringify({ cacheSignature: hashVitestWorkerArtifact("stale signature") }),
+    );
   }
   await f.retain(manifest);
   f.nextInvocation();
@@ -465,9 +469,8 @@ it.each([
   } else if (change === "Bun install") {
     f.write(".cache/openclaw-bun/fixture/manifest.json", "{}\n");
   }
-  const restored = await f.restore();
-  expect(restored?.outputs).toEqual(manifest.outputs);
-  expect(restored?.identity).toBe(manifest.identity);
-  expect(restored?.cacheSignature).toBe(manifest.cacheSignature);
+  const reader = await f.cache();
+  const restored = await reader.restore();
+  expect(restored, reader.missReason).toEqual(captured);
   expect(f.observe().value).toBe("first");
 });

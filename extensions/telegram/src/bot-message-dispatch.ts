@@ -486,7 +486,10 @@ export const dispatchTelegramMessage = async (
       : null);
 
   if (statusReactionController && !hasVisibleResponse && !intentionalNoResponse) {
-    finalizeStatusInBackground("error", "error finalize");
+    finalizeStatusInBackground(
+      turn.deferredToActiveRun ? "cancelled" : "error",
+      turn.deferredToActiveRun ? "deferred finalize" : "error finalize",
+    );
   }
   const shouldReturnRetryableDispatchFailure =
     retryDispatchErrors &&

@@ -1060,7 +1060,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
     });
   });
 
-  it("retains the last explicit thinking choice across unrelated directives and rollovers", () => {
+  it("retains the last explicit thinking choice across unrelated directives and rollovers", async () => {
     const steps = fc.constantFrom(
       { command: "/think extra-high", pin: "xhigh" },
       { command: "/think medium", pin: "medium" },
@@ -1070,7 +1070,7 @@ describe("handleDirectiveOnly model persist behavior (fixes #1435)", () => {
       { command: "/fast default" },
       { command: "rollover" },
     );
-    fc.assert(
+    await fc.assert(
       fc.property(fc.array(steps, { minLength: 1, maxLength: 32 }), (actions) => {
         let entry = createSessionEntry();
         let expected: string | undefined;

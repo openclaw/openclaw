@@ -1,8 +1,20 @@
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { isDetachedCronSessionTarget } from "../cron/session-target.js";
 import type { CronStoredJob } from "../cron/types.js";
 import { AsyncContext } from "../shared/async-context.js";
 
 export const memoryImportResult = new AsyncContext<(complete: boolean, refusal?: string) => void>(
   Symbol.for("openclaw.memoryImportResult"),
+);
+
+export type LearningProgress = {
+  report?: string;
+  advanced?: boolean;
+  remaining?: number;
+  incomplete?: number;
+};
+export const learningProgress = new AsyncContext<LearningProgress>(
+  Symbol.for("openclaw.learningProgress"),
 );
 
 export const conversationReadActivity = new WeakMap<
@@ -23,6 +35,35 @@ export function transferConversationReadActivity(source: unknown, target: unknow
       conversationReadActivity.set(target, read);
     }
   }
+}
+
+export function keepsLearning(job: {
+  declarationKey?: unknown;
+  sessionTarget?: unknown;
+  payload?: unknown;
+  schedule?: unknown;
+  trigger?: unknown;
+  pacing?: unknown;
+}) {
+  if (
+    job.declarationKey !== KNOWLEDGE_CONVERSATION_SCRIBE ||
+    typeof job.sessionTarget !== "string" ||
+    !isDetachedCronSessionTarget(job.sessionTarget) ||
+    job.trigger ||
+    job.pacing ||
+    asOptionalRecord(job.schedule)?.kind !== "cron"
+  ) {
+    return false;
+  }
+  const payload = asOptionalRecord(job.payload);
+  const message = payload?.kind === "agentTurn" ? payload.message : undefined;
+  return (
+    typeof message === "string" &&
+    message.includes(
+      "\n- Keep caught up: continue while work remains and wake on new chat activity.\n",
+    ) &&
+    /\n- Conversations: (?:active only|active and archived), from any time\.\n/.test(message)
+  );
 }
 
 export const KNOWLEDGE_CONVERSATION_SCRIBE = "knowledge:scribe:conversations";
@@ -78,7 +119,10 @@ export function scheduledKnowledgeScribeBindings(
   job?: Pick<CronStoredJob, "declarationKey" | "payload">,
 ) {
   return job?.declarationKey === KNOWLEDGE_CONVERSATION_SCRIBE && job.payload.kind === "agentTurn"
-    ? { knowledge_scribe: "conversations" as const }
+    ? {
+        knowledge_scribe: "conversations" as const,
+        ...(keepsLearning(job) ? { knowledge_adaptive_read: true } : {}),
+      }
     : undefined;
 }
 
