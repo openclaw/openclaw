@@ -135,15 +135,19 @@ it("stops a chat whose device files cannot be saved and discards them", async ()
   expectFilesDiscarded(device);
 });
 
-it("leaves the files alone when a cleanup stops a chat without the person confirming", async () => {
+it("keeps the chat running with its files when a cleanup stops it without the person confirming", async () => {
   const device = await pairedDevice();
+  const { harness, placements, active } = device;
 
-  await expect(device.harness.service.reclaim(REQUEST)).rejects.toThrow();
+  await expect(harness.service.reclaim(REQUEST)).rejects.toThrow();
 
-  expect(device.harness.reportWorkspaceResultRecoveryFailure).not.toHaveBeenCalledWith(
-    expect.objectContaining({ unsaved: expect.anything() }),
+  expect(placements.get(REQUEST.sessionId)).toMatchObject({ state: "active", turnClaim: null });
+  expect(await placements.listPendingWorkspaceResultsAsync()).toEqual([]);
+  expect(harness.reportWorkspaceResultRecoveryFailure).toHaveBeenCalledWith(
+    expect.objectContaining({
+      unsaved: { directory: active.remoteWorkspaceDir, chat: "running" },
+    }),
   );
-  expect(device.placements.get(REQUEST.sessionId)?.state).not.toBe("reclaimed");
   expectFilesStay(device);
 });
 
@@ -195,7 +199,7 @@ it("lets the next message run when a save from before a restart cannot finish", 
   expectFilesStay(device);
 });
 
-it("keeps the files of an idle chat that cannot be saved until someone stops it", async () => {
+it("keeps an idle chat that cannot be saved running with its files until someone stops it", async () => {
   const device = await pairedDevice();
   const { harness, placements, active } = device;
   const idleSweep = createWorkerPlacementIdleSweep({
@@ -214,7 +218,7 @@ it("keeps the files of an idle chat that cannot be saved until someone stops it"
   await idleSweep.sweep();
 
   expect(harness.log).toContain("workspace:reconcile");
-  expect(placements.get(active.sessionId)?.state).toBe("draining");
+  expect(placements.get(active.sessionId)).toMatchObject({ state: "active", turnClaim: null });
   expectFilesStay(device);
 
   await expect(harness.service.reclaim(STOP)).resolves.toMatchObject({ state: "reclaimed" });

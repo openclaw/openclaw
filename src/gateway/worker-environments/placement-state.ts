@@ -12,7 +12,7 @@ const WORKER_SESSION_PLACEMENT_TRANSITIONS = {
   syncing: ["starting", "failed"],
   starting: ["active", "failed"],
   active: ["draining"],
-  draining: ["reconciling"],
+  draining: ["reconciling", "active"],
   reconciling: ["local", "reclaimed", "failed"],
   reclaimed: ["requested"],
   failed: ["local", "requested", "active"],

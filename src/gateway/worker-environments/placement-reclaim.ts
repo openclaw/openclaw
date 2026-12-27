@@ -11,7 +11,10 @@ import { placementTurnOwner, reportPlacementTransition } from "./placement-recor
 import type { PlacementRecoveryDeps } from "./placement-recovery-contract.js";
 import { isExactAttachedEnvironment } from "./placement-target.js";
 import { completeWorkerWorkspaceTeardown } from "./placement-teardown.js";
-import { discardUnsavedDeviceWorkspace } from "./placement-unsaved-stop.js";
+import {
+  discardUnsavedDeviceWorkspace,
+  resumeUnsavedDeviceWorkspace,
+} from "./placement-unsaved-stop.js";
 import { findPendingWorkerWorkspaceResult } from "./placement-workspace-result.js";
 import type {
   WorkerPlacementAuthorization,
@@ -472,17 +475,33 @@ export function createWorkerPlacementReclaim(options: WorkerPlacementReclaimOpti
                   );
                 }
               }
-              if (
+              const saveFailed =
                 !moveIntent &&
-                request.discardUnsaved === true &&
                 !(failure instanceof WorkerTunnelOwnerDisconnectedError) &&
                 !(
                   failure instanceof WorkerWorkspaceFinalFenceError &&
                   failure.reclaimDisposition === "retry"
                 ) &&
                 !options.isShuttingDown?.() &&
-                !wasAccepted()
-              ) {
+                !wasAccepted();
+              if (saveFailed && request.discardUnsaved !== true) {
+                const resumed = await resumeUnsavedDeviceWorkspace(options, {
+                  placement: current,
+                  recovery,
+                  error,
+                  authorize: () => reauthorize?.(),
+                }).catch((resumeError: unknown) => {
+                  log.warn(
+                    `Resuming a chat after a failed stop failed: ${boundedWorkerError(resumeError)}`,
+                  );
+                  return undefined;
+                });
+                if (resumed) {
+                  reportPlacementTransition(onTransition, resumed);
+                  throw error;
+                }
+              }
+              if (saveFailed && request.discardUnsaved === true) {
                 const released = await discardUnsavedDeviceWorkspace(options, {
                   placement: current,
                   recovery,

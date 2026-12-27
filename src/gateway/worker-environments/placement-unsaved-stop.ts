@@ -11,6 +11,7 @@ import { boundedWorkerError } from "./worker-error.js";
 type DrainingPlacement = Extract<WorkerSessionPlacementRecord, { state: "draining" }>;
 type AttachedPlacement = Extract<WorkerSessionPlacementRecord, { state: "active" | "draining" }>;
 type ReclaimedPlacement = Extract<WorkerSessionPlacementRecord, { state: "reclaimed" }>;
+type ActivePlacement = Extract<WorkerSessionPlacementRecord, { state: "active" }>;
 type UnsavedStopDeps = Pick<
   PlacementRecoveryDeps,
   "placements" | "environments" | "workspaceOperations"
@@ -116,5 +117,63 @@ export async function discardUnsavedDeviceWorkspace(
       log.warn(`Device worker cleanup will retry: ${boundedWorkerError(error)}`);
     });
     return reclaimed;
+  });
+}
+
+export async function resumeUnsavedDeviceWorkspace(
+  deps: UnsavedStopDeps,
+  params: {
+    placement: DrainingPlacement;
+    recovery: Pick<PreparedWorkerWorkspaceRecovery, "reportFailure">;
+    error: unknown;
+    authorize: () => void;
+  },
+): Promise<ActivePlacement | undefined> {
+  const { environments, placements } = deps;
+  const { placement } = params;
+  return await deps.workspaceOperations.run(placement.environmentId, async () => {
+    const pending = await findPendingResult(deps, placement.sessionId);
+    const current = await placements.getAsync(placement.sessionId);
+    const claim = current?.state === "draining" ? projectPlacementTurnClaim(current) : undefined;
+    if (
+      current?.state !== "draining" ||
+      !holdsUnsavedDeviceWorkspace(environments.get(placement.environmentId), current, pending) ||
+      (await findUnfinishedSave(deps, placement)) ||
+      (claim && !pending)
+    ) {
+      return undefined;
+    }
+    await params.recovery
+      .reportFailure(boundedWorkerError(params.error), {
+        directory: placement.remoteWorkspaceDir,
+        chat: "running",
+      })
+      .catch((error: unknown) => {
+        log.warn(`Unsaved workspace notice failed: ${boundedWorkerError(error)}`);
+      });
+    if (claim && pending) {
+      await placements.closeWorkerTurnToolState(claim);
+      await placements.cancelWorkspaceResultAndReleaseTurn(
+        claim,
+        { reason: "save-failed" },
+        params.authorize,
+      );
+    } else if (pending) {
+      await placements.abandonWorkspaceResult(pending, params.authorize);
+    }
+    const released = await placements.getAsync(placement.sessionId);
+    if (released?.state !== "draining") {
+      return undefined;
+    }
+    const resumed = await placements.transition(
+      {
+        sessionId: placement.sessionId,
+        from: "draining",
+        to: "active",
+        expectedGeneration: released.generation,
+      },
+      params.authorize,
+    );
+    return resumed.state === "active" ? resumed : undefined;
   });
 }
