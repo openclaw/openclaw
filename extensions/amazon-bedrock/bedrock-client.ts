@@ -44,6 +44,10 @@ export async function createBedrockStreamClient(
             },
             options.signal,
           );
+          const observation = providerRequestObservation.get(options);
+          if (observation) {
+            observation.snapshot = { kind: "buffered", timestamp: Date.now() };
+          }
           return { response: { ...result, body: Readable.from([result.body]) } };
         },
       },

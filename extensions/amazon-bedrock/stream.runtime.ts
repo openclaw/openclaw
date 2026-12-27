@@ -146,7 +146,15 @@ function streamBedrock(
     const refusalBuffer = usesClaude5RequestContract(model)
       ? createDeferredEventBuffer<AssistantMessageEvent>(stream, { markBufferedDeltas: true })
       : undefined;
-    const eventSink = refusalBuffer ?? stream;
+    const eventSink =
+      refusalBuffer ??
+      (transport
+        ? {
+            push(event: AssistantMessageEvent) {
+              stream.push("delta" in event ? { ...event, buffered: true } : event);
+            },
+          }
+        : stream);
     const toolArgumentPreviewSchedules: ToolArgumentPreviewSchedules = new WeakMap();
     const redactedReasoningChunks = new Map<number, Uint8Array[]>();
     const pendingToolCallEnds: PendingBedrockToolCall[] = [];

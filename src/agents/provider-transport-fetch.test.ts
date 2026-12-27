@@ -366,6 +366,25 @@ describe("buildGuardedModelFetch", () => {
     expect(managedStreamCleanupRegistrations).toHaveLength(0);
   });
 
+  it.each([true, false])(
+    "only records a buffered response for synthesized SSE (synthesized=%s)",
+    async (synthesized) => {
+      const payload = {
+        choices: [{ index: 0, delta: { content: "reply" }, finish_reason: "stop" }],
+      };
+      const json = JSON.stringify(payload);
+      const input = synthesized ? json : "data: " + json + "\n\ndata: [DONE]\n\n";
+      mockStream([input], "application/json");
+      const onBufferedResponse = vi.fn();
+      const response = await withModelTransportContext(
+        { requestId: "buffered", onBufferedResponse },
+        () => request(streaming),
+      );
+      await expect(parseSse(response)).resolves.toEqual([payload]);
+      expect(onBufferedResponse).toHaveBeenCalledTimes(synthesized ? 1 : 0);
+    },
+  );
+
   it.each([undefined, "\n", "\r\n", "\r"])("synthesizes %j JSON", async (ending) => {
     const payload = { text: "first\nsecond 🦞", nested: { ok: true } };
     const json = JSON.stringify(payload, null, ending ? 2 : undefined);

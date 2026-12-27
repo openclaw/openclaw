@@ -505,6 +505,7 @@ export function buildGuardedModelFetch(
     return prepareOpenAISdkSseResponse(response, {
       sanitize: options?.sanitizeSse !== false && shouldSanitizeOpenAISdkSseResponse(model),
       synthesizeJsonAsSse,
+      onBufferedResponse: getModelTransportContext()?.onBufferedResponse,
       formatJsonSseData: options?.formatJsonSseData,
       onSseComment: options?.onSseComment,
     });

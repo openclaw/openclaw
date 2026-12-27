@@ -372,6 +372,9 @@ export function createModelLifecycle(params: {
           : undefined;
     };
   }
+  transportContext.onBufferedResponse = () => {
+    observer.request.snapshot ??= { kind: "buffered", timestamp: Date.now() };
+  };
   providerRequestObservation.attach(requestOptions, observer.request);
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
@@ -549,6 +552,7 @@ export function createModelLifecycle(params: {
       finishedNotified = true;
       transportContext.onRateLimitWait = undefined;
       transportContext.onEndpoint = undefined;
+      transportContext.onBufferedResponse = undefined;
       observer.request.onEndpoint = undefined;
       clearWait();
       signal?.removeEventListener("abort", clearWait);

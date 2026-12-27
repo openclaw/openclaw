@@ -66,7 +66,11 @@ function capNonOkResponseBodyLazily(response: Response, maxBytes: number): Respo
 
 export function prepareOpenAISdkSseResponse(
   response: Response,
-  options: ModelFetchOptions & { sanitize: boolean; synthesizeJsonAsSse: boolean },
+  options: ModelFetchOptions & {
+    sanitize: boolean;
+    synthesizeJsonAsSse: boolean;
+    onBufferedResponse?: () => void;
+  },
 ): Response {
   const contentType = response.headers.get("content-type") ?? "";
   if (!response.body) {
@@ -139,6 +143,7 @@ export function prepareOpenAISdkSseResponse(
               const json = buffer.trim();
               if (json) {
                 const data = options.formatJsonSseData?.(json) ?? json;
+                options.onBufferedResponse?.();
                 const fields = data.replace(/\r\n|\r|\n/g, "\ndata: ");
                 controller.enqueue(encoder.encode(`data: ${fields}\n\n`));
               }
