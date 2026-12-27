@@ -1018,13 +1018,14 @@ describe("executeNodeHostCommand", () => {
     using run = vi
       .spyOn(ssh, "runSshMachineCommand")
       .mockResolvedValue({ success: true, timedOut: false });
-    using _config = vi
+    using config = vi
       .spyOn(await import("../config/runtime-snapshot.js"), "readRuntimeConfig")
       .mockReturnValue(accessRemoved);
     listNodesMock.mockResolvedValueOnce([lab]);
     await expect(runNode({ requestedNode: lab.nodeId, sshNodes })).rejects.toThrow(
       "agents.entries.requested-agent.tools.exec.allowMachines",
     );
+    expect(config).toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
   });
 
