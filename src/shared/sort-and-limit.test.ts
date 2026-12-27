@@ -30,7 +30,6 @@ describe("sortAndLimitBy", () => {
       return a.rank - b.rank;
     });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 100));
-    // Allow binary insertion while filling the page, then linear work along either run.
     expect(comparisons).toBeLessThan(entries.length + 100 * 8);
   });
 
@@ -42,7 +41,18 @@ describe("sortAndLimitBy", () => {
       return a.rank - b.rank;
     });
     expect(selected).toEqual(entries.toSorted((a, b) => a.rank - b.rank).slice(0, 200));
-    // Two endpoint comparisons plus at most eight comparisons within a 200-row window.
     expect(comparisons).toBeLessThanOrEqual(entries.length * 10);
+  });
+
+  it("bounds comparison work for deep pages", () => {
+    const entries = Array.from({ length: 10_000 }, (_, id) => ({ id, rank: (id * 6173) % 10_009 }));
+    const compare = (a: (typeof entries)[number], b: (typeof entries)[number]) => a.rank - b.rank;
+    let comparisons = 0;
+    const selected = sortAndLimitBy(entries, 500, (a, b) => {
+      comparisons++;
+      return compare(a, b);
+    });
+    expect(selected).toEqual(entries.toSorted(compare).slice(0, 500));
+    expect(comparisons).toBeLessThan(entries.length * 6);
   });
 });

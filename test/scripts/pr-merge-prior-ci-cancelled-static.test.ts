@@ -13,7 +13,6 @@ import { createPriorCiCandidateFactory } from "./pr-merge-prior-ci.test-support.
 const { describePosix, fixture } = createMergeOutcomeFixtureHarness();
 const { preExistingCandidate } = createPriorCiCandidateFactory(fixture);
 const workflowJob = "check-shard";
-// Audited Run check shard from CI merge 4ffea178a1fc64f81b7a4023337ee39df398a7aa.
 const historicalRun = readFileSync(
   new URL("../fixtures/pr-prior-ci-prod-types-step.txt", import.meta.url),
   "utf8",

@@ -46,7 +46,6 @@ function parseTextEntities(value: unknown, text: string): TelegramTextEntity[] {
       throw new Error("Telegram userbot update has an invalid entity.");
     }
     const { offset, length, type } = entity;
-    // TDLib counts UTF-16 units; accepting a split surrogate would corrupt the observed range.
     if (
       typeof offset !== "number" ||
       !Number.isInteger(offset) ||
@@ -105,7 +104,6 @@ function parseUserbotUpdate(value: unknown): TelegramUserbotUpdate {
     timestamp,
     text: value.text,
     entities: parseTextEntities(value.entities, value.text),
-    // Keep TDLib's observed tree and completeness flag; text alone loses URL/style evidence.
     ...(isRecord(richMessage) ? { richMessage } : {}),
     ...(typeof value.contentType === "string" ? { contentType: value.contentType } : {}),
     ...(typeof value.botApiMessageId === "number"

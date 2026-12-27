@@ -41,7 +41,6 @@ function resolveProviderLabel(providerId: string): string {
 }
 
 const TALK_ADMIN_SCOPE = "operator.admin";
-// The tool factory runs per invocation; a shared schema keeps host schema caches warm.
 const TALK_VOICE_PARAMETERS = {
   type: "object",
   properties: {
@@ -162,8 +161,6 @@ export default definePluginEntry({
         }
 
         if (action === "set") {
-          // Persistent Talk voice changes are gateway config writes, so the
-          // mutating subcommand requires explicit admin or owner authority.
           const { senderIsOwner, gatewayClientScopes } = ctx;
           const requiresAdmin = Array.isArray(gatewayClientScopes)
             ? !gatewayClientScopes.includes(TALK_ADMIN_SCOPE)

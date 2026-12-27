@@ -1,4 +1,3 @@
-// Verifies config version handling and future-version guards.
 import { describe, expect, it } from "vitest";
 import { compareOpenClawVersions, shouldWarnOnTouchedVersion } from "./version.js";
 

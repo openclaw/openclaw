@@ -150,7 +150,6 @@ it("completes a shared-store patch inside its existing foreground writer", () =>
             skipMaintenance: true,
           });
           void nested.catch(() => {});
-          // Detect self-queueing before awaiting a child that cannot then make progress.
           const entered = await Promise.race([
             started.promise.then(() => true),
             submitted.promise.then(() => false),

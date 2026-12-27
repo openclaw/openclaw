@@ -18,7 +18,6 @@ export function setupUserMcpServerTestHooks(): void {
     }
     await context.codexAttemptRuntime.start();
     tempDir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-80814-"));
-    // Session identities survive fresh temp directories.
     resetCodexTestBindingStore();
   });
 

@@ -27,8 +27,6 @@ it.each`
 `(
   "uses the configured local reset hour $name",
   ({ timezone, now, startedAt, atHour, boundary, fresh }) => {
-    // Native Date captures the host timezone in each process; Vitest workers
-    // cannot reliably change it through a late process.env.TZ assignment.
     const output = execNodeEvalSync(
       `import { evaluateSessionFreshness } from ${JSON.stringify(new URL("./reset-policy.ts", import.meta.url).href)};
        console.log(JSON.stringify(evaluateSessionFreshness(${JSON.stringify({

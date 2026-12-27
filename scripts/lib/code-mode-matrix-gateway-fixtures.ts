@@ -400,7 +400,6 @@ export function createGatewayMatrixFixture(
     const marker = `MATRIX_PROCESS_R${repetition}_DONE`;
     return {
       ...common,
-      // The isolated test authorizes one malformed input; runtime guards remain unchanged.
       ...(task === "process-wait-recovery"
         ? {
             instructions:

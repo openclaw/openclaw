@@ -7,15 +7,10 @@ import { AgentEntrySchema } from "./zod-schema.agent-runtime.js";
 
 export { BroadcastSchema } from "./zod-schema.messages.js";
 
-/** Config map key naming one agent; agent ids normalize case-insensitively. */
 export const AgentIdKeySchema = z
   .string()
   .regex(/^[a-z0-9_][a-z0-9_-]{0,63}$/i, "Invalid agent id");
 
-/**
- * Rejects agent-keyed map keys that resolve to the same agent id (`ops` and
- * `OPS`): lookups normalize case, so one entry would silently shadow the other.
- */
 export function addDuplicateAgentIdKeyIssues(
   keys: readonly string[],
   ctx: z.RefinementCtx,
@@ -105,12 +100,6 @@ export const AgentsSchema = z
 
 const BindingMatchSchema = z.strictObject({
   channel: z.string(),
-  /**
-   * Channel account to match.
-   * - Omitted/empty: matches only the channel default account.
-   * - "*": matches every account on the channel.
-   * - Any other string: matches that specific account id.
-   */
   accountId: z.string().optional(),
   peer: z
     .strictObject({
@@ -120,18 +109,15 @@ const BindingMatchSchema = z.strictObject({
     .optional(),
   guildId: z.string().optional(),
   teamId: z.string().optional(),
-  /** Discord role IDs used for role-based routing. */
   roles: z.array(z.string()).optional(),
 });
 
 const BindingSessionSchema = z.strictObject({
-  /** Optional session scoping override for conversations matched by this binding. */
   dmScope: z.enum(["main", "per-peer", "per-channel-peer", "per-account-channel-peer"]).optional(),
   groupScope: z.enum(["main", "per-group"]).optional(),
 });
 
 const RouteBindingSchema = z.strictObject({
-  /** Missing type is interpreted as route for backward compatibility. */
   type: z.literal("route").optional(),
   agentId: z.string(),
   comment: z.string().optional(),

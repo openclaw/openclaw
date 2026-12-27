@@ -25,8 +25,6 @@ import {
 } from "./update-repair-protocol.js";
 import { createUpdateRun, finishUpdateRun, getUpdateRun } from "./update-run-ledger.js";
 
-// Manual triage retains the shared in-process loop. Load its built runtime through
-// Node's loader, as the CLI does; worker cases already use the packaged child.
 vi.mock("./update-repair-agent.runtime.js", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(import.meta.url)(
@@ -69,8 +67,6 @@ async function runRepairEnvelope(params: UpdateRepairParams): Promise<UpdateRepa
       try {
         const message = releasedUpdateRepairWorkerMessageSchema.parse(raw);
         if (message.type === "ready") {
-          // v2026.9.4 sends neither an authority object nor context.phase after
-          // activation. The candidate must still accept that shipped message.
           child.send({
             type: "start",
             runId: "released-update-run",

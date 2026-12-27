@@ -1,4 +1,3 @@
-// Launched only by ExecHostTransportProofTests in a fresh, process-isolated state root.
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import fs from "node:fs/promises";
@@ -111,7 +110,6 @@ const proxy = net.createServer({ allowHalfOpen: true }, (client) => {
   track(client);
   const upstream = net.createConnection({ path: nativeSocket, allowHalfOpen: true });
   track(upstream);
-  // pipe forwards the signed bytes unchanged and forwards the request's write EOF.
   client.pipe(upstream);
   client.once("end", () => {
     order.push("request-half-closed");
@@ -150,8 +148,6 @@ try {
   order.push("client-outcome-unknown");
   assert.equal(await fs.readFile(marker, "utf8"), "START\n");
   await fs.writeFile(release, "finish\n");
-  // Keep draining the native connection: its terminal reply proves the executor
-  // awaited ShellExecutor and reaped the child, even though the caller lost it.
   const response = JSON.parse(await withDeadline(nativeResponse.promise, 8_000)) as {
     ok: boolean;
     payload: { success: boolean; exitCode: number };
@@ -173,7 +169,6 @@ try {
 } finally {
   await fs.writeFile(release, "finish\n");
   try {
-    // Drain even after an assertion fails so the real native child is reaped.
     if (sockets.length > 0) {
       await withDeadline(nativeResponse.promise, 8_000);
     }

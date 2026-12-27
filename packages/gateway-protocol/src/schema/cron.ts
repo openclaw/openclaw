@@ -15,26 +15,19 @@ import { FailoverReasonSchema } from "./failover-reason.js";
 import { ChatHistoryActivitySchema } from "./logs-chat.js";
 import { NonEmptyString } from "./primitives.js";
 import { CyberAccessProgramSchema } from "./sessions-row.js";
-// Gateway Protocol schema module defines protocol validation shapes.
 import { stringLiteralUnion } from "./string-literal-union.js";
 
-/**
- * Cron scheduler protocol schemas.
- *
- * These contracts describe scheduled agent turns, system events, delivery
- * routing, run history, and mutable job state shared by gateway RPC clients.
- */
-
-/** Session target accepted by cron jobs. */
 const CronSessionTargetSchema = Type.Union([
   Type.Literal("main"),
   Type.Literal("isolated"),
   Type.Literal("current"),
   Type.String({ pattern: "^session:.+" }),
 ]);
-/** Legacy wake input; scheduled runs execute their ordinary payload. */
-const CronWakeModeSchema = stringLiteralUnion(["next-heartbeat", "now"]);
-/** Run status factory reused for the active field and deprecated alias metadata. */
+const CronWakeModeSchema = Type.Union([Type.Literal("next-heartbeat"), Type.Literal("now")], {
+  deprecated: true,
+  description:
+    "Deprecated. Scheduled jobs use their schedule for timing. Both values are accepted.",
+});
 function cronRunStatusSchema(options: Record<string, unknown> = {}) {
   return Type.Union([Type.Literal("ok"), Type.Literal("error"), Type.Literal("skipped")], options);
 }
@@ -135,11 +128,9 @@ function cronIdOrJobIdParams<const Fields extends Record<string, TSchema>>(extra
 
 const CronRunLogJobIdSchema = Type.String({
   minLength: 1,
-  // Prevent path traversal via separators in cron.runs id/jobId.
   pattern: "^[^/\\\\]+$",
 });
 
-/** Schedule expression for one-time, interval, or cron-expression jobs. */
 const CronScheduleSchema = Type.Union([
   closedObject({
     kind: Type.Literal("event"),
@@ -162,9 +153,6 @@ const CronScheduleSchema = Type.Union([
     staggerMs: Type.Optional(Type.Integer({ minimum: 0, maximum: MAX_DATE_TIMESTAMP_MS })),
   }),
   closedObject({
-    // Event-driven trigger: fires once when the gateway-owned watcher running
-    // `command` exits. Survives per-turn CLI teardown (runs under the gateway
-    // ProcessSupervisor, not the turn process tree).
     kind: Type.Literal("on-exit"),
     command: NonEmptyString,
     cwd: Type.Optional(NonEmptyString),
@@ -184,13 +172,11 @@ const CronScheduleSchema = Type.Union([
   }),
 ]);
 
-/** Headless condition script evaluated before a recurring cron payload runs. */
 const CronTriggerSchema = closedObject({
   script: Type.String({ minLength: 1, maxLength: 65_536 }),
   once: Type.Optional(Type.Boolean()),
 });
 
-/** Optional dynamic-cadence bounds stored with a cron job. */
 export const CronPacingSchema = Type.Object(
   {
     min: Type.Optional(NonBlankString),
@@ -233,7 +219,6 @@ const CronScriptPayloadSchema = cronScriptPayloadSchema({
   toolsAllow: Type.Array(Type.String()),
 });
 
-/** Full cron payload for new jobs. */
 const CronPayloadSchema = Type.Union([
   CronSystemEventPayloadSchema,
   CronAgentTurnPayloadSchema,
@@ -241,7 +226,6 @@ const CronPayloadSchema = Type.Union([
   CronScriptPayloadSchema,
 ]);
 
-/** Partial cron payload for job updates. */
 const CronPayloadPatchSchema = Type.Union([
   closedObject({
     kind: Type.Literal("systemEvent"),
@@ -269,7 +253,6 @@ const CronPayloadPatchSchema = Type.Union([
   }),
 ]);
 
-/** Failure alert policy for repeated cron run failures. */
 const CronFailureAlertSchema = closedObject({
   threadId: Type.Optional(Type.Union([Type.String(), Type.Number()])),
   after: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -292,7 +275,6 @@ const CronFailureAlertPatchSchema = closedObject({
   accountId: Type.Optional(Type.Union([NonEmptyString, Type.Null()])),
 });
 
-/** Delivery destination used when failure alerts need a separate target. */
 const CronFailureDestinationFields = ["channel", "to", "threadId", "accountId", "mode"] as const;
 const CronFailureDestinationSchema = closedObject(
   Type.Pick(CronFailureAlertSchema, CronFailureDestinationFields).properties,
@@ -352,14 +334,12 @@ const CronDeliveryWebhookSchema = closedObject({
   to: NonBlankString,
 });
 
-/** Delivery policy for cron run output. */
 export const CronDeliverySchema = Type.Union([
   CronDeliveryNoopSchema,
   CronDeliveryAnnounceSchema,
   CronDeliveryWebhookSchema,
 ]);
 
-/** Patch shape for cron delivery policy updates. */
 const CronDeliveryPatchSchema = closedObject({
   mode: Type.Optional(stringLiteralUnion(["none", "announce", "webhook"])),
   ...CronDeliveryPatchSharedProperties,
@@ -438,7 +418,6 @@ const CronJobRuntimeFeedbackProperties = {
   streamRestartExhausted: Type.Optional(Type.Boolean()),
 };
 
-/** Scheduler-maintained state for the latest run/delivery outcome. */
 export const CronJobStateSchema = closedObject({
   nextRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   admissionDeferred: Type.Optional(
@@ -450,11 +429,31 @@ export const CronJobStateSchema = closedObject({
     }),
   ),
   scheduleActivatedAtMs: Type.Optional(CronDateTimestampMsSchema),
-  /** The scheduler consumed the retained timed occurrence or watched command exit. */
   oneShotEnded: Type.Optional(Type.Literal(true)),
   runningAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastRunAtMs: Type.Optional(CronDateTimestampMsSchema),
   lastMeaningfulResult: Type.Optional(AutomationLastMeaningfulResultSchema),
+  review: Type.Optional(
+    closedObject({
+      reviewedAtMs: CronDateTimestampMsSchema,
+      configRevision: Type.String({ minLength: 1 }),
+      offer: Type.Optional(
+        Type.Union([
+          closedObject({
+            kind: Type.Literal("script"),
+            script: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+            tokensPerRun: Type.Optional(Type.Integer({ minimum: 1 })),
+          }),
+          closedObject({
+            kind: Type.Literal("prompt"),
+            message: Type.String({ minLength: 1 }),
+            reason: Type.String({ minLength: 1 }),
+          }),
+        ]),
+      ),
+    }),
+  ),
   lastRunStatus: Type.Optional(CronRunStatusSchema),
   lastStatus: Type.Optional(DeprecatedCronRunStatusSchema),
   lastError: Type.Optional(Type.String()),
@@ -463,10 +462,7 @@ export const CronJobStateSchema = closedObject({
   lastErrorReason: Type.Optional(FailoverReasonSchema),
   lastDurationMs: Type.Optional(Type.Integer({ minimum: 0 })),
   consecutiveErrors: Type.Optional(Type.Integer({ minimum: 0 })),
-  // Report-only schedule-computation error counter behind auto-disable;
-  // callers cannot patch this field.
   scheduleErrorCount: Type.Optional(Type.Integer({ minimum: 0 })),
-  // Report-only scheduler ownership fact; callers cannot patch this field.
   autoDisabled: Type.Optional(CronAutoDisabledSchema),
   consecutiveSkipped: Type.Optional(Type.Integer({ minimum: 0 })),
   lastDelivered: Type.Optional(Type.Boolean()),
@@ -474,11 +470,7 @@ export const CronJobStateSchema = closedObject({
   lastDeliveryError: Type.Optional(Type.String()),
   deliverySuppressionReason: Type.Optional(Type.String()),
   ...CronJobRuntimeFeedbackProperties,
-  // Internal logical-source identity used for cron.run admission fencing. It is
-  // reported for diagnostics but intentionally absent from the writable patch
-  // schema so external callers cannot spoof source ownership.
   streamSourceIdentity: Type.Optional(Type.String()),
-  /** Store-owned event-source generation; excluded from job patches. */
   sourceIdentity: Type.Optional(Type.String()),
   streamDroppedBatches: Type.Optional(Type.Integer({ minimum: 0 })),
   streamCoalescedBatches: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -492,6 +484,7 @@ const CronJobStatePatchSchema = closedObject(
     "scheduleActivatedAtMs",
     "oneShotEnded",
     "lastMeaningfulResult",
+    "review",
     "lastDiagnostics",
     "lastDiagnosticSummary",
     "scheduleErrorCount",
@@ -502,18 +495,18 @@ const CronJobStatePatchSchema = closedObject(
   ]).properties,
 );
 
-/** Persisted cron job definition returned by scheduler list/get APIs. */
-export const CronJobSchema = closedObject({
+const CronJobResultSchema = closedObject({
   id: NonEmptyString,
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
   ownerProfileId: Type.Optional(NonEmptyString),
+  canManage: Type.Optional(Type.Boolean()),
+  pendingOwnerProfileId: Type.Optional(NonEmptyString),
   owner: Type.Optional(CronOwnerSchema),
   scheduledToolPolicy: Type.Optional(CronScheduledToolPolicySchema),
   streamExecutionHost: Type.Optional(
     Type.Union([Type.Literal("gateway"), Type.Literal("sandbox")]),
   ),
-  /** Report-only details for payloads with a private storage envelope. */
   payloadSource: Type.Optional(
     Type.Union([
       closedObject({
@@ -535,9 +528,7 @@ export const CronJobSchema = closedObject({
   deleteAfterRun: Type.Optional(Type.Boolean()),
   createdAtMs: CronDateTimestampMsSchema,
   updatedAtMs: CronDateTimestampMsSchema,
-  /** Opaque Gateway-computed token for the job definition, excluding scheduler state. */
   configRevision: Type.Optional(CronConfigRevisionSchema),
-  /** Gateway-computed: the account-scoped tool cap cannot resolve its creator channel. */
   reauthorizationRequired: Type.Optional(Type.Boolean()),
   schedule: CronScheduleSchema,
   pacing: Type.Optional(CronPacingSchema),
@@ -564,7 +555,12 @@ export const CronJobSchema = closedObject({
   lastFailureNotificationDeliveryError: Type.Optional(Type.String()),
 });
 
-/** Query params for listing cron jobs with filters and pagination. */
+export const CronJobSchema = closedObject({
+  ...CronJobResultSchema.properties,
+  canAcceptTransfer: Type.Optional(Type.Boolean()),
+  transferBlockedBySuspension: Type.Optional(Type.Literal(true)),
+});
+
 export const CronListParamsSchema = closedObject({
   sessionKey: Type.Optional(NonEmptyString),
   sessionAgentId: Type.Optional(NonEmptyString),
@@ -583,13 +579,10 @@ export const CronListParamsSchema = closedObject({
   includeDeliveryPreviews: Type.Optional(Type.Boolean()),
 });
 
-/** Empty request payload for scheduler status. */
 export const CronStatusParamsSchema = closedObject({});
 
-/** Looks up a job by stable id or legacy jobId alias. */
 export const CronGetParamsSchema = cronIdOrJobIdParams({});
 
-/** Acknowledge only the observed failure, including a paused job during local migration. */
 export const CronAcknowledgeFailureParamsSchema = Type.Union([
   closedObject({ id: NonEmptyString, failedAtMs: Type.Integer({ minimum: 0 }) }),
   closedObject({ id: NonEmptyString, adopt: Type.Literal(true) }),
@@ -601,16 +594,13 @@ export const CronScratchSchema = closedObject({
   updatedAtMs: Type.Integer({ minimum: 0 }),
 });
 
-/** Reads private per-job scratch without adding it to the public job schema. */
 export const CronScratchGetParamsSchema = cronIdOrJobIdParams({});
 export const CronScratchGetResultSchema = closedObject({
   scratch: Type.Union([CronScratchSchema, Type.Null()]),
-  // Monotonic across unset/recreate; pass as expectedRevision for safe writes.
   currentRevision: Type.Integer({ minimum: 0 }),
   maxBytes: Type.Integer({ minimum: 1 }),
 });
 
-/** Compare-and-swaps or clears private per-job scratch. */
 export const CronScratchSetParamsSchema = cronIdOrJobIdParams({
   content: Type.Union([Type.String({ maxLength: 262144 }), Type.Null()]),
   expectedRevision: Type.Optional(Type.Integer({ minimum: 0 })),
@@ -627,10 +617,8 @@ export const CronScratchSetResultSchema = Type.Union([
   }),
 ]);
 
-/** Creates a scheduled job with schedule, target, payload, and delivery policy. */
 export const CronAddParamsSchema = closedObject({
   name: NonEmptyString,
-  /** Save a disabled script copy bound to the authenticated cloner's source. */
   activationPending: Type.Optional(Type.Literal(true)),
   declarationKey: Type.Optional(CronDeclarationKeySchema),
   displayName: Type.Optional(CronDisplayNameSchema),
@@ -649,35 +637,30 @@ export const CronAddParamsSchema = closedObject({
   failureAlert: Type.Optional(Type.Union([Type.Literal(false), CronFailureAlertSchema])),
 });
 
-/** Dry-run delivery route shown at create and list time without sending. */
 export const CronDeliveryPreviewSchema = closedObject({
   label: Type.String(),
   detail: Type.String(),
 });
 
-/** Successful declaration-key convergence result. */
 export const CronDeclarativeAddResultSchema = closedObject({
   created: Type.Boolean(),
   updated: Type.Optional(Type.Boolean()),
-  job: CronJobSchema,
+  job: CronJobResultSchema,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
   warning: Type.Optional(NonEmptyString),
 });
 
-/** Imperative create result: the public job plus an optional create-time preview. */
 export const CronAddJobResultSchema = closedObject({
-  ...CronJobSchema.properties,
+  ...CronJobResultSchema.properties,
   deliveryPreview: Type.Optional(CronDeliveryPreviewSchema),
   warning: Type.Optional(NonEmptyString),
 });
 
-/** Successful result from imperative create or declaration-key convergence. */
 export const CronAddResultSchema = Type.Union([
   CronAddJobResultSchema,
   CronDeclarativeAddResultSchema,
 ]);
 
-/** Mutable cron job fields accepted by update APIs. */
 const CronJobPatchSchema = closedObject({
   ownerProfileId: Type.Optional(NonEmptyString),
   name: Type.Optional(NonEmptyString),
@@ -699,38 +682,25 @@ const CronJobPatchSchema = closedObject({
   state: Type.Optional(CronJobStatePatchSchema),
 });
 
-/** Updates a cron job by id or legacy jobId alias. */
 export const CronUpdateParamsSchema = cronIdOrJobIdParams({
   patch: CronJobPatchSchema,
-  /** Rejects the patch when the current definition does not match the caller's token. */
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });
 
-/** Removes a cron job by id or legacy jobId alias. */
 export const CronRemoveParamsSchema = cronIdOrJobIdParams({
-  /** Rejects removal when the current definition differs from the caller's token. */
   expectedConfigRevision: Type.Optional(CronConfigRevisionSchema),
 });
 
-/**
- * Records the current incarnation of a key-only automation's parent conversation.
- * The conversation is the caller's signed agent-runtime session, never a parameter.
- */
 export const CronBindParamsSchema = cronIdOrJobIdParams({});
 
-/** Runs a cron job immediately, immediately if enabled, or only if due. */
 export const CronRunParamsSchema = cronIdOrJobIdParams({
   mode: Type.Optional(stringLiteralUnion(["due", "force", "if-enabled"])),
-  /** Rejects the mutation if the Gateway restarted after the caller's preflight. */
   expectedProcessInstanceId: Type.Optional(NonEmptyString),
-  /** Holds the response until the queued run records its outcome or this many ms pass. */
   waitTimeoutMs: Type.Optional(Type.Integer({ minimum: 0, maximum: 2_147_483_647 })),
 });
 
-/** Query params for cron run history. */
 export const CronRunsParamsSchema = closedObject({
   agentId: Type.Optional(NonEmptyString),
-  /** Summary pages omit diagnostics and delivery traces; full is the default. */
   view: Type.Optional(stringLiteralUnion(["full", "summary"])),
   scope: Type.Optional(stringLiteralUnion(["job", "all"])),
   id: Type.Optional(CronRunLogJobIdSchema),
@@ -748,7 +718,6 @@ export const CronRunsParamsSchema = closedObject({
   sortDir: Type.Optional(CronSortDirSchema),
 });
 
-/** One persisted cron run history entry. */
 export const CronRunLogEntrySchema = closedObject({
   result: Type.Optional(AutomationResultSchema),
   ts: Type.Integer({ minimum: 0 }),
@@ -787,7 +756,6 @@ export const CronRunLogEntrySchema = closedObject({
   jobName: Type.Optional(Type.String()),
 });
 
-/** Transcript selection is bound to one recorded cron run, never a client-selected session. */
 export const CronHistoryParamsSchema = closedObject({
   id: NonEmptyString,
   runId: Type.Optional(NonEmptyString),

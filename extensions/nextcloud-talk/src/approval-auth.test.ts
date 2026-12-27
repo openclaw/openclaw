@@ -1,4 +1,3 @@
-// Nextcloud Talk tests cover approval auth plugin behavior.
 import { describe, expect, it } from "vitest";
 import { nextcloudTalkPlugin } from "./channel.js";
 

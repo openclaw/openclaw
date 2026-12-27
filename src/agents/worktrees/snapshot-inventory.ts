@@ -46,8 +46,6 @@ const assertCurrent = () =>
 const isOwnedScratch = (entry: Buffer) => /^\.openclaw\/tmp(?:\/|$)/u.test(entry.toString("utf8"));
 
 async function listCollapsedOtherPaths(checkoutPath: string, ignored: boolean): Promise<Buffer[]> {
-  // --directory collapses whole untracked/ignored trees to one entry each, so the
-  // Git output stays bounded by top-level entries instead of every dependency file.
   return splitNullBuffer(
     await requireGitBuffer(checkoutPath, [
       "ls-files",
@@ -66,7 +64,6 @@ async function walkCollapsedPaths(
   options: { visitFile?: (entry: Buffer) => Promise<void>; skip?: ReadonlySet<string> },
 ): Promise<boolean> {
   const visitDirectory = async (relative: Buffer): Promise<boolean> => {
-    // Disposable scratch is neither snapshot content nor a user repository.
     if (isOwnedScratch(relative)) {
       return false;
     }
@@ -82,19 +79,15 @@ async function walkCollapsedPaths(
     let directoryEntries: Dirent[] | undefined;
     if (!decoded.includes("\uFFFD")) {
       try {
-        // Node's DT_UNKNOWN fallback needs a string parent for string names.
         directoryEntries = await fs.readdir(path.join(checkoutPath, decoded), {
           withFileTypes: true,
         });
       } catch (error) {
-        // A lossy DT_UNKNOWN name can fail Node's internal stat before readdir
-        // returns. Retry with raw bytes; a missing directory still fails there.
         if (!isMissingPathError(error) && !hasErrnoCode(error, "ENAMETOOLONG")) {
           throw error;
         }
       }
     }
-    // One lossy name invalidates the entire decoded listing, including siblings.
     if (directoryEntries?.some((entry) => entry.name.includes("\uFFFD"))) {
       directoryEntries = undefined;
     }
@@ -116,7 +109,6 @@ async function walkCollapsedPaths(
           };
         })
         .filter((child) => !options.skip?.has(gitPathKey(child.path)));
-      // Join every read before recursing or retaining a nested repository.
       const stats = children.some((child) => child.directory === undefined)
         ? await Promise.allSettled(
             children.map(
@@ -139,7 +131,6 @@ async function walkCollapsedPaths(
             return true;
           }
         } else {
-          // Never follow symlinks; only ordinary Git-style leaf paths enter the snapshot.
           await options.visitFile?.(child.path);
         }
       }
@@ -161,20 +152,12 @@ async function walkCollapsedPaths(
   return false;
 }
 
-/** Index entries whose flags make Git skip its worktree comparison for that path. */
 function unstattedIndexPaths(index: readonly GitIndexPath[]): Buffer[] {
   return index
     .filter((entry) => entry.assumeUnchanged || entry.skipWorktree)
     .map((entry) => entry.path);
 }
 
-/**
- * Inspect untracked and ignored paths without buffering every filename through Git.
- * Resolves true when a nested repository marker is found; ignored paths nested in
- * untracked trees stay out of the untracked visit so ignore semantics are preserved.
- * `unstattedIndexPaths` carries the index entries Git will not compare against the
- * filesystem, whose replacements only a direct stat can discover.
- */
 async function inspectOtherPaths(
   checkoutPath: string,
   options: {
@@ -185,11 +168,6 @@ async function inspectOtherPaths(
   },
 ): Promise<boolean> {
   const untracked = await listCollapsedOtherPaths(checkoutPath, false);
-  // Git omits a directory that replaced an indexed file from the collapsed listing
-  // because the index still holds that path. Git reports such entries as deleted
-  // or, for a conflict, unmerged; it deliberately skips assume-unchanged and
-  // skip-worktree entries, so those are stat-checked directly. Every candidate set stays
-  // small: worktree deletions and conflicts, plus only manually flagged paths.
   const candidates = new Map<string, Buffer>();
   for (const entry of [...options.deletedOrUnmergedPaths, ...(options.unstattedIndexPaths ?? [])]) {
     candidates.set(gitPathKey(entry), entry);
@@ -243,7 +221,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
       paths.set(key, entry);
     }
   };
-  // One read-only status supplies both snapshot changes and directory-replacement candidates.
   const status = splitNullBuffer(
     await requireGitBuffer(input.checkoutPath, [
       "-c",
@@ -267,7 +244,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     deletedOrUnmergedPaths: status
       .filter((entry) => {
         const state = entry.toString("ascii", 0, 2);
-        // DD and AA are the two unmerged states without a U status letter.
         return state[1] === "D" || state.includes("U") || state === "AA";
       })
       .map((entry) => entry.subarray(3)),
@@ -299,8 +275,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
     type: "worktree.snapshot-inventory",
     input: { tracked: index.length, untracked },
   });
-  // Status uses Git's cached index once. Hidden flags and gitlinks require the
-  // full capture path; ignored provisioned bytes retain their separate owner.
   if (
     !input.exactState &&
     status.length === 0 &&
@@ -330,9 +304,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   const headKeys = new Set(headPaths.map((entry) => gitPathKey(entry.path)));
   for (const entry of index) {
     sourcePaths.add(gitPathKey(entry.path));
-    // A directory replacing an indexed path is no blob. HEAD paths still delete
-    // cleanly against the snapshot index, but a conflicted path carries no stage 0
-    // for Git to drop by name; its untracked children arrive through the listing.
     if (
       !headKeys.has(gitPathKey(entry.path)) &&
       (await rawPathStat(checkoutPathFromGitBytes(input.checkoutPath, entry.path)))?.isDirectory()
@@ -361,7 +332,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
       add(entry);
     }
   }
-  // Index omissions are staged deletions; every remaining indexed path was already selected.
   for (const entry of headPaths) {
     if (!sourcePaths.has(gitPathKey(entry.path))) {
       add(entry.path);
@@ -376,8 +346,6 @@ async function collectSnapshotInventory(input: SnapshotInput): Promise<SnapshotI
   return { head, headPaths, paths, changed };
 }
 
-// A dirty snapshot starts from HEAD and hashes only the selected working paths.
-// Sparse and split-index policy belongs to the live checkout, not this private index.
 const snapshotIndexArgs = [
   "-c",
   "submodule.recurse=false",
@@ -420,8 +388,6 @@ async function prepareSnapshotIndex(
   let provisionedBytes = 0;
   const candidates = [...unique];
   const missing = new Set<string>();
-  // Large deletion sets need bounded filesystem batches, as cleanup inspection does.
-  // Join every read before reporting the first error or releasing snapshot custody.
   for (let offset = 0; offset < candidates.length; offset += 64) {
     const batch = candidates.slice(offset, offset + 64);
     const stats = await Promise.allSettled(
@@ -456,8 +422,6 @@ async function prepareSnapshotIndex(
     },
   });
   const paths = candidates.filter(([key]) => !provisioned.has(key)).map(([, entry]) => entry);
-  // Remove missing descendants first, then update tracked entries in place to
-  // preserve executable/symlink modes on filesystems that cannot represent them.
   const rank = (entry: Buffer) =>
     missing.has(gitPathKey(entry)) ? 0 : tracked.has(gitPathKey(entry)) ? 1 : 2;
   paths.sort(
@@ -605,8 +569,6 @@ export async function snapshotWorktree(
           await requireGitBuffer(input.checkoutPath, ["ls-tree", "-r", "-z", tree]),
         );
     assertNoProvisionedTreePaths(treePaths, input.provisionedPaths);
-    // Cached trees can bypass write-tree's object checks even in a dirty snapshot.
-    // Verify before publication; buffer replies because the complete batch is already supplied.
     const objects = await requireGitBuffer(
       input.checkoutPath,
       ["cat-file", "--buffer", "--batch-check=%(objectname) %(objecttype)"],
@@ -649,8 +611,6 @@ export async function snapshotWorktree(
     );
   }
   await assertHeadCurrent();
-  // Verify this checkout's HEAD inside publication, after shared-ref admission.
-  // A commit made while the queue waits must preserve the checkout for retry.
   await requireGit(input.checkoutPath, ["update-ref", "--stdin", "-z"], {
     input: Buffer.from(
       `start\0verify HEAD\0${inventory.head}\0${input.exactState ? `verify refs/heads/${input.exactState.branch}\0${input.exactState.expected.branchHead}\0` : ""}update ${snapshotRef}\0${commit}\0\0${input.exactState ? "" : `delete refs/openclaw/snapshots/${clean ? "" : "clean-v1/"}${input.worktreeId}\0\0`}prepare\0commit\0`,

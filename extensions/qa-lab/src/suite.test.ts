@@ -100,6 +100,7 @@ describe("qa suite", () => {
         return { process: "confirmed-stopped", errors: [] };
       },
       disposeAgentHarnesses: step("agent harnesses"),
+      captureProviderArtifacts: step("provider artifacts"),
       stopProvider: step("provider", providerFailure),
       finishLab: step("lab"),
     });
@@ -110,6 +111,7 @@ describe("qa suite", () => {
       "gateway",
       "transport after gateway",
       "agent harnesses",
+      "provider artifacts",
       "provider",
       "lab",
     ]);
@@ -411,7 +413,6 @@ describe("Gateway heap snapshot checkpoints", () => {
         if (outcome === "failed") {
           throw new Error("Gateway exited during snapshot serialization");
         }
-        // Node's signal handler closes the snapshot before its JS thread can answer an RPC.
         await fs.appendFile(snapshotPath, '{"complete":true}}');
         return { ok: true };
       },

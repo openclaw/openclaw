@@ -57,8 +57,9 @@ export function emit(
   state: TestState,
   runId: string,
   event: Omit<ChatEventPayload, "sessionKey" | "runId">,
+  eventSeq?: number,
 ) {
-  handleChatGatewayEvent(state, { sessionKey: "main", runId, ...event });
+  handleChatGatewayEvent(state, { sessionKey: "main", runId, ...event }, eventSeq);
 }
 export function delayed(history: ChatHistoryResult) {
   const response = createDeferred<ChatHistoryResult>();

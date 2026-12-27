@@ -42,11 +42,10 @@ const handler = createAcpElicitationHandler({
   agentId: "main",
   runId: "run-1",
   delivery: {
-    deliver: vi.fn(async (_kind, payload) => {
+    onBlockReply: vi.fn(async (payload) => {
       if (payload.text) {
         delivered.push(payload.text);
       }
-      return true;
     }),
   },
   isActive: () => true,

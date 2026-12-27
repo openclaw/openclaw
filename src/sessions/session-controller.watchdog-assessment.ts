@@ -4,7 +4,6 @@ import type {
 } from "./session-controller.turn-status.types.js";
 
 const ASSESSMENT_MS = 10_000;
-// Identity-compared views; the watchdog passes its attempt and attached backend handle.
 type AssessedAttempt = { isCurrent(): boolean };
 export type WatchdogAssessmentBackend = { readonly turnStatus?: ReplyBackendTurnStatus };
 type Owner = {
@@ -25,7 +24,6 @@ type Assessment = {
   result?: ReplyBackendTurnAssessment & { durationMs: number };
 };
 
-/** One private slot owned and timed by the operation watchdog, never by a plugin or registry. */
 export function createWatchdogAssessment(readOwner: () => Owner, onSettled: () => void) {
   let slot: Assessment | undefined;
   const hostCurrent = (target: Assessment) => {
@@ -51,7 +49,6 @@ export function createWatchdogAssessment(readOwner: () => Owner, onSettled: () =
       return false;
     }
   };
-  // Obsolete native evidence consumes this host episode; it cannot veto ordinary recovery.
   const qualify = (
     target: Assessment,
     result: ReplyBackendTurnAssessment,
@@ -127,7 +124,6 @@ export function createWatchdogAssessment(readOwner: () => Owner, onSettled: () =
         deadlineAtMs: Math.min(at + ASSESSMENT_MS, executionDeadlineAtMs ?? Infinity),
         controller: new AbortController(),
       };
-      // Publish the wait before any external capture or assessment can reenter tick.
       slot = target;
       try {
         target.captured = status.capture();

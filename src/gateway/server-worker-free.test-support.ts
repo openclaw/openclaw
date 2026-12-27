@@ -15,7 +15,6 @@ const workerGuard = vi.hoisted(() => {
   };
 });
 
-// Inert metadata avoids compiling worker bundles; actual launches still fail.
 vi.mock("../infra/runtime-process-entrypoints.js", () => {
   const unusedWorker = {
     currentModuleUrl: "file:///openclaw-worker-free-test/entry.js",

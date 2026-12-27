@@ -3,11 +3,9 @@ import { createColdLoadFrameProbe } from "./control-ui-cold-load-probe-init.ts";
 import type * as ProbeInit from "./control-ui-cold-load-probe-init.ts";
 
 export function createColdLoadProbeInitScript(input: ProbeInit.ColdLoadProbeInput): string {
-  // Serialized closures share the Node transform's function-name helper.
   return `;(() => { const __name = (target) => target; (${installColdLoadProbes.toString()})(${JSON.stringify(input)}, ${createColdLoadFrameProbe.toString()}, ${createColdLoadEventStream.toString()}); })();`;
 }
 
-/** Serialized after the mock Gateway, before application modules execute. */
 function installColdLoadProbes(
   input: ProbeInit.ColdLoadProbeInput,
   createFrameProbe: typeof ProbeInit.createColdLoadFrameProbe,
@@ -120,7 +118,6 @@ function installColdLoadProbes(
       chatRequests.set(id, {
         tag: record.host.localName,
         producer: key,
-        // Null includes callbacks queued before live instrumentation; never infer their caller.
         frameOriginId: frameProbe.currentOriginId(),
       });
       record.pendingRequests.set(id, key);
@@ -186,7 +183,6 @@ function installColdLoadProbes(
         "openclawRenderLifecycleTestHook",
       );
       previousChatHook = Reflect.get(globalThis, "openclawRenderLifecycleTestHook");
-      // The existing pane adapter exposes an accessor; preserve its callback while tapping it.
       Object.defineProperty(globalThis, "openclawRenderLifecycleTestHook", {
         configurable: true,
         writable: true,
@@ -317,11 +313,9 @@ function installColdLoadProbes(
       if (window.WeakMap === RegistrationWeakMap) {
         window.WeakMap = OriginalWeakMap;
       }
-      // Existing maps inherit the native setter once registration capture is finished.
       Reflect.deleteProperty(RegistrationWeakMap.prototype, "set");
     },
   };
-  // The init script precedes application modules, including their host→owner maps.
   if (input.ownerProbes !== false || input.sidebarCounters) {
     window.WeakMap = RegistrationWeakMap;
   }
@@ -355,10 +349,8 @@ function installColdLoadProbes(
   });
   window.WebSocket = new Proxy(Original, {
     construct(target, args) {
-      // The mock constructor returns its routed socket rather than its own instance.
       const socket: WebSocket = Reflect.construct(target, args);
       const socketId = ++nextSocketId;
-      // A closed transport cannot answer; count its attempts without blocking settlement.
       socket.addEventListener(
         "close",
         (event) => {
@@ -396,8 +388,6 @@ function installColdLoadProbes(
         eventDeliveries.shift();
         next.deliver();
         if (eventDeliveries[0]?.ready) {
-          // A late timer may have made later events ready first. Keep wire order
-          // without dispatching their message handlers in the same browser task.
           eventDeliveryScheduled = true;
           window.setTimeout(deliverNextEvent, 0);
         }
@@ -427,7 +417,6 @@ function installColdLoadProbes(
         const frame = JSON.parse(event.data);
         const responseBytes = new TextEncoder().encode(event.data).length;
         const liveEvent = eventStream.emitting;
-        // A single wire delivers one message task at a time, including concurrent RPC replies.
         nextFrameAt = Math.max(performance.now() + input.latencyMs, nextFrameAt + input.frameGapMs);
         const queuedRequest = pending.get(frame.id);
         if (input.omitHelloSelfPresence && queuedRequest?.method === "connect") {
@@ -457,10 +446,8 @@ function installColdLoadProbes(
                   : query?.spawnedBy
                     ? "children"
                     : undefined;
-        // Per-method delay models a queued RPC without holding unrelated replies.
         const deliverAt = Math.max(
           nextFrameAt,
-          // Delay the challenge so initialConnectSent still means the request left.
           frame.type === "event" && frame.event === "connect.challenge"
             ? (input.connectNotBeforeMs ?? 0)
             : 0,
@@ -471,7 +458,6 @@ function installColdLoadProbes(
                   0)
             : 0,
         );
-        // Retain headers only: enough to distinguish skipped and reordered wire events.
         const eventHeader =
           frame.type === "event" && eventHeaders.length < 512
             ? {
@@ -548,8 +534,6 @@ function installColdLoadProbes(
         window.setTimeout(
           () => {
             if (input.downloadKbps) {
-              // Reserve the wire only once the reply is ready, so server delay
-              // cannot hold unrelated replies behind it.
               nextWireAt =
                 Math.max(performance.now(), nextWireAt) + (responseBytes * 8) / input.downloadKbps;
               window.setTimeout(deliverReady, Math.max(0, nextWireAt - performance.now()));

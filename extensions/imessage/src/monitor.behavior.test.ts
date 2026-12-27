@@ -1,4 +1,3 @@
-// Real-timer helpers with no module mocks or file-wide hooks share one graph safely.
 import "./monitor.gating.test-support.js";
 import "./monitor.shutdown.unhandled-rejection.test-support.js";
 import "./monitor/catchup.test-support.js";

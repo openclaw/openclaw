@@ -15,6 +15,7 @@ export function readSessionTranscriptHistoryEventPage(
     allowOversizedFirst?: boolean;
     readOnly?: boolean;
     recentAtHead?: TranscriptRecentReadLimits;
+    omitDisplayPositions?: boolean;
   } & TranscriptReadWindowOptions,
 ): SessionTranscriptMessageEventPage {
   return withCurrentProjectionSnapshot(

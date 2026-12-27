@@ -1,4 +1,3 @@
-// Guards which configured transport routes may replace a catalog model's native route.
 import { describe, expect, it } from "vitest";
 import { makeEmptyPluginMetadataOwners } from "../../plugins/plugin-metadata-empty.test-support.js";
 import type { PluginMetadataSnapshotOwnerMaps } from "../../plugins/plugin-metadata-snapshot.types.js";

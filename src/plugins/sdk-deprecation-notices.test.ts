@@ -32,7 +32,12 @@ it("presents recorded members, replacement hints, and their approved final compa
 });
 
 it("keeps the earliest announced retirement visible alongside undated APIs", () => {
-  recordPluginSdkDeprecationUsage("notice-mixed", "older", "older", "current");
+  const pending = "openclaw/plugin-sdk/agent-runtime";
+  recordPluginSdkDeprecatedImport("notice-mixed", pending);
+  const [notice] = buildPluginSdkDeprecationNotices("notice-mixed");
+  expect(notice).not.toHaveProperty("removalDate");
+  expect(notice?.apis).toMatchObject([{ id: pending }]);
+  expect(notice?.apis[0]).not.toHaveProperty("removeAfter");
   recordPluginSdkDeprecationUsage("notice-mixed", "later", "later", "current", "2027-03-31");
   recordPluginSdkDeprecationUsage("notice-mixed", "sooner", "sooner", "current", "2026-12-31");
   expect(buildPluginSdkDeprecationNotices("notice-mixed")).toMatchObject([
@@ -52,7 +57,7 @@ it("uses registry metadata only for deprecated subpaths and does not invent an u
     {
       code: "deprecated-sdk-api",
       severity: "info",
-      message: "Uses older OpenClaw APIs. It keeps working for now; check for a plugin update.",
+      message: "Uses older OpenClaw APIs. Check for a plugin update.",
       migrationGuideUrl: "https://docs.openclaw.ai/plugins/sdk-migration/how-to-migrate",
       apis: [
         {

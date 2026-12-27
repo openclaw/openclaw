@@ -34,7 +34,6 @@ export async function loadSourceRuntimePreparation(root: string) {
   throw new Error(`Installed runtime staging is unavailable: ${stagingFile}`);
 }
 
-/** Inspect without publishing while the caller retains checkout artifact ownership. */
 export async function inspectOwnedSourceUpdateArtifacts(
   root: string,
   assertCurrent: () => void = () => {},
@@ -48,7 +47,6 @@ export async function inspectOwnedSourceUpdateArtifacts(
   return !prepared?.changed;
 }
 
-/** Published drivers already expose the installed checkout through this cache path. */
 export async function preflightInstalledSourceArtifacts(env: NodeJS.ProcessEnv) {
   const cacheRoot = env.BUILD_ALL_CACHE_ROOT?.trim();
   if (

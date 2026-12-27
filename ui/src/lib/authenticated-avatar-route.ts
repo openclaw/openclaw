@@ -16,7 +16,6 @@ type AvatarRouteEntry = {
   unavailable: boolean;
 };
 
-/** Bound protected avatar fetches so a stalled Gateway route cannot pin UI state forever. */
 const AUTHENTICATED_AVATAR_FETCH_TIMEOUT_MS = 30_000;
 const AUTHENTICATED_AVATAR_MAX_RETRY_AFTER_MS = 30_000;
 const AUTHENTICATED_AVATAR_MAX_RETRIES = 3;
@@ -26,9 +25,6 @@ function retryAfterMs(response: Response): number | undefined {
   if (response.status !== 503) {
     return undefined;
   }
-  // Gateway-owned avatar routes use the delta-seconds form. Reject absent,
-  // malformed, immediate, or long-lived hints so one response cannot create an
-  // unbounded polling or retention loop in the shared loader.
   const value = response.headers?.get("retry-after")?.trim();
   if (!value || !/^\d+$/.test(value)) {
     return undefined;
@@ -65,8 +61,6 @@ function releaseEntry(key: string, owner: symbol) {
   if (entry.consumers.size > 0 || entry.releaseTimer !== undefined) {
     return;
   }
-  // A view can replace one route consumer with another in a later microtask. Finalize
-  // unowned routes on the next task so the shared request survives that DOM handoff.
   entry.releaseTimer = setTimeout(() => {
     entry.releaseTimer = undefined;
     if (sharedAvatarRoutes.get(key) !== entry || entry.consumers.size > 0) {
@@ -84,8 +78,6 @@ async function fetchAvatarRoute(
   entry: AvatarRouteEntry,
   gatewayContext = false,
 ) {
-  // Only the current response can retain an unavailable entry. A failed retry
-  // must not inherit the preceding 503 and strand a still-retryable route.
   entry.unavailable = false;
   const timeout = setTimeout(() => entry.controller.abort(), AUTHENTICATED_AVATAR_FETCH_TIMEOUT_MS);
   let blobUrl: string | null = null;
@@ -103,15 +95,12 @@ async function fetchAvatarRoute(
     if (response.ok) {
       blobUrl = URL.createObjectURL(await response.blob());
     } else {
-      // The final rejected body is never read, including cached misses. Release
-      // it without letting stalled cleanup block fallback.
       void response.body?.cancel().catch(() => undefined);
       notFound = response.status === 404;
       entry.unavailable = retryUnavailable && response.status === 503;
       retryDelayMs = entry.unavailable ? retryAfterMs(response) : undefined;
     }
   } catch {
-    // A missing image leaves the owning view's existing text/mascot fallback visible.
   } finally {
     clearTimeout(timeout);
   }
@@ -129,8 +118,6 @@ async function fetchAvatarRoute(
     if (entry.unavailable && entry.consumers.size > 0) {
       if (retryDelayMs !== undefined && entry.retryAttempts < AUTHENTICATED_AVATAR_MAX_RETRIES) {
         entry.retryAttempts += 1;
-        // The budget belongs to this persistent shared entry. Keeping an
-        // exhausted miss prevents view rerenders from minting a new poll loop.
         entry.retryTimer = setTimeout(() => {
           entry.retryTimer = undefined;
           if (sharedAvatarRoutes.get(key) !== entry || entry.consumers.size === 0) {
@@ -140,11 +127,8 @@ async function fetchAvatarRoute(
           void fetchAvatarRoute(key, url, authTokens, retryUnavailable, entry, gatewayContext);
         }, retryDelayMs);
       }
-      // A render is not evidence that Gateway preparation changed. Keep the
-      // fallback until auth recovery, a new route/credential, or final release.
       return;
     }
-    // Avatar misses stay retryable because a later identity publication may make the route valid.
     deleteEntry(key, entry);
     return;
   }
@@ -155,10 +139,6 @@ async function fetchAvatarRoute(
   }
 }
 
-/**
- * Resolves protected same-origin avatar routes to one browser-local blob shared by all views.
- * The owning view releases its reference on credential change or disconnect.
- */
 export class AuthenticatedAvatarRouteLoader {
   private readonly owner = Symbol("authenticated-avatar-route-owner");
   private keys = new Set<string>();
@@ -232,17 +212,11 @@ export class AuthenticatedAvatarRouteLoader {
     }
   }
 
-  /**
-   * `authTokens` are ordered credential candidates. A lifecycle-owned `cacheScope`
-   * allows recovery after a genuine connection change, never an ordinary render.
-   */
   resolve(url: string, authTokens: readonly string[] = [], cacheScope = ""): string | null {
     const gatewayContext = this.options.gatewayContext === true;
     if (!url.startsWith("/")) {
       return gatewayContext ? null : url;
     }
-    // A view can finish a queued render after disconnect. That render must not
-    // reacquire a released route and keep an orphaned request or retry alive.
     if (!this.connected) {
       return null;
     }

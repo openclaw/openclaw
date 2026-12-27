@@ -85,7 +85,6 @@ it.each([true, false])("gates concurrent spawns on startup health (%s)", async (
       }
       expect(ensureSession).not.toHaveBeenCalled();
       await expect(admit("failed-steady-state")).rejects.toMatchObject(unavailable);
-      // Doctor bypasses the admission health guard so operators can recover the backend.
       await getAcpRuntimeBackend("acpx")!.runtime.doctor!();
       await expect(admit("recovered")).resolves.toMatchObject({ backend: "acpx" });
       expect(probe).toHaveBeenCalledTimes(2);

@@ -1,4 +1,3 @@
-// Covers scope requirements for node pairing approvals.
 import { describe, expect, it } from "vitest";
 import {
   NODE_BROWSER_PROXY_COMMANDS,

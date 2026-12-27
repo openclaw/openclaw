@@ -7,7 +7,6 @@ import { normalizeMessage } from "./message-normalizer.ts";
 
 const displayMarkdownCache = new WeakMap<NormalizedMessage, string>();
 
-/** Keep internal oversized-history markers out of every user-visible text surface. */
 export function resolveMessageDisplayMarkdown(
   message: unknown,
   normalizedMessage: NormalizedMessage,
@@ -29,14 +28,12 @@ export function resolveMessageDisplayMarkdown(
   return result;
 }
 
-// Options and action handlers outlive a render; keep this preparation separate from them.
 export function prepareChatMessageRender(message: unknown) {
   const normalizedMessage = normalizeMessage(message);
   const displayMarkdown = resolveMessageDisplayMarkdown(message, normalizedMessage);
   const record = asNullableRecord(message);
   const metadata = asNullableRecord(record?.["__openclaw"]);
   let humanMentions: ReturnType<typeof readHumanMentions>;
-  // Gateway-authored assistant rows may carry the same selections as human input.
   if ((record?.role === "user" || record?.role === "assistant") && metadata?.humanMentions) {
     const source =
       typeof record.content === "string"
@@ -49,7 +46,6 @@ export function prepareChatMessageRender(message: unknown) {
               })
               .join("\n")
           : null;
-    // Selections belong to submitted bytes, not a stripped envelope or display cap.
     if (source === displayMarkdown) {
       humanMentions = readHumanMentions(displayMarkdown, metadata.humanMentions);
     }

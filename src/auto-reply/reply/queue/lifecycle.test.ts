@@ -80,7 +80,7 @@ it.each(["abandonment", "publication failure", "adoption"] as const)(
     } else {
       run.messageId = "source-1";
       queue.enqueue(run);
-      clearFollowupQueue(queue.key, run.controllerInput!.mailbox);
+      clearFollowupQueue(queue.key, "reset", run.controllerInput!.mailbox);
       await release.entered;
     }
     expect(onSettled).toHaveBeenCalledTimes(phase === "publication failure" ? 1 : 0);

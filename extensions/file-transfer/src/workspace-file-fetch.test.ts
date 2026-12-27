@@ -26,7 +26,6 @@ function fixture(
         if (Buffer.from(message).toString() !== "start") {
           return;
         }
-        // Match native delivery: send completes before asynchronous receiver completion.
         void Promise.resolve()
           .then(async () => {
             if (!receiver) {

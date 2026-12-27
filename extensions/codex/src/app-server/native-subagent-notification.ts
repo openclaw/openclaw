@@ -12,8 +12,6 @@ export const NATIVE_SUBAGENT_NOTIFICATION_METHODS = new Set([
   "item/reasoning/summaryTextDelta",
   "item/started",
   "item/completed",
-  // App-server exposes no typed terminal subagent result. Keep this one raw
-  // boundary until its protocol provides the child's terminal status and text.
   "rawResponseItem/completed",
 ]);
 const CODEX_SUBAGENT_NOTIFICATION_START = "<subagent_notification>";
@@ -29,7 +27,6 @@ export type CodexNativeSubagentCompletion = CodexNativeSubagentCompletionDetails
   childThreadId: string;
 };
 
-/** Completion parsed from a notification payload before agent-path matching resolves the thread. */
 type CodexNativeSubagentNotificationCompletion = CodexNativeSubagentCompletionDetails & {
   agentPath: string;
 };
@@ -37,7 +34,7 @@ type CodexNativeSubagentNotificationCompletion = CodexNativeSubagentCompletionDe
 export type CodexNativeSubagentNotification = {
   threadId?: string;
   completions: CodexNativeSubagentNotificationCompletion[];
-  receipts: Array<{ id: string; agentPath: string; result?: string }>;
+  receipts: Array<{ id: string; agentPath: string; result?: string; statusResult?: string }>;
 };
 
 function extractCodexNativeSubagentCompletions(
@@ -57,8 +54,6 @@ function extractCodexNativeSubagentCompletions(
   ) {
     return [];
   }
-  // Codex classifies each contextual fragment separately. Adjacent user text
-  // cannot borrow the native fragment's classification or forge its receipt.
   return content.flatMap((entry, index) => {
     if (
       kinds[index] !== "multi_agent.subagent_notification" ||
@@ -93,7 +88,6 @@ function extractCodexNativeSubagentCompletions(
   });
 }
 
-/** Parse external native completion and receipt evidence once for all monitor owners. */
 export function readCodexNativeSubagentNotification(
   notification: CodexServerNotification,
 ): CodexNativeSubagentNotification {
@@ -104,15 +98,14 @@ export function readCodexNativeSubagentNotification(
       ? extractCodexNativeSubagentCompletions(item)
       : [];
   const receipts: CodexNativeSubagentNotification["receipts"] = [];
-  const addReceipt = (agentPath: string, result?: string) => {
+  const addReceipt = (agentPath: string, result?: string, statusResult?: string) => {
     receipts.push({
       id: `${notification.method}:${readString(item, "id") ?? JSON.stringify(item)}:${agentPath}`,
       agentPath,
       result,
+      ...(statusResult !== undefined ? { statusResult } : {}),
     });
   };
-  // V1 wait returns these exact terminal states to the foreground parent.
-  // The wait tool finishing alone says nothing about a still-running child.
   if (
     notification.method === "item/completed" &&
     item?.type === "collabAgentToolCall" &&
@@ -129,7 +122,17 @@ export function readCodexNativeSubagentNotification(
         isJsonObject(state) &&
         ["completed", "errored", "shutdown", "notFound"].includes(readString(state, "status") ?? "")
       ) {
-        addReceipt(threadId, readString(state, "message"));
+        const message = readString(state, "message");
+        const status = state.status;
+        const nativeStatus =
+          status === "completed"
+            ? { completed: null }
+            : status === "notFound"
+              ? "not_found"
+              : status;
+        const statusResult =
+          message === undefined ? readCompletionStatus(nativeStatus)?.result : undefined;
+        addReceipt(threadId, message, statusResult);
       }
     }
   } else if (
@@ -143,7 +146,6 @@ export function readCodexNativeSubagentNotification(
       const part = content[0];
       const text =
         isJsonObject(part) && part.type === "input_text" ? readString(part, "text") : undefined;
-      // Native endpoints classify the envelope; quoted user text is not a receipt.
       if (
         text?.startsWith(
           `Message Type: FINAL_ANSWER\nTask name: ${recipient}\nSender: ${author}\nPayload:\n`,

@@ -20,7 +20,6 @@ const KNOWN_ERRORS = new Map([
 ]);
 type Fact = Record<string, string | number | boolean | null>;
 
-/** Passive, content-free observations; absence is never proof of a scheduler decision. */
 export function createActivitySummaryDiagnostics(startedAt: number) {
   const key = randomBytes(32);
   const records: Fact[] = [];
@@ -110,8 +109,6 @@ export function createActivitySummaryDiagnostics(startedAt: number) {
         : isRecord(value.error) && typeof value.error.message === "string"
           ? value.error.message
           : undefined;
-    // Error messages can contain paths, credentials, or provider content. Only exact
-    // owner literals and a per-capture fingerprint cross this retention boundary.
     append({
       source: "log",
       message: value.message,
@@ -139,8 +136,6 @@ export function createActivitySummaryDiagnostics(startedAt: number) {
       }
       const seq = nonNegativeInteger(event.seq);
       if (event.event === "sessions.changed") {
-        // Per-connection presentation replaces the nested row after the producer
-        // snapshot. An absent nested recap must not revive an older top-level one.
         const row = isRecord(payload.session) ? payload.session : payload;
         observeSummary(
           {
@@ -194,7 +189,6 @@ export function createActivitySummaryDiagnostics(startedAt: number) {
         state = { decoder: new StringDecoder("utf8"), pending: "", discarding: false };
         streams.set(stream, state);
       }
-      // Discard an oversized line through its newline, never parse a clipped suffix.
       const text = state.decoder.write(chunk);
       let offset = 0;
       while (offset < text.length) {

@@ -29,7 +29,6 @@ function discordAvatarUrl(owner: "avatars" | "icons", id: string, hash: string):
   return `https://cdn.discordapp.com/${owner}/${id}/${hash}.png?size=128`;
 }
 
-/** Dispatcher-lifetime resolver for eventually available Discord conversation images. */
 export function createDiscordAvatarResolver() {
   const saved = new Map<string, string>();
   const pending = new Set<string>();

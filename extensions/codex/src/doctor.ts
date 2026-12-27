@@ -132,7 +132,6 @@ function createCodexManagedAppServerHealthCheck(
 export function registerCodexManagedAppServerDoctorChecks(
   host: CodexManagedDoctorRegistrationHost,
 ): void {
-  // Lookup and registration must use the same host registry across artifact loaders.
   if (host.getHealthCheck(CODEX_MANAGED_APP_SERVER_CHECK_ID)) {
     return;
   }

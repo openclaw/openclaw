@@ -55,7 +55,6 @@ it("settles detached dispatch after its parent plugin scope closes and cleanup t
     vi.mocked(context.removeChatRun).mockImplementation(throwing(cleanupError));
     const originalAdmission = chatAdmission.admitChatSend;
     let admission: chatAdmission.AdmittedChatSend | undefined;
-    // Admission is already awaited; leave detached dispatch completion unspied.
     using observeAdmission = vi.spyOn(chatAdmission, "admitChatSend");
     observeAdmission.mockImplementation(async (params) => {
       const result = await originalAdmission(params);
@@ -70,7 +69,6 @@ it("settles detached dispatch after its parent plugin scope closes and cleanup t
     using rejectDispatch = vi.spyOn(dispatch, "dispatchInboundMessageWithProjectedDispatcher");
     rejectDispatch.mockImplementation(async () => {
       await parentReleased.promise;
-      // Registry adoption enumerates plugin-owned names after workspace preparation.
       expect([...new Set(names)]).toEqual(["child_tool"]);
       throw new SubagentRegistryMutationRejectedError("Replacement subagent cohort changed");
     });

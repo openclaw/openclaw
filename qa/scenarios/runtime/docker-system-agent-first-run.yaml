@@ -19,7 +19,7 @@ scenario:
   docsRefs:
     - docs/install/docker.md
     - docs/cli/setup.md
-    - docs/help/testing.md
+    - contributing/help/testing.md
   codeRefs:
     - scripts/e2e/system-agent-first-run-docker.sh
     - test/e2e/qa-lab/runtime/system-agent-first-run-docker-client.ts

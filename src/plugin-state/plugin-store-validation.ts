@@ -1,6 +1,5 @@
-// Shared validation for plugin-owned keyed JSON and blob stores.
 const MAX_PLUGIN_STORE_NAMESPACE_BYTES = 128;
-const MAX_PLUGIN_STORE_KEY_BYTES = 512;
+export const MAX_PLUGIN_STORE_KEY_BYTES = 512;
 const MAX_PLUGIN_STORE_JSON_BYTES = 65_536;
 const MAX_PLUGIN_STORE_JSON_DEPTH = 64;
 
@@ -176,7 +175,6 @@ export function serializePluginStoreJson(params: {
         return;
       }
 
-      // Source-plugin realms have their own Object.prototype; class and custom prototypes stay invalid.
       const prototype = Object.getPrototypeOf(objectValue);
       const constructor =
         prototype && Object.getOwnPropertyDescriptor(prototype, "constructor")?.value;

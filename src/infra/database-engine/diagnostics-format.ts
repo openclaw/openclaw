@@ -1,6 +1,5 @@
 import type { DatabaseStoreDiagnostic } from "./diagnostics.js";
 
-/** The text view preserves unknowns and the same per-store facts exposed by JSON. */
 export function formatDatabaseStoreDiagnostic(store: DatabaseStoreDiagnostic): string {
   const { configured, schema } = store;
   const local = store.observed === "sqlite";

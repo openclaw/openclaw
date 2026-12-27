@@ -108,7 +108,6 @@ it("keeps embedded completion pending until its incognito pause fences the next 
           runtimeId: "codex",
         },
       });
-      // This is the production capture path, with no CLI-specific context binding.
       const captured = captureAgentRunTerminalPersistence(runId).writeContext;
       if (!captured) {
         throw new Error("Embedded terminal persistence was not retained");
@@ -272,7 +271,6 @@ it("records an incognito pause in actor state without SQL and rejects stale fact
           sessionId: target.sessionId,
           lifecycleGeneration,
           ts: variant === "old-event" ? (fact?.capturedAtMs ?? 0) - 1 : Date.now(),
-          // A refusal fact is trusted runtime state; event payload alone cannot author it.
           data: {
             phase: "end",
             stopReason: "error",

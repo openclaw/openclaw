@@ -20,7 +20,6 @@ type OpenAICompatibleChoice = Omit<
   "delta" | "message"
 > & {
   delta?: OpenAICompatibleDelta;
-  // Some OpenAI-compatible endpoints deliver a full message instead of delta.
   message?: OpenAICompatibleDelta;
 };
 type OpenAICompatibleChatCompletionChunk = Omit<
@@ -437,17 +436,14 @@ describe("OpenAI-compatible completions params", () => {
       messages: [{ role: "user", content: "hi", timestamp: 1 }],
     });
     const messages = capturedMessages as Array<{ role: string; content: unknown }>;
-    // The stable prefix must not fork; tool schemas are serialized after it.
     expect(messages[0]).toEqual({
       role: "system",
       content: "Stable prefix\nDynamic suffix",
     });
-    // Only the non-behavioral tail rides behind the tools on the user turn.
     expect(messages[1]).toEqual({
       role: "user",
       content: "hi\n\nRuntime facts",
     });
-    // The internal marker must never reach the provider.
     expect(JSON.stringify(messages)).not.toContain("OPENCLAW_CACHE_BOUNDARY");
   });
 
@@ -456,8 +452,6 @@ describe("OpenAI-compatible completions params", () => {
     "~anthropic/claude-haiku-latest",
     "openrouter/~anthropic/claude-haiku-latest",
   ])("preserves the stable cache breakpoint for OpenRouter model %s", async (id) => {
-    // This route preserves the cache boundary for its breakpoint and relocates
-    // nothing, so the relocatable marker must not survive into the payload.
     const { messages: capturedMessages } = await capturePayload(
       {
         ...createModel(32_000),
@@ -474,7 +468,6 @@ describe("OpenAI-compatible completions params", () => {
     const serialized = JSON.stringify(messages);
     expect(serialized).not.toContain("OPENCLAW_CACHE_BOUNDARY");
     expect(serialized).not.toContain("OPENCLAW-RELOCATABLE-BOUNDARY");
-    // Opening turns checkpoint both the stable prefix and shared guidance without relocating facts.
     expect(messages[0]).toEqual({
       role: "system",
       content: [
@@ -494,7 +487,6 @@ describe("OpenAI-compatible completions params", () => {
         },
       ],
     });
-    // The user turn carries the conversation breakpoint and nothing relocated.
     expect(messages[1]).toEqual({
       role: "user",
       content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
@@ -527,7 +519,6 @@ describe("OpenAI-compatible completions params", () => {
     const carrierMsg = messages.find((m) =>
       JSON.stringify(m.content).includes("volatile current-turn metadata"),
     );
-    // The stable user turn carries the cache breakpoint; the trailing carrier does not.
     expect(JSON.stringify(stableMsg)).toContain("cache_control");
     expect(JSON.stringify(carrierMsg)).not.toContain("cache_control");
   });
@@ -667,6 +658,39 @@ describe("openai-completions stop-reason tool-call guard", () => {
     expect(eventTypes.filter((type) => type === "thinking_end")).toHaveLength(1);
   });
 
+  const signature = "opaque-signature";
+  it.each([
+    ["openai", { extra_content: { google: { thought_signature: signature } } }],
+    ["google", { provider_specific_fields: { thought_signature: signature } }],
+    ["openai", { thought_signature: '{"opaque":"signed"}' }],
+    ["openai", { function: { thought_signature: "opaque" } }],
+  ] as const)("replays the streamed signature field on %s: %j", async (provider, fields) => {
+    const route = { ...createModel(8192), provider };
+    const call = {
+      index: 0,
+      id: "call_1",
+      type: "function" as const,
+      ...fields,
+      function: { name: "lookup", arguments: "{}", ...("function" in fields && fields.function) },
+    };
+    mockChunksRef.chunks = [deltaChunk({ tool_calls: [call] }), makeFinishChunk("tool_calls")];
+
+    const tools = [{ name: "lookup", description: "Lookup", parameters: { type: "object" } }];
+    const assistant = await request(route, { ...context, tools }).result();
+    const { messages } = await capturePayload(route, {
+      tools,
+      messages: [
+        ...context.messages,
+        assistant,
+        makeTextToolResult("call_1", "lookup", "ok", false, 3),
+      ],
+    });
+    const { index: _, ...expected } = call;
+    expect(messages).toContainEqual(
+      expect.objectContaining({ role: "assistant", tool_calls: [expected] }),
+    );
+  });
+
   it("attaches encrypted reasoning details to the matching streamed tool call", async () => {
     const detail = { type: "reasoning.encrypted", id: "call_1", data: "encrypted" };
     mockChunksRef.chunks = [
@@ -732,8 +756,6 @@ describe("openai-completions stop-reason tool-call guard", () => {
     expect(toolCalls).toHaveLength(1);
   });
 
-  // Direct mode preserves the first call identity. Nonempty name snapshots replace
-  // earlier fragments only when the continuation does not explicitly conflict with it.
   it.each([
     ["same-id fragment", "call_name", "get_", "call_name", "weather", "weather", false],
     ["index-only continuation", "call_A", "first", undefined, "second", "second", true],

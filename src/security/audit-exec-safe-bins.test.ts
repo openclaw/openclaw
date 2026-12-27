@@ -38,6 +38,27 @@ describe("security audit exec safe-bin findings", () => {
     );
   });
 
+  it("warns about custom profiles without a positional limit in both scopes", async () => {
+    const finding = await findWarning(
+      "safe_bin_profiles_unbounded",
+      { safeBins: ["cat"], safeBinProfiles: { cat: {} } },
+      { safeBinProfiles: { cat: { minPositional: 0, deniedFlags: ["-n"] } } },
+    );
+    expect(finding).toBeDefined();
+    expect(finding?.detail).toContain("tools.exec.safeBinProfiles.cat");
+    expect(finding?.detail).toContain("agents.entries.ops.tools.exec.safeBinProfiles.cat");
+    expect(finding?.remediation).toContain("maxPositional: 0");
+  });
+
+  it("does not warn about built-in defaults or explicit positional limits", async () => {
+    expect(
+      await findWarning("safe_bin_profiles_unbounded", {
+        safeBins: ["head", "cat", "myfilter"],
+        safeBinProfiles: { cat: { maxPositional: 0 }, myfilter: { maxPositional: 2 } },
+      }),
+    ).toBeUndefined();
+  });
+
   it("evaluates safeBinTrustedDirs risk findings", async () => {
     const riskyGlobalTrustedDirs =
       process.platform === "win32"

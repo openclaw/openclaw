@@ -31,6 +31,7 @@ import {
 import { queryBuzzRelaySnapshot } from "./relay-subscription.js";
 import {
   BUZZ_REPLAY_DISPATCH_MAX_PENDING,
+  createBuzzDroppedEventRecovery,
   createBuzzReplayDispatchQueue,
   resolveBuzzRoomHistoryLimit,
 } from "./replay-dispatch.js";
@@ -343,8 +344,6 @@ export async function startBuzzBus(options: {
       typeof agentContent.channel_add_policy !== "string" ||
       !CHANNEL_ADD_POLICIES.has(agentContent.channel_add_policy)
     ) {
-      // OpenClaw accepts messages only from configured Bot-role rooms, so allowing
-      // room admins to add this public identity does not expand Gateway ingress.
       agentContent.channel_add_policy = DEFAULT_CHANNEL_ADD_POLICY;
       agentProfileChanged = true;
     }
@@ -365,7 +364,6 @@ export async function startBuzzBus(options: {
       return undefined;
     }
     for (const event of events) {
-      // A previous publish acknowledgement can arrive after this account stopped.
       signal.throwIfAborted();
       await relay.publish(event);
     }
@@ -373,6 +371,10 @@ export async function startBuzzBus(options: {
     return lastEvent.id;
   }
   let membershipTracker: Awaited<ReturnType<typeof createBuzzRoomMembershipTracker>> | undefined;
+  const droppedEvents = createBuzzDroppedEventRecovery({
+    recover: async (channelId, range) => await membershipTracker?.recoverHistory(channelId, range),
+    signal,
+  });
   const threadRoots = new Map<string, { channelId: string; isBotOwned: boolean }>();
   const rememberThreadRoot = (event: Event) => {
     const root = parseBuzzMessageEvent(event);
@@ -472,14 +474,12 @@ export async function startBuzzBus(options: {
     close: async () => {
       lifecycleAbort.abort(new Error("Buzz bus closed"));
       presenceScheduler.beginClose();
-      // Abort this generation's agent turns before draining stale work.
       await dispatchQueue.close();
       directoryRelay?.close();
       replayGuard.clearMemory();
       threadRoots.clear();
       relay.close();
       await membershipTracker?.close();
-      // Relay close rejects pending publishes; join their continuations afterward.
       await Promise.all([presenceScheduler.stop(), profileTask]);
     },
   };
@@ -539,8 +539,6 @@ export async function startBuzzBus(options: {
               if (!message || !isMember(message.channelId, event.pubkey)) {
                 return;
               }
-              // Admit only room members to bounded workers; claim replay dedupe inside
-              // each worker so queued history cannot create unbounded in-flight state.
               const admission = (reservation ?? dispatchQueue).enqueue(async () => {
                 await replayGuard.processGuarded(event, async () => {
                   const assertCurrent = () => {
@@ -549,8 +547,6 @@ export async function startBuzzBus(options: {
                       throw new Error("Buzz sender is no longer a room member");
                     }
                   };
-                  // Queue waits and dedupe claims can outlive signed membership changes.
-                  // Throw rather than commit a cancelled message as successfully processed.
                   assertCurrent();
                   await options.onMessage(message, bus, signal, assertCurrent);
                 });
@@ -566,12 +562,7 @@ export async function startBuzzBus(options: {
                 );
                 return;
               }
-              void dispatchQueue.close();
-              reportFatalError(
-                new Error(
-                  `Buzz inbound replay exceeded the ${BUZZ_REPLAY_DISPATCH_MAX_PENDING}-message pending limit`,
-                ),
-              );
+              droppedEvents.record(message.channelId, event.created_at);
             },
             onFatalError: reportFatalError,
             onMembershipsChanged: (memberships) => {
@@ -595,6 +586,7 @@ export async function startBuzzBus(options: {
         : undefined;
     directory.replaceMemberships(membershipTracker?.memberships() ?? new Map());
     directoryRelay.replaceProfilePublicKeys(directory.profilePublicKeys());
+    droppedEvents.start();
     void membershipTracker?.catchUpHistory();
     let presenceErrorReported = false;
     presenceScheduler.schedule({
@@ -623,7 +615,6 @@ export async function startBuzzBus(options: {
             error instanceof Error
               ? error
               : new Error("Buzz presence heartbeat failed", { cause: error });
-          // nostr-tools rejects an unacknowledged publish without closing its socket.
           if (failure.message === "publish timed out") {
             reportFatalError(failure);
           } else if (!presenceErrorReported) {

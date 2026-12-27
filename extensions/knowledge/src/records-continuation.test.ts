@@ -20,8 +20,6 @@ it("registered inventory follows every returned offset through a large filtered 
       },
     },
   });
-  // Physical fictional records exercise native storage and the registered input
-  // validator; the smaller budget tests deliberately exercise the vault directly.
   const directory = path.join(f.root, "private", "projects");
   await mkdir(directory, { recursive: true });
   const ids = Array.from(
@@ -61,7 +59,6 @@ it("registered inventory follows every returned offset through a large filtered 
   const control = await call({ query: "Unrelated control", limit: 50 });
   expect(control.records.map((r) => r.id)).toEqual(["project_unrelated"]);
   expect(control.total).toBe(1);
-  // Agent listings name a next offset only while more remain.
   expect(control.nextOffset).toBeUndefined();
   const seen: string[] = [];
   let offset: number | undefined = 0;

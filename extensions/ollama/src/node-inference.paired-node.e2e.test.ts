@@ -11,7 +11,6 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { createOllamaNodeHostCommands } from "./node-inference.js";
 
 const STARTUP_TIMEOUT_MS = 60_000;
-// Reserve ten seconds each for readiness, inference, and cleanup.
 const PHASE_TIMEOUT_MS = 10_000;
 const NODE_DISPLAY_NAME = "paired-ollama-e2e";
 const NODE_MODEL = "node-local:latest";
@@ -111,7 +110,6 @@ async function runInference(nodeOllama: FakeOllama, gatewayOllama: FakeOllama) {
       stream.on("data", appendLog);
     }
     gateway.once("error", (error) => appendLog(error.message));
-    // An authenticated hello proves readiness more strongly than /healthz.
     let readinessDeadline = performance.now() + STARTUP_TIMEOUT_MS;
     async function connect(
       role: "operator" | "node",
@@ -208,7 +206,6 @@ async function runInference(nodeOllama: FakeOllama, gatewayOllama: FakeOllama) {
       if ((error as { details?: { code?: string } }).details?.code !== "PAIRING_REQUIRED") {
         throw error;
       }
-      // Approve the isolated device's real role upgrade, not a synthetic bypass.
       await approvePending();
       node = await connect("node", onEvent);
     }
@@ -298,7 +295,6 @@ async function runInference(nodeOllama: FakeOllama, gatewayOllama: FakeOllama) {
     );
     if (gateway) {
       await stopChildProcess(gateway, 2_000).catch(async (error: unknown) => {
-        // Join state work before restoring selectors if the child retains its files.
         await state.restoreEnv();
         throw error;
       });

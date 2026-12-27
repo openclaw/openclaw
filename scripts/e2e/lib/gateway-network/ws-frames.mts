@@ -1,4 +1,3 @@
-// WebSocket frame helpers for gateway network E2E fixtures.
 import { formatCloseValue } from "../websocket-open.mjs";
 
 type FrameSocket = {

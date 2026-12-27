@@ -3,14 +3,8 @@ import { fnv1aUtf16 } from "../../../../src/shared/fnv1a.js";
 import { Icon } from "../../components/solid/icon.tsx";
 
 const ARTWORK_REVEAL_BUDGET_MS = 500;
-// Fixed decorative inks measured against the catalog and detail tiles in both schemes.
 const CATALOG_AVATAR_INKS = ["#b0635b", "#896da4", "#458378", "#9c6f3e", "#63805c", "#6078aa"];
 
-/**
- * Fetch and decode artwork before its cards render, so icons paint with the card
- * text instead of arriving a few hundred milliseconds later. The wait is bounded:
- * slow or failed artwork reveals the cards and loads in place as before.
- */
 export async function preloadTemplateArtwork(urls: readonly string[]): Promise<void> {
   if (urls.length === 0) {
     return;
@@ -20,7 +14,6 @@ export async function preloadTemplateArtwork(urls: readonly string[]): Promise<v
     Promise.all(
       urls.map((src) => {
         const image = new Image();
-        // Same request mode as <TemplateArtwork>, so its <img> reuses this response.
         image.crossOrigin = "anonymous";
         image.referrerPolicy = "no-referrer";
         image.src = src;
@@ -34,9 +27,6 @@ export async function preloadTemplateArtwork(urls: readonly string[]): Promise<v
   clearTimeout(budget);
 }
 
-// Artwork the catalog is showing right now, by source. An Add reuses it as the new agent's
-// first avatar, so nothing is fetched or awaited between the click and the chat. An image
-// stays here for as long as its card is mounted, however many others load after it.
 const AVATAR_PIXELS = 128;
 const mountedArtwork = new Map<string, Set<HTMLImageElement>>();
 
@@ -51,11 +41,6 @@ function retainMountedArtwork(src: string, image: HTMLImageElement): () => void 
   };
 }
 
-/**
- * A Template's catalog image as a small inline PNG, when the catalog has shown it.
- * Agent avatars render only same-origin or inline image data, never a registry URL,
- * so the decoded pixels are what the chat chrome can show before the agent exists.
- */
 export function templateArtworkAvatar(src: string | undefined): string | undefined {
   const image = [...((src && mountedArtwork.get(src)) || [])].find(
     (candidate) => candidate.complete && candidate.naturalWidth > 0,
@@ -85,7 +70,6 @@ export function templateArtworkAvatar(src: string | undefined): string | undefin
     );
     return canvas.toDataURL("image/png");
   } catch {
-    // An image that cannot be read back keeps the generated avatar.
     return undefined;
   }
 }
@@ -107,7 +91,6 @@ function TemplateArtworkFallback(props: { packageName?: string }) {
   );
 }
 
-/** The catalog passes its canonical package name; other surfaces keep their inherited ink. */
 export function TemplateArtwork(props: { src?: string; packageName?: string }) {
   return (
     <Show
@@ -118,7 +101,6 @@ export function TemplateArtwork(props: { src?: string; packageName?: string }) {
       {(src) => {
         const [failed, setFailed] = createSignal(false);
         let image: HTMLImageElement | undefined;
-        // Offered to an Add for exactly as long as this artwork is mounted.
         onSettled(() => (image ? retainMountedArtwork(src, image) : undefined));
         return (
           <Show

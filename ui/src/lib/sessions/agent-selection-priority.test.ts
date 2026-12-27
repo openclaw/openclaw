@@ -7,6 +7,7 @@ import { createAgentSelectionCapability } from "../../app/agent-selection.ts";
 import { makeBootRoster } from "../../app/bootstrap.test-support.ts";
 import { createConnectionBootstrapCoordinator } from "../../app/connection-bootstrap.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
+import { sessionRequest } from "./hydration-family.test-support.ts";
 import { createSessionCapability } from "./index.ts";
 import { createGatewayHarness, sessionsResult } from "./session-capability.test-support.ts";
 
@@ -20,20 +21,19 @@ it.each([false, true])(
     const reads: string[] = [];
     const result = (agentId: string) =>
       sessionsResult([{ key: `agent:${agentId}:main`, kind: "direct", updatedAt: 1 }], 1);
-    const client = createTestGatewayClient(async (method, params) => {
-      if (method === "sessions.subscribe") {
-        return { subscribed: true };
-      }
-      if (method !== "sessions.list") {
-        throw new Error(`Unexpected request: ${method}`);
-      }
-      const agentId = requireRecord(params, "sessions.list params").agentId;
-      if (typeof agentId !== "string") {
-        throw new Error("Session query has no agent owner");
-      }
-      reads.push(agentId);
-      return agentId === "writer" && obsoletePending ? pendingWriter.promise : result(agentId);
-    });
+    const client = createTestGatewayClient(
+      sessionRequest({
+        "sessions.subscribe": () => ({ subscribed: true }),
+        "sessions.list": (params) => {
+          const agentId = requireRecord(params, "sessions.list params").agentId;
+          if (typeof agentId !== "string") {
+            throw new Error("Session query has no agent owner");
+          }
+          reads.push(agentId);
+          return agentId === "writer" && obsoletePending ? pendingWriter.promise : result(agentId);
+        },
+      }),
+    );
     const { gateway, publish } = createGatewayHarness(client);
     const selection = createAgentSelectionCapability(
       { ...gateway, connection: { gatewayUrl: "ws://gateway.example.test" } },
@@ -55,9 +55,7 @@ it.each([false, true])(
     try {
       publish(true);
       await vi.advanceTimersByTimeAsync(0);
-      // Automatic connection hydration retains the selected-history priority.
       expect(reads).toEqual([]);
-      // Initial route binding changes agent ownership but keeps automatic lists queued.
       selection.set("writer", { background: true });
       await vi.advanceTimersByTimeAsync(0);
       expect(reads).toEqual([]);

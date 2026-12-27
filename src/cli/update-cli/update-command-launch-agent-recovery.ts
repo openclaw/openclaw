@@ -48,6 +48,7 @@ export async function recoverInstalledLaunchAgentAfterUpdate(params: {
     params.onGatewayStartAttempted?.();
     recovered = await recoverInstalledLaunchAgent({
       result: "restarted",
+      repairMissingNode: false,
       env: state.env,
       deadline: params.deadline,
     });

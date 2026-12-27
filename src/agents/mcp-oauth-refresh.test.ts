@@ -22,6 +22,7 @@ const ROTATED_TOKENS = {
   refresh_token: "secret-token",
   token_type: "Bearer",
   expires_in: 3600,
+  issuer: "https://auth.example.test",
 };
 const IDENTITY = operatorMcpOAuthIdentity("Remote Docs", "https://mcp.example.com/mcp");
 
@@ -78,7 +79,6 @@ describe("MCP OAuth provider", () => {
         );
 
       await withMcpOAuthTestLease(IDENTITY.storeKey, async () => {
-        // The real held lease fails immediately if a fresh-token request tries to acquire it.
         const acquire = leaseAcquisition.acquireOpenClawStateLease;
         using acquisition = vi
           .spyOn(leaseAcquisition, "acquireOpenClawStateLease")

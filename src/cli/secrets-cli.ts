@@ -20,6 +20,24 @@ class SecretsPlanFileNotFoundError extends Error {}
 
 const SECRETS_PLAN_MAX_BYTES = 16 * 1024 * 1024;
 
+function printWarnings(
+  warnings: readonly string[],
+  json?: boolean,
+  alreadyShown: readonly string[] = [],
+): void {
+  for (const warning of new Set(warnings)) {
+    if (!json && alreadyShown.includes(warning)) {
+      continue;
+    }
+    const message = terminalText`- warning: ${warning}`;
+    if (json) {
+      defaultRuntime.error(message);
+    } else {
+      defaultRuntime.log(message);
+    }
+  }
+}
+
 function serializePlanFile(plan: SecretsApplyPlan, pathname: string): string {
   const raw = `${JSON.stringify(plan, null, 2)}\n`;
   if (Buffer.byteLength(raw, "utf8") > SECRETS_PLAN_MAX_BYTES) {
@@ -31,14 +49,12 @@ function serializePlanFile(plan: SecretsApplyPlan, pathname: string): string {
 }
 
 async function readPlanFile(pathname: string): Promise<SecretsApplyPlan> {
-  // Apply consumes a generated plan shape, not arbitrary JSON.
   const [fsModule, { readFileDescriptorBounded }, { isSecretsApplyPlan }] = await Promise.all([
     import("node:fs"),
     import("../infra/boundary-file-read.js"),
     import("../secrets/plan.js"),
   ]);
   const fsConstants = fsModule.constants as typeof fsModule.constants & { O_NONBLOCK?: number };
-  // Non-blocking open lets descriptor stat reject special files without a FIFO stalling first.
   const openFlags = fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0);
   const file = await fsModule.promises.open(pathname, openFlags).catch((err: unknown) => {
     if (hasErrnoCode(err, "ENOENT")) {
@@ -72,7 +88,7 @@ async function readPlanFile(pathname: string): Promise<SecretsApplyPlan> {
   }
   if (!isSecretsApplyPlan(parsed)) {
     throw new Error(
-      `Invalid secrets plan file: ${pathname}. Generate a fresh plan with ${formatCliCommand("openclaw secrets configure --plan-out <path>")}.`,
+      `Invalid secrets plan file: ${pathname}. Scrub settings must be booleans inside plan.options. Generate a fresh plan with ${formatCliCommand("openclaw secrets configure --plan-out <path>")}.`,
     );
   }
   return parsed;
@@ -241,11 +257,7 @@ export function registerSecretsCli(program: Command): void {
               defaultRuntime.log(
                 `Preflight: changed=${configured.preflight.changed}, files=${configured.preflight.changedFiles.length}, warnings=${configured.preflight.warningCount}.`,
               );
-              if (configured.preflight.warningCount > 0) {
-                for (const warning of new Set(configured.preflight.warnings)) {
-                  defaultRuntime.log(terminalText`- warning: ${warning}`);
-                }
-              }
+              printWarnings(configured.preflight.warnings);
               if (
                 !configured.preflight.checks.resolvabilityComplete &&
                 configured.preflight.skippedExecRefs > 0
@@ -275,7 +287,6 @@ export function registerSecretsCli(program: Command): void {
               }
             }
             if (shouldApply) {
-              // Interactive apply needs the same one-way migration warning as --apply.
               if (!opts.yes && !opts.json) {
                 const { confirm } = await import("@clack/prompts");
                 const confirmed = await confirm({
@@ -293,13 +304,10 @@ export function registerSecretsCli(program: Command): void {
                 plan: configured.plan,
                 write: true,
                 allowExec: Boolean(opts.allowExec),
+                onWarnings: (warnings) =>
+                  printWarnings(warnings, opts.json, configured.preflight.warnings),
               });
               if (!opts.json) {
-                for (const warning of new Set(result.warnings)) {
-                  if (!configured.preflight.warnings.includes(warning)) {
-                    defaultRuntime.log(terminalText`- warning: ${warning}`);
-                  }
-                }
                 defaultRuntime.log(
                   result.changed
                     ? `Secrets applied. Updated ${result.changedFiles.length} file(s).`
@@ -343,11 +351,10 @@ export function registerSecretsCli(program: Command): void {
               plan,
               write: !opts.dryRun,
               allowExec: Boolean(opts.allowExec),
+              onWarnings: (warnings) => printWarnings(warnings, opts.json),
             });
           },
           (err) => {
-            // The missing-plan wrapper already carries a user-facing message. Keep its
-            // ENOENT cause available to diagnostics without rendering the raw filesystem error.
             const message =
               err instanceof SecretsPlanFileNotFoundError ? err.message : formatErrorMessage(err);
             defaultRuntime.error(
@@ -361,10 +368,8 @@ export function registerSecretsCli(program: Command): void {
         if (opts.json) {
           return;
         }
-        for (const warning of new Set(result.warnings)) {
-          defaultRuntime.log(terminalText`- warning: ${warning}`);
-        }
         if (opts.dryRun) {
+          printWarnings(result.warnings);
           defaultRuntime.log(
             result.changed
               ? `Secrets apply dry run: ${result.changedFiles.length} file(s) would change.`

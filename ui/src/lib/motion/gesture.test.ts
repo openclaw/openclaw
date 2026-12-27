@@ -3,7 +3,6 @@ import { createVelocityTracker, projectDistance, rubberBand } from "./gesture.ts
 
 describe("gesture physics", () => {
   it("projects momentum with the scroll-view deceleration rate", () => {
-    // WWDC18: (v / 1000) · rate / (1 − rate) with rate 0.998 → ≈ 0.5 s of travel.
     expect(projectDistance(1000)).toBeCloseTo(499, 0);
     expect(projectDistance(-400)).toBeCloseTo(-199.6, 1);
     expect(projectDistance(0)).toBe(0);

@@ -3,12 +3,14 @@ import {
   isChannelPartialDeliveryError,
 } from "openclaw/plugin-sdk/channel-inbound";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
+import { setReplyPayloadMetadata } from "openclaw/plugin-sdk/reply-payload-testing";
 import { logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { loadWebMedia } from "openclaw/plugin-sdk/web-media";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAcceptedWhatsAppSendResult } from "../inbound/send-result.test-helper.js";
 import { createTestWebInboundMessage } from "../inbound/test-message.test-helper.js";
 import type { AdmittedWebInboundMessage } from "../inbound/types.js";
+import { imageMarkdownDeliveryCases } from "../markdown-image.test-support.js";
 import { cacheInboundMessageMeta } from "../quoted-message.js";
 import { withWhatsAppSocketOperationTimeout } from "../socket-timing.js";
 import { whatsappOutboundLog } from "./loggers.js";
@@ -16,6 +18,7 @@ import { whatsappOutboundLog } from "./loggers.js";
 const hoisted = vi.hoisted(() => ({
   recordChannelActivity: vi.fn(),
   transcodeAudioBufferToOpus: vi.fn(),
+  resolveFfmpegBin: vi.fn(() => "/usr/bin/ffmpeg"),
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-activity-runtime", async (importOriginal) => ({
@@ -26,6 +29,7 @@ vi.mock("openclaw/plugin-sdk/channel-activity-runtime", async (importOriginal) =
 vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-runtime")>()),
   transcodeAudioBufferToOpus: hoisted.transcodeAudioBufferToOpus,
+  resolveFfmpegBin: hoisted.resolveFfmpegBin,
 }));
 
 vi.mock("openclaw/plugin-sdk/runtime-env", async (importOriginal) => ({
@@ -166,6 +170,21 @@ describe("deliverWebReply", () => {
   });
   beforeEach(() => vi.clearAllMocks());
 
+  it.each(imageMarkdownDeliveryCases)(
+    "delivers $name with an accepted receipt",
+    async ({ text, expected }) => {
+      const { msg, params } = createDelivery({ text }, { textLimit: 4000 });
+
+      const result = await deliverWebReply(params);
+
+      expect(msg.platform.reply).toHaveBeenCalledExactlyOnceWith(expected, undefined);
+      expect(msg.platform.sendMedia).not.toHaveBeenCalled();
+      expect(loadWebMedia).not.toHaveBeenCalled();
+      expect(result.providerAccepted).toBe(true);
+      expect(result.receipt.platformMessageIds).toEqual(["reply-sent-1"]);
+    },
+  );
+
   it.each([false, true])(
     "keeps delivered text and media captions out of diagnostics (media=%s)",
     async (hasMedia) => {
@@ -294,8 +313,11 @@ describe("deliverWebReply", () => {
     expect(msg.platform.reply).toHaveBeenCalled();
   });
 
-  it("keeps quote threading on media and trailing text chunks for a threaded reply", async () => {
+  it("keeps an explicit target on media and trailing text in first mode", async () => {
     const { msg, params } = createImageDelivery("captiontrail", { textLimit: 7 }, "reply-2");
+    msg.admission.account.replyToMode = "first";
+    params.transport = createWhatsAppReplyTransportContext(msg);
+    setReplyPayloadMetadata(params.replyResult, { replyToIdExplicit: true });
     cacheInboundMessageMeta("work", "15551234567@s.whatsapp.net", "reply-2", {
       participant: "111@s.whatsapp.net",
       body: "quoted media body",
@@ -320,6 +342,29 @@ describe("deliverWebReply", () => {
     }
   });
 
+  it.each(["first", "batched"] as const)(
+    "quotes only the image when %s-mode delivery splits its caption",
+    async (mode) => {
+      const { msg, params } = createImageDelivery(
+        "caption1234567tail",
+        { textLimit: 7 },
+        "reply-2",
+      );
+      params.transport.replyToMode = mode;
+      cacheInboundMessageMeta("work", msg.platform.chatJid, "reply-2", {
+        body: "original message",
+      });
+
+      await deliverWebReply(params);
+
+      expect(expectMedia(msg, { caption: "caption" }).options?.quoted?.key.id).toBe("reply-2");
+      expect(vi.mocked(msg.platform.reply).mock.calls).toEqual([
+        ["1234567", undefined],
+        ["tail", undefined],
+      ]);
+    },
+  );
+
   it("still attempts later media after the first media fails", async () => {
     const { msg, params } = createDelivery({
       text: "caption",
@@ -336,7 +381,7 @@ describe("deliverWebReply", () => {
       expect(outboundError).toHaveBeenCalled();
       expect(JSON.stringify(outboundError.mock.calls)).not.toContain(errorDetail);
       expect(replyLogger.warn).toHaveBeenCalledWith(
-        { to: "+10000000000" },
+        { to: "+10000000000", step: "uploading" },
         "failed to send web media reply",
       );
       expect(JSON.stringify(replyLogger.warn.mock.calls)).not.toContain(errorDetail);
@@ -359,6 +404,27 @@ describe("deliverWebReply", () => {
     expect(msg.platform.reply).toHaveBeenCalledTimes(1);
     expect(replyText(msg)).toContain("⚠️ Media failed");
     expect(replyText(msg)).not.toContain(errorDetail);
+  });
+
+  it("logs the missing ffmpeg install hint when a voice note cannot be converted", async () => {
+    const { msg, params } = createDelivery({ text: "cap", mediaUrl: "http://example.com/a.mp3" });
+    mockLoadedMedia("mp3", "audio/mpeg", "audio", "private-name.mp3");
+    hoisted.transcodeAudioBufferToOpus.mockRejectedValueOnce(new Error("spawn failed"));
+    const missing = "ffmpeg not found in trusted system directories. Install it via brew.";
+    hoisted.resolveFfmpegBin.mockImplementationOnce(() => {
+      throw new Error(missing);
+    });
+    const outboundError = vi.spyOn(whatsappOutboundLog, "error").mockImplementation(() => {});
+    try {
+      await deliverWebReply(params);
+      expect(outboundError).toHaveBeenCalledWith(
+        `Failed sending web media to +10000000000 while preparing: ${missing}`,
+      );
+      expect(JSON.stringify(outboundError.mock.calls)).not.toContain("private-name");
+    } finally {
+      outboundError.mockRestore();
+    }
+    expect(replyText(msg)).toBe("cap\n⚠️ Media failed.");
   });
 
   it.each(["ogg", "mp3", "pdf"] as const)("delivers native %s with safe metadata", async (ext) => {

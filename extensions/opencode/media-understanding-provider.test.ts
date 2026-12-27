@@ -1,44 +1,44 @@
 import { registerProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({
-  describeImageWithModelPayloadTransform:
+const mocks = vi.hoisted(() => {
+  const transform = () =>
     vi.fn<
       (request: unknown, onPayload: (payload: unknown) => unknown) => Promise<{ text: string }>
-    >(),
-}));
+    >();
+  return { describeImage: transform(), describeImages: transform() };
+});
 
-vi.mock("openclaw/plugin-sdk/media-understanding", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("openclaw/plugin-sdk/media-understanding")>()),
-  describeImageWithModelPayloadTransform: mocks.describeImageWithModelPayloadTransform,
+vi.mock("openclaw/plugin-sdk/provider-http", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/provider-http")>()),
+  describeImageWithModelPayloadTransform: mocks.describeImage,
+  describeImagesWithModelPayloadTransform: mocks.describeImages,
 }));
 
 import plugin from "./index.js";
 
-beforeEach(() => {
-  mocks.describeImageWithModelPayloadTransform.mockReset();
-});
-
-async function applyImagePayloadTransform(payload: Record<string, unknown>): Promise<void> {
-  mocks.describeImageWithModelPayloadTransform.mockImplementationOnce(
-    async (_request, onPayload) => {
+describe.each(["describeImage", "describeImages"] as const)("opencode %s", (method) => {
+  beforeEach(() => {
+    mocks[method].mockReset();
+  });
+  async function applyImagePayloadTransform(payload: Record<string, unknown>): Promise<void> {
+    mocks[method].mockImplementationOnce(async (_request, onPayload) => {
       await onPayload(payload);
       return { text: "ok" };
-    },
-  );
-  const { mediaProviders } = await registerProviderPlugin({
-    plugin,
-    id: "opencode",
-    name: "OpenCode Zen Provider",
-  });
-  const mediaProvider = mediaProviders.find((provider) => provider.id === "opencode");
-  if (!mediaProvider) {
-    throw new Error("OpenCode media understanding provider registration missing");
+    });
+    const { mediaProviders } = await registerProviderPlugin({
+      plugin,
+      id: "opencode",
+      name: "OpenCode Zen Provider",
+    });
+    const mediaProvider = mediaProviders.find((provider) => provider.id === "opencode");
+    if (!mediaProvider) {
+      throw new Error("OpenCode media understanding provider registration missing");
+    }
+    await mediaProvider[method]?.({} as never);
+    expect(mocks[method]).toHaveBeenCalledOnce();
   }
-  await mediaProvider.describeImage?.({} as never);
-}
 
-describe("opencode media understanding provider", () => {
   it.each(["none", { effort: "none" }])(
     "strips disabled Responses reasoning %j",
     async (reasoning) => {

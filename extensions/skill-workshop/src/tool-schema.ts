@@ -1,5 +1,3 @@
-// Static tool-schema descriptors for skill_workshop, split from the runtime
-// execution path so schema/action assertions never pay runtime import cost.
 import { stringEnum } from "openclaw/plugin-sdk/channel-actions";
 import { Type } from "typebox";
 

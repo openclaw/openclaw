@@ -1,0 +1,19 @@
+[package]
+name = "loader-ml-dsa"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "bridge.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+libcrux-ml-dsa = { version = "=0.0.13", default-features = false, features = ["mldsa87"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

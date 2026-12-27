@@ -6,7 +6,14 @@ import UIKit
 /// provider without a shipped mark gets a neutral glyph, never a made-up logo.
 struct ChatProviderMark: View {
     let providerID: String
-    @ScaledMetric(relativeTo: .body) private var size: CGFloat = 20
+    @ScaledMetric private var size: CGFloat
+    private let picker: Bool
+
+    init(providerID: String, size: CGFloat = 20, picker: Bool = false) {
+        self.providerID = providerID
+        self._size = ScaledMetric(wrappedValue: size, relativeTo: .body)
+        self.picker = picker
+    }
 
     var body: some View {
         Group {
@@ -15,7 +22,8 @@ struct ChatProviderMark: View {
                     .renderingMode(.template)
                     .resizable()
                     .scaledToFit()
-                    .foregroundStyle(ChatProviderMarks.tint(for: self.providerID) ?? Color.primary)
+                    .foregroundStyle(self.picker && asset == "ProviderIcon-codex" ? Color
+                        .primary : (ChatProviderMarks.tint(for: self.providerID) ?? Color.primary))
             } else {
                 Image(systemName: "cube")
                     .resizable()
@@ -32,7 +40,7 @@ struct ChatProviderMark: View {
 
 /// Provider id to mark, from the Control UI's table (ui/src/components/provider-icon-data.ts). The app
 /// ships the same SVGs as `ProviderIcon-<name>` template images.
-enum ChatProviderMarks {
+public enum ChatProviderMarks {
     private static let names: Set<String> = [
         "abacus", "abliteration", "alibaba", "amp", "antigravity", "arcee", "augment", "baseten", "bedrock",
         "byteplus", "cerebras", "chutes", "claude", "clawrouter", "cloudflare", "codebuff", "codex", "cohere",
@@ -63,7 +71,8 @@ enum ChatProviderMarks {
         "gemini": Color(red: 66 / 255, green: 133 / 255, blue: 244 / 255),
     ]
 
-    static func iconName(for providerID: String) -> String? {
+    /// The mark a provider ID resolves to. Two IDs with the same mark are the same provider to the person reading.
+    public static func iconName(for providerID: String) -> String? {
         let normalized = providerID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let icon = self.aliases[normalized] ?? normalized
         if self.names.contains(icon) {
@@ -75,7 +84,8 @@ enum ChatProviderMarks {
         return nil
     }
 
-    static func assetName(for providerID: String) -> String? {
+    /// Public so app screens outside the chat can draw the same marks in their own ink.
+    public static func assetName(for providerID: String) -> String? {
         guard let icon = self.iconName(for: providerID) else { return nil }
         let asset = "ProviderIcon-\(icon)"
         // Package previews and tests run without the app's asset catalog.
@@ -84,6 +94,19 @@ enum ChatProviderMarks {
 
     static func tint(for providerID: String) -> Color? {
         self.iconName(for: providerID).flatMap { self.tints[$0] }
+    }
+
+    static func tabImage(for providerID: String) -> UIImage? {
+        guard let asset = self.assetName(for: providerID), let mark = UIImage(named: asset) else { return nil }
+        let side: CGFloat = 20
+        let scale = side / max(mark.size.width, mark.size.height)
+        let size = CGSize(width: mark.size.width * scale, height: mark.size.height * scale)
+        let image = UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in
+            mark.withRenderingMode(.alwaysTemplate).draw(in: CGRect(
+                x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+        }.withRenderingMode(.alwaysTemplate)
+        guard asset != "ProviderIcon-codex", let tint = self.tint(for: providerID) else { return image }
+        return image.withTintColor(UIColor(tint), renderingMode: .alwaysOriginal)
     }
 }
 #endif

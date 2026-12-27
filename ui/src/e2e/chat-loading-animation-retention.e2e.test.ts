@@ -63,7 +63,6 @@ suite.define(() => {
         playState: "running",
       });
       await page.evaluate(() => {
-        // An idle animation has no pending playback activity retaining its wrapper.
         const animation = new Animation(null, document.timeline);
         animation.id = "retire-before-resolution";
         Reflect.set(window, "retiringAnimation", animation);
@@ -117,7 +116,6 @@ suite.define(() => {
             animation.cancel();
             Reflect.deleteProperty(window, "retiringAnimation");
           });
-          // Collect the owned transient once, then observe its native retirement.
           await send("Heap.gc");
           await retirement.promise;
           try {
@@ -180,7 +178,6 @@ suite.define(() => {
         await page.goto(suite.server.baseUrl + "new");
       }
       for (const [index, page] of pages.entries()) {
-        // Match the final three retained panes without aging the control.
         for (const session of index === 0 ? sessions : sessions.slice(-3)) {
           await navigateToControlUiSession(page, session.key);
           const pane = page.locator(".chat-pane-cache__pane--active");
@@ -199,11 +196,8 @@ suite.define(() => {
             }),
         );
       }
-      // Inspect only after churn: connected getAnimations() forces style and
-      // changes the short-lived fallback lifecycle that exposed this bug.
       const aged = await countDetachedWebKitShimmers(pages[0]!);
       const fresh = await countDetachedWebKitShimmers(pages[1]!);
-      // Static bootstrap placeholders must not leave effects behind either.
       expect(fresh).toEqual({ detached: 0, running: 0 });
       expect(aged).toEqual({ detached: 0, running: 0 });
     } finally {

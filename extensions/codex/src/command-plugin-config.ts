@@ -10,7 +10,6 @@ import {
 export type CodexPluginsConfigBlock = NonNullable<ParsedCodexPluginConfig["codexPlugins"]>;
 export type CodexPluginConfigEntry = NonNullable<CodexPluginsConfigBlock["plugins"]>[string];
 
-/** Config IO shared by command handlers and their scoped runtime. */
 export type CodexPluginsManagementIO = {
   readConfig: () => Promise<CodexPluginsConfigBlock>;
   mutate: (
@@ -25,7 +24,6 @@ type ConfiguredPluginKeyResolution =
   | { status: "ambiguous" }
   | { status: "mismatched" };
 
-/** Merge historical curated wire aliases only when they identify the same install source. */
 export function resolveCuratedMarketplaceAliases(
   plugins: readonly CodexAvailablePlugin[],
   requestedMarketplaceName: string,

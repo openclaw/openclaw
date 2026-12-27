@@ -9,7 +9,7 @@ export function normalizeOllamaWireModelId(
   mode: "active" | "shortcut" = "shortcut",
 ): string {
   const trimmed = modelId.trim();
-  if (!trimmed) {
+  if (!trimmed || (mode === "active" && providerId === OLLAMA_PROVIDER_ID)) {
     return trimmed;
   }
   for (const candidate of normalizeUniqueTrimmedStringList([

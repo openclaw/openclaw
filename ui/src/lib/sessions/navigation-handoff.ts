@@ -84,6 +84,14 @@ export function prepareSessionNavigationHandoff(
   sessionNavigationHandoffs.set(owner, handoff);
 }
 
+export function peekSessionNavigationKey(
+  owner: SessionNavigationHandoffOwner,
+  pathname: string,
+): string | undefined {
+  const handoff = sessionNavigationHandoffs.get(owner);
+  return handoff?.pathname === pathname ? handoff.sessionKey : undefined;
+}
+
 export function consumeSessionNavigationHandoff(
   owner: SessionNavigationHandoffOwner,
   pathname: string,
@@ -99,8 +107,6 @@ export function consumeSessionNavigationHandoff(
     return undefined;
   }
   sessionNavigationHandoffs.delete(owner);
-  // Browser clients survive transport reconnects, so hello identity must also
-  // match before an old connection can bypass authoritative route resolution.
   const { client, hello } = owner.snapshot;
   if (handoff.client !== client || handoff.hello !== hello) {
     return undefined;

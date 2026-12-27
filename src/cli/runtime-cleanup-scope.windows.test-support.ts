@@ -83,8 +83,6 @@ if (role === "launcher") {
   candidate.stdout.on("data", (chunk) => (stdout += String(chunk)));
   candidate.stderr.on("data", (chunk) => (stderr += String(chunk)));
   const [code, signal] = await once(candidate, "close");
-  // Stay alive until the test observes descendant exit. Closing an inherited
-  // outer Job first would mask a missing Job in the candidate.
   process.once("message", () => process.exit(0));
   process.send?.({ code, signal, stdout, stderr });
 }

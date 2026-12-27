@@ -8,7 +8,6 @@ import { fetchWithSsrFGuard } from "../../infra/net/fetch-guard.js";
 import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
 import type { MediaUnderstandingProvider } from "../../media-understanding/provider-types.js";
 import type { InputProvenance } from "../../sessions/input-provenance.js";
-// Include the shared runtime in the compiled fixture instead of compiling its lazy import mid-test.
 import "../../media-understanding/apply.runtime.js";
 import { prepareAgentImageUnderstanding } from "./agent-image-understanding.js";
 

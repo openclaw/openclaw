@@ -48,7 +48,6 @@ export function logError(message: string, runtime: RuntimeEnv = defaultRuntime) 
 }
 
 export function logDebug(message: string) {
-  // Always emit to file logger (level-filtered); console only when verbose.
   getLogger().debug(message);
   if (isVerbose()) {
     console.log(theme.muted(message));

@@ -26,7 +26,6 @@ const LEGACY_MEMORY_SIDECAR_SCHEMA = "legacy_memory_sidecar";
 const LEGACY_MEMORY_VECTOR_TABLE = "chunks_vec";
 const MEMORY_INDEX_META_KEY = "memory_index_meta_v1";
 
-// The first column is the row identity; other values need null-safe IS comparisons.
 const LEGACY_MEMORY_INDEX_TABLES = [
   ["meta", MEMORY_INDEX_META_TABLE, ["key", "value"]],
   ["files", MEMORY_INDEX_SOURCES_TABLE, ["path", "source", "hash", "mtime", "size"]],
@@ -170,9 +169,7 @@ function readMemoryIndexMetaVectorDimensions(
     const parsed = JSON.parse(meta.value) as { vectorDims?: unknown };
     const dimensions = Number(parsed.vectorDims);
     return Number.isSafeInteger(dimensions) && dimensions > 0 ? dimensions : undefined;
-  } catch {
-    // Legacy vector dimensions can still come from the vector table definition or row width.
-  }
+  } catch {}
   return undefined;
 }
 
@@ -316,8 +313,6 @@ function copyLegacyMemoryIndexRows(db: DatabaseSync, copyVectorRows: boolean): v
       SELECT provider, model, provider_key, hash, openclaw_memory_embedding_from_json(embedding), dims, updated_at
       FROM ${LEGACY_MEMORY_SIDECAR_SCHEMA}.embedding_cache;
     `);
-    // Matching cache keys are derived rows. Validate shape before deciding whether the
-    // entire stale sidecar should yield to the canonical index.
     assertLegacyDerivedRowsCopied(
       db,
       "embedding_cache",

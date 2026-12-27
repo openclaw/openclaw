@@ -13,7 +13,6 @@ export type ComposerDraftSource = {
   subscribe(listener: () => void): () => void;
 };
 
-/** Publishes completed owner mutations without keeping a second draft. */
 export function createComposerDraftSource(read: ComposerDraftSource["read"]) {
   const listeners = createChangeListeners();
   return {

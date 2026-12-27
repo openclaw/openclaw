@@ -18,7 +18,6 @@ import {
   type MSTeamsDelegatedTokens,
 } from "./oauth.shared.js";
 
-/** Five-minute buffer subtracted from token expiry to avoid edge-case clock drift. */
 const EXPIRY_BUFFER_MS = 5 * 60 * 1000;
 
 type MSTeamsTokenResponse = {
@@ -114,8 +113,6 @@ async function fetchMSTeamsTokens(params: {
       if (!params.refresh) {
         throw cause;
       }
-      // Microsoft documents the refresh grant as reusable: an HTML error page or unreadable body is
-      // no rejection, so status alone decides, and a lost success body equals a lost response.
       if (!response.ok) {
         throw createOAuthRefreshResponseError(
           "MSTeams token refresh",

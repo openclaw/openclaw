@@ -33,8 +33,6 @@ import { createConfigResolutionFacts, type ConfigResolutionFacts } from "./resol
 import type { OpenClawConfig } from "./types.js";
 
 export function hashConfigRaw(raw: string | null): string {
-  // Present-file hashes stay compatible with last-known-good recovery metadata.
-  // Missing needs a distinct token so optimistic writes reject missing-to-empty races.
   return raw === null ? hashConfigIncludeRaw(null) : sha256Hex(raw);
 }
 
@@ -57,7 +55,6 @@ export function readConfigFileIfPresent(
   try {
     return deps.fs.readFileSync(configPath, "utf-8");
   } catch (error) {
-    // existsSync also hides inaccessible parents; only ENOENT establishes absence.
     if (hasErrnoCode(error, "ENOENT")) {
       return undefined;
     }
@@ -87,7 +84,6 @@ export function resolveGatewayMode(value: unknown): string | null {
 }
 
 export function containsConfigIncludeDirective(value: unknown): boolean {
-  // Avoid call-stack limits from recursive traversal or spreading large arrays.
   const stack: unknown[] = [value];
   while (stack.length > 0) {
     const current = stack.pop();
@@ -218,9 +214,7 @@ export function resolveConfigIncludesForRead(
         canonicalPath ??
           resolveConfigIncludeWritePath({ configPath, includePath: resolvedPath, allowedRoots }),
       );
-    } catch {
-      // Unsafe targets remain unavailable to direct include mutation.
-    }
+    } catch {}
   };
   return resolveConfigIncludes(
     parsed,

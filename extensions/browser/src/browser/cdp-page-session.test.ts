@@ -1,4 +1,3 @@
-// Browser tests cover CDP committed page-session URL observation.
 import { describe, expect, it } from "vitest";
 import { prepareCdpTargetSession, readCdpDocumentIdentities } from "./cdp-page-session.js";
 import type { CdpSendFn } from "./cdp.helpers.js";
@@ -16,7 +15,7 @@ describe("prepareCdpTargetSession", () => {
     expect(first.frameTree).toBeTypeOf("string");
     children.reverse();
     frame.url = "https://example.test#same-document";
-    expect(await readCdpDocumentIdentities(send)).toEqual(first);
+    expect(await readCdpDocumentIdentities(send)).toEqual({ ...first, url: frame.url });
     children[0]!.frame.loaderId = "replacement-loader";
     const navigated = await readCdpDocumentIdentities(send);
     expect(navigated.mainFrame).toBe(first.mainFrame);
@@ -35,9 +34,13 @@ describe("prepareCdpTargetSession", () => {
 
   it("ignores Chrome's transient colon URL while navigation is settling", async () => {
     let frameReadCount = 0;
-    const send: CdpSendFn = async (method) => {
+    const routedSessionIds: (string | undefined)[] = [];
+    const send: CdpSendFn = async (method, _params, sessionId) => {
       if (method === "Target.attachToTarget") {
         return { sessionId: "SESSION" };
+      }
+      if (method !== "Target.detachFromTarget") {
+        routedSessionIds.push(sessionId);
       }
       if (method === "Page.getFrameTree") {
         frameReadCount += 1;
@@ -57,5 +60,8 @@ describe("prepareCdpTargetSession", () => {
       prepareCdpTargetSession(send, "TARGET", "https://example.com/start"),
     ).resolves.toBe("https://example.com/final");
     expect(frameReadCount).toBeGreaterThan(8);
+    for (const sessionId of routedSessionIds) {
+      expect(sessionId).toBe("SESSION");
+    }
   });
 });

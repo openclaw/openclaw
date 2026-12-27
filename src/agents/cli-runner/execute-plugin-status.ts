@@ -24,7 +24,6 @@ function readTurnAssessment(value: unknown): ReplyBackendTurnAssessment {
   return { state: "unknown", basis: "invalid" };
 }
 
-/** Bind plugin facts to the host's exact registration; the watchdog owns the only timeout. */
 export function bindCliTurnStatus(
   status: CliBackendTurnStatus,
   ownsRegistration: () => boolean,

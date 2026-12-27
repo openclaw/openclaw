@@ -12,12 +12,10 @@ import {
 } from "../../state/agent-database-admission.js";
 import { isStateDatabaseReadAdmissionInvalidatedError } from "../../state/openclaw-state-db-async-lifecycle.js";
 
-/** Replay retains the batch identity and rechecks current run and database authority. */
 export function isReplayableWorkerTranscriptCommitError(error: unknown): boolean {
   if (error instanceof AgentDatabaseAdmissionError) {
     return createAgentDatabaseAdmissionErrorShape(error.refusal).retryable === true;
   }
-  // Cleanup aggregates do not certify that the failed operation can be retried.
   return (
     isSqliteLockError(error) ||
     error instanceof AgentDatabaseExecutionAdmissionClosedError ||

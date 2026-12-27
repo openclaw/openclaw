@@ -13,7 +13,6 @@ import { createMockTypingController } from "./test-helpers.js";
 const state = turns.getFollowupTurnTestState();
 beforeEach(turns.resetFollowupTurnTestState);
 
-// Real queue and followup adapter; only the final agent backend is stubbed.
 it.each([
   { path: "ordinary summary", eligible: false },
   { path: "compacted sources", eligible: undefined },
@@ -21,7 +20,6 @@ it.each([
 ] as const)(
   "refreshes the overflow owner for $path (eligible=$eligible)",
   async ({ path, eligible }) => {
-    // Keep detached drains from capturing the next case's enqueues.
     const key = `personal-bootstrap-overflow:${path}:${eligible}`;
     const deferred = path === "deferred retry";
     const ordinary = path === "ordinary summary";
@@ -55,7 +53,6 @@ it.each([
       return source;
     };
     const runFollowup = async (queued: FollowupRun) => {
-      // Overflow claims carry the summarized sources, alone or in a combined turn.
       const summary = queued.prompt.includes("summarized request");
       if (summary) {
         summaryAttempts += 1;
@@ -98,8 +95,7 @@ it.each([
           completed.resolve();
         }
       } catch (error) {
-        // Surface detached drain failures through the awaited completion.
-        clearFollowupQueue(key);
+        clearFollowupQueue(key, "reset");
         completed.reject(error);
       }
     };
@@ -120,7 +116,6 @@ it.each([
         await Promise.race([firstAttempt.promise, completed.promise]);
         expect(summaryAttempts).toBe(1);
         expect(executions()).toEqual([]);
-        // Compaction during deferral must preserve the original source eligibility.
         enqueue(tailPrompt, true);
         currentOwner = "owner-after-deferral";
       }
@@ -139,7 +134,6 @@ it.each([
         expect(executions()[0]?.commandBody).toContain("second summarized request");
       }
       if (deferred) {
-        // New overflow cannot join an already selected source claim.
         expect(executions()[1]?.commandBody).toContain("second summarized request");
         expect(executions()[0]?.commandBody).not.toContain("second summarized request");
       }
@@ -149,7 +143,7 @@ it.each([
       }
     } finally {
       releaseFirstAttempt.resolve();
-      clearFollowupQueue(key);
+      clearFollowupQueue(key, "reset");
     }
   },
 );

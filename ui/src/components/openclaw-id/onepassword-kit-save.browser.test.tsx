@@ -66,7 +66,6 @@ it("offers the official login save only when enabled, without confirming or subm
   expect(payload.notes).toContain(kit.rootFingerprint);
   expect(payload.notes).toContain("Set up this browser");
   expect(validationError).not.toHaveBeenCalled();
-  // Model only the extension's supported DOM handoff; no private protocol simulation.
   button.disabled = false;
   await expect
     .element(

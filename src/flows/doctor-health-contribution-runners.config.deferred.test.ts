@@ -28,7 +28,6 @@ it.each([
 ])(
   "persists Doctor repairs once (deferred: $deferred, include: $include)",
   async ({ deferred, include }) => {
-    // The lease worker uses real time; keep the controlled config clock nearby.
     const startedAt = Date.now();
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(startedAt);
@@ -128,7 +127,6 @@ it.each([
           expect(readDeferredPluginMigrations({ env: state.env })).toEqual([]);
         }
 
-        // Only a retained deferred input leaves a second write for the final pass.
         await expect(checkWriteConfigHealthPending(ctx, deferRepairs)).resolves.toBe(
           deferred ? "work" : "none",
         );
