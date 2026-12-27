@@ -1969,6 +1969,17 @@ class MainViewModel internal constructor(
     )
   }
 
+  internal fun connectedChatOwner(visible: ChatComposerOwner): ChatComposerOwner? {
+    val runtime = runtimeRef.value ?: return null
+    val connection = runtime.gatewayConnectionDisplay.value
+    if (!connection.isConnected || runtime.gatewayConnectionHandoff.value.pending) return null
+    val current = runtime.chat.currentChatComposerRoutingOwner() ?: return null
+    val gateway = current.gatewayStableId ?: return null
+    if (connection.targetStableId != null && connection.targetStableId != gateway) return null
+    val expected = if (visible.gatewayStableId == null) visible.copy(gatewayStableId = gateway) else visible
+    return current.takeIf { it == expected }
+  }
+
   internal fun isCurrentChatComposerOwner(expected: ChatComposerOwner): Boolean =
     runtimeRef.value
       ?.gatewayConnectionHandoff

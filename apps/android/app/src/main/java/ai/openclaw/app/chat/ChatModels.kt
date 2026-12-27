@@ -71,6 +71,18 @@ data class ChatMessage(
   /** Canonical content for cache writes and connection retirement. */
   @kotlinx.serialization.Transient val privateCommandRedactedContent: List<ChatMessageContent>? = null,
 ) {
+  internal fun isForwardedBoundary(): Boolean =
+    role.trim().equals("assistant", ignoreCase = true) &&
+      provenance?.kind == "inter_session" && provenance.sourceTool == "sessions_send"
+
+  internal fun startsUserTurn(): Boolean =
+    role.equals("user", ignoreCase = true) &&
+      (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
+
+  internal fun startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
+
+  internal fun toolScopeKey(): String = idempotencyKey ?: entryId ?: id
+
   internal fun retiringPrivateCommandDisplay(): ChatMessage = privateCommandRedactedContent?.let { copy(content = it, privateCommandRedactedContent = null) } ?: this
 
   // Synthetic mirrors and commentary borrow a transcript ID, not its canonical text.
@@ -274,7 +286,9 @@ data class ChatPendingToolCall(
   /** Stable across provisional-to-canonical run ownership changes. */
   val presentationId: String? = null,
   val result: String? = null,
-)
+) {
+  internal fun presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
+}
 
 data class ChatDiffStat(
   val added: Int,
@@ -438,6 +452,7 @@ internal data class ChatActiveRunPresentation(
   val runId: String? = null,
   val clockKey: String? = null,
   val outputTokens: Long? = null,
+  val tools: ChatToolPresentation? = null,
 )
 
 /**

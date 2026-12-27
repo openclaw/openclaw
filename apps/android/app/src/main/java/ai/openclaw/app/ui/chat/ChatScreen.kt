@@ -35,6 +35,7 @@ import ai.openclaw.app.chat.ChatSessionEntry
 import ai.openclaw.app.chat.ChatThinkingLevelOption
 import ai.openclaw.app.chat.ChatThinkingLevelSelection
 import ai.openclaw.app.chat.ChatToolActivity
+import ai.openclaw.app.chat.ChatToolPresentation
 import ai.openclaw.app.chat.ChatTranscriptAnchorState
 import ai.openclaw.app.chat.ChatWidgetResource
 import ai.openclaw.app.chat.MessageSpeechPhase
@@ -438,7 +439,6 @@ internal fun ChatScreen(
   val thinkingLevelSelection by viewModel.chatThinkingLevelSelection.collectAsState()
   val streamingAssistant by viewModel.chatStreamingAssistant.collectAsState()
   val refreshingReplies by viewModel.chatRefreshingReplies.collectAsState()
-  val pendingToolCalls by viewModel.chatToolActivities.collectAsState()
   val questions by viewModel.chatQuestions.collectAsState()
   val approvalInbox by viewModel.execApprovalInbox.collectAsState()
   val progressCard by viewModel.chatProgressCard.collectAsState()
@@ -1130,7 +1130,7 @@ internal fun ChatScreen(
     activeRunId = selectedActiveRun.runId,
     activeRunClockKey = selectedActiveRun.clockKey,
     activeRunOutputTokens = selectedActiveRun.outputTokens,
-    pendingToolCalls = pendingToolCalls,
+    toolPresentation = selectedActiveRun.tools?.takeIf { composerOwnerReady && it.owner == viewModel.connectedChatOwner(composerOwner) },
     questions = sessionQuestions,
     streamingAssistant = streamingAssistant,
     refreshingReplies = refreshingReplies,
@@ -1906,7 +1906,7 @@ private fun ChatMessageList(
   activeRunId: String?,
   activeRunClockKey: String?,
   activeRunOutputTokens: Long?,
-  pendingToolCalls: List<ChatPendingToolCall>,
+  toolPresentation: ChatToolPresentation?,
   questions: List<ChatQuestionPrompt>,
   streamingAssistant: ChatController.StreamingAssistant?,
   refreshingReplies: List<ChatController.ReplyRefresh>,
@@ -1967,8 +1967,11 @@ private fun ChatMessageList(
       row = session,
       transcript = transcriptAnchor,
     )
-  val toolBridge = remember(fullMessageOwner, selectionGeneration, session?.sessionId, gatewayOffline) { if (gatewayOffline) null else LiveToolActivityBridge() }
-  val presentedTools = remember(toolBridge, history.toolScope, pendingToolCalls, activeRunCount) { toolBridge?.update(history.toolScope, pendingToolCalls, activeRunCount).orEmpty() }
+  val presentedTools =
+    toolPresentation?.takeIf {
+      !gatewayOffline && it.selectionGeneration == selectionGeneration &&
+        (session?.sessionId == null || it.sessionId == session.sessionId) && it.scope == history.toolScope
+    }
   var expandedWorkKeys by rememberSaveable(
     fullMessageOwner,
     stateSaver = listSaver<Set<String>, String>(save = { it.toList() }, restore = { it.toSet() }),
@@ -1978,8 +1981,8 @@ private fun ChatMessageList(
       history
         .buildTimeline(
           pendingRunCount = activeRunCount,
-          pendingToolCalls = presentedTools,
-          parallelToolRuns = toolBridge?.hadParallelRuns == true,
+          pendingToolCalls = presentedTools?.calls.orEmpty(),
+          parallelToolRuns = presentedTools?.hadParallelRuns == true,
           streamingAssistantText = streamingAssistantText,
           outboxItems = outboxItems,
           recoveryOutboxItems = recoveryOutboxItems,
@@ -2151,7 +2154,7 @@ private fun ChatMessageList(
                     }
 
                     is ChatTimelineItem.ToolActivity -> {
-                      key(toolBridge) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
+                      key(fullMessageOwner, selectionGeneration, session?.sessionId, gatewayOffline) { ToolActivityDisclosure(item, sessionKey, waitingForApproval) }
                     }
 
                     is ChatTimelineItem.QuestionPrompt -> {

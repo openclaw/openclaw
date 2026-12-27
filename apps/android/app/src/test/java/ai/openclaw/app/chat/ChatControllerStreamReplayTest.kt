@@ -1088,33 +1088,46 @@ class ChatControllerStreamReplayTest {
   @Test
   fun runlessResultSettlesItsOriginalRowAfterTheAttachedRunEnds() = assertRunlessToolOwnership(retireRemote = true)
 
-  private fun assertRunlessToolOwnership(retireRemote: Boolean) =
-    runTest {
-      withPendingRunReplay {
-        assertTrue(send("local"))
-        tool("local", "shared")
-        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
-        assertEquals(2, controller.selectedActiveRunPresentation.value.count)
-        val local = controller.pendingToolCalls.value.single()
-        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"shared","result":"unattributed"}}""")
-        assertEquals(listOf(local), controller.toolActivities.value)
-        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"other"}}""")
-        assertNull(
-          controller.pendingToolCalls.value
-            .single { it.toolCallId == "other" }
-            .runId,
-        )
-        if (retireRemote) {
-          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["local"],"hasActiveRun":true}}""")
-          assertEquals(1, controller.selectedActiveRunPresentation.value.count)
-        }
-        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"other","result":"finished"}}""")
-        assertEquals(listOf(local), controller.pendingToolCalls.value)
-        val completed = controller.toolActivities.value.single { it.toolCallId == "other" }
-        assertNull(completed.runId)
-        assertEquals("finished", completed.result)
+  @Test
+  fun legacyCallIdCanStartFreshOnTheNextPrompt() = assertRunlessToolOwnership(retireRemote = true, nextPrompt = true)
+
+  private fun assertRunlessToolOwnership(
+    retireRemote: Boolean,
+    nextPrompt: Boolean = false,
+  ) = runTest {
+    withPendingRunReplay {
+      assertTrue(send("local"))
+      tool("local", "shared")
+      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+      assertEquals(2, controller.selectedActiveRunPresentation.value.count)
+      val local = controller.pendingToolCalls.value.single()
+      controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"shared","result":"unattributed"}}""")
+      assertEquals(listOf(local), controller.toolActivities.value)
+      controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"edit","toolCallId":"other"}}""")
+      assertNull(
+        controller.pendingToolCalls.value
+          .single { it.toolCallId == "other" }
+          .runId,
+      )
+      if (retireRemote) {
+        controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["local"],"hasActiveRun":true}}""")
+        assertEquals(1, controller.selectedActiveRunPresentation.value.count)
+      }
+      controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"result","name":"edit","toolCallId":"other","result":"finished"}}""")
+      assertEquals(listOf(local), controller.pendingToolCalls.value)
+      val completed = controller.toolActivities.value.single { it.toolCallId == "other" }
+      assertNull(completed.runId)
+      assertEquals("finished", completed.result)
+      if (nextPrompt) {
+        assertTrue(send("next"))
+        assertFalse(controller.toolActivities.value.any { it.result == "finished" })
+        controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"read","toolCallId":"other"}}""")
+        val fresh = controller.pendingToolCalls.value.single { it.toolCallId == "other" }
+        assertEquals("read", fresh.name)
+        assertNull(fresh.result)
       }
     }
+  }
 
   @Test
   fun unidentifiedToolResultOnlySettlesAnExistingLegacyCall() =
@@ -1281,6 +1294,26 @@ class ChatControllerStreamReplayTest {
         assertEquals(2, gateway.callCount("chat.history"))
         if (id == "stale") assertTrue(controller.toolActivities.value.isEmpty()) else assertRemoteResult(controller)
       }
+    }
+
+  @Test
+  @OptIn(ExperimentalCoroutinesApi::class)
+  fun reopenedWindowCannotRetagToolOutputForAnotherSession() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = loadController(gateway)
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.handleGatewayEvent("session.tool", remoteResult)
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      val retained = controller.selectedActiveRunPresentation.value.tools
+      assertEquals("session-1", retained?.sessionId)
+      assertEquals("refused", retained?.calls?.single()?.result)
+
+      gateway.respondWith("chat.history", historyResponse("replacement", emptyList()))
+      controller.handleGatewayEvent("sessions.changed", """{"reason":"compact","sessionKey":"main","agentId":"main"}""")
+      runCurrent()
+      assertEquals("replacement", controller.sessionId.value)
+      assertNull(controller.selectedActiveRunPresentation.value.tools)
     }
 
   @Test

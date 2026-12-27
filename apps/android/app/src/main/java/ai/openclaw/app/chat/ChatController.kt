@@ -628,6 +628,8 @@ class ChatController internal constructor(
   private val refreshingRepliesState = MutableStateFlow<List<ReplyRefresh>>(emptyList())
   internal val refreshingReplies = refreshingRepliesState.asStateFlow()
 
+  private var toolScope = "root"
+  private var toolBridge = LiveToolActivityBridge()
   private val turnToolCallsById = ConcurrentHashMap<Pair<ChatRunOwner?, String>, ChatPendingToolCall>()
   private val toolsAwaitingRun = linkedMapOf<Pair<ChatRunOwner, String>, UnconfirmedTool>()
   private val _pendingToolCalls = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
@@ -3281,6 +3283,7 @@ class ChatController internal constructor(
             (settingsKey.gatewayScope != currentCacheScope() || settingsKey.ownerAgentId != resolveAgentIdForSessionKey(key))
         }
         _messages.value = emptyList()
+        toolScope = "root"
         _messagesFromCache.value = false
         clearSessionReactions()
         if (changed) {
@@ -3339,7 +3342,7 @@ class ChatController internal constructor(
 
   private fun clearSideAnswers() {
     if (sideAnswerState.value.isEmpty()) return
-    _messages.value = _messages.value.filterNot { it.id in sideAnswerState.value }
+    publishMessages(_messages.value.filterNot { it.id in sideAnswerState.value })
     sideAnswerState.value = emptyMap()
   }
 
@@ -3419,7 +3422,7 @@ class ChatController internal constructor(
                     deltaCursor = if (older) current.history.deltaCursor else page.deltaCursor ?: current.history.deltaCursor,
                   )
                 historyWindow = current.copy(history = merged)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages())
+                publishMessages(mergeOptimisticMessages(mergeHistoryMessages(messages, current.liveMessages), localDisplayMessages()))
                 historyPagingMutable.value = ChatHistoryPaging(merged.olderCursor != null, merged.newerCursor != null, loading = true, olderComplete = merged.olderComplete)
                 enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
                 true
@@ -3689,7 +3692,7 @@ class ChatController internal constructor(
         mainSessionKey = appliedMainSessionKey,
       )
 
-  private fun currentChatComposerRoutingOwner(): ChatComposerOwner? =
+  internal fun currentChatComposerRoutingOwner(): ChatComposerOwner? =
     resolveChatComposerRoutingOwner(
       gatewayStableId = currentCacheScope()?.gatewayId,
       gatewayDefaultAgentId = _sessionOwnerAgentId.value ?: effectiveDefaultAgentId(),
@@ -3740,7 +3743,6 @@ class ChatController internal constructor(
           turnToolCallsById[key] = staged.call
           true
         }
-      if (retiredTools || settledTools) publishPendingToolCalls()
       val selectedRunId =
         resolvePreferredActiveRunId(
           localRunIds = liveLocalRunIds,
@@ -3774,13 +3776,19 @@ class ChatController internal constructor(
           }
         }
       _pendingRunCount.value = localRunIds.size
-      selectedActiveRunPresentationState.value =
+      val run =
         ChatActiveRunPresentation(
           count = activeCount,
           runId = selectedRunId,
           clockKey = clockKey,
           outputTokens = selectedRunId?.let { telemetry[it]?.outputTokens },
+          tools = selectedActiveRunPresentationState.value.tools,
         )
+      if (retiredTools || settledTools || (activeCount > 1 && !toolBridge.hadParallelRuns) || (run.tools != null && run.tools.sessionId != _sessionId.value)) {
+        publishPendingToolCalls(run)
+      } else {
+        selectedActiveRunPresentationState.value = run
+      }
     }
   }
 
@@ -3916,7 +3924,7 @@ class ChatController internal constructor(
       optimisticMessagesByRunId[runId] = optimisticMessage
       unresolvedRepliesByRunId[runId] = optimisticMessage
       if (_messages.value.none { it.idempotencyKey == optimisticMessage.idempotencyKey }) {
-        _messages.value = _messages.value + optimisticMessage
+        publishMessages(_messages.value + optimisticMessage)
       }
       armPendingRunTimeout(runId)
       synchronized(pendingRuns) { pendingRuns.add(runId) }
@@ -5093,7 +5101,7 @@ class ChatController internal constructor(
                 history.sessionInfo?.takeIf { it.sessionId != null }?.let { rememberSelectedManualTitle(it, sessionKey, requestAgentId) }
                 latestAppliedHistoryRequest = requestSequence
                 val paging = historyWindow?.takeIf { it.owner == windowOwner }?.paging == true
-                if (historyWindow != null && _sessionId.value != null && _sessionId.value != history.sessionId) clearLiveTools()
+                if (_sessionId.value != null && _sessionId.value != history.sessionId) clearLiveTools(keepAwaiting = historyWindow == null)
                 historyWindow =
                   HistoryWindow(
                     windowOwner,
@@ -5151,7 +5159,7 @@ class ChatController internal constructor(
                 historyWindow = historyWindow?.copy(liveMessages = pendingLive)
                 val nextMessages = mergeOptimisticMessages(incoming = mergeHistoryMessages(history.messages, pendingLive), optimistic = localDisplayMessages())
                 _messagesFromCache.value = false
-                _messages.value = nextMessages
+                publishMessages(nextMessages)
                 val previousAnchor = _transcriptAnchor.value?.takeIf { it.sessionKey == sessionKey }
                 val completionSettled =
                   markCompletedTranscript &&
@@ -5338,7 +5346,7 @@ class ChatController internal constructor(
         isCurrentHistoryLoad(sessionKey, _sessionKey.value, generation, historyLoadGeneration.get())
       ) {
         _messagesFromCache.value = true
-        _messages.value = mergeOptimisticMessages(incoming = cached, optimistic = projectedMessages)
+        publishMessages(mergeOptimisticMessages(incoming = cached, optimistic = projectedMessages))
       }
     }
     if (_sessions.value.isEmpty()) {
@@ -7080,7 +7088,7 @@ class ChatController internal constructor(
           val evicted = previous.keys.firstOrNull()?.takeIf { previous.size >= MAX_VISIBLE_SIDE_ANSWERS }
           val remaining = if (evicted == null) previous else previous - evicted
           sideAnswerState.value = remaining + (question.id to answer)
-          _messages.value = mergeOptimisticMessages(_messages.value.filterNot { it.id == evicted }, listOf(question))
+          publishMessages(mergeOptimisticMessages(_messages.value.filterNot { it.id == evicted }, listOf(question)))
         }
         projection.outboxItem
       }
@@ -7139,7 +7147,7 @@ class ChatController internal constructor(
                 ?.takeIf { it.privateCommandRedactedContent != null }
                 ?.let { it.copy(runId = it.runId ?: runId) }
             if (privateMessage != null) {
-              _messages.value = mergeHistoryMessages(_messages.value, listOf(privateMessage))
+              publishMessages(mergeHistoryMessages(_messages.value, listOf(privateMessage)))
               historyWindow?.takeIf { it.owner == currentHistoryOwner() }?.let { window ->
                 historyWindow = window.copy(liveMessages = mergeHistoryMessages(window.liveMessages, listOf(privateMessage)))
               }
@@ -7233,7 +7241,7 @@ class ChatController internal constructor(
             terminalRunIds.forEach(::retireRunTelemetry)
             clearPendingRuns(clearOptimisticMessages = false, clearRunTelemetry = false)
           }
-          if (runId == null) clearLiveRunUi()
+          if (runId == null) clearLiveRunUi(retainToolPresentation = true)
           refreshCurrentHistoryBestEffort(
             runIdsToReconcile = terminalRunIds,
             purpose = HistoryRefreshPurpose.RestoreSession,
@@ -7440,7 +7448,7 @@ class ChatController internal constructor(
               val live = runCatching { reduceSessionMessage(window.liveMessages, payload, eventKey) }.getOrNull()
               if (live != null) {
                 historyWindow = window.copy(liveMessages = live)
-                _messages.value = mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages())
+                publishMessages(mergeOptimisticMessages(mergeHistoryMessages(window.history.messages, live), localDisplayMessages()))
               }
             }
           }
@@ -7841,11 +7849,28 @@ class ChatController internal constructor(
     }
   }
 
-  private fun publishPendingToolCalls() {
+  private fun publishMessages(messages: List<ChatMessage>) {
+    _messages.value = messages
+    val next = messages.currentToolScope()
+    if (toolScope == next) return
+    toolScope = next
+    turnToolCallsById.keys.removeAll { it.first == null }
+    publishPendingToolCalls()
+  }
+
+  private fun publishPendingToolCalls(run: ChatActiveRunPresentation = selectedActiveRunPresentationState.value) {
     synchronized(gatewayScopeApplyLock) {
       val activities = turnToolCallsById.map { (key, call) -> call.copy(runId = key.first?.runId) }.sortedBy { it.startedAtMs }
       _toolActivities.value = activities
       _pendingToolCalls.value = activities.filterNot { it.isComplete }
+      val calls = toolBridge.update(toolScope, activities, run.count)
+      val tools =
+        if (calls.isEmpty()) {
+          null
+        } else {
+          currentChatComposerRoutingOwner()?.let { ChatToolPresentation(it, chatSelectionGeneration.value, _sessionId.value, toolScope, calls, toolBridge.hadParallelRuns) }
+        }
+      selectedActiveRunPresentationState.value = run.copy(tools = tools)
     }
   }
 
@@ -7876,8 +7901,12 @@ class ChatController internal constructor(
     }
   }
 
-  private fun clearLiveTools() {
-    toolsAwaitingRun.clear()
+  private fun clearLiveTools(
+    retainPresentation: Boolean = false,
+    keepAwaiting: Boolean = false,
+  ) {
+    if (!retainPresentation) toolBridge = LiveToolActivityBridge()
+    if (!keepAwaiting) toolsAwaitingRun.clear()
     turnToolCallsById.clear()
     publishPendingToolCalls()
   }
@@ -7885,6 +7914,7 @@ class ChatController internal constructor(
   private fun clearLiveRunUi(
     runId: String? = null,
     owner: ChatComposerOwner? = currentChatComposerRoutingOwner(),
+    retainToolPresentation: Boolean = false,
   ) {
     synchronized(gatewayScopeApplyLock) {
       val retiringOwner = if (runId != null && owner != null) ChatRunOwner(owner, runId) else null
@@ -7893,7 +7923,7 @@ class ChatController internal constructor(
         streamingAssistantState.value = null
       }
       if (runId == null) {
-        clearLiveTools()
+        clearLiveTools(retainToolPresentation)
       } else {
         toolsAwaitingRun.keys.removeAll { it.first == retiringOwner }
         turnToolCallsById.keys.removeAll { it.first == retiringOwner }
@@ -8307,7 +8337,7 @@ class ChatController internal constructor(
   private fun removeOptimisticMessage(runId: String) {
     val message = optimisticMessagesByRunId.remove(runId) ?: return
     synchronized(gatewayScopeApplyLock) {
-      _messages.value = _messages.value.filterNot { it.id == message.id }
+      publishMessages(_messages.value.filterNot { it.id == message.id })
     }
   }
 
@@ -8346,7 +8376,7 @@ class ChatController internal constructor(
       if (optimistic != null) optimisticMessagesByRunId[newRunId] = rekeyed
       if (unresolved != null) unresolvedRepliesByRunId[newRunId] = rekeyed
       if (terminalWithoutReply) terminalWithoutReplyRunIds.add(newRunId)
-      _messages.value = _messages.value.map { if (it.id == original.id) rekeyed else it }
+      publishMessages(_messages.value.map { if (it.id == original.id) rekeyed else it })
       transferRunTelemetry(oldRunId, newRunId)
       val terminal = hasTerminalRunTelemetry(newRunId)
       val wasProjected = optimistic != null || unresolved != null || wasPending

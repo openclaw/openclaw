@@ -8,6 +8,8 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatQuestionPrompt
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.OUTBOX_OWNER_CHANGED_ERROR
+import ai.openclaw.app.chat.currentToolScope
+import ai.openclaw.app.chat.toolScopes
 import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 
@@ -164,7 +166,7 @@ internal fun prepareChatHistory(
         append(latest?.turnBoundary ?: false)
       },
     workSpans = workSpans,
-    toolScope = messages.indexOfLast { it.startsToolScope() }.takeIf { it >= 0 }?.let { toolScopes[it] } ?: "root",
+    toolScope = messages.currentToolScope(toolScopes),
     toolScopesByRun = toolScopesByRun,
     liveDisclosureKeys = liveDisclosureKeys,
   )
@@ -242,11 +244,6 @@ internal fun PreparedChatHistory.buildTimeline(
       },
   )
 }
-
-// Gateway projects sessions_send user inputs as assistant rows; they still start a new turn.
-internal fun ChatMessage.isForwardedBoundary(): Boolean =
-  role.trim().equals("assistant", ignoreCase = true) &&
-    provenance?.kind == "inter_session" && provenance.sourceTool == "sessions_send"
 
 internal fun ChatMessage.isHiddenHarnessContext(): Boolean =
   role == "user" &&
@@ -716,14 +713,6 @@ private fun coalesceToolActivity(
   return merged.values.toList()
 }
 
-private fun ChatMessage.startsUserTurn(): Boolean =
-  role.equals("user", ignoreCase = true) &&
-    (content.isEmpty() || content.any { it.toolActivity == null || !it.type.equals("toolResult", ignoreCase = true) })
-
-private fun ChatMessage.startsToolScope(): Boolean = startsUserTurn() || turnBoundary || isForwardedBoundary() || transcriptMarker != null
-
-internal fun ChatMessage.toolScopeKey(): String = idempotencyKey ?: entryId ?: id
-
 private fun TranscriptTool.presentationKey(
   source: String,
   index: Int,
@@ -737,15 +726,3 @@ private fun settledToolKeys(
     .mapIndexedNotNull { index, part ->
       if (part.pending) null else part.presentationKey(source, index) to part.activity.toolCallId
     }.toSet()
-
-private fun toolScopes(messages: List<ChatMessage>): List<String> {
-  var scope = "root"
-  val runs = mutableMapOf<String, String>()
-  return messages.map { message ->
-    if (message.startsToolScope()) {
-      scope = message.steerTargetRunId?.let(runs::get) ?: message.toolScopeKey()
-      if (message.transcriptMarker != null || message.turnBoundary || message.isForwardedBoundary()) runs.clear()
-    }
-    message.runId?.let { runs.getOrPut(it) { scope } } ?: scope
-  }
-}

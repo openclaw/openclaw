@@ -334,6 +334,33 @@ class ChatCompletedWorkLayoutTest {
   }
 
   @Test
+  fun attachedResultSurvivesTheTerminalBeforeTheFirstFrame() {
+    showToolResults(emptyList())
+    composeRule.runOnIdle { chatVisible.value = false }
+    composeRule.runOnIdle {
+      controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"$SESSION","agentId":"main","sessionId":"completed-work-proof","activeRunIds":["remote"],"hasActiveRun":true}}""")
+      controller.handleGatewayEvent("session.tool", """{"sessionKey":"$SESSION","runId":"remote","stream":"tool","data":{"phase":"result","name":"exec","toolCallId":"check","args":{"command":"check report"},"result":"Report unavailable","isError":true}}""")
+      assertEquals(
+        "Report unavailable",
+        controller.toolActivities.value
+          .single()
+          .result,
+      )
+      controller.handleGatewayEvent("agent", """{"sessionKey":"$SESSION","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      assertTrue(controller.toolActivities.value.isEmpty())
+      assertTrue(controller.pendingToolCalls.value.isEmpty())
+      chatVisible.value = true
+    }
+    composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assertIsDisplayed().performClick()
+    composeRule.onNode(hasText("check report") and hasClickAction()).performClick()
+    val live = composeRule.onNodeWithText("Report unavailable", useUnmergedTree = true)
+    live.assertIsDisplayed()
+    showToolResults(listOf(toolResult("check", "exec", "Stored report", false)))
+    live.assertDoesNotExist()
+    composeRule.onNodeWithText("Stored report").assertIsDisplayed()
+  }
+
+  @Test
   fun resetRetiresLiveOutputWithoutChangingChatSelection() {
     val (tools, output) = showLiveToolFailure()
     val selection = model.chatSelectionGeneration.value
@@ -350,6 +377,16 @@ class ChatCompletedWorkLayoutTest {
       assertEquals(selection, model.chatSelectionGeneration.value)
       assertTrue(model.gatewayConnectionDisplay.value.isConnected)
     }
+    output.assertDoesNotExist()
+    tools.assertDoesNotExist()
+  }
+
+  @Test
+  fun aDifferentConnectionTargetHidesTheCurrentToolOutput() {
+    val (tools, output) = showLiveToolFailure()
+    val display = ReflectionHelpers.getField<MutableStateFlow<GatewayConnectionDisplay>>(runtime, "_gatewayConnectionDisplay")
+    composeRule.runOnIdle { display.value = display.value.copy(targetStableId = "another-gateway") }
+    composeRule.waitUntil { composeRule.runOnIdle { model.gatewayConnectionDisplay.value.targetStableId == "another-gateway" } }
     output.assertDoesNotExist()
     tools.assertDoesNotExist()
   }

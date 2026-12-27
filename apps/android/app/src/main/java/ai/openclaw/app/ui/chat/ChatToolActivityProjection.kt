@@ -5,43 +5,6 @@ import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
-/** A presentation-only bridge: history remains the owner of output and reconnect recovery. */
-internal class LiveToolActivityBridge {
-  private var scope: String? = null
-  private val calls = linkedMapOf<Pair<String, String?>, ChatPendingToolCall>()
-  var hadParallelRuns = false
-    private set
-
-  fun update(
-    toolScope: String,
-    live: List<ChatPendingToolCall>,
-    activeRunCount: Int = 0,
-  ): List<ChatPendingToolCall> {
-    if (scope != toolScope) {
-      calls.clear()
-      hadParallelRuns = false
-      scope = toolScope
-    }
-    if (activeRunCount > 1) hadParallelRuns = true
-    val current = live.associateBy { it.presentationKey() }
-    // A terminal event can precede the history response. Keep the row, but never keep
-    // claiming that a retired call is running. The next turn/session invalidates it.
-    calls.replaceAll { key, call ->
-      current[key] ?: call.copy(
-        isComplete = true,
-        activity =
-          call.activity?.let {
-            if (it.status == "running") it.copy(phase = "end", status = null) else it
-          },
-      )
-    }
-    live.sortedBy { it.startedAtMs }.forEach { calls[it.presentationKey()] = it }
-    return calls.values.toList()
-  }
-}
-
-internal fun ChatPendingToolCall.presentationKey(): Pair<String, String?> = (if (runId == null) "live" else presentationId ?: "$runId:$toolCallId") to toolCallId
-
 /** Merge only presentation, after completed-work selection; do not rewrite transcript data. */
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
