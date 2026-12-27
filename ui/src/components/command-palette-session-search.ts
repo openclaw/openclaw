@@ -1,5 +1,7 @@
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type { SessionsSearchResult } from "../../../packages/gateway-protocol/src/index.js";
 import { indexFirstByKey } from "../../../src/shared/dedupe-by-key.ts";
+import { foldSearchCase } from "../../../src/shared/search-case.ts";
 import {
   normalizeSessionSearchLiteral,
   normalizeSessionSearchText,
@@ -10,6 +12,7 @@ import type { ApplicationContext } from "../app/context.ts";
 import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
+import { matchQuery } from "../lib/text-match.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
@@ -18,6 +21,11 @@ const SESSION_CANDIDATE_LIMIT = 25;
 export const ARCHIVED_SESSION_RESULT_LIMIT = 3;
 export { SESSION_SEARCH_SCOPE };
 const SESSION_SEARCH_SNIPPET_MAX_CHARS = 160;
+const SESSION_SEARCH_SNIPPET_VISIBLE_START = 33;
+const SESSION_SEARCH_SNIPPET_LEAD_CHARS = 20;
+const SESSION_SEARCH_SNIPPET_PREFIX = "… ";
+const SUBSTRING_TERM_RE =
+  /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 export type PaletteSessionListSource = "live" | "archived";
 type SessionList = ApplicationContext["sessions"]["list"];
@@ -128,10 +136,110 @@ type SessionItem = CommandPaletteItem & {
   session: GatewaySessionRow;
 };
 
+function findPhraseMatch(
+  textTokens: readonly { term: string; start: number; end: number }[],
+  queryTokens: readonly string[],
+  matches: (word: string, term: string, offset: number) => boolean,
+) {
+  for (let start = 0; start + queryTokens.length <= textTokens.length; start++) {
+    if (
+      queryTokens.every((term, offset) => matches(textTokens[start + offset]!.term, term, offset))
+    ) {
+      return {
+        start: textTokens[start]!.start,
+        end: textTokens[start + queryTokens.length - 1]!.end,
+      };
+    }
+  }
+  return null;
+}
+
+function findSnippetMatchRange(text: string, query: string) {
+  const queryText = query.trim();
+  if (!queryText) {
+    return null;
+  }
+  const textTokens = tokenizeTranscriptSearchText(text);
+  for (const token of textTokens) {
+    token.term = foldSearchCase(token.term);
+  }
+  const queryTokens = tokenizeTranscriptSearchText(queryText).map((token) =>
+    foldSearchCase(token.term),
+  );
+  const lastToken = queryTokens.at(-1);
+  if (queryTokens.length > 1) {
+    const last = queryTokens.length - 1;
+    const phrase =
+      findPhraseMatch(textTokens, queryTokens, (word, term, offset) =>
+        offset === last ? word.startsWith(term) : word === term,
+      ) ?? findPhraseMatch(textTokens, queryTokens, (word, term) => word.startsWith(term));
+    if (phrase) {
+      return phrase;
+    }
+  }
+  const querySet = new Set(queryTokens);
+  const direct = textTokens.find(
+    (token) =>
+      querySet.has(token.term) || (lastToken !== undefined && token.term.startsWith(lastToken)),
+  );
+  if (direct) {
+    return direct;
+  }
+  for (const term of queryText.split(/\s+/u)) {
+    if (SUBSTRING_TERM_RE.test(term)) {
+      const found = matchQuery(text, term);
+      if (found) {
+        return { start: found.index, end: found.index + found[0].length };
+      }
+    }
+  }
+  const match =
+    textTokens.find((token) => queryTokens.some((term) => token.term.startsWith(term))) ??
+    textTokens.find((token) => queryTokens.some((term) => matchesWord(token.term, term)));
+  if (match) {
+    return match;
+  }
+  const literal = matchQuery(text, queryText);
+  return literal ? { start: literal.index, end: literal.index + literal[0].length } : null;
+}
+
+function formatMessageSnippet(snippet: string, query: string) {
+  const text = snippet.replace(/\s+/gu, " ").trim();
+  const match = findSnippetMatchRange(text, query);
+  if (!match || match.start <= SESSION_SEARCH_SNIPPET_VISIBLE_START) {
+    return clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  }
+  const maxLead = Math.max(
+    0,
+    Math.min(
+      SESSION_SEARCH_SNIPPET_LEAD_CHARS,
+      SESSION_SEARCH_SNIPPET_MAX_CHARS -
+        SESSION_SEARCH_SNIPPET_PREFIX.length -
+        1 -
+        (match.end - match.start),
+    ),
+  );
+  let start = Math.max(0, match.start - maxLead);
+  if (start > 0 && text[start - 1] !== " ") {
+    const nextSpace = text.indexOf(" ", start);
+    if (nextSpace >= 0 && nextSpace < match.start) {
+      start = nextSpace + 1;
+    }
+  }
+  if (start <= SESSION_SEARCH_SNIPPET_PREFIX.length) {
+    return clampText(text, SESSION_SEARCH_SNIPPET_MAX_CHARS);
+  }
+  return clampText(
+    `${SESSION_SEARCH_SNIPPET_PREFIX}${sliceUtf16Safe(text, start)}`,
+    SESSION_SEARCH_SNIPPET_MAX_CHARS,
+  );
+}
+
 function sessionItem(
   session: GatewaySessionRow,
   category: "chats" | "archived" | "messages",
   messageHit?: SessionItem["messageHit"],
+  query = "",
 ): SessionItem {
   return {
     id: `${category === "archived" ? "archive" : "session"}-${session.key}`,
@@ -141,9 +249,7 @@ function sessionItem(
     messageHit,
     action: `${SESSION_ACTION_PREFIX}${session.key}`,
     session,
-    description: messageHit
-      ? clampText(messageHit.snippet.replace(/\s+/gu, " ").trim(), SESSION_SEARCH_SNIPPET_MAX_CHARS)
-      : undefined,
+    description: messageHit ? formatMessageSnippet(messageHit.snippet, query) : undefined,
   };
 }
 
@@ -230,7 +336,7 @@ function rankMessages(
     })
     .toSorted((a, b) => b.score - a.score)
     .slice(0, limit)
-    .map(({ row, hit }) => sessionItem(row, "messages", hit));
+    .map(({ row, hit }) => sessionItem(row, "messages", hit, query));
 }
 
 export function buildCommandPaletteSessionItems(params: {
