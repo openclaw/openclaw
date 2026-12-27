@@ -328,10 +328,11 @@ describe("warm boot profile validation", () => {
     const { scope } = seedBootRecord({ recoveryScope: "account-a", profileId: "account-a" });
     const clearSnapshots = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
     let account = "account-a";
-    const { publish, retireClient } = captureRecoveryAccount(() => ({
+    const { client, publish, retireClient } = captureRecoveryAccount(() => ({
       scope: account,
       profile: account,
     }));
+    Object.defineProperty(client, "recoveryScopeReady", { value: false });
     const runtime = bootstrapApplication();
     publish("connected");
     expect(runtime.warmBoot).toBe(true);
@@ -365,7 +366,8 @@ describe("warm boot profile validation", () => {
     window.history.replaceState({}, "", "/chat");
     const { scope } = seedBootRecord({ recoveryScope: "account-a" });
     const clear = vi.spyOn(snapshots, "clearStoredChatSnapshots").mockResolvedValue();
-    const { client, publish } = captureRecoveryAccount(() => ({ profile: "profile-a" }));
+    let profile = "profile-a";
+    const { client, publish } = captureRecoveryAccount(() => ({ profile }));
     let resolved: string | undefined;
     Object.defineProperties(client, {
       recoveryScopeReady: { get: () => resolved !== undefined },
@@ -378,8 +380,13 @@ describe("warm boot profile validation", () => {
     expect(runtime.warmBoot).toBe(true);
     publish("reconnecting");
     resolved = undefined;
+    profile = "provisional-profile";
     publish("connected");
+    publish("reconnecting");
+    expect(runtime.warmBoot).toBe(true);
     expect(clear).not.toHaveBeenCalled();
+    profile = "profile-a";
+    publish("connected");
     resolved = "account-b";
     publish("connected");
     expect(runtime.warmBoot).toBe(false);

@@ -15,6 +15,14 @@ import type { ApplicationContext } from "./context.ts";
 import type { ApplicationGateway } from "./gateway.ts";
 import { clearWarmBootSnapshots, clearWarmBootState } from "./warm-boot-retirement.ts";
 
+function canConfirmBootOwner(snapshot: ApplicationGateway["snapshot"]) {
+  return (
+    snapshot.phase === "connected" &&
+    !snapshot.client?.offlineRecoveryRetired &&
+    (snapshot.client?.recoveryScopeReady !== false || Boolean(snapshot.hello?.auth?.recoveryScope))
+  );
+}
+
 export function subscribeWarmBootConnection(
   gateway: ApplicationGateway,
   record: BootRecord | null,
@@ -96,14 +104,11 @@ export function subscribeWarmBootConnection(
       }
       pendingBoot = false;
     }
-    if (snapshot.phase !== "connected") {
+    if (!canConfirmBootOwner(snapshot)) {
       return;
     }
     const liveScope =
-      snapshot.hello?.auth?.recoveryScope ??
-      (snapshot.client?.recoveryScopeReady === false
-        ? retainedScope
-        : snapshot.client?.recoveryScope || undefined);
+      snapshot.hello?.auth?.recoveryScope ?? (snapshot.client?.recoveryScope || undefined);
     const profileId = snapshot.selfUser === undefined ? undefined : (snapshot.selfUser?.id ?? null);
     const scopeMismatch = retainedScope !== undefined && liveScope !== retainedScope;
     const profileMismatch =
@@ -163,7 +168,7 @@ export function subscribeBootRecordPersistence(
       }
     : null;
   const persistLiveBootRecord = () => {
-    if (gateway.snapshot.phase !== "connected" || gateway.snapshot.client?.offlineRecoveryRetired) {
+    if (!canConfirmBootOwner(gateway.snapshot)) {
       lastInputs = undefined;
       return;
     }
