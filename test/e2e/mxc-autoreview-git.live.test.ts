@@ -99,11 +99,28 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
       expect(rows).toContain("original-head 128 repository-ownership");
       expect(rows.some((row) => /^original-(commit|index|working) /u.test(row))).toBe(false);
     }
+    if (!rows.includes("empty-init 0 expected")) {
+      expect(rows).toContain("empty-init 1 other");
+      expect(rows).toContain("empty-init-head-lock leading-directory");
+      expect(rows).toContain("empty-init-reason not-reported");
+    }
     for (const expected of [
       "guest-git-home current-user",
+      "guest-private-bare-source current-user",
+      "guest-private-bare-gitdir current-user",
+      "private-bare-before 0 empty",
+      "private-bare-init 0 expected",
+      "private-bare-kind 0 expected",
+      "private-bare-format 0 expected",
+      "private-bare-head 0 expected",
+      "private-bare-ref-write 0 expected",
+      "private-bare-ref-read 0 expected",
       "guest-private-source current-user",
       "guest-private-gitdir current-user",
+      "private-before 0 empty",
       "private-init 0 expected",
+      "private-kind 0 expected",
+      "private-format 0 expected",
       "private-head 0 expected",
       "private-add 0 expected",
       "private-index 0 expected",

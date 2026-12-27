@@ -137,7 +137,7 @@ fn report(command: &mut Command, args: &[&str], case: &str, expected: &[u8]) -> 
         "other"
     };
     println!("{case} {} {kind}", status.code().unwrap_or(-1));
-    if matches!(case, "private-init" | "control-ref-write" | "reftable-init") && !status.success() {
+    if matches!(case, "private-init" | "private-bare-init" | "empty-init") && !status.success() {
         report_git_error(case, &error);
     }
     if kind == "repository-ownership" {
@@ -197,21 +197,6 @@ fn hardened(git: &Path, root: &Path, home: &Path) -> io::Result<Command> {
     Ok(command)
 }
 
-fn native_file_control(gitdir: &Path) -> Result<(), (&'static str, io::Error)> {
-    let lock = gitdir.join("mxc-probe.lock");
-    let result = gitdir.join("mxc-probe-result");
-    let mut file = fs::File::create_new(&lock).map_err(|e| ("create", e))?;
-    file.write_all(b"fixture\n").map_err(|e| ("write", e))?;
-    file.sync_all().map_err(|e| ("flush", e))?;
-    drop(file);
-    fs::rename(lock, &result).map_err(|e| ("rename", e))?;
-    let contents = fs::read(result).map_err(|e| ("read", e))?;
-    if contents != b"fixture\n" {
-        return Err(("verify", io::Error::other("content mismatch")));
-    }
-    Ok(())
-}
-
 fn check_private_source(git: &Path, root: &Path, home: &Path, prefix: &str) -> io::Result<()> {
     let git_at = |args: &[&str], step, expected: &[u8]| {
         report(
@@ -243,75 +228,85 @@ fn check_private_source(git: &Path, root: &Path, home: &Path, prefix: &str) -> i
     Ok(())
 }
 
-fn check_ref_write(git: &Path, temp: &Path, home: &Path) -> io::Result<()> {
-    let control = temp.join("git-empty-ref-control");
-    fs::create_dir(&control)?;
-    let refs = control.join(".git");
-    fs::create_dir_all(refs.join("refs").join("heads"))?;
-    fs::create_dir(refs.join("objects"))?;
-    fs::write(refs.join("HEAD"), b"ref: refs/heads/before\n")?;
-    let ref_at = |args: &[&str], step, expected: &[u8]| {
-        report(&mut hardened(git, &control, home)?, args, step, expected)
-    };
-    let head = ["symbolic-ref", "-q", "HEAD"];
-    if ref_at(&head, "control-ref-before", b"refs/heads/before")?
-        && ref_at(
-            &["symbolic-ref", "HEAD", "refs/heads/after"],
-            "control-ref-write",
-            b"",
-        )?
-    {
-        ref_at(&head, "control-ref-after", b"refs/heads/after")?;
+fn init_private_control(
+    git: &Path,
+    root: &Path,
+    home: &Path,
+    template: &Path,
+    destination: &Path,
+    format: &str,
+    bare: bool,
+) -> io::Result<()> {
+    let prefix = if bare { "private-bare" } else { "private" };
+    fs::create_dir(destination)?;
+    if fs::read_dir(destination)?.next().is_some() {
+        return Err(io::Error::other("private Git destination is not empty"));
     }
-    Ok(())
-}
-
-fn diagnose_private_init(git: &Path, private: &Path, temp: &Path, home: &Path) -> io::Result<()> {
-    let gitdir = private.join(".git");
-    for name in ["config", "refs", "HEAD", "objects"] {
-        let status = match gitdir.join(name).try_exists() {
-            Ok(true) => "present",
-            Ok(false) => "absent",
-            Err(_) => "unreadable",
-        };
-        println!("private-init-{} {status}", name.to_ascii_lowercase());
+    println!("{prefix}-before 0 empty");
+    report_owner(&format!("guest-{prefix}-source"), destination);
+    let template_arg = format!("--template={}", template.display());
+    let format_arg = format!("--object-format={format}");
+    let dir_arg = destination
+        .to_str()
+        .ok_or_else(|| io::Error::other("invalid fixture location"))?;
+    let mut args = vec!["init", "-q"];
+    if bare {
+        args.push("--bare");
     }
-    match native_file_control(&gitdir) {
-        Ok(()) => println!("private-native-rename 0 expected"),
-        Err((step, error)) => println!(
-            "private-native-{step} {} os-error",
-            error.raw_os_error().unwrap_or(-1)
-        ),
-    }
-    if let Err(error) = check_ref_write(git, temp, home) {
-        println!(
-            "control-ref-io {} os-error",
-            error.raw_os_error().unwrap_or(-1)
-        );
-    }
-    let reftable = temp.join("git-reftable-control");
-    fs::create_dir(&reftable)?;
-    if report(
-        &mut hardened(git, &reftable, home)?,
-        &[
-            "init",
-            "-q",
-            "--template=",
-            "--ref-format=reftable",
-            "-b",
-            "main",
-        ],
-        "reftable-init",
+    args.extend([template_arg.as_str(), format_arg.as_str(), dir_arg]);
+    if !report(
+        &mut hardened(git, root, home)?,
+        &args,
+        &format!("{prefix}-init"),
         b"",
-    )? && report(
-        &mut hardened(git, &reftable, home)?,
-        &["rev-parse", "--show-ref-format"],
-        "reftable-format",
-        b"reftable",
     )? {
-        check_private_source(git, &reftable, home, "reftable")?;
+        return Ok(());
     }
-    Ok(())
+    let gitdir = if bare {
+        destination.to_path_buf()
+    } else {
+        destination.join(".git")
+    };
+    if !gitdir.join("refs").is_dir()
+        || !gitdir.join("objects").is_dir()
+        || fs::read(gitdir.join("HEAD"))? != b"ref: refs/heads/main\n"
+    {
+        return Err(io::Error::other("incomplete private Git repository"));
+    }
+    report_owner(&format!("guest-{prefix}-gitdir"), &gitdir);
+    let git_at = |args: &[&str], step, expected: &[u8]| {
+        report(
+            &mut hardened(git, destination, home)?,
+            args,
+            &format!("{prefix}-{step}"),
+            expected,
+        )
+    };
+    git_at(
+        &["rev-parse", "--is-bare-repository"],
+        "kind",
+        if bare { b"true" } else { b"false" },
+    )?;
+    git_at(
+        &["rev-parse", "--show-object-format"],
+        "format",
+        format.as_bytes(),
+    )?;
+    if bare {
+        let head = ["symbolic-ref", "-q", "HEAD"];
+        if git_at(&head, "head", b"refs/heads/main")?
+            && git_at(
+                &["symbolic-ref", "HEAD", "refs/heads/probe"],
+                "ref-write",
+                b"",
+            )?
+        {
+            git_at(&head, "ref-read", b"refs/heads/probe")?;
+        }
+        Ok(())
+    } else {
+        check_private_source(git, destination, home, prefix)
+    }
 }
 
 fn run() -> io::Result<()> {
@@ -333,7 +328,9 @@ fn run() -> io::Result<()> {
     if !external(&git, &root) || !external(&temp, &root) {
         return Err(io::Error::other("invalid fixture location"));
     }
-    let home = temp.join("git-review-home");
+    let storage = temp.join("git-review-storage");
+    fs::create_dir(&storage)?;
+    let home = storage.join("home");
     fs::create_dir(&home)?;
     report_owner("guest-git-home", &home);
     report_owner("guest-source", &root);
@@ -343,6 +340,11 @@ fn run() -> io::Result<()> {
         .collect::<Vec<_>>()
         .try_into()
         .map_err(|_| io::Error::other("missing original snapshot"))?;
+    let format = match commit.len() {
+        40 => "sha1",
+        64 => "sha256",
+        _ => return Err(io::Error::other("unsupported object format")),
+    };
     if report(
         &mut hardened(&git, &root, &home)?,
         &head,
@@ -376,19 +378,29 @@ fn run() -> io::Result<()> {
         }
     }
 
-    let private = temp.join("git-owner-control");
-    fs::create_dir(&private)?;
-    report_owner("guest-private-source", &private);
-    if !report(
-        &mut hardened(&git, &private, &home)?,
+    let empty = temp.join("git-empty-template-control");
+    fs::create_dir(&empty)?;
+    report(
+        &mut hardened(&git, &empty, &home)?,
         &["init", "-q", "--template=", "-b", "main"],
-        "private-init",
+        "empty-init",
         b"",
-    )? {
-        return diagnose_private_init(&git, &private, &temp, &home);
+    )?;
+    let template = storage.join("git-template");
+    fs::create_dir(&template)?;
+    fs::File::create_new(template.join("HEAD"))?.write_all(b"ref: refs/heads/main\n")?;
+    for (destination, bare) in [("git-private-index", true), ("git-private-worktree", false)] {
+        init_private_control(
+            &git,
+            &root,
+            &home,
+            &template,
+            &temp.join(destination),
+            format,
+            bare,
+        )?;
     }
-    report_owner("guest-private-gitdir", &private.join(".git"));
-    check_private_source(&git, &private, &home, "private")
+    Ok(())
 }
 
 fn main() {
