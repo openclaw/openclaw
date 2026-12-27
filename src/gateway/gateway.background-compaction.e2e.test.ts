@@ -246,18 +246,19 @@ afterEach(async () => {
   });
   await Promise.all([...chats].map((key) => waitForSessionMaintenance(key)));
   chats.clear();
-  if (vi.isFakeTimers()) {
-    vi.useRealTimers();
+  const shiftedClock = vi.isFakeTimers();
+  vi.useRealTimers();
+  if (plugins || shiftedClock) {
     await stop();
   }
 }, 120_000);
 afterAll(stop, 120_000);
 
-/** Cases without plugins share one Gateway; memory notes need their own workspace. */
+/** Cases without plugins share one Gateway. */
 const start = async (selected?: typeof plugins) => {
   plugins = selected;
-  const wanted = `${retention}/${contextWindow}/${timeoutSeconds}`;
-  if (plugins || running !== wanted) {
+  const wanted = `${plugins}/${retention}/${contextWindow}/${timeoutSeconds}`;
+  if (running !== wanted) {
     await stop();
     await chat.start();
     running = wanted;
@@ -779,14 +780,14 @@ const overlapIdleSummary = async (key: string) => {
   await until(() => expect(held).toHaveLength(1));
   await send(key, "Asked during the idle summary", 300_000);
   await until(() => expect(promptCacheKeepWarmState.early.size).toBe(1));
-  return idle;
+  return { idle };
 };
 
 it("uses an idle summary that a new message arrived beside", async () => {
   contextWindow = 400_000;
   await start("memory");
   const key = "agent:main:idle-overlap";
-  const idle = await overlapIdleSummary(key);
+  const { idle } = await overlapIdleSummary(key);
   held.shift()?.();
   await idle;
   await until(() => expect(stored(key)?.idleSummary).toBeDefined());
@@ -804,7 +805,7 @@ it("stops an idle summary that an early one waits for when the chat starts over"
   contextWindow = 400_000;
   await start();
   const key = "agent:main:idle-overlap-reset";
-  const idle = await overlapIdleSummary(key);
+  const { idle } = await overlapIdleSummary(key);
   await chat.client.request("sessions.reset", { key });
   await idle;
   await settled();
