@@ -203,6 +203,7 @@ it("matches the first observed fresh host with linear ID reads even without expa
     catalogs: () => observed,
     pageDepths: new Map(),
     connected: () => false,
+    visible: () => true,
     withdrawPrevious: vi.fn(),
     applyFinal: (catalogs) => {
       result = catalogs;
