@@ -169,19 +169,35 @@ function mergeSelectedToolMedia(
 export function createPendingToolMediaCarry() {
   const batches: ToolMediaBatch[] = [];
   return {
-    capture(attempt: ToolMediaBatch, toolMediaUrls = attempt.toolMediaUrls): void {
-      if (!toolMediaUrls?.length && (attempt.toolMediaUrls?.length || !attempt.toolAudioAsVoice)) {
+    capture(attempt: ToolMediaBatch): void {
+      if (!attempt.toolMediaUrls?.length && !attempt.toolAudioAsVoice) {
         return;
       }
       batches.push(
         copyCoreTtsAttemptResultProvenance(attempt, {
-          toolMediaUrls,
+          toolMediaUrls: attempt.toolMediaUrls,
           hostOwnedToolMediaUrls: attempt.hostOwnedToolMediaUrls,
           inspectedImageUrls: attempt.inspectedImageUrls,
           toolAudioAsVoice: attempt.toolAudioAsVoice,
           toolTrustedLocalMedia: attempt.toolTrustedLocalMedia,
         }),
       );
+    },
+    get hasMedia() {
+      return batches.some((batch) => batch.toolMediaUrls?.length);
+    },
+    filterMedia(remaining: (mediaUrls: string[]) => string[] | undefined) {
+      // A later attempt can send a file from an earlier batch. Keep ownership
+      // on the original batch, including the provenance used to authorize TTS.
+      for (let i = batches.length - 1; i >= 0; i--) {
+        const batch = batches[i]!;
+        if (batch.toolMediaUrls?.length) {
+          batch.toolMediaUrls = remaining([...batch.toolMediaUrls]);
+          if (!batch.toolMediaUrls?.length) {
+            batches.splice(i, 1);
+          }
+        }
+      }
     },
     merge(
       this: void,

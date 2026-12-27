@@ -430,7 +430,7 @@ export async function runPreparedEmbeddedLoop(
               `runId=${params.runId} sessionId=${params.sessionId}`,
           );
           return providerReview.finish(
-            refresh.continueAfterSupersededRuntime(
+            await refresh.continueAfterSupersededRuntime(
               {
                 runInput: admittedRunInput,
                 sessionPromptState,
@@ -505,7 +505,7 @@ export async function runPreparedEmbeddedLoop(
           turnTaintState.isTainted,
         );
         if (continuation) {
-          return providerReview.finish(continuation);
+          return providerReview.finish(await continuation);
         }
         if (normalizedAttempt.action === "complete") {
           return providerReview.finish(normalizedAttempt.result);
@@ -543,8 +543,8 @@ export async function runPreparedEmbeddedLoop(
           runtimePlan,
           sessionPromptState,
           onTranscriptContinuation: (handoff) => {
-            refresh.retainAttempt(attempt, handoff);
             nextHandoff = handoff;
+            return refresh.retainAttempt(attempt, handoff);
           },
           failoverRetryController,
           compactionRuntime,
@@ -580,7 +580,7 @@ export async function runPreparedEmbeddedLoop(
           return providerReview.finish(recovery.result);
         }
         if (recovery.action === "refresh_runtime") {
-          const supersededContinuation = refresh.continueAfterSupersededRuntime(
+          const supersededContinuation = await refresh.continueAfterSupersededRuntime(
             normalization,
             assertAdmittedActive,
             turnTaintState.isTainted,
@@ -640,7 +640,7 @@ export async function runPreparedEmbeddedLoop(
         lastRetryFailoverReason = assistantFailureOutcome.lastRetryFailoverReason;
         if (assistantFailureOutcome.action === "retry") {
           if (recovery.settledToolContinuation === "same_model") {
-            refresh.retainAttempt(attempt);
+            await refresh.retainAttempt(attempt);
           }
           continue;
         }

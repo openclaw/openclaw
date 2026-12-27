@@ -942,79 +942,108 @@ it.each(["answered", "steered", "read", "message", "steered during retry"] as co
   },
 );
 
-it.each(["earlier answer", "sent here", "sent elsewhere"] as const)(
-  "recovers a follow-up after its own tool without losing or repeating the %s",
-  async (scenario) => {
-    const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
-    const { buildEmbeddedRunPayloads } =
-      await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
-    buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
-    const earlier = "The report is ready.";
-    const answer = "The total is 42.";
-    const sent = "https://example.test/report.pdf";
-    const pending = "https://example.test/totals.pdf";
-    const composed = scenario === "earlier answer";
-    await queueAccountRetry(
-      earlier,
-      {
-        ...(composed
-          ? { assistantTexts: [earlier] }
-          : {
-              ...delivered(
-                { text: earlier, mediaUrls: [sent] },
-                scenario === "sent here" ? "telegram:123" : "telegram:999",
-              ),
-              didDeliverSourceReplyViaMessageTool: scenario === "sent here",
-              toolMediaUrls: [sent, pending],
-            }),
-        sourceReplyDeliveryState: "missing",
-      },
-      "Now check the totals.",
-      "read",
-    );
-    const last = assistant(answer);
-    attempt.mockResolvedValueOnce(
-      makeAttemptResult({
-        sourceReplyDeliveryState: "missing",
-        assistantTexts: [answer],
-        lastAssistant: last,
-        currentAttemptAssistant: last,
-        lastAssistantTextMessageIndex: 1,
-      }),
-    );
-    const result = await run({
-      sessionKey: "agent:main:telegram:123",
-      modelFallbacksOverride: ["fixture-provider/backup"],
-      isFinalFallbackAttempt: false,
-      messageChannel: "telegram",
-      messageTo: "telegram:123",
-      sourceReplyDeliveryMode: "automatic",
-    });
-    expect(attempt).toHaveBeenCalledTimes(2);
-    expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
-    const replies = result.payloads ?? [];
-    if (composed) {
-      expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
-    }
-    const final = await buildReplyPayloads({
-      payloads: replies,
-      messagingToolSentTexts: result.messagingToolSentTexts,
-      messagingToolSentTargets: result.messagingToolSentTargets,
-      messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
-      messageProvider: "telegram",
-      originatingTo: "telegram:123",
-      blockStreamingEnabled: false,
-      blockReplyPipeline: null,
-      replyToMode: "off",
-    });
-    expect(final.replyPayloads.map((payload) => payload.text)).toEqual(
-      composed ? [earlier, answer] : [answer],
-    );
-    expect(final.replyPayloads.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
-      composed ? [] : scenario === "sent here" ? [pending] : [sent, pending],
-    );
-  },
-);
+it.each([
+  "earlier answer",
+  "earlier attachment",
+  "sent here",
+  "sent elsewhere",
+  "sent after refresh",
+  "unchanged file",
+  "rewritten file",
+] as const)("recovers a follow-up after its own tool (%s)", async (scenario) => {
+  const { getReplyPayloadMetadata } = await import("../../auto-reply/reply-payload.js");
+  const { buildEmbeddedRunPayloads } =
+    await vi.importActual<typeof import("./run/payloads.js")>("./run/payloads.js");
+  buildPayloads.mockImplementation(buildEmbeddedRunPayloads);
+  const earlier = "The report is ready.";
+  const answer = "The total is 42.";
+  const local = scenario === "rewritten file" || scenario === "unchanged file";
+  const sent = local
+    ? path.join(state.workspaceDir, "report.txt")
+    : "https://example.test/report.pdf";
+  const pending = "https://example.test/totals.pdf";
+  const composed = scenario === "earlier answer" || scenario === "earlier attachment";
+  const other = scenario === "sent elsewhere";
+  const inherited = scenario === "sent after refresh";
+  const receipt = delivered(
+    { text: earlier, mediaUrls: [sent] },
+    other ? "telegram:999" : "telegram:123",
+  );
+  if (local) {
+    const { writeFile } = await import("node:fs/promises");
+    const { recordSentMediaDigest, sentMediaDigestsKey, sentMediaDigestScope } =
+      await import("../../media/sent-media-digests.js");
+    const digests = new Map<string, string>();
+    sentMediaDigestScope.run(digests, () => recordSentMediaDigest(sent, Buffer.from("v1")));
+    Object.assign(receipt.messagingToolSentTargets[0]!, { [sentMediaDigestsKey]: digests });
+    await writeFile(sent, scenario === "rewritten file" ? "v2" : "v1");
+  }
+  if (inherited) {
+    queueRefresh({ toolMetas: succeeded("write", "plugins"), toolMediaUrls: [sent, pending] });
+  }
+  await queueAccountRetry(
+    earlier,
+    {
+      ...(composed
+        ? {
+            assistantTexts: [
+              scenario === "earlier attachment" ? `${earlier}\nMEDIA:${sent}` : earlier,
+            ],
+            toolMediaUrls: scenario === "earlier attachment" ? [sent] : [],
+          }
+        : {
+            ...receipt,
+            didDeliverSourceReplyViaMessageTool: !other,
+            toolMediaUrls: inherited ? [] : [sent, pending],
+          }),
+      sourceReplyDeliveryState: "missing",
+    },
+    "Now check the totals.",
+    "read",
+  );
+  const last = assistant(answer);
+  attempt.mockResolvedValueOnce(
+    makeAttemptResult({
+      sourceReplyDeliveryState: "missing",
+      assistantTexts: [answer],
+      lastAssistant: last,
+      currentAttemptAssistant: last,
+      lastAssistantTextMessageIndex: 1,
+    }),
+  );
+  const result = await run({
+    sessionKey: "agent:main:telegram:123",
+    modelFallbacksOverride: ["fixture-provider/backup"],
+    isFinalFallbackAttempt: false,
+    messageChannel: "telegram",
+    messageTo: "telegram:123",
+    sourceReplyDeliveryMode: "automatic",
+  });
+  expect(attempt).toHaveBeenCalledTimes(inherited ? 3 : 2);
+  expect(result.meta.terminalReply).toEqual({ disposition: "visible", text: answer });
+  const replies = result.payloads ?? [];
+  if (composed) {
+    expect(getReplyPayloadMetadata(replies[0]!)?.precedingInputAnswer).toBe(true);
+  }
+  const final = await buildReplyPayloads({
+    payloads: replies,
+    messagingToolSentTexts: result.messagingToolSentTexts,
+    messagingToolSentTargets: result.messagingToolSentTargets,
+    messagingToolSentMediaUrls: result.messagingToolSentMediaUrls,
+    messageProvider: "telegram",
+    originatingTo: "telegram:123",
+    blockStreamingEnabled: false,
+    blockReplyPipeline: null,
+    replyToMode: "off",
+  });
+  expect(final.replyPayloads.map((payload) => payload.text)).toEqual(
+    composed ? [earlier, answer] : [answer],
+  );
+  const expectedMedia = other || scenario === "rewritten file" ? [sent, pending] : [pending];
+  expect(final.replyPayloads.map((payload) => payload.mediaUrls ?? [])).toEqual(
+    composed ? [scenario === "earlier attachment" ? [sent] : [], []] : [expectedMedia],
+  );
+});
 
 it.each(["quota", "billing"] as const)(
   "keeps the pending tool reply and its delivery identity across a steer and %s failure",

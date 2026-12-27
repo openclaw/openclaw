@@ -113,7 +113,7 @@ export async function recoverEmbeddedRunAttempt(input: {
   sessionPromptState: SessionPromptState;
   onTranscriptContinuation: (
     continuation: NonNullable<AgentRunContext["transcriptContinuation"]>,
-  ) => void;
+  ) => Promise<void>;
   failoverRetryController: FailoverRetryController;
   compactionRuntime: CompactionRuntime;
   contextEngine: EmbeddedRunCompactionRecoveryInput["contextEngine"];
@@ -907,7 +907,7 @@ export async function recoverEmbeddedRunAttempt(input: {
     };
     if (canFallback) {
       runContext.transcriptContinuation = continuation;
-      input.onTranscriptContinuation(continuation);
+      await input.onTranscriptContinuation(continuation);
     }
     if (refusalHandoff) {
       recordRecoveryDecision("accepted", "settled_tools_fallback");

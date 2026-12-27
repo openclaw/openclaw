@@ -8,11 +8,13 @@ import {
   filterMessagingToolMediaDuplicates,
   getMatchingMessagingToolReplyTargets,
   filterMessagingToolReplyPayload,
+  omitRewrittenSentMedia,
   resolveMessagingToolPayloadDedupe,
 } from "../../auto-reply/reply/reply-payloads-dedupe.js";
 import type { ReplyPayload } from "../../auto-reply/types.js";
 import { getAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
+import { resolveOutboundMediaUrls } from "../../infra/outbound/reply-payload-parts.js";
 import { hasReplyPayloadContent } from "../../interactive/payload.js";
 import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import {
@@ -93,6 +95,7 @@ function currentInputSends(
     Partial<Pick<Attempt, "answerSegments" | "assistantTexts" | "preparedReplyMedia">>,
   precedingReplies: ReplyPayload[],
   params: RunEmbeddedAgentParamsWithSessionFile,
+  pendingToolMedia: ReturnType<typeof createPendingToolMediaCarry>,
 ) {
   const boundary = state.answerSegments?.at(-1);
   const sends = boundary?.followingInputSends;
@@ -114,6 +117,18 @@ function currentInputSends(
       agentId: params.agentId,
       runId: `${params.runId}:preceding:${precedingReplies.length}`,
     });
+    // The previous answer owns attachments it already references. Keep those
+    // off the next answer even when block streaming was disabled.
+    const claimed = completed.flatMap(resolveOutboundMediaUrls);
+    if (claimed.length && params.sourceReplyDeliveryMode !== "message_tool_only") {
+      pendingToolMedia.filterMedia(
+        (mediaUrls) =>
+          filterMessagingToolMediaDuplicates({
+            payloads: [{ mediaUrls }],
+            sentMediaUrls: claimed,
+          })[0]?.mediaUrls,
+      );
+    }
     for (const item of completed) {
       const reply = applyPreparedReplyMedia(item, state.preparedReplyMedia ?? []);
       setReplyPayloadMetadata(reply, { precedingInputAnswer: true });
@@ -168,24 +183,17 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     refresh.close();
   };
 
-  function retainAttempt(attempt: Attempt, handoff?: TranscriptHandoff) {
+  async function retainAttempt(attempt: Attempt, handoff?: TranscriptHandoff) {
     for (const name of resolveSuccessfulToolNames(attempt)) {
       successfulToolNames.add(name);
     }
-    // Match generated files to confirmed sends before narrowing the receipts to
-    // the latest input. A send to another destination still needs local delivery.
-    const urls =
-      attempt.toolMediaUrls?.length && callbacks.sourceReplyDeliveryMode !== "message_tool_only"
-        ? (filterMessagingToolReplyPayload({
-            ...deliveryRoute(callbacks, attempt),
-            payload: { mediaUrls: attempt.toolMediaUrls },
-            sentMediaUrls: attempt.messagingToolSentMediaUrls,
-          })[0]?.mediaUrls ?? [])
-        : attempt.toolMediaUrls;
-    pendingToolMedia.capture(attempt, urls);
+    pendingToolMedia.capture(attempt);
     delivered = copyAttemptDeliveryState(
       attempt.answerSegments?.length
-        ? { ...attempt, ...currentInputSends(attempt, precedingReplies, callbacks) }
+        ? {
+            ...attempt,
+            ...currentInputSends(attempt, precedingReplies, callbacks, pendingToolMedia),
+          }
         : attempt,
     );
     sourceInput = currentInput();
@@ -198,9 +206,22 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
         sourceInput,
       });
     }
+    if (pendingToolMedia.hasMedia && callbacks.sourceReplyDeliveryMode !== "message_tool_only") {
+      // Check the full receipts, including earlier inputs. A revised file at the
+      // original path is still pending and a send elsewhere does not count here.
+      const sent = await omitRewrittenSentMedia(attempt);
+      pendingToolMedia.filterMedia(
+        (mediaUrls) =>
+          filterMessagingToolReplyPayload({
+            ...deliveryRoute(callbacks, attempt),
+            ...sent,
+            payload: { mediaUrls },
+          })[0]?.mediaUrls,
+      );
+    }
   }
 
-  function buildContinuation(
+  async function buildContinuation(
     input: ContinuationInput,
     assertActive: () => void,
     isTurnTainted: () => boolean,
@@ -208,13 +229,13 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       continueFromTranscript: boolean;
       prompt: string;
     },
-  ): EmbeddedAgentRunResult {
+  ): Promise<EmbeddedAgentRunResult> {
     assertActive();
     const attempt =
       input.dispatchedAttempt &&
       normalizeEmbeddedRunAttemptResult(input.dispatchedAttempt.rawAttempt);
     if (attempt) {
-      retainAttempt(attempt);
+      await retainAttempt(attempt);
     }
     const { runInput, sessionPromptState: session, usageAccumulator: usage } = input;
     const params = runInput.runParams;
@@ -267,7 +288,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
     input: Parameters<typeof normalizeEmbeddedRunAttempt>[0],
     assertActive: () => void,
     isTurnTainted: () => boolean,
-  ): EmbeddedAgentRunResult | undefined {
+  ): Promise<EmbeddedAgentRunResult> | undefined {
     if (
       input.dispatchedAttempt.rawAttempt.terminal.kind !== "ok" ||
       !captureAgentPluginRuntimeRefresh().continuesAfterAttempt()
@@ -289,7 +310,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       includeToolFailureInstruction?: boolean;
       prompt?: string;
     },
-  ): EmbeddedAgentRunResult {
+  ): Promise<EmbeddedAgentRunResult> {
     supersededRuntimeRetries += 1;
     const basePrompt = options.prompt ?? continuationPrompt("reload");
     return buildContinuation(input, assertActive, isTurnTainted, {
@@ -322,7 +343,7 @@ export function createEmbeddedAgentPluginRuntimeRefresh(
       if (!sameInput()) {
         delivered = {
           ...delivered,
-          ...currentInputSends(delivered, precedingReplies, callbacks),
+          ...currentInputSends(delivered, precedingReplies, callbacks, pendingToolMedia),
           sourceReplyDeliveryState: undefined,
         };
       }
