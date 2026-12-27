@@ -2,9 +2,10 @@ import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { SessionToolOverrides } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { createMcpOAuthSessionOverrides } from "../gateway/mcp-oauth-live-readers.js";
 import { runOutsidePluginMetadataSnapshotScope } from "../plugins/current-plugin-metadata-snapshot.js";
 import { resolveOperatorMcpOAuthConfig } from "../plugins/mcp-auth-status.js";
-import { resolvePluginMetadataSnapshotAsync } from "../plugins/plugin-metadata-snapshot.js";
+import { resolvePluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { McpToolCatalog } from "./agent-bundle-mcp-catalog.types.js";
 import {
@@ -21,6 +22,7 @@ import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import type { AnyAgentTool } from "./tools/common.js";
+import { getInProcessGatewayToolContext } from "./tools/in-process-gateway.js";
 
 export type OperatorMcpConnectContext = {
   cfg: OpenClawConfig;
@@ -71,6 +73,7 @@ async function createOperatorMcpConnect(
       oauth: resolved.oauth,
     })),
   );
+  const gatewayContext = getInProcessGatewayToolContext();
   const missing = new Map<string, { config: ResolvedHttpMcpTransportConfig }>();
   const authorizedServerNames: string[] = [];
   for (const [index, { serverName, resolved }] of configured.entries()) {
@@ -92,7 +95,7 @@ async function createOperatorMcpConnect(
       if (!connection) {
         return undefined;
       }
-      const link = { cfg: context.cfg, metadata: context.metadata, serverName };
+      const link = { cfg: context.cfg, serverName };
       return async (_toolCallId, input, signal) => {
         signal?.throwIfAborted();
         const callbackUrl = isRecord(input) ? input.callbackUrl : undefined;
@@ -100,18 +103,22 @@ async function createOperatorMcpConnect(
           if (typeof callbackUrl !== "string") {
             throw new Error("callbackUrl is required");
           }
-          const metadata =
-            context.metadata && context.metadata.pluginIds === undefined
-              ? context.metadata
-              : await runOutsidePluginMetadataSnapshotScope(() =>
-                  resolvePluginMetadataSnapshotAsync({
-                    config: context.cfg,
+          const status = await completeOperatorMcpOAuthLink(
+            {
+              ...link,
+              callbackUrl,
+              readMetadata: (config) =>
+                runOutsidePluginMetadataSnapshotScope(() =>
+                  resolvePluginMetadataSnapshot({
+                    config,
                     workspaceDir: runtime.workspaceDir,
                     allowWorkspaceScopedCurrent: true,
                   }),
-                );
-          const status = await completeOperatorMcpOAuthLink(
-            { ...link, metadata, callbackUrl },
+                ),
+              sessionOverrides: createMcpOAuthSessionOverrides(
+                () => getInProcessGatewayToolContext() ?? gatewayContext,
+              ),
+            },
             connection,
           );
           if (status === "expired") {
@@ -131,6 +138,7 @@ async function createOperatorMcpConnect(
           await startOperatorMcpOAuthLink(
             {
               ...link,
+              metadata: context.metadata,
               serverEnabled: context.toolOverrides?.mcpServers?.[serverName],
               session: runtime.sessionKey ? { agentId, sessionKey: runtime.sessionKey } : undefined,
             },

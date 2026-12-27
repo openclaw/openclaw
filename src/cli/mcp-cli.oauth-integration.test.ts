@@ -30,13 +30,18 @@ import { resetMcpStartupBackoff } from "../agents/mcp-startup-backoff.js";
 import { withTempHome } from "../config/home-env.test-harness.js";
 import {
   clearRuntimeConfigSnapshot,
+  getRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../config/runtime-snapshot.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import * as gatewayCall from "../gateway/call.js";
+import { withLocalGatewayRequestScope } from "../gateway/local-request-context.js";
 import { handleMcpOAuthCallback } from "../gateway/mcp-oauth-callback.js";
+import { createMcpOAuthSessionOverrides } from "../gateway/mcp-oauth-live-readers.js";
 import { createRequest, createResponse } from "../gateway/server-http.test-harness.js";
+import { bindSessionRowProjection } from "../gateway/session-row-projection-access.js";
+import { createSessionRowProjection } from "../gateway/session-row-projection.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import * as gatewayLock from "../infra/gateway-lock.js";
 import { captureGatewayStateOwner } from "../infra/gateway-state-owner.js";
@@ -95,12 +100,22 @@ function selectInSession(enabled: boolean | undefined, session = chatSession): v
   });
 }
 
+async function loadSessions(cfg: OpenClawConfig) {
+  const projection = await createSessionRowProjection({
+    cfg,
+    getConfig: () => getRuntimeConfigSnapshot() ?? cfg,
+  });
+  const context = bindSessionRowProjection({ logGateway: { warn: vi.fn() } }, () => projection);
+  return { getContext: () => context, [Symbol.dispose]: () => projection.dispose() };
+}
+
 async function finishInBrowser(callback: URL, config: OpenClawConfig) {
+  using sessions = await loadSessions(config);
   const response = createResponse();
   await handleMcpOAuthCallback(
     createRequest({ path: callback.pathname + callback.search }),
     response.res,
-    { config, log: { warn: vi.fn() } },
+    { config, log: { warn: vi.fn() }, getGatewayRequestContext: sessions.getContext },
   );
   return { status: response.res.statusCode, body: response.getBody() };
 }
@@ -115,9 +130,18 @@ async function finishIn(
   callback: URL,
   connection: Omit<Parameters<typeof completeOperatorMcpOAuthLink>[0], "callbackUrl">,
 ) {
-  return path === "browser"
-    ? await finishInBrowser(callback, connection.cfg)
-    : await completeOperatorMcpOAuthLink({ ...connection, callbackUrl: callback.href });
+  if (path === "browser") {
+    return await finishInBrowser(callback, connection.cfg);
+  }
+  return await withLocalGatewayRequestScope(
+    { deps: {}, getRuntimeConfig: () => getRuntimeConfigSnapshot() ?? connection.cfg },
+    (context) =>
+      completeOperatorMcpOAuthLink({
+        ...connection,
+        callbackUrl: callback.href,
+        sessionOverrides: createMcpOAuthSessionOverrides(() => context),
+      }),
+  );
 }
 
 const finishPaths = [
@@ -617,12 +641,9 @@ it.each([
         });
         const unavailable = await load(undefined);
         if (pasted) {
-          await expect(
-            completeOperatorMcpOAuthLink({
-              ...connection(unavailable),
-              callbackUrl: callback.href,
-            }),
-          ).rejects.toThrow(`Set the missing environment variable ${secretRef.id}`);
+          await expect(finishIn("chat", callback, connection(unavailable))).rejects.toThrow(
+            `Set the missing environment variable ${secretRef.id}`,
+          );
         } else {
           expect(await finishInBrowser(callback, unavailable)).toEqual({
             status: 400,
@@ -870,6 +891,14 @@ it("reuses a pending link only for the session that started it", async () => {
 
       const admitted = await link(chatSession);
       selectInSession(false, otherSession);
+      await expect(
+        completeOperatorMcpOAuthLink({
+          cfg: disabled,
+          serverName: "fixture",
+          serverEnabled: true,
+          callbackUrl: admitted.href,
+        }),
+      ).rejects.toThrow("paste the same URL again");
       expect(await finishInBrowser(admitted, disabled)).toMatchObject({ status: 200 });
     } finally {
       vi.unstubAllEnvs();

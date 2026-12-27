@@ -167,7 +167,13 @@ describe("requester MCP connect runtime", () => {
       text: expect.stringContaining('"calendar" is connected'),
     });
     expect(completeOperatorLink).toHaveBeenCalledExactlyOnceWith(
-      { cfg, metadata, serverName: "calendar", callbackUrl },
+      {
+        cfg,
+        serverName: "calendar",
+        callbackUrl,
+        readMetadata: expect.any(Function),
+        sessionOverrides: { prepare: expect.any(Function), read: expect.any(Function) },
+      },
       { config: expect.objectContaining({ url: cfg.mcp.servers.calendar.url }) },
     );
     expect(startOperatorLink).toHaveBeenCalledTimes(1);

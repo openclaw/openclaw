@@ -9,9 +9,11 @@ import { resolveSessionMcpOAuthTransport } from "./mcp-oauth-client-secret.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { configuredMcpOAuthClient, reusableMcpOAuthDiscoveryState } from "./mcp-oauth-provider.js";
 import {
-  isMcpOAuthAttemptAdmitted,
+  createMcpOAuthAdmission,
   readMcpOAuthAttemptSession,
   resolveMcpOAuthSession,
+  type McpOAuthMetadataReader,
+  type McpOAuthSessionOverrides,
 } from "./mcp-oauth-session-admission.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { isMcpOAuthStoreBoundToClient } from "./mcp-oauth-status.js";
@@ -133,10 +135,17 @@ export async function startOperatorMcpOAuthLink(
 }
 
 export async function completeOperatorMcpOAuthLink(
-  params: ConnectionParams & { callbackUrl: string },
+  params: Omit<ConnectionParams, "metadata"> & {
+    callbackUrl: string;
+    readMetadata?: McpOAuthMetadataReader;
+    sessionOverrides?: McpOAuthSessionOverrides;
+  },
   connection?: SharedConnection,
 ): Promise<"authorized" | "expired"> {
-  const { identity, config } = resolveConnection(params, connection);
+  const { identity, config } = resolveConnection(
+    connection ? params : { ...params, metadata: params.readMetadata?.(params.cfg) },
+    connection,
+  );
   const callback = URL.parse(params.callbackUrl);
   if (
     !callback ||
@@ -155,6 +164,7 @@ export async function completeOperatorMcpOAuthLink(
   if (!state || !code) {
     throw new Error("Paste the complete MCP sign-in redirect URL from your browser.");
   }
+  let sessionLoading = false;
   try {
     const stored = await readMcpOAuthStore(identity.storeKey);
     const redirect = URL.parse(stored.redirectUrl ?? "");
@@ -166,21 +176,24 @@ export async function completeOperatorMcpOAuthLink(
     ) {
       return "expired";
     }
-    const readConfig = createRuntimeConfigReader(params.cfg);
-    const session = readMcpOAuthAttemptSession(stored);
+    const admission = createMcpOAuthAdmission({
+      readConfig: createRuntimeConfigReader(params.cfg),
+      readMetadata: params.readMetadata,
+      sessionOverrides: params.sessionOverrides,
+      serverName: params.serverName,
+      storeKey: identity.storeKey,
+      session: readMcpOAuthAttemptSession(stored),
+    });
+    if (!(await admission.prepare())) {
+      sessionLoading = true;
+      throw new Error("MCP sign-in chat session is still loading.");
+    }
     const iss = callback.searchParams.get("iss");
     return await completeOAuthCallback(
       identity,
       {
         resolveConfig: () => resolveSessionMcpOAuthTransport(params.cfg, params.serverName, config),
-        isAdmitted: () =>
-          isMcpOAuthAttemptAdmitted({
-            config: readConfig(),
-            metadata: params.metadata,
-            serverName: params.serverName,
-            storeKey: identity.storeKey,
-            session,
-          }),
+        isAdmitted: admission.isAdmitted,
       },
       {
         code,
@@ -191,7 +204,9 @@ export async function completeOperatorMcpOAuthLink(
   } catch (error) {
     throw await createMcpOAuthSignInError(
       error,
-      "MCP sign-in could not be completed. Start a new sign-in.",
+      sessionLoading
+        ? "OpenClaw is still loading the chat that started this sign-in. Wait a moment, then paste the same URL again."
+        : "MCP sign-in could not be completed. Start a new sign-in.",
     );
   }
 }

@@ -9,7 +9,7 @@ import {
 import { MCP_OAUTH_LINK_CALLBACK_PATH } from "../agents/mcp-oauth-link.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
 import {
-  isMcpOAuthAttemptAdmitted,
+  createMcpOAuthAdmission,
   readMcpOAuthAttemptSession,
 } from "../agents/mcp-oauth-session-admission.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "../agents/mcp-oauth-store.js";
@@ -21,10 +21,14 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { OAUTH_PAGE_CSP } from "../infra/oauth-page-csp.js";
 import { loadEnabledBundleMcpConfig } from "../plugins/bundle-mcp.js";
-import { getGatewayPluginMetadataSnapshot } from "../plugins/current-plugin-metadata-state.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import { renderOAuthPage } from "../shared/oauth-page.js";
 import { captureOpenClawStateWorkerContext } from "../state/openclaw-state-worker-context.js";
+import {
+  createGatewayMcpOAuthMetadataReader,
+  createMcpOAuthSessionOverrides,
+  type McpOAuthSessionContext,
+} from "./mcp-oauth-live-readers.js";
 
 const MCP_OAUTH_CALLBACK_PATH = MCP_OAUTH_LINK_CALLBACK_PATH;
 const MCP_OAUTH_CALLBACK_MAX_URL_BYTES = 8 * 1024;
@@ -65,6 +69,12 @@ const SECRET_RECOVERY_HTML = renderOAuthPage({
   message:
     "Ask the Gateway administrator to restore the OAuth app secret, then ask the bot to connect again.",
 });
+const SESSION_LOADING_HTML = renderOAuthPage({
+  title: "OpenClaw is still loading",
+  heading: "OpenClaw is still loading this chat",
+  state: "error",
+  message: "Your sign-in link still works. Wait a moment, then reload this page.",
+});
 
 type CallbackLog = Pick<Console, "warn">;
 
@@ -98,7 +108,11 @@ function isPerRequesterServer(server: Record<string, unknown>): boolean {
 export async function handleMcpOAuthCallback(
   req: IncomingMessage,
   res: ServerResponse,
-  params: { config: OpenClawConfig; log: CallbackLog },
+  params: {
+    config: OpenClawConfig;
+    log: CallbackLog;
+    getGatewayRequestContext?: () => McpOAuthSessionContext | undefined;
+  },
 ): Promise<boolean> {
   if (req.method !== "GET") {
     return false;
@@ -119,7 +133,8 @@ export async function handleMcpOAuthCallback(
         ? [{ serverName, resolved }]
         : [];
     });
-  const metadata = getGatewayPluginMetadataSnapshot();
+  const readMetadata = createGatewayMcpOAuthMetadataReader();
+  const metadata = readMetadata(params.config);
   const bundled = metadata
     ? loadEnabledBundleMcpConfig({
         cfg: params.config,
@@ -182,22 +197,25 @@ export async function handleMcpOAuthCallback(
     serverName: configuredServer.serverName,
     serverUrl: configuredServer.resolved.url,
   };
-  const readConfig = createRuntimeConfigReader(params.config);
-  const session = pending && readMcpOAuthAttemptSession(pending);
-  const isAdmitted = () =>
-    !sharedServer ||
-    isMcpOAuthAttemptAdmitted({
-      config: readConfig(),
-      metadata: getGatewayPluginMetadataSnapshot(),
+  const admission =
+    sharedServer &&
+    createMcpOAuthAdmission({
+      readConfig: createRuntimeConfigReader(params.config),
+      readMetadata,
+      sessionOverrides: createMcpOAuthSessionOverrides(() => params.getGatewayRequestContext?.()),
       serverName: sharedServer.serverName,
       storeKey,
-      session,
+      session: pending && readMcpOAuthAttemptSession(pending),
     });
   const code = url.searchParams.get("code")?.trim();
   const iss = url.searchParams.get("iss");
   try {
+    if (admission && !(await admission.prepare())) {
+      respondHtml(res, 503, SESSION_LOADING_HTML);
+      return true;
+    }
     if (url.searchParams.has("error") || !code || url.searchParams.getAll("iss").length > 1) {
-      if (isAdmitted()) {
+      if (!admission || admission.isAdmitted()) {
         respondHtml(res, 400, RETRY_HTML);
       } else {
         await cancelMcpOAuthAuthorization(identity, state);
@@ -207,7 +225,7 @@ export async function handleMcpOAuthCallback(
     }
     const result = await completeOAuthCallback(
       identity,
-      sharedServer
+      sharedServer && admission
         ? {
             resolveConfig: () =>
               resolveSessionMcpOAuthTransport(
@@ -215,7 +233,7 @@ export async function handleMcpOAuthCallback(
                 sharedServer.serverName,
                 sharedServer.resolved,
               ),
-            isAdmitted,
+            isAdmitted: admission.isAdmitted,
           }
         : configuredServer.resolved,
       { code, state, ...(iss === null ? {} : { iss }) },

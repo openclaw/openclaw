@@ -1,20 +1,24 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   operatorMcpOAuthIdentity,
   requesterMcpOAuthStoreKeyPrefix,
 } from "../agents/mcp-oauth-identity.js";
 import { McpOAuthClientConfigError } from "../agents/mcp-oauth-provider.js";
 import { McpOAuthTransportError } from "../agents/mcp-oauth-transport-error.js";
+import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
+import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { SecretRef } from "../config/types.secrets.js";
+import { isIncognitoSessionKey } from "../routing/session-key.js";
+import { sessionChanges } from "../sessions/session-row-changes.js";
+import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 
 const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   complete: vi.fn(),
   readPending: vi.fn(),
   readStore: vi.fn(),
-  context: { admission: { databasePath: "/synthetic/mcp/state.sqlite" } },
 }));
 
 // mock-isolation: settlement needs the real state store, which this file replaces.
@@ -26,12 +30,11 @@ vi.mock("../agents/mcp-oauth-store.js", () => ({
   readMcpOAuthPendingAuthorization: mocks.readPending,
   readMcpOAuthStore: mocks.readStore,
 }));
-vi.mock("../state/openclaw-state-worker-context.js", () => ({
-  captureOpenClawStateWorkerContext: () => mocks.context,
-}));
 
 import { handleMcpOAuthCallback } from "./mcp-oauth-callback.js";
 import { createRequest, createResponse } from "./server-http.test-harness.js";
+import { bindSessionRowProjection } from "./session-row-projection-access.js";
+import { createSessionRowProjection, type SessionRowProjection } from "./session-row-projection.js";
 
 const SERVER_URL = "https://calendar.example.com/mcp";
 const STORE_KEY = `${requesterMcpOAuthStoreKeyPrefix("calendar", SERVER_URL)}fedcba9876543210`;
@@ -43,6 +46,13 @@ const SHARED_PENDING = {
   redirectUrl: "http://127.0.0.1:18790/oauth/mcp/callback",
 };
 const session = { agentId: "main", sessionKey: "agent:main:owner-chat" };
+const SESSION_PENDING = {
+  ...SHARED_PENDING,
+  authorizationSession: { ...session, state: "state-1234567890" },
+};
+const gatewayLog = { warn: vi.fn() };
+const gateway = bindSessionRowProjection({ logGateway: gatewayLog }, () => projection);
+let projection: SessionRowProjection | undefined;
 const server = {
   url: SERVER_URL,
   transport: "streamable-http",
@@ -88,7 +98,11 @@ async function dispatch(
   const handled = await handleMcpOAuthCallback(
     createRequest({ path, method: options?.method }),
     response.res,
-    { config: options?.config ?? callbackConfig(), log: { warn } },
+    {
+      config: options?.config ?? callbackConfig(),
+      log: { warn },
+      getGatewayRequestContext: () => gateway,
+    },
   );
   return { handled, response, warn };
 }
@@ -102,6 +116,24 @@ function selectCalendarInSession(enabled = true) {
     updatedAt: Date.now(),
     toolOverrides: { mcpServers: { calendar: enabled } },
   });
+}
+
+async function loadSessions() {
+  const cfg = disabledCallbackConfig();
+  projection = await createSessionRowProjection({ cfg, getConfig: () => cfg });
+  return projection;
+}
+
+function admitAroundExchange(exchange: () => unknown) {
+  mocks.complete.mockImplementation(
+    async (_identity, settlement: { isAdmitted: () => boolean }) => {
+      if (!settlement.isAdmitted()) {
+        return "expired";
+      }
+      await exchange();
+      return settlement.isAdmitted() ? "authorized" : "expired";
+    },
+  );
 }
 
 function expectPage(
@@ -118,6 +150,13 @@ beforeEach(() => {
   mocks.complete.mockReset().mockResolvedValue("authorized");
   mocks.readPending.mockReset().mockResolvedValue(STORE_KEY);
   mocks.readStore.mockReset().mockResolvedValue({ lastAuthorizationUrl: AUTHORIZATION_URL });
+  gatewayLog.warn.mockReset();
+});
+
+afterEach(() => {
+  projection?.dispose();
+  projection = undefined;
+  memorySessionActorOwners.reset();
 });
 
 it("completes the requester row selected by exact OAuth state", async () => {
@@ -127,8 +166,12 @@ it("completes the requester row selected by exact OAuth state", async () => {
 
   expectPage(result, 200, "You’re connected");
   expect(result.response.setHeader).toHaveBeenCalledWith("Cache-Control", "no-store");
-  expect(mocks.readPending).toHaveBeenCalledWith("state-1234567890", mocks.context);
-  expect(mocks.readStore).toHaveBeenCalledWith(STORE_KEY, mocks.context);
+  const context = mocks.readPending.mock.calls[0]?.[1];
+  expect(context).toMatchObject({ admission: { databasePath: resolveOpenClawStateSqlitePath() } });
+  expect(mocks.readPending.mock.calls).toEqual([["state-1234567890", context]]);
+  expect(mocks.readStore.mock.calls).toEqual([[STORE_KEY, context]]);
+  expect(mocks.readStore.mock.calls[0]?.[1]).toBe(context);
+  expect(mocks.complete.mock.calls[0]?.[4]).toBe(context);
   expect(mocks.complete).toHaveBeenCalledWith(
     {
       storeKey: STORE_KEY,
@@ -143,7 +186,7 @@ it("completes the requester row selected by exact OAuth state", async () => {
       iss: "https://accounts.example.com/tenant/",
     },
     undefined,
-    mocks.context,
+    context,
   );
 });
 
@@ -248,24 +291,113 @@ it.each([undefined, { ...session, state: "an-earlier-attempt" }])(
   "refuses a disabled server's callback without this attempt's session: %j",
   async (authorizationSession) => {
     selectCalendarInSession();
+    await loadSessions();
     mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
     mocks.readStore.mockResolvedValue({ ...SHARED_PENDING, authorizationSession });
     const exchange = vi.fn();
-    mocks.complete.mockImplementation(
-      async (_identity, settlement: { isAdmitted: () => boolean }) => {
-        if (!settlement.isAdmitted()) {
-          return "expired";
-        }
-        exchange();
-        return "authorized";
-      },
-    );
+    admitAroundExchange(exchange);
 
     expectPage(await dispatch(undefined, { config: disabledCallbackConfig() }));
     expect(mocks.complete).toHaveBeenCalledOnce();
     expect(exchange).not.toHaveBeenCalled();
   },
 );
+
+it.each(["agent:main:owner-chat", "agent:main:dashboard:incognito-owner-chat"])(
+  "follows the Gateway's session while the code is exchanged: %s",
+  async (sessionKey) => {
+    const chat = { agentId: "main", sessionKey };
+    const incognito = isIncognitoSessionKey(sessionKey);
+    const select = (calendar: boolean) =>
+      (incognito ? replaceSessionEntry : replaceSessionEntrySync)(chat, {
+        sessionId: "owner-chat",
+        updatedAt: Date.now(),
+        ...(incognito ? { incognito } : {}),
+        toolOverrides: { mcpServers: { calendar } },
+      });
+    mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+    mocks.readStore.mockResolvedValue({
+      ...SHARED_PENDING,
+      authorizationSession: { ...chat, state: "state-1234567890" },
+    });
+    const config = disabledCallbackConfig();
+    await select(true);
+    await loadSessions();
+    const exchange = vi.fn();
+
+    admitAroundExchange(exchange);
+    expectPage(await dispatch(undefined, { config }), 200, "You’re connected");
+
+    admitAroundExchange(() => select(false));
+    expectPage(await dispatch(undefined, { config }));
+
+    admitAroundExchange(exchange);
+    expectPage(await dispatch(undefined, { config }));
+    expect(exchange).toHaveBeenCalledOnce();
+  },
+);
+
+it("asks the Gateway's session owner instead of the session database", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SESSION_PENDING);
+  admitAroundExchange(() => {});
+  selectCalendarInSession();
+  const sessions = await loadSessions();
+  const target = sessions.sharingTarget({ agentId: session.agentId, key: session.sessionKey });
+  vi.spyOn(sessions, "sharingTarget").mockReturnValue(
+    target && { ...target, entry: { ...target.entry, toolOverrides: undefined } },
+  );
+
+  expectPage(await dispatch(undefined, { config: disabledCallbackConfig() }));
+  expect(mocks.complete).toHaveBeenCalledOnce();
+});
+
+it("keeps a session's link usable until its Gateway has loaded the session", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue(SESSION_PENDING);
+  admitAroundExchange(() => {});
+  selectCalendarInSession();
+  const config = disabledCallbackConfig();
+  const refused = "/oauth/mcp/callback?error=access_denied&state=state-1234567890";
+
+  for (const path of [undefined, refused]) {
+    expectPage(await dispatch(path, { config }), 503, "still loading");
+  }
+  const sessions = await loadSessions();
+  const preparation = vi
+    .spyOn(sessions, "withPreparedExactRows")
+    .mockRejectedValue(new Error("Sessions are still loading; retry shortly"));
+  expectPage(await dispatch(undefined, { config }), 503, "still loading");
+  expect(gatewayLog.warn).toHaveBeenCalledOnce();
+  expect(mocks.complete).not.toHaveBeenCalled();
+  expect(mocks.cancel).not.toHaveBeenCalled();
+
+  preparation.mockRestore();
+  const query = { agentId: session.agentId, key: session.sessionKey };
+  sessionChanges.emit({ ...session, factsInvalidated: true });
+  expect(sessions.sharingTarget(query)).toBeNull();
+  expectPage(await dispatch(undefined, { config }), 200, "You’re connected");
+});
+
+it("uses up a link whose session was deleted", async () => {
+  mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
+  mocks.readStore.mockResolvedValue({
+    ...SHARED_PENDING,
+    authorizationSession: {
+      agentId: "main",
+      sessionKey: "agent:main:deleted-chat",
+      state: "state-1234567890",
+    },
+  });
+  const exchange = vi.fn();
+  admitAroundExchange(exchange);
+  selectCalendarInSession();
+  await loadSessions();
+
+  expectPage(await dispatch(undefined, { config: disabledCallbackConfig() }));
+  expect(mocks.complete).toHaveBeenCalledOnce();
+  expect(exchange).not.toHaveBeenCalled();
+});
 
 it.each([
   { callback: "a provider error", query: "error=access_denied" },
@@ -277,11 +409,9 @@ it.each([
 ])("retires a refused shared attempt when its callback carries $callback", async ({ query }) => {
   const path = `/oauth/mcp/callback?${query}&state=state-1234567890`;
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
-  mocks.readStore.mockResolvedValue({
-    ...SHARED_PENDING,
-    authorizationSession: { ...session, state: "state-1234567890" },
-  });
+  mocks.readStore.mockResolvedValue(SESSION_PENDING);
   selectCalendarInSession();
+  await loadSessions();
 
   expectPage(await dispatch(path, { config: disabledCallbackConfig() }), 400, "didn’t complete");
   expect(mocks.cancel).not.toHaveBeenCalled();
@@ -298,10 +428,8 @@ it.each([
 it("asks for the app secret when a session's server cannot read it, before using the code", async () => {
   mocks.readPending.mockResolvedValue(SHARED_STORE_KEY);
   selectCalendarInSession();
-  mocks.readStore.mockResolvedValue({
-    ...SHARED_PENDING,
-    authorizationSession: { ...session, state: "state-1234567890" },
-  });
+  await loadSessions();
+  mocks.readStore.mockResolvedValue(SESSION_PENDING);
   const exchange = vi.fn();
   mocks.complete.mockImplementation(
     async (_identity, settlement: { resolveConfig: () => Promise<unknown> }) => {
