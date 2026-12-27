@@ -15,6 +15,16 @@ extension OpenClawChatViewModel {
         self.updateStreamingAssistantText(nil)
     }
 
+    /// One run ended. Text and tools of another run still replying stay on screen.
+    func clearStreamingActivity(ofEndedRun runID: String) {
+        let replying = self.liveLocalRunIDs.union(self.liveAdvertisedRunIDs).subtracting([runID])
+        func isReplying(_ owner: String?) -> Bool { owner.map(replying.contains) ?? false }
+        if !isReplying(self.cliAssistantStream?.runID) { self.cliAssistantStream = nil }
+        if !isReplying(self.runStartup?.runID) { self.runStartup = nil }
+        self.turnToolCallsById = self.turnToolCallsById.filter { isReplying($0.value.runID) }
+        if !isReplying(self.streamingAssistantRunID) { self.updateStreamingAssistantText(nil) }
+    }
+
     #if os(iOS)
     func settleToolActivitiesAfterStop() {
         self.cliAssistantStream = nil

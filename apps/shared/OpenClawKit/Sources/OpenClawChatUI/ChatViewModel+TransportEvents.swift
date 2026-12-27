@@ -1337,13 +1337,13 @@ extension OpenClawChatViewModel {
 
     func finishPendingRunAfterTerminalOkSendAck(_ response: OpenClawChatSendResponse) {
         self.retirePendingRun(response.runId, hapticEvent: .runCompleted)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: response.runId)
     }
 
     func finishPendingRunIfTerminalSendAck(_ response: OpenClawChatSendResponse) -> Bool {
         guard response.status == "timeout" || response.status == "error" else { return false }
         self.removePendingLocalUserEcho(for: response.runId)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: response.runId)
         self.errorText = String(localized: "Couldn’t send your message.")
         self.retirePendingRun(response.runId, hapticEvent: .runFailed)
         self.logDiagnostic(
@@ -1398,7 +1398,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t finish the reply.")
             #endif
             self.retirePendingRun(runId, hapticEvent: .runFailed)
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runId)
             return false
         }
         if refresh.applied, refresh.supportsInFlightRunState {
@@ -1422,7 +1422,7 @@ extension OpenClawChatViewModel {
         }
         if refresh.applied, terminalState == .completed, allowNoOutputCompletion {
             self.retirePendingRun(runId, hapticEvent: .runCompleted)
-            self.clearStreamingActivity()
+            self.clearStreamingActivity(ofEndedRun: runId)
             return false
         }
         return true
@@ -1442,7 +1442,7 @@ extension OpenClawChatViewModel {
     func clearPendingRunIfAssistantMessagePresent(runId: String, after timestamp: Double) -> Bool {
         guard let hapticEvent = assistantHapticEvent(after: timestamp) else { return false }
         self.retirePendingRun(runId, hapticEvent: hapticEvent)
-        self.clearStreamingActivity()
+        self.clearStreamingActivity(ofEndedRun: runId)
         return true
     }
 
