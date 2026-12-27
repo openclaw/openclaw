@@ -791,11 +791,17 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, result }) => {
       const draft = `${command} reports/conversation.html`;
       const attachment = createStagedAttachment("export-att");
+      const paste: ChatAttachment = {
+        id: "notes",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      };
       const exportCurrentChat = vi.fn(() => result);
       const afterCommit = vi.fn(() => () => undefined);
       const host = makeChatHost({
         chatMessage: draft,
-        chatAttachments: [attachment],
+        chatAttachments: [attachment, paste],
         exportCurrentChat,
         renderLifecycle: { afterCommit },
         requestHandlers: {},
@@ -807,7 +813,7 @@ describe("handleSendChat immediate local commands", () => {
         "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toEqual([]);
 
@@ -829,7 +835,7 @@ describe("handleSendChat immediate local commands", () => {
       );
       expect(afterCommit).toHaveBeenCalledTimes(result === "empty" ? 1 : 0);
       expect(host.chatMessage).toBe("");
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toStrictEqual([]);
     },
