@@ -1,4 +1,5 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
+import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -7,6 +8,15 @@ import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 
 type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
+
+type Reservation = {
+  scope: RequestScope;
+  runId: string;
+  ordered: boolean;
+  settled: Deferred;
+  cancelled: boolean;
+  row?: ChatQueueItem;
+};
 
 export class ChatOutboxAdmissions {
   private readonly requests = new Set<{
@@ -17,13 +27,7 @@ export class ChatOutboxAdmissions {
     controller: AbortController;
   }>();
 
-  private readonly reservations = new Set<{
-    scope: RequestScope;
-    runId: string;
-    ordered: boolean;
-    settled: Deferred;
-    cancelled: boolean;
-  }>();
+  private readonly reservations = new Set<Reservation>();
 
   private readonly pending = new Map<string, Set<string>>();
   private readonly settled = new Map<string, Set<() => void>>();
@@ -36,6 +40,14 @@ export class ChatOutboxAdmissions {
 
   get hasWaitingInput(): boolean {
     return [...this.reservations].some((entry) => entry.ordered && !entry.cancelled);
+  }
+
+  *waitingRows() {
+    for (const { row, cancelled } of this.reservations) {
+      if (row && !cancelled) {
+        yield row;
+      }
+    }
   }
 
   reserve(scope: RequestScope, runId: string, kind: "text" | "payload") {
@@ -51,7 +63,7 @@ export class ChatOutboxAdmissions {
     for (const prior of earlier) {
       prior.ordered = true;
     }
-    const entry = {
+    const entry: Reservation = {
       scope,
       runId,
       ordered: earlier.length > 0,
@@ -59,23 +71,17 @@ export class ChatOutboxAdmissions {
       cancelled: false,
     };
     this.reservations.add(entry);
-    return {
+    return Object.assign(entry, {
       earlier: earlier.length
         ? Promise.all(earlier.map((prior) => prior.settled.promise))
         : undefined,
-      get ordered() {
-        return entry.ordered;
-      },
-      get cancelled() {
-        return entry.cancelled;
-      },
       release: () => {
         if (this.reservations.delete(entry)) {
           entry.settled.resolve();
           this.onRequestReleased();
         }
       },
-    };
+    });
   }
 
   beginRequest(host: Composer, scope: RequestScope, runId: string) {
@@ -97,7 +103,12 @@ export class ChatOutboxAdmissions {
     };
   }
 
-  cancelRequests(host: Composer, scope?: RequestScope, runId?: string): void {
+  cancelRequests(
+    host: Composer,
+    scope?: RequestScope,
+    runId?: string,
+    parked?: ReadonlySet<string>,
+  ): void {
     const target = scope
       ? resolveUiConversationIdentity(host, scope.sessionKey, scope.agentId)
       : undefined;
@@ -106,7 +117,8 @@ export class ChatOutboxAdmissions {
         if (
           entry.scope.sessionKey === target.sessionKey &&
           entry.scope.agentId === target.agentId &&
-          (!runId || entry.runId === runId)
+          (!runId || entry.runId === runId) &&
+          !(entry.row && parked?.has(entry.row.id))
         ) {
           entry.cancelled = true;
           entry.settled.resolve();

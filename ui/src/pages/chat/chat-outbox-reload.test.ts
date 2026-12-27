@@ -195,7 +195,7 @@ it("reviews retired-pane custody without discarding a changed row, an edit, or a
   expect(host.chatQueue).toBe(otherQueue);
 });
 
-it.each(["durable", "failed", "Stop"] as const)(
+it.each(["durable", "failed", "explicit cancellation"] as const)(
   "blocks stale-asset and update reload while a follow-up is waiting, then releases on %s",
   async (outcome) => {
     expect(canReloadControlUiDocument()).toBe(true);
@@ -252,6 +252,12 @@ it.each(["durable", "failed", "Stop"] as const)(
       await Promise.resolve();
       expect(canReloadControlUiDocument()).toBe(false);
       onTestFinished(chatOutboxOwner(replacement).subscribe(replacement));
+      vi.mocked(showToast).mockClear();
+      expect(canReloadControlUiDocument(true)).toBe(false);
+      expect(showToast).toHaveBeenCalledWith({
+        severity: "error",
+        message: "Keep this tab open while your messages are being saved.",
+      });
       expect(
         await scheduleStaleChunkReload({
           reload,
@@ -263,7 +269,7 @@ it.each(["durable", "failed", "Stop"] as const)(
       ).toBe(false);
       expect(probe).not.toHaveBeenCalled();
       expect(reload).not.toHaveBeenCalled();
-      if (outcome === "Stop") {
+      if (outcome === "explicit cancellation") {
         owner.admissions.cancelRequests(replacement, { sessionKey: host.sessionKey });
         expect(canReloadControlUiDocument()).toBe(true);
       } else if (outcome === "failed") {

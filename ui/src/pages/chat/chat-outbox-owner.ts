@@ -56,6 +56,7 @@ import {
   type ChatOutboxReloadBinding,
   type CapturedChatOutboxInput,
 } from "./chat-outbox-reload-recovery.ts";
+import { forgetParkedChatQueueItem } from "./chat-queue-pause.ts";
 import {
   type StoredChatQueueReplacement,
   admitStoredChatComposerQueueItemResult,
@@ -828,6 +829,7 @@ class ChatOutboxGatewayOwner {
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
+      forgetParkedChatQueueItem(this.ownerGatewayKey, located.scope, id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);

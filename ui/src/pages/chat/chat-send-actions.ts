@@ -28,7 +28,11 @@ import { flushChatQueueForEvent } from "./chat-outbox-resume.ts";
 import { getChatPendingInputs, requestPendingInputPage } from "./chat-pending-inputs.ts";
 import { isQueuedSendInlineState } from "./chat-progress.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
-import { parkedChatQueueRows, setChatQueuePaused } from "./chat-queue-pause.ts";
+import {
+  forgetParkedChatQueueItem,
+  parkedChatQueueRows,
+  setChatQueuePaused,
+} from "./chat-queue-pause.ts";
 import {
   locateVisibleQueuedMessage,
   removeQueuedMessage,
@@ -133,9 +137,26 @@ export function resumeChatQueue(host: ChatHost): void {
 
 export function clearChatQueue(host: ChatHost): void {
   const parked = parkedChatQueueRows(host);
+  if (!parked?.size) {
+    return;
+  }
+  const owner = chatOutboxOwner(host);
+  for (const item of owner.admissions.waitingRows()) {
+    if (!item.sessionKey || !item.sendRunId || !parked.has(item.id)) {
+      continue;
+    }
+    const scope = { sessionKey: item.sessionKey, agentId: item.agentId };
+    if (
+      chatOutboxItemMatchesPane(host, scope, item) &&
+      !owner.retainedQueueIds(host, scope).has(item.id)
+    ) {
+      owner.admissions.cancelRequests(host, { sessionKey: host.sessionKey }, item.sendRunId);
+      forgetParkedChatQueueItem(owner.ownerGatewayKey, scope, item.id);
+    }
+  }
   for (const item of host.chatQueue) {
     if (
-      parked?.has(item.id) &&
+      parked.has(item.id) &&
       !isQueuedSendInlineState(item) &&
       !isQueuedMessageBeingEdited(host, item.id) &&
       removeQueuedMessage(host, item.id, { discard: true }) === "rejected"

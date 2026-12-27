@@ -2,7 +2,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createSignal } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
-import { createDeferred } from "../../../../test/helpers/promise.js";
+import { createDeferred, withTestTimeout } from "../../../../test/helpers/promise.js";
 import type { HumanMention } from "../../lib/chat/chat-types.ts";
 import * as payloadRead from "../../lib/chat/outbox-payload-read.runtime.ts";
 import * as outboxPayloadStore from "../../lib/chat/outbox-payload-store.runtime.ts";
@@ -30,8 +30,10 @@ import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { idleChatHistory } from "./chat-outbox-recovery.test-support.ts";
 import { createChatPageNavigationContext, showSession } from "./chat-page.test-support.ts";
 import { createMountedPanes } from "./chat-pane-mounted.test-support.ts";
-import { moveQueuedChatMessage } from "./chat-send-actions.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
+import { clearChatQueue, moveQueuedChatMessage, resumeChatQueue } from "./chat-send-actions.ts";
 import { chatOutboxDrainDependencies } from "./chat-send-delivery.ts";
+import { chatQueueRetryPositions } from "./chat-send-presentation.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import * as pageState from "./chat-state-page.ts";
 import { buildChatItems } from "./chat-thread-build.ts";
@@ -1079,6 +1081,20 @@ const waitingDrafts = [
   },
 ];
 
+function expectedFollowUp({ text, mentions, reply }: (typeof waitingDrafts)[number]) {
+  const offset = text.length - text.trimStart().length;
+  return {
+    message: text.trim(),
+    mentions: mentions.map(({ profileId, access, start, end }) => ({
+      profileId,
+      access,
+      start: start - offset,
+      end: end - offset,
+    })),
+    replyToId: reply.sourceMessageId,
+  };
+}
+
 async function switchWithWaitingDrafts(failPayload = false) {
   const fixture = mountedAdmissionFixture();
   const { original, elsewhere, mountPage, visit } = fixture;
@@ -1159,29 +1175,136 @@ it("admits all four submissions in click order across a pane switch and remount"
       content: batch.dataUrls[i]!.split(",")[1],
     })),
   );
-  waitingDrafts.forEach(({ text, mentions, reply }, i) => {
-    const offset = text.length - text.trimStart().length;
-    expect(wire[i + 1]).toMatchObject({
-      mentions: mentions.map((m) => ({ ...m, start: m.start - offset, end: m.end - offset })),
-      replyToId: reply.sourceMessageId,
-    });
-  });
+  waitingDrafts.forEach((draft, i) => expect(wire[i + 1]).toMatchObject(expectedFollowUp(draft)));
   expect(state.chatMessage).toBe("Still composing");
   expect(listStoredChatOutboxes(state)).toEqual([]);
 });
 
-it("honors Stop from the replacement pane before waiting submissions are admitted", async () => {
-  const { original, send, mountPage, visit, gate, submissions } = await switchWithWaitingDrafts();
-  const { state } = await visit(mountPage(original), original);
-  await state.handleAbortChat({ scope: "session", preserveDraft: true });
-  gate.release.resolve();
-  expect(await Promise.all(submissions)).toEqual([false, false, false]);
+it("parks the replacement pane’s waiting submissions until Resume sends each once", async () => {
+  const { original, send, mountPage, visit, firstStored, gate, submissions } =
+    await switchWithWaitingDrafts();
+  const stoppedPage = mountPage(original);
+  const stopped = await visit(stoppedPage, original);
+  await stopped.state.handleAbortChat({ scope: "session", preserveDraft: true });
+  expect(
+    await withTestTimeout(
+      Promise.all(submissions.slice(1)),
+      5_000,
+      "Stopped follow-ups did not park",
+    ),
+  ).toEqual([true, true]);
+  expect(send).not.toHaveBeenCalled();
+  stoppedPage.remove();
+  const { pane, state } = await visit(mountPage(original), original);
   await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
   expect(send).not.toHaveBeenCalled();
+  const messages = waitingDrafts.map(({ text }) => text.trim());
+  expect([...firstStored.keys()]).toEqual(messages);
+  const saved = listStoredChatOutboxes(state).flatMap(({ queue }) => queue);
+  expect(saved.map(({ text }) => text)).toEqual(messages);
+  expect(state.chatQueue.map(({ id }) => id)).toEqual(saved.map(({ id }) => id));
+  expect(new Set(saved.map(({ id }) => id)).size).toBe(messages.length);
+  waitingDrafts.forEach((draft, i) => {
+    const { message, ...metadata } = expectedFollowUp(draft);
+    expect(saved[i]).toMatchObject({
+      ...metadata,
+      text: message,
+      sessionKey: original,
+      agentId: "main",
+      routingSessionKey: original,
+      sendAttempts: 0,
+      sendRunId: firstStored.get(message),
+    });
+  });
+  const resume = await vi.waitFor(() =>
+    expectDefined(
+      pane.querySelector<HTMLButtonElement>("button.chat-queue__resume:not(:disabled)"),
+      "Resume",
+    ),
+  );
+  resume.click();
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(messages.length));
+  await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+  const wire = send.mock.calls.map(([, params]) => requireRecord(params, "send"));
+  waitingDrafts.forEach((draft, i) => {
+    expect(wire[i]).toMatchObject({
+      ...expectedFollowUp(draft),
+      sessionKey: original,
+      idempotencyKey: saved[i]!.sendRunId,
+    });
+  });
+  expect(new Set(wire.map(({ idempotencyKey }) => idempotencyKey)).size).toBe(messages.length);
+  expect(parkedChatQueueRows(state)).toBeUndefined();
+  gate.release.resolve();
+  expect(await submissions[0]).toBe(false);
+  expect(send).toHaveBeenCalledTimes(messages.length);
   expect(listStoredChatOutboxes(state)).toEqual([]);
-  expect(state.chatQueue).toEqual([]);
   expect(state.chatMessage).toBe("A newer draft");
 });
+
+it.each(["Resume", "Clear paused", "failed write"] as const)(
+  "applies %s to stopped follow-ups without bypassing pending admission",
+  async (action) => {
+    const { original, send, mountPage, visit, gate, submissions, target, firstStored } =
+      await switchWithWaitingDrafts();
+    const { state } = await visit(mountPage(original), original);
+    if (action === "failed write") {
+      const write = sessionStorage.setItem.bind(sessionStorage);
+      vi.spyOn(sessionStorage, "setItem").mockImplementation((key, value) => {
+        if (key === target.key && value.includes('"sendRunId"')) {
+          throw new DOMException("write failed", "QuotaExceededError");
+        }
+        write(key, value);
+      });
+    }
+    const stopping = state.handleAbortChat({ scope: "session", preserveDraft: true });
+    expect(send).not.toHaveBeenCalled();
+    expect([...firstStored.keys()]).toEqual([]);
+    if (action === "Clear paused") {
+      clearChatQueue(state);
+    } else if (action === "Resume") {
+      resumeChatQueue(state);
+    }
+    await stopping;
+    const accepted = action === "Resume";
+    expect(
+      await withTestTimeout(
+        Promise.all(submissions.slice(1)),
+        5_000,
+        "Follow-ups still depend on the cancelled write",
+      ),
+    ).toEqual([accepted, accepted]);
+    const messages = waitingDrafts.map(({ text }) => text.trim());
+    if (accepted) {
+      await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(messages.length));
+      expect(send.mock.calls.map(([, params]) => requireRecord(params, "send").message)).toEqual(
+        messages,
+      );
+    } else {
+      await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+      expect(send).not.toHaveBeenCalled();
+      expect(state.chatQueue.map(({ text, sendState }) => [text, sendState])).toEqual(
+        action === "failed write" ? messages.map((text) => [text, "failed"]) : [],
+      );
+      const ids = state.chatQueue.map(({ id }) => id);
+      expect([...(parkedChatQueueRows(state) ?? [])]).toEqual(ids);
+      for (const id of ids) {
+        state.removeQueuedMessage(id, "discard");
+      }
+      expect(parkedChatQueueRows(state)).toBeUndefined();
+      resumeChatQueue(state);
+      await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+      expect(state.chatQueue).toEqual([]);
+      expect(send).not.toHaveBeenCalled();
+    }
+    expect(parkedChatQueueRows(state)).toBeUndefined();
+    gate.release.resolve();
+    expect(await submissions[0]).toBe(false);
+    expect(send).toHaveBeenCalledTimes(accepted ? messages.length : 0);
+    expect(listStoredChatOutboxes(state)).toEqual([]);
+    expect(state.chatMessage).toBe("A newer draft");
+  },
+);
 
 it("recovers two failed waiting submissions separately without replacing a newer draft", async () => {
   const { original, elsewhere, send, mountPage, visit, target, context, gate, submissions, batch } =
@@ -1269,7 +1392,7 @@ it("recovers two failed waiting submissions separately without replacing a newer
   expect(state.chatMessage).toBe("A newer draft");
 });
 
-it("retries an account-switched waiting input from its original failed row", async () => {
+it("distinguishes Retry controls for two account-switched messages and retries each original input", async () => {
   const { original, send, mountPage, visit, context, gate, submissions } =
     await switchWithWaitingDrafts();
   const account = vi
@@ -1290,12 +1413,19 @@ it("retries an account-switched waiting input from its original failed row", asy
   }
   const { pane, state } = await visit(mountPage(original), original);
   await vi.waitFor(() => expect(pane.transcriptReady).toBe(true));
-  const draft = waitingDrafts[0]!;
-  const matches = state.chatQueue.filter((item) => item.text === draft.text.trim());
-  expect(matches).toHaveLength(1);
-  const row = expectDefined(matches[0], "original account's waiting input");
-  expect(row.sendState).toBe("failed");
-  const projectedStatus = () =>
+  const rows = waitingDrafts.map((draft) => {
+    const matches = state.chatQueue.filter((item) => item.text === draft.text.trim());
+    expect(matches).toHaveLength(1);
+    const row = expectDefined(matches[0], "original account's waiting input");
+    expect(row.sendState).toBe("failed");
+    return row;
+  });
+  const wanted = rows.map(({ id }) => id);
+  for (const item of state.chatQueue.filter((candidate) => !wanted.includes(candidate.id))) {
+    state.removeQueuedMessage(item.id, "discard");
+  }
+  expect(state.chatQueue.map(({ id }) => id)).toEqual(wanted);
+  const projectedStatuses = () =>
     buildChatItems({
       paneId: pane.paneId,
       sessionKey: state.sessionKey,
@@ -1312,57 +1442,65 @@ it("retries an account-switched waiting input from its original failed row", asy
       .flatMap(({ messages }) =>
         messages.map(({ message }) => readPendingSendStatus(message, "footer")),
       )
-      .find((entry) => entry?.id === row.id) ?? null;
-  const [status, setStatus] = createSignal(projectedStatus());
-  expect(status()).toMatchObject({ id: row.id, state: "failed" });
-  let retrying: Promise<void> | undefined;
+      .filter((entry): entry is NonNullable<typeof entry> => entry?.state === "failed");
+  const snapshot = () => ({
+    statuses: projectedStatuses(),
+    retryPositions: chatQueueRetryPositions(state.chatQueue),
+  });
+  const [view, setView] = createSignal(snapshot());
+  expect(view().statuses.map((entry) => entry.id)).toEqual(wanted);
+  const retries: Promise<void>[] = [];
   const recovery = mountSolid(() =>
-    createComponent(ChatSendStatus, {
-      get status() {
-        return status();
-      },
-      actions: {
-        connected: state.connected,
-        onRetryQueuedMessage: (id) => {
-          retrying = state.retryQueuedChatMessage(id);
+    rows.map((row) =>
+      createComponent(ChatSendStatus, {
+        get status() {
+          return view().statuses.find((entry) => entry.id === row.id) ?? null;
         },
-      },
-    }),
+        actions: {
+          connected: state.connected,
+          get retryPositions() {
+            return view().retryPositions;
+          },
+          onRetryQueuedMessage: (id) => {
+            retries.push(state.retryQueuedChatMessage(id));
+          },
+        },
+      }),
+    ),
   );
   onTestFinished(recovery.unmount);
   flush();
-  const failedStatus = expectDefined(
-    recovery.container.querySelector<HTMLElement>('.chat-send-status[data-send-state="failed"]'),
-    "rendered failed status",
+  const controls = [1, 2].map((position) =>
+    recovery.getByRole("button", { name: `Retry queued message ${position} of 2` }),
   );
-  expect(failedStatus.title).toBe("Couldn’t send your message. Try again.");
-  for (const item of state.chatQueue.filter((candidate) => candidate.id !== row.id)) {
-    state.removeQueuedMessage(item.id, "discard");
+  expect(controls[0]).not.toBe(controls[1]);
+  for (const control of controls) {
+    expect(control.textContent?.trim()).toBe("Retry");
+    expect(
+      control.closest('.chat-send-status[data-send-state="failed"]')?.getAttribute("title"),
+    ).toBe("Couldn’t send your message. Try again.");
   }
-  expect(state.chatQueue.map((item) => item.id)).toEqual([row.id]);
   expect(send).not.toHaveBeenCalled();
-  const retry = expectDefined(
-    failedStatus.querySelector<HTMLButtonElement>("button.chat-send-status__retry"),
-    "Retry",
-  );
-  expect(retry.textContent?.trim()).toBe("Retry");
-  retry.click();
-  await expectDefined(retrying, "rendered Retry started delivery");
-  expect(send).toHaveBeenCalledOnce();
-  expect(state.chatQueue).toEqual([]);
-  setStatus(projectedStatus());
-  flush();
-  expect(recovery.queryByRole("button", { name: "Retry queued message" })).toBeNull();
-  expect(send.mock.calls[0]?.[1]).toMatchObject({
-    sessionKey: original,
-    message: draft.text.trim(),
-    replyToId: draft.reply.sourceMessageId,
-    mentions: [{ profileId: "alex", start: 4, end: 9, access: "read" }],
-  });
+  for (const [index, draft] of waitingDrafts.entries()) {
+    const control =
+      index === 0 ? controls[0]! : recovery.getByRole("button", { name: "Retry queued message" });
+    control.click();
+    expect(retries).toHaveLength(index + 1);
+    await expectDefined(retries[index], "rendered Retry started delivery");
+    expect(send).toHaveBeenCalledTimes(index + 1);
+    expect(state.chatQueue.map(({ id }) => id)).toEqual(wanted.slice(index + 1));
+    expect(send.mock.calls[index]?.[1]).toMatchObject({
+      sessionKey: original,
+      ...expectedFollowUp(draft),
+    });
+    expect(chatOutboxOwner(state).hasVolatile(state, wanted[index]!)).toBe(false);
+    expect(state.chatMessage).toBe("A newer draft");
+    setView(snapshot());
+    flush();
+  }
+  expect(recovery.queryAllByRole("button")).toHaveLength(0);
   expect(listStoredChatOutboxes(state)).toEqual([]);
-  expect(chatOutboxOwner(state).hasVolatile(state, row.id)).toBe(false);
   expect(chatOutboxOwner(state).allItems(state)).toEqual([]);
-  expect(state.chatMessage).toBe("A newer draft");
 });
 
 it("sends an attachment draft once when Send is clicked again before it is stored", async () => {

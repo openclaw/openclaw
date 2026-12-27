@@ -53,6 +53,7 @@ import { chatOutboxItemWaits, scheduleStoredChatOutboxDrain } from "./chat-outbo
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { chatProviderReviewRow } from "./chat-provider-review.ts";
+import { parkedChatQueueRows } from "./chat-queue-pause.ts";
 import { enqueueChatMessage } from "./chat-queue.ts";
 import {
   captureChatCommandComposerRecovery,
@@ -733,8 +734,12 @@ async function submitChat(
           host.isSubmitPanePresented?.() !== false &&
           host.canRestoreComposer?.() !== false));
     const earlier = reservation?.earlier;
+    const isParked = () => parkedChatQueueRows(host, admission.scope)?.has(queued.id);
     let composer: ReturnType<typeof captureChatCommandComposerRecovery> | undefined;
     const clear = () => {
+      if (reservation?.ordered) {
+        reservation.row = queued;
+      }
       const snapshot = {
         ...(foreground() &&
         (!reservation?.ordered || host.chatGoalDraftMode === previousGoalDraftMode)
@@ -764,6 +769,7 @@ async function submitChat(
       }
       const composerWithInput =
         current &&
+        !isParked() &&
         (composer
           ? restoreWaitingChatComposer(host, composer)
           : foreground() &&
@@ -909,6 +915,7 @@ async function submitChat(
       !admittedDurably &&
       (admissionResult === "unverified" ||
         earlier ||
+        isParked() ||
         !foreground() ||
         queued.attachments?.length ||
         inlineEdit?.sourceWasDurable ||
@@ -934,7 +941,7 @@ async function submitChat(
       return false;
     }
     if (!admittedDurably) {
-      queued = chatOutboxOwner(host).keep(
+      queued = owner.keep(
         host,
         admission.scope,
         { ...queued, sessionId: queued.sessionId ?? submittedSessionId ?? undefined },
@@ -942,6 +949,9 @@ async function submitChat(
       );
     }
     opts.onOutboxAdmitted?.({ sessionKey: submittedSessionKey, runId: sendRunId });
+    if (isParked()) {
+      return admittedDurably;
+    }
     if (!foreground() || reservation?.cancelled) {
       if (admittedDurably && reservation?.ordered && !reservation.cancelled && accountIsCurrent()) {
         const next = captureOfflineDelivery(

@@ -120,7 +120,9 @@ export function protectChatOutboxFromReload<T extends { item: ChatQueueItem }>(o
     () =>
       showToast({
         severity: "error",
-        message: t("chat.queue.memoryOnlyReloadBlocked"),
+        message: options.inputs.size
+          ? t("chat.queue.memoryOnlyReloadBlocked")
+          : t("chat.queue.waitingReloadBlocked"),
         ...(options.inputs.size && binding && ownerIsCurrent(binding.gateway)
           ? {
               actionPrimary: true,
