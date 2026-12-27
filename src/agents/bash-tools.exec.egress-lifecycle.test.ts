@@ -422,10 +422,17 @@ describe.skipIf(process.platform === "win32")("background exec egress lifetime",
     });
     publishSecretEgressProxy(proxy);
     expect(createExecSchema({ host: "gateway" }).properties).toHaveProperty("secretProxy");
-    expect(
-      createExecSchema({ host: "sandbox", sandboxRequired: true }).properties,
-    ).not.toHaveProperty("secretProxy");
-    expect(createExecSchema({ host: "node" }).properties).not.toHaveProperty("secretProxy");
+    const sandbox = { containerName: "test", workspaceDir: "/w", containerWorkdir: "/w" };
+    const elevated = { enabled: true, allowed: true, defaultLevel: "off" as const };
+    for (const [defaults, offered] of [
+      [{ host: "sandbox", sandbox, elevated }, true],
+      [{ host: "sandbox", sandbox, elevated, sandboxRequired: true }, false],
+      [{ sandbox: { ...sandbox, placement: true as const }, elevated }, false],
+      [{ sandbox }, false],
+      [{ host: "node" }, false],
+    ] satisfies Array<[Parameters<typeof createExecSchema>[0], boolean]>) {
+      expect("secretProxy" in createExecSchema(defaults).properties).toBe(offered);
+    }
     vi.stubEnv("HTTPS_PROXY", "http://operator.example:8080");
     vi.stubEnv("NODE_EXTRA_CA_CERTS", undefined);
     const text = collectTextContentBlocks((await owner.exec(args)).content).join("\n");

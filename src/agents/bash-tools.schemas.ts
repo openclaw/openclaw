@@ -82,31 +82,41 @@ export const execSchema = Type.Object({
   ),
 });
 
-export function createExecSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export function createExecSchema(defaults?: ExecSchemaDefaults) {
   return execSchemas(defaults).standard;
 }
 
-export function createExecCompletionSchema(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+export function createExecCompletionSchema(defaults?: ExecSchemaDefaults) {
   return execSchemas(defaults).completion;
 }
 
-function offersSecretProxyOptOut(): boolean {
-  return isSecretEgressProxyActive() && !secretEgressProxyRestrictsTraffic();
+type ExecSchemaDefaults = Pick<
+  ExecToolDefaults,
+  "host" | "sandbox" | "sandboxRequired" | "elevated"
+>;
+
+function offersSecretProxyOptOut(defaults?: ExecSchemaDefaults): boolean {
+  if (!isSecretEgressProxyActive() || secretEgressProxyRestrictsTraffic()) {
+    return false;
+  }
+  const host = defaults?.host ?? "auto";
+  if (defaults?.sandboxRequired || defaults?.sandbox?.placement || host === "node") {
+    return false;
+  }
+  return (
+    host === "gateway" ||
+    (host === "auto" && !defaults?.sandbox) ||
+    (defaults?.elevated?.enabled === true && defaults.elevated.allowed)
+  );
 }
 
 const execSchemas = createCachedToolSchema({
-  key: (defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">) =>
-    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}:${offersSecretProxyOptOut()}`,
+  key: (defaults?: ExecSchemaDefaults) =>
+    `${defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto")}:${Boolean(defaults?.sandbox)}:${defaults?.sandbox?.placement === true}:${offersSecretProxyOptOut(defaults)}`,
   build: buildExecSchemas,
 });
 
-function buildExecSchemas(
-  defaults?: Pick<ExecToolDefaults, "host" | "sandbox" | "sandboxRequired">,
-) {
+function buildExecSchemas(defaults?: ExecSchemaDefaults) {
   const sandboxAvailable = Boolean(defaults?.sandbox);
   const placementSandbox = defaults?.sandbox?.placement === true;
   const configuredTarget = defaults?.sandboxRequired ? "sandbox" : (defaults?.host ?? "auto");
@@ -121,16 +131,15 @@ function buildExecSchemas(
           placementSandbox,
         })),
   );
-  const { secretProxy, ...properties } = execSchema.properties;
-  const standard = Type.Object({
-    ...properties,
-    ...(offersSecretProxyOptOut() && !defaults?.sandboxRequired && configuredTarget !== "node"
-      ? { secretProxy }
-      : {}),
+  const complete = Type.Object({
+    ...execSchema.properties,
     host: optionalStringEnum(hosts, {
       description: `Omit: named node or configured host (${configuredTarget === "auto" ? (sandboxAvailable ? "sandbox" : "gateway") : configuredTarget}). auto: configured host.`,
     }),
   });
+  const standard = offersSecretProxyOptOut(defaults)
+    ? complete
+    : (Type.Omit(complete, ["secretProxy"]) as unknown as typeof complete);
   return { standard, completion: Type.Omit(standard, ["yieldMs", "background"]) };
 }
 
