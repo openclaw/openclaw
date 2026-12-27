@@ -1268,6 +1268,7 @@ it.for<{
   { sent: "reply ended first", role: "creator", event: "reply ended", runs: 1 },
   { sent: "access lost after the reply", role: "guest", event: "reply ended", runs: 1 },
   { sent: "restart", role: "creator", event: "restart", runs: 1 },
+  { sent: "restart, access lost", role: "guest", event: "restart", runs: 0 },
   { sent: "stopped", event: "Stop", ended: "user-stop", runs: 0 },
 ])("settles a direct steer once: $sent", async (row, { signal }) => {
   await withInvitedGuestGateway(
@@ -1364,10 +1365,12 @@ it.for<{
         await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
         await until(() => replies.held("hold-next"), "next message running");
         replies.release("hold-next");
-        const last = turnRequests(fixture)
-          .slice(sentBefore)
-          .map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
+        const sent = turnRequests(fixture).slice(sentBefore);
+        const last = sent.map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
         expect(last.filter((id) => id === "hold-queued")).toHaveLength(row.runs);
+        if (row.runs === 0) {
+          expect(sent.join("\n")).not.toContain("hold-queued");
+        }
       } finally {
         for (const id of ["hold-predecessor", "hold-queued", "hold-next"]) {
           replies.release(id);
@@ -1378,9 +1381,37 @@ it.for<{
   );
 });
 
-it.for<{ access: string; role: "creator" | "guest"; runs: string[] }>([
-  { access: "may write", role: "creator", runs: ["hold-first", "hold-second"] },
-  { access: "access lost", role: "guest", runs: [] },
+it.for<{
+  access: string;
+  roles: Array<"creator" | "guest">;
+  replyEnded?: true;
+  failedReads?: number;
+  failed?: string;
+  runs: string[];
+}>([
+  { access: "may write", roles: ["creator"], runs: ["hold-first", "hold-second"] },
+  { access: "access lost", roles: ["guest"], runs: [] },
+  {
+    access: "may write, reply ended",
+    roles: ["creator"],
+    replyEnded: true,
+    runs: ["hold-first", "hold-second"],
+  },
+  {
+    access: "may write, reply ended, one failed read",
+    roles: ["creator"],
+    replyEnded: true,
+    failedReads: 1,
+    failed: "hold-first",
+    runs: ["hold-second"],
+  },
+  { access: "access lost, reply ended", roles: ["guest"], replyEnded: true, runs: [] },
+  {
+    access: "access lost and given back, reply ended",
+    roles: ["guest", "creator"],
+    replyEnded: true,
+    runs: ["hold-first", "hold-second"],
+  },
 ])("withdraws direct steers in preparation: $access", async (row, { signal }) => {
   await withInvitedGuestGateway(
     signal,
@@ -1429,12 +1460,19 @@ it.for<{ access: string; role: "creator" | "guest"; runs: string[] }>([
           );
         }
         await until(() => handedOver.length === 1, "first steer being prepared");
+        if (row.replyEnded) {
+          replies.release("hold-predecessor");
+          await until(() => !getRpcSource("hold-predecessor"), "running reply over");
+        }
         const sentBefore = turnRequests(fixture).length;
-        await fixture.sender.request(
-          "users.setRole",
-          { profileId: fixture.carol.id, role: row.role },
-          { signal },
-        );
+        for (const role of row.roles) {
+          await fixture.sender.request(
+            "users.setRole",
+            { profileId: fixture.carol.id, role },
+            { signal },
+          );
+        }
+        failingReads.left = row.failedReads ?? 0;
         proceed.resolve();
         await vi.waitFor(() =>
           expect(outcomes).toMatchObject([{ status: "rejected", reason: "injection_unavailable" }]),
@@ -1442,6 +1480,13 @@ it.for<{ access: string; role: "creator" | "guest"; runs: string[] }>([
         await Promise.allSettled(sending);
         expect(handedOver).toHaveLength(1);
         replies.release("hold-predecessor");
+        const { failed } = row;
+        if (failed) {
+          await until(
+            () => chatEvents(fixture, failed, "sender").some((event) => event.state === "error"),
+            "failed start shown in the chat",
+          );
+        }
         for (const id of row.runs) {
           await until(() => replies.held(id), `${id} running`);
           replies.release(id);
@@ -1453,11 +1498,14 @@ it.for<{ access: string; role: "creator" | "guest"; runs: string[] }>([
         await startHeld(fixture, signal, "sender", sessionKey, "hold-next");
         await until(() => replies.held("hold-next"), "next message running");
         replies.release("hold-next");
-        const last = turnRequests(fixture)
-          .slice(sentBefore)
-          .map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
+        const sent = turnRequests(fixture).slice(sentBefore);
+        const last = sent.map((body) => [...body.matchAll(/Reply to (hold-[a-z-]+)/g)].at(-1)?.[1]);
         expect(last).toEqual([...row.runs, "hold-next"]);
+        if (row.runs.length === 0) {
+          expect(sent.join("\n")).not.toMatch(/hold-(first|second)/);
+        }
       } finally {
+        failingReads.left = 0;
         proceed.resolve();
         for (const id of ["hold-predecessor", "hold-first", "hold-second", "hold-next"]) {
           replies.release(id);
