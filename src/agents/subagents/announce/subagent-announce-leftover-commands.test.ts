@@ -11,6 +11,7 @@ import {
   getFinishedSession,
   listFinishedSessions,
   markBackgrounded,
+  markCancellationRequested,
   markExited,
   settleExecSessionFinalization,
   type ProcessSession,
@@ -216,6 +217,34 @@ it("lists an evicted command that exited at task end under its status", async ()
   expect(text).toMatch(/Command status:\n- pnpm lint \(ran \w+, exited, code 3\)/);
   expect(text).not.toContain("never received the result");
 });
+
+it.each([true, false])(
+  "preserves task cancellation status after eviction (failed=%s)",
+  async (failed) => {
+    const earlier = startCommand("earlier", "pnpm earlier", startedAt);
+    markCancellationRequested(earlier);
+    exitCommand(earlier, 1, startedAt + 1);
+    const session = startCommand("server", "pnpm server", startedAt + 2);
+    session.startedByTaskRunId = "leftover-run";
+    session.requestCancelled = true;
+    markCancellationRequested(session);
+    session.finalizing = true;
+    vi.setSystemTime(endedAt + 2);
+    markExited(session, 1, null, "failed", "manual-cancel");
+    finishUnrelatedCommands(50);
+    expect(getFinishedSession(session.id)).toBeUndefined();
+    session.finalizationFailed = failed;
+    settleExecSessionFinalization(session);
+
+    const report = await readFindings();
+    expect(report).toContain("Command status:");
+    expect(report).toContain(
+      `- pnpm server (ran 1m30s, ${failed ? "stop not confirmed" : "stopped"})`,
+    );
+    expect(report).not.toContain("pnpm earlier");
+    expect(report).not.toContain("never received the result");
+  },
+);
 
 it("keeps an unconfirmed stop on evicted commands that exited at task end", async () => {
   const survivors = startCommand("survivors", "pnpm survivors", startedAt);

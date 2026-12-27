@@ -906,7 +906,16 @@ export type TaskCommandOwner = Pick<
 >;
 
 type PrunedExit = TaskCommandOwner &
-  Pick<ProcessSession, "exitCode" | "exitSignal" | "cleanupUncertain" | "finalizationFailed"> & {
+  Pick<
+    ProcessSession,
+    | "exitCode"
+    | "exitSignal"
+    | "cleanupUncertain"
+    | "finalizationFailed"
+    | "requestCancelled"
+    | "cancellationRequested"
+    | "exitReason"
+  > & {
     label: string;
     id: string;
     endedAt: number;
@@ -942,8 +951,6 @@ function rememberUnreadExit(session: ProcessSession & { endedAt: number; expires
     !scope ||
     !isSubagentSessionKey(scope) ||
     !session.backgrounded ||
-    session.cancellationRequested ||
-    session.requestCancelled ||
     session.durable?.restoredResult ||
     hasDeliveredExit(session) ||
     (session.taskOwnershipChecked && !session.startedByTaskRunId && !session.pendingSubagentTask)
@@ -968,6 +975,9 @@ function rememberUnreadExit(session: ProcessSession & { endedAt: number; expires
     id: session.id,
     exitCode: session.exitCode,
     exitSignal: session.exitSignal,
+    requestCancelled: session.requestCancelled,
+    cancellationRequested: session.cancellationRequested,
+    exitReason: session.exitReason,
     cleanupUncertain: session.cleanupUncertain,
     finalizationFailed: session.finalizationFailed,
     endedAt: session.endedAt,

@@ -187,14 +187,19 @@ export function describeEndedTaskCommands(
   );
   const pruned = listPrunedTaskExits(childSessionKey).filter(matches);
   const prunedAtTaskEnd = pruned.filter(
-    (exit) => exit.endedAt >= endedAt && exit.startedAt <= endedAt,
+    (exit) =>
+      exit.endedAt >= endedAt &&
+      (exit.startedAt <= endedAt || exit.requestCancelled || exit.cancellationRequested),
   );
   const status = [...stopped, ...prunedAtTaskEnd].toSorted(
     (a, b) => -compareProcessSessionStartOrder(a, b),
   );
   const unread = [
     ...results.filter((session) => !session.durable?.restoredResult),
-    ...pruned.filter((exit) => !prunedAtTaskEnd.includes(exit)),
+    ...pruned.filter(
+      (exit) =>
+        !prunedAtTaskEnd.includes(exit) && !exit.cancellationRequested && !exit.requestCancelled,
+    ),
   ].toSorted((a, b) => -compareProcessSessionStartOrder(a, b));
   const section = <T extends { command: string } | { label: string }>(
     heading: string,
@@ -221,15 +226,13 @@ export function describeEndedTaskCommands(
       return `ran ${formatDurationCompact(ranUntil - session.startedAt) ?? "0s"}, ${
         session.cleanupUncertain || session.finalizationFailed
           ? "stop not confirmed"
-          : "label" in session
-            ? `exited, ${renderExecExitLabel(session)}`
-            : session.exited
-              ? isConfirmedRequestedStop(session)
-                ? "stopped"
-                : `exited, ${renderExecExitLabel(session)}`
-              : session.cancellationRequested
-                ? "stopping"
-                : "still running"
+          : "label" in session || session.exited
+            ? isConfirmedRequestedStop(session)
+              ? "stopped"
+              : `exited, ${renderExecExitLabel(session)}`
+            : session.cancellationRequested
+              ? "stopping"
+              : "still running"
       }`;
     }),
     section(
