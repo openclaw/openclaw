@@ -50,7 +50,7 @@ type PersistedApprovalReactionTarget<TTarget> = {
 };
 
 type InMemoryApprovalReactionTarget<TTarget> = {
-  target: TTarget;
+  target: TTarget | null;
   expiresAtMs: number;
 };
 
@@ -582,32 +582,29 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
 }): ApprovalReactionTargetStore<TTarget> {
   const nowMs = params.nowMs ?? (() => Date.now());
   const memory = new Map<string, InMemoryApprovalReactionTarget<TTarget>>();
-  let persistentStore: KeyedStore<PersistedApprovalReactionTarget<TTarget>> | undefined;
-  let persistentStoreDisabled = false;
+  let failureReported = false;
 
-  const disablePersistentStore = (error: unknown) => {
-    persistentStoreDisabled = true;
-    persistentStore = undefined;
-    params.logPersistentError?.(error);
-  };
-
-  const getPersistentStore = () => {
-    if (persistentStoreDisabled || !params.openStore) {
-      return undefined;
-    }
-    if (persistentStore) {
-      return persistentStore;
-    }
+  const withPersistentStore = async <T>(
+    operation: (store: KeyedStore<PersistedApprovalReactionTarget<TTarget>>) => Promise<T>,
+  ): Promise<T | null> => {
     try {
-      persistentStore = params.openStore({
+      const store = params.openStore?.({
         namespace: params.namespace,
         maxEntries: params.maxEntries,
         defaultTtlMs: params.defaultTtlMs,
       });
-      return persistentStore;
+      if (!store) {
+        return null;
+      }
+      const result = await operation(store);
+      failureReported = false;
+      return result;
     } catch (error) {
-      disablePersistentStore(error);
-      return undefined;
+      if (!failureReported) {
+        failureReported = true;
+        params.logPersistentError?.(error);
+      }
+      return null;
     }
   };
 
@@ -633,13 +630,9 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
         expiresAtMs: nowMs() + ttlMs,
       });
       pruneMemory();
-      const store = getPersistentStore();
-      if (!store) {
-        return;
-      }
-      await store
-        .register(normalizedKey, { version: 1, target }, { ttlMs })
-        .catch(disablePersistentStore);
+      await withPersistentStore((store) =>
+        store.register(normalizedKey, { version: 1, target }, { ttlMs }),
+      );
     },
     async lookup(key: string): Promise<TTarget | null> {
       const normalizedKey = key.trim();
@@ -651,11 +644,7 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
       if (entry) {
         return entry.target;
       }
-      const store = getPersistentStore();
-      if (!store) {
-        return null;
-      }
-      try {
+      return withPersistentStore(async (store) => {
         const persisted = await store.lookup(normalizedKey);
         if (persisted?.version !== 1) {
           return null;
@@ -663,27 +652,27 @@ export function createApprovalReactionTargetStore<TTarget>(params: {
         return params.readPersistedTarget
           ? params.readPersistedTarget(persisted.target)
           : persisted.target;
-      } catch (error) {
-        disablePersistentStore(error);
-        return null;
-      }
+      });
     },
     async delete(key: string): Promise<void> {
       const normalizedKey = key.trim();
       if (!normalizedKey) {
         return;
       }
+      const expiresAtMs = memory.get(normalizedKey)?.expiresAtMs;
       memory.delete(normalizedKey);
-      const store = getPersistentStore();
-      if (!store) {
-        return;
+      const deleted = await withPersistentStore((store) => store.delete(normalizedKey));
+      if (deleted === null && params.openStore && !memory.has(normalizedKey)) {
+        memory.set(normalizedKey, {
+          target: null,
+          expiresAtMs: expiresAtMs ?? nowMs() + params.defaultTtlMs,
+        });
+        pruneMemory();
       }
-      await store.delete(normalizedKey).catch(disablePersistentStore);
     },
     clearForTest(): void {
       memory.clear();
-      persistentStore = undefined;
-      persistentStoreDisabled = false;
+      failureReported = false;
     },
   };
 }
