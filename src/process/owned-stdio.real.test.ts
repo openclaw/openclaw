@@ -1,13 +1,22 @@
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
 import { Duplex } from "node:stream";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { awaitGateBeforeSettlement, withinTest } from "../../test/helpers/promise.js";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  isProcessAlive,
+  waitForProcessExit,
+} from "../../test/scripts/live-process-fixture.test-support.js";
 import { runGatewayCloseSteps } from "../gateway/server-shutdown.js";
+import { resolveRuntimeWorkerArgv } from "../infra/runtime-worker-url.js";
 import { retainGatewayPluginMetadata } from "../plugins/plugin-metadata-lifecycle.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
+import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 import {
   closeOwnedStdioProcess,
   createOwnedStdioProcess,
@@ -167,6 +176,53 @@ it.runIf(process.platform === "linux")(
       }
       if (existsSync(`/proc/${command}`)) {
         process.kill(command, "SIGKILL");
+      }
+    }
+  },
+);
+
+it.runIf(process.platform === "linux")(
+  "starts from Node source with the process-group fallback and ends with a killed host",
+  async ({ signal }) => {
+    const owner = new URL("./owned-stdio.ts", import.meta.url);
+    const execPath = resolveTestNodeExecPath();
+    const host = spawn(
+      execPath,
+      [
+        ...resolveRuntimeWorkerArgv(owner, execPath).slice(0, -1),
+        "--input-type=module",
+        "-e",
+        `const { createOwnedStdioProcess } = await import(${JSON.stringify(owner.href)});
+         const child = await createOwnedStdioProcess({
+           argv: ["/bin/sh", "-c", "trap '' TERM; sleep 1000 & echo $$ $!; wait"],
+           allowProcessGroupFallback: true,
+           terminateOnHostLoss: true,
+         });
+         child.onStdout((chunk) => process.stdout.write(chunk));`,
+      ],
+      { stdio: ["ignore", "pipe", "inherit"] },
+    );
+    const exited = once(host, "exit");
+    let pids: number[] = [];
+    try {
+      const [line] = await withinTest(
+        awaitGateBeforeSettlement(
+          once(host.stdout, "data"),
+          exited,
+          "host exited before its child started",
+        ),
+        signal,
+      );
+      pids = String(line).trim().split(" ").map(Number);
+      expect(pids.map(isProcessAlive)).toEqual([true, true]);
+      host.kill("SIGKILL");
+      await exited;
+      await Promise.all(pids.map((pid) => waitForProcessExit(pid, signal)));
+    } finally {
+      host.kill("SIGKILL");
+      await exited;
+      for (const pid of pids.filter(isProcessAlive)) {
+        process.kill(pid, "SIGKILL");
       }
     }
   },

@@ -17,7 +17,6 @@ const mocks = vi.hoisted(() => ({
   inspectGogUpgrade: vi.fn(),
   upgradeGog: vi.fn(),
   confirm: vi.fn(),
-  killProcessTree: vi.fn(),
   spawn: vi.fn(),
   log: { debug: vi.fn(), trace: vi.fn(), error: vi.fn(), warn: vi.fn(), info: vi.fn() },
   defaultRuntime: { log: vi.fn(), error: vi.fn(), writeJson: vi.fn(), exit: vi.fn() },
@@ -25,13 +24,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("../logging/subsystem.js", () => ({ createSubsystemLogger: () => mocks.log }));
 
-vi.mock("node:child_process", async () => {
-  const { mockNodeBuiltinModule } = await import("openclaw/plugin-sdk/test-node-mocks");
-  return mockNodeBuiltinModule(
-    () => vi.importActual<typeof import("node:child_process")>("node:child_process"),
-    { spawn: mocks.spawn },
-  );
-});
+vi.mock("../process/owned-stdio.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../process/owned-stdio.js")>()),
+  createOwnedStdioProcess: mocks.spawn,
+}));
 
 // mock-isolation: all command completion and cancellation is controlled by this fixture.
 vi.mock("../process/exec.js", () => ({
@@ -50,9 +46,6 @@ vi.mock("@clack/prompts", () => ({
   confirm: mocks.confirm,
   isCancel: (value: unknown) => typeof value === "symbol",
 }));
-
-// mock-isolation: terminate only the fixture's fake child processes.
-vi.mock("../process/kill-tree.js", () => ({ killProcessTree: mocks.killProcessTree }));
 
 vi.mock("../config/config.js", async () => {
   const actual = await vi.importActual<typeof import("../config/config.js")>("../config/config.js");
@@ -136,16 +129,10 @@ beforeEach(() => {
   mocks.readRuntimeConfig.mockResolvedValue(createGmailConfig(undefined, 1, { mode: "off" }));
   mocks.runCommandWithTimeout.mockReset().mockResolvedValue(commandSuccess);
   mocks.runUtf8CommandWithTimeout.mockReset().mockResolvedValue(gogSchemaSuccess);
-  mocks.spawn.mockReset().mockImplementation(() => {
+  mocks.spawn.mockReset().mockImplementation(async () => {
     const child = new WatcherChild(9000 + children.length);
     children.push(child);
     return child;
-  });
-  mocks.killProcessTree.mockImplementation((pid: number) => {
-    const child = children.find((candidate) => candidate.pid === pid);
-    if (child?.alive) {
-      queueMicrotask(() => child.exit(null, "SIGTERM"));
-    }
   });
 });
 
@@ -240,16 +227,7 @@ it.each([
     await vi.advanceTimersByTimeAsync(60_000);
     expect(children).toHaveLength(countAtShutdown);
     expect(mocks.runCommandWithTimeout).toHaveBeenCalledTimes(1);
-    expect(mocks.killProcessTree).toHaveBeenCalledTimes(
-      (process.platform === "win32" ? 0 : 1) + (phase === "replacement" ? 1 : 0),
-    );
-    if (phase === "replacement") {
-      expect(mocks.killProcessTree).toHaveBeenCalledWith(
-        children[1]!.pid,
-        expect.objectContaining({ graceMs: 3_000 }),
-      );
-      expect(children[1]?.alive).toBe(false);
-    }
+    expect(children.at(-1)?.kill).toHaveBeenCalledWith("SIGTERM");
     expectStopped();
   },
 );
@@ -286,9 +264,7 @@ it.each(["tailscale", "spawn"])("cleans up signals after %s startup failure", as
   if (boundary === "tailscale") {
     mocks.ensureTailscaleEndpoint.mockRejectedValueOnce(new Error("fixture setup failed"));
   } else {
-    mocks.spawn.mockImplementationOnce(() => {
-      throw new Error("fixture setup failed");
-    });
+    mocks.spawn.mockRejectedValueOnce(new Error("fixture setup failed"));
   }
   await expect(
     runGmailService({ tailscale: boundary === "tailscale" ? "serve" : "off" }),
@@ -323,7 +299,7 @@ it.each(["headless", "decline", "cancel", "upgrade", "unmanaged", "failed"])(
       expect(mocks.runCommandWithTimeout).not.toHaveBeenCalled();
     } else {
       await runGmailService({});
-      const args = mocks.spawn.mock.calls[0]?.[1];
+      const args = mocks.spawn.mock.calls[0]?.[0].argv;
       expect(args).toContain(mode === "upgrade" ? "--token-env" : "--token");
       if (mode === "upgrade") {
         expect(args).not.toContain("push-token");
