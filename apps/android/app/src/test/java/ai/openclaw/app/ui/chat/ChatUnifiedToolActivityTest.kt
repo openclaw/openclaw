@@ -593,9 +593,13 @@ class ChatUnifiedToolActivityTest {
     }
   }
 
-  @Test fun savedFailureSettlesTheLiveRunningRowWithoutLosingItsErrorLabel() {
+  @Test fun savedFailureSettlesTheLiveRunningRowWithoutLosingItsErrorLabel() = assertSavedFailure(completed = false)
+
+  @Test fun savedFailureReplacesALiveCompletionWithoutLosingItsErrorLabel() = assertSavedFailure(completed = true)
+
+  private fun assertSavedFailure(completed: Boolean) {
     val running = ChatAgentActivity("tool:exec", "tool", "start", "Exec", toolCallId = "exec", status = "running")
-    val live = second.copy(activity = running)
+    val live = second.copy(activity = if (completed) running.copy(phase = "end", status = "completed") else running, isComplete = completed)
     val failure = ChatToolActivity("exec", "exec", null, "Missing report", true)
     val saved = result("exec").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = failure)))
     val group = timeline(listOf(user, saved), listOf(live)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()

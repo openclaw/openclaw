@@ -6,6 +6,14 @@ import ai.openclaw.app.chat.isToolDispatcher
 import ai.openclaw.app.chat.toolDetail
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
+internal fun ChatTimelineItem.ToolActivity.isQuietOnly(): Boolean =
+  tools.all { entry ->
+    val tool = entry.activity
+    val quietProcess = tool.activityPrepared && tool.activity == null && tool.name == "process" && !tool.isError
+    val quiet = quietProcess || tool.activity?.isVisible == false || liveTools[entry.identity]?.showsProgress == false
+    quiet && !tool.hasFailedOutcome && tool.activity?.status !in setOf("blocked", "skipped")
+  }
+
 /** Merge only presentation, after completed-work selection; do not rewrite transcript data. */
 internal fun PreparedChatHistory.projectToolActivity(
   items: List<ChatTimelineItem>,
@@ -59,8 +67,10 @@ internal fun PreparedChatHistory.projectToolActivity(
       } else {
         matches.firstOrNull { it.identity == key && it.savedResult != null }?.savedResult
       }
-    val liveActivity = call.activity.takeUnless { saved?.hasTerminalOutcome == true }
-    val rawError = saved?.let { it.isError && !it.activityPrepared } ?: (call.isError == true)
+    val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name ?: saved?.activity?.name)
+    val commandFailed = call.exitedNonzero && displayCall.name.lowercase() in setOf("exec", "bash", "process")
+    val rawError = saved?.let { it.isError && !it.activityPrepared } ?: (call.isError == true || commandFailed)
+    val liveActivity = call.activity?.takeUnless { saved?.hasTerminalOutcome == true || (saved != null && rawError && it.status == "completed") }
     val rawFailure = rawError && liveActivity?.status !in setOf("blocked", "skipped", "completed")
     // A row folded under Worked belongs there, not in a duplicate live disclosure.
     val visible = groups.values.firstOrNull { it.toolScope == recorded && it.tools.any { tool -> tool.identity == key } }
@@ -77,7 +87,6 @@ internal fun PreparedChatHistory.projectToolActivity(
       } ?: groups[liveKey] ?: ChatTimelineItem.ToolActivity(liveKey, emptyList(), toolScope = scope)
     var index = group.tools.indexOfFirst { it.identity == key }
     val tools = group.tools.toMutableList()
-    val displayCall = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name ?: saved?.activity?.name)
     if (index < 0) {
       val activity = saved ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)
       tools.add(matches.singleOrNull() ?: ChatTimelineTool(key.first, activity, saved))
@@ -109,14 +118,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     groups[group.disclosureKey] = group.copy(tools = tools, liveTools = group.liveTools + (key to if (settled) call.copy(isComplete = true) else call))
   }
   val visibleScopes = items.filterIsInstance<ChatTimelineItem.ToolActivity>().map { it.disclosureKey }.toSet()
-  groups.values.removeAll { group ->
-    group.tools.all { entry ->
-      val tool = entry.activity
-      val quietProcess = tool.activityPrepared && tool.activity == null && tool.name == "process" && !tool.isError
-      val quiet = quietProcess || tool.activity?.isVisible == false || group.liveTools[entry.identity]?.showsProgress == false
-      quiet && !tool.hasFailedOutcome && tool.activity?.status !in setOf("blocked", "skipped")
-    }
-  }
+  groups.values.removeAll { it.isQuietOnly() }
   groups.replaceAll { _, group ->
     val byStart = group.tools.filter { it.identity in group.liveTools }.sortedBy { group.liveTools.getValue(it.identity).startedAtMs }
     var liveIndex = 0

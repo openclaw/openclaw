@@ -255,7 +255,7 @@ internal fun prepareCompletedWorkSpans(
         answer: ChatTimelineItem.Message,
         identity: ChatMessage = answer.message,
       ) {
-        if (work.isNotEmpty()) {
+        if (work.any { (rows[it] as? ChatTimelineItem.ToolActivity)?.isQuietOnly() != true }) {
           val reply = answer.message
           val startTime = turnStartTime?.takeIf { spanStart == start } ?: source(rows[work.first()])?.timestampMs
           val endTime = (work.mapNotNull { source(rows[it])?.timestampMs } + listOfNotNull(reply.timestampMs)).maxOrNull()

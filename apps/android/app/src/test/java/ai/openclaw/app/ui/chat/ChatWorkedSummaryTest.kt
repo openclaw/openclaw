@@ -45,6 +45,29 @@ class ChatWorkedSummaryTest {
     }
   }
 
+  @Test fun quietPollAloneDoesNotCreateAnEmptyWorkedDisclosure() {
+    val poll = ChatToolActivity("poll", "process", null, "Still running", false)
+    val saved = ChatMessage("saved", "toolresult", listOf(ChatMessageContent(type = "toolResult", toolActivity = poll)), 2000, activity = emptyList())
+    val failure = ChatAgentActivity("tool:poll", "tool", "end", "Check process", toolCallId = "poll", status = "failed")
+    for (session in listOf("main", "agent:main:dashboard:test")) {
+      fun rows(result: ChatMessage) =
+        prepareChatHistory(listOf(messages.first(), result, messages.last()), session, "main")
+          .buildTimeline(0, emptyList(), null)
+          .items
+
+      assertEquals(listOf("message:final", "message:user"), rows(saved).map(::chatTimelineItemKey))
+      val failed = rows(saved.copy(activity = listOf(failure)))
+      assertEquals(listOf("message:final", "worked:final", "message:user"), failed.map(::chatTimelineItemKey))
+      assertEquals(
+        mapOf(WorkedToolOutcome.Failed to 1),
+        failed
+          .filterIsInstance<ChatTimelineItem.WorkedSummary>()
+          .single()
+          .outcomes,
+      )
+    }
+  }
+
   @Test fun foldedOutcomesUseCurrentPreparedFactsInsteadOfStickyRawErrors() {
     val activity = ChatAgentActivity("tool:c", "tool", "end", "Check draft", toolCallId = "c", status = "failed")
     val cases =

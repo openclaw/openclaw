@@ -108,6 +108,7 @@ internal class LiveToolActivityBridge(
             args = args,
             result = null,
             isError = null,
+            exitedNonzero = false,
             activity = outcome,
             liveDiff = null,
             isComplete = true,

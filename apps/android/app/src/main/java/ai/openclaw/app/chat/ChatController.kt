@@ -7746,10 +7746,8 @@ class ChatController internal constructor(
                 val result = data["result"]
                 val envelope = result.asObjectOrNull()
                 val details = envelope?.get("details").asObjectOrNull()
-                val resultName = if (args.isNullOrEmpty()) call.name else name
-                val resultArgs = mergeToolArgs(call.args, args)
                 val resultActivity = call.resultActivity(details)
-                val resultError = if (failedCommandExit(resultName, resultArgs, resultActivity?.name, details)) true else data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
+                val resultError = data["isError"].asBooleanOrNull() ?: envelope?.get("isError").asBooleanOrNull()
                 val rawResult =
                   toolResultText(result)
                     ?: toolResultText(data["text"])
@@ -7757,8 +7755,9 @@ class ChatController internal constructor(
                     ?: details.nonBlankString("aggregated")
                     ?: envelope?.takeIf { resultError == true && resultActivity?.status !in setOf("blocked", "skipped") && it.isNotEmpty() }?.toString()
                 call.copy(
-                  name = resultName,
-                  args = resultArgs,
+                  name = if (args.isNullOrEmpty()) call.name else name,
+                  args = mergeToolArgs(call.args, args),
+                  exitedNonzero = exitedNonzero(details),
                   result = boundedToolText(rawResult, CHAT_TOOL_RESULT_MAX_CHARS) ?: call.result,
                   activity = resultActivity,
                   isComplete = true,
@@ -9902,16 +9901,9 @@ private fun ChatPendingToolCall.resultActivity(details: JsonObject?): ChatAgentA
     ?: ChatAgentActivity("tool:$toolCallId", "tool", "end", name.replaceFirstChar { it.titlecase() }, toolCallId, name, status)
 }
 
-private fun failedCommandExit(
-  name: String,
-  args: JsonObject?,
-  preparedName: String?,
-  details: JsonObject?,
-): Boolean {
+private fun exitedNonzero(details: JsonObject?): Boolean {
   val code = details?.get("exitCode").asJsonNumberOrNull() ?: return false
-  if (!code.isFinite() || code == 0.0 || details.nonBlankString("status") != "completed" || details.nonBlankString("exitReason") == "manual-cancel") return false
-  val command = unwrapToolCallForDisplay(name, args, preparedName)
-  return command.name.lowercase() in setOf("exec", "bash", "process")
+  return code.isFinite() && code != 0.0 && details.nonBlankString("status") == "completed" && details.nonBlankString("exitReason") != "manual-cancel"
 }
 
 private fun mergeToolArgs(

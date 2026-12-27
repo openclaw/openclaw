@@ -1448,13 +1448,20 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
-  fun nonzeroExitUsesTheDispatchedCommandEvenWhenTheResultOmitsArguments() =
+  fun nonzeroExitUsesTheDispatchedCommandEvenWhenTheResultOmitsArguments() = assertDispatchedExit(resultFirst = false)
+
+  @Test
+  fun lateDispatcherStartIdentifiesANonzeroCommandExit() = assertDispatchedExit(resultFirst = true)
+
+  private fun assertDispatchedExit(resultFirst: Boolean) =
     runTest {
       val controller = loadSubscribedController()
       controller.handleGatewayEvent("sessions.changed", remoteActive)
       for (name in listOf("dispatch_action", "tool_call")) {
-        controller.attachedFrame("tool", """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}""")
+        val start = """{"phase":"start","name":"$name","toolCallId":"$name","args":{"id":"openclaw:tools:exec","args":{"command":"check report"}}}"""
+        if (!resultFirst) controller.attachedFrame("tool", start)
         controller.attachedFrame("tool", """{"phase":"result","name":"$name","toolCallId":"$name","isError":false,"result":{"details":{"status":"completed","exitCode":2,"aggregated":"Missing report"}}}""")
+        if (resultFirst) controller.attachedFrame("tool", start)
         val tool = controller.attachedRows().single { it.toolCallId == name }
         assertEquals("check report", completedCommandText(tool))
         assertEquals("Missing report", tool.result)
