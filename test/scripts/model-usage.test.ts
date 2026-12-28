@@ -171,7 +171,7 @@ describe("bundled model-usage helper", () => {
         `#!/bin/sh\nprintf '%s\\n' "$@" > args.txt\nprintf '%s\\n' '${JSON.stringify(payload)}'\n`,
         { mode: 0o755 },
       );
-      const result = run(["--provider", "claude", "--days", "1", "--format", "json"], "", cwd);
+      const result = run(["--provider", "claude", "--days", " +०_१ ", "--format", "json"], "", cwd);
       expect(result.status, result.stderr).toBe(0);
       expect(JSON.parse(result.stdout).model).toBe("local");
       expect(fs.readFileSync(path.join(cwd, "args.txt"), "utf8").trim().split("\n")).toEqual([
@@ -214,6 +214,8 @@ describe("bundled model-usage helper", () => {
       "No model breakdowns",
     ],
     [["--input", "-", "--days", "0"], "{}", 2, "--days"],
+    [["--input", "-", "--days", "1__0"], "{}", 2, "--days"],
+    [["--input", "-", "--days", "1_"], "{}", 2, "--days"],
     [[], "", 1, "codexbar not found on PATH"],
   ] as const)("preserves diagnostics for %j and input %s", (args, input, code, message) => {
     const result = run([...args], input);

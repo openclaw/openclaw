@@ -22,21 +22,25 @@ function options() {
       help: { type: "boolean", short: "h" },
     },
   });
-  if (values.help) return values;
+  if (values.help) {
+    return values;
+  }
   for (const [key, allowed] of [
     ["provider", ["codex", "claude"]],
     ["mode", ["current", "all"]],
     ["format", ["text", "json"]],
   ]) {
-    if (!allowed.includes(values[key])) throw new Error(`--${key} must be ${allowed.join(" or ")}`);
+    if (!allowed.includes(values[key])) {
+      throw new Error(`--${key} must be ${allowed.join(" or ")}`);
+    }
   }
-  if (
-    values.days !== undefined &&
-    (!/^\+?\d+$/.test(values.days) ||
-      !Number.isSafeInteger(Number(values.days)) ||
-      Number(values.days) < 1)
-  ) {
-    throw new Error("--days must be a positive integer");
+  if (values.days !== undefined) {
+    const decimal = decimalDigits(values.days);
+    const count = Number(decimal.replaceAll("_", ""));
+    if (!/^\+?\d(?:_?\d)*$/.test(decimal) || !Number.isSafeInteger(count) || count < 1) {
+      throw new Error("--days must be a positive integer");
+    }
+    values.days = String(count);
   }
   return values;
 }
@@ -48,7 +52,9 @@ function parseReport(raw) {
   } catch (error) {
     // Older exports can contain Python's unquoted non-finite numbers. Their costs
     // are unusable, but valid rows and strings containing those words still count.
-    if (!/(?:NaN|Infinity)/.test(text)) throw error;
+    if (!/(?:NaN|Infinity)/.test(text)) {
+      throw error;
+    }
     const cleaned = text.replace(/"(?:[^"\\]|\\[\s\S])*"|-?Infinity|NaN/g, (token) =>
       token.startsWith('"') ? token : "null",
     );
@@ -64,26 +70,38 @@ function load({ provider, input, days }) {
     );
   } else {
     const args = ["cost", "--format", "json", "--provider", provider];
-    if (days) args.push("--days", String(Number(days)));
+    if (days) {
+      args.push("--days", days);
+    }
     const result = spawnSync("codexbar", args, {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "inherit"],
       maxBuffer: Infinity,
     });
-    if (result.error?.code === "ENOENT")
+    if (result.error?.code === "ENOENT") {
       throw new Error("codexbar not found on PATH. Install CodexBar CLI first.");
-    if (result.error) throw result.error;
-    if (result.status !== 0)
+    }
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0) {
       throw new Error(`codexbar cost failed (${result.signal || `exit ${result.status}`}).`);
+    }
     raw = result.stdout;
   }
   const data = parseReport(raw);
-  if (!input && !Array.isArray(data)) throw new Error("Expected codexbar cost JSON array.");
+  if (!input && !Array.isArray(data)) {
+    throw new Error("Expected codexbar cost JSON array.");
+  }
   if (Array.isArray(data)) {
     const selected = data.find((entry) => entry?.provider === provider);
-    if (selected) return selected;
+    if (selected) {
+      return selected;
+    }
   } else if (data && typeof data === "object") {
-    if (!Object.hasOwn(data, "provider") || data.provider === provider) return data;
+    if (!Object.hasOwn(data, "provider") || data.provider === provider) {
+      return data;
+    }
   } else {
     throw new Error("Unsupported JSON input format.");
   }
@@ -91,9 +109,13 @@ function load({ provider, input, days }) {
 }
 
 function calendarDay(value) {
-  if (typeof value !== "string") return NaN;
+  if (typeof value !== "string") {
+    return NaN;
+  }
   const parts = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(value);
-  if (!parts) return NaN;
+  if (!parts) {
+    return NaN;
+  }
   const [, year, month, day] = parts.map(Number);
   const date = new Date(0);
   date.setUTCFullYear(year, month - 1, day);
@@ -102,15 +124,21 @@ function calendarDay(value) {
     : NaN;
 }
 
+function decimalDigits(value) {
+  // Unicode decimal digits form ordered groups of ten, including adjacent alphabets.
+  return value.trim().replace(/[\p{Decimal_Number}--[0-9]]/gv, (digit) => {
+    const code = digit.codePointAt(0);
+    let first = code;
+    while (/\p{Decimal_Number}/u.test(String.fromCodePoint(first - 1))) {
+      first--;
+    }
+    return String((code - first) % 10);
+  });
+}
+
 function finiteCost(value) {
   if (typeof value === "string") {
-    const decimal = value.trim().replace(/[\p{Decimal_Number}--[0-9]]/gv, (digit) => {
-      // Unicode decimal digits form ordered groups of ten, including adjacent alphabets.
-      const code = digit.codePointAt(0);
-      let first = code;
-      while (/\p{Decimal_Number}/u.test(String.fromCodePoint(first - 1))) first--;
-      return String((code - first) % 10);
-    });
+    const decimal = decimalDigits(value);
     if (
       !/^[+-]?(?:\d(?:_?\d)*(?:\.(?:\d(?:_?\d)*)?)?|\.\d(?:_?\d)*)(?:e[+-]?\d(?:_?\d)*)?$/i.test(
         decimal,
@@ -118,7 +146,8 @@ function finiteCost(value) {
     ) {
       return null;
     }
-    value = Number(decimal.replaceAll("_", ""));
+    const cost = Number(decimal.replaceAll("_", ""));
+    return Number.isFinite(cost) ? cost : null;
   }
   return Number.isFinite(value) ? value : null;
 }
@@ -127,7 +156,7 @@ function breakdowns(row) {
   return Array.isArray(row.modelBreakdowns) ? row.modelBreakdowns : [];
 }
 
-function summarize(payload, { provider, days, mode, model }) {
+function summarize(payload, { provider, days, mode, model: requestedModel }) {
   const now = new Date();
   const cutoff = days
     ? Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()) - (Number(days) - 1) * 86_400_000
@@ -149,7 +178,9 @@ function summarize(payload, { provider, days, mode, model }) {
     }
   }
   if (mode === "all") {
-    if (!totals.size) return;
+    if (!totals.size) {
+      return;
+    }
     const models = Array.from(totals, ([model, totalCostUSD]) => ({ model, totalCostUSD })).sort(
       (a, b) => b.totalCostUSD - a.totalCostUSD,
     );
@@ -163,6 +194,7 @@ function summarize(payload, { provider, days, mode, model }) {
     })
     .reverse();
   let latestModelDate = null;
+  let model = requestedModel;
   if (!model) {
     for (const row of newest) {
       let highest = -Infinity;
@@ -183,7 +215,9 @@ function summarize(payload, { provider, days, mode, model }) {
       model = undefined;
     }
   }
-  if (!model) return;
+  if (!model) {
+    return;
+  }
   let latestDayCostUSD = null;
   let latestDayCostDate = null;
   for (const row of newest) {
@@ -212,13 +246,15 @@ const dollars = new Intl.NumberFormat("en-US", {
   roundingMode: "halfEven",
 });
 function usd(amount) {
-  if (amount === null) return "—";
-  const exact = Number.isInteger(amount)
-    ? amount === 0
-      ? amount
-      : BigInt(amount)
-    : amount.toFixed(100);
-  return `$${dollars.format(exact)}`;
+  if (amount === null) {
+    return "—";
+  }
+  if (Number.isInteger(amount)) {
+    return `$${dollars.format(amount === 0 ? amount : BigInt(amount))}`;
+  }
+  // Keep the binary value's side of a half cent for Intl's half-even rounding.
+  // oxlint-disable-next-line oxc/number-arg-out-of-range -- Node accepts up to 100 fractional digits.
+  return `$${dollars.format(amount.toFixed(100))}`;
 }
 
 function render(result, { format, pretty }) {
@@ -246,10 +282,13 @@ function render(result, { format, pretty }) {
     );
   } else {
     lines.push(`Current model: ${result.model}`);
-    if (result.latestModelDate) lines.push(`Latest model date: ${result.latestModelDate}`);
+    if (result.latestModelDate) {
+      lines.push(`Latest model date: ${result.latestModelDate}`);
+    }
     lines.push(`Total cost (rows): ${usd(result.totalCostUSD)}`);
-    if (result.latestDayCostDate)
+    if (result.latestDayCostDate) {
       lines.push(`Latest day cost: ${usd(result.latestDayCostUSD)} (${result.latestDayCostDate})`);
+    }
     lines.push(`Daily rows: ${result.dailyRowCount}`);
   }
   return lines.join("\n");
