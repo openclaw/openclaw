@@ -477,7 +477,11 @@ final class ChatSendHydrationTests: XCTestCase {
         try await self.checkFailedRetry(isDraft: false)
     }
 
-    private func checkFailedRetry(isDraft: Bool) async throws {
+    func testHomeRetiredAfterRetryTapStaysFailed() async throws {
+        try await self.checkFailedRetry(isDraft: false, retireAfterTap: true)
+    }
+
+    private func checkFailedRetry(isDraft: Bool, retireAfterTap: Bool = false) async throws {
         let app = NodeAppModel()
         defer { app.voiceWake.stop() }
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
@@ -532,11 +536,15 @@ final class ChatSendHydrationTests: XCTestCase {
         let message = try XCTUnwrap(model.messages.first)
         let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
         var checkedKey: String?
+        let rechecked = retireAfterTap ? self.expectation(description: "Retry checked after retirement") : nil
         let retry = try XCTUnwrap(actions.retryAction { chat in
             checkedKey = chat.sessionKey
-            return app.allowsChatRetry(in: chat)
+            let allowed = app.allowsChatRetry(in: chat)
+            if !allowed { rechecked?.fulfill() }
+            return allowed
         })
-
+        // On the main actor, retire after the tap but before its asynchronous queue update.
+        if retireAfterTap { retry() }
         if isDraft {
             app.applyGatewayAgentRoster([AgentSummary(id: "charlie", name: "Charlie")])
         } else {
@@ -545,7 +553,11 @@ final class ChatSendHydrationTests: XCTestCase {
         }
         XCTAssertNil(actions.retryAction(allowing: app.allowsChatRetry))
         checkedKey = nil
-        retry()
+        if let rechecked {
+            await self.fulfillment(of: [rechecked], timeout: 3)
+        } else {
+            retry()
+        }
         XCTAssertEqual(checkedKey, key)
         let parked = await store.loadCommands()
         XCTAssertEqual(parked.map(\.status), [.failed])
@@ -553,6 +565,9 @@ final class ChatSendHydrationTests: XCTestCase {
         model.editOutboxMessage(message.id)
         await ChatSendHydrationObservation.wait { !model.input.isEmpty || model.outboxState(for: message.id) == nil }
         XCTAssertEqual(model.input, "Keep this")
+        await model.composerDraftWrites?.value
+        let saved = try await store.loadComposerDraft(key: XCTUnwrap(model.composerDraftKey))
+        XCTAssertEqual(saved?.text, "Keep this")
         let remaining = await store.loadCommands()
         XCTAssertTrue(remaining.isEmpty)
     }

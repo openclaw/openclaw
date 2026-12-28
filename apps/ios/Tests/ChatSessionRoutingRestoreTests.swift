@@ -688,6 +688,47 @@ struct ChatSessionRoutingRestoreTests {
         }
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `tokenless pairing restores the selected Home route without a selectable agent list`(
+        hasProfile: Bool) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let cold = NodeAppModel()
+        defer {
+            cold.focusChatSession(nil)
+            cold.voiceWake.stop()
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            fixture.close()
+        }
+        try #require(app.sidebarCredentialBinding == nil)
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: hasProfile ? "owner" : nil)), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.gatewayDefaultAgentId == "alpha")
+        app.setSelectedAgentId("bravo")
+        try #require(app.chatSessionKey == "agent:bravo:main")
+        await app.operatorSession.disconnect()
+
+        cold.connectedGatewayID = gatewayID
+        await cold.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(cold.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(cold.selectedAgentId == nil)
+        #expect(cold.chatSessionKey == "agent:bravo:main")
+        #expect(cold.chatDeliveryAgentId == "bravo")
+        #expect(!cold.awaitingHomeRoster)
+        #expect(cold.newChatAgents == nil)
+        #expect(!cold.canStartNewChat)
+        cold.focusChatSession("agent:alpha:main")
+        #expect(cold.awaitingHomeRoster)
+        cold.focusChatSession("agent:bravo:main")
+        #expect(!cold.awaitingHomeRoster)
+        cold.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        #expect(cold.awaitingHomeRoster)
+    }
+
     @Test @MainActor func `a profile without a device token recovers its selection but not offline access`() async throws {
         let fixture = try RoutingRestoreFixture()
         let gatewayID = fixture.gatewayID

@@ -1280,10 +1280,8 @@ final class NodeAppModel {
         func restoreHomeIfUnchanged() {
             guard !self.operatorConnected, !changedProfile, owner.credentialBinding == currentBinding,
                   self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID),
-                  let home = self.activeAgentID,
-                  let saved = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
-                  ?? self.gatewayDefaultAgentId,
-                  saved == home else { return }
+                  let home = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+                  ?? self.gatewayDefaultAgentId else { return }
             self.offlineAgentAccess = .existingHome(agentID: home, binding: currentBinding)
         }
         // A pairing without a device token can confirm its owner only once connected.
@@ -4266,6 +4264,17 @@ extension NodeAppModel {
         return !self.isOperatorGatewayConnected && agentID == self.activeAgentID
     }
 
+    /// The saved Home route can outlive a connection-local list. It is neither a
+    /// restored picker selection nor permission to send to a different agent.
+    private var offlineHomeAgentID: String? {
+        guard case let .existingHome(agentID, binding) = self.offlineAgentAccess,
+              !self.isOperatorGatewayConnected, self.chatSessionRoutingContract != nil,
+              self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID),
+              self.lastKnownSelectableAgents == nil, self.sidebarCredentialBinding == binding
+        else { return nil }
+        return agentID
+    }
+
     /// A cached default describes routing, not the new operator's permission to use Home.
     var awaitingHomeRoster: Bool {
         let owner = self.chatDeliveryAgentId
@@ -4276,13 +4285,7 @@ extension NodeAppModel {
             let qualified = owner.map { SessionKey.makeAgentSessionKey(agentId: $0, baseKey: base) }
             guard focus == base || focus == "main" || focus == qualified else { return false }
         }
-        if case let .existingHome(agentID, binding) = self.offlineAgentAccess,
-           !self.isOperatorGatewayConnected, self.hasVerifiedChatOfflineRoutingIdentity,
-           self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID),
-           self.lastKnownSelectableAgents == nil, owner == agentID, self.sidebarCredentialBinding == binding
-        {
-            return false
-        }
+        if let home = self.offlineHomeAgentID, owner == home { return false }
         return !self.isSelectableChatAgent(owner)
     }
 
@@ -4435,7 +4438,8 @@ extension NodeAppModel {
         if self.focusedChatSessionKey != nil {
             let selected = Self.trimmedOrNil(self.selectedAgentId)
             let fallback = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-            guard let agents = self.selectableGatewayAgents else { return selected ?? fallback }
+            guard let agents = self.selectableGatewayAgents
+            else { return selected ?? self.offlineHomeAgentID ?? fallback }
             return agents.first { $0.id == selected }?.id ?? fallback
         }
         return self.activeAgentID
@@ -4481,7 +4485,9 @@ extension NodeAppModel {
     var activeAgentID: String? {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
-        guard let agents = self.lastKnownSelectableAgents else { return selected ?? canonicalDefault }
+        guard let agents = self.lastKnownSelectableAgents else {
+            return selected ?? self.offlineHomeAgentID ?? canonicalDefault
+        }
         return agents.first { $0.id == selected }?.id
             ?? agents.first { $0.id == canonicalDefault }?.id
             ?? agents.first?.id
