@@ -1,0 +1,97 @@
+package main
+
+import (
+	"context"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+func TestSourceNetwork(t *testing.T) {
+	for input, want := range map[string]string{
+		"192.0.2.33":                 "192.0.2.33/32",
+		"192.0.2.33/24":              "192.0.2.0/24",
+		"192.0.2.33/024":             "192.0.2.0/24",
+		"2001:db8::42/64":            "2001:db8::/64",
+		"192.0.2.33/255.255.255.0":   "192.0.2.0/24",
+		"192.0.2.33/0.0.0.255":       "192.0.2.0/24",
+		"192.0.2.33/0.0.0.0":         "0.0.0.0/0",
+		"192.0.2.33/255.255.255.255": "192.0.2.33/32",
+	} {
+		got, err := sourceNetwork(input)
+		if err != nil || got.String() != want {
+			t.Errorf("sourceNetwork(%q) = %v, %v; want %s", input, got, err, want)
+		}
+	}
+	if _, err := sourceNetwork("192.0.2.33/255.0.255.0"); err == nil {
+		t.Error("accepted a non-contiguous mask")
+	}
+}
+
+func openViewerFixture(t *testing.T) (context.Context, *websocket.Conn, net.Conn) {
+	t.Helper()
+	listen := func() *net.TCPListener {
+		t.Helper()
+		l, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { l.Close() })
+		return l
+	}
+	viewer, backend := listen(), listen()
+	deadline := time.Now().Add(5 * time.Second)
+	backend.SetDeadline(deadline)
+	go serveViewer(viewer, backend.Addr().String())
+
+	ctx, cancel := context.WithDeadline(t.Context(), deadline)
+	t.Cleanup(cancel)
+	client, _, err := websocket.Dial(ctx, "ws://"+viewer.Addr().String()+"/websockify", &websocket.DialOptions{
+		HTTPHeader:   http.Header{"Cookie": {"openclaw_observer_fixture=ui-state"}},
+		Subprotocols: []string{"binary"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { client.CloseNow() })
+	const payload = "fixture frame"
+	if err := client.Write(ctx, websocket.MessageBinary, []byte(payload)); err != nil {
+		t.Fatal(err)
+	}
+	peer, err := backend.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { peer.Close() })
+	peer.SetDeadline(deadline)
+	got := make([]byte, len(payload))
+	if _, err := io.ReadFull(peer, got); err != nil || string(got) != payload {
+		t.Fatalf("first bytes at the VNC backend = %q, %v; want %q", got, err, payload)
+	}
+	return ctx, client, peer
+}
+
+func TestViewerForwardsOnlyBinaryData(t *testing.T) {
+	ctx, client, peer := openViewerFixture(t)
+	if err := client.Write(ctx, websocket.MessageText, []byte("text fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusUnsupportedData {
+		t.Fatalf("text message close = %v; want unsupported data", err)
+	}
+	if n, err := peer.Read(make([]byte, 1)); n != 0 || err != io.EOF {
+		t.Fatalf("VNC backend received %d bytes after the binary message, %v; want EOF", n, err)
+	}
+}
+
+func TestBackendEOFClosesViewerNormally(t *testing.T) {
+	ctx, client, peer := openViewerFixture(t)
+	peer.Close()
+	if _, _, err := client.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("VNC backend EOF closed viewer with %v; want normal close", err)
+	}
+}
