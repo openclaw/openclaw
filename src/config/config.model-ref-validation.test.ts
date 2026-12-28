@@ -22,17 +22,25 @@ const metadata = () => ({
 });
 const provider = { baseUrl: "https://proxy.example/v1", api: "openai-completions", models: [] };
 
-it("rejects statically suppressed pairs but leaves retired ones to Doctor", () => {
-  const reason = "This model is no longer exposed. Use openai/gpt-5.5.";
-  const retired = { provider: "openai", model: "retired", retirement: {} };
+it("applies chat suppressions outside generation slots and leaves retired refs to Doctor", () => {
+  const reason = "Gemini image models are for image generation, not chat.";
+  const image = "google/gemini-nano-banana-3";
   const manifestRegistry = registry({
-    id: "openai",
-    providers: ["openai", "openai"],
+    id: "google",
+    providers: ["google", "google"],
     modelCatalog: {
-      suppressions: [{ provider: "openai", model: "gpt-5.3-codex-spark", reason }, retired],
+      suppressions: [
+        { provider: "google", model: "gemini-nano-banana-3", reason },
+        { provider: "google", model: "gemini-nano-banana-2.1", reason },
+        { provider: "google", model: "retired", retirement: {} },
+      ],
     },
   });
-  const defaults = { model: "openai/gpt-5.3-codex-spark", decisionModel: "openai/retired" };
+  const defaults = {
+    model: image,
+    decisionModel: "google/retired",
+    mediaModels: { image: { primary: image, fallbacks: ["google/gemini-nano-banana-2.1"] } },
+  };
   const result = validate(
     { agents: { defaults } },
     { pluginMetadataSnapshot: { manifestRegistry } },
@@ -40,7 +48,7 @@ it("rejects statically suppressed pairs but leaves retired ones to Doctor", () =
   expect(result.ok ? undefined : result.issues).toEqual([
     {
       path: "agents.defaults.model",
-      message: `Unknown model: openai/gpt-5.3-codex-spark. ${reason}`,
+      message: `Unknown model: ${image}. ${reason}`,
     },
   ]);
 });

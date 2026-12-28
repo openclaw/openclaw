@@ -67,7 +67,7 @@ it("can exclude channel model overrides from configured refs", () => {
   ).toEqual(["p/chat", "discord-tts/model"]);
 });
 
-it("collects media refs in capability order", () => {
+it("distinguishes generation selections from media understanding refs", () => {
   const media = ["image", "audio", "video"];
   const config = nested(
     "tools.media",
@@ -76,11 +76,14 @@ it("collects media refs in capability order", () => {
   expect(collectConfiguredModelRefs(config)).toEqual(
     media.map((kind) => ref(`tools.media.${kind}.preferredModel`, `p/${kind}`, "literal")),
   );
+  const path = "agents.defaults.mediaModels.image";
+  expect(collectConfiguredModelRefs(nested(path, "p/image"))).toEqual([
+    { ...ref(path, "p/image", "literal"), capability: "media" },
+  ]);
 });
 
 it.each<[string, ConfiguredModelRef["kind"]?]>([
   ["agents.defaults.utilityModel"],
-  ["agents.defaults.mediaModels.image", "literal"],
   ["agents.defaults.compaction.model"],
   ["agents.entries.custom.model"],
   ["agents.entries.custom.utilityModel"],

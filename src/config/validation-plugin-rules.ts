@@ -462,6 +462,9 @@ export function validatePreparedConfigWithPlugins(
     }
     const seen = new Set<string>();
     for (const ref of configuredRefs) {
+      if (ref.capability === "media") {
+        continue;
+      }
       const slashIndex = ref.value.indexOf("/");
       if (slashIndex <= 0 || slashIndex >= ref.value.length - 1) {
         continue;
