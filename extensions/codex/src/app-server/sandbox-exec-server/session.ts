@@ -135,6 +135,12 @@ function directoryFailure(message: string, filePath: string): Error {
 
 function directoryCommandFailure(error: unknown, filePath: string): Error {
   if (error instanceof Error && "code" in error) {
+    if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS") {
+      return new Error(
+        "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
+        { cause: error },
+      );
+    }
     switch ("sshFailure" in error ? error.sshFailure : error.code) {
       case "SANDBOX_CONTAINER_ONLY":
         return directoryFailure("Sandbox path is container-only:", filePath);

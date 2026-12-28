@@ -36,6 +36,7 @@ async function runSshRuntimeManagement(
   const session = await createSshSandboxSessionFromSettings({ ...cfg.ssh, target: cfg.ssh.target });
   try {
     const result = await runSshSandboxCommand({
+      diagnoseTransport: true,
       session,
       remoteCommand: buildRemoteCommand([
         "/bin/sh",
@@ -94,7 +95,8 @@ async function createSshSandboxBackendInternal(
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
       return {
-        runCommand: (command) => runSshSandboxCommand({ ...command, session }),
+        runCommand: (command) =>
+          runSshSandboxCommand({ diagnoseTransport: true, ...command, session }),
         uploadDirectory: (upload) => uploadDirectoryToSshTarget({ ...upload, session }),
         prepareExec: async (exec) => ({
           ...(await prepareSshSandboxExec({ ...exec, session })),

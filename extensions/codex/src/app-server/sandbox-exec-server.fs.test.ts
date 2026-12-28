@@ -267,6 +267,23 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
+  it("redacts temporary SSH config write failures", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw Object.assign(new Error("EACCES /private/config"), {
+          code: "EACCES",
+          sandboxSetupFailure: "SANDBOX_TEMP_ACCESS",
+        });
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message:
+        "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
+    });
+    socket.close();
+  });
   it.each([
     [
       "SANDBOX_OUTSIDE_ROOT",

@@ -507,6 +507,27 @@ describe("openshell backend manager", () => {
       expect(await fs.readdir(outside.dir)).toEqual([]);
     },
   );
+  it("retains the original temporary SSH config permission error for operators", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    const cause = Object.assign(new Error("EACCES /private/config"), { code: "EACCES" });
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
+    const request = backend.runRemoteShellScript!({ script: "true" });
+    await expect(request).rejects.toBe(cause);
+    await expect(request).rejects.toMatchObject({
+      code: "EACCES",
+      sandboxSetupFailure: "SANDBOX_TEMP_ACCESS",
+    });
+    expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
   it("reports temporary storage exhaustion before SSH without disclosing its path", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

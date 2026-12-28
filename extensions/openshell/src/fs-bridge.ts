@@ -94,6 +94,12 @@ fi`,
     if (result.code === 44 || result.code === 45) {
       throw new Error(result.code === 44 ? "No such file or directory" : "Permission denied");
     }
+    if (result.code !== 0) {
+      throw Object.assign(
+        new Error(`Cannot resolve sandbox directory for reading: ${params.filePath}`),
+        { code: "SANDBOX_GUEST_COMMAND" },
+      );
+    }
     if (!isUtf8(result.stdout)) {
       throw new Error("Invalid UTF-8 directory identity");
     }
@@ -101,7 +107,7 @@ fi`,
     if (result.code === 0 && canonical === "symlink") {
       return null;
     }
-    if (result.code !== 0 || !path.posix.isAbsolute(canonical)) {
+    if (!path.posix.isAbsolute(canonical)) {
       throw new Error(`Cannot resolve sandbox directory for reading: ${params.filePath}`);
     }
     if (!resolveOpenShellWorkspaceRoot(this.containerMounts(), canonical)) {

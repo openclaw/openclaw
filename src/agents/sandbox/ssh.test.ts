@@ -59,13 +59,18 @@ it.skipIf(process.platform === "win32").each([
     });
     const session = await createSession({ command });
     const result = await runSshSandboxCommand({
+      diagnoseTransport: true,
       session,
       remoteCommand: "true",
       allowFailure: true,
     });
     expect(result).toMatchObject({ code: 255, sshFailure });
     expect(result.stderr.toString()).toBe(stderr);
-    const bootstrap = runSshSandboxCommand({ session, remoteCommand: "true" });
+    const bootstrap = runSshSandboxCommand({
+      diagnoseTransport: true,
+      session,
+      remoteCommand: "true",
+    });
     await expect(bootstrap).rejects.toMatchObject({
       code: 255,
       sshFailure,
@@ -111,7 +116,7 @@ it.each([
   const stderr = "ssh: connect to host private.example port 22: " + reason;
   useFailingSshCommand(stderr);
   const session = await createSession({});
-  const params = { session, remoteCommand: "true" };
+  const params = { diagnoseTransport: true, session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
     message,
     code: 255,
@@ -145,6 +150,8 @@ function useFailingSshCommand(reason: string) {
 }
 it.each([
   "private.example: application rejected input",
+  "nested@guest.example: Permission denied (publickey).",
+  "ssh: connect to host nested.example port 22: Connection refused",
   "application: connection timed out",
   "registry authentication failed",
   "application: too many authentication failures",

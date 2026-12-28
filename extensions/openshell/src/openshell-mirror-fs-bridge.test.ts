@@ -396,6 +396,12 @@ it.each([
 ] as const)("reports guest status %i", async (code, message) => {
   await expect(resolveGuestPolicyPath("", code)).rejects.toThrow(message);
 });
+it("reports unconfirmed mirror transport failure without leaking diagnostics", async () => {
+  await expect(resolveGuestPolicyPath("private.example", 255)).rejects.toMatchObject({
+    code: "SANDBOX_GUEST_COMMAND",
+    message: "Cannot resolve sandbox directory for reading: subdir",
+  });
+});
 it("reports a tagged SSH connection failure", async () => {
   await expect(resolveGuestPolicyPath("", 255, "SANDBOX_SSH_CONNECTION")).rejects.toThrow(
     "Sandbox connection failed",

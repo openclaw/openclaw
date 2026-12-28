@@ -89,6 +89,13 @@ function providerFailure(
 }
 
 function isSshFailure(error: unknown): boolean {
+  if (
+    error instanceof Error &&
+    "sandboxSetupFailure" in error &&
+    error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS"
+  ) {
+    return true;
+  }
   if (error instanceof Error && "sshFailure" in error && "code" in error && error.code === 255) {
     return true;
   }
@@ -449,6 +456,7 @@ class OpenShellSandboxBackendImpl {
         root = this.resolveRemoteTarget(workdir).root;
       } catch {}
       const result = await runSshSandboxCommand({
+        diagnoseTransport: true,
         session: sshSession,
         remoteCommand: buildRemoteWorkdirValidationCommand({
           workdir,
@@ -605,6 +613,13 @@ class OpenShellSandboxBackendImpl {
       context: this.params.execContext,
     }).catch((cause: unknown) => {
       params.signal?.throwIfAborted();
+      if (
+        cause instanceof Error &&
+        "code" in cause &&
+        (cause.code === "EACCES" || cause.code === "EPERM")
+      ) {
+        throw Object.assign(cause, { sandboxSetupFailure: "SANDBOX_TEMP_ACCESS" });
+      }
       if (cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
         throw Object.assign(
           new Error(
@@ -629,6 +644,7 @@ class OpenShellSandboxBackendImpl {
     });
     try {
       return await runSshSandboxCommand({
+        diagnoseTransport: true,
         session,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
