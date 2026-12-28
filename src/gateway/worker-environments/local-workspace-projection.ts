@@ -47,7 +47,11 @@ import { projectionOperations } from "./local-workspace-state.js";
 import { withLocalWorkspaceStore, type LocalWorkspaceStore } from "./local-workspace-store.js";
 import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspace-types.js";
 
-type PendingWorkspaceOperation<T> = { result: Promise<T>; signal?: AbortSignal };
+type PendingWorkspaceOperation<T> = {
+  result: Promise<T>;
+  signal?: AbortSignal;
+  assertCurrent: () => void;
+};
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
 const pendingDurableNotices = new Set<string>();
@@ -116,12 +120,21 @@ async function joinLocalWorkspaceOperation<T>(
       );
     } catch (error) {
       assertCurrent();
+      const ownerEnded = () => {
+        try {
+          pending.assertCurrent();
+          return false;
+        } catch {
+          return true;
+        }
+      };
       if (
-        pending.signal?.aborted &&
-        (error === pending.signal.reason ||
-          (error instanceof OpenClawStateLeaseError &&
-            error.code === "OPENCLAW_STATE_LEASE_ABORTED" &&
-            error.cause === pending.signal.reason))
+        ownerEnded() ||
+        (pending.signal?.aborted &&
+          (error === pending.signal.reason ||
+            (error instanceof OpenClawStateLeaseError &&
+              error.code === "OPENCLAW_STATE_LEASE_ABORTED" &&
+              error.cause === pending.signal.reason)))
       ) {
         return joinLocalWorkspaceOperation(pendingOperations, params, session, run, options);
       }
@@ -134,7 +147,7 @@ async function joinLocalWorkspaceOperation<T>(
       }
     };
     const resultPromise = run(forget).finally(forget);
-    pendingOperations.set(key, { result: resultPromise, signal: options.signal });
+    pendingOperations.set(key, { result: resultPromise, signal: options.signal, assertCurrent });
     result = await resultPromise;
   }
   assertCurrent();

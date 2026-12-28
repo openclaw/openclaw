@@ -261,6 +261,40 @@ export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
   expect(await command).toBe("host edit\n");
 }
 
+export async function proveReuseCheckSurvivesEndedTurn(owner: LocalWorkspaceOwner) {
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    await expectText(first.workspaceDir, "source.txt", "original\n");
+  }
+  const lease = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const holder = workspaceStore.withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id },
+    async () => {
+      held.resolve();
+      await lease.promise;
+    },
+  );
+  await held.promise;
+  let ended = false;
+  const assertFirstTurn = () => {
+    if (ended) {
+      throw new Error("first turn ended");
+    }
+  };
+  using firstTurn = await prepareSandboxCheckpointFixture(owner, assertFirstTurn, undefined, true);
+  using secondTurn = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  const firstCommand = expect(firstTurn.provision(async () => "ran")).rejects.toThrow(
+    "first turn ended",
+  );
+  const secondCommand = secondTurn.provision(async () => "ran");
+  ended = true;
+  lease.resolve();
+  await holder;
+  await firstCommand;
+  expect(await secondCommand).toBe("ran");
+}
+
 export async function proveSharedSandboxCheckpoints(
   owner: LocalWorkspaceOwner,
   signal: AbortSignal,
