@@ -13,9 +13,12 @@ const ACP_RUNTIME_ERROR_NEXT_STEPS: Record<AcpRuntimeErrorCode, string> = {
 };
 
 export function formatAcpRuntimeErrorText(error: AcpRuntimeError): string {
-  const next = Object.hasOwn(ACP_RUNTIME_ERROR_NEXT_STEPS, error.code)
-    ? ACP_RUNTIME_ERROR_NEXT_STEPS[error.code]
-    : undefined;
+  const next =
+    error.detailCode === AcpRuntimeError.metadataWriteFailed
+      ? "Retry when session storage is writable."
+      : Object.hasOwn(ACP_RUNTIME_ERROR_NEXT_STEPS, error.code)
+        ? ACP_RUNTIME_ERROR_NEXT_STEPS[error.code]
+        : undefined;
   return `ACP error (${error.code}): ${error.message}${next ? `\nnext: ${next}` : ""}`;
 }
 

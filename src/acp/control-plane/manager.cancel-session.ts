@@ -198,6 +198,7 @@ async function cancelIdleManagerSession(
         meta: resolvedMeta,
         isCurrentActor,
         readAcpControl: () => constraint,
+        readCurrentControlMeta: async () => (await readCurrentOwner(control)).session.acp,
         assertMetadataCommitAllowed: (locator) => {
           control.assertAcpCurrent?.(params.cfg, locator);
         },

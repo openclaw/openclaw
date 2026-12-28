@@ -221,6 +221,35 @@ describe("ACP reset", () => {
   );
 
   test.each(["cancelSession", "closeSession"] as const)(
+    "sessions.reset preserves the ACP identity when %s cannot save its replacement",
+    async (step) => {
+      const { storePath, prepareFreshSession } = await seedAcpSession();
+      const before = readSession(storePath);
+      acpManagerMocks[step].mockRejectedValueOnce(
+        new AcpRuntimeError("ACP_SESSION_INIT_FAILED", "private storage detail", {
+          detailCode: "ACP_METADATA_WRITE_FAILED",
+        }),
+      );
+
+      const reset = await directSessionReq("sessions.reset", { key: "main" });
+      expect(reset).toMatchObject({
+        ok: false,
+        error: { code: "UNAVAILABLE", message: expect.stringContaining("session storage") },
+      });
+      expect(reset.error?.message).not.toContain("private storage detail");
+      expect(readSession(storePath)).toEqual(before);
+      expect(readAcp()?.identity).toMatchObject({
+        state: "resolved",
+        acpxSessionId: "backend-session-1",
+      });
+      expect(prepareFreshSession).not.toHaveBeenCalled();
+      if (step === "cancelSession") {
+        expect(acpManagerMocks.closeSession).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  test.each(["cancelSession", "closeSession"] as const)(
     "discards ACP ownership after %s timeout",
     async (step) => {
       const { prepareFreshSession, storePath } = await seedAcpSession();

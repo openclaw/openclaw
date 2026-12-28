@@ -24,6 +24,7 @@ import {
   startTurn,
 } from "./manager.cancellation-locator.test-support.js";
 import { stopAcpControllerTurns } from "./manager.controller-test-support.js";
+import { DEFAULT_DEPS } from "./manager.types.js";
 
 it("preserves replacement metadata when a cancelled late handle fails its applied-model policy", async () => {
   await withAcpCancellationFixture(async (f) => {
@@ -120,6 +121,50 @@ it("preserves replacement metadata when a cancelled late handle fails its applie
   });
 });
 
+it.each(["current", "unreadable"])(
+  "reports an unsaved idle cancellation handle when ownership is %s",
+  async (owner) => {
+    await withAcpCancellationFixture(async (f) => {
+      const candidate = runtimeHandle(f, "normalized-runtime");
+      f.ensureSession.mockResolvedValueOnce(candidate);
+      const close = vi.spyOn(f.runtime, "close");
+      const writeError = new Error("read only");
+      const write = vi
+        .spyOn(DEFAULT_DEPS, "upsertSessionMetaForControl")
+        .mockRejectedValueOnce(writeError);
+      const reader = observeControlRead(undefined, {
+        when: () => owner === "unreadable" && write.mock.calls.length > 0,
+        wait: async () => {
+          throw new Error("Read failed after write");
+        },
+      });
+      try {
+        await expect(cancelSession(f, "idle-cancel")).rejects.toMatchObject({
+          detailCode: "ACP_METADATA_WRITE_FAILED",
+          cause: writeError,
+        });
+        if (owner === "current") {
+          expect(close).toHaveBeenCalledExactlyOnceWith({
+            handle: expect.objectContaining(candidate),
+            reason: "ensure-meta-failed",
+          });
+        } else {
+          expect(close).not.toHaveBeenCalled();
+        }
+        expect(f.cancel).not.toHaveBeenCalled();
+        expect(f.manager.getObservabilitySnapshot().runtimeCache.activeSessions).toBe(0);
+        expect((await readAcpSessionEntryAsync(f.target))?.acp?.runtimeSessionName).toBe(
+          "retained-runtime",
+        );
+      } finally {
+        reader.mockRestore();
+        write.mockRestore();
+        close.mockRestore();
+      }
+    });
+  },
+);
+
 it("preserves a durable replacement while cold cancellation ensure normalizes its handle", async () => {
   await withAcpCancellationFixture(
     async (f) => {
@@ -152,10 +197,11 @@ it("preserves a durable replacement while cold cancellation ensure normalizes it
 
 it.each([
   ["durable", "ensure"],
+  ["durable", "failed save"],
   ["durable", "metadata-write"],
   ["incognito", "metadata-write"],
 ] as const)(
-  "joins %s cancelled setup at %s without publishing normalization over a replacement",
+  "joins %s cancelled setup at %s without publishing an uncommitted handle",
   async (sourceKind, boundary) => {
     await withAcpCancellationFixture(
       async (f) => {
@@ -165,12 +211,19 @@ it.each([
         );
         const admitted = createDeferred();
         f.ensureSession.mockImplementationOnce(async () => {
-          if (boundary === "ensure") {
+          if (boundary !== "metadata-write") {
             await normalizationGate.wait();
           }
           return runtimeHandle(f, "normalized-runtime");
         });
-        const writer = boundary === "ensure" ? undefined : holdMetadataWrite(normalizationGate);
+        const writer =
+          boundary === "metadata-write" ? holdMetadataWrite(normalizationGate) : undefined;
+        const failedSave =
+          boundary === "failed save"
+            ? vi
+                .spyOn(DEFAULT_DEPS, "upsertSessionMetaForControl")
+                .mockRejectedValueOnce(new Error("read only"))
+            : undefined;
         let controlPrepared = false;
         const reader = observeControlRead(() => {
           controlPrepared = true;
@@ -209,20 +262,36 @@ it.each([
             cancelResult,
             "Stop settled before delayed-write cancellation admission.",
           );
-          await replaceRuntime(f);
+          if (!failedSave) {
+            await replaceRuntime(f);
+          }
           expect([turnSettled, cancelSettled]).toEqual([false, false]);
           normalizationGate.open();
           await Promise.all([turnResult, cancelResult]);
           expect([turnSettled, cancelSettled]).toEqual([true, true]);
-          await expectSuccessor(f);
-          expect(readDurableAcpSignals(f, "delayed-normalization")).toEqual([]);
-          expectNoRuntimeEffects(f, close);
+          if (failedSave) {
+            expect(failedSave).toHaveBeenCalledOnce();
+            expect(close).toHaveBeenCalledExactlyOnceWith({
+              handle: expect.objectContaining(runtimeHandle(f, "normalized-runtime")),
+              reason: "ensure-meta-failed",
+            });
+            expect(f.runTurn).not.toHaveBeenCalled();
+            expect(f.cancel).not.toHaveBeenCalled();
+            expect((await readAcpSessionEntryAsync(f.target))?.acp?.runtimeSessionName).toBe(
+              "retained-runtime",
+            );
+          } else {
+            await expectSuccessor(f);
+            expect(readDurableAcpSignals(f, "delayed-normalization")).toEqual([]);
+            expectNoRuntimeEffects(f, close);
+          }
           assertMemoryCurrent();
         } finally {
           normalizationGate.open();
           await Promise.allSettled([turnResult, cancelResult]);
           reader.mockRestore();
           writer?.mockRestore();
+          failedSave?.mockRestore();
           close.mockRestore();
         }
       },

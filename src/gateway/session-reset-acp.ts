@@ -5,6 +5,7 @@ import { getAcpSessionResetControls } from "../acp/control-plane/manager.reset-c
 import { isAcpOwnerRepairRequired } from "../acp/control-plane/manager.runtime-owner.js";
 import { tryPrepareFreshManagerRuntimeSession } from "../acp/control-plane/manager.runtime-resume-state.js";
 import { resolveAcpSessionTarget } from "../acp/control-plane/manager.utils.js";
+import { AcpRuntimeError, hasRuntimeDetailCode } from "../acp/runtime/errors.js";
 import { getAcpRuntimeBackend } from "../acp/runtime/registry.js";
 import {
   listAcpSessionEntries,
@@ -112,6 +113,15 @@ export async function closeAcpRuntimeForSession(params: {
         break;
       }
       if (outcome.status === "error") {
+        if (
+          params.reason === "session-reset" &&
+          hasRuntimeDetailCode(outcome.error, AcpRuntimeError.metadataWriteFailed)
+        ) {
+          return errorShape(
+            ErrorCodes.UNAVAILABLE,
+            "Could not save the new ACP conversation. Retry the reset when session storage is writable.",
+          );
+        }
         if (isAcpOwnerRepairRequired(outcome.error)) {
           if (params.reason !== "session-delete") {
             return errorShape(ErrorCodes.UNAVAILABLE, String(outcome.error));

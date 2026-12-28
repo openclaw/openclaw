@@ -57,7 +57,6 @@ import type {
   WriteManagerSessionMeta,
 } from "./manager.types.js";
 import {
-  ACP_METADATA_WRITE_FAILED,
   assertCurrentAcpActor,
   acpSessionActorKey,
   requireReadySessionMeta,
@@ -362,6 +361,8 @@ export async function runManagerTurn(params: {
                   signal.aborted
                     ? (cancellationControl ?? control?.initialRead.constraint)
                     : undefined,
+                readCurrentControlMeta: async () =>
+                  (await control?.readCurrent(input.cfg))?.session.acp,
                 assertMetadataCommitAllowed: (locator) => {
                   if (signal.aborted) {
                     assertCancellationCurrent();
@@ -670,9 +671,15 @@ export async function runManagerTurn(params: {
               if (
                 !activeTurnStarted &&
                 (acpError.detailCode === AcpRuntimeError.sessionChangedBeforeSend ||
-                  acpError.detailCode === ACP_METADATA_WRITE_FAILED)
+                  acpError.detailCode === AcpRuntimeError.metadataWriteFailed)
               ) {
                 skipPostTurnCleanup = true;
+                if (acpError.detailCode === AcpRuntimeError.metadataWriteFailed) {
+                  params.recordTurnCompletion({
+                    startedAt: turnStartedAt,
+                    errorCode: acpError.code,
+                  });
+                }
                 await recordTerminalState("error", signal.aborted);
                 throw acpError;
               }

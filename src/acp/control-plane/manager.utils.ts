@@ -105,8 +105,6 @@ export function hasLegacyAcpIdentityProjection(meta: SessionAcpMeta): boolean {
   );
 }
 
-export const ACP_METADATA_WRITE_FAILED = "ACP_METADATA_WRITE_FAILED";
-
 const SESSION_ACTOR_SUPERSEDED_DETAIL_CODE = "SESSION_ACTOR_SUPERSEDED";
 
 export function createSupersededActorError(sessionKey: string): AcpRuntimeError {

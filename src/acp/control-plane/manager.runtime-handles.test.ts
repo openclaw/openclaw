@@ -164,17 +164,37 @@ describe("AcpSessionManager runtime handles", () => {
     expect(lifecycle).toEqual(["ensure:old", "close:runtime-old", "ensure:new"]);
   });
 
-  it.each(["throw", "missing entry", "missing metadata"])(
+  it.each(["saved", undefined])(
+    "keeps a resumed conversation usable when a metadata refresh fails (reported ID: %s)",
+    async (backendSessionId) => {
+      const identity = resolvedIdentity({ acpxRecordId: "record", acpxSessionId: "saved" });
+      const f = fixture({ identity });
+      f.ensureSession.mockResolvedValueOnce(
+        runtimeHandle(f.target.sessionKey, "runtime-1", {
+          acpxRecordId: "record",
+          backendSessionId,
+          cwd: "/workspace",
+        }),
+      );
+      hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(new Error("read only"));
+
+      await expect(f.manager.getSessionStatus(f.target)).resolves.toMatchObject({
+        identity: { acpxSessionId: "saved" },
+      });
+      expect(f.getStatus).toHaveBeenCalledOnce();
+      expect(f.close).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["throw", "missing entry", "missing metadata", "stale binding"])(
     "rejects an unsaved runtime identity and retries with a fresh handle (%s)",
     async (failure) => {
-      const f = fixture(
-        failure === "missing metadata"
-          ? {
-              runtimeSessionName: "previous",
-              identity: resolvedIdentity({ acpxRecordId: "first", acpxSessionId: "previous" }),
-            }
-          : { identity: { state: "pending", source: "ensure", lastUpdatedAt: 1 } },
-      );
+      const f = fixture({
+        identity:
+          failure === "throw"
+            ? { state: "pending", source: "ensure", lastUpdatedAt: 1 }
+            : resolvedIdentity({ acpxRecordId: "first", acpxSessionId: "previous" }),
+      });
       const candidate = (id: string) =>
         runtimeHandle(f.target.sessionKey, "runtime-1", { acpxRecordId: id, backendSessionId: id });
       f.ensureSession
@@ -184,16 +204,20 @@ describe("AcpSessionManager runtime handles", () => {
       if (failure === "throw") {
         hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(writeError);
         f.close.mockRejectedValueOnce(new Error("cleanup failed"));
+      } else if (failure === "missing entry") {
+        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(null);
       } else {
-        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce(
-          failure === "missing entry" ? null : { sessionId: "session-1", updatedAt: 1 },
-        );
+        hoisted.upsertAcpSessionMetaMock.mockResolvedValueOnce({
+          sessionId: "session-1",
+          updatedAt: 1,
+          ...(failure === "stale binding" ? { acp: f.persisted.currentMeta } : {}),
+        });
       }
       const status = () => f.manager.getSessionStatus(f.target);
       if (failure === "throw") {
         await expect(status()).rejects.toMatchObject({
           code: "ACP_SESSION_INIT_FAILED",
-          message: "Could not persist ACP session metadata.",
+          message: "Could not save the new ACP conversation.",
           cause: writeError,
         });
       } else {
@@ -484,6 +508,10 @@ describe("AcpSessionManager backend failover", () => {
     const writeError = new Error("metadata store temporarily unavailable");
     hoisted.upsertAcpSessionMetaMock.mockRejectedValueOnce(writeError);
     await expect(f.turn("save")).rejects.toMatchObject({ cause: writeError });
+    expect(f.primary.manager.getObservabilitySnapshot()).toMatchObject({
+      turns: { completed: 0, failed: 1 },
+      errorsByCode: { ACP_SESSION_INIT_FAILED: 1 },
+    });
     expect(f.primary.close).toHaveBeenCalledOnce();
     expect(f.primary.runTurn).not.toHaveBeenCalled();
     expect(f.fallback.ensureSession).not.toHaveBeenCalled();

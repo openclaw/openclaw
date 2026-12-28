@@ -3,7 +3,7 @@ import {
   resolveSessionIdentityFromMeta,
 } from "@openclaw/acp-core/runtime/session-identity";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import { toAcpRuntimeError } from "../runtime/errors.js";
+import { AcpRuntimeError, toAcpRuntimeError } from "../runtime/errors.js";
 import { matchesAcpSessionControlBinding } from "../runtime/session-control-owner.js";
 import type { ManagerRuntimeHandleCache } from "./manager.runtime-handle-cache.js";
 import { isAcpOwnerRepairRequired } from "./manager.runtime-owner.js";
@@ -21,7 +21,6 @@ import type {
   WriteManagerSessionMeta,
 } from "./manager.types.js";
 import {
-  ACP_METADATA_WRITE_FAILED,
   assertCurrentAcpActor,
   createSupersededActorError,
   isSupersededActorError,
@@ -145,7 +144,7 @@ export async function runManagerCloseSession(params: {
       if (
         !params.isCurrentActor() ||
         isSupersededActorError(acpError) ||
-        acpError.detailCode === ACP_METADATA_WRITE_FAILED
+        acpError.detailCode === AcpRuntimeError.metadataWriteFailed
       ) {
         throw acpError;
       }

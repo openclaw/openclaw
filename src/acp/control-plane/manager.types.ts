@@ -228,6 +228,7 @@ export type ResolveManagerSessionAsync = (params: {
 export type EnsureManagerRuntimeHandle = (params: {
   assertMetadataCommitAllowed?: (expectedLocator: AcpSessionRuntimeLocator) => void;
   readAcpControl?: () => AcpSessionControlConstraint | undefined;
+  readCurrentControlMeta?: () => Promise<SessionAcpMeta | undefined>;
   assertActive?: () => void;
   expectedControlBinding?: AcpSessionControlBinding;
   cfg: OpenClawConfig;
