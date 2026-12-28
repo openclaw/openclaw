@@ -48,7 +48,7 @@ export type EnrollRelay = {
     clawId: string,
     holder: string,
     requestId: string,
-    result: { ok: boolean; route?: string },
+    result: { ok: boolean; route?: string; reason?: string },
     signal: AbortSignal,
   ): Promise<void>;
 };
@@ -82,6 +82,11 @@ export function createCeremonyRelay(
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
+    if (!response.ok) {
+      // Only the status of a failed call is used, so its body is dropped unread.
+      void response.body?.cancel().catch(() => {});
+      return { status: response.status, json: null };
+    }
     const text = await response.text();
     return { status: response.status, json: text ? (JSON.parse(text) as unknown) : null };
   }
@@ -320,17 +325,14 @@ export function createCeremonyRelay(
       return json.proof ?? null;
     },
     async postResult(clawId, holder, requestId, result, signal) {
-      expect(
-        await call(
-          "POST",
-          `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/result`,
-          signal,
-          holder,
-          result,
-        ),
-        [204],
-        "enrollment result",
-      );
+      const path = `${claw(clawId)}/enroll-requests/${encodeURIComponent(requestId)}/result`;
+      const { reason, ...plain } = result;
+      let answer = await call("POST", path, signal, holder, result);
+      // An older Discovery accepts a refusal only without its reason.
+      if (answer.status === 400 && reason !== undefined) {
+        answer = await call("POST", path, signal, holder, plain);
+      }
+      expect(answer, [204], "enrollment result");
     },
   };
 }

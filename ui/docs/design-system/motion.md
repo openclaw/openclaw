@@ -58,14 +58,20 @@ Opt-in decorative motion that should vanish entirely belongs inside `@media (pre
 
 ---
 
+## Active Work
+
+Let CSS run work indicators at their own speed. Register each continuous work animation in `ui/src/lib/run-animation-sync.ts`. Its shared observer pauses offscreen marks, and the page pauses them when hidden or unfocused. In the macOS Dashboard, window activation and occlusion determine focus instead of the web view's first responder. Keep queued and completed states static.
+
+---
+
 ## Shimmer
 
-`base.css` owns the only two shimmers. Do not add keyframes, gradients, or per-surface durations for either.
+`base.css` owns both shimmers. Use the shared timing except for the existing four-second listening sweep in dictation.
 
-| Family      | Use                                                | Keyframe       | Tokens                                                                                                                                          |
-| ----------- | -------------------------------------------------- | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| Placeholder | `.skeleton`, for content that has not loaded       | `shimmer`      | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50%                    |
-| Label       | `.text-shimmer`, on real text while work is active | `text-shimmer` | `--text-shimmer-duration` 2.4s, `--text-shimmer-easing` ease-in-out, `--text-shimmer-highlight-strength` 100%, `--text-shimmer-sweep-width` 30% |
+| Family      | Use                                                | Keyframe       | Tokens                                                                                                                       |
+| ----------- | -------------------------------------------------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Placeholder | `.skeleton`, for content that has not loaded       | `shimmer`      | `--skeleton-duration` 2s, `--skeleton-easing` ease-in-out, `--skeleton-highlight-strength` 12%, `--skeleton-sweep-width` 50% |
+| Label       | `.text-shimmer`, on real text while work is active | `text-shimmer` | `--text-shimmer-duration` 2.4s, ease-in-out, 30% sweep from muted to text and back                                           |
 
 Surfaces may set `--skeleton-base` to fit their background. Everything else is shared.
 

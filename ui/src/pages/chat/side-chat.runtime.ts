@@ -24,6 +24,7 @@ import type { ChatPageHost } from "./chat-state-host.ts";
 import { selectedChatSessionRow } from "./chat-state-route.ts";
 import { attachmentBatchRejection } from "./components/chat-attachment-admission.ts";
 import { foldPastedTextAttachments } from "./pasted-text-card.ts";
+import { openPendingSplitPane, openSplitPane } from "./side-chat-split.ts";
 import { buildLocalUserMessage } from "./user-message-content.ts";
 
 type SideChatInput = CreationComposer["inputs"][number];
@@ -279,7 +280,7 @@ function openDraft(host: SideChatHost, options: DraftOptions): boolean {
     });
     options.create(pending, input.text, turn);
   }
-  if (!host.split(key, { splitRight: { draft: "", pending: (next) => (pane = next) } }) || !pane) {
+  if (!host.split(key, { splitRight: openPendingSplitPane((next) => (pane = next)) }) || !pane) {
     handle.clear();
     composer.dispose();
     return false;
@@ -339,7 +340,7 @@ function openPending(
     canDisplay: () => gatewayPresentationScope(context.gateway) === scope,
   });
   let pane: PendingSplitPane | undefined;
-  if (!host.split(key, { splitRight: { draft: "", pending: (next) => (pane = next) } }) || !pane) {
+  if (!host.split(key, { splitRight: openPendingSplitPane((next) => (pane = next)) }) || !pane) {
     handle.clear();
     return undefined;
   }
@@ -409,7 +410,7 @@ async function create(
         return created.initialRun.status === "started";
       }
       opened = host.split(created.key, {
-        splitRight: { draft: nextDraft, ...(handoff ? { restore: handoff.restore } : {}) },
+        splitRight: openSplitPane(nextDraft, handoff?.restore),
       });
     }
     if (rejected) {

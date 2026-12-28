@@ -26,6 +26,7 @@ import {
 } from "../agents/tools/gateway-caller-context.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { readResolvedSessionEntryInWorker } from "../config/sessions/session-accessor.entry.js";
+import { runWithRestoredMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { isRequestBodyLimitError, readRequestBodyWithLimit } from "../infra/http-body.js";
 import { writeJsonWithoutCharset } from "../infra/http-json.js";
@@ -334,7 +335,8 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                     requestContext.cronCreatorCallerOrigin?.kind === "local"
                       ? true
                       : undefined,
-                  turnSourceTo: requestContext.currentChannelId,
+                  turnSourceTo:
+                    requestContext.currentMessagingTarget ?? requestContext.currentChannelId,
                   turnSourceAccountId: requestContext.accountId,
                   turnSourceThreadId: requestContext.currentThreadTs,
                 })
@@ -373,6 +375,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                   messageActionTurnCapability: boundClientGrant?.messageActionTurnCapability,
                   memoryAudience: boundClientGrant?.memoryAudience,
                   skillsSnapshot: boundClientGrant?.skillsSnapshot,
+                  skillEnv: boundClientGrant?.skillEnv,
                   observeMemoryImport: boundClientGrant?.observeMemoryImport,
                   getCurrentUserMessages: boundClientGrant?.getCurrentUserMessages,
                   cfg: toolCfg,
@@ -477,7 +480,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
             approvalReviewerDeviceId: requestContext.approvalReviewerDeviceId,
             channelId: requestContext.currentChannelId,
             turnSourceChannel: requestContext.messageProvider,
-            turnSourceTo: requestContext.currentChannelId,
+            turnSourceTo: requestContext.currentMessagingTarget ?? requestContext.currentChannelId,
             turnSourceAccountId: requestContext.accountId,
             turnSourceThreadId: requestContext.currentThreadTs,
           };
@@ -632,13 +635,21 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                       work.signal,
                       ...(boundClientGrant?.abortSignal ? [boundClientGrant.abortSignal] : []),
                     ]),
-                    handleRequest,
+                    (signal) =>
+                      runWithRestoredMcpTrace(
+                        message.method === "tools/call"
+                          ? boundClientGrant?.activeCaptureTrace
+                          : undefined,
+                        () => handleRequest(signal),
+                      ),
                   ),
                 );
+              const handleInGroupThread = () =>
+                boundClientGrant?.withGroupThreadTurn?.(handleAsCaller) ?? handleAsCaller();
               const handleInRequestScope = () =>
                 runRequestScope
-                  ? runInMcpGrantRequestScope(runRequestScope, handleAsCaller)
-                  : handleAsCaller();
+                  ? runInMcpGrantRequestScope(runRequestScope, handleInGroupThread)
+                  : handleInGroupThread();
               response = await (boundClientGrant?.withExecRequestTurn
                 ? boundClientGrant.withExecRequestTurn(handleInRequestScope)
                 : handleInRequestScope());

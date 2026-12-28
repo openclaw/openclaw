@@ -690,6 +690,45 @@ describe("packed config continuation", () => {
   });
 });
 
+describe("named target selection", () => {
+  const session = "test/vitest/vitest.contracts-channel-session.config.ts";
+  const surface = "test/vitest/vitest.contracts-channel-surface.config.ts";
+  const runWithFiles = async (configs: string[], file: string) => {
+    const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+    await runTestProjects(noExit, configs, {
+      ...testRunnerFixtureEnv(),
+      OPENCLAW_VITEST_INCLUDE_FILE: patternFiles.writePatternFile("include.json", [file]),
+    });
+  };
+
+  it("fails when the named config plans no runs", async () => {
+    await runWithFiles([session], "src/plugins/loader.test.ts");
+    expect(process.exitCode).toBe(1);
+    expect(commands.reader).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      `[test] planned 0 test runs for ${session} (files: src/plugins/loader.test.ts)`,
+    );
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("changed test targets"));
+  });
+
+  it("passes when one of two named configs owns the file", async () => {
+    await runWithFiles(
+      [session, surface],
+      "src/channels/plugins/contracts/session-key-artifact.contract.test.ts",
+    );
+    expect(process.exitCode).toBe(0);
+    expect(commands.reader).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the selected file with the every-file config", async () => {
+    const config = "test/vitest/vitest.every-file.config.ts";
+    await runWithFiles([config], "src/plugins/loader.test.ts");
+    expect(process.exitCode).toBe(0);
+    expect(commands.reader).toHaveBeenCalledTimes(1);
+    expect(commands.reader.mock.calls[0]?.[0].pnpmArgs).toContain(config);
+  });
+});
+
 describe("empty changed selection", () => {
   it.each([
     { paths: [], diagnostic: "[test] no changed test targets; skipping Vitest." },
@@ -718,6 +757,17 @@ describe("empty changed selection", () => {
   });
 });
 
+async function stubMemoryCapacity(gib: number) {
+  const memory = await import("../../scripts/lib/process-memory.mts");
+  vi.spyOn(memory, "readProcessMemoryCapacity").mockReturnValue({
+    limitBytes: null,
+    availableBytes: null,
+    capacityBytes: gib * 1024 ** 3,
+    unresolved: false,
+    usageKnown: false,
+  });
+}
+
 describe("automatic exact-target admission", () => {
   const outputArgs = ["--reporter=dot", "--coverage.enabled=false"];
   const files = [
@@ -737,6 +787,7 @@ describe("automatic exact-target admission", () => {
     });
     vi.spyOn(os, "availableParallelism").mockReturnValue(8);
     vi.spyOn(os, "totalmem").mockReturnValue(24 * 1024 ** 3);
+    await stubMemoryCapacity(24);
     const planner = await import("../../scripts/test-projects.test-support.mts");
     expect(planner.findUnmatchedExplicitTestTargets(files, process.cwd())).toEqual([]);
   });
@@ -746,7 +797,14 @@ describe("automatic exact-target admission", () => {
     { changed: true, expected: 2 },
     { changed: true, serial: "1", expected: 1 },
     { ci: "true", expected: 2 },
-    { args: [], expected: 1 },
+    { args: [], expected: 2 },
+    { args: [], serial: "1", expected: 1 },
+    { args: [], githubActions: "true", expected: 1 },
+    { args: [], extraFile: "ui/src/e2e/plugin-panel-icons.e2e.test.ts", expected: 1 },
+    { args: [], extraFile: "src/tui/tui-console-pty.e2e.test.ts", expected: 1 },
+    { args: ["--api.port=51204", "--api.strictPort"], expected: 1 },
+    { args: ["--inspect"], expected: 1 },
+    { args: ["--coverage.reporter=text"], expected: 1 },
     { args: ["--coverage"], expected: 1 },
     { args: ["--outputFile=report.json"], expected: 1 },
     { args: ["--reporter=html"], expected: 1 },
@@ -754,14 +812,33 @@ describe("automatic exact-target admission", () => {
     { args: ["--reporter=./custom-reporter.mjs"], expected: 1 },
     { ci: "", expected: 1 },
     { cpus: 4, expected: 1 },
+    { args: [], hostGiB: 251, expected: 2 },
+    { args: [], hostGiB: 251, containerGiB: 15, expected: 1 },
+    { githubActions: "true", hostGiB: 251, containerGiB: 15, expected: 2 },
     { parallel: "3", expected: 3 },
     { serial: "1", expected: 1 },
     { portable: true, expected: 1 },
     { callerLeaf: true, expected: 1 },
   ])(
     "preserves resolved specs and policy for %j",
-    async ({ ci, cpus, parallel, serial, portable, callerLeaf, args, changed, expected }) => {
+    async ({
+      ci,
+      githubActions,
+      cpus,
+      parallel,
+      serial,
+      portable,
+      callerLeaf,
+      args,
+      extraFile,
+      hostGiB = 24,
+      containerGiB = hostGiB,
+      changed,
+      expected,
+    }) => {
+      const selected = extraFile ? [...files, extraFile] : files;
       vi.stubEnv("CI", ci ?? "1");
+      vi.stubEnv("GITHUB_ACTIONS", githubActions ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_PARALLEL", parallel ?? "");
       vi.stubEnv("OPENCLAW_TEST_PROJECTS_SERIAL", serial ?? "");
       if (portable) {
@@ -773,7 +850,8 @@ describe("automatic exact-target admission", () => {
         vi.stubEnv("OPENCLAW_VITEST_FS_MODULE_CACHE_PATH", path.join(root, "leaf"));
       }
       vi.mocked(os.availableParallelism).mockReturnValue(cpus ?? 8);
-      vi.mocked(os.totalmem).mockReturnValue(24 * 1024 ** 3);
+      vi.mocked(os.totalmem).mockReturnValue(hostGiB * 1024 ** 3);
+      await stubMemoryCapacity(containerGiB);
       const planner = await import("../../scripts/test-projects.test-support.mts");
       const changedPaths = changed
         ? vi
@@ -786,6 +864,9 @@ describe("automatic exact-target admission", () => {
       let active = 0;
       let peak = 0;
       commands.reader.mockImplementation(({ env, pnpmArgs }) => {
+        if (pnpmArgs.includes("scripts/ensure-playwright-chromium.mts")) {
+          return completedReader(!portable);
+        }
         selections.push({
           config: pnpmArgs[pnpmArgs.indexOf("--config") + 1],
           include: env.OPENCLAW_VITEST_INCLUDE_FILE
@@ -803,7 +884,7 @@ describe("automatic exact-target admission", () => {
         );
       });
       await runTestProjects(noExit, [
-        ...(changed ? ["--changed", "origin/main"] : files),
+        ...(changed ? ["--changed", "origin/main"] : selected),
         ...(args ?? outputArgs),
       ]);
       const specs = produced.mock.results[0]!.value as ReturnType<
@@ -816,7 +897,9 @@ describe("automatic exact-target admission", () => {
       }
       expect(peak).toBe(expected);
       const actual = selections.map(({ config, include }) => ({ config, include }));
-      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(files.toSorted());
+      expect(actual.flatMap(({ include }) => include ?? []).toSorted()).toEqual(
+        selected.toSorted(),
+      );
       const planned = specs.map((spec) => ({ config: spec.config, include: spec.includePatterns }));
       expect(
         parallel ? actual.toSorted((a, b) => a.config.localeCompare(b.config)) : actual,

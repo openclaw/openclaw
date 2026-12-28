@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { setReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
 import { buildKnownAgentRunFailureReplyPayload } from "../../auto-reply/reply/agent-runner-failure-reply.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../shared/provider-refusal-notice.test-support.js";
 import { FailoverError } from "../failover-error.js";
 import { appendFailoverErrorDetail } from "../failover/assistant-request-failure-copy.js";
 import { LEGACY_EXTERNAL_RUN_FAILURE_TEXT } from "../failover/user-copy.js";
@@ -147,7 +148,7 @@ describe("classifyEmbeddedAgentRunResultForModelFallback", () => {
     payloads: [
       {
         isError: true,
-        text: "The provider refused this request (category: cyber). Revise the request and try again.",
+        text: PROVIDER_REFUSAL_NOTICE,
       },
     ],
     meta: {

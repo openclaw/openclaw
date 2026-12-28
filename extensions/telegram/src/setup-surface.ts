@@ -1,4 +1,5 @@
 import { readChannelAllowFromStore } from "openclaw/plugin-sdk/conversation-runtime";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
 import { resolveConfiguredSecretInputString } from "openclaw/plugin-sdk/secret-input-runtime";
 import {
   createAllowFromSection,
@@ -196,14 +197,25 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       }
       return false;
     };
+    const nobodyIsPaired = async () => {
+      try {
+        return !(await readChannelAllowFromStore(channel, process.env, accountId)).length;
+      } catch (error) {
+        await prompter.note(
+          t("wizard.telegram.linkPairedUnknown", { reason: formatErrorMessage(error) }),
+          t("wizard.telegram.linkTitle"),
+        );
+        return false;
+      }
+    };
     if (
       token &&
       bot?.username &&
       credentialValues.newAccount &&
       !account.allowFrom?.length &&
       (account.dmPolicy ?? "pairing") === "pairing" &&
-      !(await readChannelAllowFromStore(channel, process.env, accountId)).length &&
-      !(await usedByAnotherAccount())
+      !(await usedByAnotherAccount()) &&
+      (await nobodyIsPaired())
     ) {
       const ownerId = await linkTelegramOwner({
         token,

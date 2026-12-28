@@ -53,6 +53,9 @@ vi.mock("../infra/device-bootstrap.js", () => ({
   startDevicePairSetupMaintenance: startDevicePairSetupMaintenanceMock,
 }));
 
+// mock-isolation: Fake timers cannot settle the file worker; saved output has its own maintenance test.
+vi.mock("../infra/saved-output-cleanup.js", () => ({ cleanSavedOutput: async () => {} }));
+
 vi.mock("../media/store.js", async () => {
   const actual = await vi.importActual<typeof import("../media/store.js")>("../media/store.js");
   return {
