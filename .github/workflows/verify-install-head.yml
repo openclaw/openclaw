@@ -1,0 +1,53 @@
+name: Verify Linux install checkout
+on:
+  pull_request:
+    paths:
+      - ".github/actions/setup-node-env/action.yml"
+      - ".github/actions/setup-node-env/install-dependencies.sh"
+      - ".github/actions/setup-node-env/verify-install-head.mts"
+      - ".github/workflows/verify-install-head.yml"
+      - "scripts/lib/managed-child-process.mts"
+      - "scripts/lib/managed-cleanup-handoff.mts"
+      - "scripts/pr-lib/dependency-lifetime-inherit.cjs"
+      - "test/scripts/fixtures/verify-install-head.sh"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name }}
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: reviewed
+          persist-credentials: false
+      - name: Prepare a synthetic checkout
+        id: fixture
+        run: |
+          set -euo pipefail
+          mkdir -p .github/actions
+          cp -R reviewed/.github/actions/setup-pnpm-store-cache .github/actions/
+          node -e '
+            const { packageManager } = require("./reviewed/package.json");
+            require("node:fs").writeFileSync("package.json", JSON.stringify({
+              name: "install-action-fixture", version: "1.0.0", private: true, packageManager,
+              scripts: { postinstall: "touch installed" },
+            }));
+          '
+          git init -qb main
+          git add package.json
+          git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm fixture
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: ./reviewed/.github/actions/setup-node-env
+        with:
+          verify-install-head: ${{ steps.fixture.outputs.sha }}
+          frozen-lockfile: "false"
+          install-bun: "false"
+      - name: Exercise the installer against a synthetic checkout
+        run: |
+          test -f installed
+          bash reviewed/test/scripts/fixtures/verify-install-head.sh

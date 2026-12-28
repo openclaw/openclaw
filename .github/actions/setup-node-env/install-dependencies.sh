@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 
 set -euo pipefail
+if [[ "${1-false}" != false ]]; then
+  action_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  exec "$NODE_BIN/node" --require "$action_dir/../../../scripts/pr-lib/dependency-lifetime-inherit.cjs" \
+    "$action_dir/verify-install-head.mts" "$1" "$(type -P git)"
+fi
 # Selecting Node must not shadow a prepared pnpm launcher and its cache environment.
 pnpm_bin="$(command -v pnpm || true)"
 export PATH="$NODE_BIN:$PATH"
