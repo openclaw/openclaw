@@ -316,6 +316,22 @@ function processInputs(posix, root, directory, mode, profile) {
   console.log("[swift-build-cache] " + mode + ": " + count + " verified input timestamps");
 }
 
+function knownRestoreMiss(cache) {
+  // A fresh checkout can miss without a compiler. Give every present or
+  // indeterminate artifact to the descriptor-based cache reader.
+  const options = { throwIfNoEntry: false };
+  try {
+    if (fs.lstatSync(path.join(cache, metadataName.toString()), options)) {
+      return null;
+    }
+    return fs.lstatSync(cache, options)?.isDirectory()
+      ? "no valid input metadata"
+      : "no build-cache metadata";
+  } catch {
+    return null;
+  }
+}
+
 function run() {
   const [mode, name = "macos"] = process.argv.slice(2);
   if (
@@ -325,8 +341,13 @@ function run() {
   ) {
     throw new Error("Usage: swift-build-cache-metadata.mjs <record|restore> [macos|ios]");
   }
-  const posix = loadPosix();
   const profile = profiles[name];
+  const miss = mode === "restore" && knownRestoreMiss(profile.cache);
+  if (miss) {
+    console.log("[swift-build-cache] restore: " + miss);
+    return;
+  }
+  const posix = loadPosix();
   withFd(fs.openSync(".", directoryFlags | O_NOFOLLOW), (root) => {
     let directory;
     try {

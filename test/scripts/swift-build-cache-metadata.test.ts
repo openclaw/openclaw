@@ -47,9 +47,10 @@ function fixture(profile: "macos" | "ios" = "macos") {
   const source = input(`apps/${profile}/Sources/Feature.swift`);
   fs.chmodSync(source, 0o644);
   setTime(originalTime, source);
-  const run = (mode: "record" | "restore") => {
+  const run = (mode: "record" | "restore", env = process.env) => {
     const result = spawnSync(resolveTestNodeExecPath(), [script, mode, profile], {
       cwd: root,
+      env,
       encoding: "utf8",
       timeout: 10_000,
     });
@@ -198,11 +199,12 @@ describe.skipIf(process.platform === "win32")("Swift build-cache input metadata"
     expectTimes(checkoutTime, external);
   });
 
-  it("lets absent metadata or a reset build directory invalidate normally", () => {
-    const { source, metadata, run } = fixture();
-    run("restore");
+  it("lets absent metadata or a reset build directory invalidate without a compiler", () => {
+    const { root, source, metadata, run } = fixture();
+    const compilerFree = { ...process.env, PATH: root };
+    expect(run("restore", compilerFree)).toContain("no valid input metadata");
     fs.rmSync(path.dirname(metadata), { recursive: true });
-    run("restore");
+    expect(run("restore", compilerFree)).toContain("no build-cache metadata");
     expectTimes(originalTime, source);
   });
 });
