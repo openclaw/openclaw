@@ -280,19 +280,19 @@ function readUserInputAnswers(
     return { answers };
   }
 
-  const keyed = parseKeyedAnswers(inputText);
-  const keyedAnswers = questions.map(
-    (question, index) =>
-      keyed.get(question.id.toLowerCase()) ??
-      keyed.get(question.header.toLowerCase()) ??
-      keyed.get(question.question.toLowerCase()) ??
-      keyed.get(String(index + 1)),
+  const lines = inputText
+    .split(/\r?\n/)
+    .map((text) => ({ text: text.trim(), keyed: parseKeyedAnswer(text) }));
+  const questionKeys = questions.map(listQuestionReplyKeys);
+  const knownKeys = new Set(questionKeys.flat());
+  const keyedAnswers = new Map(
+    lines.flatMap(({ keyed }) => (keyed ? [[keyed.key, keyed.value] as const] : [])),
   );
-  const keyedLines = new Set(keyedAnswers.map((keyedAnswer) => keyedAnswer?.line));
-  const fallbackLines = inputText.split(/\r?\n/).map((line) => line.trim());
   questions.forEach((question, index) => {
-    const answer =
-      keyedAnswers[index]?.value ?? (keyedLines.has(index) ? "" : (fallbackLines[index] ?? ""));
+    const key = questionKeys[index]?.find((candidate) => keyedAnswers.has(candidate));
+    const line = lines[index];
+    const positional = line && !(line.keyed && knownKeys.has(line.keyed.key)) ? line.text : "";
+    const answer = key === undefined ? positional : keyedAnswers.get(key);
     answers[question.id] = {
       answers: answer ? readAnswer(answer, question) : [],
     };
@@ -379,19 +379,17 @@ function matchRecommendedOption(
   )?.label;
 }
 
-function parseKeyedAnswers(inputText: string): Map<string, { value: string; line: number }> {
-  const answers = new Map<string, { value: string; line: number }>();
-  for (const [lineIndex, line] of inputText.split(/\r?\n/).entries()) {
-    const match =
-      line.match(/^\s*(\d+)\.\s+(.+?)\s*$/) ?? line.match(/^\s*([^:=-]+?)\s*[:=-]\s*(.+?)\s*$/);
-    if (!match) {
-      continue;
-    }
-    const key = match[1]?.trim().toLowerCase();
-    const value = match[2]?.trim();
-    if (key && value) {
-      answers.set(key, { value, line: lineIndex });
-    }
-  }
-  return answers;
+function listQuestionReplyKeys(question: AgentHarnessUserInputQuestion, index: number): string[] {
+  const number = String(index + 1);
+  return [question.id, question.header, question.question, number, `question ${number}`].map(
+    (key) => key.toLowerCase(),
+  );
+}
+
+function parseKeyedAnswer(line: string): { key: string; value: string } | undefined {
+  const match =
+    line.match(/^\s*(\d+)\.\s+(.+?)\s*$/) ?? line.match(/^\s*([^:=-]+?)\s*[:=-]\s*(.+?)\s*$/);
+  const key = match?.[1]?.trim().toLowerCase();
+  const value = match?.[2]?.trim();
+  return key && value ? { key, value } : undefined;
 }

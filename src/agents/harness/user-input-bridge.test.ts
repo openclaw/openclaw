@@ -37,6 +37,18 @@ describe.each([
       expected: { ruling: [], authorization: ["Approved"] },
     },
     {
+      name: "does not use a repeated numbered line as another question's answer",
+      questions: decision,
+      reply: "2. Approved\n2. Approved",
+      expected: { ruling: [], authorization: ["Approved"] },
+    },
+    {
+      name: "binds replies that copy the prompt's question labels",
+      questions: decision,
+      reply: "Question 2: Approved\nQuestion 1: Deny",
+      expected: { ruling: ["Deny"], authorization: ["Approved"] },
+    },
+    {
       name: "leaves the second question unanswered for a lone option number",
       questions: decision,
       reply: "2",
