@@ -22,8 +22,7 @@ import { settlesWithin } from "../shared/settle-within.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const agent = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
-// The provider is outside this test. The command, plugin capture, SQLite token
-// and native broker all keep their normal allocation and release contracts.
+// mock-isolation: Replace external inference while the command, plugin capture, SQLite and broker run normally.
 vi.mock("./agent.js", () => ({ agentCommand: agent }));
 
 it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-interrupt"] as const)(

@@ -440,7 +440,9 @@ export async function prepareAgentExecCommand(
           temporaryIdentity.ino !== current.ino ||
           temporaryIdentity.birthtimeNs !== current.birthtimeNs
         ) {
-          throw new Error("Agent execution temporary directory was replaced; cleanup refused.");
+          throw new Error(
+            "Cannot remove agent execution state because the temporary path no longer identifies the allocated directory.",
+          );
         }
         await fs.rm(temporaryStateDir, { recursive: true, force: true });
       } catch (error) {
