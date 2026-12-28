@@ -35,6 +35,7 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
 import * as sessionReader from "../config/sessions/session-entry-read-runtime.js";
 import { listSessionPendingInputs } from "../config/sessions/session-pending-input-history.js";
+import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import { resolvePhysicalSessionStorePath } from "../config/sessions/session-store-path.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
@@ -345,6 +346,80 @@ export function registerGoalAutomaticContinuationCases(
     expect(userMessages()).toHaveLength(when === "summary" ? 2 : 1);
     expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
   });
+
+  it.each(["accepted", "refused"] as const)(
+    "continues a Goal once when a message reaches the queue limit during a removal that is %s",
+    async (removal) => {
+      const { sessionKey } = scope();
+      const removedId = randomUUID();
+      const laterId = randomUUID();
+      const messages = [
+        ...(removal === "refused" ? ["Sort the results"] : []),
+        "Label the results too",
+      ];
+      await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
+      for (let turn = 0; turn <= messages.length; turn++) {
+        runEmbeddedAgent.mockImplementationOnce(async (params) => result(params.sessionId));
+      }
+      const select = goalContinuation.enqueueTurnSuccessor;
+      let hadSuccessor: boolean | undefined;
+      let stopped: PromiseSettledResult<MockInstance<RespondFn>> | undefined;
+      using _ = vi
+        .spyOn(goalContinuation, "enqueueTurnSuccessor")
+        .mockImplementationOnce(async (params) => {
+          hadSuccessor = await select(params);
+          await queueMessage(removedId, "Sort the results");
+          const discard = pendingInputWithdrawal.discardSessionPendingInput;
+          using removalSpy = vi
+            .spyOn(pendingInputWithdrawal, "discardSessionPendingInput")
+            .mockImplementationOnce(async (target, runId, assertCurrent, abortPoint) => {
+              await queueMessage(laterId);
+              return discard(
+                target,
+                runId,
+                () => {
+                  assertCurrent();
+                  if (removal === "refused") {
+                    throw new Error("Synthetic removal refusal");
+                  }
+                },
+                abortPoint,
+              );
+            });
+          [stopped] = await Promise.allSettled([
+            runInDetachedAsyncContext(() =>
+              rpc("chat.abort", { sessionKey, runId: removedId, discardPendingInput: true }),
+            ),
+          ]);
+          expect(removalSpy).toHaveBeenCalledOnce();
+          return hadSuccessor;
+        });
+      await start("Finish the checklist");
+      await expectDrained();
+      expect(hadSuccessor).toBe(true);
+      if (removal === "refused") {
+        expect(stopped).toMatchObject({
+          status: "rejected",
+          reason: { message: "Synthetic removal refusal" },
+        });
+      } else {
+        expect(stopped?.status === "fulfilled" && stopped.value.mock.calls[0]?.[1]).toMatchObject({
+          aborted: true,
+          runIds: [removedId],
+        });
+      }
+      const turns = runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn);
+      expect(turns.map((turn) => turn.inputProvenance?.sourceTool)).toEqual([
+        ...messages.map(() => undefined),
+        "session_goal_continue",
+      ]);
+      for (const [index, message] of messages.entries()) {
+        expect(turns[index]?.prompt).toContain(message);
+      }
+      expect(userMessages()).toHaveLength(messages.length + 1);
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+    },
+  );
 
   it("resumes the Goal after deleting a message returned by reply preparation", async () => {
     const { sessionKey } = scope();

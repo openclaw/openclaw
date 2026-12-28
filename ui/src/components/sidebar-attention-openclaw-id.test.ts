@@ -7,6 +7,7 @@ import {
 } from "../app/config.ts";
 import { client, createGatewayHarness } from "../app/overlays-access.test-support.ts";
 import type { SidebarAttentionStore } from "../app/sidebar-attention-store.ts";
+import { accessPageView, type RequestView } from "../lib/openclaw-id/access-page-view.ts";
 import { startOpenClawIdFeatureLifetime } from "../lib/openclaw-id/feature-lifetime.ts";
 import type {
   OpenClawIdPeopleLink,
@@ -326,6 +327,49 @@ it("tells an owner about join requests and a non-owner nothing", async () => {
   expect(newAfterVisit()).toEqual([false, false]);
 });
 
+it("prompts for a request only while Remote access isn't showing it", async () => {
+  const navigate = vi.fn();
+  const h = setup(async () => tunnelOwner, { invites: [memberRequest("ada", "Ada")] });
+  let view: RequestView = "loading";
+  const requestView = vi.fn((_search: string) => view);
+  const leave = accessPageView.publish({ requestView });
+  const sidebarAttention = {
+    ...store!,
+    get entries() {
+      return store!.entries.map((entry) => Object.assign({}, entry, { v2: true }));
+    },
+  } as SidebarAttentionStore;
+  unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention, navigate });
+  await waitForFast(() => expect(store?.entries).toHaveLength(1));
+  await Promise.resolve();
+  expect(promptTitle()).toBeNull();
+  expect(new URLSearchParams(requestView.mock.calls.at(-1)![0]).get("request")).toMatch(/^member:/);
+  view = "hidden";
+  accessPageView.changed();
+  await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
+  view = "loading";
+  accessPageView.changed();
+  await Promise.resolve();
+  expect(promptTitle()).toBe("Ada asked to join");
+  view = "shown";
+  accessPageView.changed();
+  await waitForFast(() => expect(promptTitle()).toBeNull());
+  leave();
+  await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
+  expect(navigate).not.toHaveBeenCalled();
+});
+
+it.each<RequestView>(["loading", "shown"])(
+  "prompts for a v1 request right away while Remote access says it is %s",
+  async (view) => {
+    const h = setup(async () => tunnelOwner, { invites: [memberRequest("ada", "Ada")] });
+    const leave = accessPageView.publish({ requestView: () => view });
+    unbindPrompt = bindJoinRequestPrompt({ ...h, sidebarAttention: store!, navigate: vi.fn() });
+    await waitForFast(() => expect(promptTitle()).toBe("Ada asked to join"));
+    leave();
+  },
+);
+
 it("prompts once per new request and clears when requests resolve or expire", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["Date", "setTimeout", "clearTimeout"] });
   const navigate = vi.fn();
@@ -511,6 +555,7 @@ it("routes v2 member and node reviews to Access without persisting codes or read
     { routeId: "access", search: "?request=member%3Amember" },
     { routeId: "access", search: "?request=node%3Anode" },
   ]);
+  expect(attention?.items(now).map((item) => item.v2)).toEqual([true, true]);
   expect(JSON.stringify(attention?.items(now))).not.toContain("private-code");
   expect(attention?.items(now + 60000)).toEqual([]);
   expect(request.mock.calls.flat()).not.toContain("openclawId.people");

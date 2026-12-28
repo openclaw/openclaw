@@ -57,6 +57,8 @@ import {
 } from "./tunnel-principal.js";
 import type { TunnelRuntime } from "./tunnel-runtime.js";
 
+const WORK_STOP_WARN_MS = 30_000;
+
 export type OpenClawIdConnectionCloseCause = "removed" | "signed-out";
 
 export type OpenClawIdEffects = {
@@ -64,6 +66,7 @@ export type OpenClawIdEffects = {
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
+  stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
     cause?: OpenClawIdConnectionCloseCause,
@@ -272,6 +275,18 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
+  /** The removal is already saved, so stopping the member's work never delays or fails it. */
+  const stopRemovedMember = (profileId: string, activeGrantIds: ReadonlySet<string>) => {
+    const warn = (reason: string) =>
+      params.log.warn(`openclaw-id: work of a removed member may still run: ${reason}`);
+    const overdue = setTimeout(() => warn("it has not stopped yet"), WORK_STOP_WARN_MS);
+    overdue.unref?.();
+    void Promise.resolve(getEffects())
+      .then((effects) => effects?.stopRemovedMember?.(profileId, activeGrantIds))
+      .catch((error: unknown) => warn(String(error)))
+      .finally(() => clearTimeout(overdue));
+  };
+
   const createdAuthority = async (): Promise<OpenClawIdAuthority> => {
     const lifetime = authorityLifetime.signal;
     await selectProtocol();
@@ -281,7 +296,10 @@ export function createOpenClawIdService(params: {
     if (authority) {
       return authority;
     }
-    const onReduced = async (profileId: string) => {
+    const onReduced = async (profileId: string, activeGrantIds?: ReadonlySet<string>) => {
+      if (activeGrantIds) {
+        return stopRemovedMember(profileId, activeGrantIds);
+      }
       await (await getEffects())?.cancelProfileWork?.(profileId);
     };
     const active = () => !lifetime.aborted && enabled();
