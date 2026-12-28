@@ -507,7 +507,9 @@ it.each(["browser return", "--code"] as const)(
         const { tokenVerifier } = fixture.exchange();
         expect(tokenVerifier).toEqual(expect.any(String));
         const log = await capture.logs();
-        expect(log.match(/OAuth scope limit: The sign-in service/g)).toHaveLength(1);
+        expect(
+          log.split("\n").filter((line) => line.includes("OAuth scope limit: The sign-in service")),
+        ).toHaveLength(1);
         expect(log).not.toMatch(/acme-tenant-4711|Scope names:|\/authorize\?/);
         for (const secret of [
           "fixture-code",
