@@ -1335,37 +1335,6 @@ final class NodeAppModel {
         let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
         let sameRoute = self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(gatewayID) &&
             state.identity?.contract == self.chatSessionRoutingContract
-        func restoreHomeIfUnchanged() {
-            guard !changedProfile, owner.credentialBinding == currentBinding, sameRoute,
-                  case let .connectionLocal(_, _, home) = roster else { return }
-            self.offlineAgentAccess = .existingHome(agentID: home, binding: currentBinding)
-        }
-        // A pairing without a device token can confirm its owner only once connected.
-        // Hold back its preferences, not a roster. Cold launch still starts on Home.
-        if case let .connectionLocal(savedProfile?, nil, _) = roster, currentBinding == nil,
-           !changedProfile, self.lastKnownSelectableAgents == nil
-        {
-            let key = GatewayStableIdentifier.Key(gatewayID)
-            guard self.operatorConnected, let liveProfile = self.sidebarProfileID else {
-                if let focus = self.focusedChatSessionKey {
-                    self.deferredRosterFocus = (key, focus)
-                }
-                self.discardAgentRoster()
-                restoreHomeIfUnchanged()
-                return
-            }
-            defer { self.deferredRosterFocus = nil }
-            if savedProfile == liveProfile {
-                restoreHomeIfUnchanged()
-                self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
-                if let deferred = self.deferredRosterFocus, deferred.gateway == key,
-                   self.focusedChatSessionKey == nil
-                {
-                    self.focusedChatSessionKey = deferred.key
-                }
-                return
-            }
-        }
         // A renewed token on a newly admitted socket invalidates the choices, not
         // the chat. Neither a cached profile nor a keychain change on an old socket
         // proves that the replacement connection belongs to the same operator.
@@ -1401,13 +1370,30 @@ final class NodeAppModel {
             }
             return
         }
-        guard case let .confirmed(_, _, ids) = roster else {
-            let keepFocus = sameRoute && owner.profileID == nil && profile == nil &&
-                self.explicitChatFocusOwnerID == self.chatViewModelOwnerID && !self.isHomeChat
-            self.discardAgentRoster(preservingRoute: currentBinding != nil, preservingFocus: keepFocus)
-            restoreHomeIfUnchanged()
+        if case let .connectionLocal(savedProfile, binding, home) = roster {
+            let key = GatewayStableIdentifier.Key(gatewayID)
+            if binding == nil, let savedProfile, self.operatorConnected, self.sidebarProfileID == savedProfile {
+                self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+                if let deferred = self.deferredRosterFocus, deferred.gateway == key,
+                   self.focusedChatSessionKey == nil
+                {
+                    self.focusedChatSessionKey = deferred.key
+                }
+                self.deferredRosterFocus = nil
+            } else {
+                if binding == nil, savedProfile != nil, self.explicitChatFocusOwnerID == nil,
+                   let focus = self.focusedChatSessionKey
+                {
+                    self.deferredRosterFocus = (key, focus)
+                }
+                let keepFocus = sameRoute && !self.isHomeChat &&
+                    self.explicitChatFocusOwnerID == self.chatViewModelOwnerID
+                self.discardAgentRoster(preservingRoute: binding != nil, preservingFocus: keepFocus)
+            }
+            if sameRoute { self.offlineAgentAccess = .existingHome(agentID: home, binding: binding) }
             return
         }
+        guard case let .confirmed(_, _, ids) = roster else { return }
         guard !self.operatorConnected, let identity = state.identity,
               identity.contract == self.chatSessionRoutingContract else { return }
         let displayed = self.displayAgents
@@ -2653,8 +2639,9 @@ final class NodeAppModel {
                     roster = .confirmed(profileID: profileID, credentialBinding: binding, ids: ids)
                 } else {
                     let previous = try databases.loadSessionRoutingState(gatewayID: sourceGatewayID)
-                    if selection == nil, binding == nil, self.sidebarProfileID == nil,
-                       case let .connectionLocal(nil, nil, home?) = previous.roster,
+                    if selection == nil, binding == nil, previous.identity?.contract == routingIdentity.contract,
+                       case let .connectionLocal(savedProfile, nil, home?) = previous.roster,
+                       savedProfile == nil || self.sidebarProfileID == nil || savedProfile == self.sidebarProfileID,
                        ids.contains(home),
                        GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: sourceGatewayID) == home
                     {
@@ -4514,6 +4501,7 @@ extension NodeAppModel {
         if changed {
             self.voiceWake.discardCaptureForRouteChange()
         }
+        self.deferredRosterFocus = nil
         self.focusedChatSessionKey = nextSessionKey
         if nextSessionKey != nil { self.explicitChatFocusOwnerID = self.chatViewModelOwnerID }
         if let stableID = self.connectedGatewayID {

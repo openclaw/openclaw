@@ -781,9 +781,10 @@ struct ChatSessionRoutingRestoreTests {
         checkHome(canReply: true)
     }
 
-    @Test(arguments: [true, false])
-    @MainActor func `offline sidebar choice survives a profileless reconnect without granting access`(
-        hasHome: Bool) async throws
+    @Test(arguments: [true, false], [(false, false), (true, false), (false, true), (true, true)])
+    @MainActor func `offline sidebar choice survives tokenless reconnect without granting access`(
+        hasHome: Bool,
+        profiles: (saved: Bool, live: Bool)) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let gatewayID = fixture.gatewayID
@@ -797,13 +798,13 @@ struct ChatSessionRoutingRestoreTests {
         }
         try #require(app.sidebarCredentialBinding == nil)
         try await fixture.connectRoster { hasHome ? "bravo" : nil }
-        app.apply(.connected(.init()), to: .operator, route: nil)
+        app.apply(.connected(.init(profileID: profiles.saved ? "owner" : nil)), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
         try #require(app.newChatAgents?.map(\.id) == (hasHome ? ["bravo"] : []))
         let key = "agent:alpha:saved"
         let cache = fixture.databases.store(gatewayID: gatewayID)
         await cache.storeSessions([OpenClawChatSessionEntry(key: key, agentId: "alpha")], agentID: "alpha")
-        app.openChat(sessionKey: key)
+        app.openChat(sessionKey: "agent:alpha:stale")
         app.apply(.dropped, to: .operator, route: nil)
         await app.operatorSession.disconnect()
 
@@ -835,7 +836,8 @@ struct ChatSessionRoutingRestoreTests {
         let gate = RoutingRestoreGate()
         try await fixture.connectRoster(model: cold, gate: gate, failFirstList: true)
         cold.prepareForGatewayConnect(stableID: gatewayID, preservingFocusedChatSession: true)
-        cold.apply(.connected(.init()), to: .operator, route: nil)
+        checkChat(loaded: false)
+        cold.apply(.connected(.init(profileID: profiles.live ? "owner" : nil)), to: .operator, route: nil)
         let refresh = Task { await cold.refreshGatewayOverviewIfConnected() }
         await gate.waitUntilRead()
         checkChat(loaded: false)
@@ -848,9 +850,13 @@ struct ChatSessionRoutingRestoreTests {
         cold.apply(.dropped, to: .operator, route: nil)
         await cold.operatorSession.disconnect()
 
-        DeviceAuthStore.storeToken(
-            deviceId: DeviceIdentityStore.loadOrCreate().deviceId, role: "operator",
-            token: UUID().uuidString, gatewayID: gatewayID)
+        if !profiles.saved, !profiles.live {
+            DeviceAuthStore.storeToken(
+                deviceId: DeviceIdentityStore.loadOrCreate().deviceId,
+                role: "operator",
+                token: UUID().uuidString,
+                gatewayID: gatewayID)
+        }
         cold.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
         cold.chatPresentation.sync(appModel: cold)
         #expect(cold.chatSessionKey == "main")
@@ -941,9 +947,13 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
-    @Test(arguments: [true, false])
+    @Test(arguments: [
+        (true, true, true), (true, false, true), (false, true, true), (false, false, true), (true, false, false),
+    ])
     @MainActor func `tokenless pairing restores the selected Home route without a selectable agent list`(
-        hasProfile: Bool) async throws
+        savedProfile: Bool,
+        liveProfile: Bool,
+        eligible: Bool) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -957,7 +967,7 @@ struct ChatSessionRoutingRestoreTests {
         }
         try #require(app.sidebarCredentialBinding == nil)
         try await fixture.connectRoster(includeDefault: true)
-        app.apply(.connected(.init(profileID: hasProfile ? "owner" : nil)), to: .operator, route: nil)
+        app.apply(.connected(.init(profileID: savedProfile ? "owner" : nil)), to: .operator, route: nil)
         await app.refreshGatewayOverviewIfConnected()
         try #require(app.gatewayDefaultAgentId == "alpha")
         try #require(app.chatDeliveryAgentId == "alpha")
@@ -980,9 +990,19 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!cold.awaitingHomeRoster)
         cold.focusChatSession(nil)
 
-        try await fixture.connectRoster(model: cold, includeDefault: true)
-        cold.apply(.connected(.init(profileID: hasProfile ? "owner" : nil)), to: .operator, route: nil)
+        try await fixture.connectRoster(model: cold, includeDefault: eligible) { eligible ? "bravo" : nil }
+        cold.apply(.connected(.init(profileID: liveProfile ? "owner" : nil)), to: .operator, route: nil)
         await cold.refreshGatewayOverviewIfConnected()
+        guard eligible else {
+            #expect(cold.newChatAgents?.isEmpty == true)
+            #expect(!cold.canStartNewChat)
+            #expect(cold.selectedAgentId == nil)
+            #expect(cold.chatDeliveryAgentId == nil)
+            await cold.operatorSession.disconnect()
+            let saved = try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID)
+            #expect(saved.roster == .connectionLocal(profileID: "owner", credentialBinding: nil, homeAgentID: nil))
+            return
+        }
         try #require(cold.newChatAgents?.map(\.id) == ["alpha", "bravo"])
         #expect(cold.chatSessionKey == "agent:bravo:main")
         #expect(cold.chatDeliveryAgentId == "bravo")
@@ -999,6 +1019,46 @@ struct ChatSessionRoutingRestoreTests {
         reopened.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
         #expect(reopened.awaitingHomeRoster)
         reopened.focusChatSession(nil)
+    }
+
+    @Test(arguments: ["owner", "replacement"])
+    @MainActor func `tokenless reconnect checks a later users self before restoring preferences`(
+        recovered: String) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let gatewayID = fixture.gatewayID
+        let app = NodeAppModel()
+        defer {
+            app.focusChatSession(nil)
+            app.voiceWake.stop()
+            fixture.closeConnectionLocalRoster()
+        }
+        try await fixture.connectRoster(includeDefault: true)
+        fixture.model.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await fixture.model.refreshGatewayOverviewIfConnected()
+        fixture.model.setSelectedAgentId("bravo")
+        fixture.model.openChat(sessionKey: "agent:bravo:stale")
+        await fixture.model.operatorSession.disconnect()
+
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        try #require(app.chatSessionKey == "agent:bravo:main")
+        app.openChat(sessionKey: "agent:bravo:reopened")
+        try await fixture.connectRoster(model: app, recoveredProfile: recovered, includeDefault: true)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        #expect(app.chatSessionKey == "agent:bravo:reopened")
+        #expect(!app.canStartNewChat)
+        await app.refreshGatewayOverviewIfConnected()
+        let sameOwner = recovered == "owner"
+        #expect(app.sidebarProfileID == recovered)
+        #expect(app.chatSessionKey == (sameOwner ? "agent:bravo:reopened" : "main"))
+        #expect(app.selectedAgentId == (sameOwner ? "bravo" : nil))
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) ==
+            (sameOwner ? "agent:bravo:reopened" : nil))
+        let state = try fixture.databases.loadSessionRoutingState(gatewayID: gatewayID)
+        #expect(state.roster == .connectionLocal(
+            profileID: recovered, credentialBinding: nil, homeAgentID: sameOwner ? "bravo" : "alpha"))
+        await app.operatorSession.disconnect()
     }
 
     @Test @MainActor func `a profile without a device token recovers its selection but not offline access`() async throws {
