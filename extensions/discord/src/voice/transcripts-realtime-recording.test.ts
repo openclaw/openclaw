@@ -297,6 +297,35 @@ defineDiscordVoiceTests((harness) => {
     },
   );
 
+  it("stops a replacement without waiting for the previous capture's write", async () => {
+    const f = await fixture("bidi");
+    const write = createDeferred<void>();
+    const sink = vi.fn(async ({ text }: { text: string }) => {
+      if (text === "First.") {
+        await write.promise;
+      }
+    });
+    await startTranscripts(f.manager, sink);
+    await f.audio(OWNER, 1);
+    lastRealtimeBridgeParams().onTranscript?.("assistant", "First.", true);
+    await vi.waitFor(() =>
+      expect(sink).toHaveBeenCalledWith(expect.objectContaining({ text: "First." })),
+    );
+    const stopping = stopTranscripts();
+    try {
+      await startTranscripts(f.manager, vi.fn(), "notes-2");
+      const stopped = vi.fn();
+      const next = stopTranscripts("notes-2").then(stopped);
+      await vi.waitFor(() =>
+        expect(stopped).toHaveBeenCalledWith(expect.objectContaining({ ok: true })),
+      );
+      await next;
+    } finally {
+      write.resolve();
+      await stopping;
+    }
+  });
+
   it("keeps recording the next capture after a stop drain", async () => {
     const f = await fixture("bidi");
     const batch = createDeferred<void>();

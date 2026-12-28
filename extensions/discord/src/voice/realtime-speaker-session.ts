@@ -82,7 +82,7 @@ export class DiscordRealtimeSpeakerSession {
   private responseSource: DiscordReplySource | undefined;
   private responseItem: string | undefined;
   private inferredResponse = false;
-  private assistantTail: Promise<void> | undefined;
+  private assistantTail?: { capture: DiscordVoiceTranscriptCapture; done: Promise<void> };
   private assistantPending = 0;
   private assistantBytes = 0;
   private retiredForIdle = false;
@@ -443,14 +443,14 @@ export class DiscordRealtimeSpeakerSession {
       if (disposition === "idle" && this.assistantTail && !this.recordingDrainRequested) {
         this.retiredForIdle = true;
         dispose();
-        return this.assistantTail.then(async () => {
+        return this.assistantTail.done.then(async () => {
           await this.recording.finish();
           this.retiredForIdle = false;
         });
       }
       const recordingCompletion = this.recording.finish();
       this.assistantClosed.resolve();
-      const assistantCompletion = this.assistantTail;
+      const assistantCompletion = this.assistantTail?.done;
       if (recordingCompletion || assistantCompletion) {
         return Promise.all([recordingCompletion, assistantCompletion])
           .then(() => {})
@@ -552,12 +552,14 @@ export class DiscordRealtimeSpeakerSession {
   /** Explicit transcripts stop reuses the leave drain while the conversation stays open. */
   drainRecording(capture: DiscordVoiceTranscriptCapture): Promise<unknown> | undefined {
     const recording = this.recording.finishFor(capture);
+    if (this.assistantTail?.capture !== capture) {
+      return recording || undefined;
+    }
     this.assistantClosed.resolve();
     if (!this.isStopped()) {
       this.assistantClosed = createDeferred<void>();
     }
-    const assistant = this.assistantTail;
-    return recording || assistant ? Promise.all([recording, assistant]) : undefined;
+    return Promise.all([recording, this.assistantTail.done]);
   }
 
   drain(): void {
@@ -793,16 +795,17 @@ export class DiscordRealtimeSpeakerSession {
         );
       }
     };
-    const tail = (this.assistantTail ? this.assistantTail.then(publish) : publish())
+    const previous = this.assistantTail;
+    const tail = (previous?.capture === capture ? previous.done.then(publish) : publish())
       .catch(() => logger.warn("discord voice: assistant transcript publication failed"))
       .finally(() => {
         this.assistantPending -= 1;
         this.assistantBytes -= bytes;
-        if (this.assistantTail === tail) {
+        if (this.assistantTail?.done === tail) {
           this.assistantTail = undefined;
         }
       });
-    this.assistantTail = tail;
+    this.assistantTail = { capture, done: tail };
   }
 
   private async trackOperation<T>(operation: () => Promise<T>): Promise<T> {
