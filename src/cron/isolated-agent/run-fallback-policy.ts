@@ -230,7 +230,8 @@ export function resolveCronFallbackPolicy(
   | Pick<RunWithModelFallbackParams<unknown>, "resolveCandidatePin" | "onAttemptFailure">
   | undefined {
   const recorded = resolveCronSubscriptionPin(job, undefined);
-  if (!job || !recorded) {
+  const recordedProvider = job?.inferenceBinding?.provider;
+  if (!job || !recorded || typeof recordedProvider !== "string") {
     return undefined;
   }
   const refused = new Set<string>();
@@ -318,7 +319,7 @@ export function resolveCronFallbackPolicy(
       }
       const eligibility = resolveAuthProfileEligibility({
         ...auth,
-        provider: saved ? candidate.provider : current.provider,
+        provider: recordedProvider,
         profileId: recorded,
         includePendingOAuthRefresh: true,
       });

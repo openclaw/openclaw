@@ -798,27 +798,44 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runEmbeddedAgentMock).toHaveBeenCalledOnce();
   });
 
-  it("skips a promoted key-only backup after a local outage", async () => {
-    const cfg = config();
-    cfg.agents!.defaults!.model = {
-      primary: "ollama/local",
-      fallbacks: [claudeRef, "openai/gpt-4.1"],
-    };
-    await saveProfiles({
-      [subscriptionId]: oauth(),
-      [claudeProfile]: { ...apiKey(), provider: "anthropic" },
-    });
-    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
-    h.preflightCronModelProviderMock.mockResolvedValueOnce({
-      status: "unavailable",
-      reason: "offline",
-    });
-    const result = await runSubscriptionJob(cfg);
-    expect(result.status, result.error).toBe("ok");
-    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
-      ["gpt-4.1", subscriptionId],
-    ]);
-  });
+  it.each(["unnamed", "named offline", "named busy"])(
+    "skips a paid backup after a local outage (%s)",
+    async (kind) => {
+      const cfg = config();
+      const named = kind !== "unnamed";
+      const key = "anthropic:platform";
+      cfg.auth!.profiles![backupId] = { provider: "openai", mode: "oauth" };
+      cfg.auth!.order!.openai = [subscriptionId, backupId];
+      cfg.auth!.order!.anthropic = named ? [claudeProfile, key] : [key];
+      cfg.agents!.defaults!.model = {
+        primary: "ollama/local",
+        fallbacks: [named ? `${claudeRef}@${key}` : claudeRef, "openai/gpt-4.1"],
+      };
+      await saveProfiles({
+        [subscriptionId]: named ? { ...oauth(), expires: 1, refreshExpiresAt: 1 } : oauth(),
+        [backupId]: { ...oauth(), accountId: "second" },
+        [key]: { ...apiKey(), provider: "anthropic" },
+        ...(named ? { [claudeProfile]: oauth("anthropic") } : {}),
+      });
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+      if (kind === "named busy") {
+        h.runEmbeddedAgentMock.mockRejectedValueOnce(
+          new FailoverError("Busy", { reason: "overloaded" }),
+        );
+      } else {
+        h.preflightCronModelProviderMock.mockResolvedValueOnce({
+          status: "unavailable",
+          reason: "offline",
+        });
+      }
+      const result = await runSubscriptionJob(cfg);
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+        ...(kind === "named busy" ? [["local", undefined]] : []),
+        ["gpt-4.1", named ? backupId : subscriptionId],
+      ]);
+    },
+  );
 
   it("keeps a promoted account on its own model after a local outage", async () => {
     const work = "anthropic:work";
