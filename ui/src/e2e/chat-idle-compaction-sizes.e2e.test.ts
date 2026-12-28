@@ -66,4 +66,82 @@ suite.define(() => {
       },
     );
   });
+
+  it("shows a prepared summary applied on return outside the collapsed tool activity", async () => {
+    await suite.withPage(
+      { viewport: { width: 1280, height: 720 }, colorScheme: "dark" },
+      async ({ page }) => {
+        const now = Date.now();
+        const sessionKey = "agent:main:dashboard:idle-summary";
+        const model = { provider: "anthropic", model: "claude-opus-5-5" };
+        const run = { runId: "return-run" };
+        const historyMessages = [
+          { role: "user", content: "Check the disk usage.", timestamp: now - 90_000 },
+          {
+            role: "assistant",
+            ...model,
+            stopReason: "stop",
+            content: [{ type: "text", text: "Disk usage is back under the limit." }],
+            timestamp: now - 80_000,
+          },
+          { role: "user", content: "Back after the weekend.", timestamp: now - 20_000 },
+          {
+            role: "system",
+            content: [{ type: "text", text: "Compaction" }],
+            timestamp: now - 19_000,
+            __openclaw: {
+              kind: "compaction",
+              id: "idle-summary",
+              itemId: "idle-summary",
+              ...run,
+              tokensBefore: 263_291,
+              tokensAfter: 55_188,
+              idle: true,
+            },
+          },
+          {
+            role: "assistant",
+            ...model,
+            stopReason: "toolUse",
+            content: [
+              { type: "toolCall", id: "df", name: "exec", arguments: { command: "df -h" } },
+            ],
+            timestamp: now - 18_000,
+            __openclaw: run,
+          },
+          {
+            role: "toolResult",
+            toolCallId: "df",
+            toolName: "exec",
+            isError: false,
+            content: [{ type: "text", text: "42% used" }],
+            timestamp: now - 17_000,
+            __openclaw: run,
+          },
+          {
+            role: "assistant",
+            ...model,
+            stopReason: "stop",
+            content: [{ type: "text", text: "Welcome back. The disk is 42% full." }],
+            timestamp: now - 10_000,
+            __openclaw: run,
+          },
+        ];
+        await installMockGateway(page, { sessionKey, assistantName: "Harbor", historyMessages });
+        await page.goto(controlUiSessionUrl(suite.server.baseUrl, sessionKey));
+        const thread = page.locator(".chat-thread");
+        await thread.getByText("Welcome back. The disk is 42% full.", { exact: true }).waitFor();
+        const divider = thread.getByText(/^Idle compacted/);
+        await divider.waitFor();
+        const frame = await takeControlUiScreenshotFrame(page, thread, [divider], {
+          elements: [divider],
+          animations: "disabled",
+        });
+        await writeFile(join(suite.artifactDir, "idle-compacted-summary.png"), frame.png);
+        await expect
+          .poll(() => divider.textContent())
+          .toMatch(/^Idle compacted · 263\.3k → 55\.2k tokens$/i);
+      },
+    );
+  });
 });

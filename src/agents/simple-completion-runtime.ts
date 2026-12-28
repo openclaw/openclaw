@@ -322,6 +322,7 @@ async function prepareModelWithCredentialsCore(
     if (preparedAuth && (authStore || pluginOwnedAuth)) {
       const resolvedAuth = await resolvePreparedRuntimeAuthAttempts({
         attempts: preparedAuth.attempts,
+        authAliasLookupParams: authParams,
         store: authStore,
         modelId: initialModel.id,
         model: initialModel,

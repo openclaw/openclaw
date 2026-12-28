@@ -6,7 +6,7 @@ import {
   retryStaleChunkReloadWhenReachable,
   scheduleStaleChunkReload,
 } from "../../../app/stale-chunk-reload.ts";
-import { registerFilePreviewEnglish } from "../../../i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { formatUiError } from "../../../lib/format-error.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { projectOwner } from "../../../lib/reactive/projection.ts";
@@ -26,6 +26,7 @@ import {
 } from "./chat-detail-panel-operation-lifetime.ts";
 import { createFileCopy } from "./chat-file-copy.ts";
 import { captureFileEditorDraft, readFileDraft, setFileDraft } from "./chat-file-drafts.ts";
+import { createFilePreviewRenderer } from "./chat-file-plugin-preview.tsx";
 import { createFileSessionAttachment } from "./chat-file-session-attachment.ts";
 import { createFileHtmlPreview } from "./chat-html-preview.ts";
 import { bindMcpAppTab } from "./chat-mcp-app-tab.tsx";
@@ -45,10 +46,11 @@ import type {
 } from "./chat-sidebar-view-types.ts";
 import type { FileEditorViewHandle } from "./file-editor-view.ts";
 
-registerEnglishCatalog(registerFilePreviewEnglish);
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) {
   const fileAttachment = createFileSessionAttachment(props);
+  const renderer = createFilePreviewRenderer(() => props.content);
   const gateways = nativeGatewaysCapability();
   const nativeGateways = gateways && projectOwner(gateways, (owner) => owner);
   let disposed = false;
@@ -615,6 +617,27 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
     const navigation = props.fileNavigation;
     const runtime = props.attachmentRuntime;
     const contentChanged = content !== previousContent;
+    const nextRenderer = renderer();
+    if (
+      !contentChanged &&
+      content?.kind === "file" &&
+      nextRenderer &&
+      !presentation.filePreviewRenderer &&
+      !presentation.fileReadingModeExplicit &&
+      !presentation.fileSearchOpen &&
+      !fileEditing &&
+      navigation?.line == null &&
+      content.line == null
+    ) {
+      presentation.fileReadingMode = "preview";
+    } else if (presentation.filePreviewRenderer && !nextRenderer && !contentChanged) {
+      if (presentation.fileReadingMode === "preview") {
+        presentation.fileReadingMode = "highlighted";
+      }
+      presentation.fileReadingModeBeforeEdit = null;
+      presentation.fileReadingModeBeforeSearch = null;
+    }
+    presentation.filePreviewRenderer = nextRenderer;
     const navigationChanged = navigation !== previousNavigation;
     if (
       contentChanged ||

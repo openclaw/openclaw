@@ -232,6 +232,55 @@ struct RootSidebarModelSessionEventsTests {
         #expect(loads.maximumActive == 1)
     }
 
+    @Test(arguments: ["lifecycle", "placement"], [
+        (nil, "direct", false, 0),
+        ("agent:main:parent", "direct", false, 1),
+        (nil, "direct", true, 1),
+        (nil, nil, false, 1),
+    ] as [(String?, String?, Bool, Int)])
+    func `an event older than its row reloads only when it can change the list`(
+        reason: String, change: (parent: String?, kind: String?, archived: Bool, loadCount: Int)) async throws
+    {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        let clock = Clock()
+        let loads = Loads()
+        self.configure(model, clock: clock, loads: loads)
+        await model.refreshSessions(appModel: appModel)
+        loads.rosters = 0
+
+        var started = Self.row(label: "Started")
+        started.updatedAt = 300
+        _ = try await model.handleSessionEvent(Self.event(row: started), appModel: appModel)
+        var older = Self.row(label: "Older")
+        older.updatedAt = 200
+        older.parentSessionKey = change.parent
+        older.kind = change.kind
+        older.archived = change.archived
+        _ = try await model.handleSessionEvent(Self.event(reason: reason, row: older), appModel: appModel)
+        if change.loadCount > 0 {
+            await self.settle(clock: clock, until: { loads.rosters == change.loadCount && !model.isRefreshing })
+        } else {
+            await Task.yield()
+            #expect(clock.sleepers.isEmpty)
+        }
+
+        #expect(loads.rosters == change.loadCount)
+        #expect(model.sessions.first?.label == "Started")
+    }
+
+    @Test func `an older event for a new session still replaces the row`() async throws {
+        let appModel = NodeAppModel()
+        let model = RootSidebarModel()
+        model.applyRoster(.init(sessions: [Self.row(label: "Previous")], isCached: false))
+        var next = Self.row(label: "Next")
+        next.updatedAt = 50
+        next.sessionId = "next-id"
+        _ = try await model.handleSessionEvent(Self.event(reason: "lifecycle", row: next), appModel: appModel)
+        #expect(model.sessions.first?.sessionId == "next-id")
+        #expect(model.sessions.first?.label == "Next")
+    }
+
     @Test func `in flight invalidations retain only one trailing roster load`() async throws {
         let appModel = NodeAppModel()
         let model = RootSidebarModel()

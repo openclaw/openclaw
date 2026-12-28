@@ -2,7 +2,7 @@ import path from "node:path";
 
 type DockerCommand =
   | { kind: "other" }
-  | { kind: "unsafe"; reason: string }
+  | { kind: "unsafe"; reason: string; unverifiedShell?: true }
   | { kind: "docker"; command: string; args: string[]; hasName: boolean };
 
 const dockerName = (command: string) => /^docker(?:\.exe)?$/iu.test(path.basename(command));
@@ -146,6 +146,7 @@ export function parseMcpDockerCommand(
     if (!words || words[0] !== "exec" || !dockerName(words[1] ?? "")) {
       return {
         kind: "unsafe",
+        unverifiedShell: true,
         reason: "Docker shell wrapper is not a single literal exec command",
       };
     }

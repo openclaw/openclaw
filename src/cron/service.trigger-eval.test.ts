@@ -82,6 +82,7 @@ async function createHarness(
     runCommandJob?: CronServiceDeps["runCommandJob"];
     runScriptJob?: CronServiceDeps["runScriptJob"];
     sendCronWebhook?: CronServiceDeps["sendCronWebhook"];
+    sendCronFailureAlert?: CronServiceDeps["sendCronFailureAlert"];
     cronConfig?: CronServiceDeps["cronConfig"];
     storePath?: string;
   } = {},
@@ -506,8 +507,10 @@ describe("cron trigger evaluation", () => {
     });
   });
 
-  it("backs off evaluator errors without reporting webhook delivery or publishing private failure details", async () => {
+  it("backs off evaluator errors and alerts a shared webhook once without a report or private failure details", async () => {
     const sendCronWebhook = vi.fn();
+    const sendCronFailureAlert = vi.fn(async () => undefined);
+    const webhook = { mode: "webhook", to: "https://example.invalid/hook" } as const;
     const h = await createHarness({
       evaluateCronTrigger: async () => ({
         kind: "error",
@@ -515,9 +518,10 @@ describe("cron trigger evaluation", () => {
         error: "deadline exceeded",
       }),
       sendCronWebhook,
+      sendCronFailureAlert,
     });
     const job = await h.cron.add(
-      watcher({ delivery: { mode: "webhook", to: "https://example.invalid/hook" } }),
+      watcher({ delivery: { ...webhook, failureDestination: webhook } }),
     );
     const dueAt = job.state.nextRunAtMs!;
     h.events.length = 0;
@@ -552,6 +556,10 @@ describe("cron trigger evaluation", () => {
     }
     const persisted = await readStoredJob(h.storePath, job.id);
     expect(h.events[1]?.job?.state.nextRunAtMs).toBe(persisted?.state.nextRunAtMs);
+    await runWhenDue(h.cron, job.id);
+    expect(h.cron.getJob(job.id)?.state.consecutiveErrors).toBe(2);
+    expect(sendCronWebhook).not.toHaveBeenCalled();
+    expect(sendCronFailureAlert).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(webhook));
   });
 
   it.each(["attach", "renew"])("disarms after interval and label edits (%s)", async (source) => {

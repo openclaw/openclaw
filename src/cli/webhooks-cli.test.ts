@@ -68,6 +68,16 @@ describe("webhooks cli", () => {
     expect(mocks.runGmailService).not.toHaveBeenCalled();
   });
 
+  it.each(["", "   "])(
+    "rejects --account %j before starting the saved Gmail watch",
+    async (account) => {
+      await expect(parse("run", ["--account", account])).rejects.toThrow(
+        "--account must not be blank",
+      );
+      expect(mocks.runGmailService).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     { command: "setup", mode: "human", json: false },
     { command: "setup", mode: "JSON", json: true },
@@ -113,6 +123,7 @@ describe("webhooks cli", () => {
       [],
       { account: undefined, port: undefined, includeBody: undefined, tailscale: undefined },
     ],
+    ["run", ["--account", " work+mail@example.invalid "], { account: "work+mail@example.invalid" }],
     ["run", ["--tailscale", "off"], { tailscale: "off" }],
     [
       "setup",

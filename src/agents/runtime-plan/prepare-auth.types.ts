@@ -7,8 +7,16 @@ import type {
 import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import type { ProviderResolveAuthProfileIdContext } from "../../plugins/provider-runtime.types.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
+import type { AgentRuntimeCredentialSource } from "./credential-source.types.js";
 
 export type PrepareAgentRuntimeAuthPlanParams = {
+  rateLimitRotation?: {
+    provider: string;
+    modelId: string;
+    previousProfileId?: string;
+    profileId?: string;
+    source?: AgentRuntimeCredentialSource;
+  };
   provider: string;
   modelId: string;
   modelApi?: string | null;

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 import https from "node:https";
-import { setImmediate as nextTurn } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import tls from "node:tls";
 import { expect, it, vi } from "vitest";
 import { reefPlugin, ReefTransportClient, type ReefKeys } from "../../extensions/reef/api.js";
@@ -110,7 +110,14 @@ it("Gateway shutdown releases Reef TLS and timers when the relay withholds its c
         .getActiveResourcesInfo()
         .filter((name) => /^(TCP|TLS)|^Timeout$/.test(name))
         .toSorted();
+    // A setup timer expiring during shutdown would mask a leaked Reef timer.
+    // vi.waitFor would count its own polling timers in this snapshot.
+    const deadline = performance.now() + 1000;
+    while (resources().includes("Timeout") && performance.now() < deadline) {
+      await delay(10);
+    }
     const before = resources();
+    expect(before).not.toContain("Timeout");
     expect((await manager.startChannel("reef")).get("default")).toEqual({ status: "handed-off" });
     await vi.waitFor(
       () => {

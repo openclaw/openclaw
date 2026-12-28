@@ -34,6 +34,8 @@ function resolveLiveModel(modelId?: string): Model<"openai-completions"> {
 describeLive("abliteration plugin live", () => {
   it.each([
     { label: ABLITERATION_DEFAULT_MODEL_REF, modelId: undefined },
+    { label: "arlen-1", modelId: "arlen-1" },
+    { label: "abliterated-model-large-flash-v2", modelId: "abliterated-model-large-flash-v2" },
     { label: "abliterated-model-large-v2", modelId: "abliterated-model-large-v2" },
   ])(
     "completes a short text request with $label",
@@ -50,46 +52,53 @@ describeLive("abliteration plugin live", () => {
     },
     120_000,
   );
-  it("completes a tool-call round trip with the default model", async () => {
-    const model = resolveLiveModel();
-    const tool = createLiveValueTool("live_echo");
-    const userPrompt = makeUserMessage(
-      "Call live_echo with value abliteration. Do not answer directly.",
-      Date.now() - 3,
-    );
-    const first = await completeSimple(
-      model,
-      {
-        messages: [userPrompt],
-        tools: [tool],
-      },
-      {
-        apiKey: ABLITERATION_API_KEY,
-        reasoning: "low",
-        maxTokens: 2048,
-      },
-    );
+  it.each([
+    { label: ABLITERATION_DEFAULT_MODEL_REF, modelId: undefined },
+    { label: "arlen-1", modelId: "arlen-1" },
+  ])(
+    "completes a tool-call round trip with $label",
+    async ({ modelId }) => {
+      const model = resolveLiveModel(modelId);
+      const tool = createLiveValueTool("live_echo");
+      const userPrompt = makeUserMessage(
+        "Call live_echo with value abliteration. Do not answer directly.",
+        Date.now() - 3,
+      );
+      const first = await completeSimple(
+        model,
+        {
+          messages: [userPrompt],
+          tools: [tool],
+        },
+        {
+          apiKey: ABLITERATION_API_KEY,
+          reasoning: "low",
+          maxTokens: 2048,
+        },
+      );
 
-    if (first.stopReason === "error") {
-      throw new Error(first.errorMessage || "Abliteration first turn returned an error");
-    }
-    const toolCall = requireLiveToolCall(first, "Abliteration live model did not call a tool: ");
-    expect(toolCall.name).toBe("live_echo");
-    expect(toolCall.arguments).toEqual({ value: "abliteration" });
+      if (first.stopReason === "error") {
+        throw new Error(first.errorMessage || "Abliteration first turn returned an error");
+      }
+      const toolCall = requireLiveToolCall(first, "Abliteration live model did not call a tool: ");
+      expect(toolCall.name).toBe("live_echo");
+      expect(toolCall.arguments).toEqual({ value: "abliteration" });
 
-    const second = await completeSimple(
-      model,
-      createLiveToolReplayContext(userPrompt, first, toolCall, tool),
-      {
-        apiKey: ABLITERATION_API_KEY,
-        reasoning: "low",
-        maxTokens: 2048,
-      },
-    );
+      const second = await completeSimple(
+        model,
+        createLiveToolReplayContext(userPrompt, first, toolCall, tool),
+        {
+          apiKey: ABLITERATION_API_KEY,
+          reasoning: "low",
+          maxTokens: 2048,
+        },
+      );
 
-    if (second.stopReason === "error") {
-      throw new Error(second.errorMessage || "Abliteration second turn returned an error");
-    }
-    expect(extractNonEmptyAssistantText(second.content)).toMatch(/^ok[.!]?$/i);
-  }, 120_000);
+      if (second.stopReason === "error") {
+        throw new Error(second.errorMessage || "Abliteration second turn returned an error");
+      }
+      expect(extractNonEmptyAssistantText(second.content)).toMatch(/^ok[.!]?$/i);
+    },
+    120_000,
+  );
 });

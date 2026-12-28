@@ -46,17 +46,18 @@ function sameStartupPresentation(
   if (left?.state !== "status" || right?.state !== "status") {
     return true;
   }
-  if (left.phase !== right.phase || left.fallbackModel !== right.fallbackModel) {
+  if (
+    left.phase !== right.phase ||
+    left.fallbackModel !== right.fallbackModel ||
+    left.waitReason !== right.waitReason
+  ) {
     return false;
-  }
-  if (left.phase === "waiting_for_model" && right.phase === "waiting_for_model") {
-    return left.waitReason === right.waitReason;
   }
   if (
     (left.phase === "retrying" || left.phase === "fallback") &&
     (right.phase === "retrying" || right.phase === "fallback")
   ) {
-    return left.retryAt === right.retryAt;
+    return left.retryAt === right.retryAt && left.offline === right.offline;
   }
   return true;
 }

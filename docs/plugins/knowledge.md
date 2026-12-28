@@ -44,9 +44,12 @@ If you use Memory Core, open **Settings → Memory → Overview** and select
 **Switch to Knowledge**. This changes memory search for all agents and
 leaves your other memory settings alone. Knowledge doesn't support automatic
 recall from past private chats through **Remember across conversations**.
+Past chats aren't imported. Agents can still find them by their words, except
+chats that have moved to the archive after sitting idle (30 days by default, see
+[Session search](/concepts/session-search)).
 
-The guided switch keeps Memory Core on if changes require a restart,
-an agent uses conversation search, or its memory includes non-text files. It imports notes from the same folders
+The guided switch keeps Memory Core on if changes require a restart
+or an agent's memory includes non-text files. It imports notes from the same folders
 as Memory Core, including configured extra paths, even when memory search is off.
 File exclusions still apply. Profile instructions in `USER.md` still load separately at the start of a session.
 
@@ -206,7 +209,9 @@ Windows, a power failure can lose a save that was already confirmed.
 ## Writes and authority
 
 - Agents save records immediately. There is no approval step.
-- The Control UI is read-only. **Ask** sends a change request to the agent in a new chat.
+- In the Control UI, **Restore** brings back an
+  [earlier version of a page](/plugins/knowledge/control-ui). **Ask** sends any other change
+  request to the agent in a new chat.
 - Page bodies have a [size budget](/plugins/knowledge/tools#page-budgets). A write that
   exceeds it saves nothing and explains how to split the page. Claims are not limited.
 

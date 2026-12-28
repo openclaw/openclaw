@@ -264,6 +264,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
             { signal, fence: outcome.fence },
           );
           assertRecovery();
+          const committedId = outcome.committed.result?.adoptedMessageId ?? canonical.id;
           if (!this.hasNewerPublishedTranscriptView(outcome.committed.committedVersion)) {
             if (
               !sameSessionTranscriptContextVersion(
@@ -274,7 +275,7 @@ export class SessionManagerAppend extends SessionManagerSuffixPersistence {
                 (event) =>
                   isIndexedSessionEntry(event) &&
                   event.type === "message" &&
-                  event.id === canonical.id,
+                  event.id === committedId,
               )
             ) {
               throw outcome.failure;

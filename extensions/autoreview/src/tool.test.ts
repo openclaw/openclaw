@@ -1,10 +1,13 @@
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
 import type { OpenClawPluginToolContext } from "openclaw/plugin-sdk/plugin-entry";
 import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
-import { assert, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
 import { commandResult } from "../../test-support/command-result.test-support.js";
 import { createAutoReviewTool } from "./tool.js";
 
@@ -13,6 +16,7 @@ vi.mock("openclaw/plugin-sdk/process-runtime", () => ({ runCommandWithTimeout: v
 type CommandOptions = Exclude<Parameters<typeof runCommandWithTimeout>[1], number>;
 type Tool = NonNullable<ReturnType<typeof createAutoReviewTool>>;
 const command = vi.mocked(runCommandWithTimeout);
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const admitted = vi.fn<(selection: { model: string | null; explicit: boolean }) => void>();
 const params = { mode: "local" as const };
 const prompt = "Review the frozen shipping change.";
@@ -55,6 +59,8 @@ type Response = { pass: number; status: string; output: string | null; model: st
 let response: Response | undefined;
 let cwd: string | undefined;
 let helperArgv: readonly string[] | undefined;
+let guestKind: "python" | "native" | "invalid";
+let guestCommands: string[][];
 let context: OpenClawPluginToolContext<2>;
 function json(data: unknown, code = 0, stderr = "") {
   return { code, stdout: JSON.stringify(data), stderr };
@@ -80,6 +86,8 @@ beforeEach(() => {
   response = undefined;
   cwd = undefined;
   helperArgv = undefined;
+  guestKind = "python";
+  guestCommands = [];
   admitted.mockClear();
   command.mockReset().mockImplementation(async (_argv, options) => {
     assert(typeof options !== "number");
@@ -102,15 +110,28 @@ beforeEach(() => {
     sandbox: {
       workspaceDir: "/guest/current-repo",
       installedSkillRoots: { autoreview: "/protected/autoreview" },
-      async run({ argv, input, signal }) {
-        if (argv.includes("--native-handoff")) {
+      async run({ argv: commandArgs, input, signal }) {
+        let argv = commandArgs;
+        if (argv[3] === "autoreview-capture") {
+          expect(argv.slice(0, 3)).toEqual([
+            "/bin/sh",
+            "-c",
+            'export TMPDIR="$1" TMP="$1" TEMP="$1"; shift; exec "$@"',
+          ]);
+          expect(argv.slice(5)).toContain(argv[4]);
+          argv = argv.slice(5);
+        } else if (argv[0] === "/bin/sh") {
+          return { code: guestKind === "invalid" ? 1 : 0, stdout: guestKind, stderr: "" };
+        }
+        guestCommands.push([...argv]);
+        if (argv.includes("--native-handoff") || (argv[1] === "guest" && argv[2] === "run")) {
           helperArgv = argv;
           return Promise.race([
             helperKillError ? rejectOnAbort(signal, helperKillError) : helper.promise,
             rejectOnAbort(signal),
           ]);
         }
-        if (argv.includes("--native-submit")) {
+        if (argv.includes("--native-submit") || (argv[1] === "guest" && argv[2] === "respond")) {
           response = JSON.parse(input!);
           const done = response?.status === "done";
           if (
@@ -134,7 +155,11 @@ beforeEach(() => {
           return rejectOnAbort(signal);
         }
         return json(
-          argv.some((arg) => arg.endsWith("/1.request.json"))
+          (
+            argv[1] === "guest"
+              ? argv[2] === "request" && argv[4] === "1"
+              : argv.some((arg) => arg.endsWith("/1.request.json"))
+          )
             ? request
             : { ...request, pass: 2, ...next },
         );
@@ -142,6 +167,77 @@ beforeEach(() => {
     },
   };
 });
+
+it("uses the selected native guest for capture, reads and response delivery", async () => {
+  guestKind = "native";
+  await execute({ mode: "commit", commit: "HEAD", sourceContextFiles: ["policy.md"] });
+  expect(guestCommands.map((argv) => argv.slice(0, 3))).toEqual(
+    ["run", "request", "respond"].map((subcommand) => [
+      "/protected/autoreview/scripts/autoreview",
+      "guest",
+      subcommand,
+    ]),
+  );
+  const directory = guestCommands[0]![3]!;
+  expect(guestCommands[0]!.slice(4)).toEqual([
+    "--mode",
+    "commit",
+    "--commit",
+    "HEAD",
+    "--source-context-file",
+    "policy.md",
+  ]);
+  expect(guestCommands[1]!.slice(3)).toEqual([directory, "1"]);
+  expect(guestCommands[2]!.slice(3)).toEqual([directory, "1"]);
+  expect(response?.model).toBe("fixture/preferred");
+});
+
+it("reports an incompatible guest before attempting model admission", async () => {
+  guestKind = "invalid";
+  await expect(execute()).rejects.toThrow("sandbox OS and architecture");
+  expect(guestCommands).toEqual([]);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it.skipIf(process.platform === "win32").each([
+  { format: "native", python: false },
+  ...(existsSync("/usr/bin/python3")
+    ? [
+        { format: "native", python: true },
+        { format: "python", python: true },
+      ]
+    : []),
+])(
+  "selects a receipt-less $format helper with Python installed: $python",
+  async ({ format, python }) => {
+    const root = tempDirs.make("autoreview-guest-");
+    await fs.mkdir(path.join(root, "scripts"));
+    const helper = path.join(root, "scripts/autoreview");
+    const bytes =
+      format === "python" ? "#!/usr/bin/env python3\n" : Buffer.from([0x7f, 0x45, 0x4c, 0x46]);
+    await fs.writeFile(helper, bytes, { mode: 0o755 });
+    const sandbox = context.sandbox!;
+    const run = vi.spyOn(sandbox, "run").mockImplementationOnce(async ({ argv }) => {
+      const [shell, ...selector] = argv.slice(0, 4);
+      const interpreter = python ? argv[6]! : path.join(root, "no-python");
+      const probe = spawnSync(shell!, [...selector, root, helper, interpreter], {
+        encoding: "utf8",
+        env: { PATH: "" },
+      });
+      return { code: probe.status ?? 1, stdout: probe.stdout, stderr: probe.stderr };
+    });
+    if (format === "python") {
+      await execute();
+      expect(admitted).toHaveBeenCalledTimes(1);
+      return;
+    }
+    await expect(execute()).rejects.toThrow("missing skill.json");
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
 
 it("preserves settings, isolation, and complete output", async () => {
   const output = "x".repeat(100000);

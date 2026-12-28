@@ -132,15 +132,15 @@ export function resolvePreparedModelThinkingCompat(params: {
   };
 }
 
-export function prepareModelRunCapabilities(
-  [catalog, configuredCatalog]: readonly [
-    readonly ModelRunCapabilityEntry[] | undefined,
-    readonly ModelRunCapabilityEntry[],
-  ],
-  [provider, modelId, agentRuntime]: readonly [string, string, string],
-) {
-  const entry = findModelInCatalog(catalog ?? [], provider, modelId);
-  const configuredEntry = findModelInCatalog(configuredCatalog, provider, modelId);
+export function prepareModelRunCapabilities({
+  entry,
+  configuredEntry,
+  agentRuntime,
+}: {
+  entry: ModelRunCapabilityEntry | undefined;
+  configuredEntry?: ModelRunCapabilityEntry;
+  agentRuntime: string;
+}) {
   const route = agentRuntime === "openclaw" ? configuredEntry : undefined;
   // Visibility can retain a discovered variant even when the provider selects another endpoint.
   // Never attach that variant's thinking controls to the configured transport.

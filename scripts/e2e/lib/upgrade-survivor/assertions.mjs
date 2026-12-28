@@ -760,7 +760,7 @@ function captureLegacyOperatorPendingDelivery([stateDir, artifactRoot]) {
   }
 }
 
-function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute]) {
+function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRoute, stage]) {
   const stateDir = requireEnv("OPENCLAW_STATE_DIR");
   const artifactRoot = requireEnv("OPENCLAW_UPGRADE_SURVIVOR_ARTIFACT_ROOT");
   const fixture = readJson(path.join(artifactRoot, "legacy-operator-pending-delivery.json"));
@@ -814,23 +814,39 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     );
   }
   const runsDir = path.join(stateDir, "session-sqlite-migration-runs");
-  const archived = fs
+  const targets = fs
     .readdirSync(runsDir)
     .filter((name) => name.endsWith(".json"))
     .map((name) => readJson(path.join(runsDir, name)))
     .filter((run) => run.completedAt && !run.failedAt)
-    .flatMap((run) =>
-      run.targets
-        .filter((target) => target.validationBeforeArchive === "passed")
-        .flatMap((target) => target.completedMoves),
-    )
-    .some(
-      (move) =>
-        move.kind === "legacy-store" &&
-        move.sourcePath === fixture.storePath &&
-        readSessionArchiveBytes(move).toString("utf8") === fixture.original,
+    .flatMap((run) => run.targets)
+    .filter((target) => target.validationBeforeArchive === "passed");
+  const moves = targets
+    .flatMap((target) => target.completedMoves)
+    .filter((move) => move.kind === "legacy-store" && move.sourcePath === fixture.storePath);
+  // A resident launcher imports during the rollback window. Its next startup settles the archive.
+  const retained = resident && stage === "first-hop" && moves.length === 0;
+  if (retained) {
+    assert(
+      targets.some(
+        (target) =>
+          target.agentId === "ops" &&
+          target.storePath === fixture.storePath &&
+          target.plannedMoves.length === 0 &&
+          target.completedMoves.length === 0,
+      ),
+      "missing verified retained legacy session import",
     );
-  assert(archived, "published update did not archive the original legacy session bytes");
+    assertStrict.deepEqual(fs.readFileSync(fixture.storePath), Buffer.from(fixture.original));
+  } else {
+    assert(
+      moves.some((move) => readSessionArchiveBytes(move).equals(Buffer.from(fixture.original))),
+      "published update did not archive the original legacy session bytes",
+    );
+    if (stage === "settled") {
+      assert(!fs.existsSync(fixture.storePath), "legacy session source survived committed restart");
+    }
+  }
   assert(liveRow, "startup removed the imported legacy session");
   assertStrict.equal(liveRow.current_session_id, "legacy-pending-delivery");
   const liveEntry = JSON.parse(liveRow.entry_json);
@@ -845,7 +861,7 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
     assertStrict.deepEqual(liveEntry.pendingFinalDelivery, expectedDelivery);
   } else {
     assert(
-      recoveredInputs.some((message) => {
+      recoveredInputs.filter((message) => {
         const provenance = message?.provenance;
         const text =
           typeof message?.content === "string"
@@ -861,12 +877,14 @@ function assertLegacyOperatorPendingDelivery([updateJson, updateErr, restartRout
           provenance.sourceSessionKey === "agent:ops:legacy-pending-delivery" &&
           text.includes('The interrupted final reply was captured: "Saved July reply"')
         );
-      }),
-      "startup replaced the legacy pending delivery without retaining its saved reply in recovery input",
+      }).length === 1,
+      "startup replaced the legacy pending delivery without retaining its saved reply in recovery input exactly once",
     );
   }
   console.log(
-    "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
+    retained
+      ? "Published updater: legacy pending delivery imported into SQLite; original JSON retained unchanged pending restart."
+      : "Published updater: legacy pending delivery imported into SQLite; original JSON archived unchanged and retained or verifiably retired.",
   );
 }
 

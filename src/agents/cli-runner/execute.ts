@@ -12,7 +12,6 @@ import { compareValidSemver } from "../../infra/semver.js";
 import type { ImageContent } from "../../llm/types.js";
 import { readRuntimePromptImageFactIndexes } from "../../media/runtime-prompt-image-provenance.js";
 import { enqueueCommandInLane } from "../../process/command-queue.js";
-import { applySkillEnvOverridesFromSnapshot } from "../../skills/runtime/env-overrides.js";
 import { buildTimeoutAbortSignal } from "../../utils/fetch-timeout.js";
 import {
   readRunOperatorAuthority,
@@ -259,23 +258,28 @@ export async function executePreparedCliRun(
   const imageTurnEntryId = isClaudeCli
     ? params.userTurnTranscriptRecorder?.getAdmissionReceipt()?.entryId
     : undefined;
-  const imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
+  const imagePayloadInput = {
+    backend,
+    escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
+    imagePrompt: params.imagePrompt,
+    workspaceDir: context.workspaceDir,
+    agentId: params.agentId,
+    config: params.config,
+    images: params.images,
+    imageOrder: params.imageOrder,
+    mediaImageLayout: params.mediaImageLayout,
+    media: params.media,
+    structuredImages: Boolean(backendResolved.encodeInput),
+    ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
+  };
+  let imagePayload: Awaited<ReturnType<typeof prepareCliPromptImagePayload>> = nodePlacement
     ? { prompt, imagePaths: [] }
     : await prepareCliPromptImagePayload({
-        backend,
+        ...imagePayloadInput,
         prompt,
-        imagePrompt: params.imagePrompt,
-        workspaceDir: context.workspaceDir,
-        agentId: params.agentId,
-        config: params.config,
-        images: params.images,
-        imageOrder: params.imageOrder,
-        mediaImageLayout: params.mediaImageLayout,
-        media: params.media,
         preparedImages: options?.promptImages,
-        structuredImages: Boolean(backendResolved.encodeInput),
-        ...(imageTurnEntryId ? { imageTurnKey: hashCliImageTurnEntryId(imageTurnEntryId) } : {}),
       });
+  const promptWithoutImages = prompt;
   prompt = imagePayload.prompt;
   let sentImages: LiveCliForkRequester["sentImages"] =
     preparedFresh &&
@@ -298,13 +302,27 @@ export async function executePreparedCliRun(
     } else if (inherited.length < (context.forkImages?.length ?? 0)) {
       notice = "[Some requester images exceeded the fork image budget.]";
     }
-    if (notice) {
-      promptContext.appendContext = [promptContext.appendContext, notice]
-        .filter(Boolean)
-        .join("\n\n");
+    if (localProcess && !backendResolved.encodeInput) {
+      if (notice || inherited.length) {
+        imagePayload = await prepareCliPromptImagePayload({
+          ...imagePayloadInput,
+          prompt: composeCliPromptContext(promptWithoutImages, { appendContext: notice }),
+          preparedImages:
+            options?.promptImages || inherited.length ? [...inherited, ...current] : undefined,
+        });
+        prompt = imagePayload.prompt;
+      }
+    } else {
+      if (notice) {
+        promptContext.appendContext = [promptContext.appendContext, notice]
+          .filter(Boolean)
+          .join("\n\n");
+      }
+      if (inherited.length) {
+        promptContext.forkInputImages = [...inherited, ...current];
+      }
     }
     if (inherited.length) {
-      promptContext.forkInputImages = [...inherited, ...current];
       sentImages = inherited.flatMap((image) => context.forkImageSources?.get(image) ?? []);
     }
   }
@@ -407,13 +425,6 @@ export async function executePreparedCliRun(
       });
     }
     const cliTurnStartedAt = Date.now();
-    const restoreSkillEnv =
-      params.skillsSnapshot && !params.controlOperation
-        ? applySkillEnvOverridesFromSnapshot({
-            snapshot: params.skillsSnapshot,
-            config: params.config,
-          })
-        : undefined;
     let cleanupMcpCaptureAttempt: (() => Promise<void>) | undefined;
     let runOutput: CliOutput | undefined;
     let replySessionId: string | undefined;
@@ -753,9 +764,6 @@ export async function executePreparedCliRun(
       toolTracking.finalizeCapture(events.finalizeParsedTools);
       await runCliCleanup(params, "cli-mcp-capture", async () => {
         await cleanupMcpCaptureAttempt?.();
-      }).catch(recordRunError);
-      await runCliCleanup(params, "cli-skill-env", async () => {
-        restoreSkillEnv?.();
       }).catch(recordRunError);
     }
     const toolSummary = events.getToolSummary();

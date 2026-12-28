@@ -10,6 +10,7 @@ import { resolveActiveSessionAgentStatus } from "../sessions/session-agent-statu
 import { isSubagentSessionKey } from "../sessions/session-key-utils.js";
 import { freezeTrustedJsonSnapshot } from "../shared/immutable-data.js";
 import { isSessionWorking } from "../shared/session-run-state.js";
+import { sessionToolInventoryPages } from "../shared/session-tool-list-page.js";
 import { prepareOperatorModelPresentation } from "./operator-model-presentation.js";
 import { serializedJsonArrayBytes } from "./serialized-json.js";
 import { gatewayClientSessionCreator } from "./server-methods/gateway-client-identity.js";
@@ -536,11 +537,13 @@ export function prepareProjectedSessionPresentation(
       return null;
     }
     const run = active(record);
+    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const yieldWait = readSessionRowYieldWait(
       record.materialized,
       readBackgroundActivity(record.materialized.source.backgroundProcessScope),
       now,
       run?.active,
+      fullRow && options.rowMode !== "compact",
     );
     const preparedFacts = record.facts?.present();
     const childOwnerSessionKeys = resolveSessionChildOwners({
@@ -550,7 +553,6 @@ export function prepareProjectedSessionPresentation(
       now,
       subagentRuns,
     });
-    const fullRow = options.rowMode !== "sidebar" && options.rowMode !== "dashboard";
     const sourceSwarm = fullRow ? record.materialized.row.swarm : undefined;
     const visibility =
       !options.excludedChildKeys && entryFilter
@@ -612,7 +614,12 @@ export function prepareProjectedSessionPresentation(
               entryFilter ? canReadLinkedEntry : undefined,
               admitted,
               activeChild,
-              true,
+              (link, id) =>
+                !executionAncestors ||
+                !link.agentId ||
+                !link.storePath ||
+                executionAncestors.has(id) ||
+                isExecutionCandidate(link),
             ).active
           : subagentDescendants(record, Boolean(links?.length), admitted).active;
         temporal = runState(record.key, record.materialized.source, visible);
@@ -802,7 +809,8 @@ export function prepareProjectedSessionPresentation(
       added?.length || removed?.length ? { added: added ?? [], removed: removed ?? [] } : undefined;
     recipientFacts[12] = hideParent;
     recipientFacts[13] = moves && JSON.stringify(moves);
-    recipientFacts.length = 14;
+    recipientFacts[14] = yieldWait.goalWaitingChildren;
+    recipientFacts.length = 15;
     const variants = signature === undefined ? undefined : views?.get(signature);
     const current = variants?.find((cached) => sameSessionRowFacts(cached.facts, recipientFacts));
     if (current) {
@@ -954,6 +962,9 @@ export function prepareProjectedSessionPresentation(
         : undefined;
       if (
         !view.selection ||
+        (view.selection.offset > 0 &&
+          !view.selection.hasMore &&
+          sessionToolInventoryPages.has(opts)) ||
         view.activityFacetRevision !== activityFacetRevision ||
         view.rosterFactsRevision !== rosterFactsRevision
       ) {
