@@ -1390,6 +1390,8 @@ extension GatewayIngressControllerTests {
             #expect(model.activeGatewayConnectConfig == nil)
             #expect(!model._test_hasGatewayLoopTasks().node)
             #expect(fixture.requests.count == 1)
+            #expect(!controller.hasPendingHandoff(awayFrom: fixture.stableID))
+            #expect(controller.hasPendingHandoff(awayFrom: "manual|other.example.test|443"))
             controller._test_triggerAutoConnect()
             #expect(model.gatewayConnectGeneration == generation)
             #expect(delays == [.seconds(1)])

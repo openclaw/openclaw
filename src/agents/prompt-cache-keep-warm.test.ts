@@ -21,7 +21,11 @@ import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
 import { readsForeignIdleSummary } from "./prompt-cache-idle-compaction.js";
-import { persistIdleSummary, restoreHeldIdleSummary } from "./prompt-cache-idle-summary-store.js";
+import {
+  persistIdleSummary,
+  restoreHeldIdleSummary,
+  settleIdleSummaryNotes,
+} from "./prompt-cache-idle-summary-store.js";
 import {
   notePromptCacheKeepWarmChange,
   promptCacheKeepWarmState,
@@ -383,15 +387,6 @@ describe("keep-warm eligibility", () => {
         (turn === 0 ? params.firstAnswer?.provider : undefined) ??
         (turn === 1 ? params.middleProvider : undefined) ??
         target.provider;
-      if (params.signedReasoning) {
-        // Each request records the model it ran on; a change is a model switch.
-        await manager.appendCustomEntryAsync("model-snapshot", {
-          timestamp: earlierAt + turn * 2,
-          provider,
-          modelApi: target.api,
-          modelId: target.model,
-        });
-      }
       await manager.appendMessageAsync({
         role: "user",
         content: `earlier question ${turn}`,
@@ -401,7 +396,7 @@ describe("keep-warm eligibility", () => {
       await manager.appendMessageAsync({
         role: "assistant",
         content: [
-          ...(turn === 0 && params.signedReasoning
+          ...(turn === 1 && params.signedReasoning
             ? [
                 {
                   type: "thinking" as const,
@@ -1173,6 +1168,35 @@ describe("keep-warm eligibility", () => {
     });
   });
 
+  it("pings once more after a restart when the last ping missed the cache", async () => {
+    await withWarmSession("keep-warm-missed-restart", async ({ seed, storePath, workspaceDir }) => {
+      await seed("missed");
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: "agent:main:dashboard:missed", storePath },
+        { lastActivityAt: replyTs },
+      );
+      const now = await mockWorker(workspaceDir);
+      vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
+        { agentId: "main", storePath },
+      ]);
+      const sent = vi
+        .spyOn(sessionForkRun, "runSessionFork")
+        .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+      const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
+
+      await pass();
+      now.mockReturnValue(dueNow + 10_000);
+      await pass();
+      expect(sent).toHaveBeenCalledTimes(1);
+
+      promptCacheKeepWarmState.candidates.clear();
+      promptCacheKeepWarmState.recovered = false;
+      await pass();
+      await pass();
+      expect(sent).toHaveBeenCalledTimes(2);
+    });
+  });
+
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
   const inactiveRun = new InactiveAdmittedRunError();
   it.each([
@@ -1566,6 +1590,25 @@ describe("keep-warm eligibility", () => {
       heldBefore: true,
       slot: "ping",
     },
+    {
+      name: "a session below the idle summary size that holds its early summary",
+      promptTokens: 140_000,
+      heldBefore: true,
+      keepsHeld: true,
+      slot: "ping",
+    },
+    {
+      name: "a session whose early summary is still queued",
+      promptTokens: 140_000,
+      early: "queued",
+      slot: "ping",
+    },
+    {
+      name: "a session whose early summary is being written",
+      promptTokens: 140_000,
+      early: "sent",
+      slot: "none",
+    },
     // Its history fits whole, so no switch view reads the other model's summary: it retires and
     // this route takes its own summary slot.
     {
@@ -1618,14 +1661,20 @@ describe("keep-warm eligibility", () => {
       middleProvider: "anthropic",
       slot: "summary",
     },
-    // The request drops reasoning written before the switch back, so the history fits the byte
-    // limit and the idle summary stays eligible.
+    // The request drops another model's reasoning, so the history fits the byte limit and the
+    // idle summary stays eligible. The model's own reasoning is sent and counts.
     {
-      name: "a session that returned warm from another model, past its pre-switch reasoning",
+      name: "a session that returned warm from another model, without that model's reasoning",
       middleProvider: "anthropic",
       signedReasoning: 200_000,
       maxBytes: 100_000,
       slot: "summary",
+    },
+    {
+      name: "a session whose own reasoning exceeds the byte limit",
+      signedReasoning: 200_000,
+      maxBytes: 100_000,
+      slot: "ping",
     },
     // The same, when that answer lies before the bounded suffix the plan reads: the summary
     // refuses on the full source and the slot pings instead.
@@ -1672,6 +1721,7 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.candidates.clear();
       promptCacheKeepWarmState.providerBackoffUntil.clear();
       promptCacheKeepWarmState.held.clear();
+      promptCacheKeepWarmState.early.clear();
       const sessionKey =
         "historyLimit" in row
           ? "agent:main:telegram:group:slot-group"
@@ -1723,6 +1773,18 @@ describe("keep-warm eligibility", () => {
             { scope: "transcript", sessionKey, agentId: target.agentId, storePath },
             replyTs,
           );
+        }
+        const cancelEarly = vi.fn();
+        if ("early" in row) {
+          promptCacheKeepWarmState.early.set(key, {
+            route: { provider: "openai", model: "gpt-5.6" },
+            ...(row.early === "sent"
+              ? { sent: { throughEntryId: anchorEntryId, ended: Promise.resolve(), end: () => {} } }
+              : {}),
+            cancel: cancelEarly,
+            cancelIfReplaced: () => {},
+            done: Promise.resolve(false),
+          });
         }
         if ("heldBefore" in row || "heldOther" in row) {
           // The fallback's reply follows the turn the summary was held at.
@@ -1872,7 +1934,9 @@ describe("keep-warm eligibility", () => {
         mockForkPin();
         const maintenanceRequest = vi
           .spyOn(sessionMaintenance, "prepareSessionMaintenanceRequest")
-          .mockImplementation(async (request) => request as never);
+          .mockImplementation(async (request) =>
+            "persists" in row ? undefined : (request as never),
+          );
         const scheduled = vi
           .spyOn(sessionMaintenance, "scheduleSessionMaintenance")
           .mockImplementation(() => {});
@@ -2004,6 +2068,9 @@ describe("keep-warm eligibility", () => {
         );
         if ("late" in row) {
           expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+        }
+        if ("early" in row) {
+          expect(cancelEarly).toHaveBeenCalledTimes(row.early === "queued" ? 1 : 0);
         }
         if ("idleView" in row) {
           // The summary reads only the view, so it must not quote the request the view left out,
@@ -2150,7 +2217,7 @@ describe("keep-warm eligibility", () => {
         ) {
           if ("retryHit" in row) {
             expect(held?.expiresAt).toBe(
-              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 20_000 : 10_000) + 30 * 60_000,
+              replyTs + 28 * 60_000 + 1_000 + (row.retryHit ? 10_000 : 0) + 30 * 60_000,
             );
           }
           if ("cacheMiss" in row || "noUsage" in row) {
@@ -2172,14 +2239,14 @@ describe("keep-warm eligibility", () => {
           if ("append" in row) {
             expect(scheduled).not.toHaveBeenCalled();
           } else {
-            expect(scheduled).toHaveBeenCalledTimes(1);
+            expect(scheduled).toHaveBeenCalledTimes("persists" in row ? 0 : 1);
             expect(maintenanceRequest.mock.calls[0]?.[0]).toMatchObject({
               compactionPending: true,
               followupRun: { run: { provider: "openai", model: "gpt-5.6" } },
             });
           }
         } else if (!("pending" in row && row.pending === "alias") && !("heldOther" in row)) {
-          expect(held).toBeUndefined();
+          expect(held?.result.summary).toBe("keepsHeld" in row ? "held" : undefined);
           if (row.slot !== "summary") {
             expect(scheduled).not.toHaveBeenCalled();
           }
@@ -2299,7 +2366,9 @@ describe("keep-warm eligibility", () => {
           reads.mock.calls.filter(([, options]) => !options?.limits && !options?.forkRead),
         ).toEqual([]);
         if ("persists" in row) {
-          // The held summary is stored on the row, so a Gateway restart holds it again.
+          // Notes that could not be prepared stay due; the summary is stored once they settle.
+          expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined();
+          await settleIdleSummaryNotes(key, target);
           const stillHeld = expectDefined(promptCacheKeepWarmState.held.get(key, target), "held");
           const stored = await readSessionEntryReadOnlyInWorker(target);
           expect(stored?.idleSummary?.source.entryId).toBe(stillHeld.source.entryId);
@@ -2359,7 +2428,7 @@ describe("keep-warm eligibility", () => {
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
           );
           // With idle summaries turned off, a request retires a stored one instead of holding it.
-          await persistIdleSummary(stillHeld);
+          await persistIdleSummary(restored);
           expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeDefined();
           expect(
             restoreHeldIdleSummary({
@@ -2381,6 +2450,7 @@ describe("keep-warm eligibility", () => {
         }
         promptCacheKeepWarmState.candidates.clear();
         promptCacheKeepWarmState.held.clear();
+        promptCacheKeepWarmState.early.clear();
         promptCacheKeepWarmState.recovered = recovered;
         vi.restoreAllMocks();
       }
