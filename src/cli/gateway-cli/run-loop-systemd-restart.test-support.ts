@@ -13,8 +13,13 @@ export function registerSystemdRestartOnExitTests() {
     useSystemdService();
     await f.withRunningGateway(async ({ captureSignal, close, exited }) => {
       const closing = createDeferredCore();
-      close.mockImplementationOnce(() => closing.promise);
+      const entered = createDeferredCore();
+      close.mockImplementationOnce(() => {
+        entered.resolve();
+        return closing.promise;
+      });
       captureSignal("SIGUSR2")();
+      await entered.promise;
       expect(f.restartSystemdUserUnitOnCleanExit).not.toHaveBeenCalled();
       closing.resolve();
       await expect(exited).resolves.toBe(0);

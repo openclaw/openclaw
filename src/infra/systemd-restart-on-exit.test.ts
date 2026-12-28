@@ -22,6 +22,11 @@ const generated = {
   Restart: "always",
   RestartUSec: "5s",
   RestartPreventExitStatus: "78",
+  RestartSteps: "0",
+  RestartMode: "normal",
+  KillSignal: "15",
+  RestartKillSignal: "15",
+  SendSIGHUP: "no",
 };
 const reply = (properties: Record<string, string>) => ({
   status: 0,
@@ -43,15 +48,21 @@ function exit(code: number) {
 
 const restartCalls = () => spawnSync.mock.calls.filter(([, args]) => args.includes("try-restart"));
 
+const sigterm = () => process.listeners("SIGTERM");
+
 describe("restartSystemdUserUnitOnCleanExit", () => {
-  let sigtermListeners: number;
+  let sigtermListeners: ReturnType<typeof sigterm>;
   beforeEach(() => {
-    sigtermListeners = process.listenerCount("SIGTERM");
+    sigtermListeners = sigterm();
     readFileSync.mockReset().mockReturnValue(userCgroup(`${UNIT}/gateway`));
     spawnSync.mockReset().mockReturnValue(reply(generated));
   });
   afterEach(() => {
-    expect(process.listenerCount("SIGTERM")).toBe(sigtermListeners);
+    for (const listener of sigterm()) {
+      if (!sigtermListeners.includes(listener)) {
+        process.removeListener("SIGTERM", listener);
+      }
+    }
   });
 
   it("try-restarts its own user unit without waiting or replacing a pending stop", () => {
@@ -63,7 +74,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
           "--user",
           "--no-ask-password",
           "show",
-          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus",
+          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP",
           "--",
           UNIT,
         ],
@@ -78,14 +89,16 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     }
   });
 
-  it("keeps a SIGTERM listener only while systemctl runs", () => {
+  it("keeps handling SIGTERM from the restart job until the process is gone", () => {
     const during: number[] = [];
     spawnSync.mockImplementation(() => {
       during.push(process.listenerCount("SIGTERM"));
       return reply(generated);
     });
     exit(0);
-    expect(during).toEqual([sigtermListeners + 1, sigtermListeners + 1]);
+    const handled = sigtermListeners.length + 1;
+    expect(during).toEqual([handled, handled]);
+    expect(process.listenerCount("SIGTERM")).toBe(handled);
   });
 
   it("does nothing on a failed exit", () => {
@@ -110,12 +123,35 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     ["has its own longer delay", { RestartUSec: "20s" }],
     ["has an unreadable delay", { RestartUSec: "" }],
     ["prevents restart after success", { RestartPreventExitStatus: "78 0" }],
+    ["backs off in steps", { RestartSteps: "5" }],
+    ["restarts directly", { RestartMode: "direct" }],
+    ["stops with another signal", { KillSignal: "2" }],
+    ["restarts with SIGKILL", { RestartKillSignal: "9" }],
+    ["also sends SIGHUP", { SendSIGHUP: "yes" }],
   ])("leaves the unit alone when it %s", (_name, override) => {
     spawnSync.mockReturnValue(reply({ ...generated, ...override }));
     exit(0);
     expect(spawnSync).toHaveBeenCalledOnce();
     expect(restartCalls()).toHaveLength(0);
   });
+
+  it("accepts a manager too old to know stepped backoff or restart modes", () => {
+    const { RestartSteps: _steps, RestartMode: _mode, ...older } = generated;
+    spawnSync.mockReturnValue(reply(older));
+    exit(0);
+    expect(restartCalls()).toHaveLength(1);
+  });
+
+  it.each(["KillSignal", "RestartKillSignal", "SendSIGHUP"])(
+    "leaves the unit alone when %s is not reported",
+    (property) => {
+      spawnSync.mockReturnValue(
+        reply(Object.fromEntries(Object.entries(generated).filter(([key]) => key !== property))),
+      );
+      exit(0);
+      expect(restartCalls()).toHaveLength(0);
+    },
+  );
 
   it.each([
     ["refuses", { status: 1, stdout: "" }],

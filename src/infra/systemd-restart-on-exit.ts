@@ -7,6 +7,18 @@ import { parseSystemdCgroupUnit } from "./systemd-stop-timeout.js";
 
 const SYSTEMCTL_TIMEOUT_MS = 500;
 const GENERATED_RESTART_DELAY_MS = 5_000;
+const SIGTERM_NUMBER = "15";
+const UNIT_PROPERTIES = [
+  "MainPID",
+  "Restart",
+  "RestartUSec",
+  "RestartPreventExitStatus",
+  "RestartSteps",
+  "RestartMode",
+  "KillSignal",
+  "RestartKillSignal",
+  "SendSIGHUP",
+].join(",");
 
 function systemctlUser(args: string[]) {
   return spawnSync("systemctl", ["--user", "--no-ask-password", ...args], {
@@ -22,12 +34,7 @@ function restartOwnSystemdUserUnit(): void {
   if (!cgroupUnit || scope !== "user") {
     return;
   }
-  const show = systemctlUser([
-    "show",
-    "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus",
-    "--",
-    cgroupUnit,
-  ]);
+  const show = systemctlUser(["show", `--property=${UNIT_PROPERTIES}`, "--", cgroupUnit]);
   if (show.status !== 0) {
     return;
   }
@@ -36,7 +43,12 @@ function restartOwnSystemdUserUnit(): void {
     unit.mainpid !== String(process.pid) ||
     unit.restart !== "always" ||
     parseSystemdTimeSpanMs(unit.restartusec ?? "") !== GENERATED_RESTART_DELAY_MS ||
-    unit.restartpreventexitstatus?.split(/\s+/u).includes("0")
+    unit.restartpreventexitstatus?.split(/\s+/u).includes("0") ||
+    (unit.restartsteps ?? "0") !== "0" ||
+    (unit.restartmode ?? "normal") !== "normal" ||
+    unit.killsignal !== SIGTERM_NUMBER ||
+    unit.restartkillsignal !== SIGTERM_NUMBER ||
+    unit.sendsighup !== "no"
   ) {
     return;
   }
@@ -48,13 +60,9 @@ export function restartSystemdUserUnitOnCleanExit(): void {
     if (code !== 0) {
       return;
     }
-    const keepExiting = () => {};
-    process.on("SIGTERM", keepExiting);
+    process.on("SIGTERM", () => {});
     try {
       restartOwnSystemdUserUnit();
-    } catch {
-    } finally {
-      process.removeListener("SIGTERM", keepExiting);
-    }
+    } catch {}
   });
 }
