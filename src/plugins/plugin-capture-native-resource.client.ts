@@ -12,6 +12,7 @@ import { nativePortIsOpen } from "../infra/worker-native-port.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   PLUGIN_CAPTURE_RESOURCE_PORT,
+  type PluginCaptureResourceInput,
   type PluginCaptureResourceCommand,
   type PluginCaptureResourceReply,
   type PluginCaptureResourceRoot,
@@ -24,6 +25,24 @@ import type {
 } from "./plugin-native-root.types.js";
 import type { PluginRecoveryCaptureInput } from "./plugin-recovery-source-copy.js";
 import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads.js";
+
+export async function confirmPluginCapturesRetired(directory: string): Promise<void> {
+  const [{ assertPluginCapturesRetiredInDirectory }, { checkExistingDefaultBrokerResource }] =
+    await Promise.all([
+      import("./plugin-source-capture-directory.js"),
+      import("../infra/worker-native-lifecycle.js"),
+    ]);
+  assertPluginCapturesRetiredInDirectory(directory);
+  // The broker owns its own staging tokens and loaded-addon paths. Its survival
+  // only matters when a retained capture overlaps the directory being removed.
+  await checkExistingDefaultBrokerResource(
+    resolveRuntimeProcessEntrypointUrl("pluginCaptureNativeResource"),
+    {
+      role: "check-retirement",
+      directory,
+    } satisfies PluginCaptureResourceInput,
+  );
+}
 
 export function createPluginCaptureResourceClient(
   port: MessagePort,

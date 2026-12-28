@@ -9,7 +9,10 @@ import {
   getCliPluginInvocationResources,
   withCliProcessScope,
 } from "../cli/runtime-cleanup-scope.js";
-import { closeCliInvocationResources } from "../cli/runtime-cleanup.js";
+import {
+  closeCliInvocationResources,
+  parseCliCommandWithRegistrations,
+} from "../cli/runtime-cleanup.js";
 import * as exitBarrier from "../cli/signal-exit-barrier.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import * as signalBridge from "../infra/process-signal-bridge.js";
@@ -20,18 +23,30 @@ import { defaultRuntime, ExitError } from "../runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { settlesWithin } from "../shared/settle-within.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { prepareAgentExecCommand } from "./agent-exec.js";
+import { createTestRuntime } from "./test-runtime-config-helpers.js";
 
 const agent = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 // mock-isolation: Replace external inference while the command, plugin capture, SQLite and broker run normally.
 vi.mock("./agent.js", () => ({ agentCommand: agent }));
 
-it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-interrupt"] as const)(
+it.each([
+  "release",
+  "failed-retirement",
+  "replaced-root",
+  "stalled",
+  "stalled-interrupt",
+  "external-sibling",
+  "inside-sibling",
+] as const)(
   "keeps the temporary agent state under CLI custody through %s",
   async (mode) => {
     await withOpenClawTestState({ label: "agent-exec-broker", applyEnv: true }, async (state) => {
       const stalled = mode === "stalled" || mode === "stalled-interrupt";
+      const sibling = mode === "external-sibling" || mode === "inside-sibling";
+      let siblingJournal: string | undefined;
+      let releaseSibling: (() => Promise<void>) | undefined;
       const unblock = createDeferredCore();
-      const closing = createDeferredCore();
       const exitGates = vi.spyOn(exitBarrier, "registerSignalExitGate");
       let ownerFinished: Promise<void> | undefined;
       const createSignalBridge = signalBridge.createProcessSignalBridge;
@@ -118,6 +133,31 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         const journal = path.join(generation, "owner.sqlite-journal");
         expect((await fs.lstat(journal)).isFile()).toBe(true);
         expect(await native.retireIdleBroker()).toBe(false);
+        if (sibling) {
+          const siblingState =
+            mode === "inside-sibling" ? path.join(root, "nested-state") : state.stateDir;
+          const independent = await createPluginCaptureOwner(native);
+          let allocated = false;
+          releaseSibling = async () => {
+            await settleWithCleanup(
+              allocated ? independent.releaseSource(1) : Promise.resolve(),
+              () => independent.close(),
+              "Sibling capture failed to retire",
+            );
+            await native.retireIdleBroker();
+          };
+          const held = await independent.createSource(
+            1,
+            { stateDir: siblingState, placement: "state" },
+            "openclaw-model-catalog-",
+          );
+          allocated = true;
+          siblingJournal = path.join(
+            path.dirname(path.dirname(held.directory)),
+            "owner.sqlite-journal",
+          );
+          expect((await fs.lstat(siblingJournal)).isFile()).toBe(true);
+        }
         return {
           payloads: [{ text: "complete" }],
           meta: { finalAssistantVisibleText: "complete" },
@@ -129,16 +169,14 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         const completion = withCliProcessScope(() =>
           withCliPluginInvocation(false, async (cleanup) => {
             ownerFinished = exitGates.mock.calls.at(-1)?.[0];
-            const resources = cleanup!.pluginResources!;
             try {
-              await resources.run(() =>
+              await parseCliCommandWithRegistrations(cleanup, () =>
                 program.parseAsync(
                   ["agent", "exec", "inspect", "--isolated", "--json", "--cwd", state.workspaceDir],
                   { from: "user" },
                 ),
               );
             } finally {
-              closing.resolve();
               await closeCliInvocationResources(cleanup, true);
             }
           }),
@@ -177,7 +215,7 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
               expect(await settlesWithin(ownerFinished, 10_000)).toBe(true);
             }
           }
-        } else if (mode === "release") {
+        } else if (mode === "release" || mode === "external-sibling") {
           await completion;
         } else {
           await expect(completion).rejects.toBeInstanceOf(ExitError);
@@ -185,18 +223,25 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         expect(agent).toHaveBeenCalledOnce();
         expect(journalAtRelease).toBe(true);
         expect(generationGone).toBe(true);
-        if (!stalled) {
+        if (sibling) {
+          expect((await fs.lstat(siblingJournal!)).isFile()).toBe(true);
+          expect(admittedBroker?.connected).toBe(true);
+        } else if (!stalled) {
           expect(joinedAtOutput).toBe(true);
         }
         expect(root).toBeDefined();
-        if (mode === "release") {
+        if (mode === "release" || mode === "external-sibling") {
           await expect(fs.stat(root!)).rejects.toMatchObject({ code: "ENOENT" });
         } else if (mode === "replaced-root") {
           expect(await fs.readFile(path.join(root!, "sentinel"), "utf8")).toBe("replacement");
           expect((await fs.stat(original)).isDirectory()).toBe(true);
         } else {
           expect((await fs.stat(root!)).isDirectory()).toBe(true);
-          if (!stalled) {
+          if (mode === "inside-sibling") {
+            expect(stderr).toHaveBeenCalledWith(
+              expect.stringContaining("A plugin capture still owns files"),
+            );
+          } else if (!stalled) {
             expect(stderr).toHaveBeenCalledWith(
               expect.stringContaining("CLI resource failed to retire"),
             );
@@ -204,6 +249,7 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         }
       } finally {
         unblock.resolve();
+        await releaseSibling?.();
         exitGates.mockRestore();
         signals.mockRestore();
         if (stalled) {
@@ -228,3 +274,27 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
   },
   60_000,
 );
+
+it("completes embedded execution when its allocated state has already been removed", async () => {
+  await withOpenClawTestState({ label: "agent-exec-absent", applyEnv: true }, async (state) => {
+    let allocated: string | undefined;
+    agent.mockImplementationOnce(async () => {
+      allocated = process.env.OPENCLAW_STATE_DIR;
+      return { payloads: [{ text: "complete" }], meta: { finalAssistantVisibleText: "complete" } };
+    });
+    try {
+      const complete = await prepareAgentExecCommand(
+        "inspect",
+        { isolated: true, cwd: state.workspaceDir, json: true },
+        createTestRuntime(),
+      );
+      expect(allocated).toBeDefined();
+      expect(allocated).not.toBe(state.stateDir);
+      await fs.rm(allocated!, { recursive: true });
+      expect(await complete()).toMatchObject({ exitCode: 0, envelope: { ok: true } });
+      await expect(fs.lstat(allocated!)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      agent.mockReset();
+    }
+  });
+});

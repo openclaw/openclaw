@@ -24,6 +24,8 @@ import {
   withGatewayStartupSignalOwner,
 } from "./signal-exit-barrier.js";
 
+export type JoinCliCommandResources = (confirm?: () => Promise<void>) => Promise<void>;
+
 export type CliHarnessCleanup = {
   scheduler: GatewayScheduler;
   harnesses: Map<AgentHarnessImplementation, () => Promise<void>>;
@@ -34,7 +36,7 @@ export type CliHarnessCleanup = {
   closePreparedModelRuntime?: () => Promise<void>;
   pluginResources?: CliPluginInvocationResources;
   releaseManagedProxy?: () => Promise<void>;
-  finishCommand?: (join: () => Promise<void>) => Promise<void>;
+  finishCommand?: (join: JoinCliCommandResources) => Promise<void>;
   closeInvocation?: () => Promise<void>;
   retirementFailure?: Error;
 };
@@ -154,7 +156,7 @@ export async function withCliCommandCleanup<T>(
             recordCliDisposerFailure("command", error);
             throw error;
           } finally {
-            const retire = async () => {
+            const retire = async (confirm?: () => Promise<void>) => {
               try {
                 await cleanup.closeInvocation?.();
               } finally {
@@ -176,18 +178,19 @@ export async function withCliCommandCleanup<T>(
                 if (cleanup.retirementFailure) {
                   throw cleanup.retirementFailure;
                 }
-                const { confirmDefaultNativeBrokerRetired } =
-                  await import("../infra/worker-native-lifecycle.js");
-                await confirmDefaultNativeBrokerRetired();
+                await confirm?.();
               }
             };
-            retirement = Promise.resolve().then(retire);
             if (cleanup.finishCommand) {
-              const owned = retirement;
-              void owned.catch(() => {});
-              await cleanup.finishCommand(() => owned);
+              try {
+                await cleanup.finishCommand((confirm) => (retirement ??= retire(confirm)));
+              } finally {
+                if (!retirement) {
+                  await (retirement = retire());
+                }
+              }
             } else {
-              await retirement;
+              await (retirement = retire());
             }
           }
         }),

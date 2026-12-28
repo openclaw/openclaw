@@ -128,8 +128,26 @@ export async function closeCliInvocationResources(
   };
   if (cleanup?.finishCommand) {
     // The command deadline must cover this owner join, including scheduled or registered work.
-    cleanup.closeInvocation = close;
+    cleanup.closeInvocation = async () => {
+      try {
+        await cleanup.pluginResources?.waitForRegistrations();
+      } finally {
+        await close();
+      }
+    };
   } else {
     await close();
+  }
+}
+
+export async function parseCliCommandWithRegistrations(
+  cleanup: CliHarnessCleanup | undefined,
+  parse: () => Promise<unknown>,
+): Promise<void> {
+  const resources = cleanup?.pluginResources;
+  await (resources ? resources.run(parse) : parse());
+  // A deferred command joins these registrations under its cleanup deadline.
+  if (!cleanup?.finishCommand) {
+    await resources?.waitForRegistrations();
   }
 }

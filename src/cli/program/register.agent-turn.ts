@@ -6,6 +6,7 @@ import { THINKING_LEVELS_HELP } from "../../auto-reply/thinking.shared.js";
 import { inheritOptionFromParent } from "../command-options.js";
 import { measureCliCommandStartup } from "../command-startup-timing.js";
 import { formatHelpExamples } from "../help-format.js";
+import type { JoinCliCommandResources } from "../runtime-cleanup-scope.js";
 import { collectOption } from "./helpers.js";
 
 export function registerAgentTurnCommand(
@@ -189,7 +190,7 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
       ]);
       await runCommandWithRuntime(defaultRuntime, async () => {
         const complete = await prepareAgentExecCommand(message, execOpts, defaultRuntime);
-        const publish = async (joinCliResources?: () => Promise<void>) => {
+        const publish = async (joinCliResources?: JoinCliCommandResources) => {
           const result = await complete(joinCliResources);
           if (result.exitCode !== 0) {
             defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });

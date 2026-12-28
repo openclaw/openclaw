@@ -99,7 +99,11 @@ import type {
   ReachableGateway,
 } from "./run-main.gateway-types.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
-import { closeCliInvocationResources, runCliDisposer } from "./runtime-cleanup.js";
+import {
+  closeCliInvocationResources,
+  parseCliCommandWithRegistrations,
+  runCliDisposer,
+} from "./runtime-cleanup.js";
 import { exitAfterSignalExitBarriers, registerSignalExitBarrier } from "./signal-exit-barrier.js";
 import {
   configureCliStartupDiagnostics,
@@ -1255,8 +1259,7 @@ async function runCliWithPreparedOutputMode(
           startupTrace.measure("parse", () => program.parseAsync(parseArgv), {
             timeline: false,
           });
-        await (resources ? resources.run(parse) : parse());
-        await resources?.waitForRegistrations();
+        await parseCliCommandWithRegistrations(options.harnessCleanup, parse);
         completedHelpOrVersion = isHelpOrVersionInvocation;
       } catch (error) {
         if (!isCommanderParseExit(error)) {

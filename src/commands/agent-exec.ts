@@ -13,6 +13,8 @@ import {
   runOwnedAgentCleanup,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
+import type { JoinCliCommandResources } from "../cli/runtime-cleanup-scope.js";
+import { ignoreMissingPath } from "../infra/errno.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import {
   getInstallationTarget,
@@ -96,7 +98,7 @@ export async function prepareAgentExecCommand(
   positionalMessage: string | undefined,
   opts: AgentExecCliOptions,
   runtime: RuntimeEnv,
-): Promise<(joinCliResources?: () => Promise<void>) => Promise<AgentExecCommandResult>> {
+): Promise<(joinCliResources?: JoinCliCommandResources) => Promise<AgentExecCommandResult>> {
   const sessionId = randomUUID();
   const abortController = new AbortController();
   const signal = abortController.signal;
@@ -112,6 +114,7 @@ export async function prepareAgentExecCommand(
   let commandResult: AgentExecCommandResult;
   const runtimeCleanup = createAgentCleanupScope();
   let temporaryStateDir: string | undefined;
+  let physicalTemporaryStateDir: string | undefined;
   let temporaryIdentity: BigIntStats | undefined;
   let restoreEnvironment: (() => void) | undefined;
   let restoreConfigEnvironment: (() => void) | undefined;
@@ -140,6 +143,7 @@ export async function prepareAgentExecCommand(
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
     if (temporaryStateDir) {
       temporaryIdentity = await fs.lstat(temporaryStateDir, { bigint: true });
+      physicalTemporaryStateDir = await fs.realpath(temporaryStateDir);
     }
     configIo = await import("../config/io.js");
     const previousRuntimeConfigSnapshot = configIo.getRuntimeConfigSnapshot();
@@ -420,7 +424,14 @@ export async function prepareAgentExecCommand(
             oneShotCliRun: true,
             settlement: "required",
             step: "CLI capture retirement",
-            cleanup: joinCliResources,
+            cleanup: () =>
+              joinCliResources(async () => {
+                if (physicalTemporaryStateDir) {
+                  const { confirmPluginCapturesRetired } =
+                    await import("../plugins/plugin-capture-native-resource.client.js");
+                  await confirmPluginCapturesRetired(physicalTemporaryStateDir);
+                }
+              }),
             log: createSubsystemLogger("agent/exec"),
           }),
         );
@@ -430,21 +441,26 @@ export async function prepareAgentExecCommand(
     }
     if (temporaryStateDir && !cleanupError) {
       try {
-        const current = await fs.lstat(temporaryStateDir, { bigint: true });
+        const current = await fs
+          .lstat(temporaryStateDir, { bigint: true })
+          .catch(ignoreMissingPath);
         if (
-          !temporaryIdentity?.isDirectory() ||
-          !current.isDirectory() ||
-          current.ino === 0n ||
-          (process.platform === "win32" && current.dev === 0n) ||
-          temporaryIdentity.dev !== current.dev ||
-          temporaryIdentity.ino !== current.ino ||
-          temporaryIdentity.birthtimeNs !== current.birthtimeNs
+          current &&
+          (!temporaryIdentity?.isDirectory() ||
+            !current.isDirectory() ||
+            current.ino === 0n ||
+            (process.platform === "win32" && current.dev === 0n) ||
+            temporaryIdentity.dev !== current.dev ||
+            temporaryIdentity.ino !== current.ino ||
+            temporaryIdentity.birthtimeNs !== current.birthtimeNs)
         ) {
           throw new Error(
-            "Cannot remove agent execution state because the temporary path no longer identifies the allocated directory.",
+            "The temporary agent state path no longer identifies the allocated directory. Inspect the new directory before retrying the command.",
           );
         }
-        await fs.rm(temporaryStateDir, { recursive: true, force: true });
+        if (current) {
+          await fs.rm(temporaryStateDir, { recursive: true, force: true });
+        }
       } catch (error) {
         cleanupError ??= error;
       }
