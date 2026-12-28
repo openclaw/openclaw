@@ -518,17 +518,19 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       return undefined;
     }
     const readOnlyMounts = this.readOnlyMounts();
-    if (
-      readOnlyMounts.some(
-        (mount) =>
-          normalizeMirrorContainerPath(mount.containerPath) === currentRoot.remote &&
-          path.resolve(mount.hostPath) === path.resolve(currentRoot.value.hostRoot),
-      )
-    ) {
-      return undefined;
-    }
+    const isDirectToolMount = readOnlyMounts.some(
+      (mount) =>
+        normalizeMirrorContainerPath(mount.containerPath) === currentRoot.remote &&
+        path.resolve(mount.hostPath) === path.resolve(currentRoot.value.hostRoot),
+    );
     const publishedRoot = this.mirrorPublicationRootFor(containerPath);
     if (!publishedRoot?.hostBacked) {
+      return undefined;
+    }
+    if (
+      isDirectToolMount &&
+      !isPathInside(publishedRoot.hostRoot, path.resolve(currentRoot.value.hostRoot))
+    ) {
       return undefined;
     }
     return {

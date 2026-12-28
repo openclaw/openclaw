@@ -792,6 +792,28 @@ it("includes published materialized skills in mirror copy listings over workspac
   );
 });
 
+it("keeps publisher exclusions for materialized skills tool mounts inside the published root", async () => {
+  const skillsWorkspaceDir = local("materialized");
+  await seedLocal("materialized/skills/hooks/check.txt", "# nested hooks");
+  await seedLocal("materialized/skills/demo/SKILL.md", "# demo");
+  bridge = createBridge({ skillsWorkspaceDir, workspaceAccess: "rw" });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw/sandbox-skills/skills",
+      expectedPolicyPath: "/sandbox/.openclaw/sandbox-skills/skills",
+    }),
+  ).resolves.toEqual([
+    { name: "demo", isDirectory: true, isFile: false },
+    { name: "hooks", isDirectory: true, isFile: false },
+  ]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw/sandbox-skills/skills/hooks",
+      expectedPolicyPath: "/sandbox/.openclaw/sandbox-skills/skills/hooks",
+    }),
+  ).resolves.toEqual([{ name: "check.txt", isDirectory: false, isFile: true }]);
+});
+
 it("treats an absent materialized skills source as an empty published mirror root", async () => {
   const skillsWorkspaceDir = local("missing-materialized");
   await seedLocal(".openclaw/sandbox-skills/skills/demo/SKILL.md", "# shadow skills");

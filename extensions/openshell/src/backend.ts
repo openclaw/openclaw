@@ -932,7 +932,6 @@ class OpenShellSandboxBackendImpl {
       this.params.createParams.cfg.workspaceAccess !== "rw" ||
       !this.params.createParams.skillsWorkspaceDir
     ) {
-      this.skillsWorkspaceUploaded = false;
       return await run(undefined);
     }
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
@@ -950,10 +949,14 @@ class OpenShellSandboxBackendImpl {
     const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
     const clear = () =>
       this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
-    const uploaded = stats?.isDirectory() === true && !stats.isSymbolicLink();
-    this.skillsWorkspaceUploaded = uploaded;
-    if (!uploaded) {
-      return await run({ publish: clear });
+    if (!stats?.isDirectory() || stats.isSymbolicLink()) {
+      await run({
+        publish: async () => {
+          await clear();
+          this.skillsWorkspaceUploaded = false;
+        },
+      });
+      return;
     }
     await this.withStagedUpload(
       this.params.createParams.skillsWorkspaceDir,
@@ -963,7 +966,9 @@ class OpenShellSandboxBackendImpl {
         run({
           publish: async () => {
             await clear();
+            this.skillsWorkspaceUploaded = false;
             await plan.publish();
+            this.skillsWorkspaceUploaded = true;
           },
         }),
     );

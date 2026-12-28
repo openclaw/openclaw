@@ -698,3 +698,84 @@ it("serializes initial seed publication across handles without serializing later
     }
   }
 });
+
+it("keeps the last settled skills publication through failed staging and upload", async () => {
+  const workspaceDir = await createWorkspace();
+  const skillsWorkspaceDir = await createWorkspace("skills-state");
+  await fs.rm(skillsWorkspaceDir, { recursive: true });
+  const backend = await createBackend("agent:skills-state-publication", workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(
+    backend.createFsBridge?.({ sandbox }),
+    "skills publication state bridge",
+  );
+  const admission = expectDefined(bridge.copySourceAdmission, "copy source admission");
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+
+  await withExec(backend);
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([]);
+
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Demo\n" });
+  const originalReaddir = fs.readdir.bind(fs);
+  const readdirSpy = vi.spyOn(fs, "readdir").mockImplementation((async (
+    directory: Parameters<typeof fs.readdir>[0],
+    options?: Parameters<typeof fs.readdir>[1],
+  ) => {
+    if (
+      String(directory).includes("openclaw-openshell-upload-") &&
+      String(directory).includes("sandbox-skills")
+    ) {
+      throw new Error("skills stage failed");
+    }
+    return options === undefined
+      ? await originalReaddir(directory)
+      : await originalReaddir(directory, options);
+  }) as typeof fs.readdir);
+  try {
+    await expect(prepare(backend)).rejects.toThrow("skills stage failed");
+  } finally {
+    readdirSpy.mockRestore();
+  }
+  await expect(
+    admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+  ).resolves.toEqual([]);
+
+  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
+  let failSkillsUpload = true;
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (failSkillsUpload && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
+      throw new Error("skills upload failed");
+    }
+    return cliResult();
+  });
+  try {
+    await expect(prepare(backend)).rejects.toThrow("skills upload failed");
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([]);
+    failSkillsUpload = false;
+    await withExec(backend);
+    await expect(
+      admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+  } finally {
+    cliMocks.runOpenShellCli.mockImplementation(
+      defaultCliImplementation ?? (async () => cliResult()),
+    );
+  }
+});
