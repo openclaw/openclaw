@@ -488,6 +488,6 @@ describe("origin warnings", () => {
     const qqbot = { appId: "app-1", allowFrom: ["openclaw:approval-disabled"] };
     const [text] = await collectWarnings({ commands: { allowFrom }, channels: { qqbot } });
     expect(text).toContain("channels.qqbot.allowFrom names no one");
-    expect(text?.includes("List them in commands.allowFrom.qqbot too")).toBe(limited);
+    expect(text?.includes("Doctor removes them again if commands.allowFrom")).toBe(limited);
   });
 });

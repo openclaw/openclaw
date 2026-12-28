@@ -315,7 +315,7 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     const [first, second] = normalizeLegacyAllowFrom(entry.allowFrom);
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
     if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
-      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` List them in commands.allowFrom.qqbot too, or Doctor removes them again. If you have to create that list, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
   }
