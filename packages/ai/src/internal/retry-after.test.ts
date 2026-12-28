@@ -169,6 +169,11 @@ describe("provider error retry authority", () => {
     cycle.body = cycle;
     expect(delay(Object.defineProperty(cycle, "error", { get }))).toBe(2);
     expect(delay({ attempts: [{ details: { details } }, {}] })).toBe(2);
+    const nested = { details: [{ error: { details } }] };
+    expect(delay(nested)).toBe(12);
+    expect(delay({ details: [{ received: nested }] })).toBe(2);
+    expect(delay({ attempts: [nested, {}] })).toBe(2);
+    expect(delay({ attempts: [{}, nested] })).toBe(12);
     expect(delay({ attempts: [{}, { details: { error: { details } } }] })).toBe(12);
     expect(delay({ body: { details: [{ "@type": "other", retryDelay: "12s" }] } })).toBe(2);
     expect(get).not.toHaveBeenCalled();

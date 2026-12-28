@@ -313,7 +313,8 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
 }
 
 // Only traverse the bounded SDK snapshot. Revisiting the raw provider
-// object here would spend its descriptor budget twice.
+// object here would spend its descriptor budget twice. Match the snapshot's
+// 64-node limit so a list of details cannot crowd out its nested diagnostic.
 function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
   const seen = new Set<object>();
   let floor: number | undefined;
@@ -323,7 +324,7 @@ function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       typeof value !== "object" ||
       Array.isArray(value) ||
       seen.has(value) ||
-      seen.size >= 16
+      seen.size >= 64
     ) {
       return;
     }
@@ -334,7 +335,14 @@ function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       visit(ownDataValue(attempts, String(attempts.length - 1)));
     }
     for (const key of ["error", "body", "errorBody", "detail", "details"]) {
-      visit(ownDataValue(value, key));
+      const child = ownDataValue(value, key);
+      if (key === "details" && Array.isArray(child)) {
+        for (let i = 0; i < Math.min(child.length, MAX_GOOGLE_ERROR_DETAILS); i++) {
+          visit(ownDataValue(child, String(i)));
+        }
+      } else {
+        visit(child);
+      }
     }
   }
   visit(snapshot);

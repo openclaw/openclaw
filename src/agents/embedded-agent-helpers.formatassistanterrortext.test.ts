@@ -1257,6 +1257,22 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("carries the provider wait from a detail list through a clipped preview", () => {
+    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
+    const projected = projectProviderError({
+      status: 429,
+      message: "Too many requests",
+      headers: { "retry-after": "2" },
+      body: { details: [{ error: { details: [info] } }], padding: "x".repeat(800) },
+    });
+    expect(projected.errorBody).toContain("[truncated]");
+    expect(projected.retryAfterMs).toBe(75000);
+    for (const copy of [projected, structuredClone(projected)]) {
+      const assistant = makeAssistantMessageFixture(copy);
+      expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(75000);
+    }
+  });
+
   it("projects a nested RetryInfo before clipping the body preview", () => {
     const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
     const projected = projectProviderError({

@@ -180,8 +180,6 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
 }
 
 function diagnosticRetryDelaySeconds(value: unknown) {
-  // A clipped fragment cannot distinguish RetryInfo from a rejected input.
-  // The SDK already projected the delay from the complete response.
   if (typeof value === "string" && stripRetryTiming(value).endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
     return undefined;
   }
