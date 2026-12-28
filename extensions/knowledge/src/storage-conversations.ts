@@ -74,6 +74,7 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
     last: pages[0],
     locate(key: string) {
       let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
+      let skippedAt = -Infinity;
       for (const page of pages) {
         const positions = page.byKey.get(key) ?? [];
         const colon = page.byKey.get(key + ":");
@@ -81,7 +82,7 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
         if (!positions.length && !colon && !period) {
           continue;
         }
-        const cursor = checkpointCursor(
+        const parsed = checkpointCursor(
           page.lines,
           key,
           colon || period
@@ -90,16 +91,23 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
               )
             : positions,
         );
-        if (
-          cursor &&
-          (!match ||
-            cursor.through > match.cursor.through ||
-            (cursor.through === match.cursor.through &&
-              cursor.requestId &&
-              !match.cursor.requestId))
-        ) {
-          match = { page, cursor };
+        skippedAt = Math.max(skippedAt, parsed.skippedAt);
+        const { cursor } = parsed;
+        if (!cursor) {
+          continue;
         }
+        if (!match || cursor.through > match.cursor.through) {
+          match = { page, cursor };
+        } else if (cursor.through === match.cursor.through) {
+          const winner = cursor.requestId && !match.cursor.requestId ? { page, cursor } : match;
+          match = {
+            page: winner.page,
+            cursor: mergeCursorActivity(winner.cursor, match.cursor, cursor),
+          };
+        }
+      }
+      if (skippedAt > (match?.cursor.through ?? -Infinity)) {
+        throw ambiguousCheckpoint(key);
       }
       return match;
     },
@@ -113,22 +121,29 @@ type ConversationCursor = {
   rows: number[];
 };
 const checkpointStamp =
-  /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)|\d{13})\b/giu;
+  /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?|\d{13})\b/giu;
 
-function checkpointCursor(
-  lines: string[],
-  key: string,
-  positions: number[],
-): ConversationCursor | undefined {
+function ambiguousCheckpoint(key: string) {
+  return new Error(
+    "The saved checkpoint for " +
+      key +
+      " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
+  );
+}
+
+function mergeCursorActivity(
+  winner: ConversationCursor,
+  a: ConversationCursor,
+  b: ConversationCursor,
+): ConversationCursor {
+  const listedAt = Math.max(a.listedAt ?? -Infinity, b.listedAt ?? -Infinity);
+  return Number.isFinite(listedAt) ? { ...winner, listedAt } : winner;
+}
+
+function checkpointCursor(lines: string[], key: string, positions: number[]) {
   let cursor: ConversationCursor | undefined;
   let mentioned = false;
   let skippedAt = -Infinity;
-  const ambiguous = () =>
-    new Error(
-      "The saved checkpoint for " +
-        key +
-        " is ambiguous. Preserve its last learned time and put that key and its ISO timestamp on one row before continuing.",
-    );
   for (const index of positions) {
     const line = lines[index]!;
     if (!line.includes(key)) {
@@ -182,33 +197,41 @@ function checkpointCursor(
         continue;
       }
       const stamps = new Set(
-        dates.map((date) => (/^\d+$/u.test(date) ? Number(date) : Date.parse(date))),
+        dates.map((date) =>
+          /^\d+$/u.test(date)
+            ? Number(date)
+            : /(?:Z|[+-]\d{2}:?\d{2}| UTC)$/iu.test(date)
+              ? Date.parse(date)
+              : Number.NaN,
+        ),
       );
       if (unlearned) {
-        mentioned = true;
+        if (![...stamps].every(Number.isFinite)) {
+          throw ambiguousCheckpoint(key);
+        }
         skippedAt = Math.max(skippedAt, ...stamps);
         continue;
       }
       const [through] = stamps;
       if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
-        throw ambiguous();
+        throw ambiguousCheckpoint(key);
       }
       entry = { through, rows };
     }
     if (cursor && cursor.through !== entry.through) {
-      throw ambiguous();
+      throw ambiguousCheckpoint(key);
     }
     if (cursor) {
       const rows = [...cursor.rows, ...entry.rows];
-      cursor = { ...(entry.requestId ? entry : cursor), rows };
+      cursor = { ...mergeCursorActivity(entry.requestId ? entry : cursor, cursor, entry), rows };
     } else {
       cursor = entry;
     }
   }
-  if (cursor ? !(cursor.through >= skippedAt) : mentioned) {
-    throw ambiguous();
+  if (!cursor && mentioned) {
+    throw ambiguousCheckpoint(key);
   }
-  return cursor;
+  return { cursor, skippedAt };
 }
 
 function publishedWindow(
@@ -415,7 +438,8 @@ export class StorageConversations extends StorageIngestion {
       cursor &&
       (cursor.through > input.through ||
         (cursor.through === input.through &&
-          (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
+          (cursor.requestId !== requestId ||
+            (cursor.listedAt ?? -Infinity) >= (listedAt ?? -Infinity))))
     ) {
       return published;
     }

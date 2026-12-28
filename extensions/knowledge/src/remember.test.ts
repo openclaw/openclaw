@@ -431,55 +431,157 @@ it("keeps a legacy cursor when a continuation marks the same session skipped", a
   ).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
 });
 
-it.each([
-  ["a time and a skip note", ["- {key} — {time} (1 tool message skipped)"]],
-  [
-    "a skip note and the time on the next line",
-    ["- {key} — 1 tool message skipped\n  through: {time}"],
-  ],
-  ["a time and a skip note about another chat", ["- {key} — {time} ({other} skipped)"]],
-  [
-    "a skip note about another chat, then the time",
-    ["- {key} — {other} skipped\n  through: {time}"],
-  ],
-  ["a skip note naming another chat", ["- {key} — skipped, continued in {other}"]],
-  ["a later timed skip note after a valid row", ["- {key} — {old}\n- {key} — {time} (skipped)"]],
-  ["a later timed skip note before a valid row", ["- {key} — {time} (skipped)\n- {key} — {old}"]],
-  [
-    "a valid row and a later skip note with its time on the next line",
-    ["- {key} — {old}\n- {key} — skipped\n  through: {time}"],
-  ],
-  [
-    "a valid row and a timed skip note in Part 2",
-    ["- {key} — {old}", "- {key} — {time} ({other} skipped)"],
-  ],
-])("refuses an uncertain checkpoint instead of relearning the chat: %s", async (_name, notes) => {
+it("refuses uncertain legacy checkpoints instead of relearning the chats", async () => {
+  const cases = [
+    ["a time and a skip note", ["- {key} — {time} (1 tool message skipped)"]],
+    [
+      "a skip note and the time on the next line",
+      ["- {key} — 1 tool message skipped\n  through: {time}"],
+    ],
+    ["a time and a skip note about another chat", ["- {key} — {time} ({other} skipped)"]],
+    [
+      "a skip note about another chat, then the time",
+      ["- {key} — {other} skipped\n  through: {time}"],
+    ],
+    ["a skip note naming another chat", ["- {key} — skipped, continued in {other}"]],
+    ["a later timed skip note after a valid row", ["- {key} — {old}\n- {key} — {time} (skipped)"]],
+    ["a later timed skip note before a valid row", ["- {key} — {time} (skipped)\n- {key} — {old}"]],
+    [
+      "a valid row and a later skip note with its time on the next line",
+      ["- {key} — {old}\n- {key} — skipped\n  through: {time}"],
+    ],
+    ["a skip timestamp without a zone", ["- {key} — 2027-01-15 08:00:00 (skipped)"]],
+    ["an adjacent timestamp without a zone", ["- {key} — skipped\n  through: 2027-01-15T08:00:00"]],
+  ] as const;
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const through = 1_800_000_000_000;
+  const stamp = new Date(through).toISOString();
+  const old = new Date(through - 60_000).toISOString();
+  const sources = cases.map((_, n) => ({
+    sessionKey: "agent:main:legacy-" + n,
+    updatedAt: through,
+  }));
+  const root = cases.map(([, [body]], n) =>
+    body!
+      .replaceAll("{key}", sources[n]!.sessionKey)
+      .replaceAll("{other}", "agent:main:other-" + n)
+      .replaceAll("{old}", old)
+      .replaceAll("{time}", stamp),
+  );
+  const split = { sessionKey: "agent:main:legacy-split", updatedAt: through };
+  root.push(`- ${split.sessionKey} — ${old}`);
+  for (const [part, body] of [
+    [title, root.join("\n")],
+    [title + " · Part 2", `- ${split.sessionKey} — ${stamp} (agent:main:split-other skipped)`],
+  ] as const) {
+    expect(
+      (
+        await f.service.save_page(
+          { title: part, body, type: "note", requestId: randomUUID() },
+          f.owner,
+        )
+      ).state,
+    ).toBe("published");
+  }
+  for (const source of [...sources, split]) {
+    const error = "The saved checkpoint for " + source.sessionKey + " is ambiguous";
+    await expect(f.service.plan_conversations({ sources: [source] }, f.owner)).rejects.toThrow(
+      error,
+    );
+    await expect(
+      f.service.finish_conversation(
+        { sessionKey: source.sessionKey, through: through + 1, lessons: [] },
+        f.owner,
+      ),
+    ).rejects.toThrow(error);
+  }
+});
+
+it("plans and publishes past a timed skip covered in a newer checkpoint note", async () => {
   const f = await fixture();
   const title = "Knowledge scribe checkpoint · Learn from conversations";
   const sessionKey = "agent:main:legacy";
   const through = 1_800_000_000_000;
-  for (const [index, note] of notes.entries()) {
-    const saved = await f.service.save_page(
-      {
-        title: index ? `${title} · Part ${index + 1}` : title,
-        body: note
-          .replaceAll("{key}", sessionKey)
-          .replaceAll("{other}", "agent:main:other")
-          .replaceAll("{old}", new Date(through - 60_000).toISOString())
-          .replaceAll("{time}", new Date(through).toISOString()),
-        type: "note",
-        requestId: randomUUID(),
-      },
-      f.owner,
-    );
-    expect(saved.state).toBe("published");
+  for (const [part, body] of [
+    [
+      title,
+      [
+        `${sessionKey}\t${new Date(through - 2).toISOString()}`,
+        `- ${sessionKey} — ${new Date(through - 1).toISOString()} (skipped)`,
+      ].join("\n"),
+    ],
+    [title + " · Part 2", `${sessionKey}\t${new Date(through).toISOString()}`],
+  ] as const) {
+    expect(
+      (
+        await f.service.save_page(
+          { title: part, body, type: "note", requestId: randomUUID() },
+          f.owner,
+        )
+      ).state,
+    ).toBe("published");
   }
-  await expect(
-    f.service.plan_conversations({ sources: [{ sessionKey, updatedAt: through }] }, f.owner),
-  ).rejects.toThrow("is ambiguous");
-  await expect(
-    f.service.finish_conversation({ sessionKey, through: through + 1, lessons: [] }, f.owner),
-  ).rejects.toThrow("is ambiguous");
+  const plan = (updatedAt: number) =>
+    f.service.plan_conversations({ sources: [{ sessionKey, updatedAt }] }, f.owner);
+  expect(await plan(through)).toMatchObject({ pending: [], covered: [{ sessionKey, through }] });
+  expect(await plan(through + 1)).toMatchObject({ pending: [sessionKey] });
+  const excerpt = "The team chose a green marker for the trail.";
+  const input = {
+    sessionKey,
+    through: through + 1,
+    lessons: [{ kind: "decision" as const, text: excerpt, excerpt }],
+  };
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(result.state).toBe("published");
+  expect(result.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect(await f.service.finish_conversation(input, f.owner)).toMatchObject({
+    alreadyPublished: true,
+    requestId: result.requestId,
+    items: result.items,
+  });
+  expect(await plan(through + 1)).toMatchObject({
+    pending: [],
+    covered: [{ sessionKey, through: through + 1 }],
+  });
+});
+
+it("keeps newer listing activity while recovering a receipt from an older note", async () => {
+  const f = await fixture();
+  const title = "Knowledge scribe checkpoint · Learn from conversations";
+  const sessionKey = "agent:main:legacy";
+  const through = 1_800_000_000_000;
+  const excerpt = "The team chose a yellow marker for the trail.";
+  const input = {
+    sessionKey,
+    through,
+    lessons: [{ kind: "decision" as const, text: excerpt, excerpt }],
+  };
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => through + 1 };
+  const result = await f.service.finish_conversation(input, f.owner);
+  expect(result.state).toBe("published");
+  const source = { sessionKey, updatedAt: through + 2 };
+  expect(
+    (
+      await f.service.save_page(
+        {
+          title: title + " · Part 2",
+          body: [sessionKey, new Date(through).toISOString(), source.updatedAt].join("\t"),
+          type: "note",
+          requestId: randomUUID(),
+        },
+        f.owner,
+      )
+    ).state,
+  ).toBe("published");
+  const plan = () => f.service.plan_conversations({ sources: [source] }, f.owner);
+  const covered = { ...source, through, requestId: result.requestId };
+  expect(await plan()).toEqual({ pending: [], covered: [covered] });
+  expect(await f.service.finish_conversation(input, f.owner)).toEqual({
+    ...result,
+    alreadyPublished: true,
+  });
+  expect(await plan()).toEqual({ pending: [], covered: [covered] });
 });
 
 it("keeps progress that is newer than a timed skip note in the same checkpoint", async () => {
