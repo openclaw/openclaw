@@ -13,7 +13,7 @@ export type SessionPreparedCompactionInput = Omit<
   | "compaction"
 > & {
   kind: "compaction-preparation";
-  operation: { kind: "preflight" };
+  operation: { kind: "preflight"; keepRecentTokens?: number };
 };
 
 export type SessionPreparedCompactionValue = {
