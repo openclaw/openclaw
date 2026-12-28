@@ -69,7 +69,7 @@ export function readSessionStoreRegistryRows(
   return registry ?? listOpenClawRegisteredAgentDatabases({ env });
 }
 
-function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
+export function needsNativeOwnerCheck(storePath: string, directoryId: string, agentId?: string) {
   return Boolean(
     agentId &&
     normalizeAgentId(agentId) !== directoryId &&
@@ -93,7 +93,10 @@ export async function prepareSqliteTargetFromSessionStorePath(
     return unsuffixed;
   }
   const env = captureSessionTranscriptStorageEnvironment(options.env ?? process.env);
-  const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env });
+  const registryRead = prepareOpenClawAgentDatabaseRegistrySnapshotRead({
+    env,
+    includeIncompatibleSchemaVersions: Boolean(unsuffixed.agentId),
+  });
   const input = {
     storePath: path.resolve(storePath.trim()),
     agentId: options.agentId,
@@ -310,7 +313,15 @@ export function resolveSqliteTargetFromSessionStorePath(
     ) {
       const { registeredOwners } = resolvePersistedOwners(
         unsuffixedTarget.path,
-        readSessionStoreRegistryRows(options.registeredDatabases, options.env, options.onReadError),
+        readSessionStoreRegistryRows(
+          options.registeredDatabases ??
+            listOpenClawRegisteredAgentDatabases({
+              env: options.env,
+              includeIncompatibleSchemaVersions: true,
+            }),
+          options.env,
+          options.onReadError,
+        ),
         options.isSameDatabasePath ?? createOpenClawAgentDatabasePathMatcher(),
         options,
       );

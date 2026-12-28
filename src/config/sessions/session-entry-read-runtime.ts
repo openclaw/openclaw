@@ -54,6 +54,7 @@ import type {
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
 import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
+import { needsNativeOwnerCheck } from "./session-sqlite-target.js";
 import type {
   SessionStoreReadCandidate,
   SessionStoreReadCustody,
@@ -714,7 +715,11 @@ export async function withSessionStoreReaderInWorker<T>(
         preparedSource.path,
         { assertCurrent: preparedSource.assertCurrent },
       );
-    } else if (direct && target.agentId) {
+    } else if (
+      direct &&
+      target.agentId &&
+      !needsNativeOwnerCheck(storePath, target.agentId, agentId)
+    ) {
       resolveSqliteAgentId({ scopedAgentId: agentId, storeAgentId: target.agentId });
       result = await readDatabase(
         { agentId: target.agentId, path: direct.physicalPath },

@@ -24,19 +24,23 @@ import {
   parseOpaqueLeafEntry,
   parseParentLinkedOpaqueEntry,
 } from "../config/sessions/session-entry-codec.js";
+import { resolveSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target.js";
 import { transcriptEventReadBytesSql } from "../config/sessions/session-transcript-read-bytes.js";
 import type { SessionStoreTarget as ResolvedSessionStoreTarget } from "../config/sessions/targets.js";
 import {
+  createFormerSessionDatabaseLookup,
   resolveAllAgentSessionStoreCandidateTargetsSync,
   resolveConfiguredAgentDatabaseTargets,
 } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { readAgentDatabaseAdmissionRefusal } from "../state/agent-database-admission.js";
-import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
+import { createRetainedAgentDatabaseMatcherFromSnapshot } from "../state/agent-deletion-discovery.js";
+import { readAgentDatabaseDeletionSnapshot } from "../state/agent-deletion-journal.read.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { tableExists, tableHasColumn } from "../state/openclaw-state-db-schema-helpers.js";
 import { getDatabaseEngineInput } from "./database-engine/context.js";
+import { isTruthyEnvValue } from "./env.js";
 import { executeSqliteQuerySync } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
 import { openSqliteReadOnlyDatabase } from "./sqlite-snapshot-source.js";
@@ -592,10 +596,16 @@ export function projectExistingAgentDatabaseTargets(
   targets: readonly SessionStoreTarget[],
   env: NodeJS.ProcessEnv,
   cfg: OpenClawConfig,
+  options: { excludeFormer?: boolean } = {},
 ): ExistingAgentDatabaseTarget[] {
   const seenPaths = new Set<string>();
-  const isRetained = createRetainedAgentDatabaseMatcher(env, () =>
-    resolveConfiguredAgentDatabaseTargets(cfg, { env }),
+  const snapshot = readAgentDatabaseDeletionSnapshot(env);
+  const registeredDatabases = snapshot?.registeredAgentDatabases ?? [];
+  const former = createFormerSessionDatabaseLookup(cfg, env, registeredDatabases);
+  const isRetained = createRetainedAgentDatabaseMatcherFromSnapshot(
+    env,
+    () => resolveConfiguredAgentDatabaseTargets(cfg, { env, registeredDatabases }),
+    snapshot,
   );
   return targets.flatMap((target) => {
     if (
@@ -612,6 +622,29 @@ export function projectExistingAgentDatabaseTargets(
     ) {
       return [];
     }
+    const historical = former(target);
+    if (historical && historical.storePath === sqlitePath) {
+      if (
+        options.excludeFormer ||
+        isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS) ||
+        isRetained(sqlitePath, historical.agentId) ||
+        readAgentDatabaseAdmissionRefusal(historical.agentId, { env })
+      ) {
+        return [];
+      }
+      const verified = resolveSqliteTargetFromSessionStorePath(sqlitePath, {
+        agentId: historical.agentId,
+        registeredDatabases,
+        env,
+      });
+      if (verified.agentId !== historical.agentId) {
+        throw new Error(
+          `Cannot verify registered session database owner for ${sqlitePath}. Check the registration against the stored agent ID before retrying Doctor.`,
+        );
+      }
+      seenPaths.add(sqlitePath);
+      return [{ ...historical, sqlitePath }];
+    }
     seenPaths.add(sqlitePath);
     return [{ agentId: target.agentId, sqlitePath, storePath: target.storePath }];
   });
@@ -620,11 +653,13 @@ export function projectExistingAgentDatabaseTargets(
 export function listExistingAgentDatabaseTargets(
   cfg: OpenClawConfig,
   env: NodeJS.ProcessEnv,
+  options?: { excludeFormer?: boolean },
 ): ExistingAgentDatabaseTarget[] {
   return projectExistingAgentDatabaseTargets(
     resolveAllAgentSessionStoreCandidateTargetsSync(cfg, { env }),
     env,
     cfg,
+    options,
   );
 }
 

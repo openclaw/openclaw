@@ -9,14 +9,18 @@ import {
 import { resolveAgentSessionDirsFromAgentsDirSync } from "../../agents/session-dirs.js";
 import {
   isValidAgentId,
+  LEGACY_IMPLICIT_AGENT_ID,
   normalizeAgentId,
   normalizeAgentIdSelectorStrict,
   normalizeAgentIdStrict,
 } from "../../routing/session-key.js";
+import { createAgentDatabaseOwnerLookup } from "../../state/agent-database-path-discovery.js";
+import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import {
   includesOpenClawAgentDatabasePath,
   isSameOpenClawAgentDatabasePath,
 } from "../../state/openclaw-agent-db.paths.js";
+import { isReservedSystemAgentId } from "../../system-agent/agent-id.js";
 import {
   resolveSessionStoreCompatibilityAgentId,
   tryResolveLegacyCompatibilityAgentId,
@@ -29,6 +33,7 @@ import {
   resolveUnsuffixedSqliteTargetFromSessionStorePath,
 } from "./session-sqlite-target-paths.js";
 import {
+  readSessionStoreRegistryRows,
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
 } from "./session-sqlite-target.js";
@@ -98,6 +103,43 @@ export function resolveConfiguredSessionStoreTargets(
 }
 
 type ConfiguredDatabase = { agentId: string; path: string };
+
+export function createFormerSessionDatabaseLookup(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registeredDatabases?: SessionStoreRegistryRead,
+) {
+  const configured = new Set(listConfiguredSessionStoreAgentIds(cfg));
+  let claims: ReturnType<typeof resolveConfiguredAgentDatabaseOwners> | undefined;
+  let lookup: ReturnType<typeof createAgentDatabaseOwnerLookup> | undefined;
+  return (target: SessionStoreTarget) => {
+    if (
+      configured.has(target.agentId) ||
+      target.agentId === LEGACY_IMPLICIT_AGENT_ID ||
+      isReservedSystemAgentId(target.agentId)
+    ) {
+      return;
+    }
+    const native = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath);
+    if (native.agentId !== target.agentId) {
+      return;
+    }
+    claims ??= resolveConfiguredAgentDatabaseOwners(cfg, env, false);
+    if (claims.has(native.path)) {
+      return;
+    }
+    lookup ??= createAgentDatabaseOwnerLookup(
+      registeredDatabases
+        ? readSessionStoreRegistryRows(registeredDatabases, env)
+        : listOpenClawRegisteredAgentDatabases({ env, includeIncompatibleSchemaVersions: true }),
+    );
+    const owner = lookup(native.path);
+    if (owner && owner !== target.agentId && !isReservedSystemAgentId(owner)) {
+      return { agentId: owner, storePath: native.path };
+    }
+    return undefined;
+  };
+}
 
 function selectConfiguredSessionStoreTargets(
   cfg: OpenClawConfig,

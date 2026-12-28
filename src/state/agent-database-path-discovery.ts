@@ -4,6 +4,12 @@ import path from "node:path";
 import { hasErrnoCode } from "../infra/errno.js";
 import { createOpenClawAgentDatabasePathMatcher } from "./openclaw-agent-db.paths.js";
 
+export class AmbiguousAgentDatabaseOwnerError extends Error {
+  constructor(file: string) {
+    super(`SQLite path aliases multiple core database owners: ${file}`);
+  }
+}
+
 // Directory names are hints only. Keep explicit claims, including conflicts, intact.
 export function createAgentDatabaseOwnerLookup(
   targets: readonly { agentId: string; path: string }[],
@@ -18,7 +24,7 @@ export function createAgentDatabaseOwnerLookup(
   return (file: string) => {
     const owner = owners.get(identity(file));
     if (owner === null) {
-      throw new Error(`SQLite path aliases multiple core database owners: ${file}`);
+      throw new AmbiguousAgentDatabaseOwnerError(file);
     }
     return owner;
   };

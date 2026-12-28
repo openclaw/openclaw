@@ -580,6 +580,7 @@ export async function repairCanonicalSessionKeys(params: {
     resolveAllAgentSessionStoreTargetsSync(params.cfg, { env }),
     env,
     params.cfg,
+    { excludeFormer: true },
   );
   const archivedTranscriptDirectories = new Set<string>();
   let repairBatches = 0;

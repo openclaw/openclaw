@@ -8,7 +8,7 @@ import type { AgentDatabaseRegistryChange } from "../../state/openclaw-agent-db-
 import { prepareOpenClawAgentDatabaseRegistrySnapshotRead } from "../../state/openclaw-agent-db-registry-listing.js";
 import type { SessionStoreWorkerReadScope } from "./session-entry-read-runtime.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
-import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
+import { needsNativeOwnerCheck, type SessionStoreRegistryRead } from "./session-sqlite-target.js";
 import type { SessionStoreReadCustody } from "./session-store-read-candidates.js";
 import type {
   SessionStoreTargetInventoryResult,
@@ -180,7 +180,13 @@ export async function withSessionStoreTarget<T>(
     ...request,
     ...(isArtifactPreservingStateRead("agent") ? { preserveSourceArtifacts: true as const } : {}),
   };
-  const registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead({ env: request.env });
+  const native = resolveUnsuffixedSqliteTargetFromSessionStorePath(request.storePath);
+  const registry = prepareOpenClawAgentDatabaseRegistrySnapshotRead({
+    env: request.env,
+    includeIncompatibleSchemaVersions:
+      native.agentId !== undefined &&
+      needsNativeOwnerCheck(request.storePath, native.agentId, request.agentId),
+  });
   return withSessionHistoryWorkerReadCandidates(
     candidates,
     async (discovery) => {

@@ -45,6 +45,7 @@ import { resolveSessionArtifactDirectory, resolveSessionStorePathCore } from "./
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import { selectSessionStoreMaintenanceTargets } from "./targets-maintenance.js";
 import {
+  createFormerSessionDatabaseLookup,
   resolveAllAgentSessionStoreCandidateTargetsSync,
   resolveAgentSessionStoreTargetsSync,
   resolveSessionStoreCompatibilityAgentId,
@@ -142,6 +143,7 @@ function resolvePhysicalStores(params: {
       paths: [storePath],
     });
   };
+  const former = createFormerSessionDatabaseLookup(params.cfg, params.env);
   const candidates = logicalTargets.flatMap((target) => {
     try {
       const resolved = resolveSqliteTargetFromSessionStorePath(target.storePath, {
@@ -172,6 +174,13 @@ function resolvePhysicalStores(params: {
         inspectSessionStorePath(target.storePath) === "present"
       ) {
         jsonPaths.add(path.resolve(target.storePath));
+      }
+      const historical = former(target);
+      if (historical) {
+        warnings.push(
+          `session: leaving historical database ${resolved.path} for ${historical.agentId} in place; inspect it separately before recovering old chats.`,
+        );
+        continue;
       }
       const physical: PhysicalStore = {
         databaseAgentId: normalizeAgentId(resolved.agentId ?? target.agentId),

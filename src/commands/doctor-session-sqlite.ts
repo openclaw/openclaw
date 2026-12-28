@@ -318,7 +318,7 @@ export async function runDoctorSessionSqlite(
       cfg,
       env,
       assertCurrent,
-      targets: projectExistingAgentDatabaseTargets(reports, env, cfg),
+      targets: projectExistingAgentDatabaseTargets(reports, env, cfg, { excludeFormer: true }),
       integrityCheck: options.integrityCheck,
     });
   }
