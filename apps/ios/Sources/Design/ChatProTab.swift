@@ -29,10 +29,22 @@ extension EnvironmentValues {
     @Entry var openClawChatDrawerTrailingInset: CGFloat?
 }
 
+private struct ChatUncoveredAction: ViewModifier {
+    @OpenClawChatObscured private var isObscured
+    let isReady: Bool
+    let action: () -> Void
+
+    func body(content: Content) -> some View {
+        content.onChange(of: self.isReady && !self.isObscured) { _, canAct in
+            if canAct { self.action() }
+        }
+    }
+}
+
 struct ChatProTab: View {
     @Environment(NodeAppModel.self) private var appModel
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openClawChatIsObscured) private var isChatObscured
+    @OpenClawChatObscured private var isChatObscured
     @Environment(\.openClawChatDrawerTrailingInset) private var drawerTrailingInset
     @Environment(\.openClawChatArtifactStage) private var artifactStage
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -167,7 +179,7 @@ struct ChatProTab: View {
             ZStack(alignment: .top) {
                 self.content
                     .environment(\.openClawOpenQuestionDesktop, self.openQuestionDesktop)
-                    .environment(\.openClawChatIsObscured, self.isChatObscured || self.isQuestionDesktopVisible)
+                    .transformEnvironment(\.openClawChatIsObscured) { $0 = $0 || self.isQuestionDesktopVisible }
                     .accessibilityHidden(self.isQuestionDesktopVisible)
                 self.questionDesktop
             }
@@ -242,9 +254,9 @@ struct ChatProTab: View {
         .onChange(of: self.isQuestionDesktopVisible, initial: true) { _, isVisible in
             self.onDesktopVisibilityChange?(isVisible)
         }
-        .onChange(of: self.canPresentQuestionDesktop) { _, canPresent in
-            if canPresent { self.presentPendingDesktopIfNeeded() }
-        }
+        .modifier(ChatUncoveredAction(isReady: self.isReadyForQuestionDesktop) {
+            self.presentPendingDesktopIfNeeded()
+        })
         .task {
             if self.speech == nil {
                 let gateway = self.appModel.operatorSession
@@ -279,7 +291,11 @@ struct ChatProTab: View {
     }
 
     private var canPresentQuestionDesktop: Bool {
-        self.isCurrentRoute && self.isChatVisible && !self.isChatObscured &&
+        !self.isChatObscured && self.isReadyForQuestionDesktop
+    }
+
+    private var isReadyForQuestionDesktop: Bool {
+        self.isCurrentRoute && self.isChatVisible &&
             self.scenePhase == .active && self.gatewayConnected && !self.isGatewayTransitionPending &&
             self.infoVisit == nil && self.linkedAutomation == nil && self.linkedSession == nil &&
             !self.showsPeople && !self.showsShare && !self.showsVideoCall &&

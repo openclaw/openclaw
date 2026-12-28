@@ -40,7 +40,8 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   `attribution` if the citations lack a common one. The title defaults to the claim
   text. Knowledge keeps `claim_kind` and `assertion_origin` by default.
   Set `assertion_origin` if the basis changes, for example when a document
-  confirms an earlier inference. Include `due_at` for a deadline.
+  confirms an earlier inference. Include `due_at` only for a commitment's deadline.
+  A fact's deadline stays in its text.
   Compact citations keep subject links. With full citations, include `entities`
   to retain them. Both forms keep `valid_from`, `valid_until` and `expires_at`
   unless you supply new values or list the fields in `clear`.
@@ -55,14 +56,15 @@ is lost, supply a fresh lowercase UUID up front and reuse it with the same input
   keeps the original kind, subject links, validity dates and expiry. The
   original statement keeps its occurrence date, source page, meeting event
   marker, speaker assessment and links to earlier statements.
-  The verified quote supplies the new evidence. Use a full
-  replacement to change those dates, correct a belief or supply other fields
-  such as a deadline, owner or dependencies.
+  The verified quote supplies the new evidence. A deadline in fact text can
+  use this form too; send only `kind` and `userExcerpt`, with the date in the quote.
+  Use a full replacement to change those dates, correct a belief or supply other fields
+  such as a commitment deadline, owner or dependencies.
 - For any other change, supply the complete claim or relationship replacement
   using its create fields.
 
 If a claim replacement would drop saved fields, Knowledge lists them and leaves
-the original current. Retry with the supported values. For example, set
+the original current. Retry with the supported values. For a commitment, set
 `due_at` to the new deadline. If the source explicitly removes the deadline,
 omit the date and include `clear: ["due_at"]` in the replacement with the body
 and evidence.
