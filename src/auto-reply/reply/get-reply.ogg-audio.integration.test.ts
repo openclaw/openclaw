@@ -6,7 +6,9 @@ import { installPrivateUpdateHandoffStore } from "../../../test/helpers/private-
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
 import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-support.js";
+import { materializeProviderContext } from "../../agents/embedded-agent-runner/run/images.js";
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
+import { makeAssistantMessageFixture } from "../../agents/test-helpers/assistant-message-fixtures.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -274,3 +276,37 @@ it.each([false, true])(
     expect(request).not.toContain("audio/ogg;base64");
   },
 );
+
+it("keeps a note with its message when another message reaches the model with it", async () => {
+  await withOpenClawTestState({ label: "ogg-batch" }, async (state) => {
+    const inbound = path.join(state.stateDir, "media", "inbound");
+    await fs.mkdir(inbound, { recursive: true });
+    await fs.writeFile(path.join(inbound, "note.ogg"), voiceNote);
+    const note = (text: string) => ({
+      role: "user" as const,
+      content: text,
+      timestamp: 1,
+      __openclaw: {
+        media: [{ url: "media://inbound/note.ogg", contentType: "audio/ogg", kind: "audio" }],
+      },
+    });
+    const { messages } = await materializeProviderContext({
+      context: {
+        messages: [
+          note("answered"),
+          makeAssistantMessageFixture({ content: [{ type: "text", text: "Done." }] }),
+          note("new"),
+          { role: "user", content: "and a correction", timestamp: 1 },
+        ],
+      },
+      workspaceDir: state.stateDir,
+      supportsNativeAudio: true,
+      sendOggVoiceNotes: true,
+    });
+    const audio = messages.map(
+      ({ content }) =>
+        Array.isArray(content) && content.some((block: { type: string }) => block.type === "audio"),
+    );
+    expect(audio).toEqual([false, false, true, false]);
+  });
+});

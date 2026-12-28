@@ -909,21 +909,22 @@ async function materializePromptMediaMessages(
     hydrated[index] = hydratedMessage;
   }
   beforeHistory?.(audioBudget);
-  const current = hydrated?.[activeUserIndex];
-  const source = messages[activeUserIndex];
-  if (
-    options.sendOggVoiceNotes &&
-    source &&
-    current?.role === "user" &&
-    Array.isArray(current.content)
-  ) {
+  if (options.sendOggVoiceNotes) {
     // Recordings that the model already accepts, also earlier ones, use the size limit first.
-    const facts = readRuntimePromptMediaFacts(source) ?? readPersistedMediaFacts(source) ?? [];
-    const notes: ModelInputContent[] = [];
-    for (const fact of facts) {
-      notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+    // Several messages can arrive together, so include every one since the last model output.
+    for (let index = activeUserIndex; messages[index]?.role === "user"; index -= 1) {
+      const source = messages[index];
+      const current = hydrated?.[index];
+      if (!source || current?.role !== "user" || !Array.isArray(current.content)) {
+        continue;
+      }
+      const facts = readRuntimePromptMediaFacts(source) ?? readPersistedMediaFacts(source) ?? [];
+      const notes: ModelInputContent[] = [];
+      for (const fact of facts) {
+        notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+      }
+      current.content = [...current.content, ...notes] as typeof current.content;
     }
-    current.content = [...current.content, ...notes] as typeof current.content;
   }
   return hydrated ?? messages;
 }
