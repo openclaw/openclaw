@@ -253,7 +253,7 @@ function imported(
 const owners = new Map<string, Surface>([
   ["src/config/timeout-defaults", "operation"],
   ["openclaw/plugin-sdk/number-runtime", "operation"],
-  ["@openclaw/normalization-core/number-coercion", "operation"],
+  ["@openclaw/normalization-core/timeout-defaults", "operation"],
   ...(
     [
       "node-runtime-env.mjs",

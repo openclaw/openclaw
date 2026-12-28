@@ -80,9 +80,16 @@ function titleParams(entry: SessionEntry | undefined = baseEntry) {
   return { ...titleDefaults, entry };
 }
 
-function mockSessionUpdate(current: SessionEntry): void {
-  mocks.patch.mockImplementation(async (_scope, update) => {
+function mockSessionUpdate(
+  read: SessionEntry | (() => Promise<SessionEntry>),
+  beforeCommit?: () => Promise<void>,
+): void {
+  mocks.patch.mockImplementation(async (_scope, update, options) => {
+    const current = typeof read === "function" ? await read() : read;
     const patch = await update({ ...current });
+    await beforeCommit?.();
+    options.assertCommitAllowed?.();
+    options.workerGuard?.source?.();
     const result = patch ? { ...current, ...patch } : current;
     mocks.load.mockReturnValue(result);
     return result;
@@ -592,6 +599,14 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         cfg: { ...cfg, timeouts: configured ? { "session-title": configured } : undefined },
       };
       const backgroundFirst = outcome === "background owner";
+      const accepted = createDeferredCore();
+      const commit = createDeferredCore();
+      if (backgroundFirst) {
+        mockSessionUpdate(baseEntry, () => {
+          accepted.resolve();
+          return commit.promise;
+        });
+      }
       const original = backgroundFirst ? maybeGenerateDashboardSessionTitle(params) : undefined;
       const { onError, onTitleStateChanged, worktree } = worktreeRequest({
         ...params,
@@ -600,13 +615,19 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const background = original ?? maybeGenerateDashboardSessionTitle(params);
 
       await naming.started;
+      if (backgroundFirst) {
+        naming.resolve("Release Planning");
+        await accepted.promise;
+      }
       await vi.advanceTimersByTimeAsync(waitMs - 1);
       expect(onError).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await expect(worktree).resolves.toBeUndefined();
       expect(onError).toHaveBeenCalledOnce();
-      expect(mocks.patch).not.toHaveBeenCalled();
-      if (outcome !== "fallback") {
+      expect(mocks.patch).toHaveBeenCalledTimes(backgroundFirst ? 1 : 0);
+      if (backgroundFirst) {
+        commit.resolve();
+      } else if (outcome !== "fallback") {
         naming.resolve("Release Planning");
       } else {
         naming.reject(new Error("model attempts exhausted"));
@@ -617,6 +638,9 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       expect(mocks.load().displayName).toBe(
         outcome !== "fallback" ? "Release Planning" : undefined,
       );
+      if (outcome === "fallback") {
+        expect(mocks.load().titleFallbackReady).toBe(true);
+      }
       expect(onTitleStateChanged).toHaveBeenCalledTimes(backgroundFirst ? 0 : 2);
       expectCalls(1, mocks.patch);
       expectCalls(1, mocks.generate);
@@ -685,6 +709,73 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       expect(waitBudget.remainingMs).toBe(1_500);
       expectCalls(stage === "model start" ? 0 : 1, mocks.generate);
       expectCalls(0, mocks.patch);
+    },
+  );
+
+  it.each([
+    ["model start", 999, 1, true],
+    ["model start", 1_000, 0, false],
+    ["model start", 1_250, 0, false],
+    ["persistence", 999, 1, true],
+    ["persistence", 1_000, 1, false],
+    ["persistence", 1_250, 1, false],
+    ["entry read", 999, 1, true],
+    ["entry read", 1_000, 1, false],
+    ["entry read", 1_250, 1, false],
+  ] as const)(
+    "uses the original title deadline when %s succeeds at %i ms",
+    async (stage, elapsed, calls, writesTitle) => {
+      vi.useFakeTimers();
+      mocks.readTranscript.mockImplementationOnce(async () => {
+        await vi.advanceTimersByTimeAsync(300);
+        return null;
+      });
+      const grants: Array<[number | undefined, number]> = [];
+      const withSource: WorktreeSourceStage = async (run, acquisition) => {
+        const checkout = grants.length === 0 ? "model start" : "persistence";
+        if (checkout === stage) {
+          await vi.advanceTimersByTimeAsync(elapsed - 300);
+        }
+        grants.push([acquisition?.waitMs, performance.now()]);
+        return run({ assertCurrent: () => {} });
+      };
+      if (stage === "entry read") {
+        mockSessionUpdate(async () => {
+          await vi.advanceTimersByTimeAsync(elapsed - 300);
+          return baseEntry;
+        });
+      }
+
+      const named = await maybeGenerateSessionTitle({
+        ...titleParams(),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        withSource,
+      });
+
+      expect(named).toBe(writesTitle);
+      const fallbackReady = stage === "model start" && !writesTitle;
+      expect(mocks.load()).toEqual({
+        ...baseEntry,
+        ...(writesTitle ? { displayName: "Release Planning" } : {}),
+        ...(fallbackReady ? { titleFallbackReady: true } : {}),
+      });
+      expect(mocks.generate).toHaveBeenCalledTimes(calls);
+      expect(grants).toEqual(
+        stage === "model start"
+          ? writesTitle
+            ? [
+                [700, 999],
+                [1, 999],
+              ]
+            : [
+                [700, elapsed],
+                [0, elapsed],
+              ]
+          : [
+              [700, 300],
+              [700, stage === "persistence" ? elapsed : 300],
+            ],
+      );
     },
   );
 

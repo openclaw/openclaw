@@ -149,6 +149,11 @@
       "import": "./dist/stable-stringify.mjs",
       "default": "./dist/stable-stringify.mjs"
     },
+    "./timeout-defaults": {
+      "types": "./dist/timeout-defaults.d.mts",
+      "import": "./dist/timeout-defaults.mjs",
+      "default": "./dist/timeout-defaults.mjs"
+    },
     "./utf16-slice": {
       "types": "./dist/utf16-slice.d.mts",
       "import": "./dist/utf16-slice.mjs",

@@ -86,6 +86,23 @@ describe("operation timeout catalog", () => {
     ]);
     expect(buildTimeoutCatalog(files.toReversed())).toEqual(result);
   });
+  it.each([
+    ["resolvePackageTimeoutMs", "ms", 1500],
+    ["resolvePackageTimeoutSeconds", "s", 2],
+  ] as const)(
+    "recognizes an aliased %s from the private timeout entrypoint",
+    (name, unit, fallback) => {
+      const file = "src/rpc/request.ts";
+      const text = [
+        `import { ${name} as budget } from "@openclaw/normalization-core/timeout-defaults";`,
+        `budget("rpc.request", ${fallback});`,
+      ].join("\n");
+      expect(buildTimeoutCatalog([{ file, text }])).toEqual([
+        { surface: "operation", key: "rpc.request", unit, fallback, locations: [`${file}:2`] },
+      ]);
+    },
+  );
+
   it("resolves numeric imports and re-exports from the selected sources without running them", () => {
     const files = [
       { file: "src/rpc/constants.ts", text: "export const WAIT_MS = 3 * 1000;" },

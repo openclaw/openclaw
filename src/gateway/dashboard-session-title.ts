@@ -573,6 +573,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     if (!displayName && fallbackReady) {
       return false;
     }
+    const titleExpired = () => deadline !== undefined && remainingMonotonicMs(deadline) <= 0;
     const persist = async (assertSourceCurrent?: SessionSourceAssertion) => {
       const assertCommitAllowed = composeSessionSourceAssertion([
         params.commitGuard,
@@ -581,6 +582,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       ]);
       if (assertSourceCurrent) {
         assertCommitAllowed?.();
+      }
+      if (displayName && titleExpired()) {
+        return false;
       }
       let persisted = false;
       await patchSessionEntryCore(
@@ -591,6 +595,9 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           }
           if (!displayName) {
             return current.titleFallbackReady ? null : { titleFallbackReady: true };
+          }
+          if (titleExpired()) {
+            return null;
           }
           persisted = true;
           return { displayName };
