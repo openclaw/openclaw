@@ -15,6 +15,7 @@ import {
   messageEvent,
   withHistoryState,
 } from "./session-history-events.test-support.js";
+import { readGatewayBeforeResetPluginHookMessages } from "./session-reset-transcript.js";
 
 function withStoredChat(
   events: Array<Record<string, unknown>>,
@@ -41,7 +42,12 @@ it("keeps pages in order across an append and flags only the oversized message",
   );
   await withStoredChat(events, async (target) => {
     const initial = await readAgentHookHistoryTail(target);
-    expect(contents(initial.messages)).toEqual(contents(messages));
+    expect(initial.messages).toEqual(messages);
+    const reset = await readGatewayBeforeResetPluginHookMessages(target);
+    expect(contents(reset)).toEqual(contents(messages));
+    expect(reset.at(-1)).toMatchObject({
+      __openclaw: { id: "m122", seq: 123, transcriptPosition: { rawSeq: expect.any(Number) } },
+    });
     const context: PluginHookAgentContext = {
       sessionKey: target.sessionKey,
       ...agentHookHistoryContextField(target),

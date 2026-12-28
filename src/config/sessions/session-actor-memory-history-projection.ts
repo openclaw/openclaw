@@ -275,7 +275,7 @@ export function readSessionActorMemoryProjection(
     const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0 });
     const requestedStart = Math.max(0, end - maxMessages);
     const maxBytes = resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 });
-    const start = resolveSessionActorMemoryHistoryStart(
+    let start = resolveSessionActorMemoryHistoryStart(
       history,
       requestedStart,
       end,
@@ -285,6 +285,9 @@ export function readSessionActorMemoryProjection(
       0,
       options.maxBytes === undefined,
     );
+    if (start > 0 && options.fallbackMaxMessages !== undefined) {
+      start = Math.max(start, end - options.fallbackMaxMessages);
+    }
     const omittedOversized = maxMessages > 0 && end > 0 && start === end;
     const consumedStart = omittedOversized ? end - 1 : start;
     const rows = history.slice(start, end);

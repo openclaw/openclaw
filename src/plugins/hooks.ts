@@ -17,6 +17,7 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { concatOptionalTextSegments } from "../shared/text/join-segments.js";
 import {
   boundAgentHookHistoryEvent,
+  observeHookHistoryRead,
   projectAgentHookHistoryContext,
 } from "./agent-hook-history.js";
 import type { PluginHookToolRoute } from "./hook-agent-context.types.js";
@@ -453,11 +454,18 @@ export function createHookRunner(
           projected?.context ?? ctx,
         );
         try {
-          const invoke = () =>
-            (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
-              boundAgentHookHistoryEvent(hookName, projected?.event ?? event),
+          const invoke = () => {
+            const input = projected?.event ?? event;
+            const handlerEvent = boundAgentHookHistoryEvent(
+              hookName,
+              hookName === "agent_end" || hookName === "llm_input" ? { ...input } : input,
+            );
+            observeHookHistoryRead(hookName, current.pluginId, handlerEvent);
+            return (current.handler as (event: unknown, ctx: unknown) => Promise<void> | void)(
+              handlerEvent,
               projectHookTurnTaint(hookName, history.context),
             );
+          };
           const handlerPromise =
             hookName === "gateway_stop"
               ? Promise.resolve(runPluginCleanup(current.handler, invoke))
@@ -588,6 +596,7 @@ export function createHookRunner(
                 }
               : history.context;
           let outcome: HookResult<K> | typeof HOOK_REPLACED | undefined;
+          const restoreHistory = observeHookHistoryRead(hookName, current.pluginId, handlerEvent);
           try {
             const invoke = (cacheOnly = false) =>
               selection.invoke(current, () =>
@@ -610,6 +619,7 @@ export function createHookRunner(
                 })
               : await awaitHook(current, invoke(), modifyingHookTimeoutMsByHook[hookName]);
           } finally {
+            restoreHistory?.();
             history.dispose();
             invocation?.abort(new Error("prompt hook invocation is no longer active"));
           }
@@ -1081,7 +1091,7 @@ export function createHookRunner(
       event: HookEvent<"before_agent_finalize">,
       ctx: HookContext<"before_agent_finalize">,
     ): Promise<BeforeAgentFinalizeResultWithRetryCandidates | undefined> =>
-      runModifyingHook("before_agent_finalize", withAgentRunId(event, ctx), ctx, {
+      runModifyingHook("before_agent_finalize", withAgentRunId({ ...event }, ctx), ctx, {
         mergeResults: mergeBeforeAgentFinalize,
       }),
     runAgentEnd: async (

@@ -1,6 +1,9 @@
 import { channel } from "node:diagnostics_channel";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import type { SessionTranscriptMessageByIdOptions } from "../../gateway/session-transcript-read.types.js";
+import type {
+  SessionTranscriptMessageByIdOptions,
+  SessionTranscriptPageOptions,
+} from "../../gateway/session-transcript-read.types.js";
 import {
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
@@ -405,15 +408,7 @@ export function readRecentSessionTranscriptHistoryEventsFromProjection(
 
 export function readSessionTranscriptHistoryEventPageFromProjection(
   projection: CurrentTranscriptProjection,
-  inputOptions: {
-    maxMessages: number;
-    offset: number;
-    beforeSeq?: number;
-    maxBytes?: number;
-    allowOversizedFirst?: boolean;
-    recentAtHead?: TranscriptRecentReadLimits;
-    omitDisplayPositions?: boolean;
-  } & TranscriptReadWindowOptions,
+  inputOptions: SessionTranscriptPageOptions & { omitDisplayPositions?: boolean },
 ): SessionTranscriptMessageEventPage {
   let options = inputOptions;
   const history = resolveVisibleHistoryProjection(projection);
@@ -452,7 +447,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
   const maxMessages = resolveIntegerOption(options.maxMessages, 0, { min: 0 });
   const requestedStart = Math.max(0, endExclusive - maxMessages);
   const maxBytes = resolveIntegerOption(options.maxBytes, SOURCE_PAGE_MAX_BYTES, { min: 1024 });
-  const boundedStart = resolveRecentHistoryStart(
+  let boundedStart = resolveRecentHistoryStart(
     projection,
     requestedStart,
     endExclusive,
@@ -461,6 +456,9 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     maxMessages,
     options.allowOversizedFirst ?? options.maxBytes === undefined,
   ).start;
+  if (boundedStart > 0 && options.fallbackMaxMessages !== undefined) {
+    boundedStart = Math.max(boundedStart, endExclusive - options.fallbackMaxMessages);
+  }
   if (options.maxBytes === undefined && boundedStart !== requestedStart) {
     throw new Error(
       `Transcript history page exceeds the ${SOURCE_PAGE_MAX_BYTES}-byte limit; request a smaller limit`,

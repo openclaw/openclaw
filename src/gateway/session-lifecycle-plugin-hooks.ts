@@ -179,6 +179,7 @@ export async function emitGatewayBeforeResetPluginHook(params: {
     params.messages ??
     (await readGatewayBeforeResetPluginHookMessages({
       agentId,
+      entry: params.entry,
       sessionId,
       sessionKey,
       storePath: params.storePath,

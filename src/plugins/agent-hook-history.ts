@@ -9,6 +9,7 @@ import type {
   PluginHookAgentHistory,
   PluginHookAgentHistoryPageOptions,
 } from "./hook-agent-context.types.js";
+import { warnPluginSdkDeprecation } from "./sdk-deprecation.js";
 
 export { MAX_AGENT_HOOK_HISTORY_MESSAGES };
 const { maxBytes, maxEvents } = resolveEmbeddedSessionContextLimits({});
@@ -44,6 +45,43 @@ export function carriedAgentHookHistorySourceField(
 
 function isHistoryHook(hookName: string): hookName is keyof typeof historyFields {
   return Object.hasOwn(historyFields, hookName);
+}
+
+export function observeHookHistoryRead(hookName: string, pluginId: string, event: object) {
+  if (!isHistoryHook(hookName)) {
+    return;
+  }
+  const field = historyFields[hookName];
+  const descriptor = Object.getOwnPropertyDescriptor(event, field);
+  const messages: unknown = descriptor?.value;
+  if (!descriptor?.configurable || !Array.isArray(messages)) {
+    return;
+  }
+  const restore = () => {
+    if (Object.getOwnPropertyDescriptor(event, field)?.get === read) {
+      Reflect.defineProperty(event, field, descriptor);
+    }
+  };
+  function read() {
+    restore();
+    warnPluginSdkDeprecation({
+      pluginId,
+      family: "hook-history",
+      method: "relying on hook arrays for the entire chat",
+      replacement:
+        "ctx.history.readPage() when available or ctx.endedTranscript in session_end after reset",
+    });
+    return messages;
+  }
+  Object.defineProperty(event, field, {
+    configurable: true,
+    enumerable: true,
+    get: read,
+    set(value: unknown) {
+      Object.defineProperty(event, field, { ...descriptor, value });
+    },
+  });
+  return restore;
 }
 
 function jsonBytes(value: unknown): number {

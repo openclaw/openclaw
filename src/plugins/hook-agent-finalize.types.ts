@@ -2,6 +2,7 @@ import type { ReplyPayload } from "../auto-reply/reply-payload.js";
 
 export type PluginHookAgentEndEvent = {
   runId?: string;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   messages: unknown[];
   success: boolean;
   error?: string;
@@ -26,6 +27,7 @@ export type PluginHookBeforeAgentFinalizeEvent = {
   transcriptPath?: string;
   stopHookActive: boolean;
   lastAssistantMessage?: string;
+  /** @deprecated For stored history, use `ctx.history.readPage()` when `ctx.history?.available`. */
   messages?: unknown[];
 };
 

@@ -15,7 +15,11 @@ const source = {
   readPage: vi.fn(async () => ({ messages: ["page"], totalMessages: 251 })),
 };
 
-it("keeps fitting history intact and restricts the reader to handlers with conversation access", async () => {
+it("scopes the reader and warns only array consumers", async ({ onTestFinished }) => {
+  const warn = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
+  onTestFinished(() => {
+    warn.mockRestore();
+  });
   const seen: Array<{ count: number; first: unknown; last: unknown; history: unknown }> = [];
   const pages: unknown[] = [];
   let kept: PluginHookAgentContext["history"];
@@ -74,6 +78,21 @@ it("keeps fitting history intact and restricts the reader to handlers with conve
         },
       },
       {
+        hookName: "before_prompt_build",
+        pluginId: "pages",
+        conversationAccessAllowed: true,
+        handler: (_, ctx) => {
+          expect(Reflect.get(Object(ctx), "history")).toMatchObject({ available: true });
+        },
+      },
+      {
+        hookName: "before_prompt_build",
+        pluginId: "array-reader",
+        handler: (event, ctx) => {
+          record(event, ctx);
+        },
+      },
+      {
         hookName: "llm_output",
         pluginId: "granted",
         conversationAccessAllowed: true,
@@ -83,11 +102,19 @@ it("keeps fitting history intact and restricts the reader to handlers with conve
         },
       },
     ]),
+    { catchErrors: false },
   );
   const ctx = { sessionKey: "agent:main:main", ...agentHookHistorySourceField(source) };
 
   await runner.runBeforeCompaction({ messageCount: messages.length, messages }, ctx);
   await runner.runBeforeReset({ reason: "new", messages }, ctx);
+  for (let turn = 0; turn < 2; turn++) {
+    await runner.runBeforePromptBuild({ prompt: "next", messages }, ctx);
+  }
+  expect(warn.mock.calls.map(([text]) => String(text))).toEqual([
+    expect.stringContaining("Plugin granted:"),
+    expect.stringContaining("Plugin array-reader:"),
+  ]);
   await runner.runLlmOutput(
     { runId: "run", sessionId: "session", provider: "p", model: "m", assistantTexts: [] },
     ctx,

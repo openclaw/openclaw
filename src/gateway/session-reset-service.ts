@@ -528,6 +528,7 @@ async function performPreparedGatewaySessionReset({
         const beforeResetMessages = getGlobalHookRunner()?.hasHooks("before_reset")
           ? await readGatewayBeforeResetPluginHookMessages({
               agentId,
+              entry,
               sessionId: entry?.sessionId,
               sessionKey: target.canonicalKey,
               storePath,

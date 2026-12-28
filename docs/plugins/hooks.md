@@ -160,6 +160,13 @@ OpenClaw sends chat history in `messages` for `agent_turn_prepare`,
 `before_prompt_build`, `before_agent_finalize`, `agent_end`, `before_compaction`,
 and `before_reset`. The `llm_input` hook uses `historyMessages`.
 
+Using these arrays as the entire chat is deprecated. The arrays remain available
+for the current event. OpenClaw warns once per plugin per process when a handler
+reads one of these fields. For stored history, use `ctx.history.readPage()` while
+the handler runs. Read only as far back as you need. An array’s length can
+stop growing, so don’t use it to track which messages you’ve saved. If you
+need to check a capture opt-out, never treat missing history as consent.
+
 Each hook keeps its usual history when it fits within 10,000 messages and 16 MiB.
 This can be the prompt’s context or just the current turn. On larger inputs,
 OpenClaw sends up to 100 recent messages and 5 MiB of history. It keeps a leading
@@ -175,8 +182,9 @@ When OpenClaw shortens the history for `before_prompt_build`, the event can
 include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
 the start of the original prompt context, including any leading compaction summary.
 
-For oversized stored chats, `before_reset` and `before_compaction` first
-select recent messages that fit within 8 MiB. They can skip a large message,
+On a Gateway reset, `before_reset` keeps transcript positions and can include
+a placeholder for an oversized message. For oversized chats, the command reset
+and compaction readers can skip messages that don’t fit in an 8 MiB page,
 even the newest one, and include earlier messages that fit.
 
 To read older messages, check `ctx.history?.available` while your handler runs.
@@ -273,6 +281,8 @@ not change messages that are already stored.
 These surfaces are deprecated but still supported. See the
 [removal timeline](/plugins/sdk-migration/removal-timeline) for dates and the full list.
 
+- **Whole chat arrays** in `event.messages` and `event.historyMessages`. Use
+  [paged conversation history](#conversation-history) for older messages.
 - **Plaintext channel envelopes** in `inbound_claim` and `message_received`
   handlers. Prefer typed fields instead of parsing flat envelope text:
   `inbound_claim` exposes `event.bodyForAgent`; `message_received` exposes
