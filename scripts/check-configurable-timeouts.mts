@@ -2591,10 +2591,13 @@ function fixedTimeouts(
       }
       return node.forEachChild(provesDeadline);
     }
-    function requestOutcome(statement: ts.Statement): "continue" | "terminates" | "unresolved" {
+    function requestOutcome(
+      statement: ts.Statement,
+      beforeFinally = false,
+    ): "continue" | "terminates" | "unresolved" {
       if (ts.isBlock(statement)) {
         for (const child of statement.statements) {
-          const outcome = requestOutcome(child);
+          const outcome = requestOutcome(child, beforeFinally);
           if (outcome !== "continue") {
             return outcome;
           }
@@ -2602,12 +2605,33 @@ function fixedTimeouts(
         return "continue";
       }
       if (ts.isIfStatement(statement)) {
-        const yes = requestOutcome(statement.thenStatement);
-        const no = statement.elseStatement ? requestOutcome(statement.elseStatement) : "continue";
+        const yes = requestOutcome(statement.thenStatement, beforeFinally);
+        const no = statement.elseStatement
+          ? requestOutcome(statement.elseStatement, beforeFinally)
+          : "continue";
         if (yes === no) {
           return yes;
         }
         return yes === "unresolved" || no === "unresolved" ? "unresolved" : "continue";
+      }
+      if (beforeFinally) {
+        return ts.isReturnStatement(statement) ||
+          ts.isThrowStatement(statement) ||
+          ts.isExpressionStatement(statement) ||
+          (ts.isVariableStatement(statement) &&
+            !(statement.declarationList.flags & ts.NodeFlags.Using))
+          ? "continue"
+          : "unresolved";
+      }
+      if (
+        ts.isTryStatement(statement) &&
+        statement.finallyBlock &&
+        requestOutcome(statement.tryBlock, true) === "continue" &&
+        (!statement.catchClause ||
+          requestOutcome(statement.catchClause.block, true) === "continue") &&
+        requestOutcome(statement.finallyBlock) === "terminates"
+      ) {
+        return "terminates";
       }
       if (
         (ts.isExpressionStatement(statement) || ts.isReturnStatement(statement)) &&
