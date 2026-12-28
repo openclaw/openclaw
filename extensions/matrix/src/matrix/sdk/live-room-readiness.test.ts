@@ -224,7 +224,7 @@ describe("Matrix live encrypted room ownership", () => {
     const hold = gate({ event_id: "$first" });
     const prepare = vi.fn(hold.run);
     scheduler.setProcessFunction(prepare);
-    const first = new MatrixEvent({ room_id: "!other:matrix.test", type: "m.room.message" });
+    const first = new MatrixEvent({ room_id: roomId, type: "m.room.message" });
     const busy = scheduler.queueEvent(first);
     await hold.started;
     const sent = client.sendMessage(roomId, { msgtype: "m.text", body: "waiting" });
