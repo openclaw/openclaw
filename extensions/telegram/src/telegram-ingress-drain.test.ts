@@ -8,6 +8,7 @@ import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helper
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { closeOpenClawStateDatabaseAsync } from "openclaw/plugin-sdk/sqlite-runtime-testing";
+import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -23,8 +24,8 @@ import { resolveTelegramForumFlag, resolveTelegramMessageThreadSpec } from "./bo
 import { commitTelegramMessageDispatchReplay } from "./message-dispatch-dedupe.js";
 import { setTelegramRuntime } from "./runtime.js";
 import { clearTelegramRuntimeForTest } from "./runtime.test-support.js";
-import { createTelegramDeadLetterNotice } from "./telegram-ingress-dead-letter.js";
 import { createTelegramIngressMonitor } from "./telegram-ingress-drain.js";
+import { TelegramCallbackRestartRequiredError } from "./telegram-ingress-non-retryable.js";
 import {
   TelegramIngressPayloadError,
   type TelegramSpooledUpdatePayload,
@@ -109,23 +110,6 @@ function telegramApiError(
     { chat_id: 111 },
   );
 }
-
-function restartRequiredError(): Error {
-  return Object.assign(
-    new Error("Session access facts are unavailable after an uncertain write."),
-    {
-      name: "GatewayClientRequestError",
-      gatewayCode: "UNAVAILABLE",
-      retryable: false,
-      details: { code: "SESSION_RESTART_REQUIRED" },
-    },
-  );
-}
-
-const deadLetterApi = (sendMessage: () => Promise<unknown>) => ({
-  getChat: async () => ({}),
-  sendMessage,
-});
 
 function forumFlag(chatId: number, isForum: boolean) {
   return resolveTelegramForumFlag({ chatId, chatType: "supergroup", isGroup: true, isForum });
@@ -446,142 +430,39 @@ describe("createTelegramIngressMonitor", () => {
     });
   });
 
-  it("runs the next tap in a chat while its restart notice still waits to be sent", async () => {
-    await withTempState(async ({ monitor: makeMonitor, enqueue }) => {
-      const first = await enqueue(5, true);
-      const second = await enqueue(6, true);
-      expect(second.laneKey).toBe(first.laneKey);
-      const dispatch = vi
-        .fn<MonitorOptions["dispatch"]>()
-        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
-      const sent = deferred<unknown>();
-      const sendMessage = vi.fn(() => sent.promise);
-      const monitor = makeMonitor({
-        dispatch,
-        onDeadLetter: createTelegramDeadLetterNotice({
-          api: deadLetterApi(sendMessage),
-          accountId: "restart-required-lane",
-          getConfig: () => cfg,
-        }),
-      });
-
-      monitor.start();
-      try {
-        await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), { timeout: 5_000 });
-        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2), { timeout: 5_000 });
-      } finally {
-        sent.resolve({});
-        await monitor.stop();
-      }
-    });
-  });
-
-  it("sends the restart notice to the forum topic that getChat resolves without holding the lane", async () => {
-    await withTempState(async ({ queue, monitor: makeMonitor }) => {
-      const chatId = -1004242;
-      for (const updateId of [7, 8]) {
-        const base = callbackPayload(updateId);
-        const update = {
-          update_id: updateId,
-          callback_query: {
-            ...base.update.callback_query,
-            message: {
-              text: "Choose",
-              chat: { id: chatId, type: "supergroup" },
-              message_thread_id: 42,
-            },
-          },
-        };
-        await queue.enqueue(
-          String(updateId).padStart(16, "0"),
-          { ...base, update },
-          { laneKey: telegramSpooledUpdateLaneKey(update) },
-        );
-      }
-      const topicConfig: OpenClawConfig = {
-        channels: {
-          telegram: {
-            allowFrom: ["999"],
-            groupAllowFrom: ["999"],
-            groups: { [String(chatId)]: { topics: { "42": { allowFrom: ["111"] } } } },
-          },
-        },
-      };
-      const dispatch = vi
-        .fn<MonitorOptions["dispatch"]>()
-        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
-      const chat = deferred<{ is_forum: boolean }>();
-      const sendMessage = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({}));
-      const monitor = makeMonitor({
-        dispatch,
-        onDeadLetter: createTelegramDeadLetterNotice({
-          api: { getChat: () => chat.promise, sendMessage },
-          accountId: "restart-required-topic",
-          getConfig: () => topicConfig,
-        }),
-      });
-
-      monitor.start();
-      try {
-        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2), { timeout: 5_000 });
-        expect(sendMessage).not.toHaveBeenCalled();
-        chat.resolve({ is_forum: true });
-        await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
-      } finally {
-        chat.resolve({ is_forum: true });
-        await monitor.stop();
-      }
-      expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
-        chatId,
-        expect.stringContaining("Gateway restarts"),
-        { message_thread_id: 42 },
-        expect.any(AbortSignal),
-      );
-    });
-  });
-
-  it("dead-letters a session that needs a Gateway restart instead of replaying it", async () => {
+  it("keeps a message that needs a Gateway restart in the replay window while approval taps go on", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
-      await enqueue(3, true);
-      await enqueue(4);
-      const dispatch = vi
-        .fn<MonitorOptions["dispatch"]>()
-        .mockResolvedValueOnce({ kind: "failed-retryable", error: restartRequiredError() })
-        .mockResolvedValue({
-          kind: "failed-retryable",
-          error: new Error("Session access facts are unavailable", {
-            cause: Object.assign(new Error("Session sharing authority is unknown"), {
-              name: "SessionSharingAuthorityUnknownError",
-            }),
-          }),
+      const message = await enqueue(5);
+      const taps = [6, 7].map((updateId) => {
+        const tap = callbackPayload(updateId);
+        tap.update.callback_query.data = "tga1:e:o:req-1";
+        return tap;
+      });
+      for (const tap of taps) {
+        await queue.enqueue(String(tap.updateId).padStart(16, "0"), tap, {
+          laneKey: telegramSpooledUpdateLaneKey(tap.update),
         });
-      const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
-      const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(
-        createTelegramDeadLetterNotice({
-          api: deadLetterApi(sendMessage),
-          accountId: "restart-required-drain",
-          getConfig: () => cfg,
-        }),
-      );
-      const monitor = makeMonitor({ dispatch, onDeadLetter });
+      }
+      const restart = Object.assign(new Error("Session access facts are unavailable"), {
+        details: { code: "SESSION_RESTART_REQUIRED" },
+      });
+      const dispatch = vi.fn<MonitorOptions["dispatch"]>(async (update) => ({
+        kind: "failed-retryable",
+        error:
+          isRecord(update) && update.callback_query
+            ? new TelegramCallbackRestartRequiredError(restart)
+            : restart,
+      }));
+      const monitor = makeMonitor({ dispatch });
 
       monitor.start();
       await monitor.waitForIdle();
-
-      expect(dispatch).toHaveBeenCalledTimes(2);
-      expect(await queue.listPending({ limit: "all" })).toEqual([]);
-      expect(
-        (await queue.listFailed?.({ limit: "all" }))?.map((row) => [row.id, row.reason]),
-      ).toEqual([
-        ["0000000000000003", "session-restart-required"],
-        ["0000000000000004", "session-restart-required"],
-      ]);
-      expect(onDeadLetter.mock.calls.map(([update, failure]) => [update, failure.reason])).toEqual([
-        [callbackPayload(3).update, "session-restart-required"],
-        [updatePayload(4).update, "session-restart-required"],
-      ]);
-      await vi.waitFor(() => expect(sendMessage).toHaveBeenCalledOnce());
       await monitor.stop();
+
+      await expectPending(queue, [{ id: message.eventId }]);
+      expect(await queue.listFailed?.({ limit: "all" })).toMatchObject(
+        taps.map(() => ({ reason: "session-restart-required" })),
+      );
     });
   });
 

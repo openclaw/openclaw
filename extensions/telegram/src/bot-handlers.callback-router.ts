@@ -57,6 +57,7 @@ import {
   recordTelegramMessageProcessingResult,
 } from "./bot-processing-outcome.js";
 import {
+  getCachedTelegramForumFlag,
   resolveTelegramForumFlag,
   resolveTelegramBotHasTopicsEnabled,
   resolveTelegramMessageThreadSpec,
@@ -98,7 +99,14 @@ import {
   parseTelegramQuestionCallbackData,
 } from "./question-callback-data.js";
 import { buildInlineKeyboard } from "./send.js";
+import {
+  isTelegramSessionRestartRequiredError,
+  TelegramCallbackRestartRequiredError,
+} from "./telegram-ingress-non-retryable.js";
 import { buildTelegramConversationId } from "./topic-conversation.js";
+
+const RESTART_REQUIRED_TEXT =
+  "OpenClaw can't process this tap until its Gateway restarts. Restart the Gateway, then tap the button again. If this was an approval and it has expired, ask for a new one.";
 
 export function createTelegramCallbackRouter({
   params: { accountId, bot, runtime, shouldSkipUpdate, nativeCommandCallbackDispatcher },
@@ -231,6 +239,25 @@ export function createTelegramCallbackRouter({
     if (skipUpdate) {
       return;
     }
+
+    let sendRestartNotice: (() => Promise<unknown>) | undefined;
+    // Only a tap whose sender is told may stop retrying. The send is not awaited: it can
+    // wait for the group budget, and the next tap must not wait with it.
+    const settleFailure = (cause: unknown): unknown => {
+      if (!isTelegramSessionRestartRequiredError(cause)) {
+        return cause;
+      }
+      if (!sendRestartNotice) {
+        logVerbose("telegram: restart notice not sent (sender or forum topic unconfirmed)");
+        return cause;
+      }
+      void withTelegramApiErrorLogging({
+        operation: "sendMessage",
+        runtime,
+        fn: sendRestartNotice,
+      }).catch(() => {});
+      return new TelegramCallbackRestartRequiredError(cause);
+    };
 
     try {
       const callbackMessage =
@@ -380,6 +407,14 @@ export function createTelegramCallbackRouter({
       });
       if (!senderIngress) {
         return;
+      }
+      // A failed getChat reads as "not a forum" but leaves no cached flag.
+      const topicUnresolved =
+        callbackMessage.chat.type === "supergroup" &&
+        callbackMessage.message_thread_id !== undefined &&
+        getCachedTelegramForumFlag(chatId) === undefined;
+      if (!topicUnresolved) {
+        sendRestartNotice = () => actions.replyToCallbackChat(RESTART_REQUIRED_TEXT);
       }
       if (unavailableTypedCallback) {
         await terminalizeUnavailableCallback();
@@ -800,11 +835,14 @@ export function createTelegramCallbackRouter({
           return;
         }
         runtime.error?.(danger(`callback handler failed: ${String(err)}`));
-        throw err.cause;
+        throw settleFailure(err.cause);
       }
       runtime.error?.(danger(`callback handler failed: ${String(err)}`));
       if (isTelegramSpooledReplayUpdate(ctx.update)) {
-        recordTelegramMessageProcessingResult({ kind: "failed-retryable", error: err });
+        recordTelegramMessageProcessingResult({
+          kind: "failed-retryable",
+          error: settleFailure(err),
+        });
       }
     }
   };

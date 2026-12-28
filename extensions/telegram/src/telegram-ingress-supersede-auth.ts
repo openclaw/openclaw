@@ -28,7 +28,6 @@ function extractUpdateSenderFacts(update: unknown) {
     }
   }
   let from = message?.from;
-  let buttonTap = false;
   if (!message) {
     const callback = root.callback_query;
     if (callback && typeof callback === "object") {
@@ -38,7 +37,6 @@ function extractUpdateSenderFacts(update: unknown) {
       if (sender && typeof sender === "object" && msg && typeof msg === "object") {
         message = msg as Message;
         from = sender as Message["from"];
-        buttonTap = true;
       }
     }
   }
@@ -51,20 +49,8 @@ function extractUpdateSenderFacts(update: unknown) {
     senderId: String(from.id),
     chatId: chat.id,
     isGroup: chatType !== "private",
-    chatType,
-    buttonTap,
     message,
   };
-}
-
-export function readTelegramSpooledUpdateChat(update: unknown) {
-  const facts = extractUpdateSenderFacts(update);
-  if (!facts) {
-    return null;
-  }
-  const chatType =
-    facts.chatType === "private" ? "direct" : facts.chatType === "channel" ? "channel" : "group";
-  return { chatId: facts.chatId, chatType, buttonTap: facts.buttonTap, message: facts.message };
 }
 
 export function isTelegramAmbientSpooledUpdate(update: unknown): boolean {
@@ -91,7 +77,7 @@ export type TelegramSupersedeAuthContext = {
 
 export async function isTelegramSpooledUpdateSenderAuthorized(
   update: unknown,
-  auth: TelegramSupersedeAuthContext & { isForum?: boolean },
+  auth: TelegramSupersedeAuthContext,
 ): Promise<boolean> {
   const facts = extractUpdateSenderFacts(update);
   if (!facts) {
@@ -101,7 +87,7 @@ export async function isTelegramSpooledUpdateSenderAuthorized(
   const dmPolicy = accountCfg.dmPolicy ?? "pairing";
   const allowFrom = accountCfg.allowFrom;
   const groupAllowFrom = accountCfg.groupAllowFrom ?? accountCfg.allowFrom;
-  const threadSpec = resolveTelegramMessageThreadSpec(facts.message, auth.isForum);
+  const threadSpec = resolveTelegramMessageThreadSpec(facts.message);
   const groupAllowContext = await resolveTelegramGroupAllowFromContext({
     cfg: auth.cfg,
     chatId: facts.chatId,

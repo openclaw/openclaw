@@ -40,6 +40,7 @@ const downstream = vi.hoisted(() =>
     counts: { block: 0, final: 0, tool: 0 },
   })),
 );
+const resolveApproval = vi.hoisted(() => vi.fn());
 const sessionDirs = useSessionStoreTempDirs(afterAll, "telegram-native-admission-");
 const menuSyncs = vi.hoisted(() => new Set<Promise<void>>());
 const fixture = useTelegramHttpFixture();
@@ -58,6 +59,11 @@ vi.mock("./bot-native-command-menu.js", async (importOriginal) => {
 vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/conversation-runtime")>()),
   readChannelAllowFromStore: vi.fn(async () => []),
+}));
+
+vi.mock("openclaw/plugin-sdk/approval-gateway-runtime", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/approval-gateway-runtime")>()),
+  resolveApprovalOverGateway: resolveApproval,
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
@@ -560,3 +566,105 @@ it.each(["none", "middleware", "handler"] as const)(
     expect(downstream).toHaveBeenCalledOnce();
   },
 );
+
+it("fails refused approval taps at once and tells a delegated approver to tap again", async () => {
+  const stateDir = sessionDirs.make();
+  const env = captureEnv(["OPENCLAW_STATE_DIR"]);
+  process.env.OPENCLAW_STATE_DIR = stateDir;
+  resetPluginStateStoreForTests({ closeDatabase: false });
+  resetTelegramAccountThrottlersForTest();
+  installTelegramIngressQueueRuntime(() => stateDir);
+  resolveApproval.mockReset().mockRejectedValue(
+    Object.assign(new Error("This session is unavailable until the Gateway restarts."), {
+      gatewayCode: "UNAVAILABLE",
+      details: { code: "SESSION_RESTART_REQUIRED" },
+    }),
+  );
+  let heldSend: ServerResponse | undefined;
+  fixture.handleRequest = (method, _fields, response) => {
+    if (method !== "sendMessage") {
+      return false;
+    }
+    heldSend = response;
+    return true;
+  };
+  let monitor: ReturnType<typeof createTelegramTransportIngressMonitor> | undefined;
+  try {
+    const cfg: OpenClawConfig = {
+      commands: { native: false, nativeSkills: false, allowFrom: { telegram: ["999"] } },
+      channels: {
+        telegram: {
+          apiRoot: fixture.cfg.channels.telegram.apiRoot,
+          botToken: "123456:loopback-token",
+          dmPolicy: "allowlist",
+          allowFrom: ["111"],
+          execApprovals: { enabled: true, approvers: ["111"] },
+        },
+      },
+      session: { store: path.join(stateDir, "sessions.json") },
+    };
+    setRuntimeConfigSnapshot(cfg);
+    const bot = await createTelegramBot({
+      buildContext: buildChannelInboundEventContext,
+      token: "123456:loopback-token",
+      botInfo: telegramBotInfoForTest,
+      config: cfg,
+      telegramTransport: { fetch, sourceFetch: fetch, close: async () => {} },
+      runtime: fixture.runtime,
+    });
+    await Promise.all(menuSyncs);
+    monitor = createTelegramTransportIngressMonitor({
+      stateDir,
+      bot,
+      accountId: "default",
+      botInfo: telegramBotInfoForTest,
+      pollIntervalMs: 10,
+    });
+    monitor.start();
+    for (const [index, data] of ["tga1:e:o:req-1", "tga1:e:d:req-1"].entries()) {
+      await monitor.admit({
+        update_id: index + 1,
+        callback_query: {
+          id: `restart-required-${index}`,
+          chat_instance: "restart-required",
+          from: { id: 111, is_bot: false, first_name: "Ada" },
+          data,
+          message: {
+            message_id: 80,
+            date: 1_736_380_800,
+            chat: { id: 111, type: "private", first_name: "Ada" },
+            from: telegramBotInfoForTest,
+            text: "Approval required.",
+          },
+        },
+      });
+    }
+    await monitor.waitForIdle();
+    await vi.waitFor(() => expect(heldSend).toBeDefined(), { interval: 10 });
+
+    expect(resolveApproval.mock.calls.map(([request]) => request.decision)).toEqual([
+      "allow-once",
+      "deny",
+    ]);
+    const queue = openTelegramIngressQueue({ stateDir });
+    expect(await queue.listPending({ limit: "all" })).toEqual([]);
+    expect(await queue.listFailed?.({ limit: "all" })).toMatchObject([
+      { reason: "session-restart-required" },
+      { reason: "session-restart-required" },
+    ]);
+    expect(fixture.requests.find(({ method }) => method === "sendMessage")?.fields).toMatchObject({
+      chat_id: 111,
+      text: expect.stringMatching(/Restart the Gateway, then tap the button again/),
+    });
+  } finally {
+    heldSend?.end(JSON.stringify({ ok: true, result: { message_id: 81 } }));
+    await monitor?.stop();
+    await Promise.all(menuSyncs);
+    menuSyncs.clear();
+    clearRuntimeConfigSnapshot();
+    clearTelegramRuntimeForTest();
+    resetTelegramAccountThrottlersForTest();
+    resetPluginStateStoreForTests({ closeDatabase: false });
+    env.restore();
+  }
+});

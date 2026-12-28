@@ -531,29 +531,6 @@ it("rejects a group send waiting for the rolling budget when the token retires",
   expect(sent).toHaveLength(20);
 });
 
-it("drops a canceled group send from the budget queue without holding the sends behind it", async () => {
-  vi.useFakeTimers();
-  const { api, sent } = floodApi("budget-cancel", () => undefined);
-  const burst = Array.from({ length: 20 }, (_, i) => api.sendMessage(-100123, `tool ${i}`));
-  await tick(21_000);
-  await Promise.all(burst);
-  const controller = new TelegramAbortController();
-  const settled = vi.fn();
-  const canceled = api
-    .sendMessage(-100123, "expired", undefined, controller.signal)
-    .then(settled, settled);
-  const next = api.sendMessage(-100123, "next");
-  finishClock(60_000, () => Promise.all([canceled, next]));
-  await tick(5_000);
-  controller.abort();
-  await tick(0);
-  expect(settled).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: "AbortError" }));
-  expect(sent).toHaveLength(20);
-  await tick(60_000);
-  await next;
-  expect(sent.map(({ text }) => text).slice(20)).toEqual(["next"]);
-});
-
 it("shares suspension and recovery across clients for the same token", async () => {
   vi.useFakeTimers();
   const {

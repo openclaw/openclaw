@@ -5,10 +5,6 @@ import { runWithTelegramUpdateProcessingFrame } from "./bot-processing-outcome.j
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
 import {
-  createTelegramDeadLetterNotice,
-  type TelegramDeadLetterApi,
-} from "./telegram-ingress-dead-letter.js";
-import {
   createTelegramIngressMonitor,
   resolveTelegramAdoptionStallTimeoutMs,
 } from "./telegram-ingress-drain.js";
@@ -18,7 +14,7 @@ import { readTelegramWidgetQueryId, telegramWidgetApi } from "./widgets/widget-b
 type TelegramSpooledBot = {
   nativeCommandNames?: ReadonlyMap<string, string>;
   handleUpdate: (update: never) => Promise<void>;
-  api: TelegramDeadLetterApi & {
+  api: {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
     raw: object;
   };
@@ -55,14 +51,6 @@ export function createTelegramTransportIngressMonitor(
     ...(params.onLog ? { onLog: params.onLog } : {}),
     ...(params.onError ? { onError: params.onError } : {}),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-    onDeadLetter: createTelegramDeadLetterNotice({
-      api: params.bot.api,
-      accountId: params.accountId,
-      ...(params.botInfo?.username ? { botUsername: params.botInfo.username } : {}),
-      getConfig: getRuntimeConfig,
-      ...(params.onLog ? { onLog: params.onLog } : {}),
-      ...(params.abortSignal ? { abortSignal: params.abortSignal } : {}),
-    }),
     onDurableAdmission: (update, context) => {
       const widgetQueryId = readTelegramWidgetQueryId(update);
       if (widgetQueryId && context.isNew) {

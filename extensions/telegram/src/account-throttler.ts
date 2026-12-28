@@ -394,14 +394,9 @@ class GroupRequestScheduler {
     replaceable:
       | { preview: GroupPreviewRequest; skip: (waitMs: number, reason: string) => T }
       | undefined,
-    signal: TelegramApiSignal,
   ): Promise<T> {
     if (this.retiredReason) {
       return Promise.reject(this.retiredReason);
-    }
-    const canceled = () => new DOMException("Telegram group request canceled", "AbortError");
-    if (signal?.aborted) {
-      return Promise.reject(canceled());
     }
     const yieldToReply = (
       preview: GroupPreviewRequest,
@@ -413,8 +408,7 @@ class GroupRequestScheduler {
     if (replaceable && this.pendingPriority > 0) {
       return Promise.resolve(yieldToReply(replaceable.preview, replaceable.skip));
     }
-    let cancel!: () => void;
-    const queued = new Promise<T>((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const request: QueuedApiRequest<unknown> = {
         run: replaceable
           ? async () =>
@@ -427,16 +421,6 @@ class GroupRequestScheduler {
         resolve: resolve as (value: unknown) => void,
         reject,
       };
-      cancel = () => {
-        const queue = this.lanes.get(laneKey);
-        const index = queue?.indexOf(request) ?? -1;
-        if (index < 0) {
-          return;
-        }
-        queue?.splice(index, 1);
-        request.reject(canceled());
-        this.wakeBlockedDrain?.();
-      };
       const existing = this.lanes.get(laneKey);
       if (existing) {
         existing.push(request);
@@ -446,8 +430,6 @@ class GroupRequestScheduler {
       this.wakeBlockedDrain?.();
       this.start();
     });
-    signal?.addEventListener("abort", cancel, { once: true });
-    return queued.finally(() => signal?.removeEventListener("abort", cancel));
   }
 
   private start(): void {
@@ -730,7 +712,6 @@ function createTelegramAccountThrottler(
           preview,
           skip: (waitMs, reason) => skippedFloodResponse(waitMs, reason, true),
         },
-        signal,
       );
     };
 

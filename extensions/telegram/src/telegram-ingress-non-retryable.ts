@@ -15,8 +15,6 @@ const MISSING_AGENT_HARNESS_MESSAGE_RE = /Requested agent harness "[^"]+" is not
 const TELEGRAM_UNREACHABLE_RECIPIENT_RE =
   /\b403\b[\s\S]*\b(?:bot was blocked by the user|bot was kicked|user is deactivated)\b/iu;
 
-export const TELEGRAM_SESSION_RESTART_REQUIRED_REASON = "session-restart-required";
-
 export class TelegramCallbackProcessingError extends Error {
   constructor(cause: unknown) {
     super(String(cause), { cause });
@@ -24,8 +22,29 @@ export class TelegramCallbackProcessingError extends Error {
   }
 }
 
+/** The tap was refused until a Gateway restart, and its sender is being told to tap again. */
+export class TelegramCallbackRestartRequiredError extends Error {
+  constructor(cause: unknown) {
+    super("Button tap refused until the Gateway restarts", { cause });
+    this.name = "TelegramCallbackRestartRequiredError";
+  }
+}
+
+const collectTelegramFailureCandidates = (err: unknown) =>
+  collectErrorGraphCandidates(err, (current) => [current.cause, current.error]);
+
+export function isTelegramSessionRestartRequiredError(err: unknown): boolean {
+  return collectTelegramFailureCandidates(err).some(
+    (candidate) =>
+      readErrorName(candidate) === "SessionSharingAuthorityUnknownError" ||
+      (isRecord(candidate) &&
+        isRecord(candidate.details) &&
+        candidate.details.code === "SESSION_RESTART_REQUIRED"),
+  );
+}
+
 export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
-  const candidates = collectErrorGraphCandidates(err, (current) => [current.cause, current.error]);
+  const candidates = collectTelegramFailureCandidates(err);
   const callbackFailure = candidates.some(
     (candidate) => candidate instanceof TelegramCallbackProcessingError,
   );
@@ -59,19 +78,14 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
         return { reason: "callback-query-expired" as const, message };
       }
     }
+    if (candidate instanceof TelegramCallbackRestartRequiredError) {
+      return { reason: "session-restart-required" as const, message };
+    }
     if (candidate instanceof TelegramIngressPayloadError) {
       return { reason: "invalid-event" as const, message };
     }
     if (candidate instanceof TelegramMessageDispatchReplayForgetError) {
       return { reason: "dispatch-dedupe-rollback-failed" as const, message };
-    }
-    if (
-      readErrorName(candidate) === "SessionSharingAuthorityUnknownError" ||
-      (isRecord(candidate) &&
-        isRecord(candidate.details) &&
-        candidate.details.code === "SESSION_RESTART_REQUIRED")
-    ) {
-      return { reason: TELEGRAM_SESSION_RESTART_REQUIRED_REASON, message };
     }
     if (
       typeof candidate === "object" &&
