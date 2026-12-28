@@ -1,4 +1,4 @@
-import { isBangCommandInput } from "./bash-command-input.js";
+import { isBangCommandInput } from "../../shared/bash-command-input.js";
 import { handleBashChatCommand } from "./bash-command.js";
 import { defineAuthorizedTextCommand, matchCommandPrefix } from "./command-gates.js";
 import type { CommandHandler } from "./commands-types.js";

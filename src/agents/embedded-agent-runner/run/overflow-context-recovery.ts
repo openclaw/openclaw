@@ -58,6 +58,7 @@ import {
   type EmbeddedRunCompactionRecoveryInput,
 } from "./compaction-runtime.js";
 import { createRunRecoveryDiagId } from "./helpers.js";
+import type { CompactedTurnRetry } from "./internal-params.js";
 
 function renderRecoverySideEffectCaution(
   attempt: EmbeddedRunCompactionRecoveryInput["attempt"],
@@ -90,7 +91,7 @@ type EmbeddedRunOverflowRecoveryInput = EmbeddedRunCompactionRecoveryInput & {
   };
   attemptCompactionCount: number;
   prepareCurrentTranscriptRetry: () => void;
-  markOwnedTranscriptRetry: () => void;
+  markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => void;
 };
 
 const REJECTED_HISTORY_NOTICE =
@@ -175,12 +176,12 @@ async function maintainAfterRecoveryCompaction(
 
 export async function compactForEngineRequest(
   input: EmbeddedRunCompactionRecoveryInput,
-): Promise<void> {
+): Promise<boolean> {
   const { provider, model } = input.modelSelection;
   if (!input.genericCompactionRecoveryAllowed || input.contextTokenBudget === undefined) {
     declineEngineCompaction(input.runParams.runId);
     log.warn(`[context-engine] requested compaction is not available for ${provider}/${model}`);
-    return;
+    return false;
   }
   input.assertRecoveryActive();
   const compaction = await compactEmbeddedRunForRecovery(input, {
@@ -195,13 +196,18 @@ export async function compactForEngineRequest(
   input.assertRecoveryActive();
   if (result.compacted) {
     input.runParams.onAutoCompactionSucceeded?.(input.state.autoCompactionCount);
-    return;
+    return true;
+  }
+  if (input.attempt.boundarySummaryFailure) {
+    log.warn(`Summary fallback for ${provider}/${model} wrote no checkpoint`);
+    return false;
   }
   declineEngineCompaction(input.runParams.runId);
   log.warn(
     `[context-engine] requested compaction compacted nothing for ${provider}/${model}; ` +
       `ignoring further requests this run: ${formatErrorMessage(result.reason ?? "nothing to compact")}`,
   );
+  return false;
 }
 
 export async function recoverEmbeddedRunOverflow(
@@ -349,7 +355,8 @@ export async function recoverEmbeddedRunOverflow(
     return surface(isCompactionFailure ? "compaction_failure" : "context_overflow", overflowText);
   }
   input.state.overflowRecoveryAttempted = true;
-  const retry = () => retryFromTranscript(input);
+  const retry = () =>
+    retryFromTranscript(input, { contextTokenBudget, toolMetas: input.attempt.toolMetas });
   if (input.attemptCompactionCount > 0) {
     log.warn(
       `context overflow persisted after in-attempt compaction for ${provider}/${model}; retrying once without another compaction`,
@@ -405,14 +412,15 @@ export async function recoverEmbeddedRunOverflow(
 
 async function retryFromTranscript(
   input: EmbeddedRunOverflowRecoveryInput,
+  retry?: CompactedTurnRetry,
 ): Promise<EmbeddedRunOverflowRecoveryOutcome> {
-  input.markOwnedTranscriptRetry();
   if (!isCurrentAttemptReplaySafe(input.attempt)) {
     input.prepareCurrentTranscriptRetry();
   } else {
     await input.prepareCompactedTranscriptRetry(input.assertRecoveryActive);
     input.assertRecoveryActive();
   }
+  input.markOwnedTranscriptRetry(retry);
   return { action: "retry" };
 }
 

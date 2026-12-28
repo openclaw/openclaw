@@ -49,6 +49,7 @@ struct ChatActionsMenu: View {
     let isMainChat: Bool
     let hasInfoPage: Bool
     let isDisabled: Bool
+    let canStartNewChat: Bool
     let newChat: () -> Void
     /// Opens the chat's Share sheet; nil where the chat can't be shared.
     var share: (() -> Void)?
@@ -98,6 +99,7 @@ struct ChatActionsMenu: View {
         .menuIndicator(.hidden)
         .buttonStyle(.plain)
         .tint(.primary)
+        .openClawToolbarHitTarget()
         .accessibilityLabel("Chat actions")
         .glassEffect(.regular.interactive(), in: Circle())
         .alert(self.editorTitle, isPresented: self.editorBinding) {
@@ -122,7 +124,7 @@ struct ChatActionsMenu: View {
             Button(action: self.newChat) {
                 Label("New Chat", systemImage: "plus.bubble")
             }
-            .disabled(self.isDisabled)
+            .disabled(!self.canStartNewChat)
         case .share:
             Button { self.share?() } label: {
                 Label("Share…", systemImage: "person.badge.plus")

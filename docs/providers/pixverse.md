@@ -83,7 +83,7 @@ All of these are optional:
 | `cameraMovement` / `camera_movement` | string | PixVerse camera movement preset               |
 | `templateId` / `template_id`         | number | Activated PixVerse template id                |
 
-For template requests, `audio` does not change the template's soundtrack.
+For template requests, `audio` does not change the template's soundtrack, and the result lists it under `details.ignoredOverrides`.
 
 ## Configuration
 

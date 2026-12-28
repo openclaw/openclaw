@@ -9,7 +9,7 @@ import {
   getPluginExecutionFrame,
   runWithPluginExecutionFrame,
 } from "./plugin-instance-invocation.js";
-import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
+import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
 
 export const pluginSourceCaptureDirectory = new AsyncLocalStorage<{
   directory: string;

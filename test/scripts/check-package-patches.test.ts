@@ -42,10 +42,10 @@ it("allows approved pnpm patches together", () => {
     ["@clawdbot/lobster@2026.10.1", "patches/@clawdbot__lobster@2026.10.1.patch"],
     ["@shinyoshiaki/binary-data@0.6.1", "patches/@shinyoshiaki__binary-data@0.6.1.patch"],
     ["playwright-core@1.66.0", "patches/playwright-core@1.66.0.patch"],
-    ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
+    ["baileys@7.0.1", "patches/baileys@7.0.1.patch"],
     ["vitest@5.1.2", "patches/vitest@5.1.2.patch"],
     ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17.patch"],
-    ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
+    ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0.patch"],
     ["ghostty-web@0.4.0", "patches/ghostty-web@0.4.0.patch"],
   ] as const;
   const dir = makeRepo();
@@ -67,9 +67,11 @@ it.each([
   ["apache-arrow@21.2.0", "patches/apache-arrow@21.2.0.patch"],
   ["baileys@7.0.0-rc12", "patches/baileys@7.0.0-rc12.patch"],
   ["baileys@7.0.0-rc13", "patches/baileys@7.0.0-rc13.patch"],
+  ["baileys@7.0.0-rc14", "patches/baileys@7.0.0-rc14.patch"],
   ["matrix-js-sdk@42.4.1", "patches/matrix-js-sdk@42.4.1.patch"],
   ["matrix-js-sdk@43.0.0", "patches/matrix-js-sdk@43.0.0.patch"],
-  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0-other.patch"],
+  ["matrix-js-sdk@44.0.0", "patches/matrix-js-sdk@44.0.0.patch"],
+  ["matrix-js-sdk@45.4.0", "patches/matrix-js-sdk@45.4.0-other.patch"],
   ["tinyglobby@0.2.16", "patches/tinyglobby@0.2.16.patch"],
   ["tinyglobby@0.2.17", "patches/tinyglobby@0.2.17-other.patch"],
 ])("rejects unapproved workspace patch %s -> %s", (specifier, patchPath) => {
