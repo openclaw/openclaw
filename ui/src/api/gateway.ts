@@ -1120,7 +1120,7 @@ export class GatewayBrowserClient {
   }
 
   reconnectNow(reason: string): void {
-    this.#client.closeSocket(4000, reason);
+    this.forceReconnect(reason);
     this.#client.resetReconnectBackoff(RECONNECT_INITIAL_MS);
     this.#retrying = false;
     this.#client.start();

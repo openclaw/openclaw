@@ -182,13 +182,6 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     return () => this.listeners.delete(listener);
   }
 
-  invalidate(owner: Omit<ControlUiPluginOwner, "host">): void {
-    if (!this.isCurrent(owner)) {
-      throw new Error("This plugin UI activation has ended.");
-    }
-    this.publish();
-  }
-
   start(): void {
     const context = this.getContext();
     const preload = () => {

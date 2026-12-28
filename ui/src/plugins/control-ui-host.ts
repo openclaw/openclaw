@@ -334,7 +334,12 @@ export function createControlUiPluginHost(
           signal: signal ? AbortSignal.any([owner.abort.signal, signal]) : owner.abort.signal,
         });
       },
-      invalidate: () => runtime.invalidate(owner),
+      invalidate: () => {
+        if (!runtime.isCurrent(owner)) {
+          throw new Error("This plugin UI activation has ended.");
+        }
+        runtime.publish();
+      },
       registerPage: (value) => registerContribution(runtime, owner, "pages", value),
       registerNavigation: (value) => registerContribution(runtime, owner, "navigation", value),
       pinNavigation(id) {
