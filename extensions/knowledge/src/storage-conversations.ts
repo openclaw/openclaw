@@ -118,10 +118,15 @@ type ConversationCursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
+  receiptListedAt?: number;
   rows: number[];
 };
 const checkpointStamp =
   /\b(?:\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}| UTC)?|\d{13})\b/giu;
+
+function qualifiedStamp(date: string) {
+  return /^\d{13}$|(?:Z|[+-]\d{2}:?\d{2}| UTC)$/iu.test(date);
+}
 
 function ambiguousCheckpoint(key: string) {
   return new Error(
@@ -137,7 +142,11 @@ function mergeCursorActivity(
   b: ConversationCursor,
 ): ConversationCursor {
   const listedAt = Math.max(a.listedAt ?? -Infinity, b.listedAt ?? -Infinity);
-  return Number.isFinite(listedAt) ? { ...winner, listedAt } : winner;
+  if (!Number.isFinite(listedAt) || listedAt === winner.listedAt) {
+    return winner;
+  }
+  // Keep the receipt row's own marker distinct from activity in another note.
+  return { ...winner, receiptListedAt: winner.receiptListedAt ?? winner.listedAt, listedAt };
 }
 
 function checkpointCursor(lines: string[], key: string, positions: number[]) {
@@ -176,33 +185,33 @@ function checkpointCursor(lines: string[], key: string, positions: number[]) {
         mentioned = true;
         continue;
       }
-      let dates = remaining.match(checkpointStamp);
+      // A local archive annotation is not a cursor. For skips it is evidence
+      // of an unknown boundary, so retain it for the ambiguity check below.
+      const timestamps = (text: string) =>
+        text.match(checkpointStamp)?.filter((date) => unlearned || qualifiedStamp(date));
+      let dates = timestamps(remaining);
       const rows = [index];
       const next = lines[index + 1];
-      if (!dates && next) {
+      if (!dates?.length && next) {
         const field = next.replace(checkpointStamp, "").replace(/[\s|`"'*_:=—–-]/gu, "");
         if (
           /^(?:through|cursor|timestamp|(?:last)?(?:learned|read|processed|message)(?:at|time|timestamp)?)?$/iu.test(
             field,
           )
         ) {
-          dates = next.match(checkpointStamp);
-          if (dates) {
+          dates = timestamps(next);
+          if (dates?.length) {
             rows.push(index + 1);
           }
         }
       }
-      if (!dates) {
+      if (!dates?.length) {
         mentioned ||= !unlearned;
         continue;
       }
       const stamps = new Set(
         dates.map((date) =>
-          /^\d+$/u.test(date)
-            ? Number(date)
-            : /(?:Z|[+-]\d{2}:?\d{2}| UTC)$/iu.test(date)
-              ? Date.parse(date)
-              : Number.NaN,
+          /^\d+$/u.test(date) ? Number(date) : qualifiedStamp(date) ? Date.parse(date) : Number.NaN,
         ),
       );
       if (unlearned) {
@@ -439,7 +448,8 @@ export class StorageConversations extends StorageIngestion {
       (cursor.through > input.through ||
         (cursor.through === input.through &&
           (cursor.requestId !== requestId ||
-            (cursor.listedAt ?? -Infinity) >= (listedAt ?? -Infinity))))
+            cursor.listedAt === listedAt ||
+            cursor.receiptListedAt === listedAt)))
     ) {
       return published;
     }

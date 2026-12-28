@@ -546,6 +546,46 @@ it("plans and publishes past a timed skip covered in a newer checkpoint note", a
   });
 });
 
+it("reads a qualified continuation after a local archive time", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const source = { sessionKey: "agent:main:legacy", updatedAt: through };
+  await f.service.save_page(
+    {
+      title: "Knowledge scribe checkpoint · Learn from conversations",
+      body: `- ${source.sessionKey} — archived 2027-01-15 07:00\n  through: ${new Date(through).toISOString()}`,
+      type: "note",
+      requestId: randomUUID(),
+    },
+    f.owner,
+  );
+  expect(await f.service.plan_conversations({ sources: [source] }, f.owner)).toEqual({
+    pending: [],
+    covered: [{ ...source, through }],
+  });
+});
+
+it("refreshes a lower observed activity marker without republishing the window", async () => {
+  const f = await fixture();
+  const through = 1_800_000_000_000;
+  const sessionKey = "agent:main:refresh";
+  const input = { sessionKey, through, lessons: [] };
+  let updatedAt = through + 20;
+  f.owner.tool.toolBindings = { knowledge_finish_conversation: () => updatedAt };
+  const first = await f.service.finish_conversation(input, f.owner);
+  updatedAt = through + 10;
+  const source = { sessionKey, updatedAt };
+  const plan = () => f.service.plan_conversations({ sources: [source] }, f.owner);
+  expect((await plan()).pending).toHaveLength(1);
+  const { checkpointReceipt, ...replay } = await f.service.finish_conversation(input, f.owner);
+  expect(replay).toEqual({ ...first, alreadyPublished: true });
+  expect(checkpointReceipt?.items?.map((item) => item.key)).toEqual(["checkpoint"]);
+  expect(await plan()).toEqual({
+    pending: [],
+    covered: [{ ...source, through, requestId: first.requestId }],
+  });
+});
+
 it("keeps newer listing activity while recovering a receipt from an older note", async () => {
   const f = await fixture();
   const title = "Knowledge scribe checkpoint · Learn from conversations";
