@@ -361,6 +361,10 @@ function intersectToolPolicies(
 function isSameToolPolicy(left?: SandboxToolPolicy, right?: SandboxToolPolicy): boolean {
   return (
     isDeepStrictEqual(left, right) &&
+    isDeepStrictEqual(
+      readToolAllowlistIntersection(left?.allow ?? []),
+      readToolAllowlistIntersection(right?.allow ?? []),
+    ) &&
     isDeepStrictEqual(collectExplicitAllowlist([left]), collectExplicitAllowlist([right]))
   );
 }

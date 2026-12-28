@@ -815,6 +815,36 @@ describe("resolveRequesterToolPolicies", () => {
     });
   });
 
+  it("keeps the stricter of two possible rules whose combined entries look the same", async () => {
+    const sender = { sessionKey: "agent:main:main", senderId: "alice" };
+    const { senderPolicy } = await resolvePolicy({
+      config: {
+        session: { store: storePath },
+        tools: {
+          toolsBySender: {
+            "*": { allow: ["read", "write"] },
+            "channel:telegram:lid:1": { allow: ["read"] },
+            "channel:signal:lid:1": { allow: ["write", "read", "write"] },
+          },
+        },
+      },
+      sessionKey: sender.sessionKey,
+      requesterOrigin: {
+        ...sender,
+        messageProvider: "telegram",
+        chatType: "group",
+        groupId: "ops",
+      },
+      toolPolicyCeilingOrigin: {
+        ...sender,
+        messageProvider: "signal",
+        unknownPolicyFacts: ["senderAliases"],
+      },
+    });
+    expect(isToolAllowedByPolicies("read", [senderPolicy])).toBe(true);
+    expect(isToolAllowedByPolicies("write", [senderPolicy])).toBe(false);
+  });
+
   it("does not offer an optional tool that only a possible sender rule adds", async () => {
     const { senderPolicy } = await resolveWithUnknown(
       { tools: { toolsBySender: { "id:lid:1": { alsoAllow: ["workboard"] } } } },
