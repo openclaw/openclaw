@@ -1027,6 +1027,13 @@ describe("signal createSignalEventHandler inbound context", () => {
       [new Error("Signal REST 400: private daemon text +15550001111 g1"), "Signal REST 400"],
       [new Error("Signal HTTP exceeded deadline after 10000ms"), "Signal HTTP exceeded deadline"],
       [Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
+      [new Error("Signal REST request timed out"), "Signal REST request timed out"],
+      [
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
+        "ECONNREFUSED",
+      ],
       [new Error("private daemon text +15550001111 g1"), "unknown error"],
     ])("logs a failed 👍 without private details: %s", async (error, reason) => {
       const handler = createTestHandler({ cfg: createDirectConfig() });
@@ -1045,6 +1052,7 @@ describe("signal createSignalEventHandler inbound context", () => {
             .filter((line) => line.includes("joined reaction")),
         ).toEqual([`signal: ${kind} joined reaction failed: ${reason}`]);
       }
+      expect(sendReactionSignalMock).toHaveBeenCalledTimes(2);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
     });
   });

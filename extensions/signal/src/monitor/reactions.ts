@@ -102,14 +102,17 @@ export function buildSignalReactionSystemEventText(params: {
   return params.groupLabel ? `${withTarget} in ${params.groupLabel}` : withTarget;
 }
 
+const SAFE_SIGNAL_FAILURE =
+  /^Signal (?:(?:RPC|REST) -?\d{1,5}(?=:)|(?:HTTP|UNIX RPC) exceeded deadline|REST request timed out|REST response body stalled)/;
+
 export function describeSignalReactionFailure(err: unknown): string {
-  const known =
-    err instanceof Error
-      ? /^Signal (?:(?:RPC|REST) -?\d{1,5}(?=:)|(?:HTTP|UNIX RPC) exceeded deadline)/.exec(
-          err.message,
-        )
-      : null;
-  return known?.[0] ?? extractErrorCode(err) ?? "unknown error";
+  const error = err instanceof Error ? err : undefined;
+  return (
+    SAFE_SIGNAL_FAILURE.exec(error?.message ?? "")?.[0] ??
+    extractErrorCode(error) ??
+    extractErrorCode(error?.cause) ??
+    "unknown error"
+  );
 }
 
 export async function finalizeSignalStatusReaction(params: {
