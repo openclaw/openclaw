@@ -152,16 +152,6 @@ it.each([
   expect(fetchFn).not.toHaveBeenCalled();
   expect(await provider.fetchUsageSnapshot?.(ctx)).toMatchObject({ usageSource: "provider" });
   expectDestinations(fetchFn, proxyBaseUrl);
-  const chatFetch = usageFetch();
-  expect(
-    await provider.fetchUsageSnapshot?.({
-      ...ctx,
-      fetchFn: chatFetch,
-      requiredAuthProfileId: ctx.authProfileId,
-      allowProviderScopedUsage: true,
-    }),
-  ).toMatchObject({ usageSource: "provider" });
-  expectDestinations(chatFetch, proxyBaseUrl);
 });
 
 it("blocks explicitly denied private usage destinations before fetch", async () => {

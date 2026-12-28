@@ -52,12 +52,10 @@ function profileSelectionKind(reference?: string) {
   if (reference.startsWith('@"') || (reference.startsWith("@") && !reference.includes("/"))) {
     return "account";
   }
-  if (/@\d{8}"?$/.test(reference)) {
-    return "numeric-suffix";
+  if (reference.includes('@"') || splitTrailingAuthProfile(reference).profile) {
+    return "model-and-account";
   }
-  return reference.includes('@"') || splitTrailingAuthProfile(reference).profile
-    ? "model-and-account"
-    : undefined;
+  return /@\d{8}$/.test(reference) ? "numeric-suffix" : undefined;
 }
 
 function findDirective(
@@ -109,6 +107,7 @@ export function extractModelDirective(
   cleaned: string;
   rawModel?: string;
   rawProfile?: string;
+  numericProfileConflict?: boolean;
   rawRuntime?: string;
   scope?: ModelSelectionScope;
   scopeConflict: boolean;
@@ -159,7 +158,9 @@ export function extractModelDirective(
       findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
         accept: (ref) => Boolean(profileSelectionKind(ref)),
       });
-  if (invalidReference || competingSelection) {
+  const numericProfileConflict =
+    profileSelection === "numeric-suffix" && Boolean(competingSelection);
+  if (invalidReference || (competingSelection && !numericProfileConflict)) {
     return {
       cleaned: body,
       hasDirective: true,
@@ -237,6 +238,7 @@ export function extractModelDirective(
     cleaned,
     rawModel,
     rawProfile,
+    ...(numericProfileConflict ? { numericProfileConflict } : {}),
     rawRuntime,
     scope: scope ?? (accountOnly ? "session" : undefined),
     scopeConflict,

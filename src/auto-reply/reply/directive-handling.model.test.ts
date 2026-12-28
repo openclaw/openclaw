@@ -9,6 +9,7 @@ import { testing as cliBackendsTesting } from "../../agents/cli-backends.test-su
 import { createRunEntryCandidatePlanner } from "../../agents/embedded-agent-runner/run-entry-runtime.js";
 import { prepareModelCatalogAuthLabels } from "../../agents/model-catalog-auth-labels.js";
 import type { ModelCatalogEntry } from "../../agents/model-catalog.types.js";
+import * as runtimeAliases from "../../agents/model-runtime-aliases.js";
 import { preparePublishedModelRuntimeChoice } from "../../agents/model-runtime-choice.js";
 import { bindPreparedModelRuntimeAuth } from "../../agents/prepared-model-runtime-auth.js";
 import { createAgentPatchedSessionModelRunGuard } from "../../agents/session-model-auto-revert.js";
@@ -721,6 +722,33 @@ describe("/model chat UX", () => {
     },
   );
 
+  it("rejects account-only switches that would leave the current CLI runtime", async () => {
+    const execution = vi.spyOn(runtimeAliases, "resolveCliRuntimeExecutionProvider");
+    execution.mockImplementation(({ authProfileId }) =>
+      authProfileId === "anthropic:cli" ? "claude-cli" : undefined,
+    );
+    try {
+      const sessionEntry = createSessionEntry({
+        authProfileOverride: "anthropic:cli",
+        authProfileOverrideSource: "user",
+      });
+      const initial = { ...sessionEntry };
+      const { result } = await persistModelDirectiveForTest({
+        command: "/model @anthropic:api",
+        directiveOnly: true,
+        profiles: { "anthropic:api": { type: "api_key", provider: "anthropic", key: "test" } },
+        sessionEntry,
+      });
+      expect(result).toMatchObject({
+        kind: "reply",
+        reply: { isError: true, text: expect.stringContaining("would change the runtime") },
+      });
+      expect(sessionEntry).toEqual(initial);
+    } finally {
+      execution.mockRestore();
+    }
+  });
+
   it("rejects account switches if the current model is no longer allowed", async () => {
     setAuthProfiles({ "openai:work": { type: "api_key", provider: "openai", key: "test-key" } });
     const params = createDirectiveHandlingParams({
@@ -825,15 +853,16 @@ describe("/model chat UX", () => {
   it("keeps @YYYYMMDD as part of the model when the stored numeric profile is for another provider", async () => {
     setAuthProfiles(createDateAuthProfiles("anthropic"));
 
+    const model = `vertex-ai_claude-haiku-4-5@${OPENAI_DATE_PROFILE_ID}`;
     const resolved = await resolveModelSelectionForCommand({
-      command: `/model custom/vertex-ai_claude-haiku-4-5@${OPENAI_DATE_PROFILE_ID}`,
-      allowedModelKeys: new Set([`custom/vertex-ai_claude-haiku-4-5@${OPENAI_DATE_PROFILE_ID}`]),
+      command: `/model custom/${model} Explain /model options`,
+      allowedModelKeys: new Set([`custom/${model}`]),
     });
 
     expect(resolved.errorText).toBeUndefined();
     expect(resolved.modelSelection).toEqual({
       provider: "custom",
-      model: `vertex-ai_claude-haiku-4-5@${OPENAI_DATE_PROFILE_ID}`,
+      model,
       isDefault: false,
     });
     expect(resolved.profileOverride).toBeUndefined();

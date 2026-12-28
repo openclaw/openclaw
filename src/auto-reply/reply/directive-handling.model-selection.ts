@@ -179,6 +179,9 @@ export async function resolveModelSelectionFromDirective(
         config: params.cfg,
         storedCredential: true,
       });
+  if (useStoredNumericProfile && directives.numericProfileConflict) {
+    return { errorText: "Use one /model command when selecting an account." };
+  }
   if (/^[0-9]+$/.test(raw)) {
     return {
       errorText: [

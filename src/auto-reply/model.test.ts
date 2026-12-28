@@ -33,11 +33,12 @@ describe("extractModelDirective", () => {
     expect(parsed.cleaned).toContain(example);
   });
 
-  it("keeps a date suffix inside a quoted model when the task mentions /model", () => {
-    expect(
-      extractModelDirective('/model "sample/model name@20260101" Explain /model options'),
-    ).toMatchObject({
-      rawModel: "sample/model name@20260101",
+  it.each([
+    ['"sample/model name@20260101"', "sample/model name@20260101"],
+    ["sample/model@20260101", "sample/model@20260101"],
+  ])("keeps the date in %s when the task mentions /model", (ref, rawModel) => {
+    expect(extractModelDirective(`/model ${ref} Explain /model options`)).toMatchObject({
+      rawModel,
       rawProfile: undefined,
       cleaned: "Explain /model options",
     });

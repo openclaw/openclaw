@@ -224,13 +224,26 @@ export async function prepareModelSelectionRuntime(params: {
   if (!params.rawRuntime) {
     const policy = resolveAgentHarnessPolicy({ ...runtimeFacts, config: params.cfg });
     if (!sessionEntry?.agentRuntimeOverride) {
-      inheritedCliRuntime = resolveCliRuntimeExecutionProvider({
-        cfg: params.cfg,
-        agentId: params.agentId,
-        provider: params.provider,
-        modelId: params.model,
-        authProfileId: sessionEntry?.authProfileOverride,
-      });
+      const cliRuntimeFor = (authProfileId?: string) =>
+        resolveCliRuntimeExecutionProvider({
+          cfg: params.cfg,
+          agentId: params.agentId,
+          provider: params.provider,
+          modelId: params.model,
+          authProfileId,
+        });
+      inheritedCliRuntime = cliRuntimeFor(sessionEntry?.authProfileOverride);
+      if (params.profileSelection?.accountOnly) {
+        const currentRuntime = cliRuntimeFor(params.sessionEntry?.authProfileOverride);
+        if ((currentRuntime ?? effectiveRuntime) !== (inheritedCliRuntime ?? effectiveRuntime)) {
+          return {
+            status: "rejected",
+            reason: "invalid-runtime",
+            message:
+              "Switching accounts would change the runtime. Choose the model, account and runtime together with /model <provider/model>@<profile-id> --runtime <runtime> -s.",
+          };
+        }
+      }
     }
     needsRuntimeChoice ||= Boolean(
       selected?.nativeRuntime ||
@@ -261,7 +274,7 @@ export async function prepareModelSelectionRuntime(params: {
     const choice = await preparePublishedModelRuntimeChoice({
       ...params,
       sessionEntry,
-      runtimeId: keepRuntime ? effectiveRuntime : requestedRuntime,
+      runtimeId: keepRuntime ? (inheritedCliRuntime ?? effectiveRuntime) : requestedRuntime,
       requiredAuthProfileId: params.profileSelection ? params.profileOverride : undefined,
       catalogResources: params.profileSelection?.catalogResources,
       preferredRuntimeId: inheritedCliRuntime,

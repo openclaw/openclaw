@@ -191,6 +191,7 @@ export function parseInlineSessionDirectives(body: string, options?: SessionDire
     hasModelDirective: model.hasDirective,
     rawModelDirective: model.rawModel,
     rawModelProfile: model.rawProfile,
+    ...(model.numericProfileConflict ? { numericProfileConflict: true } : {}),
     rawModelRuntime: model.rawRuntime,
     modelDirectiveSource: model.source,
     modelScope: model.scope,

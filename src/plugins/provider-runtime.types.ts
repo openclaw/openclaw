@@ -127,7 +127,6 @@ export type ProviderResolvedUsageAuth = ProviderUsageAuthToken | { handled: true
 
 export type ProviderFetchUsageSnapshotContext = ProviderUsageAuthToken & {
   requiredAuthProfileId?: string;
-  allowProviderScopedUsage?: boolean;
   authProfileProvider?: string;
   authProfileTokenEndpoint?: string;
   signal?: AbortSignal;
