@@ -573,7 +573,14 @@ export async function createPageViaPlaywright(
       await guardHeadlessContexts([context]);
       assertCurrent();
     }
-    page = await context.newPage();
+    page =
+      adapter.descriptor.id === "chromium" &&
+      !headless &&
+      !opts.headless &&
+      !opts.isolatedContext &&
+      opts.muted === true
+        ? await context.newPage({ background: true })
+        : await context.newPage();
     opts.signal?.addEventListener("abort", onAbort, { once: true });
     assertCurrent();
     ensurePageState(page);
