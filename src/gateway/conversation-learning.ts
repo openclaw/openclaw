@@ -11,13 +11,13 @@ import { onInternalSessionTranscriptUpdate } from "../sessions/transcript-events
 
 export function watchConversationLearning(cron: CronService, scheduler: GatewayScheduler) {
   const scope = scheduler.scope();
-  const wake = (id: string, identity: string | undefined, agent: string) => {
+  const wake = (id: string, identity: string | undefined, agent: string, delayMs = 15_000) => {
     if (scope.signal.aborted || !identity) {
       return;
     }
     scope.schedule({
       id: `knowledge:${id}`,
-      delayMs: 15_000,
+      delayMs,
       mode: "earliest",
       run: async () => {
         const job = cron.getJob(id);
@@ -35,6 +35,11 @@ export function watchConversationLearning(cron: CronService, scheduler: GatewayS
           return;
         }
         if (job.state.consecutiveErrors || job.state.pacedNextRunAtMs) {
+          return;
+        }
+        const wait = (job.state.learningProviderRetryAtMs ?? 0) - Date.now();
+        if (wait > 0) {
+          wake(id, identity, agent, Math.min(wait, 2_147_483_647));
           return;
         }
         if (getCommandLaneSnapshot().queuedCount) {

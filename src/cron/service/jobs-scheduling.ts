@@ -199,7 +199,12 @@ export function resolveJobErrorBackoffUntilMs(
   const consecutiveErrors = normalizeConsecutiveErrors(
     job.state.learningEmptyThrottles ?? job.state.consecutiveErrors,
   );
-  return asDateTimestampMs(lastEndedAtMs + errorBackoffMs(consecutiveErrors, scheduleMs));
+  return asDateTimestampMs(
+    Math.max(
+      job.state.learningProviderRetryAtMs ?? 0,
+      lastEndedAtMs + errorBackoffMs(consecutiveErrors, scheduleMs),
+    ),
+  );
 }
 
 export function resolveStableCronOffsetMs(jobId: string, staggerMs: number) {

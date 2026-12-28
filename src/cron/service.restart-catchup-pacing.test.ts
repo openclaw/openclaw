@@ -213,58 +213,73 @@ describe("CronService restart catch-up with dynamic cadence", () => {
       cron.stop();
     }
   });
-  it.each(["local cooldown", "503", "cancelled", "skipped", "late cancellation", "possible write"])(
-    "keeps a provider wait through a manual %s",
-    async (kind) => {
-      const { storePath } = await makeStorePath();
-      let first = true;
-      const cron = restartService(storePath, {
-        runIsolatedAgentJob: async () => {
-          if (first) {
-            first = false;
-            await throttle(undefined, { "retry-after": "600" });
-          } else if (kind === "503" || kind === "possible write") {
-            return {
-              status: "error",
-              error: "HTTP 503 Service Unavailable",
-              hadPotentialSideEffects: kind === "possible write",
-            };
-          } else if (kind === "cancelled" || kind === "late cancellation") {
-            return {
-              status: "error",
-              error: "cancelled",
-              errorClassification: { kind: "aborted" },
-            };
-          } else if (kind === "skipped") {
-            return { status: "skipped", executionStarted: false };
-          }
+  it.each([
+    "local cooldown",
+    "503",
+    "cancelled",
+    "skipped",
+    "late cancellation",
+    "possible write",
+    "cancel after write",
+  ])("keeps a provider wait through a manual %s", async (kind) => {
+    const { storePath } = await makeStorePath();
+    let first = true;
+    const cron = restartService(storePath, {
+      runIsolatedAgentJob: async () => {
+        if (first) {
+          first = false;
+          await throttle(undefined, { "retry-after": "600" });
+        } else if (kind === "503" || kind === "possible write") {
           return {
             status: "error",
-            provider: "openai",
-            error: "429 Too Many Requests",
-            localModelCooldown: kind === "local cooldown",
-            rateLimitResetAt: FIRST_RUN_AT + 60000,
+            error: "HTTP 503 Service Unavailable",
+            hadPotentialSideEffects: kind === "possible write",
           };
-        },
+        } else if (
+          kind === "cancelled" ||
+          kind === "late cancellation" ||
+          kind === "cancel after write"
+        ) {
+          return {
+            status: "error",
+            error: "cancelled",
+            hadPotentialSideEffects: kind === "cancel after write",
+            errorClassification: { kind: "aborted" },
+          };
+        } else if (kind === "skipped") {
+          return { status: "skipped", executionStarted: false };
+        }
+        return {
+          status: "error",
+          provider: "openai",
+          error: "429 Too Many Requests",
+          localModelCooldown: kind === "local cooldown",
+          rateLimitResetAt: FIRST_RUN_AT + 60000,
+        };
+      },
+    });
+    try {
+      await cron.start();
+      const job = await cron.add(learning);
+      vi.setSystemTime(FIRST_RUN_AT);
+      await cron.run(job.id, "due");
+      const late = kind === "late cancellation";
+      vi.setSystemTime(FIRST_RUN_AT + (late ? 590000 : 10000));
+      await cron.run(job.id, "if-enabled");
+      const next =
+        kind === "possible write" || kind === "cancel after write"
+          ? 24 * 60 * MINUTE
+          : late
+            ? 620000
+            : 600000;
+      expect(await cron.readJob(job.id)).toMatchObject({
+        enabled: true,
+        state: { nextRunAtMs: FIRST_RUN_AT + next },
       });
-      try {
-        await cron.start();
-        const job = await cron.add(learning);
-        vi.setSystemTime(FIRST_RUN_AT);
-        await cron.run(job.id, "due");
-        const late = kind === "late cancellation";
-        vi.setSystemTime(FIRST_RUN_AT + (late ? 590000 : 10000));
-        await cron.run(job.id, "if-enabled");
-        const next = kind === "possible write" ? 24 * 60 * MINUTE : late ? 620000 : 600000;
-        expect(await cron.readJob(job.id)).toMatchObject({
-          enabled: true,
-          state: { nextRunAtMs: FIRST_RUN_AT + next },
-        });
-      } finally {
-        cron.stop();
-      }
-    },
-  );
+    } finally {
+      cron.stop();
+    }
+  });
   it.each([
     "insufficient_quota",
     "unknown",
@@ -274,10 +289,26 @@ describe("CronService restart catch-up with dynamic cadence", () => {
     "missing response",
     "unverified write",
     "authentication",
+    "daily",
   ])("pauses on %s despite retry headers", async (kind) => {
     const { storePath } = await makeStorePath();
     const cron = restartService(storePath, {
       runIsolatedAgentJob: async () => {
+        if (kind === "daily") {
+          await observeLearningResponse(
+            Response.json(
+              {
+                error: {
+                  code: "rate_limit_exceeded",
+                  type: "requests",
+                  message: "Daily request limit reached",
+                },
+              },
+              { status: 429 },
+            ),
+          );
+          return { status: "error", provider: "openai", error: "429 Too Many Requests" };
+        }
         if (kind === "authentication") {
           return {
             status: "error",

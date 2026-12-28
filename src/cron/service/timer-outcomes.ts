@@ -403,14 +403,6 @@ export function applyJobResult(
         job.state.pacedNextRunAtMs = pending;
       }
     }
-    if (
-      learning &&
-      isJobEnabled(job) &&
-      job.state.learningProviderRetryAtMs !== undefined &&
-      job.state.pacedNextRunAtMs !== undefined
-    ) {
-      pendingTransientRetry = true;
-    }
     if (!result.parentUnavailable) {
       finalizeCronFailureNotifications(state, {
         eventPlan: opts.eventPlan,
@@ -544,14 +536,17 @@ export function applyJobResult(
       learning &&
       isJobEnabled(job) &&
       (typeof learningLimit === "number" ||
-        (!runFailed && result.status !== "ok" && pending > result.endedAt) ||
+        (!runFailed &&
+          result.status !== "ok" &&
+          !result.hadPotentialSideEffects &&
+          pending > result.endedAt) ||
         (result.nextCheck && result.status === "ok") ||
         (result.admissionDeferredReason === "active-hours" &&
           (result.ifEnabledRun || previousScheduleState.pacedNextRunAtMs !== undefined)))
     ) {
       const due =
         result.status === "ok" && result.nextCheck
-          ? result.endedAt + result.nextCheck.delayMs
+          ? Math.max(pending, result.endedAt + result.nextCheck.delayMs)
           : Math.max(
               pending,
               resolveJobErrorBackoffUntilMs(job) ?? 0,

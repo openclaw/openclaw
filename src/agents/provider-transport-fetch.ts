@@ -33,7 +33,10 @@ import {
   resolveEnabledDebugProxySettings,
 } from "../proxy-capture/env.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
-import { isRetryableProviderHttpStatus } from "./failover/retry-evidence.js";
+import {
+  hasLongWindowRateLimitEvidence,
+  isRetryableProviderHttpStatus,
+} from "./failover/retry-evidence.js";
 import { learningProgress } from "./knowledge-scribe-scope.js";
 import {
   formatProviderErrorPayload,
@@ -253,7 +256,8 @@ export async function observeLearningResponse(response: Response) {
       (error.type === "tokens" || error.type === "requests") &&
       !(
         typeof error.message === "string" &&
-        /too large|exceeds (?:the )?(?:maximum|limit)|per day|quota|billing/i.test(error.message)
+        (hasLongWindowRateLimitEvidence(error.message) ||
+          /too large|exceeds (?:the )?(?:maximum|limit)|quota|billing/i.test(error.message))
       )
     ) {
       progress.throughputRetryAt = Math.max(previous, now + Math.ceil((delay ?? 0) * 1000));

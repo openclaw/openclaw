@@ -295,25 +295,16 @@ fresh session under **Recent runs**. Manage the job in **Automations**.
 
 ### Keep caught up
 
-Choose **The beginning** for ongoing chat learning that continues in batches, then wakes on activity.
-The schedule checks for missed work. Existing jobs keep their instructions and
-schedule until you choose **Keep caught up**. Review the replacement first.
+Choose **The beginning** to learn in batches, then wake on new activity.
+The schedule catches missed work. Existing jobs keep their prompt and schedule
+until you choose **Keep caught up**. Review the replacement first.
 
-Each batch bills your model without a daily cap. The scribe estimates remaining
-work from recent runs. **Disable** pauses learning.
+Each batch bills your model without a daily cap. **Disable** pauses learning.
 
-If your provider temporarily limits tokens or requests, **Keep caught up**
-shows when it will try again. For an OpenAI-style HTTP 429 with
-`rate_limit_exceeded` and type `tokens` or `requests`, learning waits at least
-as long as `Retry-After` or `retry-after-ms` asks. Without a suggested wait,
-cron uses its normal backoff. Repeated limits without progress increase the
-wait up to an hour. A verified save resets that backoff.
-
-Billing, sign-in, unclear limits, conflicting failures, and explicit no-retry
-instructions pause learning. A possible write outside a verified checkpoint
-also blocks automatic recovery from a limit. Check **Recent runs** before
-choosing **Enable**. An ordinary failure pauses learning if it brings the
-failure streak to three or more.
+For temporary OpenAI-style token or request limits, Knowledge shows the retry
+time. Cron honors the provider wait and backs off up to an hour until a save.
+Quota, sign-in, unclear refusals, unverified writes, or three ordinary failures
+pause learning. Check **Recent runs** before choosing **Enable**.
 
 <a id="example-prompt" />
 

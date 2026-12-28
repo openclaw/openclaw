@@ -45,8 +45,10 @@ export function toPublicCronJob(job: CronStoredJob): CronJob {
   if (state.learningProviderRetryAtMs !== undefined) {
     if (
       job.enabled &&
+      state.runningAtMs === undefined &&
       state.nextRunAtMs !== undefined &&
-      state.pacedNextRunAtMs === state.nextRunAtMs
+      (state.pacedNextRunAtMs === state.nextRunAtMs ||
+        job.state.startupCatchupAtMs === state.nextRunAtMs)
     ) {
       state.learningProviderRetryAtMs = state.nextRunAtMs;
     } else {
