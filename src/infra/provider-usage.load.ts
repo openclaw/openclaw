@@ -35,6 +35,7 @@ export async function loadProviderUsageSummary(
     providers?: UsageProviderId[];
     auth?: ProviderAuth[];
     requiredAuthProfileId?: string;
+    allowProviderScopedUsage?: boolean;
     onResolvedOAuthFingerprint?: (fingerprint: string) => void;
     authStore?: AuthProfileStore;
     agentDir?: string;
@@ -153,6 +154,7 @@ export async function loadProviderUsageSummary(
               authProfileTokenEndpoint:
                 profile?.type === "oauth" ? profile.tokenEndpoint : undefined,
               requiredAuthProfileId: opts.requiredAuthProfileId,
+              allowProviderScopedUsage: opts.allowProviderScopedUsage,
               subscriptionType: auth.subscriptionType,
               authFlow: auth.authFlow,
               rateLimitTier: auth.rateLimitTier,

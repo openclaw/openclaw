@@ -516,6 +516,7 @@ export async function buildStatusReplyParts(
               timeoutMs: usageSummaryTimeoutMs,
               providers: [currentUsageProvider],
               requiredAuthProfileId,
+              allowProviderScopedUsage: true,
               agentDir: statusAgentDir,
               workspaceDir: statusWorkspaceDir,
               config: cfg,
@@ -525,7 +526,8 @@ export async function buildStatusReplyParts(
             });
             const usageEntry = usageSummary.providers[0];
             const summaryLine = usageEntry && formatUsageWindowSummary(usageEntry);
-            return summaryLine ? `📊 Usage: ${summaryLine}` : unavailable;
+            const label = usageEntry?.usageSource === "provider" ? "Provider usage" : "Usage";
+            return summaryLine ? `📊 ${label}: ${summaryLine}` : unavailable;
           } catch {
             return unavailable;
           }

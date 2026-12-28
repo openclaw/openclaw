@@ -106,7 +106,9 @@ it("passes a saved account's original provider and token endpoint to the usage h
 it("keeps an independent provider fallback separate from the requested account", async () => {
   const fallback = { ...snapshot, usageSource: "provider" as const };
   mocks.resolve.mockResolvedValueOnce(fallback);
-  const result = await loadProviderUsageSummary({ ...options, env: {} });
+  const selection = { requiredAuthProfileId: "openai:quota", allowProviderScopedUsage: true };
+  const result = await loadProviderUsageSummary({ ...options, ...selection, env: {} });
+  expect(mocks.resolve.mock.calls[0]?.[0].context).toMatchObject(selection);
   expect(result.providers).toEqual([fallback]);
   expect(result.providers[0]?.authProfileId).toBeUndefined();
 });

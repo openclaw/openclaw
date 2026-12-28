@@ -537,7 +537,7 @@ export default defineSingleProviderPluginEntry({
           requestConfig.headers.get("authorization") === `Bearer ${ctx.token}` &&
           (!providerConfig?.request?.auth ||
             providerConfig.request.auth.mode === "provider-default");
-        if (ctx.requiredAuthProfileId && !usesAccount) {
+        if (ctx.requiredAuthProfileId && !usesAccount && !ctx.allowProviderScopedUsage) {
           return undefined;
         }
         const ssrfPolicy = resolveOpenRouterSsrfPolicy(requestConfig, providerConfig?.request);

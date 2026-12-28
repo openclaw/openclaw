@@ -1156,6 +1156,40 @@ describe("prepared status", () => {
     expect(mocks.usage).not.toHaveBeenCalled();
   });
 
+  it("labels proxy balances separately from the selected account's usage", async () => {
+    const profileId = "openrouter:work";
+    await state.writeAuthProfiles({
+      version: 1,
+      profiles: { [profileId]: { type: "api_key", provider: "openrouter", key: "fixture" } },
+    });
+    const request = params({
+      provider: "openrouter",
+      model: "openai/gpt-4o",
+      sessionEntry: entry({ authProfileOverride: profileId, authProfileOverrideSource: "user" }),
+    });
+    delete request.modelAuthOverride;
+    delete request.activeModelAuthOverride;
+    mocks.usage.mockResolvedValue({
+      updatedAt: Date.now(),
+      providers: [
+        {
+          provider: "openrouter",
+          displayName: "OpenRouter",
+          usageSource: "provider",
+          windows: [{ label: "Credits", usedPercent: 25 }],
+        },
+      ],
+    });
+    await expectText(
+      buildStatusText(request),
+      ["api-key (openrouter:work)", "📊 Provider usage: Credits 75% left"],
+      ["📊 Usage:"],
+    );
+    expect(mocks.usage).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ requiredAuthProfileId: profileId, allowProviderScopedUsage: true }),
+    );
+  });
+
   it("does not look up a sibling key when the selected API key is missing", async () => {
     await state.writeAuthProfiles({
       version: 1,
