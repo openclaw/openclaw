@@ -1,5 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import type { FollowupRun } from "../../auto-reply/reply/queue.js";
+import { resolveReplyToolPolicyCeilingOrigin } from "../../auto-reply/reply/reply-operation-run-state.js";
 import type { CapturedSessionEntryCurrentRead } from "../../config/sessions/session-entry-current.types.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../../config/sessions/session-sqlite-target-paths.js";
 import {
@@ -122,6 +123,8 @@ export function createSessionMaintenanceFollowup(params: {
     | "conversationRoutePeerId"
     | "conversationToolPolicy"
     | "requesterOrigin"
+    | "internalEventExecution"
+    | "sessionEventOrigin"
     | "operatorProfileId"
     | "sessionUserProfileId"
     | "conversationId"
@@ -147,6 +150,7 @@ export function createSessionMaintenanceFollowup(params: {
   operatorAuthority?: FollowupRun["operatorAuthority"];
 }): FollowupRun {
   const { run, sessionEntry } = params;
+  const toolPolicyCeilingOrigin = resolveReplyToolPolicyCeilingOrigin(run);
   return {
     prompt: "",
     enqueuedAt: Date.now(),
@@ -166,6 +170,7 @@ export function createSessionMaintenanceFollowup(params: {
       conversationRoutePeerId: run.conversationRoutePeerId,
       conversationToolPolicy: run.conversationToolPolicy,
       requesterOrigin: run.requesterOrigin,
+      ...(toolPolicyCeilingOrigin ? { sessionEventOrigin: { toolPolicyCeilingOrigin } } : {}),
       operatorProfileId: run.operatorProfileId,
       sessionUserProfileId: run.sessionUserProfileId,
       conversationId: run.conversationId,

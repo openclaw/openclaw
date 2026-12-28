@@ -1,6 +1,7 @@
 import type { RequesterOrigin } from "../agents/requester-origin.js";
 import type { FollowupRun } from "../auto-reply/reply/queue/types.js";
 import { resolveReplyToolPolicyCeilingOrigin } from "../auto-reply/reply/reply-operation-run-state.js";
+import { createSubsystemLogger } from "../logging/subsystem.js";
 import type { ReplyOperation } from "../sessions/session-controller.contracts.js";
 import {
   getSessionControllerEntryForOperation,
@@ -14,6 +15,8 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
+const log = createSubsystemLogger("gateway/restart-resume");
+
 function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
   return {
     ...(origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {}),
@@ -24,7 +27,10 @@ function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): Chan
   };
 }
 
-/** Decodes as startup will, so a source that can't be restored is recorded as unavailable now. */
+/**
+ * Decodes as startup will. Facts that don't fit are left out, aliases first, so the requester still
+ * resumes; an alias rule is then missed, as it was before aliases were saved.
+ */
 export function withChannelRequesterFacts(
   source: QueuedOperatorRecoverySource,
   origin: RequesterOrigin | undefined,
@@ -32,14 +38,19 @@ export function withChannelRequesterFacts(
   if (source.kind !== "channel" && source.kind !== "channel-owner") {
     return source;
   }
-  try {
-    return decodeQueuedOperatorRecoverySource({
-      ...source,
-      ...captureChannelRequesterFacts(origin),
-    });
-  } catch {
-    return { kind: "unavailable", reason: "decode-failed" };
+  const facts = captureChannelRequesterFacts(origin);
+  for (const saved of [facts, { conversationId: facts.conversationId }, {}]) {
+    try {
+      const decoded = decodeQueuedOperatorRecoverySource({ ...source, ...saved });
+      if (saved !== facts) {
+        log.warn(
+          "saved an interrupted turn without all of its sender's addresses: they are too large",
+        );
+      }
+      return decoded;
+    } catch {}
   }
+  return { kind: "unavailable", reason: "decode-failed" };
 }
 
 export function readTurnRequesterOrigin(run: FollowupRun["run"]): RequesterOrigin | undefined {

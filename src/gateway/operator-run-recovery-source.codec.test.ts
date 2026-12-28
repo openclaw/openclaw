@@ -9,6 +9,7 @@ import {
   normalizeGatewayOperatorRecoverySnapshot,
 } from "./operator-run-recovery-source.codec.js";
 import { captureQueuedOperatorRecoverySource } from "./operator-run-recovery-source.js";
+import { withChannelRequesterFacts } from "./session-restart-requester-source.js";
 
 const ordinary = {
   profileId: "operator",
@@ -214,6 +215,20 @@ describe("shared operator recovery dialect", () => {
     { ...participant(), extra: true },
   ])("refuses malformed participant evidence %#", (snapshot) => {
     expect(() => decodeQueuedOperatorRecoverySource({ kind: "gateway", snapshot })).toThrow();
+  });
+
+  it("keeps the requester and chat when its aliases are too large", () => {
+    const sender = { channelId: "signal", accountId: "default", senderId: "+15551234567" };
+    const saved = withChannelRequesterFacts(
+      { kind: "channel-owner", sender },
+      {
+        sessionKey: "agent:main:main",
+        chatType: "direct",
+        conversationId: "+15551234567",
+        senderAliases: ["x".repeat(65_536)],
+      },
+    );
+    expect(saved).toEqual({ kind: "channel-owner", sender, conversationId: "+15551234567" });
   });
 
   it("refuses an agent mismatch without retargeting the invitation", () => {

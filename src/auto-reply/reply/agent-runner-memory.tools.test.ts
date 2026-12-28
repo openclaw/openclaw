@@ -454,6 +454,27 @@ describe("provider-owned memory flush", () => {
     expect(loadSessionEntry(overrides)?.memoryFlush).toBeUndefined();
   });
 
+  it("skips a flush denied by the chat a resumed turn came from", async () => {
+    const { entry, overrides } = await createToolsFlushFixture();
+    overrides.followupRun.run.internalEventExecution = {
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        chatType: "direct",
+        senderId: "2222",
+      },
+      onStarted: () => {},
+      onTerminal: () => {},
+    };
+    const result = await runDefaultMemoryFlush(entry, {
+      ...overrides,
+      cfg: { tools: { toolsBySender: { "id:2222": { deny: ["knowledge_save_page"] } } } },
+    });
+
+    expect(result.outcome).toBe("skipped");
+    expect(runEmbeddedAgentEntryMock).not.toHaveBeenCalled();
+  });
+
   it.each([
     { tools: { deny: ["knowledge_save_page"] } },
     { agents: { defaults: { sandbox: { mode: "all" as const } } } },

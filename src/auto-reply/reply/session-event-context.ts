@@ -1,6 +1,7 @@
 import { resolveConfiguredAgentId } from "../../agents/agent-scope-config.js";
 import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
 import { captureRequesterOrigin, type RequesterOrigin } from "../../agents/requester-origin.js";
+import { getLoadedChannelPluginForRead } from "../../channels/plugins/registry-loaded.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import type { SessionCreatedActor } from "../../config/sessions/session-entry-provenance.js";
 import type { SessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
@@ -464,13 +465,14 @@ export function buildSessionEventContext(params: {
       ctx.SenderId = restartSender.senderId;
       ctx.SenderAliases = facts?.senderAliases && [...facts.senderAliases];
     }
-    // The rules of the direct chat the turn replies to always apply. When that isn't the
-    // requester's own chat, theirs come from resolveRestartToolPolicyCeiling.
-    const replyChat =
-      ctx.ChatType === "direct" && deliveryContext?.channel !== INTERNAL_MESSAGE_CHANNEL
-        ? normalizeEffectiveReplyTarget(deliveryContext?.to, deliveryContext?.channel)
-        : undefined;
-    // A turn resumed on its shell call's route gets no chat type from the session.
+    const route =
+      deliveryContext?.channel === INTERNAL_MESSAGE_CHANNEL ? undefined : deliveryContext;
+    if (route?.channel && route.to) {
+      ctx.ChatType ??= getLoadedChannelPluginForRead(
+        route.channel,
+      )?.messaging?.inferTargetChatType?.({ to: route.to });
+    }
+    const replyChat = normalizeEffectiveReplyTarget(route?.to, route?.channel);
     const savedChat =
       ownAccount && (ctx.ChatType === undefined || ctx.ChatType === "direct")
         ? facts?.conversationId
@@ -484,7 +486,7 @@ export function buildSessionEventContext(params: {
     ) {
       ctx.ChatId = savedChat;
       ctx.ChatType = "direct";
-    } else if (replyChat) {
+    } else if (replyChat && ctx.ChatType === "direct") {
       ctx.ChatId = replyChat;
     }
   }

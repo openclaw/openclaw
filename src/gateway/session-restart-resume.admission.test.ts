@@ -874,7 +874,7 @@ it.each([
             occurrenceId: "restored-occurrence",
             deliveryContext: {
               channel: person.identity.channelId,
-              to: "channel:maintainers",
+              to: chat,
               accountId: person.identity.accountId,
             },
             target: expectDefined(options.expectedTarget, "captured restart target"),

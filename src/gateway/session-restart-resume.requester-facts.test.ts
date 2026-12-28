@@ -286,7 +286,10 @@ async function runRequesterTurn(
               sourceRunId: runId,
               ...(row.crashed ? { operatorSource: undefined } : {}),
             },
-            delivery: externalDelivery({ ...route, to: `${channel}:${OTHER_CHAT}` }),
+            delivery: externalDelivery({
+              ...route,
+              to: `${channel}:${row.otherChat ? "4444" : OTHER_CHAT}`,
+            }),
           },
         });
         await applySessionEntryOperation(target, {
@@ -298,6 +301,7 @@ async function runRequesterTurn(
           },
           notice: {
             ...route,
+            to: row.sharedGroup ? GROUP : row.otherChat ? `${channel}:${OTHER_CHAT}` : route.to,
             replyToId: "101",
             operatorSource: withChannelRequesterFacts(
               expectDefined(
@@ -440,6 +444,13 @@ it.for<Row>([
     channels: { telegram: dmDeny },
     outcome: "gated",
   },
+  {
+    label: "denied by the group only, on a saved shell route",
+    channel: "telegram",
+    channels: { telegram: groupDeny },
+    movedRoute: true,
+    outcome: "gated",
+  },
   { label: "allowed by both", channel: "telegram", outcome: "ran" },
   {
     label: "allowed by both, in the direct chat by the sender's own entry",
@@ -475,6 +486,20 @@ it.for<Row>([
     label: "denied by the receiving chat only",
     channel: "telegram",
     channels: { telegram: otherChatDeny },
+    outcome: "gated",
+  },
+  {
+    label: "denied by the receiving chat only, on a saved shell route",
+    channel: "telegram",
+    channels: { telegram: otherChatDeny },
+    movedRoute: true,
+    outcome: "gated",
+  },
+  {
+    label: "denied by the original chat only, on a saved shell route",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    movedRoute: true,
     outcome: "gated",
   },
   {
