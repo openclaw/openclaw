@@ -13,6 +13,11 @@ import { retireSqliteDatabaseAdmissionForPath } from "./sqlite-database-admissio
 import { isSqliteLockError } from "./sqlite-error-diagnostics.js";
 import { createPrivateSqliteTempDirectory } from "./sqlite-private-directory.js";
 import {
+  acquireSqliteSnapshotToken,
+  isSqliteSnapshotStagingName,
+  SQLITE_SNAPSHOT_PREFIX,
+} from "./sqlite-snapshot-retirement.js";
+import {
   acquireSqliteStagingToken,
   SQLITE_STAGING_TOKEN_FILES,
   SqliteStagingRetiredError,
@@ -107,9 +112,88 @@ async function wasScratchReclaimed(directory: string): Promise<boolean> {
   }
 }
 
+type ScratchLayout =
+  | "root"
+  | "snapshot"
+  | "verification"
+  | "sqlite"
+  | "payload"
+  | "readonly"
+  | "trajectory"
+  | "logs";
+
+function scratchChild(layout: ScratchLayout, name: string): ScratchLayout | undefined {
+  if (layout === "payload" || (layout === "root" && name === "payload")) {
+    return "payload";
+  }
+  if (layout === "root" && /^state-snapshot-(?:no-legacy|attempt-[1-3])$/u.test(name)) {
+    return "snapshot";
+  }
+  if (layout === "snapshot" && name === "legacy-verification") {
+    return "verification";
+  }
+  if (layout === "trajectory" && name === "logs") {
+    return "logs";
+  }
+  if (layout === "root" || layout === "snapshot") {
+    if (/^\.trajectory-backup-[A-Za-z0-9]{6}$/u.test(name)) {
+      return "trajectory";
+    }
+    if (name.startsWith(SQLITE_SNAPSHOT_PREFIX) && isSqliteSnapshotStagingName(name)) {
+      return "readonly";
+    }
+    if (
+      /^\.sqlite-publish-(?:[A-Za-z0-9]{6}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/u.test(
+        name,
+      )
+    ) {
+      return "sqlite";
+    }
+  }
+  if (
+    (layout === "root" || layout === "snapshot" || layout === "verification") &&
+    /^\.sqlite-(?:snapshot-|publish-[\da-f-]{36}-)(?:[A-Za-z0-9]{6}|[\da-f-]{36})$/u.test(name)
+  ) {
+    return "sqlite";
+  }
+  return undefined;
+}
+
+function isScratchFile(layout: ScratchLayout, name: string): boolean {
+  switch (layout) {
+    case "payload":
+      return true;
+    case "trajectory":
+      return false;
+    case "logs":
+      return /^[a-f0-9]{64}\.log$/u.test(name);
+    case "readonly":
+      return (
+        SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
+        /^database\.sqlite(?:\.partial)?(?:-wal|-shm|-journal)?$/u.test(name)
+      );
+    case "sqlite":
+      return /^database\.sqlite(?:-wal|-shm|-journal)?$/u.test(name);
+    default:
+      return (
+        (layout === "root" &&
+          (SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
+            /^config-\d+$/u.test(name) ||
+            /^candidate-\d+$/u.test(name) ||
+            name === "archive.tar.gz")) ||
+        ((layout === "root" || layout === "snapshot") &&
+          (name === "sqlite-header-index" || name === "sqlite-header-index-journal")) ||
+        /^(?:openclaw-state-db-\d+\.sqlite(?:-wal|-shm|-journal)?|legacy-audit-raw-\d+\.jsonl)$/u.test(
+          name,
+        )
+      );
+  }
+}
+
 async function inspectScratchPayload(
   directory: string,
-  layout: "root" | "snapshot" | "verification" | "sqlite" | "payload" = "root",
+  layout: ScratchLayout = "root",
+  copies?: string[],
 ): Promise<void> {
   for (const name of await fs.readdir(directory)) {
     const location = path.join(directory, name);
@@ -117,47 +201,31 @@ async function inspectScratchPayload(
     if (process.getuid && item.uid !== process.getuid()) {
       throw new Error(`Scratch file ownership is unknown: ${location}`);
     }
-    if (layout === "payload" || (layout === "root" && name === "payload")) {
-      if (item.isDirectory()) {
-        await inspectScratchPayload(location, "payload");
-        continue;
-      }
-      if (layout === "payload" && item.isFile()) {
-        continue;
-      }
-    }
     if (item.isDirectory()) {
-      const nested =
-        layout === "root" && /^state-snapshot-(?:no-legacy|attempt-[1-3])$/u.test(name)
-          ? "snapshot"
-          : layout === "snapshot" && name === "legacy-verification"
-            ? "verification"
-            : layout !== "sqlite" &&
-                /^\.sqlite-(?:snapshot-|publish-[\da-f-]{36}-)(?:[A-Za-z0-9]{6}|[\da-f-]{36})$/u.test(
-                  name,
-                )
-              ? "sqlite"
-              : undefined;
+      const nested = scratchChild(layout, name);
       if (nested) {
-        await inspectScratchPayload(location, nested);
+        if (nested === "readonly") {
+          copies?.push(location);
+        }
+        await inspectScratchPayload(location, nested, copies);
         continue;
       }
-    } else if (
-      item.isFile() &&
-      ((layout === "root" &&
-        (SQLITE_STAGING_TOKEN_FILES.some((control) => control === name) ||
-          /^config-\d+$/u.test(name) ||
-          /^candidate-\d+$/u.test(name) ||
-          name === "archive.tar.gz")) ||
-        (layout === "sqlite"
-          ? /^database\.sqlite(?:-wal|-shm|-journal)?$/u.test(name)
-          : /^(?:openclaw-state-db-\d+\.sqlite(?:-wal|-shm|-journal)?|legacy-audit-raw-\d+\.jsonl)$/u.test(
-              name,
-            )))
-    ) {
+    } else if (item.isFile() && isScratchFile(layout, name)) {
       continue;
     }
     throw new Error(`Unrecognized backup scratch content: ${location}`);
+  }
+}
+
+function retireScratchCopies(copies: string[]): void {
+  using cleanup = new DisposableStack();
+  const tokens = copies.map((directory) => {
+    const token = acquireSqliteSnapshotToken(directory, "reclaim");
+    cleanup.defer(token);
+    return token;
+  });
+  for (const token of tokens) {
+    token(true);
   }
 }
 
@@ -362,7 +430,9 @@ export async function maintainBackupScratch(params: {
           ) {
             throw new Error("Scratch directory identity changed");
           }
-          await inspectScratchPayload(directory);
+          const copies: string[] = [];
+          await inspectScratchPayload(directory, "root", copies);
+          retireScratchCopies(copies);
           await removeBackupScratchPayload(boundary);
           release?.(true);
           const cleanup = await cleanupBackupScratchDirectory(directory, boundary, () => {});

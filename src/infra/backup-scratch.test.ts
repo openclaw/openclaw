@@ -376,6 +376,69 @@ it("surfaces an unrelated failure when its own cleanup finds the retired directo
   await expect(fs.readdir(root)).resolves.toEqual([]);
 });
 
+it.each(["", "state-snapshot-no-legacy", "state-snapshot-attempt-1"])(
+  "reclaims abandoned SQLite discovery and copy files in scratch/%s",
+  async (relative) => {
+    const root = await fs.realpath(dirs.make("backup-scratch-copy-"));
+    const scratch = await createScratch(root);
+    scratch.release();
+    const dir = path.join(scratch.directory, relative);
+    const logs = path.join(dir, ".trajectory-backup-Abc123", "logs");
+    const publish = path.join(dir, ".sqlite-publish-Def456");
+    await fs.mkdir(logs, { recursive: true });
+    await fs.writeFile(path.join(logs, `${"a".repeat(64)}.log`), "log");
+    await fs.mkdir(publish);
+    await fs.writeFile(path.join(publish, "database.sqlite"), "copy");
+    await fs.writeFile(path.join(dir, "sqlite-header-index"), "index");
+    await fs.writeFile(path.join(dir, "sqlite-header-index-journal"), "journal");
+
+    expect(await maintainBackupScratch({ roots: [root], repair: false })).toMatchObject({
+      unchecked: [scratch.directory],
+      warnings: [],
+    });
+    await expectContents(path.join(dir, "sqlite-header-index"), "index");
+    expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+    expect(await fs.readdir(root)).toEqual([]);
+  },
+);
+
+it("waits for an active SQLite copy inside abandoned backup scratch", async () => {
+  const root = await fs.realpath(dirs.make("backup-scratch-readonly-"));
+  const scratch = await createScratch(root);
+  const copy = path.join(scratch.directory, "openclaw-sqlite-readonly-v2-Abc123");
+  await fs.mkdir(copy);
+  const release = tokens.acquireSqliteStagingToken(copy, "create");
+  scratch.release();
+  try {
+    const partial = path.join(copy, "database.sqlite.partial");
+    await fs.writeFile(partial, "copy");
+    expect(await inspect(root)).toMatchObject({ active: [scratch.directory], warnings: [] });
+    await expectContents(partial, "copy");
+  } finally {
+    release();
+  }
+  expect(await inspect(root)).toMatchObject({ reclaimed: [scratch.directory], warnings: [] });
+});
+
+it.each([
+  "sqlite-header-index.bak",
+  "state-snapshot-attempt-1/legacy-verification/sqlite-header-index",
+  ".trajectory-backup-Abc123/logs/other.log",
+  ".sqlite-publish-Abc123/other.sqlite",
+  "openclaw-sqlite-readonly-v2-Abc123/other.sqlite",
+])("preserves unexpected backup content at %s", async (relative) => {
+  const root = await fs.realpath(dirs.make("backup-scratch-unexpected-"));
+  const scratch = await createScratch(root);
+  scratch.release();
+  const file = path.join(scratch.directory, relative);
+  await fs.mkdir(path.dirname(file), { recursive: true });
+  await fs.writeFile(file, "keep");
+  const report = await inspect(root, () => {});
+  expect(report.reclaimed).toEqual([]);
+  expect(report.warnings).toEqual([expect.stringContaining(file)]);
+  await expectContents(file, "keep");
+});
+
 it("preserves unknown contents, legacy scratch, rollback directories and symbolic links", async () => {
   const root = dirs.make("backup-scratch-unknown-");
   const unknown = await createScratch(root);
