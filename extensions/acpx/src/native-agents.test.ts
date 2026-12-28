@@ -37,13 +37,16 @@ const registryRuntime: Record<string, string> = { "agy_acp_server.par": "process
 
 it("validates a saved CLI in a later PATH directory", () => {
   const name = process.platform === "win32" ? "agy.exe" : "agy";
-  const saved = hostPath({ [name]: agyBody });
+  const saved = tempDirs.make("openclaw-acpx-saved-cli-");
+  const savedDir = process.platform === "win32" ? saved : path.join(saved, "with space ");
+  fs.mkdirSync(savedDir, { recursive: true });
+  const savedPath = fs.realpathSync(savedDir);
+  const original = writeExecutable(savedPath, name, agyBody);
   const preferred = hostPath({ [name]: agyBody });
-  vi.stubEnv("PATH", [preferred, saved].join(path.delimiter));
+  vi.stubEnv("PATH", [preferred, savedPath].join(path.delimiter));
   if (process.platform === "win32") {
     vi.stubEnv("PATHEXT", ".EXE");
   }
-  const original = path.join(saved, name);
   expect(launchOf({})).toMatchObject({
     kind: "installed",
     argv: [path.join(preferred, name), "acp"],

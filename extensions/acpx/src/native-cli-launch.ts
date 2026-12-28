@@ -66,7 +66,7 @@ export function isInstalledAgyCommand(command: readonly string[]): boolean {
     !path.isAbsolute(cli) ||
     (filename !== "agy" && !(windows && filename === "agy.exe")) ||
     !process.env.PATH?.split(path.delimiter).some((entry) => {
-      const directory = entry.trim().replace(/^"|"$/g, "");
+      const directory = windows ? entry.trim().replace(/^"|"$/g, "") : entry;
       return directory && comparable(path.resolve(directory)) === comparable(path.dirname(cli));
     })
   ) {
