@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
@@ -12,6 +13,7 @@ import { runCliDisposer } from "../cli/runtime-cleanup.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
+import * as brokerCompletion from "../process/spawn-broker/child-completion.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
@@ -30,7 +32,12 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
       let generationGone = false;
       let ownedIdentity: Awaited<ReturnType<typeof fs.lstat>> | undefined;
       const original = path.join(state.root, "original");
-      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      let admittedBroker: ChildProcess | undefined;
+      let joinedAtOutput = false;
+      const childJoins = vi.spyOn(brokerCompletion, "waitForBrokerChildCompletion");
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {
+        joinedAtOutput = admittedBroker?.exitCode === 0 && !admittedBroker.connected;
+      });
       const stderr = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
       agent.mockImplementationOnce(async () => {
         root = process.env.OPENCLAW_STATE_DIR;
@@ -78,6 +85,13 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
           "openclaw-model-catalog-",
         );
         sourceCreated = true;
+        const live = childJoins.mock.calls
+          .map(([child]) => child)
+          .filter(
+            (child) => child.connected && child.exitCode === null && child.signalCode === null,
+          );
+        expect(live).toHaveLength(1);
+        [admittedBroker] = live;
         generation = path.dirname(path.dirname(capture.directory));
         journal = path.join(generation, "owner.sqlite-journal");
         expect((await fs.lstat(journal)).isFile()).toBe(true);
@@ -113,6 +127,7 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         expect(agent).toHaveBeenCalledOnce();
         expect(journalAtRelease).toBe(true);
         expect(generationGone).toBe(true);
+        expect(joinedAtOutput).toBe(true);
         expect(root).toBeDefined();
         if (mode === "release") {
           await expect(fs.stat(root!)).rejects.toMatchObject({ code: "ENOENT" });
@@ -126,6 +141,7 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
           );
         }
       } finally {
+        childJoins.mockRestore();
         output.mockRestore();
         stderr.mockRestore();
         agent.mockReset();
