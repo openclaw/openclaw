@@ -7,6 +7,13 @@ import { relayCommandOutput, waitForCommandOutput } from "./service-child-group-
 
 afterEach(restoreTimersAndMocks);
 
+function writeBackedUpOutput(source: PassThrough) {
+  for (let chunk = 0; chunk < 16; chunk++) {
+    source.write("x".repeat(65_536));
+  }
+  source.write("REASON");
+}
+
 it("flushes handed-off output while keeping the service writer open", async () => {
   const source = new PassThrough();
   const destination = new PassThrough();
@@ -50,8 +57,7 @@ it("keeps the end of command output that is still backed up after the grace peri
   const source = new PassThrough();
   const destination = new PassThrough();
   const relay = relayCommandOutput(source, destination, () => undefined);
-  source.write("x".repeat(500_000));
-  source.write("REASON");
+  writeBackedUpOutput(source);
   const done = vi.fn();
   const handedOff = waitForCommandOutput([relay], new Promise(() => {})).then(done);
   await vi.advanceTimersByTimeAsync(600);
@@ -71,8 +77,7 @@ it("stops waiting for output that stays backed up", async () => {
   vi.useFakeTimers();
   const source = new PassThrough();
   const relay = relayCommandOutput(source, new PassThrough(), () => undefined);
-  source.write("x".repeat(500_000));
-  source.write("REASON");
+  writeBackedUpOutput(source);
   const done = vi.fn();
   void waitForCommandOutput([relay], new Promise(() => {})).then(done);
   await vi.advanceTimersByTimeAsync(975);
