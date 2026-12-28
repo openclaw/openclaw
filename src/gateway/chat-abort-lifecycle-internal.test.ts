@@ -369,41 +369,57 @@ it("warns before resending when a queued Stop rolls back with a cleanup failure"
   });
 });
 
-it.each(["saved", "refused"] as const)(
-  "waits for a %s queued Stop after terminal projection fails",
-  async (outcome) => {
-    const { entry } = registeredRun();
-    const projection = new Error("terminal projection failed");
-    const cancellation = createDeferred();
-    entry.adapter.projectSessionTerminalPersistence = Promise.reject(projection);
-    entry.adapter.pendingInputCancellation = cancellation.promise;
-    const observed = vi.fn();
-    const waiter = waitForChatAbortTerminalPersistence(entry).then(
-      () => observed(undefined),
-      (error: unknown) => observed(error),
-    );
-    await new Promise<void>((resolve) => {
-      setImmediate(resolve);
-    });
-    const respondedEarly = observed.mock.calls.length > 0;
-    if (outcome === "saved") {
-      cancellation.resolve();
-    } else {
-      cancellation.reject(fullDisk);
-    }
-    await Promise.allSettled([waiter, cancellation.promise]);
-    expect(observed).toHaveBeenCalledOnce();
-    const failure: unknown = observed.mock.calls[0]?.[0];
-    if (outcome === "saved") {
-      expect(failure).toBe(projection);
-    } else {
-      const response = errorShapeFromError("UNAVAILABLE", failure, { retryable: true });
-      expect(response.retryable).toBe(false);
-      expect(response.message).toMatch(/disk is full.*may still run/i);
-    }
-    expect(respondedEarly).toBe(false);
-  },
-);
+it.each([
+  ["projection", "saved"],
+  ["projection", "refused"],
+  ["cancellation", "saved"],
+  ["cancellation", "refused"],
+] as const)("settles %s first when queued Stop is %s", async (first, outcome) => {
+  const { runId, entry } = registeredRun();
+  const failure = new Error("terminal projection failed");
+  const projection = createDeferred();
+  const cancellation = createDeferred();
+  const tracking = createGatewayTerminalTracking({ getScopedRpcSource: rpcSourceTesting.get });
+  tracking.trackTrackedRunTerminalPersistence({
+    runId,
+    clientRunId: runId,
+    persistence: projection.promise,
+  });
+  entry.adapter.pendingInputCancellation = cancellation.promise;
+  void cancellation.promise.catch(() => {});
+  const observed = vi.fn();
+  const waiter = waitForChatAbortTerminalPersistence(entry).then(
+    () => observed(undefined),
+    (error: unknown) => observed(error),
+  );
+  const finish = () =>
+    outcome === "saved" ? cancellation.resolve() : cancellation.reject(fullDisk);
+  if (first === "projection") {
+    projection.reject(failure);
+  } else {
+    finish();
+  }
+  await new Promise<void>((resolve) => {
+    setImmediate(resolve);
+  });
+  const replied = observed.mock.calls.length > 0;
+  if (first === "projection") {
+    finish();
+  } else {
+    projection.reject(failure);
+  }
+  await waiter;
+  expect(observed).toHaveBeenCalledOnce();
+  const error: unknown = observed.mock.calls[0]?.[0];
+  if (outcome === "saved") {
+    expect(error).toBe(failure);
+  } else {
+    const response = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+    expect(response.retryable).toBe(false);
+    expect(response.message).toMatch(/disk is full.*may still run/i);
+  }
+  expect(replied).toBe(first === "cancellation" && outcome === "refused");
+});
 
 it("joins accepted dispatch before reporting an already-rejected prepared write", async ({
   signal,
