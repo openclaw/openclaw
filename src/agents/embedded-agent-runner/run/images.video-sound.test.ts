@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { convertProviderResponsesMessages } from "../../../../packages/ai/src/transports/openai-responses-replay-messages-internal.js";
 import { getMediaDir } from "../../../media/store.js";
 import { createReadAudioReceiver } from "../../read-audio.js";
@@ -213,14 +213,14 @@ it.each([true, false])(
   },
 );
 
-it("does not carry sound over from an earlier projected context", async () => {
+async function videoSoundFixture(modalities?: string[]) {
   const owner = new AbortController().signal;
   const tool = videoTool(owner);
   const source_ref = prepareVideoView(owner, true)
     .offer("movie", async () => Buffer.alloc(1))
     .text.split("source_ref=")[1]
     ?.split(".")[0];
-  const { content } = await tool.execute("call_a", { source_ref });
+  const { content } = await tool.execute("call_a", { source_ref, modalities });
   const messages = [
     createAssistant(
       model as never,
@@ -244,19 +244,40 @@ it("does not carry sound over from an earlier projected context", async () => {
       readAudioOwner: videoViewOwner,
       videoViewOwner,
     });
-  const wire = (context: unknown) =>
-    JSON.stringify(
-      convertProviderResponsesMessages(
-        model as never,
-        context as never,
-        new Set([model.provider]),
-        {
-          providerInput: ["text", "image", "audio"],
-        },
-      ),
-    );
-  const current = await project({ messages, tools: [tool] }, owner);
+  const convert = (context: unknown) =>
+    convertProviderResponsesMessages(model as never, context as never, new Set([model.provider]), {
+      providerInput: ["text", "image", "audio"],
+    });
+  return { owner, context: { messages, tools: [tool] }, project, convert };
+}
+
+it("does not carry sound over from an earlier projected context", async () => {
+  const { owner, context, project, convert } = await videoSoundFixture();
+  const wire = (input: unknown) => JSON.stringify(convert(input));
+  const current = await project(context, owner);
   expect(wire(current)).toContain(sound.bytes.toString("base64"));
-  const later = await project({ messages, tools: [tool] }, new AbortController().signal);
+  const later = await project(context, new AbortController().signal);
   expect(wire(later)).not.toContain(sound.bytes.toString("base64"));
+  const replay = await project(current, new AbortController().signal);
+  expect(wire(replay)).not.toContain(sound.bytes.toString("base64"));
+});
+
+it("keeps video sound outside the reused tool result projection", async () => {
+  const { configureAiTransportHost, getAiTransportHost } =
+    await import("../../../../packages/ai/src/host.js");
+  const { freezeJsonSnapshot, isDeeplyFrozenPlainData } =
+    await import("../../../shared/immutable-data.js");
+  const host = getAiTransportHost();
+  onTestFinished(() => configureAiTransportHost(host));
+  configureAiTransportHost({ immutableData: { freezeJsonSnapshot, isDeeplyFrozenPlainData } });
+  // Only tool results without media blocks are eligible for projection caching.
+  const { owner, context, project, convert } = await videoSoundFixture(["audio"]);
+  const current = await project(context, owner);
+  const frozen = current.messages.map(freezeJsonSnapshot);
+  const first = convert({ ...current, messages: frozen });
+  expect(JSON.stringify(first)).toContain(sound.bytes.toString("base64"));
+  const replay = convert({ ...current, messages: frozen.slice(0, context.messages.length) });
+  expect(first[1]).toMatchObject({ type: "function_call_output" });
+  expect(replay[1]).toBe(first[1]);
+  expect(JSON.stringify(replay)).not.toContain(sound.bytes.toString("base64"));
 });

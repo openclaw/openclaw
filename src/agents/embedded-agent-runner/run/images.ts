@@ -932,6 +932,18 @@ export async function materializeProviderContext(
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
+  // Synthetic recordings belong to one projection, never to its input history.
+  const isRecording = (message: Context["messages"][number]) =>
+    message.role === "user" &&
+    message.synthetic &&
+    "readAudio" in message &&
+    message.readAudio === true;
+  const input = params.context.messages.some(isRecording)
+    ? {
+        ...params.context,
+        messages: params.context.messages.filter((message) => !isRecording(message)),
+      }
+    : params.context;
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   const videoView =
     params.videoViewOwner &&
@@ -941,7 +953,7 @@ export async function materializeProviderContext(
       : undefined;
   let insertions: ReturnType<typeof projectReadAudio>;
   const messages = await materializePromptMediaMessages(
-    params.context.messages as AgentMessage[],
+    input.messages as AgentMessage[],
     {
       ...params,
       videoView,
@@ -951,7 +963,7 @@ export async function materializeProviderContext(
     owner
       ? (budget) => {
           insertions = projectReadAudio(
-            params.context,
+            input,
             owner,
             budget,
             params.inputTransforms,
@@ -962,9 +974,7 @@ export async function materializeProviderContext(
   );
   params.signal?.throwIfAborted();
   const context: ProviderContext =
-    messages === params.context.messages
-      ? params.context
-      : ({ ...params.context, messages } as ProviderContext);
+    messages === input.messages ? input : ({ ...input, messages } as ProviderContext);
   if (!insertions) {
     return context;
   }
