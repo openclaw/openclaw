@@ -5,6 +5,7 @@ import {
 import { webKitHostWindow } from "../../app/native-webkit-bridge.ts";
 import type { AccessRequest } from "../../pages/access/access-host.ts";
 import { listen } from "../reactive/listener.ts";
+import { openClawIdLoaderController } from "./loader.ts";
 
 type Statement = {
   method: string;
@@ -68,8 +69,8 @@ export async function signedMembership<T>(
   review?: { request: JsonValue; role?: string },
 ) {
   const native = nativeMembershipSigner();
-  const controller = native ? undefined : globalThis.navigator?.serviceWorker?.controller;
-  if (!native && (!controller || new URL(controller.scriptURL).pathname !== "/_loader/sw.js")) {
+  const controller = native ? undefined : openClawIdLoaderController();
+  if (!native && !controller) {
     return request<T>(method, params);
   }
   const { statement } = await request<{ statement: Statement }>("openclawId.membership", {

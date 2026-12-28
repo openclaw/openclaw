@@ -110,8 +110,6 @@ export function OpenClawIdIdentityMenu(props: SidebarIdentityMenuParams) {
       return undefined;
     }
     if (!current) {
-      // Reconnecting: Gateway-dependent entries stay hidden, but loader-backed
-      // remote sign-out needs no Gateway and stays available.
       const signOut = openClawIdSignOutEntries(null);
       if (!signOut.length) {
         return undefined;

@@ -934,8 +934,10 @@ describe("approved OpenClaw ID account menu", () => {
     );
   });
 
-  it("offers remote sign-out only with the loader's real service worker", () => {
-    const postMessage = vi.fn();
+  it("offers remote sign-out only with the loader's real service worker", async () => {
+    const postMessage = vi.fn((_message: unknown, [port]: [MessagePort]) => {
+      port.postMessage({ value: {} });
+    });
     vi.stubGlobal("navigator", {
       serviceWorker: {
         controller: { postMessage, scriptURL: "https://claw.example.test/_loader/sw.js" },
@@ -944,8 +946,6 @@ describe("approved OpenClaw ID account menu", () => {
     expect(menu(status({ channel: "tunnel", link: linked })).labels).toContain(
       "Sign out of OpenClaw ID",
     );
-    // Reconnecting: no live Gateway status, but the loader still controls the
-    // page, so sign-out alone stays available and selectable.
     expect(menu(null).labels).toEqual(["Sign out of OpenClaw ID"]);
     expect(
       selectOpenClawIdMenuValue("openclaw-id:sign-out", {
@@ -958,10 +958,14 @@ describe("approved OpenClaw ID account menu", () => {
       { type: "ocl-signout", endIssuer: true },
       expect.anything(),
     );
+    await flushMicrotasks();
     expect(
-      selectOpenClawIdMenuValue("command:settings", { status: null, client: null, basePath: "" }),
+      selectOpenClawIdMenuValue("openclaw-id:copy-link", {
+        status: null,
+        client: null,
+        basePath: "",
+      }),
     ).toBe(false);
-    // A non-loader controller (or none) gets no entry without a status.
     vi.stubGlobal("navigator", {
       serviceWorker: {
         controller: { postMessage: vi.fn(), scriptURL: "https://claw.example.test/sw.js" },

@@ -9,11 +9,9 @@ import {
   signInWithOpenClawId,
   signOutOfOpenClawId,
 } from "../../lib/openclaw-id/account.ts";
+import { openClawIdLoaderController } from "../../lib/openclaw-id/loader.ts";
 import { usesMembership } from "../../lib/openclaw-id/membership.ts";
-import {
-  openClawIdLoaderController,
-  signOutOfRemoteOpenClawId,
-} from "../../lib/openclaw-id/remote-sign-out.ts";
+import { signOutOfRemoteOpenClawId } from "../../lib/openclaw-id/remote-sign-out.ts";
 import type {
   OpenClawIdPublication,
   OpenClawIdSignedIn,
@@ -503,8 +501,6 @@ export function openClawIdSignOutEntries(status: OpenClawIdStatusResult | null):
   if (status?.status.state === "off") {
     return [];
   }
-  // Without a live status (e.g. reconnecting) only the loader-backed remote
-  // sign-out can be offered; it needs no Gateway.
   const available = !status
     ? Boolean(openClawIdLoaderController())
     : status.channel === "tunnel"
@@ -607,8 +603,6 @@ export function selectOpenClawIdMenuValue(
   }
   const { client, status } = context;
   if (!status) {
-    // Reconnecting: only loader-backed remote sign-out works without a
-    // live Gateway status; re-check the loader at click time.
     if (value === SIGN_OUT && openClawIdLoaderController()) {
       openDialog(signOutOfRemoteOpenClawId, "signOut");
       return true;
