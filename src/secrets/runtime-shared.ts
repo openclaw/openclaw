@@ -78,6 +78,7 @@ export type SecretAssignmentOwner = Pick<
 };
 
 export type ResolverContext = {
+  assertCurrent?: () => void;
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   cache: SecretRefResolveCache;
@@ -91,11 +92,13 @@ export type ResolverContext = {
 export type SecretDefaults = NonNullable<OpenClawConfig["secrets"]>["defaults"];
 
 export function createResolverContext(params: {
+  assertCurrent?: () => void;
   sourceConfig: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
 }): ResolverContext {
   return {
+    assertCurrent: params.assertCurrent,
     sourceConfig: params.sourceConfig,
     env: params.env,
     cache: {},

@@ -333,8 +333,23 @@ export function startGatewayConfigReloader(
     const acceptedRefresh = runtimeRefresh?.verifiedSshDestinations
       ? { ...runtimeRefresh, verifiedSshDestinations: undefined }
       : runtimeRefresh;
+    const supersededSshWrites = new Set<
+      NonNullable<RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]>
+    >();
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
+      if (candidate?.carriedApplications && supersededSshWrites.size) {
+        candidate.carriedApplications = candidate.carriedApplications.filter((claim) => {
+          if (
+            !claim.verifiedSshDestinations ||
+            !supersededSshWrites.has(claim.verifiedSshDestinations)
+          ) {
+            return true;
+          }
+          claim.settle("superseded");
+          return false;
+        });
+      }
       settleCandidateApplications(
         candidate,
         opts.hasOutstandingGatewayRestart?.() ? "applied-restart-required" : status,
@@ -463,11 +478,7 @@ export function startGatewayConfigReloader(
         ? {
             carriedSshWrites,
             supersedeSshWrite: (write) => {
-              const claims = candidate?.carriedApplications;
-              const index = claims?.findIndex((claim) => claim.verifiedSshDestinations === write);
-              if (claims && index !== undefined && index >= 0) {
-                claims.splice(index, 1)[0]?.settle("superseded");
-              }
+              supersededSshWrites.add(write);
             },
           }
         : {}),

@@ -516,6 +516,12 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
     let disconnect = false;
     let pendingChecks: ExecMachine[] | undefined;
     let verifiedSshDestinations: Map<string, SshDestination> | undefined;
+    const recordVerified = (checks: ExecMachine[]) => {
+      pendingChecks = checks;
+      verifiedSshDestinations = new Map(
+        checks.map(({ name, settings: { host, user, port } }) => [name, { host, user, port }]),
+      );
+    };
     const needsVerification = new Error("SSH verification pending");
     const prepareSecrets = async <T extends PreparedConfigSecrets>(
       candidate: OpenClawConfig,
@@ -562,8 +568,19 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
       }
       writer.assertCurrent();
       const checks = await collectSshChecks({ ...params, secrets, accepted });
-      if (!managed || params.onVerifiedNoop) {
+      if (!managed || (params.onVerifiedNoop && !pendingChecks)) {
         await verifySshMachines(checks, writer);
+        if (managed) {
+          const active = params.context.getCommittedRuntimeConfig?.() ?? accepted;
+          if (
+            checks.some(
+              ({ name, settings }) =>
+                !isDeepStrictEqual(active?.gateway?.nodes?.ssh?.[name], settings),
+            )
+          ) {
+            recordVerified(checks);
+          }
+        }
       } else if (pendingChecks) {
         if (!isDeepStrictEqual(pendingChecks, checks)) {
           throw new ConfigMutationConflictError("SSH settings changed during verification");
@@ -630,18 +647,22 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         }
       }
       writer.assertCurrent();
-      params.onVerifiedNoop();
-      return null;
+      if (!verifiedSshDestinations) {
+        params.onVerifiedNoop();
+        return null;
+      }
     }
     const commit = () =>
       commitGatewayConfigWrite({
         ...params,
+        ...(params.onVerifiedNoop ? { reapplySaved: snapshot, awaitRuntimeApplication: true } : {}),
         disconnectSharedAuthClients: () => disconnect,
         writeOptions: {
           ...writeOptions,
           runtimeRefresh: {
             ...writeOptions.runtimeRefresh,
             assertPreflightCurrent: writer.assertCurrent,
+            ...(params.onVerifiedNoop ? { requireImmediateApplication: true } : {}),
             ...(managed ? { prepareSecrets } : {}),
             ...(verifiedSshDestinations ? { verifiedSshDestinations } : {}),
           },
@@ -662,12 +683,7 @@ async function commitGatewayConfigWriteOrRespond(params: ConfigWriteRequest) {
         throw error;
       }
       await verifySshMachines(pendingChecks, writer);
-      verifiedSshDestinations = new Map(
-        pendingChecks.map(({ name, settings: { host, user, port } }) => [
-          name,
-          { host, user, port },
-        ]),
-      );
+      recordVerified(pendingChecks);
       writer.assertCurrent();
       return commit();
     });

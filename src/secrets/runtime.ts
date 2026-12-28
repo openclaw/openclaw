@@ -260,6 +260,7 @@ async function prepareSnapshot(
       ? await resolveLoadablePluginOrigins({ plugins: manifestRegistry })
       : undefined);
   const context = createResolverContext({
+    assertCurrent: params.assertCurrent,
     sourceConfig,
     env: runtimeEnv,
     ...(manifestRegistry ? { manifestRegistry } : {}),
@@ -303,7 +304,7 @@ async function prepareSnapshot(
           context,
           allowOwnerIsolation: params.allowUnavailableSecretOwners,
           options: {
-            assertCurrent: params.assertCurrent,
+            assertCurrent: context.assertCurrent,
             execProviderEnvKeys,
             config: sourceConfig,
             env: context.env,

@@ -244,6 +244,7 @@ export async function commitGatewayConfigWrite(params: {
   context?: GatewayRequestContext;
   disconnectSharedAuthClients?: boolean | (() => boolean);
   awaitRuntimeApplication?: boolean;
+  reapplySaved?: ConfigWriteSnapshot;
   respond?: RespondFn;
 }) {
   const previousRuntimeConfig =
@@ -253,6 +254,7 @@ export async function commitGatewayConfigWrite(params: {
     : undefined;
   holdGatewayPolicyResponse(params.respond);
   const result = await replaceConfigFile({
+    ...(params.reapplySaved ? { reapplySaved: params.reapplySaved } : {}),
     sourceConfig: params.nextConfig,
     baseHash: resolveConfigSnapshotHash(params.snapshot) ?? undefined,
     writeOptions: attachRuntimeConfigWriteApplication<ConfigWriteOptions>(

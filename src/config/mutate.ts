@@ -98,6 +98,7 @@ import {
   copyRuntimeConfigWriteApplication,
   publishRuntimeConfigWrite,
 } from "./runtime-write-application.js";
+import { configSourceSnapshotsMatch } from "./source.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { createConfigWriteAuthorityGuard, mergeConfigWriteOptions } from "./write-authority.js";
@@ -732,6 +733,7 @@ export type ConfigReplaceInput =
   | { nextConfig: OpenClawConfig; sourceConfig?: never };
 
 type ConfigReplaceParams = ConfigReplaceInput & {
+  reapplySaved?: ConfigFileSnapshot;
   baseHash?: string;
   snapshot?: ConfigFileSnapshot;
   afterWrite?: ConfigWriteOptions["afterWrite"];
@@ -793,6 +795,48 @@ async function replaceConfigFileUnlocked(
   const afterWrite = resolveConfigWriteAfterWrite(
     params.afterWrite ?? params.writeOptions?.afterWrite,
   );
+  if (params.reapplySaved) {
+    if (
+      !previousHash ||
+      !snapshot.valid ||
+      !configSourceSnapshotsMatch(snapshot, params.reapplySaved)
+    ) {
+      throw new ConfigMutationConflictError("config changed before reapplying the saved revision");
+    }
+    const preparedCandidates = await preflightManagedRuntimeConfigWrite(
+      snapshot.path,
+      snapshot.sourceConfig,
+      mergedWriteOptions.runtimeRefresh,
+      snapshot,
+    );
+    if (!preparedCandidates.size) {
+      throw new ConfigMutationConflictError("the runtime owner changed during verification");
+    }
+    mergedWriteOptions.assertBeforePublish?.();
+    publishRuntimeConfigWrite({
+      configPath: snapshot.path,
+      snapshot,
+      sourceConfig: snapshot.sourceConfig,
+      previousSourceConfig: snapshot.sourceConfig,
+      writtenSourceConfig: snapshot.sourceConfig,
+      runtimeConfig: snapshot.runtimeConfig,
+      persistedHash: previousHash,
+      deferRuntimeActivation: true,
+      preparedCandidates,
+      writeOptions: mergedWriteOptions,
+      afterWrite,
+    });
+    return {
+      path: snapshot.path,
+      previousHash,
+      snapshot,
+      nextConfig: snapshot.sourceConfig,
+      persistedHash: previousHash,
+      persistedSourceConfig: snapshot.sourceConfig,
+      afterWrite,
+      followUp: resolveConfigWriteFollowUp(afterWrite),
+    };
+  }
   let writeResult = await tryWriteIncludeOwnedConfigMutation({
     snapshot,
     nextConfig,

@@ -43,6 +43,7 @@ import { resolveConfigPath } from "./paths.js";
 import { hasUnresolvedConfigPath } from "./resolution-facts.js";
 import {
   registerManagedRuntimeConfigWriteOwner,
+  registerRuntimeConfigWriteListener,
   resetConfigRuntimeState,
   setRuntimeConfigSnapshot,
   setRuntimeConfigSnapshotRefreshHandler,
@@ -456,6 +457,38 @@ describe("config mutate helpers", () => {
       );
       expect(ioMocks.writeConfigFile).not.toHaveBeenCalled();
     });
+  });
+
+  it("reapplies only the verified saved revision without serializing the file", async () => {
+    const config = {
+      gateway: { nodes: { ssh: { Lab: { host: "saved.example", user: "dev", port: 22 } } } },
+    };
+    const snapshot = snapshotOf("saved", config, { path: resolveConfigPath() });
+    ioMocks.readConfigFileSnapshotForWrite.mockResolvedValue(readResult(snapshot));
+    const release = registerManagedRuntimeConfigWriteOwner(snapshot.path, async (source) => ({
+      runtimeConfig: source,
+      compareConfig: source,
+    }));
+    const notify = vi.fn();
+    const unsubscribe = registerRuntimeConfigWriteListener(notify);
+    try {
+      const apply = (reapplySaved: ConfigFileSnapshot) =>
+        replaceConfigFile({
+          sourceConfig: config,
+          baseHash: snapshot.hash,
+          reapplySaved,
+        });
+      await expect(apply({ ...snapshot, sourceConfig: {} })).rejects.toThrow("config changed");
+      expect(notify).not.toHaveBeenCalled();
+      await expect(apply(snapshot)).resolves.toMatchObject({ persistedHash: snapshot.hash });
+      expect(notify).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ sourceConfig: config, persistedHash: snapshot.hash }),
+      );
+      expect(ioMocks.writeConfigFile).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      release();
+    }
   });
 
   it("does not report a root-only hash as the revision of an included config", async () => {

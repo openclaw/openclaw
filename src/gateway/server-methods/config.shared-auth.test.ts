@@ -313,7 +313,13 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         expectRpcError(respond, { message: expect.stringContaining("replace or remove") });
         expect(verify).not.toHaveBeenCalled();
         expect(writeConfigFileMock).not.toHaveBeenCalled();
-        await runWrite(method, { ...config(saved), logging: { level: "debug" } });
+        const recovery = await runWrite(
+          method,
+          method === "config.patch"
+            ? config(saved)
+            : { ...config(saved), logging: { level: "debug" } },
+        );
+        expect(recovery.respond.mock.calls[0]?.[1]).not.toMatchObject({ noop: true });
         expect(verify).toHaveBeenCalledOnce();
         expect(verify.mock.calls[0]?.[0].machine.settings.host).toBe(saved.host);
         expect(writeConfigFileMock).toHaveBeenCalledOnce();

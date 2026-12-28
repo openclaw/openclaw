@@ -2243,6 +2243,49 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it("keeps a partially superseded SSH claim pending until the combined reload settles", async () => {
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const verified = new Map([
+      ["Lab", destination],
+      ["Box", { ...destination, host: "box.example" }],
+    ]);
+    const first: OpenClawConfig = {
+      gateway: { nodes: { ssh: Object.fromEntries(verified) } },
+    };
+    const next: OpenClawConfig = { ...first, logging: { level: "debug" } };
+    const application = createRuntimeConfigWriteApplication();
+    const settled = vi.fn();
+    void application.result.then(settled);
+    let settledDuringPreparation = false;
+    const harness = createReloaderHarness(async () => snapshotOf(next, "second"), {
+      initialConfig: {},
+      onHotReload: async (_plan, _config, ownership) => {
+        ownership.supersedeSshWrite?.(verified);
+        await Promise.resolve();
+        settledDuringPreparation = settled.mock.calls.length !== 0;
+        return "applied";
+      },
+    });
+    try {
+      await harness.reloader.ready;
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          makeWrite(first, "first", {
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          }),
+          application,
+        ),
+      );
+      harness.emitWrite(makeWrite(next, "second"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("superseded");
+      expect(settledDuringPreparation).toBe(false);
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
   it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
     const cfg = (host: string, password: string): OpenClawConfig => ({
       gateway: {
