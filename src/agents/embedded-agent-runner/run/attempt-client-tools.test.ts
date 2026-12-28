@@ -434,6 +434,57 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     expect(result.trustedLocalMediaToolNames).toEqual(new Set());
   });
 
+  it("restores a saved Knowledge name shadowed by a client", async ({ onTestFinished }) => {
+    const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
+      await import("../session-prompt-state.js");
+    const config = {
+      tools: {
+        toolSearch: {
+          enabled: true,
+          mode: "tools" as const,
+          exclude: [{ source: "client" as const }],
+        },
+      },
+    };
+    const catalogRef = createToolSearchCatalogRef();
+    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+    const record = pluginTool("knowledge_record", "knowledge", { alwaysLoadedRank: 1 });
+    record.execute = async () => jsonResult({ native: true });
+    const controls = [
+      createStubTool("tool_search"),
+      createStubTool("tool_describe"),
+      createStubTool("dispatch_action"),
+    ];
+    catalogRef.directClientToolNames = new Set([record.name]);
+    applyToolSearchCatalog({ config, catalogRef, tools: [...controls, record] });
+    const pin = {
+      state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+      routeKey: "probe",
+      toolPolicy: "unchanged",
+      entries: [],
+    };
+    prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
+    const clientTools = [clientTool("KNOWLEDGE_RECORD")];
+    const result = prepare({
+      attemptConfig: config,
+      toolSearchRuntimeConfig: config,
+      catalogRef,
+      clientTools,
+      uncompactedEffectiveTools: [...controls, record],
+      effectiveTools: controls,
+      pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
+    });
+    expect(result.clientToolDefs.map((t) => t.name)).toEqual(["KNOWLEDGE_RECORD"]);
+    await wrappedTool(result.clientToolDefs).execute("client-call", {});
+    const runtime = new ToolSearchRuntime({ config, catalogRef }, resolveToolSearchConfig(config));
+    await expect(runtime.call("openclaw:knowledge:knowledge_record", {})).resolves.toMatchObject({
+      result: { details: { native: true } },
+    });
+    expect(result.clientToolCallSlots).toEqual([
+      completedSlot("client-call", "KNOWLEDGE_RECORD", {}),
+    ]);
+  });
+
   it("rebuilds pinned tools from the refreshed catalog", async () => {
     const executorOf = (name: string, generation: string) =>
       Object.assign(createStubTool(name), {

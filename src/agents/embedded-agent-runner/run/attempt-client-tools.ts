@@ -22,7 +22,7 @@ import {
   collectSideEffectToolOwners,
   isAgentToolReplaySafe,
 } from "../../tool-replay-safety.js";
-import { addClientToolsToToolCatalog } from "../../tool-search-catalog.js";
+import { addClientToolsToToolCatalog, isRoutineKnowledgeTool } from "../../tool-search-catalog.js";
 import { resolveToolSearchConfig } from "../../tool-search-config.js";
 import type { ToolSearchConfig } from "../../tool-search-protocol.js";
 import type { ToolSearchCatalogRef } from "../../tool-search.js";
@@ -195,7 +195,18 @@ export function prepareEmbeddedAttemptClientTools(params: {
           return true;
         }
         const name = normalizeToolPolicyName(tool.name);
-        return !directClientNames.has(name) || hostNames.has(name);
+        if (!directClientNames.has(name)) {
+          return true;
+        }
+        return (
+          hostNames.has(name) &&
+          !params.toolSearchCatalogRef?.current?.entries.some(
+            (entry) =>
+              entry.name === tool.name &&
+              entry.directVisible === false &&
+              isRoutineKnowledgeTool(entry.tool),
+          )
+        );
       });
       const finalClientToolNameConflicts = findClientToolNameConflicts({
         tools: (params.clientTools ?? []).filter((tool) =>
