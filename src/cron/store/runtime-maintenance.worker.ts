@@ -236,8 +236,6 @@ export function recordCronFailureAlertOutcomeInWorker(
         reserveRenewalNotice(incident, renewal, notificationId, reserveRenewalAtMs);
       const ownerPostSuppressed = reserveRenewalAtMs !== undefined && !reserved;
       if (ownerPostSuppressed && outcome.status === "not-requested") {
-        // No delivery started. Only the earlier private reservation should
-        // block a retry, and its lookup can still fail.
         retireRenewalAlert(job);
       } else {
         job.state.lastFailureNotificationDelivered = reserved ? undefined : outcome.delivered;

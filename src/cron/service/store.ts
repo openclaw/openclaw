@@ -12,6 +12,7 @@ import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-wo
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
+import { tryResolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
@@ -39,6 +40,7 @@ import type { CronRuntimeMutationInputs } from "../store/runtime-worker.types.js
 import { CronJobsStoreChangedError } from "../store/save-error.js";
 import { CronStreamExecApprovalRequiredError } from "../stream-exec-authority.js";
 import type { CronCreatorChannelCheck } from "../tools-allow.js";
+import type { CronAgentScope } from "../types-shared.js";
 import type { CronStoredJob, CronJob, CronStoreFile } from "../types.js";
 import {
   createCronStandingGrantAdmission,
@@ -385,6 +387,19 @@ export async function confirmCronCreatorChannels(
   source = captureCronJobMutationSource(state),
 ) {
   const { env, resolveSessionStorePath, sessionStorePath, resolveSessionEventTarget } = state.deps;
+  const availability = new Map<string, boolean>();
+  const canReadAgent = (target: CronAgentScope) => {
+    const agentId = tryResolveCronJobEffectiveAgentId(target, source.defaultAgentId);
+    if (!agentId) {
+      return false;
+    }
+    let available = availability.get(agentId);
+    if (available === undefined) {
+      available = state.deps.isAgentAvailable?.(agentId, { deletionBlocked: false }) !== false;
+      availability.set(agentId, available);
+    }
+    return available;
+  };
   type Facts = { room: boolean; channel: boolean };
   const grouped = new Map<string, Map<string, Facts>>();
   const select = (
@@ -406,6 +421,12 @@ export async function confirmCronCreatorChannels(
   const pending: { id: string; check: CronCreatorChannelCheck; script?: Facts; turn?: Facts }[] =
     [];
   for (const [id, check] of candidates) {
+    if (
+      (check.turnTarget && !canReadAgent(check.turnTarget)) ||
+      (check.scriptOwnerKey && !canReadAgent({ sessionKey: check.scriptOwnerKey }))
+    ) {
+      continue;
+    }
     const target =
       check.turnTarget &&
       (resolveSessionEventTarget ? resolveSessionEventTarget(check.turnTarget) : check.turnTarget);

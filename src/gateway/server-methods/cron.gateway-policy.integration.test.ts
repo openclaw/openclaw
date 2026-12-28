@@ -41,6 +41,7 @@ import {
 } from "../../infra/agent-run-registry.js";
 import { createPluginRuntimeCapabilityLease } from "../../plugins/capability-lease.js";
 import { createPluginServiceCronGetter } from "../../plugins/service-cron.js";
+import { recordAgentDatabaseAdmissions } from "../../state/agent-database-admission.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
@@ -49,6 +50,7 @@ import {
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { captureGatewayAuthPolicy } from "../auth-policy.js";
@@ -74,6 +76,7 @@ import {
   recoveryFixture,
 } from "../operator-run-recovery.test-support.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { buildGatewayCronService } from "../server-cron.js";
 import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { handleGatewayRequest } from "../server-methods.js";
 import { createOperatorClient } from "../server-plugin-in-process-dispatch.test-support.js";
@@ -1480,6 +1483,161 @@ it("restores paused and enabled main events with their reviewed delivery after r
     current,
   );
 });
+
+it.each(["removed", "refused"] as const)(
+  "keeps inventory and recovery available when another agent is %s",
+  async (reason) => {
+    const { previous, current, retired } = resetOwnerFixture();
+    await withSharedOwner(
+      async ({ cron, admin, context, scheduler, source, readJobs }) => {
+        const { id } = await cron.add(
+          {
+            ...jobInput,
+            enabled: true,
+            sessionTarget: "main",
+            payload: { kind: "systemEvent", text: "Check the report" },
+          },
+          {
+            createdActor: profileActor("gateway-owner"),
+            operatorSource: {
+              ...source,
+              snapshot: { ...source.snapshot, openclawIdPrincipal: retired },
+            },
+          },
+        );
+        await cron.suspendOpenClawIdJobs(previous, () => {});
+        const store = await readJobs();
+        const suspended = expectDefined(
+          store.jobs.find((job) => job.id === id),
+          "suspended job",
+        );
+        const jobs = [{ id, revision: resolveCronJobConfigRevision(suspended) }];
+        cron.stop();
+
+        const cfg: OpenClawConfig = {
+          cron: { enabled: false },
+          agents: {
+            defaults: { systemAgent: { agentId: "main" } },
+            entries: { main: {}, ops: {} },
+          },
+        };
+        setRuntimeConfigSnapshot(cfg);
+        for (const agentId of ["main", "ops"]) {
+          const sessionKey = `agent:${agentId}:fork:report`;
+          replaceSessionEntrySync(
+            { agentId, sessionKey, storePath: resolveSessionStorePathCore(undefined, { agentId }) },
+            {
+              sessionId: `report-${agentId}`,
+              updatedAt: Date.now(),
+              delivery: normalizeSessionDeliveryState({
+                context: { channel: "telegram", to: "recipient", accountId: "work" },
+              }),
+              forkSource: {
+                sessionKey: `agent:${agentId}:telegram:group:dev`,
+                sessionId: `source-${agentId}`,
+                conversationScope: { channel: "telegram", kind: "group", id: "dev" },
+              },
+            },
+          );
+          const job: CronStoredJob = {
+            ...createCronJob({
+              id: agentId,
+              enabled: false,
+              agentId,
+              owner: { agentId, sessionKey, accountId: "work" },
+              sessionTarget: `session:${sessionKey}`,
+              payload: { kind: "agentTurn", message: "Review", toolsAllow: ["read"] },
+            }),
+            scheduledToolPolicy: createAccountCronScheduledToolPolicy({
+              ownerSessionKey: sessionKey,
+              ownerAccountId: "work",
+            }),
+            toolsAllowProvenance: {
+              version: 1,
+              source: "authenticated-requester",
+              callerOrigin: { kind: "local" },
+            },
+          };
+          store.jobs.push(job);
+          if (agentId === "ops") {
+            store.jobs.push({
+              ...job,
+              id: "script",
+              sessionTarget: "isolated",
+              payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+            });
+          }
+        }
+        await saveCronStore(context.cronStorePath, store);
+        const gateway = buildGatewayCronService({
+          cfg,
+          deps: {},
+          scheduler,
+          storePath: context.cronStorePath,
+          broadcast: vi.fn(),
+        });
+        const request = (method: string, params = {}) =>
+          dispatchGatewayRequestInProcess(method, params, {
+            client: admin,
+            context: { ...context, cron: gateway.cron },
+            hasCurrentClientAuthority: () => true,
+          });
+        const page = () =>
+          request("cron.list", { includeDisabled: true, includeDeliveryPreviews: false });
+        try {
+          expect(await request("cron.status")).toMatchObject({
+            jobs: 4,
+            reauthorizationRequired: 1,
+          });
+          if (reason === "removed") {
+            setRuntimeConfigSnapshot({ ...cfg, agents: { entries: { main: {} } } });
+          } else {
+            recordAgentDatabaseAdmissions([
+              {
+                agentId: "ops",
+                code: "agent-database-inspection-pending",
+                paths: [],
+                reason: "Pending inspection",
+                repairHint: "Wait for preparation",
+              },
+            ]);
+          }
+          expect(await request("cron.status")).toMatchObject({
+            jobs: 4,
+            reauthorizationRequired: 3,
+          });
+          expect(await page()).toMatchObject({
+            jobs: expect.arrayContaining([
+              expect.objectContaining({ id: "main", reauthorizationRequired: false }),
+              expect.objectContaining({ id: "ops", reauthorizationRequired: true }),
+              expect.objectContaining({ id: "script", reauthorizationRequired: true }),
+            ]),
+          });
+          expect(await request("cron.get", { id: "ops" })).toMatchObject({
+            reauthorizationRequired: true,
+          });
+          expect(await request("cron.listSuspended")).toMatchObject({ jobs });
+          expect(await request("cron.reauthorize", { jobs })).toEqual({
+            restored: [{ id, enabled: true }],
+            skipped: [],
+          });
+          expect(await request("cron.status")).toMatchObject({ reauthorizationRequired: 2 });
+          recordAgentDatabaseAdmissions([]);
+          setRuntimeConfigSnapshot(cfg);
+          expect(await request("cron.status")).toMatchObject({ reauthorizationRequired: 0 });
+          expect((await readJobs()).jobs.find((job) => job.id === id)).toMatchObject({
+            enabled: true,
+          });
+        } finally {
+          recordAgentDatabaseAdmissions([]);
+          await gateway.cron.stopAndDrain?.();
+        }
+      },
+      0,
+      current,
+    );
+  },
+);
 
 it("restores only reviewed scripts with an available creator room after reset", async () => {
   const { previous, current, retired } = resetOwnerFixture();
