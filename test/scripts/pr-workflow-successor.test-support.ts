@@ -196,5 +196,23 @@ os.execv(${JSON.stringify(realGit)},[${JSON.stringify(realGit)},*args])
 `,
     { mode: 0o700 },
   );
-  return { OPENCLAW_PR_GIT: probe };
+  const launcher = join(f.root, "git-fault-dispatch");
+  writeFileSync(
+    launcher,
+    `#!/bin/sh
+set -eu
+op= option= input=
+for arg do
+  op=$option
+  option=$input
+  input=$arg
+done
+if [ "$op" = update-ref ] && [ "$option" = --no-deref ] && [ "$input" = --stdin ]; then
+  exec "$FIXTURE_OBSERVER" "$@"
+fi
+exec "$FIXTURE_GIT" "$@"
+`,
+    { mode: 0o700 },
+  );
+  return { OPENCLAW_PR_GIT: launcher, FIXTURE_GIT: realGit, FIXTURE_OBSERVER: probe };
 }
