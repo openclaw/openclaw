@@ -861,7 +861,6 @@ struct RootTabs: View {
                         .openClawSheetChrome()
                         .environment(self.appModel)
                         .environment(self.appearanceModel)
-                        .environment(self.voiceWake)
                         .environment(self.gatewayController)
                 case .sidebarPages:
                     RootSidebarPagesEditor(onSelect: { destination in
