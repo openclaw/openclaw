@@ -366,6 +366,37 @@ it.each([
   }
 });
 
+it.each(["docker", "podman"])(
+  "does not seed %s sandbox PATH with the Gateway PATH",
+  async (backendId) => {
+    const buildExecSpec = vi.fn<NonNullable<BashSandboxConfig["buildExecSpec"]>>(async (params) =>
+      sandboxExecSpec(params.command),
+    );
+    const tool = backendTool({
+      backendId,
+      validateWorkdir: async (workdir) => workdir,
+      buildExecSpec,
+    });
+    await tool.execute("container-path", { command: "echo ok", workdir: "/remote/workspace" });
+    expect(buildExecSpec.mock.lastCall?.[0]?.env.PATH ?? "").not.toContain(
+      process.env.PATH?.split(":")[0] ?? "\0",
+    );
+    expect(buildExecSpec.mock.lastCall?.[0]?.env.PATH ?? "").toBe("");
+
+    const explicit = backendTool({
+      backendId,
+      env: { PATH: "/opt/app/bin" },
+      validateWorkdir: async (workdir) => workdir,
+      buildExecSpec,
+    });
+    await explicit.execute("container-path-explicit", {
+      command: "echo ok",
+      workdir: "/remote/workspace",
+    });
+    expect(buildExecSpec.mock.lastCall?.[0]?.env.PATH).toBe("/opt/app/bin");
+  },
+);
+
 it("lets lazy before_tool_call see invalid workdirs before failing unchanged params", async () => {
   const hooks = installWrappedHooks(
     vi.fn(async () => undefined),
