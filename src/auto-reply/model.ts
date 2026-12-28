@@ -15,6 +15,7 @@ const UNQUOTED_MODEL_REF_PATTERN = String.raw`[A-Za-z0-9_.:@-]+(?:\/[A-Za-z0-9_.
 const ACCOUNT_REF_PATTERN = String.raw`@(?:${QUOTED_ATOM_PATTERN}|[A-Za-z0-9_.:@+-]+)(?=$|\s)`;
 const MODEL_REF_PATTERN = String.raw`(?:${ACCOUNT_REF_PATTERN}|(?:${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})@${QUOTED_ATOM_PATTERN}|${QUOTED_ATOM_PATTERN}|${UNQUOTED_MODEL_REF_PATTERN})`;
 const MODEL_RUNTIME_VALUE_PATTERN = String.raw`[A-Za-z0-9_.:-]+`;
+const INCOMPLETE_RUNTIME_OPTION = /^\s+(?:--runtime\b|(?:runtime|harness)=)/i;
 const MODEL_SCOPE_OPTION_PATTERN = String.raw`(?:--session|-s|--agent|-a|--global|-g)(?=$|\s)`;
 const MODEL_OPTION_PATTERN = String.raw`(?:(?:${MODEL_SCOPE_OPTION_PATTERN}|--runtime)(?=$|\s)|runtime=|harness=)`;
 const MODEL_RUNTIME_OPTION_PATTERN = String.raw`(?:--runtime|runtime=|harness=)\s*((?!${MODEL_OPTION_PATTERN})${MODEL_RUNTIME_VALUE_PATTERN})`;
@@ -149,8 +150,13 @@ export function extractModelDirective(
   const competingSelection = profileSelection
     ? findDirective(body, MODEL_DIRECTIVE_PATTERN, {
         start: modelEnd,
-        accept: ([directive, ref, ...flags]) => {
-          if (flags.some(Boolean) || /^\/model\s*:/i.test(directive)) {
+        accept: (match) => {
+          const [directive, ref, ...flags] = match;
+          if (
+            flags.some(Boolean) ||
+            /^\/model\s*:/i.test(directive) ||
+            INCOMPLETE_RUNTIME_OPTION.test(body.slice(match.index + "/model".length))
+          ) {
             return true;
           }
           if (!ref) {
@@ -210,7 +216,7 @@ export function extractModelDirective(
   let rawProfile: string | undefined;
   if (accountOnly && modelMatch && raw) {
     rawModel = undefined;
-    const invalidTail = /^\s+(?:--runtime\b|(?:runtime|harness)=)/i.test(tail);
+    const invalidTail = INCOMPLETE_RUNTIME_OPTION.test(tail);
     rawProfile =
       invalidTail || quotedProfileOffset > 0
         ? ""

@@ -235,6 +235,7 @@ it("applies a saved account with or without an inline task", async () => {
       }
       for (const flag of ["--runtime", "runtime=", "harness=", "-s --runtime", "--runtime="]) {
         await expectRejected(`/model @google:work ${flag}`);
+        await expectRejected(`/model @google:work /model ${flag}`);
       }
       for (const conflictBody of [
         "/default /model @google:work",
