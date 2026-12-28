@@ -445,7 +445,10 @@ describe("loadEnabledBundleMcpConfig", () => {
         const touchedUnrelated = [...realpath.mock.calls, ...nativeRealpath.mock.calls].some(
           ([target]) => String(target).includes("unrelated-install"),
         );
-        expect(touchedUnrelated).toBe(implicitRootMcp);
+        // @openclaw/fs-safe resolves paths in its native addon on POSIX Bun, bypassing fs.realpathSync spies.
+        if (!process.versions.bun) {
+          expect(touchedUnrelated).toBe(implicitRootMcp);
+        }
       } finally {
         realpath.mockRestore();
         nativeRealpath.mockRestore();
