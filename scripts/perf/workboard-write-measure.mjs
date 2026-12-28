@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { loadavg, tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "pg";
+import { dispatchAndStartWorkboardCards } from "../../extensions/workboard/src/dispatcher.ts";
 import { createWorkboardSqliteStores } from "../../extensions/workboard/src/sqlite-store.ts";
 import { WorkboardStore } from "../../extensions/workboard/src/store.ts";
 import { resolveDatabaseEngineSelection } from "../../src/infra/database-engine/config.ts";
@@ -41,7 +42,7 @@ async function counters() {
   const { rows } = await db.query(`
     SELECT queryid, query, calls::integer, rows::integer AS rows
     FROM public.pg_stat_statements WHERE dbid = (SELECT oid FROM pg_database WHERE datname=current_database())
-      AND query ~* '^\\s*select' AND query ~* 'from\\s+"?workboard_' AND query NOT LIKE '%pg_stat_statements%'`);
+      AND query ~* '^\\s*(select|with)' AND query ~* 'from\\s+"?workboard_' AND query NOT LIKE '%pg_stat_statements%'`);
   return new Map(rows.map((row) => [row.queryid, row]));
 }
 async function measure(name, operation) {
@@ -96,7 +97,36 @@ try {
       server: (await db.query("SHOW server_version")).rows[0],
     }),
   );
+  const dependencies = process.argv[3] === "dependencies";
+  if (dependencies) {
+    await db.query(`
+      UPDATE workboard_cards SET agent_id='busy', status=CASE id WHEN 'c-3' THEN 'ready' ELSE 'running' END WHERE id IN ('c-3', 'c-4');
+      INSERT INTO workboard_card_links(id,card_id,ordinal,type,target_card_id,created_at) VALUES
+        ('parent-1','c-1',0,'parent','c-5',1), ('parent-5','c-5',1,'parent','c-6',1);
+    `);
+  }
   for (sample = 0; sample <= 5; sample++) {
+    if (dependencies) {
+      const linked = await measure("link", () => store.linkCards("c-1", "c-2"));
+      assert.equal(linked.status, "todo");
+      assert(
+        linked.metadata.links.some((link) => link.type === "parent" && link.targetCardId === "c-1"),
+      );
+      const dispatch = await measure("dispatch", () =>
+        dispatchAndStartWorkboardCards({
+          store,
+          options: { boardId: "board-0" },
+          subagent: { run: async () => assert.fail("Owner is already running on another board") },
+        }),
+      );
+      assert.deepEqual(dispatch.started, []);
+      assert.deepEqual(dispatch.startFailures, []);
+      await db.query(`
+        DELETE FROM workboard_card_links WHERE (card_id='c-1' AND type='child') OR card_id='c-2';
+        DELETE FROM workboard_card_events WHERE card_id IN ('c-1','c-2') AND kind <> 'created';
+      `);
+      continue;
+    }
     const input = { title: "Measured", boardId: "board-0", idempotencyKey: "measured" };
     const card = await measure("create", () => store.create(input));
     assert.equal(card.position, 1003);

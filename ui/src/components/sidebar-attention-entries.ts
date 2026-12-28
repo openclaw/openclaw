@@ -42,6 +42,7 @@ export type SidebarAttentionItem = SidebarInboxEntryBase<"system" | "approvals">
   detail: string;
   meta?: { context?: string; status: string };
   arrivedAtMs?: number;
+  v2?: boolean;
   action:
     | { kind: "navigate"; routeId: NavigationRouteId; search?: string; hash?: string }
     | { kind: "askCustodian"; alert: CustodianAlert }

@@ -50,7 +50,7 @@ export type PreparedNativeMcpPolicy = {
 export type McpFollowedTask<Result = CallToolResult> = {
   settle: (options?: {
     signal?: AbortSignal;
-    onStatus?: (message: string) => void;
+    onStatus?: (message: string, status?: string) => void;
   }) => Promise<Result>;
   cancel: () => Promise<Result | undefined>;
 };

@@ -5,7 +5,16 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+  type MockInstance,
+} from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
@@ -15,10 +24,6 @@ import {
 import { createWarnLogCapture } from "../../logging/test-helpers/warn-log-capture.js";
 import * as commandRunner from "../../process/exec-runner.js";
 import { isPidAlive } from "../../shared/pid-alive.js";
-import {
-  closeOpenClawStateDatabaseAsync,
-  closeOpenClawStateDatabaseForTest,
-} from "../../state/openclaw-state-db.js";
 import { createCommandResult } from "../../test-utils/process-result.js";
 import { killPidIfAlive } from "../../test-utils/process-tree.js";
 import { InvalidWorktreeBaseRefError } from "./base-ref.js";
@@ -47,6 +52,7 @@ import {
   materializeManagedWorktreeFixture,
   useManagedWorktreeTestRepository,
 } from "./service.test-support.js";
+import { createSharedWorktreeStateFixture } from "./shared-state.test-support.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -94,16 +100,17 @@ async function addRemote(root: string, repo: string): Promise<string> {
 
 describe("ManagedWorktreeService", () => {
   const initializeRepository = useManagedWorktreeTestRepository();
+  const sharedState = createSharedWorktreeStateFixture("service-state-");
   const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
-    afterEach(async () => {
+    afterEach(async (ctx) => {
       vi.restoreAllMocks();
       runLeaseTesting.resetForTest();
-      await closeOpenClawStateDatabaseAsync();
-      closeOpenClawStateDatabaseForTest();
+      await sharedState.afterEach(env, ctx.task.result?.state === "fail");
       clearRuntimeConfigSnapshot();
       cleanup();
     }),
   );
+  afterAll(() => sharedState.close(true));
   let stateDir: string;
   let root: string;
   let repo: string;
@@ -138,7 +145,7 @@ describe("ManagedWorktreeService", () => {
   beforeEach(async () => {
     root = await fs.realpath(tempDirs.make("openclaw-worktrees-"));
     repo = await initializeRepository(root);
-    stateDir = path.join(root, "state");
+    stateDir = await sharedState.beforeEach(root);
     env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
     now = Date.now();
     service = new ManagedWorktreeService({
@@ -345,7 +352,7 @@ exec git-upload-pack "$1"
       const before = await branches();
       const lock = await holdLock();
       const warnings = createWarnLogCapture("worktree-config-locked");
-      const inheritedLocale = "de_DE.UTF-8";
+      const inheritedLocale = "POSIX";
       vi.stubEnv("LC_ALL", inheritedLocale);
       const run = commandRunner.runCommandWithTimeout;
       const locales: (string | undefined)[] = [];

@@ -1,4 +1,5 @@
 import { calculateRetryBackoff } from "matrix-js-sdk/lib/http-api/index.js";
+import { createClient } from "matrix-js-sdk/lib/matrix.js";
 import { PlatformMessageNotDispatchedError } from "openclaw/plugin-sdk/error-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -294,18 +295,26 @@ describe("createMatrixGuardedFetch", () => {
     expect(cancel).toHaveBeenCalledOnce();
   });
 
-  it("strips matrix-js-sdk state_after sync opt-in from /sync requests", async () => {
+  it("strips the SDK's state_after opt-in without dropping the sync filter or timeout", async () => {
     const runtimeFetch = stubResponse("{}", { "content-type": "application/json" });
+    runtimeFetch.mockResolvedValueOnce(Response.json({ filter_id: "abc" }));
+    const client = createClient({
+      baseUrl: "http://127.0.0.1:8008",
+      userId: "@user:example.org",
+      accessToken: "fixture-token",
+      fetchFn: guardedFetch(),
+    });
 
-    const response = await guardedFetch()(
-      "http://127.0.0.1:8008/_matrix/client/v3/sync?filter=abc&org.matrix.msc4222.use_state_after=true&timeout=30000",
-    );
-
-    await expect(response.json()).resolves.toEqual({});
-    expect(runtimeFetch).toHaveBeenCalledTimes(1);
-    expect(runtimeFetch.mock.calls.at(0)?.[0]).toBe(
-      "http://127.0.0.1:8008/_matrix/client/v3/sync?filter=abc&timeout=30000",
-    );
+    try {
+      await client.syncLeftRooms();
+      const syncUrl = runtimeFetch.mock.lastCall?.[0];
+      expect.assert(typeof syncUrl === "string");
+      const url = new URL(syncUrl);
+      expect(url.pathname).toBe("/_matrix/client/v3/sync");
+      expect(Object.fromEntries(url.searchParams)).toEqual({ filter: "abc", timeout: "0" });
+    } finally {
+      client.stopClient();
+    }
   });
 });
 

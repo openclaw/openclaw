@@ -7,17 +7,19 @@ import { normalizeMediaProviderId } from "../../../packages/media-understanding-
 import { resolveAgentModelPrimaryValue } from "../../config/model-input.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { captureAmbientGatewayOperatorAuthority } from "../../gateway/operator-invocation-authority.js";
+import { isMissingPathError } from "../../infra/errno.js";
 import {
   resolveAutoMediaKeyProviders,
   resolveDefaultMediaModel,
 } from "../../media-understanding/defaults.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../media/fetch.js";
 import { decodeDataUrl } from "../../media/image-data-url.js";
+import { LocalMediaAccessError, openLocalMediaFile } from "../../media/local-media-access.js";
 import {
   classifyMediaReferenceSource,
   normalizeMediaReferenceSource,
 } from "../../media/media-reference.js";
-import type { ImageCompressionPolicy } from "../../media/web-media.js";
+import type { ImageCompressionPolicy, WebMediaResult } from "../../media/web-media.js";
 import { resolvePluginCapabilityProvider } from "../../plugins/capability-provider-runtime.js";
 import { runWithAsyncWorkResources } from "../../shared/async-work-resources.js";
 import type { AuthProfileStore } from "../auth-profiles/types.js";
@@ -28,6 +30,7 @@ import { retryMissingFileAfterEarlierCalls } from "../retry-missing-file.js";
 import type { AgentToolResult } from "../runtime/index.js";
 import { createSandboxBridgeReadFile } from "../sandbox-media-paths.js";
 import { optionalFiniteNumberSchema, optionalPositiveIntegerSchema } from "../schema/typebox.js";
+import { selectReadPathVariant } from "../sessions/tools/path-utils.js";
 import type { ToolFsPolicy } from "../tool-fs-policy.js";
 import { sanitizeContentBlocksImages } from "../tool-images.js";
 import { readPositiveIntegerParam, type AnyAgentTool } from "./common.js";
@@ -438,7 +441,7 @@ export function createImageTool(options?: {
             mediaHostReadAllowed: options?.mediaHostReadAllowed,
             sandbox: sandboxConfig,
           });
-          const resolvedImage = resolvedPath ?? normalizedRef;
+          let resolvedImage = resolvedPath ?? normalizedRef;
           const mediaInboundRoots = resolveMediaToolInboundRoots({
             workspaceOnly: options?.fsPolicy?.workspaceOnly === true,
             cfg: options?.config,
@@ -448,39 +451,89 @@ export function createImageTool(options?: {
           const imageWebMedia = await import("../../media/web-media.js");
           signal?.throwIfAborted();
 
-          const decoded = isDataUrl ? decodeDataUrl(resolvedImage, { maxBytes }) : undefined;
-          const media = decoded
-            ? await imageWebMedia.optimizeImageBufferForWebMedia({
-                buffer: decoded.buffer,
-                contentType: decoded.mimeType,
-                maxBytes,
-                imageCompression,
-              })
-            : await retryMissingFileAfterEarlierCalls(
-                () =>
-                  imageWebMedia.loadWebMedia(resolvedImage, {
-                    maxBytes,
-                    imageCompression,
-                    ...(sandboxConfig
+          let media: WebMediaResult;
+          if (isDataUrl) {
+            const decoded = decodeDataUrl(resolvedImage, { maxBytes });
+            media = await imageWebMedia.optimizeImageBufferForWebMedia({
+              buffer: decoded.buffer,
+              contentType: decoded.mimeType,
+              maxBytes,
+              imageCompression,
+            });
+          } else {
+            const loadOptions = {
+              maxBytes,
+              imageCompression,
+              ...(sandboxConfig
+                ? {
+                    sandboxValidated: true,
+                    readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
+                  }
+                : {
+                    localRoots: mediaLocalRoots,
+                    inboundRoots: mediaInboundRoots,
+                    ssrfPolicy: remoteMediaSsrfPolicy,
+                    ...(isHttpUrl
                       ? {
-                          sandboxValidated: true,
-                          readFile: createSandboxBridgeReadFile({ sandbox: sandboxConfig }),
+                          readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
+                          bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
                         }
-                      : {
-                          localRoots: mediaLocalRoots,
-                          inboundRoots: mediaInboundRoots,
-                          ssrfPolicy: remoteMediaSsrfPolicy,
-                          ...(isHttpUrl
-                            ? {
-                                readIdleTimeoutMs: REMOTE_MEDIA_READ_IDLE_TIMEOUT_MS,
-                                bodyTimeoutMs: DEFAULT_MEDIA_TOTAL_TIMEOUT_MS,
-                              }
-                            : {}),
-                          ...(signal ? { requestInit: { signal } } : {}),
-                        }),
+                      : {}),
+                    ...(signal ? { requestInit: { signal } } : {}),
                   }),
+            };
+            try {
+              media = await retryMissingFileAfterEarlierCalls(
+                () => imageWebMedia.loadWebMedia(resolvedImage, loadOptions),
                 signal,
               );
+            } catch (error) {
+              if (
+                sandboxConfig ||
+                isHttpUrl ||
+                refInfo.isFileUrl ||
+                refInfo.isMediaStoreUrl ||
+                !(error instanceof LocalMediaAccessError) ||
+                error.code !== "not-found"
+              ) {
+                throw error;
+              }
+              const sourceReadCap = imageWebMedia.resolveWebMediaSourceReadCap(maxBytes);
+              const selected = await selectReadPathVariant(
+                resolvedImage,
+                error,
+                async (candidate) => {
+                  signal?.throwIfAborted();
+                  try {
+                    await using probe = await openLocalMediaFile(candidate, mediaLocalRoots, {
+                      inboundRoots: mediaInboundRoots,
+                      maxBytes: sourceReadCap,
+                    });
+                    return probe.stat;
+                  } catch (probeError) {
+                    return imageWebMedia.rethrowLocalMediaReadError(
+                      probeError,
+                      candidate,
+                      sourceReadCap,
+                    );
+                  }
+                },
+                isMissingPathError,
+              );
+              if (selected.kind === "missing") {
+                throw error;
+              }
+              if (selected.kind === "ambiguous") {
+                throw new Error(
+                  `Image path is ambiguous: ${resolvedImage}. Use the exact filename.`,
+                  { cause: error },
+                );
+              }
+              signal?.throwIfAborted();
+              resolvedImage = selected.absolutePath;
+              media = await imageWebMedia.loadWebMedia(resolvedImage, loadOptions);
+            }
+          }
           signal?.throwIfAborted();
           if (media.kind !== "image") {
             throw new Error(`Unsupported media type: ${media.kind}`);
