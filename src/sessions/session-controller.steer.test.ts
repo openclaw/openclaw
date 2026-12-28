@@ -441,6 +441,72 @@ it.each(["before", "after"])("keeps queued custody on withdrawal %s admission", 
 });
 
 it.each([
+  "preparation",
+  "preparation without caller",
+  "projection",
+  "projection without caller",
+  "cancelled",
+])("keeps queue withdrawal separate from cancellation during %s", async (when) => {
+  const gate = controllerGate();
+  const { input, injected, operation } = startTurn();
+  await operation.bindToolAuthoritySnapshotAsync({
+    fingerprint: () => "policy",
+    fingerprintAsync: async () => "policy",
+    project: () => "policy",
+    projectAsync: async () => {
+      await gate.run();
+      return "policy";
+    },
+  });
+  await operation.bindToolAuthorityRouteAsync({ provider: "synthetic", model: "test" });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: {
+          assertCurrent: when.endsWith("without caller") ? undefined : assertCurrent,
+          toolAuthorityPreparation: when.startsWith("preparation")
+            ? preparation({ prepareCurrent: gate.run })
+            : undefined,
+          toolAuthorityOverlay: {
+            senderIsOwner: true,
+            disableTools: false,
+            traceAuthorized: false,
+          },
+        },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  await gate.entered;
+  const pending = expectDefined(input.injection, "pending steer");
+  pending.withdrawal.abort();
+  const cancelled = new Error("source cancelled");
+  if (when === "cancelled") {
+    abortSessionControllerInput(input, cancelled);
+  }
+  gate.release();
+  if (when === "cancelled") {
+    await expect(sent).rejects.toBe(cancelled);
+  } else {
+    expect(await sent).toEqual({ status: "queued", reason: "unavailable" });
+    expect(await pending.settled).toBe(false);
+    expect(input).toMatchObject({
+      phase: "waiting",
+      injectionWithdrawn: true,
+      custody: { enqueued: true },
+    });
+    expect(input.steer).toBeUndefined();
+  }
+  expect(input.injection).toBeUndefined();
+  expect(injected).toEqual([]);
+});
+
+it.each([
   { withdrawn: "before", written: [], result: { status: "queued", reason: "unavailable" } },
   { withdrawn: "after", written: ["Use the blue label"], result: { status: "accepted" } },
 ])("returns a steer withdrawn $withdrawn the CLI write", async ({ withdrawn, written, result }) => {
