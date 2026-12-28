@@ -514,3 +514,22 @@ it("disables manual Call without a selected method or a connection, then restore
   call.click();
   await waitForSolid(() => expect(h.page.textContent).toContain("connected response"));
 });
+it.each(["global", "session"] as const)(
+  "shows unlimited %s lane capacity without printing the sentinel",
+  async (scope) => {
+    const lane = {
+      lane: "system-agent",
+      activeCount: 0,
+      queuedCount: 0,
+      maxConcurrent: Number.MAX_SAFE_INTEGER,
+      draining: false,
+      generation: 0,
+      ...(scope === "session" ? { concurrencyScope: scope } : {}),
+    };
+    const h = mountPage({ "diagnostics.lanes": () => ({ lanes: [lane], dynamic: null }) });
+    await h.ready();
+    const row = h.query(".command-lane-row");
+    expect(normalizedText(row)).toContain(scope === "session" ? "0 · ∞/session" : "0/∞");
+    expect(row?.classList.contains("command-lane-row--saturated")).toBe(false);
+  },
+);
