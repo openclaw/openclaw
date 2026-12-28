@@ -515,7 +515,16 @@ export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource
   conversationScope?: SessionConversationScope;
 };
 
+export type SubagentLaunchOrigin = {
+  agentId: string;
+  sessionKey: string;
+  sessionId: string;
+  taskId: string;
+};
+
 export type InternalSessionEntryCore = Omit<SessionEntryCore, "forkSource"> & {
+  subagentTaskLaunches?: Array<{ taskId: string; updatedAt: number; requests: string[] }>;
+  subagentLaunchTurns?: Array<{ runId: string; updatedAt: number; origin: SubagentLaunchOrigin }>;
   forkSource?: InternalSessionForkSource;
   pendingFirstRunWelcome?: {
     locale: import("../../shared/control-ui-locale.js").Locale;

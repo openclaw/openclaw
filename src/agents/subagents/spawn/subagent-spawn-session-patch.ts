@@ -95,6 +95,7 @@ export async function createInitialSubagentSession(input: {
   spawnedCwd?: string;
   worktree?: Pick<SpawnSubagentParams, "projectId" | "worktreeName" | "worktreeBaseRef" | "task">;
   sessionPermissionPolicy?: PreparedSessionPermissionPolicy;
+  launchTurn?: NonNullable<InternalSessionEntry["subagentLaunchTurns"]>[number];
   admissionPatch?: Extract<
     ReturnType<typeof resolveSpawnAdmission>,
     { ok: true }
@@ -127,6 +128,7 @@ export async function createInitialSubagentSession(input: {
   const { subagentRole, ...admissionPatch } = params.admissionPatch ?? {};
   const initialChildSessionPatch: Partial<InternalSessionEntry> = {
     ...admissionPatch,
+    ...(params.launchTurn ? { subagentLaunchTurns: [params.launchTurn] } : {}),
     ...(subagentRole ? { subagentRole } : {}),
     blindPrompt: params.blind ? true : undefined,
     inheritedToolPolicyVersion: 1,

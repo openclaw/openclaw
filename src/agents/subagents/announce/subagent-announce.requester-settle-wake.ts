@@ -668,6 +668,7 @@ async function maybeWakeRequesterAfterAllChildrenSettledBound(
       const dispatch = () => {
         const deliver = (requesterCwd?: string) =>
           deliverSubagentAnnouncement({
+            launchOrigin: settledBatch.find((entry) => entry.launchOrigin)?.launchOrigin,
             requesterSessionKey,
             requesterAgentId,
             ...(requesterCwd ? { requesterCwd } : {}),

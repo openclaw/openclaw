@@ -78,6 +78,7 @@ const parentKey = "agent:main:parent";
 const childKey = "agent:main:dashboard:accepted-child";
 
 async function createHostedChildFixture({
+  bindSubagentLaunch,
   system = false,
   toolInvocation = false,
   existingChild = false,
@@ -87,6 +88,7 @@ async function createHostedChildFixture({
   mergedParentCreator = false,
   channelParent = false,
 }: {
+  bindSubagentLaunch?: import("../session-creation-provenance.js").TrustedSessionCreation["bindSubagentLaunch"];
   system?: boolean;
   toolInvocation?: boolean;
   existingChild?: boolean;
@@ -268,6 +270,7 @@ async function createHostedChildFixture({
       sessionId: string;
       runId: string;
       runStarted: boolean;
+      runError?: { message?: string };
       publicRead: boolean;
       entry: SessionEntry;
     }>(
@@ -282,6 +285,7 @@ async function createHostedChildFixture({
       },
       {
         via: "spawn",
+        bindSubagentLaunch,
         actor: { type: "agent", id: "main" },
         requesterSessionKey,
         ...(requesterSessionKey === parentKey
@@ -498,6 +502,29 @@ describe("hosted creation transfers accepted child input", () => {
       );
     },
   );
+
+  it("binds visible child launches to their task before the first turn", async () => {
+    const { bindLaunchTurn } =
+      await import("../../agents/subagents/spawn/subagent-launch-budget.js");
+    const origin = {
+      agentId: "main",
+      sessionKey: parentKey,
+      sessionId: "parent-session",
+      taskId: "parent-run",
+    };
+    await using fixture = await createHostedChildFixture({
+      bindSubagentLaunch: (turn) => bindLaunchTurn(origin, turn),
+    });
+    const accepted = await fixture.send();
+    expect(accepted.runStarted, accepted.runError?.message).toBe(true);
+    expect(loadSessionEntry(fixture.scope())).toMatchObject({
+      subagentLaunchTurns: [{ origin, runId: accepted.runId }],
+    });
+    expect(accepted.entry).not.toHaveProperty("subagentLaunchTurns");
+    expect(fixture.provider).not.toHaveBeenCalled();
+    await fixture.finish();
+    expect(fixture.provider).toHaveBeenCalledOnce();
+  });
 
   it("does not publish a private source's child", async () => {
     await using fixture = await createHostedChildFixture({ system: true });

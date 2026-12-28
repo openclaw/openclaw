@@ -16,6 +16,7 @@ import { cleanupMaterializedSubagentAttachments } from "../subagent-attachment-c
 import { activateSwarmRun } from "../swarm/swarm-scheduler.js";
 import { readParentExecutionIdentity } from "./execution-identity-spawn-context.js";
 import { materializeSubagentAttachments } from "./subagent-attachments.js";
+import { reserveTaskLaunch, type TaskLaunch } from "./subagent-launch-budget.js";
 import { resolveSubagentChildPlan } from "./subagent-spawn-child-plan.js";
 import {
   bindSubagentSpawnCleanup,
@@ -133,6 +134,7 @@ export async function spawnSubagentDirect(
   let provisionalCleanupOpen = true;
   let cleanupUnlaunchedSession: (() => Promise<boolean>) | undefined;
   let contextEnginePreparation: PreparedContextEngineSubagentSpawn | undefined;
+  let taskLaunch: TaskLaunch | undefined;
   try {
     const delegation = prepareNativeDelegatedToolPolicy({
       config: cfg,
@@ -170,6 +172,21 @@ export async function spawnSubagentDirect(
       }));
     if (!childPlan.ok) {
       return childPlan.result;
+    }
+    const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
+    if (limit !== undefined && !params.collect) {
+      const hold = await reserveTaskLaunch({
+        limit,
+        sessionKey: requesterInternalKey,
+        agentId: requesterAgentId,
+        entry: requestResolution.resolved.requesterEntry,
+        turnId: ctx.requesterTurnRunId ?? ctx.requesterRunId,
+        requestId: ctx.launchRequestId ?? childIdem,
+      });
+      if ("error" in hold) {
+        return { status: "forbidden", error: hold.error };
+      }
+      taskLaunch = hold;
     }
     const {
       spawnedCwd,
@@ -249,6 +266,11 @@ export async function spawnSubagentDirect(
         operatorAuthority,
         worktree: params.worktree ? params : undefined,
         admissionPatch: admission.childSessionPatch,
+        launchTurn: taskLaunch && {
+          runId: childIdem,
+          origin: taskLaunch.origin,
+          updatedAt: promptedAt,
+        },
         inheritedToolAllowlist: ctx.inheritedToolAllowlist,
         inheritedToolDenylist: delegation.inheritedToolDenylist,
         inheritedToolPolicySource: ctx.inheritedToolPolicySource,
@@ -424,6 +446,7 @@ export async function spawnSubagentDirect(
             ),
             {
               authorization: childLaunch.authorization,
+              onDispatch: taskLaunch?.dispatch,
               gatewayContextResolver,
               requester,
               preparedLaunch: launchContext.preparedLaunch,
@@ -556,6 +579,7 @@ export async function spawnSubagentDirect(
           return {
             runId,
             requesterTurnRunId: ctx.requesterTurnRunId,
+            ...(taskLaunch ? { launchOrigin: taskLaunch.origin } : {}),
             nativePluginOwner: params.collect ? ctx.nativePluginOwner : undefined,
             subagentProfile: profileReceipt,
             ...childTarget,
@@ -687,10 +711,16 @@ export async function spawnSubagentDirect(
       attachments: materializedAttachments?.receipt,
     };
   } finally {
-    await cleanupUnlaunchedSession?.();
-    provisionalCleanupOpen = false;
-    preparationHold.finish();
-    admissionReservation?.release();
+    try {
+      await cleanupUnlaunchedSession?.();
+    } finally {
+      provisionalCleanupOpen = false;
+      preparationHold.finish();
+      admissionReservation?.release();
+      if (taskLaunch) {
+        await taskLaunch.releaseUnsent();
+      }
+    }
     if (swarmReservationPending && canRetireReservation?.() !== false) {
       swarmReservation?.withdraw();
     }

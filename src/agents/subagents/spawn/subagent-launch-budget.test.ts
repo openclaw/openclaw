@@ -1,0 +1,188 @@
+import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
+import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
+import { resetConfigRuntimeState, setRuntimeConfigSnapshot } from "../../../config/config.js";
+import { replaceSessionEntry } from "../../../config/sessions/session-accessor.sqlite-entry.js";
+import { projectPublicSessionEntry } from "../../../config/sessions/session-entry-projection.js";
+import { resolveGatewaySessionStoreTargetInWorker } from "../../../gateway/session-utils-store-worker.js";
+import { claimAgentRunContext, releaseAgentRunContext } from "../../../infra/agent-run-registry.js";
+import { closeOpenClawAgentDatabasesAsync } from "../../../state/openclaw-agent-db.js";
+import { closeOpenClawStateDatabaseAsync } from "../../../state/openclaw-state-db.js";
+import { bindLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
+
+const dirs = createTempDirTracker();
+const parent = { agentId: "main", sessionKey: "agent:main:fixture", sessionId: "root" };
+const read = async ({ sessionKey, agentId }: typeof parent) => {
+  const target = await resolveGatewaySessionStoreTargetInWorker({
+    key: sessionKey,
+    cfg: {},
+    agentId,
+    projection: "full",
+  });
+  const entry = target.store[target.canonicalKey];
+  assert(entry);
+  return entry;
+};
+const launch = async (caller: typeof parent, turnId: string, requestId: string) =>
+  reserveTaskLaunch({ ...caller, limit: 3, turnId, requestId, entry: await read(caller) });
+beforeEach(() => {
+  vi.stubEnv("OPENCLAW_STATE_DIR", dirs.make("native-launch-"));
+  setRuntimeConfigSnapshot({});
+});
+afterEach(async () => {
+  await closeOpenClawAgentDatabasesAsync();
+  await closeOpenClawStateDatabaseAsync();
+  resetConfigRuntimeState();
+  vi.unstubAllEnvs();
+  dirs.cleanup();
+});
+
+it("serializes the last slot across nested parents and preserves it for a recovered wake", async () => {
+  const left = { ...parent, sessionKey: "agent:main:subagent:left", sessionId: "left" };
+  const right = { ...parent, sessionKey: "agent:main:subagent:right", sessionId: "right" };
+  for (const { sessionId, ...scope } of [parent, left, right]) {
+    await replaceSessionEntry(scope, { sessionId, updatedAt: 1 });
+  }
+  for (const child of [left, right]) {
+    const reserved = await launch(parent, "root-turn", child.sessionId);
+    assert("origin" in reserved);
+    await reserved.bindTurn({ ...child, runId: child.sessionId });
+    await reserved.releaseUnsent();
+    await bindLaunchTurn(reserved.origin, { ...parent, runId: "wake" });
+  }
+  const siblings = await Promise.all(
+    [left, right].map((child) => launch(child, child.sessionId, "same-call-id")),
+  );
+  expect(siblings.filter((slot) => "error" in slot)).toEqual([
+    { error: expect.stringContaining("maxLaunchesPerTask") },
+  ]);
+  const winner = siblings.find((slot) => "origin" in slot);
+  assert(winner && "origin" in winner);
+  winner.dispatch();
+  await winner.releaseUnsent();
+  await closeOpenClawAgentDatabasesAsync();
+  expect(await launch(parent, "wake", "next")).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask"),
+  });
+  expect(await launch(parent, "root-turn", "left")).toEqual({
+    error: expect.stringContaining("already reserved"),
+  });
+  const recorded = await read(parent);
+  expect(recorded.updatedAt).toBe(1);
+  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("subagentTaskLaunches");
+  expect(projectPublicSessionEntry(recorded)).not.toHaveProperty("subagentLaunchTurns");
+  const fresh = await launch(parent, "new-turn", "left");
+  assert("origin" in fresh);
+  await fresh.releaseUnsent();
+  const replacement = await launch(parent, "new-turn", "left");
+  assert("origin" in replacement);
+  replacement.dispatch();
+  await fresh.releaseUnsent();
+  expect(await launch(parent, "new-turn", "left")).toEqual({
+    error: expect.stringContaining("already reserved"),
+  });
+});
+
+it("does not recreate a missing origin after history eviction or session replacement", async () => {
+  const scope = { agentId: "main", sessionKey: "agent:main:history" };
+  const entry = { sessionId: "old", updatedAt: 1 };
+  await replaceSessionEntry(scope, {
+    ...entry,
+    subagentTaskLaunches: Array.from({ length: 32 }, (_, i) => ({
+      taskId: String(i),
+      updatedAt: 0,
+      requests: ["spent"],
+    })),
+  });
+  const request = { ...scope, entry, turnId: "new-turn", requestId: "call", limit: 2 };
+  const fresh = await reserveTaskLaunch(request);
+  assert("origin" in fresh);
+  fresh.dispatch();
+  const evicted = { ...fresh.origin, taskId: "0" };
+  const continuation = {
+    ...request,
+    entry: {
+      ...entry,
+      subagentLaunchTurns: [{ runId: request.turnId, origin: evicted, updatedAt: 1 }],
+    },
+  };
+  expect(await reserveTaskLaunch(continuation)).toEqual({
+    error: expect.stringContaining("could not verify"),
+  });
+  await replaceSessionEntry(scope, { sessionId: "new", updatedAt: 2 });
+  expect(await reserveTaskLaunch({ ...request, requestId: "late" })).toEqual({
+    error: expect.stringContaining("could not verify"),
+  });
+  await expect(
+    bindLaunchTurn(fresh.origin, { ...scope, sessionId: "old", runId: "late" }),
+  ).rejects.toThrow("could not verify");
+});
+
+it("never reopens a spent root or wake after 32 later independent tasks", async () => {
+  const scope = { agentId: "main", sessionKey: "agent:main:busy" };
+  const entry = { sessionId: "same-chat", updatedAt: 1 };
+  await replaceSessionEntry(scope, entry);
+  const start = (turnId: string) =>
+    reserveTaskLaunch({ ...scope, entry, turnId, requestId: "call", limit: 1 });
+  const original = await start("first");
+  assert("origin" in original);
+  original.dispatch();
+  await bindLaunchTurn(original.origin, {
+    ...scope,
+    sessionId: entry.sessionId,
+    runId: "early-wake",
+  });
+  for (let i = 0; i < 32; i++) {
+    const next = await start("new-" + i);
+    assert("origin" in next);
+    next.dispatch();
+    await bindLaunchTurn(next.origin, { ...scope, sessionId: entry.sessionId, runId: "wake-" + i });
+  }
+  await closeOpenClawAgentDatabasesAsync();
+  const target = await resolveGatewaySessionStoreTargetInWorker({
+    cfg: {},
+    key: scope.sessionKey,
+    agentId: scope.agentId,
+    projection: "full",
+  });
+  const reopened = target.store[target.canonicalKey];
+  assert(reopened);
+  expect(
+    await reserveTaskLaunch({
+      ...scope,
+      entry: reopened,
+      turnId: "early-wake",
+      requestId: "new-child",
+      limit: 1,
+    }),
+  ).toHaveProperty("error");
+  expect(await start("first")).toHaveProperty("error");
+  expect(
+    await reserveTaskLaunch({ ...scope, entry, turnId: "first", requestId: "different", limit: 1 }),
+  ).toHaveProperty("error");
+  expect(await start("independent")).toHaveProperty("origin");
+});
+
+it("keeps the same root through successive host-bound resumptions", async () => {
+  await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: 1 });
+  const root = await launch(parent, "start", "first");
+  assert("origin" in root);
+  root.dispatch();
+  for (const [turnId, resumesRunId] of [
+    ["second", "start"],
+    ["third", "second"],
+  ] as const) {
+    const claim = claimAgentRunContext(turnId, { ...parent, resumesRunId }, { trackOwner: true });
+    assert(claim);
+    try {
+      const next = await launch(parent, turnId, "launch");
+      assert("origin" in next);
+      expect(next.origin).toEqual(root.origin);
+      next.dispatch();
+    } finally {
+      releaseAgentRunContext(turnId, claim);
+    }
+  }
+  expect(await launch(parent, "third", "more")).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask"),
+  });
+});

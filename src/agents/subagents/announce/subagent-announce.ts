@@ -523,6 +523,7 @@ async function runSubagentAnnounceFlowBound(
           "A background task finished. Process the completion update now.";
         const directIdempotencyKey = buildAnnounceIdempotencyKey(announceId);
         const announcement: Parameters<typeof deliverSubagentAnnouncement>[0] = {
+          launchOrigin: subagentRuns.get(params.childRunId)?.launchOrigin,
           requesterSessionKey: targetRequesterSessionKey,
           requesterAgentId: targetRequesterAgentId,
           triggerMessage,

@@ -53,6 +53,8 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "projectId",
   "repositoryWorkspaceId",
   "pendingFirstRunWelcome",
+  "subagentTaskLaunches",
+  "subagentLaunchTurns",
   "pendingProjectGitUrl",
   "pendingWorktree",
   "parentSessionKey",

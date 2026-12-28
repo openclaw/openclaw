@@ -46,6 +46,7 @@ type SubagentAnnounceDispatchPhaseResult = {
 };
 
 export type SubagentAnnounceDirectParams = {
+  launchOrigin?: import("../../../config/sessions/types.js").SubagentLaunchOrigin;
   requesterSessionKey: string;
   requesterAgentId?: string;
   requesterCwd?: string;

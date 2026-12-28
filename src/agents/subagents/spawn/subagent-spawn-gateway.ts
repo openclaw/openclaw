@@ -105,6 +105,7 @@ async function dispatchSubagentGateway(
   authorization?: SubagentLaunchAuthorization,
   options?: {
     agentRunTracking?: "native_subagent";
+    onDispatch?: () => void;
     gatewayContextResolver?: GatewayContextResolver;
     preparedLaunch?: PreparedSessionRun;
     requester?: ReturnType<typeof captureSubagentSpawnGatewayContext>["requester"];
@@ -187,6 +188,7 @@ async function dispatchSubagentGateway(
             }
           : undefined
         : options?.requester;
+      options?.onDispatch?.();
       return await dispatchGatewayMethodInProcess(
         request.method,
         requestParams,
@@ -231,6 +233,7 @@ async function dispatchSubagentGateway(
   }
   const dispatchAgentRequest = (timeoutMs?: number | null) => {
     request.assertDispatchCurrent?.();
+    options?.onDispatch?.();
     return sessionSpawnContext && gatewayCaller?.operationalRunInstance
       ? runWithGatewaySessionSpawnContext(sessionSpawnContext, () =>
           runWithGatewaySessionSpawnParentExecutionIdentity(parentExecutionIdentityToken, () =>
@@ -314,6 +317,7 @@ export async function callSubagentGateway(
 export async function callNativeSubagentGateway(
   params: SubagentGatewayRequest,
   options?: {
+    onDispatch?: () => void;
     authorization?: SubagentLaunchAuthorization;
     gatewayContextResolver?: GatewayContextResolver;
     preparedLaunch?: PreparedSessionRun;

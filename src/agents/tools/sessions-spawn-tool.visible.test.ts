@@ -5,6 +5,10 @@ import {
   admitChildSessionPublication,
   readChildSessionPublication,
 } from "../../channels/message-access/child-session-publication.js";
+import { setRuntimeConfigSnapshot } from "../../config/config.js";
+import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
+import type { TrustedSessionCreation } from "../../gateway/session-creation-provenance.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   prepareDelegatedToolDenyFloor,
   resolveConversationCapabilityProfile,
@@ -265,6 +269,63 @@ describe("sessions_spawn visible work receipts", () => {
     } finally {
       vi.unstubAllEnvs();
     }
+  });
+
+  it("shares a visible child's first turn with its parent but not a later user turn", async () => {
+    await withOpenClawTestState({ prefix: "visible-limit-" }, async () => {
+      const config = {
+        agents: {
+          defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
+          entries: { main: {} },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const parent = "agent:main:main";
+      const child = "agent:main:dashboard:fixture";
+      await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parent },
+        { sessionId: "parent", updatedAt: 1 },
+      );
+      const registerRun = vi.fn();
+      hoisted.inProcessCreationMock.mockImplementation(
+        async (_method, _params, creation: TrustedSessionCreation) => {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: child },
+            { sessionId: "child", updatedAt: 1 },
+          );
+          await creation.bindSubagentLaunch?.({
+            agentId: "main",
+            sessionKey: child,
+            sessionId: "child",
+            runId: "initial",
+          });
+          return { key: child, sessionId: "child", runStarted: true, runId: "initial" };
+        },
+      );
+      const launch = async (agentSessionKey: string, requesterTurnRunId: string) => {
+        const tool = createSessionsSpawnTool({
+          agentSessionKey,
+          requesterTurnRunId,
+          config,
+          registerRun,
+          countActiveRuns: () => 0,
+        });
+        return (await tool.execute("same-call", { task: "review", visible: true })).details;
+      };
+      expect(await launch(parent, "root")).toMatchObject({ status: "accepted" });
+      expect(await launch(child, "initial")).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
+      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(1);
+      hoisted.inProcessCreationMock.mockResolvedValue({
+        key: "agent:main:dashboard:later",
+        sessionId: "later",
+        runStarted: true,
+        runId: "later-run",
+      });
+      expect(await launch(child, "user")).toMatchObject({ status: "accepted" });
+    });
   });
 
   it("keeps visible child quotas separate for agents sharing a bare requester key", async () => {

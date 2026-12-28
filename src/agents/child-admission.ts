@@ -4,6 +4,7 @@ import { resolveGlobalMap } from "../shared/global-singleton.js";
 export type ChildAdmissionCap =
   | "subagents.maxSpawnDepth"
   | "subagents.maxChildrenPerAgent"
+  | "subagents.maxLaunchesPerTask"
   | "tools.swarm.maxChildrenPerGroup"
   | "tools.swarm.maxTotalPerGroup";
 
@@ -78,6 +79,26 @@ const rejectChildAdmission = (
   governingCap: ChildAdmissionCap,
   error: string,
 ): ChildAdmissionResult => ({ ok: false, governingCap, error });
+
+export function resolveTaskLaunchAdmission(
+  requests: readonly string[],
+  request: string,
+  limit: number,
+): ChildAdmissionResult {
+  if (requests.includes(request)) {
+    return rejectChildAdmission(
+      "subagents.maxLaunchesPerTask",
+      "sessions_spawn already reserved this launch. Check the existing child before retrying.",
+    );
+  }
+  if (requests.length >= limit) {
+    return rejectChildAdmission(
+      "subagents.maxLaunchesPerTask",
+      `sessions_spawn reached agents.defaults.subagents.maxLaunchesPerTask (${requests.length}/${limit}). Finish with the existing children or start a new task.`,
+    );
+  }
+  return { ok: true };
+}
 
 export function resolveChildAdmission(params: ChildAdmissionParams): ChildAdmissionResult {
   if (!isSubagentSpawnDepthAllowed(params.callerDepth, params.maxSpawnDepth)) {

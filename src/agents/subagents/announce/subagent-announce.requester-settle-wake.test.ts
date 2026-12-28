@@ -105,6 +105,20 @@ function prepareDispatch(params: Parameters<typeof deliverSpy>[0]) {
   return params.onBeforeDispatch();
 }
 describe("maybeWakeRequesterAfterAllChildrenSettled", () => {
+  it("carries the original launch budget into the requester wake", async () => {
+    const launchOrigin = {
+      agentId: "main",
+      sessionKey: "agent:main:main",
+      sessionId: "fixture",
+      taskId: "original",
+    };
+    const children = setChildren(
+      ["run-a", "run-b"].map((runId) => makeSettledChild({ runId, launchOrigin })),
+    );
+    const call = await expectWake({ settledEntry: children[1] });
+    expect(call.launchOrigin).toEqual(launchOrigin);
+  });
+
   it.each([false, true])(
     "retains all completion results when requester execution aborts (consumed=%s)",
     async (consumed) => {

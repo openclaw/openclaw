@@ -42,6 +42,7 @@ import { resolveSpawnedWorkspaceInheritance } from "../spawned-context.js";
 import { prepareSubagentSessionListReadCache } from "../subagents/registry/subagent-registry-state.js";
 import { registerSubagentRun } from "../subagents/registry/subagent-registry.js";
 import { getSubagentDepthFromSessionStoreInWorker } from "../subagents/spawn/subagent-depth.js";
+import type { TaskLaunch } from "../subagents/spawn/subagent-launch-budget.js";
 import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-billing-route.js";
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
@@ -398,8 +399,27 @@ export async function maybeSpawnVisibleSession(
   if (!reservation.ok) {
     return { status: "forbidden", error: reservation.error };
   }
-  params.options?.onSpawnEffectsStart?.();
+  let taskLaunch: TaskLaunch | undefined;
+  let confirmedNonStart = false;
   try {
+    params.options?.onSpawnEffectsStart?.();
+    const limit = cfg.agents?.defaults?.subagents?.maxLaunchesPerTask;
+    if (limit !== undefined && params.runtime === "subagent" && !independent) {
+      const { reserveTaskLaunch } = await import("../subagents/spawn/subagent-launch-budget.js");
+      const hold = await reserveTaskLaunch({
+        limit,
+        agentId: requesterAgentId,
+        sessionKey: requesterKey,
+        entry: requesterEntry,
+        turnId: params.options?.requesterTurnRunId ?? params.options?.requesterRunId,
+        requestId: params.options?.launchRequestId ?? crypto.randomUUID(),
+      });
+      if ("error" in hold) {
+        return { status: "forbidden", error: hold.error };
+      }
+      taskLaunch = hold;
+      assertActive();
+    }
     const caller = getGatewayToolCallerIdentity();
     const childSessionPublication = readChildSessionPublication(caller?.operationalRunInstance);
     if (childSessionPublication) {
@@ -421,6 +441,7 @@ export async function maybeSpawnVisibleSession(
           requestParams,
           {
             via: "spawn",
+            ...(taskLaunch ? { bindSubagentLaunch: taskLaunch.bindTurn } : {}),
             actor: attributeDelegatedSessionCreator(
               { type: "agent", id: requesterAgentId },
               creatorProfileId,
@@ -498,6 +519,9 @@ export async function maybeSpawnVisibleSession(
                 ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
               }),
       };
+      if (params.options?.callGateway && !remote) {
+        taskLaunch?.dispatch();
+      }
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         remote
           ? createGatewayCall("sessions.create", createParams, {
@@ -510,7 +534,11 @@ export async function maybeSpawnVisibleSession(
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
-            : createGatewayCall("sessions.create", createParams),
+            : taskLaunch && params.options?.callGateway
+              ? createGatewayCall("sessions.create", createParams, {
+                  bindSubagentLaunch: taskLaunch.bindTurn,
+                })
+              : createGatewayCall("sessions.create", createParams),
       );
     } catch (error) {
       const missingScope = readMissingScopeErrorDetails(
@@ -575,6 +603,14 @@ export async function maybeSpawnVisibleSession(
           runTimeoutSeconds,
           callGateway: cloudGatewayCall,
           launchAgent: async (request, assertDispatchCurrent) => {
+            if (taskLaunch) {
+              await taskLaunch.bindTurn({
+                agentId: targetAgentId,
+                sessionKey: childSessionKey,
+                sessionId,
+                runId: request.idempotencyKey,
+              });
+            }
             if (params.options?.callGateway) {
               assertDispatchCurrent();
               return await runWithAgentToolSourceExecutionScope(assertActive, () =>
@@ -605,6 +641,10 @@ export async function maybeSpawnVisibleSession(
       };
     }
     const runId = response.runId?.trim();
+    confirmedNonStart = response.initialTaskStatus === "not-sent" && !response.runStarted;
+    if (response.runStarted || response.initialTaskStatus === "unknown") {
+      taskLaunch?.dispatch();
+    }
     const lifecycleRevision = response.entry?.lifecycleRevision;
     const runError = response.runError
       ? summarizeVisibleSessionSpawnError(response.runError)
@@ -662,6 +702,7 @@ export async function maybeSpawnVisibleSession(
         {
           runId,
           requesterTurnRunId: params.options?.requesterTurnRunId,
+          ...(taskLaunch ? { launchOrigin: taskLaunch.origin } : {}),
           gatewayContextResolver: resolveGatewayContext,
           childSessionKey,
           childAgentId: targetAgentId,
@@ -741,5 +782,8 @@ export async function maybeSpawnVisibleSession(
     };
   } finally {
     reservation.release();
+    if (taskLaunch) {
+      await taskLaunch.releaseUnsent(confirmedNonStart);
+    }
   }
 }

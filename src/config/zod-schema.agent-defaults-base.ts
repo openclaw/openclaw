@@ -199,6 +199,14 @@ export const AgentDefaultsBaseSchema = z.strictObject({
         .describe(
           "Maximum number of active children a single agent session can spawn (default: 5).",
         ),
+      maxLaunchesPerTask: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          "Maximum ordinary native child launches across a task and its descendants. Unset by default.",
+        ),
       archiveAfterMinutes: z.number().int().min(0).optional(),
       model: AgentModelSchema.optional(),
       thinking: z.string().optional(),

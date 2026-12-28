@@ -21,6 +21,12 @@ it("persists child ownership independently of a redirected transcript", () => {
     childSessionKey: "global",
     childAgentId: "research",
     childSessionIdentity: { sessionId: "child", lifecycleRevision: "original" },
+    launchOrigin: {
+      agentId: "main",
+      sessionKey: "agent:main:fixture",
+      sessionId: "parent",
+      taskId: "task",
+    },
     execution: { status: "terminal" as const, transcriptTarget: { sessionId: "redirected" } },
   };
   const entry = createRun(expected);

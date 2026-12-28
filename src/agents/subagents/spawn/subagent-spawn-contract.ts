@@ -55,6 +55,7 @@ export type SpawnSubagentContext = SpawnedToolContext &
     senderIsOwner?: boolean;
     expectedParentSessionId?: string;
     requesterTurnRunId?: string;
+    launchRequestId?: string;
     nativePluginOwner?: import("../registry/subagent-registry.types.js").SubagentRunRecord["nativePluginOwner"];
     subagentProfile?: import("../../../plugins/subagent-profile.types.js").RegisteredSubagentProfile;
     completionOwnerKey?: string;

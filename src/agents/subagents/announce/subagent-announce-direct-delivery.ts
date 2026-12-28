@@ -411,6 +411,18 @@ async function sendSubagentAnnounceDirectlyBound(
       if (!isCompletionAdmissionAllowed()) {
         throw new SourceOwnerChangedError();
       }
+      if (
+        params.launchOrigin &&
+        requesterRun &&
+        cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
+      ) {
+        const { bindLaunchTurn } = await import("../spawn/subagent-launch-budget.js");
+        await bindLaunchTurn(params.launchOrigin, {
+          ...requesterRun,
+          agentId: requesterAgentId,
+          storePath: requester.storePath,
+        });
+      }
       directAnnounceResponse = await runAnnounceAgentCall({
         agentToolCaller: requesterToolCaller,
         agentParams: directAgentParams,

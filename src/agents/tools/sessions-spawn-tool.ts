@@ -397,6 +397,7 @@ export function createSessionsSpawnTool(
               {
                 ...opts,
                 senderIsOwner,
+                launchRequestId: _toolCallId,
                 onSpawnEffectsStart,
                 assertActive,
                 signal: executionSignal,
@@ -597,6 +598,7 @@ export function createSessionsSpawnTool(
                 agentGroupId: opts?.agentGroupId,
                 agentGroupChannel: opts?.agentGroupChannel,
                 requesterRunId: opts?.requesterRunId,
+                launchRequestId: _toolCallId,
               },
               requestOwners,
             ),

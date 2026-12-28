@@ -31,7 +31,7 @@ export async function startVisibleCloudSession(params: {
   runTimeoutSeconds: number;
   callGateway: InProcessGatewayCaller;
   launchAgent: (
-    request: Record<string, unknown>,
+    request: Record<string, unknown> & { idempotencyKey: string },
     assertAdmissionCurrent: () => void,
   ) => Promise<unknown>;
   terminateRun: (runId: string) => Promise<void>;

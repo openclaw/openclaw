@@ -15,6 +15,8 @@ type RetiredSessionMetadata = {
 };
 
 export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
+  subagentTaskLaunches: undefined,
+  subagentLaunchTurns: undefined,
   pendingFirstRunWelcome: undefined,
   forkRequesterUserEntryId: undefined,
   titleFallbackReady: undefined,
@@ -36,6 +38,8 @@ export const SESSION_ENTRY_PRIVATE_CLEAR_PATCH = {
 } satisfies Partial<SessionEntryWithForkRequesterInput>;
 
 const PRIVATE_SESSION_ENTRY_KEYS = [
+  "subagentTaskLaunches",
+  "subagentLaunchTurns",
   "pendingFirstRunWelcome",
   "forkRequesterUserEntryId",
   "titleFallbackReady",

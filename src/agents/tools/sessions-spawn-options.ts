@@ -41,6 +41,7 @@ export type SessionsSpawnToolOptions = {
 } & SpawnedToolContext;
 
 type VisibleSessionsSpawnOptions = SessionsSpawnToolOptions & {
+  launchRequestId?: string;
   onSpawnEffectsStart?: () => void;
   assertActive?: () => void;
 };

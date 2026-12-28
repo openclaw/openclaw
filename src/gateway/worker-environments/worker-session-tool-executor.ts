@@ -268,6 +268,7 @@ export function createWorkerSessionToolExecutor(
     const gatewayCall: InProcessGatewayCaller = async <T = Record<string, unknown>>(
       method: string,
       requestParams: Record<string, unknown>,
+      options?: Parameters<InProcessGatewayCaller>[2],
     ): Promise<T> => {
       if (method !== "sessions.create") {
         return await runWithGatewayToolCleanupContext(
@@ -378,6 +379,13 @@ export function createWorkerSessionToolExecutor(
             assertSource();
             await assertChild();
             const childRunId = operationKey(operation.operationSeed, "initial-task");
+            await options?.bindSubagentLaunch?.({
+              agentId: targetAgentId,
+              storePath: loaded.storePath,
+              sessionKey: operation.childSessionKey,
+              sessionId: childSessionId,
+              runId: `worker-session-spawn:${childRunId}`,
+            });
             const sessionSpawnContext = collectExecutionIdentity
               ? buildSubagentExecutionSessionSpawnContext({
                   enabled: true,
