@@ -14,7 +14,10 @@ import {
   GatewayOperatorAccessUnavailableError,
   isPendingChatRecovery,
 } from "../infra/operator-authority-error.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  findStorageDiagnosis,
+} from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import {
   AgentDatabaseAdmissionError,
@@ -115,10 +118,12 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof UnconfirmedQueuedStopError,
   );
   if (queuedStop) {
-    shape.message =
-      storageFailure === "SQLITE_FULL"
-        ? [storageMessage, queuedStop.message].join(" ")
-        : queuedStop.message;
+    const diagnosis = findStorageDiagnosis(candidates);
+    const guidance =
+      diagnosis === "SQLITE_FULL" && outcomeUnknown
+        ? "The disk is full. Free up space on the computer running OpenClaw."
+        : renderStorageFailureSummary(diagnosis);
+    shape.message = guidance ? [guidance, queuedStop.message].join(" ") : queuedStop.message;
   }
   if (outcomeUnknown || queuedStop) {
     shape.retryable = false;

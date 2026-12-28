@@ -168,6 +168,22 @@ function hasStorageWorkerMemoryFailure(error: unknown): boolean {
   return false;
 }
 
+export function findStorageDiagnosis(
+  candidates: readonly unknown[],
+): GatewayStorageFailure | undefined {
+  let diagnosis: GatewayStorageFailure | undefined;
+  for (const candidate of candidates) {
+    const failure = classifyStorageFailure(candidate);
+    if (failure === "SQLITE_FULL") {
+      return failure;
+    }
+    if (failure !== "unavailable" && failure !== "session_actor_reconciliation") {
+      diagnosis ??= failure;
+    }
+  }
+  return diagnosis;
+}
+
 function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefined {
   if (isSqliteWorkerError(error, "unavailable")) {
     return "unavailable";

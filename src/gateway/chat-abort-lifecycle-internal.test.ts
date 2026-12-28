@@ -7,8 +7,9 @@ import {
   resetAgentRunRegistryForTest,
   validateAgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
+import { decodePostgresError } from "../infra/postgres-sync/protocol.js";
 import { createSqliteLifecycleAggregateError } from "../infra/sqlite-lifecycle-errors.js";
-import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
+import { SqliteWorkerError, wrapSqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
 import {
@@ -198,20 +199,48 @@ it("retires promise-only source work while preserving its persistence rejection"
   expect(onRemoved).toHaveBeenCalledOnce();
 });
 
-it("keeps the disk-full diagnosis without inviting a repeat queued Stop", async () => {
-  const { entry } = registeredRun();
-  entry.adapter.pendingInputCancellation = Promise.reject(
-    Object.assign(new Error("storage failed"), { code: "SQLITE_FULL" }),
-  );
-  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
-    expect(errorShapeFromError("UNAVAILABLE", error)).toMatchObject({
-      message: expect.stringMatching(/disk is full.*may still run.*check.*before resending/i),
-      details: { code: "SQLITE_FULL" },
-      retryable: false,
-    });
-    return true;
-  });
+const fullDisk = Object.assign(new Error("PRIVATE_DISK"), { code: "SQLITE_FULL" });
+const cancelledQuery = decodePostgresError({
+  name: "error",
+  code: "57014",
+  message: "PRIVATE_QUERY",
 });
+
+it.each([
+  ["full disk", fullDisk, "SQLITE_FULL", /disk is full.*free up space/i],
+  ["cancelled statement", cancelledQuery, "57014", /PostgreSQL.*cancel/i],
+  [
+    "full disk and lost reply",
+    wrapSqliteWorkerError(
+      "PRIVATE_OUTCOME",
+      "outcome-unknown",
+      new Error("PRIVATE_REPLY"),
+      new Error("PRIVATE_WRITE", { cause: fullDisk }),
+    ),
+    "session_actor_reconciliation",
+    /disk is full.*free up space/i,
+  ],
+  [
+    "cancelled statement and lost reply",
+    wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", cancelledQuery),
+    "session_actor_reconciliation",
+    /PostgreSQL.*cancel/i,
+  ],
+] as const)(
+  "keeps the storage diagnosis for an unconfirmed queued Stop: %s",
+  async (_scenario, failure, code, diagnosis) => {
+    const { entry } = registeredRun();
+    entry.adapter.pendingInputCancellation = Promise.reject(failure);
+    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+      const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+      expect(result).toMatchObject({ details: { code }, retryable: false });
+      expect(result.message).toMatch(diagnosis);
+      expect(result.message).toMatch(/may still run.*check.*before resending or restarting/i);
+      expect(result.message).not.toMatch(/PRIVATE_|please retry|if it still fails, restart/i);
+      return error instanceof Error && error.cause === failure;
+    });
+  },
+);
 
 it("warns before resending when a queued Stop rolls back with a cleanup failure", async () => {
   const { entry } = registeredRun();

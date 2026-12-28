@@ -129,9 +129,7 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
       const failure = classifyGatewayStorageFailure(cause);
       if (
         cause instanceof SessionPendingInputCustodyError ||
-        failure === "session_actor_reconciliation" ||
-        failure === "unavailable" ||
-        failure === "SQLITE_FULL"
+        (failure !== undefined && failure !== "SQLITE_BUSY" && failure !== "SQLITE_LOCKED")
       ) {
         throw new UnconfirmedQueuedStopError(cause);
       }
