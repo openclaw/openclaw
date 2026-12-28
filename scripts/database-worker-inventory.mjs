@@ -938,6 +938,23 @@ const reviewedOperations = new Map([
     ],
   ],
   [
+    "src/config/sessions/session-transcript-report-runs.ts",
+    [
+      {
+        tier: "W",
+        operations: ["readTranscriptReportRunCoverage"],
+        evidence:
+          "Only readIndexedTranscriptReport in session-transcript-report-read.ts reads report run coverage, and its three callers are worker paths: session-accessor.sqlite-transcript-reports.worker.ts, session-cold-storage-read.worker.ts, and legacy owed output recovery through session-pending-input-legacy-output.kernel.ts.",
+      },
+      {
+        tier: "W",
+        operations: ["writeTranscriptReportRunsInTransaction"],
+        evidence:
+          "Only the custom report commit in session-accessor.sqlite-transcript-reports.worker.ts records report run IDs, inside its commit transaction.",
+      },
+    ],
+  ],
+  [
     "src/session-cards/progress-card-store.ts",
     [
       {
@@ -3812,6 +3829,7 @@ const workerModules = new Set([
 
   "extensions/knowledge/src/identity-store.ts",
   "extensions/knowledge/src/recent-activity.ts",
+  "extensions/knowledge/src/recent-index.ts",
   "extensions/knowledge/src/registry-schema.ts",
   "extensions/knowledge/src/retrieval.ts",
   "extensions/knowledge/src/storage-base.ts",

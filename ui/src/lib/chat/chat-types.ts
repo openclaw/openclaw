@@ -71,6 +71,7 @@ export type ChatAttachment = {
   recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -78,7 +79,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };

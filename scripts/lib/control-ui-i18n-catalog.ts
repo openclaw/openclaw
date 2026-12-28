@@ -36,6 +36,7 @@ import { registerChatPermissionsEnglish } from "../../ui/src/i18n/locales/en-cha
 import { registerChatProviderReviewEnglish } from "../../ui/src/i18n/locales/en-chat-provider-review.ts";
 import { registerChatPublicQrEnglish } from "../../ui/src/i18n/locales/en-chat-public-qr.ts";
 import { registerChatQuestionPanelEnglish } from "../../ui/src/i18n/locales/en-chat-question-panel.ts";
+import { registerChatQueueBlockedEnglish } from "../../ui/src/i18n/locales/en-chat-queue-blocked.ts";
 import { registerChatRecallEnglish } from "../../ui/src/i18n/locales/en-chat-recall.ts";
 import { registerChatSessionOptionalEnglish } from "../../ui/src/i18n/locales/en-chat-session-optional.ts";
 import { registerChatSessionSharingEnglish } from "../../ui/src/i18n/locales/en-chat-session-sharing.ts";
@@ -74,6 +75,7 @@ import { registerMemoryWikiPanelEnglish } from "../../ui/src/i18n/locales/en-mem
 import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model-accounts.ts";
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
+import { registerModelPickerEnglish } from "../../ui/src/i18n/locales/en-model-picker.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
@@ -107,6 +109,7 @@ import { registerSessionOrganizationEnglish } from "../../ui/src/i18n/locales/en
 import { registerSessionPeopleEnglish } from "../../ui/src/i18n/locales/en-session-people.ts";
 import { registerSessionPlacementEnglish } from "../../ui/src/i18n/locales/en-session-placement.ts";
 import { registerSessionProgressEnglish } from "../../ui/src/i18n/locales/en-session-progress.ts";
+import { registerSessionRecoveryEnglish } from "../../ui/src/i18n/locales/en-session-recovery.ts";
 import { registerSettingsEnglish } from "../../ui/src/i18n/locales/en-settings.ts";
 import { registerSidebarAttentionEnglish } from "../../ui/src/i18n/locales/en-sidebar-attention.ts";
 import { registerSkillLibraryEnglish } from "../../ui/src/i18n/locales/en-skill-library.ts";
@@ -175,6 +178,7 @@ const sourceFiles = [
   "en-chat-commands.ts",
   "en-chat-composer.ts",
   "en-chat-outbox-recovery.ts",
+  "en-chat-queue-blocked.ts",
   "en-chat-recall.ts",
   "en-chat-details.ts",
   "en-chat-goals.ts",
@@ -224,6 +228,7 @@ const sourceFiles = [
   "en-native-runtime-recovery.ts",
   "en-permission-picker.ts",
   "en-model-favorites.ts",
+  "en-model-picker.ts",
   "en-model-provider-auth.ts",
   "en-model-routes.ts",
   "en-model-setup.ts",
@@ -238,6 +243,7 @@ const sourceFiles = [
   "en-session-organization-shared.ts",
   "en-session-organization.ts",
   "en-session-deletion.ts",
+  "en-session-recovery.ts",
   "en-session-people.ts",
   "en-session-placement.ts",
   "en-new-session-runtime.ts",
@@ -533,14 +539,24 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const modelControls: TranslationMap = {};
+  const picker = registerModelPickerEnglish.catalog.chat.modelControls;
+  const pickerAfter: Record<string, (keyof typeof picker)[]> = {
+    searchModels: ["noMatchingModels", "runsOn", "cooldown", "cooldownStatus", "configureModels"],
+    contextWindowAria: ["contextActiveAndMax"],
+    chatOnly: ["audioInput", "chatOnlyHelp"],
+    runtimeUnavailable: ["modelsRefreshFailed"],
+    noModelsAvailable: ["claudeCliNotReady"],
+    restrictedModelsHelp: ["emptyModelsAction", "providerModels", "allModels"],
+  };
   for (const [key, value] of Object.entries(
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    for (const name of pickerAfter[key] ?? []) {
+      modelControls[name] = picker[name];
+    }
     if (key === "defaultModel") {
       Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
-    }
-    if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
   }
@@ -787,12 +803,14 @@ export function loadControlUiSourceCatalog(): TranslationMap {
       },
     },
     registerChatOutboxRecoveryEnglish.catalog,
+    registerChatQueueBlockedEnglish.catalog,
     registerChatGoalsEnglish.catalog,
     registerChatGoalsOptionalEnglish.catalog,
     registerChatProviderReviewEnglish.catalog,
     registerChatPublicQrEnglish.catalog,
     registerCodeBlocksEnglish.catalog,
     registerConnectionRecoveryEnglish.catalog,
+    registerSessionRecoveryEnglish.catalog,
     registerCronEnglish.catalog,
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,

@@ -25,6 +25,9 @@ import type { ModelDefinitionConfig } from "../../config/types.models.js";
 import * as logger from "../../logger.js";
 import { createEmptyPluginSetupRegistry } from "../../plugins/setup-registry.test-support.js";
 import { applyModelOverrideToSessionEntry } from "../../sessions/model-overrides.js";
+import { prepareSessionParticipantInput } from "../../sessions/session-participant-input.js";
+import { connectUserModelAccount } from "../../state/user-model-accounts.js";
+import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import * as statusText from "../../status/status-text.js";
 import { expectText } from "../../test-utils/text-assertions.js";
 import { buildStatusPluginsReply, buildStatusReply, buildStatusText } from "./commands-status.js";
@@ -88,7 +91,12 @@ vi.mock("../../agents/harness/builtin-openclaw.js", () => ({
 
 const baseCfg = baseCommandTestConfig;
 const expectedCodexRuntimeUsageAuth = [
-  { provider: "openai", token: "codex-app-server", hookProvider: "codex" },
+  {
+    provider: "openai",
+    token: "codex-app-server",
+    hookProvider: "codex",
+    authProfileId: "openai:status",
+  },
 ];
 const codexStatusModel: ModelDefinitionConfig = {
   id: "gpt-5.5",
@@ -196,7 +204,7 @@ function registerStatusCodexHarness(): void {
   registerAgentHarness(harness, { ownerPluginId: "codex" });
 }
 
-function saveStatusTestAuthProfiles(dir: string, includeAnthropic = false): void {
+function saveStatusTestAuthProfiles(dir: string, includeOtherProviders = false): void {
   const agentDir = path.join(dir, ".openclaw", "agents", "main", "agent");
   fs.mkdirSync(agentDir, { recursive: true });
   saveAuthProfileStore(
@@ -210,8 +218,13 @@ function saveStatusTestAuthProfiles(dir: string, includeAnthropic = false): void
           refresh: "refresh-token",
           expires: Date.now() + 60 * 60_000,
         },
-        ...(includeAnthropic
+        ...(includeOtherProviders
           ? {
+              "google:work": {
+                type: "api_key",
+                provider: "google",
+                key: "test-key",
+              } satisfies AuthProfileCredential,
               "anthropic:work": {
                 type: "api_key",
                 provider: "anthropic",
@@ -328,6 +341,50 @@ describe("buildStatusReply subagent summary", () => {
     );
   });
 
+  it("reads a personal allowance only for the linked participant in a private chat", async () => {
+    await withTempHome(async () => {
+      const owner = ensureProfileForEmail("owner@example.test");
+      const other = ensureProfileForEmail("other@example.test");
+      const { authProfileId } = connectUserModelAccount({
+        ownerProfileId: owner.id,
+        credential: {
+          type: "oauth",
+          provider: "openai",
+          access: "fixture-access",
+          refresh: "fixture-refresh",
+          expires: Date.now() + 3_600_000,
+        },
+        assertCurrent() {},
+      });
+      const status = async (id: string, isGroup = false) => {
+        const input = buildCommandTestParams("/status", baseCfg);
+        prepareSessionParticipantInput(input.ctx, { type: "profile", id });
+        const reply = await buildStatusReply({
+          ...input,
+          ...statusDefaults,
+          isGroup,
+          resolvedHarness: "openclaw",
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            authProfileOverride: authProfileId,
+            authProfileOverrideSource: "user",
+          },
+        });
+        return reply?.text;
+      };
+      mockSelectedProviderUsage();
+      expect.soft(await status(other.id)).not.toContain("5h 91% left");
+      expect.soft(await status(owner.id, true)).not.toContain("5h 91% left");
+      expect.soft(providerUsageMock.loadProviderUsageSummary).not.toHaveBeenCalled();
+      const text = await status(owner.id);
+      expect(text).toContain("oauth (personal account)");
+      expect(text).toContain("5h 91% left");
+      const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls.at(-1) ?? [];
+      expect(call?.requiredAuthProfileId).toBe(authProfileId);
+      expect(Object.keys(call?.authStore?.profiles ?? {})).toEqual([authProfileId]);
+    });
+  });
+
   it("uses the first turn's automatic Claude account when status is the first command", async () => {
     await withTempHome(async (dir) => {
       const profileId = "anthropic:work";
@@ -380,34 +437,120 @@ describe("buildStatusReply subagent summary", () => {
     expectText(text, ["native (claude-cli)", "5h 11% left"], ["anthropic:work"]);
   });
 
-  it("does not forward stale non-OpenAI profile overrides to Codex usage", async () => {
-    registerStatusCodexHarness();
-    providerUsageMock.loadProviderUsageSummary.mockResolvedValue({
-      updatedAt: Date.now(),
-      providers: [
-        { provider: "openai", displayName: "OpenAI", windows: [{ label: "5h", usedPercent: 9 }] },
-      ],
-    });
+  it.each([undefined, "google:work", "anthropic:work"])(
+    "binds Codex usage to the displayed account with override %s",
+    async (authProfileOverride) => {
+      registerStatusCodexHarness();
+      providerUsageMock.loadProviderUsageSummary.mockResolvedValue({
+        updatedAt: Date.now(),
+        providers: [
+          { provider: "openai", displayName: "OpenAI", windows: [{ label: "5h", usedPercent: 9 }] },
+        ],
+      });
 
-    await withTempHome(
-      async (dir) => {
+      await withTempHome(async (dir) => {
         saveStatusTestAuthProfiles(dir, true);
 
-        await renderStatus({
+        const text = await renderStatus({
           cfg: codexRuntimeConfig,
           sessionEntry: {
             ...statusDefaults.sessionEntry,
-            authProfileOverride: "anthropic:work",
+            authProfileOverride,
           },
         });
 
         const providerUsageCall = providerUsageMock.loadProviderUsageSummary.mock.calls.find(
           ([params]) => params?.providers?.includes("openai"),
         );
-        expect(providerUsageCall?.[0]?.auth).toEqual(expectedCodexRuntimeUsageAuth);
-      },
-      { skipSessionCleanup: true, skipHomeCleanup: true },
-    );
+        expect(text).toContain("oauth (openai:status)");
+        expect(providerUsageCall?.[0]).toMatchObject({
+          auth: expectedCodexRuntimeUsageAuth,
+          requiredAuthProfileId: "openai:status",
+        });
+      });
+    },
+  );
+
+  it.each([undefined, "openai:status"])(
+    "uses native Codex quota in a user home despite a saved profile %s",
+    async (authProfileOverride) => {
+      registerStatusCodexHarness();
+      mockSelectedProviderUsage();
+      await withTempHome(async (dir) => {
+        saveStatusTestAuthProfiles(dir, true);
+        const text = await renderStatus({
+          cfg: {
+            ...codexRuntimeConfig,
+            plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+          },
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            authProfileOverride,
+            authProfileOverrideSource: authProfileOverride ? "user" : undefined,
+          },
+        });
+        expectText(text, ["native (codex)", "5h 91% left"], ["openai:status"]);
+        const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
+        expect(call?.requiredAuthProfileId).toBeUndefined();
+        expect(call?.auth).toEqual([
+          { provider: "openai", token: "codex-app-server", hookProvider: "codex" },
+        ]);
+      });
+    },
+  );
+
+  it.each(["explicit switch", "reset to default"])(
+    "uses the OpenClaw account after leaving native Codex via %s",
+    async (change) => {
+      const explicit = change === "explicit switch";
+      registerStatusCodexHarness();
+      mockSelectedProviderUsage();
+      await withTempHome(async (dir) => {
+        saveStatusTestAuthProfiles(dir, true);
+        const text = await renderStatus({
+          cfg: {
+            ...baseCfg,
+            agents: {
+              defaults: {
+                models: {
+                  "openai/gpt-5.5": { agentRuntime: { id: explicit ? "codex" : "openclaw" } },
+                },
+              },
+            },
+            plugins: { entries: { codex: { config: { appServer: { homeScope: "user" } } } } },
+          },
+          sessionEntry: {
+            ...statusDefaults.sessionEntry,
+            agentHarnessId: "codex",
+            agentRuntimeOverride: explicit ? "openclaw" : undefined,
+            agentRuntimeOverrideSource: explicit ? "user" : undefined,
+            authProfileOverride: "openai:status",
+            authProfileOverrideSource: "user",
+          },
+        });
+        expectText(text, ["oauth (openai:status)", "5h 91% left"], ["native (codex)"]);
+        const [call] = providerUsageMock.loadProviderUsageSummary.mock.calls[0] ?? [];
+        expect(call?.auth).toBeUndefined();
+        expect(call?.requiredAuthProfileId).toBe("openai:status");
+      });
+    },
+  );
+
+  it("does not query an unrelated Codex account for a missing manual selection", async () => {
+    registerStatusCodexHarness();
+    await withTempHome(async (dir) => {
+      saveStatusTestAuthProfiles(dir);
+      const text = await renderStatus({
+        cfg: codexRuntimeConfig,
+        sessionEntry: {
+          ...statusDefaults.sessionEntry,
+          authProfileOverride: "openai:missing",
+          authProfileOverrideSource: "user",
+        },
+      });
+      expect(text).not.toContain("openai:status");
+      expect(providerUsageMock.loadProviderUsageSummary).not.toHaveBeenCalled();
+    });
   });
 
   it("uses the session-selected provider for /status usage when runtime state is stale", async () => {

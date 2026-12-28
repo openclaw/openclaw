@@ -35,7 +35,7 @@ vi.mock("../config/plugin-auto-enable.js", () => ({
 
 let configIo: typeof import("../config/io.js");
 let configMutate: typeof import("../config/mutate.js");
-const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
+let pluginMetadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
 const configPath = "/tmp/openclaw-startup-recovery.json";
 const validConfig: OpenClawConfig = { gateway: { mode: "local" } };
 const autoEnableChange = "Telegram configured, enabled automatically.";
@@ -102,6 +102,7 @@ describe("gateway startup config validation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     configMode.nix = configMode.readOnly = false;
+    pluginMetadataSnapshot = createPluginMetadataSnapshotFixture();
     vi.mocked(configIo.readConfigFileSnapshot).mockReset().mockResolvedValue(snapshot());
     vi.mocked(configIo.readConfigFileSnapshotWithPluginMetadata)
       .mockReset()

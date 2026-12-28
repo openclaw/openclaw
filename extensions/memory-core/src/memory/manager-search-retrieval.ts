@@ -161,6 +161,7 @@ export abstract class MemorySearchRetrieval extends MemoryProviderLifecycle {
           workspaceDir: this.workspaceDir,
           settings: this.settings,
           files: this.memoryFiles,
+          signal: this.cliSignal,
         });
         rows = rows.filter((row) => inScope(row.path));
       }

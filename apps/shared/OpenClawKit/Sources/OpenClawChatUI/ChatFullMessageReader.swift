@@ -65,6 +65,9 @@ struct ChatFullMessageReader: View {
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(20)
+                            #if os(iOS)
+                            .modifier(ChatBlockReaderPresenter())
+                            #endif
                     }
                 case let .failed(message):
                     ContentUnavailableView(
@@ -135,11 +138,13 @@ struct ChatInlineMessageReader<Content: View>: View {
     let request: ChatFullMessageReaderRequest
     @ViewBuilder let content: (OpenClawChatMessage) -> Content
 
+    @Environment(\.openClawChatGateway) private var gateway
     @State private var expanded: OpenClawChatMessage?
     @State private var failed = false
     @State private var attempt = 0
 
     var body: some View {
+        let ready = self.gateway?.isResolverReady() == true
         VStack(alignment: .leading, spacing: 4) {
             self.content(self.expanded ?? self.preview.inlinePreview())
             if self.failed {
@@ -149,7 +154,7 @@ struct ChatInlineMessageReader<Content: View>: View {
                 .font(OpenClawChatTypography.body)
             }
         }
-        .task(id: self.attempt) {
+        .task(id: "\(self.attempt):\(ready)") {
             guard self.expanded == nil else { return }
             self.failed = false
             let full = try? await self.request.load()

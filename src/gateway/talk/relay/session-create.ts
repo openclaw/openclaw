@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { toStringifiedError } from "@openclaw/normalization-core/error-coercion";
+import { formatErrorMessage } from "../../../infra/errors.js";
 import { REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME } from "../../../talk/agent-consult-tool.js";
 import {
   buildRealtimeVoiceAgentCancelProviderResult,
@@ -139,6 +141,7 @@ export function createTalkRealtimeRelaySession(
   const clearPlayback = (reason?: RelayClearReason) => {
     const turnId = playbackTurnId;
     playbackTurnId = undefined;
+    outputOwnership.unplayedMarks.clear();
     const audioReason = reason === "session.continuity.reset" ? "clear" : (reason ?? "clear");
     emit(
       { type: "clear", ...(reason ? { reason } : {}) },
@@ -162,6 +165,13 @@ export function createTalkRealtimeRelaySession(
       const bridge = bridgeRef.current?.bridge;
       return bridge?.outputAudioMode === "continuous" || bridge?.announcesResponseStart === false;
     },
+    () => bridgeRef.current?.bridge.isConnected() === true,
+    (error, progress) =>
+      progress
+        ? params.context.logGateway.warn(
+            `realtime relay progress update was not spoken; the closing answer still carries it: ${formatErrorMessage(error)}`,
+          )
+        : bridgeRequest.onError?.(toStringifiedError(error)),
   );
   const { agentId: relayAgentId, canonicalKey } = params.sessionTarget;
   const transcriptReadiness = createClientVoiceTranscriptReadiness({
@@ -227,7 +237,7 @@ export function createTalkRealtimeRelaySession(
     },
     speak: (message) => {
       if (getActiveRelay()) {
-        bridgeRef.current?.sendUserMessage?.(message);
+        outputOwnership.speak(() => bridgeRef.current?.sendUserMessage?.(message));
       }
     },
     warn: (message) => {
@@ -315,6 +325,7 @@ export function createTalkRealtimeRelaySession(
           }
           return;
         }
+        outputOwnership.unplayedMarks.add(markName);
         emit({ type: "mark", markName });
       },
     },
@@ -349,6 +360,9 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       if (event.direction !== "server") {
+        if (event.type === "session.reconnect.ready") {
+          outputOwnership.providerReady();
+        }
         return;
       }
       if (event.type === "response.created") {
@@ -508,6 +522,10 @@ export function createTalkRealtimeRelaySession(
       if (!relayCallId) {
         return;
       }
+      const stopped = outputOwnership.stoppedResponse;
+      if (stopped) {
+        relay.toolCalls.markStopped([relayCallId]);
+      }
       let shouldSubmitWorkingResult = false;
       if (toolCall.name === REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME) {
         const forcedConsult = relay.harness.forcedConsults.recordNativeConsult(
@@ -531,9 +549,11 @@ export function createTalkRealtimeRelaySession(
           if (relay.forcedTerminalProviderResults.has(forcedConsult.handle.id)) {
             return relay.pendingFinalToolResults.get(forcedConsult.handle.id);
           }
-          return submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
+          return stopped
+            ? undefined
+            : submitRealtimeAgentConsultWorkingResponse(relay, relayCallId);
         }
-        shouldSubmitWorkingResult = true;
+        shouldSubmitWorkingResult = !stopped;
       }
       emit(
         {
@@ -560,6 +580,7 @@ export function createTalkRealtimeRelaySession(
         return;
       }
       ready = true;
+      outputOwnership.providerReady();
       markTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId);
       continuityResetActive = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });
@@ -633,6 +654,7 @@ export function createTalkRealtimeRelaySession(
   };
   const lateResults = new RelayLateResults(getActiveRelay);
   outputOwnership.onIdle = () => lateResults.onIdle();
+  outputOwnership.onReady = () => lateResults.onReady();
   const relay: RelaySession = {
     getToolAuthorityOverlay: consultRunner.getToolAuthorityOverlay,
     id: relaySessionId,

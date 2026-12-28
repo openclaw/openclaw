@@ -342,10 +342,14 @@ describe("provider-runtime", () => {
 
   it("auto-discovers only usage providers declared by their owning plugin", () => {
     resolveUsageHookProviderPluginContractsMock.mockReturnValue([
-      { pluginId: "multi-provider", providerIds: ["declared"] },
+      {
+        pluginId: "multi-provider",
+        providerIds: ["declared"],
+        profileTypes: { declared: ["api_key"], other: ["token"] },
+      },
     ]);
     expect(runtime.listProviderUsagePluginDescriptors({ env: process.env })).toEqual([
-      { provider: "declared", displayName: "declared" },
+      { provider: "declared", displayName: "declared", profileTypes: ["api_key"] },
     ]);
     expect(resolvePluginProvidersMock).not.toHaveBeenCalled();
   });

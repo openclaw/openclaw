@@ -164,11 +164,13 @@ class MainActivity : ComponentActivity() {
     val sessionKey = intent?.getStringExtra(EXTRA_SESSION_KEY)?.takeIf { it.isNotBlank() }
     val phoneNodeId = intent?.getStringExtra(EXTRA_PHONE_NODE_ID)?.takeIf { it.isNotBlank() }
     val gatewayRoute = intent?.getStringExtra(EXTRA_GATEWAY_ROUTE)?.takeIf { it.isNotBlank() }
+    val inputId = intent?.getStringExtra(EXTRA_INPUT_ID)
     intent?.removeExtra(EXTRA_SESSION_KEY)
     intent?.removeExtra(EXTRA_PHONE_NODE_ID)
     intent?.removeExtra(EXTRA_GATEWAY_ROUTE)
+    intent?.removeExtra(EXTRA_INPUT_ID)
     if (sessionKey != null && phoneNodeId != null && gatewayRoute != null) {
-      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute)
+      viewModel.openNotificationSession(sessionKey, phoneNodeId, gatewayRoute, inputId)
     }
   }
 
@@ -176,6 +178,7 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     if (screenshotScene == null) {
       (application as WearApplication).onActivityStarted()
+      viewModel.refreshAfterReturning()
     }
   }
 

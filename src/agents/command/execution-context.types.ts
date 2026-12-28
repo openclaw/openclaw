@@ -39,6 +39,7 @@ export type AgentRunMessageContext = Pick<
   | "mcpRequesterProfileId"
   | "sourceReplyDeliveryMode"
   | "taskSuggestionDeliveryMode"
+  | "typedInChatWindow"
 > & {
   messageActionTurnCapability?: string;
   currentChannelId?: string;

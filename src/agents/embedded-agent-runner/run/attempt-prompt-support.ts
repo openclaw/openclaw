@@ -1,4 +1,3 @@
-import { logDecisionToolPrefilter } from "../../../decisions/diagnostics.js";
 import { emitTrustedDiagnosticEvent } from "../../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -63,7 +62,6 @@ export function createPromptBuildToolPolicy<
   });
   let baseline = captureBaseline();
   let toolsAllow: string[] | undefined;
-  let decisionPruned = false;
   const current = {
     activeToolNames: [...baseline.activeToolNames],
     callableToolNames: [...baseline.activeToolNames],
@@ -78,26 +76,16 @@ export function createPromptBuildToolPolicy<
       applyPromptBuildToolsAllow({
         ...params,
         baseline,
-        toolsAllow: decisionPruned ? [] : toolsAllow,
+        toolsAllow,
       }),
     );
     params.onApplied?.(current);
     return current;
   };
-  const apply = (nextToolsAllow: string[] | undefined, pruneForDecision = false) => {
-    const modelFacingToolsBefore = current.effectiveTools.length;
+  const apply = (nextToolsAllow: string[] | undefined) => {
     toolsAllow = nextToolsAllow;
-    decisionPruned = pruneForDecision;
     params.onToolsAllow?.(nextToolsAllow);
-    const applied = applyCurrent();
-    if (decisionPruned) {
-      logDecisionToolPrefilter({
-        effect: "applied",
-        modelFacingToolsBefore,
-        modelFacingToolsAfter: applied.effectiveTools.length,
-      });
-    }
-    return applied;
+    return applyCurrent();
   };
   return {
     current,

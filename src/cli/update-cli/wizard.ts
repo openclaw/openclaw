@@ -10,6 +10,7 @@ import { resolveUpdateInstallIdentity } from "../../infra/update-check.js";
 import { defaultRuntime } from "../../runtime.js";
 import { pathExists } from "../../utils.js";
 import { VERSION } from "../../version.js";
+import { throwExpectedCliError } from "../expected-cli-error.js";
 import { reportHostOwnedUpdate } from "./host-owned.js";
 import {
   isEmptyDir,
@@ -23,11 +24,9 @@ import { readUpdateConfigFileSnapshot } from "./update-command-config.js";
 
 export async function updateWizardCommand(opts: UpdateWizardOptions = {}): Promise<void> {
   if (!process.stdin.isTTY) {
-    defaultRuntime.error(
+    throwExpectedCliError(
       "Update wizard requires a TTY. Use `openclaw update --channel <stable|extended-stable|beta|dev>` instead.",
     );
-    defaultRuntime.exit(1);
-    return;
   }
 
   const cancel = () => {

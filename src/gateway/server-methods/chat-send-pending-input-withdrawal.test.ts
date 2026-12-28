@@ -2,11 +2,12 @@ import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { registerAgentSessionLoopTestLifecycle } from "../../agents/sessions/agent-session-loop-correctness.test-support.js";
 import type { dispatchInboundMessage } from "../../auto-reply/dispatch.js";
+import type { InternalGetReplyOptions } from "../../auto-reply/reply/get-reply.types.js";
 import {
   createQueueSettings,
   createQueueTestRun,
 } from "../../auto-reply/reply/queue.test-helpers.js";
-import { enqueueFollowupRun } from "../../auto-reply/reply/queue/enqueue.js";
+import { enqueueFollowupRun, reserveSteerCandidate } from "../../auto-reply/reply/queue/enqueue.js";
 import {
   admitFollowupRunLifecycle,
   retireFollowupRunCancellation,
@@ -22,6 +23,7 @@ import {
   bindSessionControllerSource,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
+  updateSessionControllerSourcePolicy,
 } from "../../sessions/session-controller.mailbox.js";
 import {
   isRpcSourceQueued,
@@ -49,13 +51,17 @@ const createBrowserFollowupFixture = useBrowserFollowupFixture();
 
 type FollowupFixture = Awaited<ReturnType<typeof createBrowserFollowupFixture>>;
 
-async function startInput(storage: "durable" | "memory" = "durable") {
+async function startInput(
+  storage: "durable" | "memory" = "durable",
+  beforeSend?: (fixture: FollowupFixture) => void,
+) {
   const fixture = await createBrowserFollowupFixture({ storage });
   const cleanup = async () => {
     clearFollowupQueue(fixture.scope.sessionKey, "reset");
     await fixture.cleanup();
   };
   try {
+    beforeSend?.(fixture);
     await fixture.send();
     const recorder = await fixture.dispatchedRecorder;
     const runId = fixture.params.idempotencyKey;
@@ -324,6 +330,86 @@ describe("queued chat input withdrawal", () => {
       }
     },
   );
+
+  it.each(
+    (["binding", "policy", "queue", "steer"] as const).flatMap((step) => [
+      { step, removal: "accepted" as const },
+      { step, removal: "refused" as const },
+    ]),
+  )("keeps a message whose $step meets a removal that is $removal", async ({ step, removal }) => {
+    const settings = createQueueSettings({ mode: "followup", cap: 1, dropPolicy: "old" });
+    const started = vi.fn(async () => {});
+    const waiting = createQueueTestRun({ prompt: "Already waiting" });
+    waiting.onQueueDisposition = vi.fn();
+    await using fixture = await startInput("durable", ({ scope }) => {
+      waiting.run = { ...waiting.run, ...scope };
+      const { storePath } = scope;
+      enqueueFollowupRun(scope.sessionKey, waiting, settings, "none", started, false, {
+        storePath,
+      });
+    });
+    const { active, runId, scope } = fixture;
+    const { input } = active;
+    expect(input.mailbox.items).toEqual([waiting]);
+    const options = dispatchInboundMessageMock.mock.calls.at(-1)?.[0]?.replyOptions as
+      | InternalGetReplyOptions
+      | undefined;
+    const run = createQueueTestRun({ prompt: fixture.params.message });
+    run.abortSignal = input.abortSignal;
+    run.turnAdoptionLifecycle = options?.turnAdoptionLifecycle;
+    bindSessionControllerSource(input, run);
+    const steps = {
+      binding: () =>
+        options!.onSessionPrepared!({
+          sessionKey: scope.sessionKey,
+          sessionId: scope.sessionId,
+          storePath: scope.storePath,
+        }),
+      policy: () => updateSessionControllerSourcePolicy(input, settings),
+      queue: () =>
+        expect(enqueueFollowupRun(scope.sessionKey, run, settings, "none", started)).toBe(true),
+      steer: () => {
+        expect(reserveSteerCandidate(scope.sessionKey, run, settings, started)).toBeUndefined();
+        expect(input.injection).toBeUndefined();
+        expect(input.phase).toBe("waiting");
+      },
+    };
+    const reached = vi.fn(steps[step]);
+    const createAdmission = workerAdmission.createSqliteWorkerOperationAdmission;
+    const admission = vi
+      .spyOn(workerAdmission, "createSqliteWorkerOperationAdmission")
+      .mockImplementation((callback, attachment) =>
+        createAdmission((request, grant) => {
+          if (request.stage === "commit" && input.withdrawalHolds) {
+            reached();
+            if (removal === "refused") {
+              throw new Error("Synthetic withdrawal commit refusal");
+            }
+          }
+          return callback(request, grant);
+        }, attachment),
+      );
+    try {
+      const respond = vi.fn<RespondFn>();
+      const stopped = discardInput(fixture, respond);
+      if (removal === "refused") {
+        await expect(stopped).rejects.toThrow("Synthetic withdrawal commit refusal");
+      } else {
+        await stopped;
+        expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
+      }
+      expect(reached).toHaveReturnedTimes(1);
+      expect(started).not.toHaveBeenCalled();
+      expect(waiting.onQueueDisposition).not.toHaveBeenCalled();
+      expect(input.abortSignal.aborted).toBe(removal === "accepted");
+      expect((await listSessionPendingInputs(scope)).items[0]?.state).toBe(
+        removal === "accepted" ? "cancelled" : "queued",
+      );
+      expect(loadTranscriptEventsSync(scope)).toEqual(fixture.activeTranscript);
+    } finally {
+      admission.mockRestore();
+    }
+  });
 
   it.each(["retry", "resume", "retired", "revoked"] as const)(
     "keeps refused removal available for $0 and fences adoption through withdrawal commit",
