@@ -321,13 +321,8 @@ export class RealtimeCallHandler {
       rejectWebSocketUpgrade(socket, { status: 503 });
       return;
     }
-    const callerMeta = token ? this.consumeStreamToken(token) : null;
-    if (!callerMeta) {
-      rejectWebSocketUpgrade(socket, { status: 401 });
-      return;
-    }
 
-    const providerName = callerMeta.providerName;
+    const providerName = pendingStream.providerName;
     const adapter = new StreamFrameAdapter(providerName);
 
     const wss = new WebSocketServer({
@@ -335,9 +330,20 @@ export class RealtimeCallHandler {
       maxPayload: MAX_REALTIME_MESSAGE_BYTES,
     });
     wss.handleUpgrade(request, socket, head, (ws) => {
+      const callerMeta = token ? this.consumeStreamToken(token) : null;
+      if (!callerMeta) {
+        ws.close(1008, "Stream credential is no longer valid");
+        return;
+      }
       this.activeSockets.add(ws);
       let telephonyBinding: RealtimeTelephonyBinding | null = null;
       let initialized = false;
+      const preStartTimer = setTimeout(() => {
+        if (!initialized && ws.readyState === WebSocket.OPEN) {
+          ws.close(1008, "Realtime stream start timeout");
+        }
+      }, STREAM_TOKEN_TTL_MS);
+      preStartTimer.unref();
       let activeCallSid = "unknown";
       let activeStreamSid = "unknown";
       let lastMediaTimestamp: number | undefined;
@@ -369,6 +375,7 @@ export class RealtimeCallHandler {
               ws.close(1008, "Call identity does not match stream session");
               return;
             }
+            clearTimeout(preStartTimer);
             initialized = true;
             activeCallSid = frame.providerCallId;
             activeStreamSid = frame.streamId;
@@ -457,6 +464,7 @@ export class RealtimeCallHandler {
 
       ws.on("close", () => {
         this.activeSockets.delete(ws);
+        clearTimeout(preStartTimer);
         if (callerMeta.direction === "inbound") {
           this.manager.releaseInboundCallAdmission?.(callerMeta.callId);
         }
@@ -641,6 +649,9 @@ export class RealtimeCallHandler {
     }
     this.pendingStreamTokens.delete(token);
     if (!isFutureDateTimestampMs(entry.expiry)) {
+      if (entry.direction === "inbound") {
+        this.manager.releaseInboundCallAdmission?.(entry.callId);
+      }
       return null;
     }
     const { expiry: _expiry, ...request } = entry;
@@ -654,6 +665,9 @@ export class RealtimeCallHandler {
     }
     if (!isFutureDateTimestampMs(entry.expiry)) {
       this.pendingStreamTokens.delete(token);
+      if (entry.direction === "inbound") {
+        this.manager.releaseInboundCallAdmission?.(entry.callId);
+      }
       return null;
     }
     const { expiry: _expiry, ...request } = entry;

@@ -343,9 +343,13 @@ async function processEventInQueue(
       event.direction === "inbound" ? to : undefined,
     );
     const agentId = normalizeAgentId(callback?.agentId ?? effectiveConfig.agentId);
-    const pendingKey = pendingAdmissionKey ?? callId;
+    const pendingKey =
+      pendingAdmissionKey ?? (event.direction === "inbound" ? providerCallId : callId);
     if (!pendingAdmissionKey) {
-      ctx.pendingCallAdmissions.add(callId);
+      ctx.pendingCallAdmissions.add(pendingKey);
+    }
+    if (event.direction === "inbound") {
+      ctx.claimInboundAdmission?.(pendingKey);
     }
     call = {
       callId,
@@ -379,7 +383,11 @@ async function processEventInQueue(
       ctx.activeCalls.set(callId, call);
       ctx.providerCallIdMap.set(providerCallId, callId);
     } finally {
-      ctx.pendingCallAdmissions.delete(pendingKey);
+      if (event.direction === "inbound" && ctx.finishInboundAdmission) {
+        ctx.finishInboundAdmission(pendingKey);
+      } else {
+        ctx.pendingCallAdmissions.delete(pendingKey);
+      }
     }
     log.info(`Created ${event.direction} call record: ${callId} caller=${redactIdentifier(from)}`);
     event.callId = call.callId;

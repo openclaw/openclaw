@@ -401,13 +401,14 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     if (!mismatched.streamUrl) {
       throw new Error("mismatched signed Twilio webhook did not return a realtime stream URL");
     }
+    expect(lookupCall).toHaveBeenCalledTimes(1);
+    lookupCall.mockClear();
+    processEvent.mockClear();
+    createBridge.mockClear();
     const mismatchedWs = await connectSignedStream(mismatched.streamUrl);
     sockets.add(mismatchedWs);
     const mismatchedClose = waitForClose(mismatchedWs);
     const mismatchedBridgeEntry = waitForBridgeEntry();
-    lookupCall.mockClear();
-    processEvent.mockClear();
-    createBridge.mockClear();
     mismatchedWs.send(JSON.stringify({ event: "connected", protocol: "Call", version: "1.0.0" }));
     mismatchedWs.send(
       JSON.stringify(documentedTwilioStart(MISMATCHED_CALL_SID, MISMATCHED_STREAM_SID)),

@@ -32,6 +32,7 @@ describe("acceptRealtimeInboundRequest", () => {
       getCallByProviderCallId: (providerCallId: string) =>
         registered.has(providerCallId) ? { callId: providerCallId } : undefined,
       admitInboundCall: () => true,
+      recordInboundCapacityRejection: vi.fn(async () => {}),
     };
     const processEvents = vi.fn(async (events: NormalizedEvent[]) => {
       registered.add(events[0]?.providerCallId ?? "");
@@ -68,6 +69,7 @@ describe("acceptRealtimeInboundRequest", () => {
       method: "POST",
     } satisfies WebhookContext;
     const processEvents = vi.fn(async () => {});
+    const recordRejection = vi.fn(async () => {});
 
     await expect(
       acceptRealtimeInboundRequest({
@@ -82,11 +84,18 @@ describe("acceptRealtimeInboundRequest", () => {
         manager: {
           getCallByProviderCallId: () => undefined,
           admitInboundCall: () => false,
+          recordInboundCapacityRejection: recordRejection,
         },
         provider: { parseWebhookEvent: () => ({ events: [] }) },
         processEvents,
       }),
     ).resolves.toBe(false);
     expect(processEvents).not.toHaveBeenCalled();
+    expect(recordRejection).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerCallId: "CA-limit",
+        from: "+15550003333",
+      }),
+    );
   });
 });

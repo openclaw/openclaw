@@ -230,7 +230,7 @@ export async function initiateCall(
       !streamSession
     ) {
       throw new Error(
-        `Maximum concurrent realtime stream sessions (${ctx.config.maxConcurrentCalls}) reached`,
+        "Realtime stream capacity is temporarily unavailable; retry when capacity frees",
       );
     }
 

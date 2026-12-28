@@ -920,6 +920,32 @@ describe("processEvent (functional inbound calls)", () => {
       reason: "hangup-bot",
     });
   });
+
+  it("keeps pre-existing retained terminal calls authoritative across upgrades", async () => {
+    const hangup = vi.fn(async () => {});
+    const ctx = createContext({
+      config: inboundConfig({ maxConcurrentCalls: 1 }),
+      provider: createProvider({ hangupCall: hangup }),
+    });
+    await persistCallRecord(
+      ctx.storePath,
+      createCall({
+        callId: "legacy-terminal-provider",
+        providerCallId: "legacy-terminal-provider",
+        direction: "inbound",
+        state: "completed",
+        endedAt: Date.now(),
+        endReason: "completed",
+      }),
+      ctx.stateRuntime,
+    );
+
+    expect(
+      await processEvent(ctx, inboundEvent("evt-legacy-terminal", "legacy-terminal-provider")),
+    ).toEqual({ kind: "ignored" });
+    expect(ctx.activeCalls.size).toBe(0);
+    expect(hangup).not.toHaveBeenCalled();
+  });
 });
 
 function amdContext(

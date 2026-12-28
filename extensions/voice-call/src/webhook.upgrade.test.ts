@@ -333,4 +333,15 @@ describe("realtime upgrade rejection", () => {
     flush();
     await closed;
   });
+
+  it("keeps a valid stream credential pending when the WebSocket handshake fails", () => {
+    const { handler, response, reject } = rejectedUpgradeHarness(false, {
+      validToken: true,
+    });
+    const pendingTokens = (handler as unknown as { pendingStreamTokens: Map<string, unknown> })
+      .pendingStreamTokens;
+    reject();
+    expect(response()).toContain("HTTP/1.1 405 Method Not Allowed");
+    expect(pendingTokens.size).toBe(1);
+  });
 });

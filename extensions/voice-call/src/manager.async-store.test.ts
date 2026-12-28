@@ -311,6 +311,67 @@ it("reserves inbound provider slots and reuses an existing call's admission", as
   expect(manager.admitInboundCall("provider-other")).toBe(true);
 });
 
+it("records an early capacity refusal so a late callback cannot create a phantom call", async () => {
+  const { manager, config, read } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  await manager.processEvent({
+    id: "evt-fill-slot",
+    type: "call.initiated",
+    callId: "active-inbound",
+    providerCallId: "active-inbound",
+    direction: "inbound",
+    from: "+15550001111",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(manager.admitInboundCall("provider-refused")).toBe(false);
+  await manager.recordInboundCapacityRejection({
+    providerCallId: "provider-refused",
+    from: "+15550002222",
+    to: "+15550000000",
+  });
+  expect((await read("provider-refused"))?.metadata?.rejectionReason).toBe("max-concurrent-calls");
+
+  await manager.endCall(manager.getActiveCalls()[0]?.callId ?? "");
+  await manager.processEvent({
+    id: "evt-late-refused-callback",
+    type: "call.ringing",
+    callId: "provider-refused",
+    providerCallId: "provider-refused",
+    direction: "inbound",
+    from: "+15550002222",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  expect(manager.getActiveCalls()).toHaveLength(0);
+});
+
+it("keeps a registration-owned reservation when transport cleanup releases it", async () => {
+  const { manager, config, holdNextWrite } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  const gate = holdNextWrite();
+  const pending = manager.processEvent({
+    id: "evt-owned-reservation",
+    type: "call.initiated",
+    callId: "provider-owned-reservation",
+    providerCallId: "provider-owned-reservation",
+    direction: "inbound",
+    from: "+15550003333",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  await gate.entered;
+  expect(manager.hasCallCapacity()).toBe(false);
+  manager.releaseInboundCallAdmission("provider-owned-reservation");
+  expect(manager.hasCallCapacity()).toBe(false);
+
+  gate.release();
+  await pending;
+  expect(manager.getActiveCalls()).toHaveLength(1);
+  await manager.endCall(manager.getActiveCalls()[0]?.callId ?? "");
+  expect(manager.hasCallCapacity()).toBe(true);
+});
+
 it.each(["foreign", "revoked", "allowed"] as const)(
   "checks registered steering admission and effects (%s)",
   async (admission) => {

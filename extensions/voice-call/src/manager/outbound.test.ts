@@ -504,7 +504,7 @@ it("fails Telnyx realtime placement when stream issuance is unavailable", async 
   const streamSessionIssuer = vi.fn(() => undefined);
   const result = await initiateCall({ ...ctx, streamSessionIssuer } as never, "+14155550123");
   expect(result.success).toBe(false);
-  expect(result.error).toContain("Maximum concurrent realtime stream sessions");
+  expect(result.error).toContain("Realtime stream capacity is temporarily unavailable");
   expect(initiateProviderCall).not.toHaveBeenCalled();
   expect(ctx.activeCalls.size).toBe(0);
 });

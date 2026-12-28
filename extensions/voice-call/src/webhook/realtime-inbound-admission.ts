@@ -26,15 +26,34 @@ export async function acceptRealtimeInboundRequest(params: {
   manager: {
     getCallByProviderCallId: (providerCallId: string) => unknown;
     admitInboundCall: (providerCallId: string) => boolean;
+    recordInboundCapacityRejection: (params: {
+      providerCallId: string;
+      from?: string;
+      to?: string;
+      timestamp?: number;
+    }) => Promise<unknown>;
   };
   provider: Pick<VoiceCallProvider, "parseWebhookEvent">;
   processEvents: (events: NormalizedEvent[]) => Promise<unknown>;
 }): Promise<boolean> {
   const providerCallId = params.form.get("CallSid")?.trim();
-  const admitInbound = () =>
-    providerCallId ? params.manager.admitInboundCall(providerCallId) : false;
+  const admitInbound = async () => {
+    if (!providerCallId) {
+      return false;
+    }
+    if (params.manager.admitInboundCall(providerCallId)) {
+      return true;
+    }
+    await params.manager.recordInboundCapacityRejection({
+      providerCallId,
+      from: params.form.get("From") ?? undefined,
+      to: params.form.get("To") ?? undefined,
+      timestamp: Date.now(),
+    });
+    return false;
+  };
   if (params.config.inboundPolicy === "open") {
-    return admitInbound();
+    return await admitInbound();
   }
   if (
     (params.config.inboundPolicy === "allowlist" || params.config.inboundPolicy === "pairing") &&
@@ -43,7 +62,7 @@ export async function acceptRealtimeInboundRequest(params: {
       params.config.allowFrom,
     )
   ) {
-    return admitInbound();
+    return await admitInbound();
   }
   if (!params.config.callbacks.enabled) {
     return false;

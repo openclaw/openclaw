@@ -414,6 +414,34 @@ describe("RealtimeCallHandler path routing", () => {
     expect(payload.body).not.toContain("<Stream");
   });
 
+  it("releases a pending inbound admission when its stream credential expires", () => {
+    vi.useFakeTimers();
+    try {
+      const release = vi.fn();
+      const { handler } = makeCallHarness(
+        {},
+        {
+          deps: {
+            manager: {
+              getMaxConcurrentCalls: () => 1,
+              releaseInboundCallAdmission: release,
+            },
+          },
+        },
+      );
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: "CA-expire",
+        direction: "inbound",
+      });
+
+      vi.advanceTimersByTime(30_001);
+      expect(release).toHaveBeenCalledWith("CA-expire");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("forwards caller-first outbound audio while the provider streams continuous silence", async () => {
     const call = makeCallRecord("CA-continuous", {
       direction: "outbound",

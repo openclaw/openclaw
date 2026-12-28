@@ -21,6 +21,7 @@ import {
   speakInitialMessage as speakInitialMessageWithContext,
   type SpeakOptions,
 } from "./manager/outbound.js";
+import { rememberManagerReplayKey } from "./manager/replay-keys.js";
 import { copyCallRecord } from "./manager/state.js";
 import {
   canOpenCallRecordStore,
@@ -73,6 +74,7 @@ export class CallManager {
   >();
   private readonly mutationQueue = new KeyedAsyncQueue();
   private readonly pendingCallAdmissions = new Set<CallId>();
+  private readonly registrationOwnedInboundAdmissions = new Set<string>();
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
   private initialization: Promise<void> | null = null;
@@ -513,6 +515,13 @@ export class CallManager {
     return {
       mutationQueue: this.mutationQueue,
       pendingCallAdmissions: this.pendingCallAdmissions,
+      claimInboundAdmission: (providerCallId) => {
+        this.registrationOwnedInboundAdmissions.add(providerCallId);
+      },
+      finishInboundAdmission: (providerCallId) => {
+        this.registrationOwnedInboundAdmissions.delete(providerCallId);
+        this.pendingCallAdmissions.delete(providerCallId);
+      },
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
       notifyHangupTimers: this.notifyHangupTimers,
@@ -681,7 +690,44 @@ export class CallManager {
   }
 
   releaseInboundCallAdmission(providerCallId: string): void {
+    if (this.registrationOwnedInboundAdmissions.has(providerCallId)) {
+      return;
+    }
     this.pendingCallAdmissions.delete(providerCallId);
+  }
+
+  async recordInboundCapacityRejection(params: {
+    providerCallId: string;
+    from?: string;
+    to?: string;
+    timestamp?: number;
+  }): Promise<void> {
+    return this.runOperation(() =>
+      this.mutationQueue.enqueue("state", async () => {
+        const now = params.timestamp ?? Date.now();
+        const callId = params.providerCallId;
+        await persistCallRecord(
+          this.storePath,
+          {
+            callId,
+            providerCallId: callId,
+            provider: this.provider?.name || "twilio",
+            direction: "inbound",
+            state: "hangup-bot",
+            from: params.from || "unknown",
+            to: params.to || this.config.fromNumber || "unknown",
+            startedAt: now,
+            endedAt: now,
+            endReason: "hangup-bot",
+            transcript: [],
+            processedEventIds: [],
+            metadata: { rejectionReason: "max-concurrent-calls" },
+          },
+          this.stateRuntime,
+        );
+        rememberManagerReplayKey(this.rejectedProviderCallIds, callId);
+      }),
+    );
   }
 
   getActiveCalls(): CallRecord[] {
