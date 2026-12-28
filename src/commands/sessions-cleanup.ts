@@ -20,6 +20,7 @@ import {
   callGateway,
   isImplicitLocalGatewayTarget,
 } from "../gateway/call.js";
+import { parseAgentSessionKey } from "../routing/session-key.js";
 import { type RuntimeEnv, writeRuntimeJson } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../utils/message-channel.js";
@@ -277,7 +278,15 @@ export async function sessionsCleanupCommand(opts: SessionsCleanupOptions, runti
             action: formatCleanupActionCell(row.action, rich),
             key: formatSessionKeyCell(row.key, rich),
             age: formatSessionAgeCell(row.updatedAt, rich),
-            model: formatSessionModelCell(resolveSessionDisplayModelRef(cfg, row)?.model, rich),
+            model: formatSessionModelCell(
+              resolveSessionDisplayModelRef(
+                cfg,
+                row,
+                undefined,
+                parseAgentSessionKey(row.key)?.agentId ?? storeSummary.agentId,
+              )?.model,
+              rich,
+            ),
             flags: formatSessionFlagsCell(row, rich),
           })),
         }).trimEnd(),
