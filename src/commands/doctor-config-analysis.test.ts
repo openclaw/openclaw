@@ -468,7 +468,7 @@ describe("origin warnings", () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
     const accounts = {
-      work: { ...silent, dmPolicy: undefined },
+      work: { ...silent, dmPolicy: undefined, allowFrom: [locked, locked] },
       named: { ...silent, allowFrom: [locked, "M1"] },
       open: { ...silent, dmPolicy: "open" },
       off: { ...silent, enabled: false },

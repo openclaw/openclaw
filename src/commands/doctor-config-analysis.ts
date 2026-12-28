@@ -29,6 +29,7 @@ import { sanitizeDoctorNote } from "./doctor/emit-notes.js";
 import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations.qqbot-account.js";
 import {
   APPROVALS_DISABLED_SENTINEL,
+  normalizeLegacyAllowFrom,
   resolveLegacyQQBotCommandsAllowFrom,
 } from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
@@ -310,13 +311,12 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     }
     return;
   }
-  const commandsText = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {})
-    ? ` List them in commands.allowFrom.qqbot too, or Doctor removes them again. If you have to create that list, first copy the entries of commands.allowFrom["*"] into it.`
-    : "";
+  const limited = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
   for (const { entry, path: entryPath } of accounts) {
-    const locked = String(entry.allowFrom) === APPROVALS_DISABLED_SENTINEL;
+    const [first, second] = normalizeLegacyAllowFrom(entry.allowFrom);
+    const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
     if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
-      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${commandsText} They can then also use the admin commands, including changing approvals.`;
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` List them in commands.allowFrom.qqbot too, or Doctor removes them again. If you have to create that list, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
   }

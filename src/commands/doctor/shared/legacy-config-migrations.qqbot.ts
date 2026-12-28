@@ -53,7 +53,7 @@ function normalizeIds(value: unknown): string[] {
   );
 }
 
-function normalizeLegacyAllowFrom(value: unknown): string[] {
+export function normalizeLegacyAllowFrom(value: unknown): string[] {
   return uniqueStrings(
     normalizeIds(value).map((id) => {
       const unprefixed = id.replace(/^qqbot:/i, "");
