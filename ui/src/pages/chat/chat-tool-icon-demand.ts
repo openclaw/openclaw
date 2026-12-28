@@ -13,14 +13,18 @@ export function disclosureIcons(get: Icons["get"], capture: () => Icons["open"])
       const seen = new Set<string>();
       items.forEach((item) => {
         let request = open;
-        const shown = (name: string) => {
-          if (request && eligible(name) && !seen.has(name)) {
-            seen.add(name);
-            request(name);
-          }
-        };
-        const retire = () => (request = undefined);
-        groups.set(item, new WeakMap([[frame, { ...icons, shown, retire }]]));
+        const groupIcons = new WeakMap<object, Icons>();
+        groupIcons.set(frame, {
+          ...icons,
+          shown: (name: string) => {
+            if (request && eligible(name) && !seen.has(name)) {
+              seen.add(name);
+              request(name);
+            }
+          },
+          retire: () => (request = undefined),
+        });
+        groups.set(item, groupIcons);
       });
     },
   };

@@ -133,8 +133,7 @@ function mountHistory(messages: unknown[]) {
     const button = () => view.container.querySelector<HTMLButtonElement>(selector);
     await waitForSolid(() => expect(button()?.disabled).toBe(false));
     button()?.closest<HTMLButtonElement>("button[aria-expanded=true]")?.click();
-    await vi.dynamicImportSettled();
-    await waitForSolid(() => counts(count, images, plugins));
+    await vi.dynamicImportSettled().then(() => waitForSolid(() => counts(count, images, plugins)));
     button()!.click();
   };
   return { view, request, artworkRequested, fixture, gate, misses, counts, icon, openRow };

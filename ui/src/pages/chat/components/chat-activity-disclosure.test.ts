@@ -239,19 +239,17 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   const denied = { ...call("denied", "parent"), details: { permissionMissing } };
   blocks.push(denied, call("under_denied", "denied"));
   const activity = blocks.map(({ id }) => preparedOutcome(undefined, id, { name: id, title: id }));
-  const message = createAssistantMessage(blocks, { runId, activity });
+  const msg = createAssistantMessage(blocks, { runId, activity });
   const pair = ["rain", "wind"].map((id) => createToolResultBlock(id, id, "Done"));
   pair.push(createToolResultBlock("gust", "gust", "Brief", { parentToolCallId: "wind", runId }));
-  const result = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
-  const direct = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
+  const res = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
+  const sun = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
   const ack = (id: string) => createToolResultMessage(id, "progress_card", "Progress card cleared");
-  const items = [message, result, direct, ack("one"), ack("two")];
-  const entries = items.map((item, i) => createMessageEntry(String(i), item));
+  const rows = [msg, res, sun, ack("one"), ack("two")].map((m, i) => createMessageEntry(`${i}`, m));
   const tools = { ...visibleTools, inlineCommands: await inlineCommandPresentation() };
   const report = createToolCall("cmd", "run_report", { command: "report" }, { runId });
-  entries.unshift(createMessageEntry("cmd", createAssistantMessage([report], { runId })));
-  const groups = [createToolGroup("nested", entries)];
-  const sibling = createToolGroup("sibling", []);
+  rows.unshift(createMessageEntry("cmd", createAssistantMessage([report], { runId })));
+  const [groups, sibling] = [[createToolGroup("nested", rows)], createToolGroup("sibling", [])];
   const expanded = new Set<string>();
   const toggle = (id: string) => {
     if (!expanded.delete(id)) {
@@ -271,8 +269,7 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
       isToolExpanded: (id) => expanded.has(id),
       onToggleToolExpanded: toggle,
     });
-    await settleToolBridges(summaryContainer);
-    return opened.splice(0).toSorted();
+    return settleToolBridges(summaryContainer).then(() => opened.splice(0).toSorted());
   };
   expect(await draw()).toEqual([]);
   const group = ".chat-activity-group__summary";
