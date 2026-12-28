@@ -86,7 +86,9 @@ it("hydrates channel media from the bridge instead of the host mirror", async ()
 });
 
 it("recovers separate remote files when the combined path is missing", async () => {
-  readFile.mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }));
+  readFile
+    .mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }))
+    .mockResolvedValueOnce(Buffer.from("%PDF-1.4\n%cover\n%%EOF"));
   const { payload } = normalizeReplyPayloadDirectives({
     payload: { text: "Ready\nMEDIA:notes/cover other/draft.md" },
   });

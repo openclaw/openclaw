@@ -412,7 +412,29 @@ type RelativeMediaOptions = {
 
 function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOptions): string[] {
   const parts: string[] = [];
-  let pending: { start: number; index: number } | undefined;
+  let pending: { start: number; index: number; end?: number; limit?: number } | undefined;
+  const finishRelativePath = () => {
+    const group = pending;
+    pending = undefined;
+    if (!group?.end || !group.limit) {
+      return;
+    }
+    const { start, end, index, limit } = group;
+    const source = payload.slice(start, end);
+    const fragments = parts.slice(index, limit).filter((part) => isValidMedia(part));
+    const known = options?.knownMediaUrls;
+    if (
+      fragments.length < 2 ||
+      !isValidMedia(source, { allowSpaces: true }) ||
+      (!known?.has(source) && fragments.some((part) => known?.has(part)))
+    ) {
+      return;
+    }
+    parts.splice(index, limit - index, source);
+    if (!known?.has(source)) {
+      options?.onRelativeMediaGroup?.(source, fragments);
+    }
+  };
   let previousEnd = 0;
   for (const match of payload.matchAll(/\S+/g)) {
     const end = match.index + match[0].length;
@@ -425,45 +447,30 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
-      pending = undefined;
-      previousEnd = end;
-      continue;
+    } else {
+      const boundary =
+        candidate !== match[0] ||
+        beginsIndependentMediaSource(candidate) ||
+        hasTraversalOrUnsupportedHomeDirPrefix(candidate);
+      const local = looksLikeLocalFilePath(candidate);
+      if (boundary || (pending?.end && local)) {
+        finishRelativePath();
+      }
+      parts.push(match[0]);
+      if (!boundary) {
+        if (HAS_FILE_EXT.test(candidate) && !/\.\d+$/.test(candidate)) {
+          if (pending) {
+            pending.end = end;
+            pending.limit = parts.length;
+          }
+        } else if (local) {
+          pending ??= { start: match.index, index: parts.length - 1 };
+        }
+      }
     }
     previousEnd = end;
-    parts.push(match[0]);
-    if (
-      candidate !== match[0] ||
-      beginsIndependentMediaSource(candidate) ||
-      hasTraversalOrUnsupportedHomeDirPrefix(candidate)
-    ) {
-      pending = undefined;
-      continue;
-    }
-    if (!HAS_FILE_EXT.test(candidate) || /\.\d+$/.test(candidate)) {
-      if (!pending && looksLikeLocalFilePath(candidate)) {
-        pending = { start: match.index, index: parts.length - 1 };
-      }
-      continue;
-    }
-    if (!pending) {
-      continue;
-    }
-    const { start, index } = pending;
-    pending = undefined;
-    const source = payload.slice(start, end);
-    const fragments = parts.slice(index).filter((part) => isValidMedia(part));
-    const known = options?.knownMediaUrls;
-    if (
-      fragments.length > 1 &&
-      isValidMedia(source, { allowSpaces: true }) &&
-      (known?.has(source) || !fragments.some((part) => known?.has(part)))
-    ) {
-      parts.splice(index, parts.length - index, source);
-      if (!known?.has(source)) {
-        options?.onRelativeMediaGroup?.(source, fragments);
-      }
-    }
   }
+  finishRelativePath();
   return parts;
 }
 
