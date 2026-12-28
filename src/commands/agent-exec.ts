@@ -428,7 +428,7 @@ export async function prepareAgentExecCommand(
               joinCliResources(async () => {
                 if (physicalTemporaryStateDir) {
                   const { confirmPluginCapturesRetired } =
-                    await import("../plugins/plugin-capture-native-resource.client.js");
+                    await import("../plugins/plugin-capture-retirement.js");
                   await confirmPluginCapturesRetired(physicalTemporaryStateDir);
                 }
               }),

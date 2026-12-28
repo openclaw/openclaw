@@ -13,7 +13,7 @@ import {
 import { withArtifactPreservingStateReads } from "../state/artifact-preserving-state-reads.js";
 import { resolvePluginInstallRoots, withPluginInstallRoots } from "./install-root-context.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "./plugin-cache.js";
-import { confirmPluginCapturesRetired } from "./plugin-capture-native-resource.client.js";
+import { confirmPluginCapturesRetired } from "./plugin-capture-retirement.js";
 import { createFixture } from "./plugin-generation-artifact.admission.test-support.js";
 import { preparePluginGenerationArtifact } from "./plugin-generation-worker.js";
 import { preparePluginNativeAdmissions } from "./plugin-native-admission-state.js";
