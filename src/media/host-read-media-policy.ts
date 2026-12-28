@@ -143,7 +143,7 @@ function isAllowedHostReadTextAlias(mime: string | undefined, filePath?: string)
   return mime !== "text/plain" || getFileExtension(filePath) === ".txt";
 }
 
-export function assertHostReadMediaAllowed(params: {
+export async function assertHostReadMediaAllowed(params: {
   sniffedContentType?: string;
   contentType?: string;
   filePath?: string;
@@ -197,7 +197,7 @@ export function assertHostReadMediaAllowed(params: {
     return;
   }
   if (sniffedKind === "document" && sniffedMime === "application/epub+zip") {
-    if (isAllowedHostReadEpub(params.buffer)) {
+    if (await isAllowedHostReadEpub(params.buffer)) {
       return;
     }
     throw new HostReadMediaTypeError(

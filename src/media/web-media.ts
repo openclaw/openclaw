@@ -706,7 +706,7 @@ async function loadWebMediaInternal(
     (await detectMime({ buffer: data, filePath: mediaUrl })) ?? confirmPatchMime(mediaUrl, data);
   const kind = kindFromMime(mime);
   if (validateHostReadMedia) {
-    assertHostReadMediaAllowed({
+    await assertHostReadMediaAllowed({
       sniffedContentType: sniffedMime,
       contentType: mime,
       filePath: mediaUrl,
