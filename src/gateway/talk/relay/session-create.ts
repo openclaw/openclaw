@@ -82,7 +82,7 @@ export function createTalkRealtimeRelaySession(
     params.connId,
     "realtime relay",
   );
-  const { publicModel, publicError, voice, ...voiceSelection } =
+  const { publicModel, publicError, reconnectFailureMessage, voice, ...voiceSelection } =
     resolveTalkRealtimeRelayPresentation(params);
   const relaySessionId = randomUUID();
   const expiresAtMs = Date.now() + RELAY_SESSION_TTL_MS;
@@ -129,6 +129,8 @@ export function createTalkRealtimeRelaySession(
   let ready = false;
   let continuityResetActive = false;
   let failureEmitted = false;
+  let lastProviderEvent: string | undefined;
+  let dropExplained = false;
   let sessionFailureRequested = false;
   const constructionTerminal: {
     current?: { kind: "error"; error: Error } | { kind: "close"; reason: RealtimeVoiceCloseReason };
@@ -362,9 +364,18 @@ export function createTalkRealtimeRelaySession(
       if (event.direction !== "server") {
         if (event.type === "session.reconnect.ready") {
           outputOwnership.providerReady();
+        } else if (
+          !dropExplained &&
+          (event.type === "session.reconnect.blocked" ||
+            event.type === "session.reconnect.exhausted")
+        ) {
+          failureEmitted = true;
+          emitError(realtimeRelayIssue(reconnectFailureMessage(event.detail), "stream"));
         }
         return;
       }
+      lastProviderEvent = event.type;
+      dropExplained &&= event.type === "response.done";
       if (event.type === "response.created") {
         const turnId = outputOwnership.resolve(false);
         if (turnId) {
@@ -426,6 +437,7 @@ export function createTalkRealtimeRelaySession(
           : {}),
       });
       currentOutputItemId = undefined;
+      dropExplained = outcome.status === "failed";
       if (outcome.status === "failed" || outcome.status === "incomplete") {
         const issue = realtimeRelayIssue(publicError(outcome.error ?? outcome).message, "response");
         const errorTalkEvent = harness.talk.recentEvents.findLast(
@@ -583,6 +595,7 @@ export function createTalkRealtimeRelaySession(
       outputOwnership.providerReady();
       markTalkVoiceSessionReady(relaySessionId, params.connId, relayAgentId);
       continuityResetActive = false;
+      dropExplained = false;
       emit({ type: "ready" }, { type: "session.ready", payload: null });
     },
     onError: (error) => {
@@ -595,6 +608,7 @@ export function createTalkRealtimeRelaySession(
       }
       const issue = realtimeRelayIssue(publicError(error).message, ready ? "stream" : "connect");
       failureEmitted = true;
+      dropExplained = lastProviderEvent === "error" || !outputOwnership.connected;
       emitError(issue);
     },
     onClose: (reason) => {
