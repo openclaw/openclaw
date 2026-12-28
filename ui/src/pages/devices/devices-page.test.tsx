@@ -63,7 +63,6 @@ describe("DevicesPage gateway lifecycle", () => {
     await waitForSolid(() =>
       expect(mounted.container.textContent).toContain(t("devices.inventory.empty")),
     );
-    // The route's ordinary revalidation is the only additional inventory request.
     const fresh = await load();
     mounted.refreshPresentation(fresh);
     await waitForSolid(() =>
