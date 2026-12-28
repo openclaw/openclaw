@@ -211,7 +211,9 @@ export async function prepareOwnedCaptureAssembly(
   } catch (error) {
     stage("compile-cleanup");
     if (!output.ok) {
-      throw new AggregateError([output.error, error], "Capture preparation and retirement failed");
+      throw new AggregateError([output.error, error], "Capture preparation and retirement failed", {
+        cause: error,
+      });
     }
     throw error;
   }
