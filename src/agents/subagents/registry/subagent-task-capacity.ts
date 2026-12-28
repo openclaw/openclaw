@@ -1,8 +1,12 @@
 import { execRequestMatches, type ExecRequestOwner } from "../../../infra/exec-request-context.js";
 import type { SubagentTaskCapacity } from "../../../process/command-queue.types.js";
 import { SUBAGENT_LANE_PREFIX } from "../../../process/lanes.js";
-import type { ReplyOperation } from "../../../sessions/session-controller.contracts.js";
+import type {
+  ReplyOperation,
+  SessionControllerMailbox,
+} from "../../../sessions/session-controller.contracts.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
+import { createChangeListeners } from "../../../shared/listeners.js";
 import type { OperationalRunInstanceRef } from "../../operational-run-instance.js";
 import { subagentRuns } from "./subagent-registry-memory.js";
 import type { SubagentRunRecord } from "./subagent-registry.types.js";
@@ -21,13 +25,14 @@ type Member = {
 
 type Launch = { member: Member; sessionId?: string };
 
-const { turns, members, launching, waiting, execRoots } = resolveGlobalSingleton(
+const { turns, members, launching, waiting, waitChanges, execRoots } = resolveGlobalSingleton(
   Symbol.for("openclaw.subagentTaskCapacity"),
   () => ({
     turns: new WeakMap<OperationalRunInstanceRef, Member>(),
     members: new WeakMap<object, Member>(),
     launching: new Map<string, Launch>(),
     waiting: new WeakMap<ReplyOperation, { capacity: SubagentTaskCapacity }>(),
+    waitChanges: new WeakMap<SubagentTaskCapacity, ReturnType<typeof createChangeListeners>>(),
     execRoots: new WeakMap<ExecRequestOwner, Map<string, Member>>(),
   }),
 );
@@ -149,19 +154,34 @@ export function inheritSubagentTaskExecWake(
   }
 }
 
-export function isSubagentTaskMailboxBlocked(
-  instance: OperationalRunInstanceRef | undefined,
-  operation: ReplyOperation | undefined,
+export function watchSubagentTaskMailbox(
+  instance: OperationalRunInstanceRef,
+  mailbox: SessionControllerMailbox | undefined,
+  sessionId: string,
 ) {
-  const member = instance && turns.get(instance);
-  return Boolean(
-    member?.parent &&
-    member.capacity.active >= member.capacity.maxConcurrent &&
-    operation &&
-    !operation.abortSignal.aborted &&
-    !operation.result &&
-    waiting.get(operation)?.capacity === member.capacity,
-  );
+  const member = turns.get(instance);
+  if (!member?.parent || !mailbox) {
+    return undefined;
+  }
+  const { capacity } = member;
+  const blocked = new AbortController();
+  const check = () => {
+    const operation = mailbox.claim?.operation;
+    if (
+      operation?.sessionId === sessionId &&
+      !operation.abortSignal.aborted &&
+      !operation.result &&
+      capacity.active >= capacity.maxConcurrent &&
+      waiting.get(operation)?.capacity === capacity
+    ) {
+      blocked.abort();
+    }
+  };
+  const changes = waitChanges.get(capacity) ?? createChangeListeners();
+  waitChanges.set(capacity, changes);
+  const unsubscribe = changes.subscribe(check);
+  check();
+  return { signal: blocked.signal, [Symbol.dispose]: unsubscribe };
 }
 
 function trackWait(capacity: SubagentTaskCapacity, operation: ReplyOperation | undefined) {
@@ -170,6 +190,7 @@ function trackWait(capacity: SubagentTaskCapacity, operation: ReplyOperation | u
   }
   const wait = { capacity };
   waiting.set(operation, wait);
+  waitChanges.get(capacity)?.publish();
   return () => {
     if (waiting.get(operation) === wait) {
       waiting.delete(operation);

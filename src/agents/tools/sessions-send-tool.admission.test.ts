@@ -424,12 +424,17 @@ describe("sessions_send dispatch admission", () => {
       title: "returns a queued receipt behind a sibling waiting for the sender's slot",
     },
     {
+      relation: "late",
+      title: "stops the reply wait if the sibling later queues for the sender's slot",
+    },
+    {
       relation: "child",
       title: "gives a pinned caller a supported way to request a return message",
     },
     { relation: "supervised", title: "explains passive reports to a pinned caller" },
   ] as const)("$title", async ({ relation }) => {
-    const blocked = relation === "blocked";
+    const late = relation === "late";
+    const blocked = relation === "blocked" || late;
     const cap = blocked ? 1 : 2;
     const { root, caller, cfg } = prepareTaskSender(cap);
     const sibling = relation === "sibling" || blocked;
@@ -468,6 +473,9 @@ describe("sessions_send dispatch admission", () => {
     };
     const release = createDeferredCore(),
       ready = createDeferredCore();
+    const maintenance = createDeferredCore(),
+      waiting = createDeferredCore();
+    let stopped = false;
     const starts: string[] = [];
     let response: Promise<string> | undefined;
     let queued = false;
@@ -480,6 +488,11 @@ describe("sessions_send dispatch admission", () => {
         return { runId, status: "accepted" };
       }
       if (request.method === "agent.wait") {
+        if (late) {
+          maintenance.resolve();
+          await waiting.promise;
+          stopped = request.signal?.aborted === true;
+        }
         if (blocked) {
           return { status: "timeout" };
         }
@@ -512,6 +525,12 @@ describe("sessions_send dispatch admission", () => {
           "subagent:test-sender",
           async () => {
             earlier = withSessionTurn(target, async (replyOperation) => {
+              if (late) {
+                replyOperation?.markWaitingForDeferredMaintenance();
+                ready.resolve();
+                await maintenance.promise;
+                replyOperation?.markDeferredMaintenanceWaitEnded();
+              }
               const { controller } = createLaneControllerFixture(
                 {
                   ...target,
@@ -534,7 +553,12 @@ describe("sessions_send dispatch admission", () => {
                   await release.promise;
                   return { meta: { durationMs: 1 } };
                 },
-                { onQueued: () => ready.resolve() },
+                {
+                  onQueued: () => {
+                    ready.resolve();
+                    waiting.resolve();
+                  },
+                },
               );
             });
             await awaitGateBeforeSettlement(
@@ -562,11 +586,15 @@ describe("sessions_send dispatch admission", () => {
         expect(requestParams(callGateway, "agent")).toMatchObject([
           { idempotencyKey: runId, expectedExistingSessionId: target.sessionId },
         ]);
-        expect(requestParams(callGateway, "agent.wait")).toMatchObject(blocked ? [] : [{ runId }]);
+        expect(requestParams(callGateway, "agent.wait")).toMatchObject(
+          blocked && !late ? [] : [{ runId }],
+        );
+        expect(stopped).toBe(late);
         await Promise.all([earlier, response]);
         expect(starts).toEqual(["earlier", "new"]);
         expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
       } finally {
+        maintenance.resolve();
         release.resolve();
         unlisten();
         await Promise.allSettled([earlier, response]);

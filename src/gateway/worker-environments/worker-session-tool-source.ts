@@ -147,7 +147,14 @@ export function createWorkerSessionToolSourceRunner(params: {
                     withAgentToolGatewayRuntimeIdentity(
                       {
                         ...request,
-                        ...(operation.request.signal ? { signal: operation.request.signal } : {}),
+                        ...(operation.request.signal
+                          ? {
+                              signal:
+                                request.method === "agent.wait" && request.signal
+                                  ? AbortSignal.any([operation.request.signal, request.signal])
+                                  : operation.request.signal,
+                            }
+                          : {}),
                       },
                       {
                         kind: "agentRuntime",

@@ -635,13 +635,18 @@ export async function waitForAgentJob(params: {
   canRestoreCompletion?: () => boolean;
   readRestoredCompletion?: () => Promise<AgentJobObservation | undefined> | undefined;
   stopWaiting?: () => boolean;
+  signal?: AbortSignal;
 }): Promise<AgentJobObservation | null> {
   ensureAgentRunListener();
   const cached = getAgentRunSnapshot(params);
   if (cached) {
     return projectAgentJobObservation(cached);
   }
-  const signal = getAsyncWorkSignal();
+  const scopeSignal = getAsyncWorkSignal();
+  const signal =
+    scopeSignal && params.signal
+      ? AbortSignal.any([scopeSignal, params.signal])
+      : (scopeSignal ?? params.signal);
   if (signal?.aborted) {
     return null;
   }

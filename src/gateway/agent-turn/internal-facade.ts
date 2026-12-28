@@ -495,7 +495,7 @@ export function createInternalAgentTurnFacade(
                 entry?.assertOpen();
                 options.assertContextCurrent?.();
                 entry?.release();
-                const prepared = prepareExactAgentTurnWait(context, params);
+                const prepared = prepareExactAgentTurnWait(context, params, signal);
                 const pluginId = options.client.internal?.pluginRuntimeOwnerId;
                 if (!pluginId) {
                   return (await prepared.wait()).result;

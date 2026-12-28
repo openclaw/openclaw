@@ -22,7 +22,7 @@ import { isTerminalAgentWaitTimeout, waitForAgentRunReply } from "../run-wait.js
 import { wrapPromptDataBlock } from "../sanitize-for-prompt.js";
 import { resolveSubagentAnnounceTimeoutMs } from "../subagents/announce/subagent-announce-delivery-retry.js";
 import type { FollowupRequest } from "../subagents/completion/session-followup-completion.types.js";
-import { isSubagentTaskMailboxBlocked } from "../subagents/registry/subagent-task-capacity.js";
+import { watchSubagentTaskMailbox } from "../subagents/registry/subagent-task-capacity.js";
 import {
   getGatewayToolCallerIdentity,
   readRetainedRequesterToolCaller,
@@ -366,25 +366,28 @@ export async function finishSessionsSendReply(params: {
     log.warn("failed to record session participant", { error });
   }
   const runId = start.runId;
-  let blocked = false;
-  if (
+  const caller =
     timeoutSeconds > 0 &&
     start.targetDisposition === "queued" &&
     cfg.agents?.defaults?.subagents?.maxConcurrentPerTask
-  ) {
-    const caller = getGatewayToolCallerIdentity()?.operationalRunInstance;
-    const sessionId = targetSession.store[acceptedTargetSessionKey]?.sessionId;
-    if (caller && sessionId) {
-      const target = captureSessionTarget({
-        storeScope: targetSession.storePath,
-        agentId: replyContext.targetAgentId,
-        sessionKey: acceptedTargetSessionKey,
-      });
-      const owner = getExistingSessionControllerMailbox(acceptedTargetSessionKey, target)?.claim
-        ?.operation;
-      blocked = owner?.sessionId === sessionId && isSubagentTaskMailboxBlocked(caller, owner);
-    }
-  }
+      ? getGatewayToolCallerIdentity()?.operationalRunInstance
+      : undefined;
+  const sessionId = caller && targetSession.store[acceptedTargetSessionKey]?.sessionId;
+  using wait =
+    caller && sessionId
+      ? watchSubagentTaskMailbox(
+          caller,
+          getExistingSessionControllerMailbox(
+            acceptedTargetSessionKey,
+            captureSessionTarget({
+              storeScope: targetSession.storePath,
+              agentId: replyContext.targetAgentId,
+              sessionKey: acceptedTargetSessionKey,
+            }),
+          ),
+          sessionId,
+        )
+      : undefined;
   const accepted = () =>
     jsonResult({
       runId,
@@ -392,7 +395,7 @@ export async function finishSessionsSendReply(params: {
       sessionKey: replyContext.displayKey,
       targetDisposition: start.targetDisposition,
       delivery: delayedDelivery,
-      ...(blocked
+      ...(wait?.signal.aborted
         ? {
             note: "The message is queued behind work waiting for this task's execution slot. End this turn to free the slot. Do not resend.",
           }
@@ -413,17 +416,22 @@ export async function finishSessionsSendReply(params: {
       notifyRequesterOnWaitFailure: notifyRequesterOnWaitFailure && !isIsolatedCronRequester,
     });
   const remainingMs = Math.max(0, params.deadlineAtMs - Date.now());
+  const gateway = replyContext.callGateway;
   const result =
-    timeoutSeconds === 0 || start.targetDisposition === "steered" || remainingMs === 0 || blocked
+    timeoutSeconds === 0 ||
+    start.targetDisposition === "steered" ||
+    remainingMs === 0 ||
+    wait?.signal.aborted
       ? undefined
       : completion
         ? await completion.take(remainingMs)
         : await waitForAgentRunReply({
             runId,
             timeoutMs: remainingMs,
-            callGateway: replyContext.callGateway,
+            callGateway:
+              wait && gateway ? (request) => gateway({ ...request, signal: wait.signal }) : gateway,
           });
-  if (!result || result.yielded === true || result.status === "pending") {
+  if (wait?.signal.aborted || !result || result.yielded === true || result.status === "pending") {
     await startReplyFlow(true);
     return accepted();
   }
