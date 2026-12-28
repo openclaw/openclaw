@@ -672,8 +672,11 @@ export async function resolveObservedSessionConversation(
     record.kind === "direct" && !inThread ? undefined : record.threadId;
   const addressOf = (record: ConversationRecord) =>
     JSON.stringify([record.channel, record.accountId, record.target, threadOf(record)]);
-  const [chat, ...others] = conversations.filter((record) => record.routeContext?.targetObserved);
-  return chat && others.every((other) => addressOf(other) === addressOf(chat))
+  const writers = conversations.filter(
+    (record) => record.routeContextObserved && record.routeContext?.targetObserved !== false,
+  );
+  const chat = writers.find((record) => record.routeContext?.targetObserved);
+  return chat && writers.every((writer) => addressOf(writer) === addressOf(chat))
     ? { ...chat, threadId: threadOf(chat) }
     : undefined;
 }

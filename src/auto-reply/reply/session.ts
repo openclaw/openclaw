@@ -715,8 +715,8 @@ async function initSessionStateAttemptLocked(
     sessionCtxForState.ConversationRouteContextObserved === true
       ? (conversationRouteContextFromMsgContext(sessionCtxForState) ?? null)
       : undefined;
-  if (routeContext && !keepDeliveryRoute && !isInterSession) {
-    routeContext.targetObserved = true;
+  if (routeContext) {
+    routeContext.targetObserved = !keepDeliveryRoute && !isInterSession;
   }
   let bindSessionCreation = params.bindSessionCreation;
   if (entry && bindSessionCreation && params.adoptConcurrentSessionCreation) {

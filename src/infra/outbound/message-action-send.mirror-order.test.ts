@@ -172,32 +172,12 @@ describe("confirmed outbound route and transcript ownership", () => {
   it.each([
     { name: "its own chat", to: "user:12345", saved: 1 },
     {
-      name: "its own chat under the default shared main DM scope",
-      to: "user:12345",
-      runSessionKey: MAIN_SESSION_KEY,
-      dmScope: "main" as const,
-      saved: 1,
-    },
-    {
-      name: "a different report chat sharing the default main DM storage key",
-      to: "user:67890",
-      runSessionKey: MAIN_SESSION_KEY,
-      dmScope: "main" as const,
-      saved: 0,
-    },
-    {
-      name: "its own chat under global session scope",
-      to: "user:12345",
-      runSessionKey: "global",
-      scope: "global" as const,
-      saved: 1,
-    },
-    {
       name: "its own direct chat that the channel confirms by channel id",
       to: "user:12345",
       delivered: "D123",
       saved: 1,
     },
+    { name: "its own direct chat addressed by its channel id", to: "channel:D123", saved: 1 },
     {
       name: "another direct chat that the channel confirms by channel id",
       to: "user:67890",
@@ -206,35 +186,26 @@ describe("confirmed outbound route and transcript ownership", () => {
     },
     { name: "another chat", to: "user:67890", saved: 0 },
     { name: "its own chat from another account", to: "user:12345", account: "other", saved: 0 },
-    {
-      name: "another session's chat when running in a different session",
-      to: "user:12345",
-      runSessionKey: "agent:main:cron:daily-brief",
-      saved: 0,
-    },
+    { name: "a thread of its own chat", to: "user:12345", threadId: "11", saved: 0 },
+    { name: "its own thread", to: "user:12345", threadId: "11", ownThread: "11", saved: 1 },
+    { name: "the chat around its own thread", to: "user:12345", ownThread: "11", saved: 0 },
   ])(
     "saves a scheduled job's send to $name $saved times",
-    async ({ to, account, delivered, runSessionKey, scope, dmScope, saved }) => {
+    async ({ to, account, delivered, threadId, ownThread, saved }) => {
       handleAction.mockResolvedValue(
         jsonResult({ ok: true, messageId: "job-answer", channelId: delivered }),
       );
-      cfg = {
-        ...cfg,
-        session: {
-          ...cfg.session,
-          ...(scope ? { scope } : { dmScope: dmScope ?? "per-channel-peer" }),
-        },
-      };
-      const target = {
-        ...transcriptScope(),
-        sessionKey: runSessionKey ?? "agent:main:testchat:direct:12345",
-        sessionId: "job-chat",
-      };
+      const target = { ...transcriptScope(), sessionId: "job-chat" };
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 100 });
       await runMessageAction({
         cfg,
         action: "send",
-        params: { channel: "testchat", to, message: "job answer" },
+        params: {
+          channel: "testchat",
+          to,
+          message: "job answer",
+          ...(threadId ? { threadId } : {}),
+        },
         agentId: "main",
         sessionKey: target.sessionKey,
         sessionId: target.sessionId,
@@ -244,9 +215,10 @@ describe("confirmed outbound route and transcript ownership", () => {
             accountId: account ?? "default",
             toolContext: {
               currentChannelProvider: "testchat",
-              currentChannelId: "D123",
+              currentChannelId: to.startsWith("channel:") ? "channel:D123" : "D123",
               currentMessagingTarget: "user:12345",
               currentChatType: "direct",
+              currentThreadTs: ownThread,
             },
           },
         },

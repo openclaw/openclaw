@@ -962,18 +962,12 @@ describe("gateway send conversation ownership", () => {
   it.each([
     { name: "the chat it reports to", to: "chat-123", saved: 1 },
     { name: "another chat", to: "chat-456", saved: 0 },
-    {
-      name: "another session's chat when running in a different session",
-      to: "chat-123",
-      runSessionKey: "agent:main:cron:daily-brief",
-      saved: 0,
-    },
-  ])("saves a scheduled job's send to $name $saved times", async ({ to, runSessionKey, saved }) => {
+  ])("saves a scheduled job's send to $name $saved times", async ({ to, saved }) => {
     registerMessageActionPlugin();
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
       jsonResult({ ok: true, messageId: "tg-job" }),
     );
-    const sessionKey = runSessionKey ?? "agent:main:telegram:resolved";
+    const sessionKey = "agent:main:telegram:resolved";
     const turnCapability = mintMessageActionTurnCapability({
       agentId: "main",
       runId: "message-action-test-run",

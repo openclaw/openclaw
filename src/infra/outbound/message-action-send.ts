@@ -726,7 +726,6 @@ export async function executeMessageSend(
         sessionId: input.sessionId,
         toolContext: authorization?.toolContext,
         runConversation: authorization?.runConversation,
-        deliveredSessionKey: sessionRoute?.sessionKey,
         idempotencyKey: ctx.idempotencyKey,
         sourceReplyFinal: input.sourceReplyFinal,
         toolCallId: input.sourceReplyToolCallId,

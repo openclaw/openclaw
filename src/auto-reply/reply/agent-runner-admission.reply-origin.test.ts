@@ -9,12 +9,19 @@ import {
   updateSessionLastRoute,
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
+import {
+  resolveSqliteReadScope,
+  toDatabaseOptions,
+} from "../../config/sessions/session-accessor.sqlite-scope.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { makeCronReceiptJob } from "../../cron/store/run-receipt-store.test-support.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
-import { closeOpenClawAgentDatabasesAsync } from "../../state/openclaw-agent-db.js";
+import {
+  closeOpenClawAgentDatabasesAsync,
+  runOpenClawAgentWriteTransaction,
+} from "../../state/openclaw-agent-db.js";
 import {
   createChannelTestPluginBase,
   createTestRegistry,
@@ -108,6 +115,16 @@ function createChatHistory(storePath: string) {
   const cfg = { session: { store: storePath } };
   const delivery = (to: string, accountId = "work") => ({ channel: "telegram", to, accountId });
   return {
+    upgrade: async () =>
+      runOpenClawAgentWriteTransaction(
+        ({ db }) =>
+          db.exec(
+            "UPDATE session_conversations SET route_context_json = json_remove(route_context_json, '$.context.targetObserved')",
+          ),
+        toDatabaseOptions(
+          resolveSqliteReadScope({ agentId: "main", sessionKey: SESSION_KEY, storePath }),
+        ),
+      ),
     inbound: (
       peer: string,
       options: {
@@ -269,6 +286,25 @@ it.each<{
       await chat.inbound("1001");
       await chat.inbound("1002");
     },
+  },
+  {
+    name: "uses none when another chat wrote before the upgrade",
+    arrange: async (chat) => {
+      await chat.inbound("1001");
+      await chat.inbound("1002");
+      await chat.upgrade();
+      await chat.inbound("1001");
+    },
+  },
+  {
+    name: "uses the only chat again once it writes after the upgrade",
+    arrange: async (chat) => {
+      await chat.inbound("1001");
+      await chat.report("1002");
+      await chat.upgrade();
+      await chat.inbound("1001");
+    },
+    source: "telegram:1001",
   },
   {
     name: "keeps a group that wrote after a report to another group",

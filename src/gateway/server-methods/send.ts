@@ -335,7 +335,6 @@ export const sendHandlers: GatewayRequestHandlers = {
               };
               let payload: unknown;
               let deliveredPayloads: readonly ReplyPayload[] | undefined;
-              let deliveredSessionKey: string | undefined;
               const useMessageRunner = request.action === "send" || canonicalAction;
               if (useMessageRunner || scopedRead || messageAuthority.assertScheduledWriteCurrent) {
                 const { runMessageAction } =
@@ -356,11 +355,8 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
-                if (result.kind === "send") {
-                  deliveredSessionKey = result.sessionRoute?.sessionKey;
-                  if (result.deliveredPayloads?.length) {
-                    deliveredPayloads = result.deliveredPayloads;
-                  }
+                if (result.kind === "send" && result.deliveredPayloads?.length) {
+                  deliveredPayloads = result.deliveredPayloads;
                 }
                 if (result.kind === "action") {
                   settleMutation?.(channel, accountId, result.toolResult);
@@ -392,7 +388,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                   ...sourceReplyMirror,
                   deliveredPayload: payload,
                   ...(deliveredPayloads ? { deliveredPayloads } : {}),
-                  ...(deliveredSessionKey ? { deliveredSessionKey } : {}),
                 },
               });
               return request.action === "download-file"

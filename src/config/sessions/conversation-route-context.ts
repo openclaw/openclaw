@@ -17,7 +17,7 @@ export type ConversationRouteContext = {
   teamId?: string;
   parentPeerId?: string;
   memberRoleIds?: string[];
-  targetObserved?: true;
+  targetObserved?: boolean;
 };
 
 type ConversationRouteContextObservation = {
@@ -71,8 +71,8 @@ export function parseConversationRouteContext(
   if (memberRoleIds.value) {
     context.memberRoleIds = memberRoleIds.value;
   }
-  if (value.targetObserved === true) {
-    context.targetObserved = true;
+  if (typeof value.targetObserved === "boolean") {
+    context.targetObserved = value.targetObserved;
   }
   return Object.keys(context).length > 0 ? context : undefined;
 }
