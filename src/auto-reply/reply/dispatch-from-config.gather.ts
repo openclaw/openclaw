@@ -103,8 +103,8 @@ export async function gatherDispatchRequest(
         ? {
             turnAdoptionLifecycle: {
               ...turnAdoptionLifecycle,
-              onAdopted: async () => {
-                await turnAdoptionLifecycle.onAdopted();
+              onAdopted: async (...args) => {
+                await turnAdoptionLifecycle.onAdopted(...args);
                 turnAdoptionState.adopted = true;
               },
             },
@@ -131,7 +131,7 @@ export async function gatherDispatchRequest(
       adopt: () => {
         assertCurrent();
         return (pending ??= Promise.resolve()
-          .then(adoptInput)
+          .then(() => adoptInput())
           .catch((error: unknown) => {
             failure = { error };
             throw error;

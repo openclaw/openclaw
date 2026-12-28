@@ -308,7 +308,7 @@ describe("dispatchSmsInboundEvent", () => {
       if (phase === "queue-cap-new") {
         await wrapped?.onDropped?.(phase);
       } else if (phase !== "abandoned" && phase !== "queue-cap-old") {
-        await wrapped?.onAdopted();
+        await wrapped?.onAdopted({ beforeDispatch: true });
       }
     });
     const pending = dispatch(mocks.runtime, msg, {
@@ -333,7 +333,7 @@ describe("dispatchSmsInboundEvent", () => {
     }
     expect(unlinkIfExistsMock).not.toHaveBeenCalled();
     if (phase === "adopted") {
-      expect(original.onAdopted).toHaveBeenCalledOnce();
+      expect(original.onAdopted).toHaveBeenCalledExactlyOnceWith({ beforeDispatch: true });
     } else {
       expect(original.onDeferred).toHaveBeenCalledOnce();
       await wrapped?.onAbandoned?.();

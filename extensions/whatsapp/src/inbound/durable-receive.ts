@@ -224,9 +224,9 @@ export function createWhatsAppIngressMonitor(params: {
           },
           settled: () => pending,
         },
-        onAdopted: async () => {
+        onAdopted: async (...args) => {
           await pending;
-          await lifecycle.onAdopted();
+          await lifecycle.onAdopted(...args);
           adopted = true;
         },
         onAbandoned: () => settle(lifecycle.onAbandoned),

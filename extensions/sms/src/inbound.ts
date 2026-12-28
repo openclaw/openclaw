@@ -130,9 +130,9 @@ export async function dispatchSmsInboundEvent(params: {
       materialized.media.length > 0 && params.turnAdoptionLifecycle
         ? {
             ...params.turnAdoptionLifecycle,
-            onAdopted: async () => {
+            onAdopted: async (...args) => {
               try {
-                await params.turnAdoptionLifecycle?.onAdopted();
+                await params.turnAdoptionLifecycle?.onAdopted(...args);
                 adoptionState = "adopted";
               } catch (error) {
                 await materialized.cleanup();
