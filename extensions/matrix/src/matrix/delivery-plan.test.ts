@@ -102,10 +102,11 @@ async function persist(
 ) {
   const deliveryIdentity = identity(params.queueId, params.partIndex, params.partCount);
   const plannedEvents = events(deliveryIdentity, params.body);
-  return await persistEvents(plannedEvents, {
+  const { plan } = await persistEvents(plannedEvents, {
     ...planTarget(deliveryIdentity),
     transactionScopeId: params.scope ?? "scope-1",
   });
+  return plan;
 }
 
 function reconciliationContext(queueId = "queue-1") {

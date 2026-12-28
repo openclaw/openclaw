@@ -18,10 +18,11 @@ import {
 } from "./redact-snapshot.raw.js";
 import { isSecretRefShape } from "./redact-snapshot.secret-ref.js";
 import { isSensitiveConfigPath } from "./sensitive-paths.js";
+import { SSH_MACHINE_CREDENTIALS } from "./ssh-machine-credentials.js";
 import type { ConfigFileSnapshot } from "./types.openclaw.js";
 
 const log = createSubsystemLogger("config/redaction");
-const ENV_VAR_PLACEHOLDER_PATTERN = /^\$\{[^}]*\}$/;
+const ENV_VAR_PLACEHOLDER_PATTERN = /^\$\{[A-Z_][A-Z0-9_]*\}$/;
 
 function isSensitivePath(path: string): boolean {
   if (path.endsWith("[]")) {
@@ -114,6 +115,7 @@ function buildRedactionLookup(hints: ConfigUiHints): ReadonlySet<string> | undef
 const redactionLookups = new WeakMap<ConfigUiHints, ReadonlySet<string> | undefined>();
 
 type RedactionContext = {
+  authored?: boolean;
   hints: ConfigUiHints | undefined;
   lookup: ReadonlySet<string> | undefined;
 };
@@ -175,6 +177,18 @@ function redactValue(
   const result: Record<string, unknown> = {};
   const fallbackContext = withoutRedactionLookup(context);
   for (const [key, value] of Object.entries(obj)) {
+    if (
+      !context.authored &&
+      prefix.startsWith("gateway.nodes.ssh.") &&
+      typeof value === "string" &&
+      SSH_MACHINE_CREDENTIALS.some((field) => field === key)
+    ) {
+      if (isConcreteSensitiveString(value)) {
+        values.push(value);
+      }
+      result[key] = REDACTED_SENTINEL;
+      continue;
+    }
     const path = prefix ? `${prefix}.${key}` : key;
     const wildcardPath = prefix ? `${prefix}.*` : "*";
     const candidate = context.lookup
@@ -287,7 +301,9 @@ export function redactConfigSnapshot(
   const context = createRedactionContext(uiHints);
   const sensitiveValues: string[] = [];
   const redactedConfig = redactObject(snapshot.config, context, sensitiveValues);
-  const redactedParsed = snapshot.parsed ? redactObject(snapshot.parsed, context) : snapshot.parsed;
+  const redactedParsed = snapshot.parsed
+    ? redactObject(snapshot.parsed, { ...context, authored: true })
+    : snapshot.parsed;
   let redactedRaw = snapshot.raw
     ? replaceSensitiveValuesInRaw({
         raw: snapshot.raw,

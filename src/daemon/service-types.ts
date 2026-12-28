@@ -199,6 +199,7 @@ export type GatewayServiceReadOptions = {
 
 export type ReadGatewayServiceStateArgs = GatewayServiceEnvArgs & {
   windowsStartupEntry?: string;
+  readObservedWindowsCommand?: GatewayService["readCommand"];
   systemdReadTarget?: GatewayServiceReadOptions["systemdReadTarget"];
   systemdInstallation?: GatewayServiceState["systemdInstallation"];
   requireEffective?: boolean;

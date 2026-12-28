@@ -421,6 +421,10 @@ export class WorkboardStore extends WorkboardNotificationStore {
     return board?.board.orchestration?.autoDecompose === true ? board.board : undefined;
   }
 
+  countActiveByOwner(now: number): Promise<Map<string, number>> {
+    return this.store.countActiveByOwner(now);
+  }
+
   async dispatch(
     input: number | WorkboardDispatchOptions = Date.now(),
   ): Promise<WorkboardDispatchResult> {

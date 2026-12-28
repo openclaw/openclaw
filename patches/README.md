@@ -89,14 +89,17 @@ direct inputs and file chooser triggers.
 
 Track [the upstream clipboard fix](https://github.com/novnc/noVNC/pull/2090). Remove the patch, its registration, and the exact-version guard exception when an unpatched release passes the Desktop panel and document browser suites (`test/vitest/vitest.ui-e2e.config.ts`) and the live view-only selection/type stress check. In `ui/src/e2e/desktop-document-mode.e2e.test.ts`, the real noVNC parser must render a new frame after both coalesced and fragmented clipboard messages without reconnecting. Only supported text in control mode should offer a copy action.
 
-`matrix-js-sdk@44.0.0` has an approved temporary patch for saved-sync verification replay. Classic sync propagates its existing cache provenance through ordinary client events, and the crypto listener ignores restored events. This preserves room history, sync cursors, ordinary event listeners, fresh verification events, and to-device processing while preventing cached verification requests from restarting after a clean client shutdown. Version 44.0.0 still routes restored events into crypto, so the patch remains necessary.
+`matrix-js-sdk@45.4.0` has two temporary verification fixes. Classic sync passes
+the cache flag through client events so restoring room history does not
+[reopen completed verifications](https://github.com/matrix-org/matrix-js-sdk/issues/5769).
+The patch preserves sync cursors and fresh verification events. It also logs
+late in-room verification failures after shutdown.
 
-The same patch lets CLI commands exit with pending request timers and catches
-late in-room verification failures after shutdown. Matrix
-[fixed the timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697).
-That change covers only the first of these two cases.
+Matrix [fixed HTTP request timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697)
+in 45.3.0. The CLI exit check now exercises the published timer code.
 
-The published integrity is `sha512-5wjcYMIX1aqhJC9hSUGjfSW+7SWEaLC8NUaek0xH5KGXqAO11M4Z5Mk7Voodsk+16Jm9PYB8/wMtyqIKFm0VAQ==`; the patch SHA-256 is `823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48`.
+The published integrity is `sha512-gwOHtDC8jMfxj/aHxYXwMhEO8mY7gDsOYrQwf+z7872W6/rMwgHgvsNygA+oFqTkhrKe/8aJWJ49hshScht59w==`. The patch SHA-256 is
+`7b30810df74019ad08e43c914ce3afb8bb721a1a0854194e6b80e9d1e4d6bcaa`.
 
 Remove the Matrix patch, its registration and its exact-version guard only when
 the same unpatched release passes all three checks.
