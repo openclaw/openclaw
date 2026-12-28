@@ -44,4 +44,4 @@ imessage: suppressed stale inbound backlog account=<id> sent=<iso> recovery=<boo
 
 `channels.imessage.catchup.*` is deprecated. Existing configs with `catchup.enabled: true` still work and control the recovery window. `openclaw doctor --fix` removes disabled `catchup` blocks.
 
-If `catchup` is on and you update straight from a May 2026 version, the first start can handle already answered messages again, including any actions they triggered. This covers the last 30 minutes, or up to 12 hours if you raised `catchup.firstRunLookbackMinutes`. To avoid it, turn `catchup` off for the first start.
+If `catchup` is on and you update straight from a May 2026 version, the first start can handle already answered messages again, including any actions they triggered. This covers the last 30 minutes, or up to 12 hours if you raised both `catchup.firstRunLookbackMinutes` and `catchup.maxAgeMinutes`. To avoid it, turn `catchup` off for the first start.
