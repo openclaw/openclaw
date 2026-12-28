@@ -86,6 +86,34 @@ describe("resolveBlankModelsAuthListProvider", () => {
         "openclaw",
         "models",
         "auth",
+        "--agent",
+        "main",
+        "list",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "--agent",
+        "main",
+        "auth",
+        "list",
+        "--provider=",
+        "--json",
+      ],
+      json: true,
+    },
+    {
+      argv: [
+        "node",
+        "openclaw",
+        "models",
+        "auth",
         "list",
         "--agent",
         "--help",
@@ -154,6 +182,7 @@ describe("resolveBlankModelsAuthListProvider", () => {
     { argv: ["node", "openclaw", "models", "auth", "list", "--", "--provider="] },
     { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--status-json"] },
     { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--bogus-flag"] },
+    { argv: ["node", "openclaw", "models", "auth", "list", "--provider=", "--log-level=bogus"] },
     {
       argv: [
         "node",

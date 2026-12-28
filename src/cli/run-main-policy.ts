@@ -5,18 +5,21 @@ import {
   normalizeOptionalLowercaseString,
   normalizeOptionalString,
 } from "@openclaw/normalization-core/string-coerce";
-import { Command } from "commander";
+import { Command, InvalidArgumentError } from "commander";
 import { resolveStateDir } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
+  consumeKnownOptionToken,
+  consumeRootCommandOptionToken,
+  FLAG_TERMINATOR,
   getCommandPositionalsWithRootOptions,
-  getRootOptionAwareCommandPath,
 } from "../infra/cli-root-options.js";
 import { resolveGatewayDotEnvPath } from "../infra/dotenv-global-paths.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { resolveEffectiveHomeDir } from "../infra/home-dir.js";
 import { PROXY_ENV_KEYS as CLI_PROXY_ENV_KEYS } from "../infra/net/proxy-env.js";
 import { tryProcessCwd } from "../infra/safe-cwd.js";
+import { ALLOWED_LOG_LEVELS, tryParseLogLevel } from "../logging/levels.js";
 import type {
   resolveManifestCommandAliasOwner,
   resolveManifestCliCommandSurfaceOwner,
@@ -38,6 +41,7 @@ import {
   consumeGatewayFastPathRootOptionToken,
   consumeGatewayRunOptionToken,
 } from "./gateway-run-argv.js";
+import { MODELS_PARENT_BOOLEAN_FLAGS, MODELS_PARENT_VALUE_FLAGS } from "./parent-command-path.js";
 import { getCoreCliCommandDescriptors } from "./program/core-command-descriptors.js";
 import { getSubCliCommandMetadata } from "./program/subcli-command-metadata.js";
 import { normalizeRootNoColorArgvForProgram, resolveRootOptionRole } from "./run-main-options.js";
@@ -198,8 +202,6 @@ function createModelsAuthListAdmissionProgram(): {
   models: Command;
   list: Command;
 } {
-  // Mirrors the option scopes registered by configureProgramHelp and registerModelsCli.
-  // Admission runs before config/plugins load, so it cannot reuse buildProgram().
   const program = new Command();
   program
     .name("openclaw")
@@ -209,7 +211,13 @@ function createModelsAuthListAdmissionProgram(): {
     .option("--container <name>", "")
     .option("--dev", "", false)
     .option("--profile <name>", "")
-    .option("--log-level <level>", "")
+    .option("--log-level <level>", "", (value) => {
+      const parsed = tryParseLogLevel(value);
+      if (!parsed) {
+        throw new InvalidArgumentError(`Invalid --log-level (use ${ALLOWED_LOG_LEVELS.join("|")})`);
+      }
+      return parsed;
+    })
     .option("--no-color", "", false)
     .helpOption("-h, --help", "Display help for command");
   const models = program
@@ -227,10 +235,52 @@ function createModelsAuthListAdmissionProgram(): {
   return { program, models, list };
 }
 
+function getModelsAuthListCommandPath(args: readonly string[]): string[] {
+  const booleanFlags = new Set(MODELS_PARENT_BOOLEAN_FLAGS);
+  const valueFlags = new Set(MODELS_PARENT_VALUE_FLAGS);
+  const path: string[] = [];
+  let literal = false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === undefined) {
+      break;
+    }
+    if (!literal && arg === FLAG_TERMINATOR) {
+      if (path.length > 0) {
+        break;
+      }
+      literal = true;
+      continue;
+    }
+    const rootConsumed = literal ? 0 : consumeRootCommandOptionToken(args, index);
+    if (rootConsumed > 0) {
+      index += rootConsumed - 1;
+      continue;
+    }
+    if (!literal && arg.startsWith("-")) {
+      const consumed = consumeKnownOptionToken(
+        args,
+        index,
+        booleanFlags,
+        valueFlags,
+        "command-path",
+      );
+      if (consumed > 0) {
+        index += consumed - 1;
+      }
+      continue;
+    }
+    path.push(arg);
+    if (path.length === 3) {
+      break;
+    }
+  }
+  return path;
+}
+
 export function resolveBlankModelsAuthListProvider(argv: string[]): { json: boolean } | null {
   const rewritten = rewriteUpdateFlagArgv(argv);
-  const commandPath = getRootOptionAwareCommandPath(rewritten, 3);
-  if (commandPath.join("/") !== "models/auth/list") {
+  if (getModelsAuthListCommandPath(rewritten.slice(2)).join("/") !== "models/auth/list") {
     return null;
   }
   const { program, models, list } = createModelsAuthListAdmissionProgram();
