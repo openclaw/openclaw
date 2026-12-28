@@ -356,6 +356,7 @@ describe("runTui progressive non-blocking startup", () => {
     term.emitInput("\u0003");
     term.emitInput("\u0003");
     await runPromise;
+    expect(ensureTool.mock.calls[0]?.[1]?.aborted).toBe(true);
     expect(term.stopped).toBe(true);
   });
 

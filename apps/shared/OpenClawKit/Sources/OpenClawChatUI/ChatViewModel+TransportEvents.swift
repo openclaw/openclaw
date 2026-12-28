@@ -21,10 +21,18 @@ extension OpenClawChatViewModel {
         #endif
         self.handleSidebarEvent(evt)
         if case .sessionObserver = evt, self.sidebarData != nil { return nil }
-        if let change = evt.modelCatalogChange, change.retiresChoices {
-            ChatModelCatalogCache.retire(scope: self.modelCatalogCacheScope, agentID: change.agentID)
+        switch evt {
+        case .modelSelectionChanged, .modelCatalogRetired:
+            let id: String? = if case let .modelCatalogRetired(agentID) = evt { agentID } else { nil }
+            ChatModelCatalogCache.retire(in: self.modelCatalogCacheKey, agentID: id)
             let currentID = self.currentSessionSnapshot().deliveryAgentID
             guard evt.refreshesModelCatalog(forAgentID: currentID) else { return nil }
+            self.invalidateModelChoices(awaitingRefresh: !self.usesWebConversation)
+        case .chatMetadataChanged, .configChanged:
+            if evt.refreshesModelCatalog(forAgentID: self.currentSessionSnapshot().deliveryAgentID) {
+                self.supersedeModelCatalogRead()
+            }
+        default: break
         }
         if self.usesWebConversation {
             self.handleWebConversationEvent(evt)
@@ -39,15 +47,14 @@ extension OpenClawChatViewModel {
             guard !self.healthOK else { return nil }
             let context = self.currentSessionSnapshot()
             return Task { await self.pollHealthIfNeeded(force: false, sessionSnapshot: context) }
-        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired:
-            if evt.retiresModelCatalog {
-                self.invalidateModelChoices(awaitingRefresh: true)
-            }
+        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired, .configChanged:
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
+            self.knownSwarmSupport = nil
             let session = self.currentSessionSnapshot()
+            let requestID = self.nextModelCatalogRequestID
             let models = evt.refreshesModelCatalog(forAgentID: session.deliveryAgentID)
-                ? Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) } : nil
+                ? Task { [weak self] in await self?.fetchModels(session: session, requestID: requestID) } : nil
             let swarm = Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: session) }
             return Task { _ = await (models?.value, swarm.value) }
         case let .sessionsChanged(change):
@@ -107,6 +114,7 @@ extension OpenClawChatViewModel {
         #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
+        self.knownSwarmSupport = nil
         switch evt {
         case .routeChanged, .reconnected:
             #if os(iOS)

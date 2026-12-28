@@ -10,26 +10,21 @@ import Testing
 @MainActor
 struct QuickChatCatalogPublicationTests {
     @Test(arguments: [
-        ("config.changed", "{}", false, true),
-        ("chat.metadata.changed", "{}", false, false),
-        ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, true, true),
-        ("chat.metadata.changed", #"{"modelCatalogChanged":false,"authChanged":true}"#, false, true),
-        (
-            "chat.metadata.changed",
-            #"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#,
-            false, true),
-        (
-            "chat.metadata.changed",
-            #"{"agentId":"main","modelSelectionChanged":true,"modelCatalogChanged":true,"commandsChanged":false}"#,
-            false, true),
+        ("config.changed", false, false, false),
+        ("chat.metadata.changed", false, false, false),
+        ("chat.metadata.changed", true, true, false),
+        ("chat.metadata.changed", false, false, true),
+        ("chat.metadata.changed", true, false, false),
+        ("chat.metadata.changed", false, true, true),
     ])
     func `Gateway publications refresh the presentation without discarding a draft`(
         _ event: String,
-        payload: String,
-        restricted: Bool,
-        retiresChoices: Bool) async throws
+        modelSelectionChanged: Bool,
+        scoped: Bool,
+        authChanged: Bool) async throws
     {
-        let policy: OpenClawChatModelSelectionPolicy? = if restricted {
+        let retiresChoices = modelSelectionChanged
+        let policy: OpenClawChatModelSelectionPolicy? = if modelSelectionChanged, !scoped {
             try JSONDecoder().decode(
                 OpenClawChatModelSelectionPolicy.self,
                 from: Data(#"{"restricted":true,"defaultModel":null}"#.utf8))
@@ -37,7 +32,16 @@ struct QuickChatCatalogPublicationTests {
             nil
         }
         func publication(_ seq: Int) -> Data {
-            Data(
+            let payload = if scoped, authChanged {
+                #"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#
+            } else if scoped {
+                #"{"agentId":"main","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}"#
+            } else if authChanged {
+                #"{"modelCatalogChanged":false,"authChanged":true}"#
+            } else {
+                modelSelectionChanged ? #"{"modelSelectionChanged":true}"# : "{}"
+            }
+            return Data(
                 """
                 {"type":"event","event":"\(event)","payload":\(payload),"seq":\(seq)}
                 """.utf8)
@@ -47,6 +51,10 @@ struct QuickChatCatalogPublicationTests {
         let socket = try #require(session.latestTask())
         let publishedName = LockIsolated("Original choice")
         let fails = LockIsolated(false)
+        let postSettingsRead = AsyncTestGate()
+        var currentModel = authChanged ? nil : "fixture/choice"
+        var effort = "high"
+        var partial = scoped && authChanged
         var subscriptions = 0
         let model = QuickChatModel(
             sessionKeyProvider: { "agent:main:main" },
@@ -59,6 +67,11 @@ struct QuickChatCatalogPublicationTests {
             permissionStatusProvider: { _ in [:] },
             connectionGateProvider: { .available },
             modelControlsProvider: { _ in
+                if authChanged, currentModel != nil, effort == "high" {
+                    effort = "low"
+                    postSettingsRead.open()
+                    await AsyncTestGate().wait()
+                }
                 if fails.value { throw URLError(.cannotConnectToHost) }
                 return QuickChatModelControlSnapshot(
                     models: [.init(
@@ -66,16 +79,21 @@ struct QuickChatCatalogPublicationTests {
                         name: publishedName.value,
                         provider: "fixture",
                         contextWindow: nil)],
-                    currentModelSelectionID: "fixture/choice",
+                    currentModelSelectionID: currentModel,
                     currentThinkingLevel: nil,
-                    thinkingOptions: [],
+                    thinkingOptions: [.init(id: effort, label: effort)],
                     defaultProvider: "fixture",
-                    modelSelectionPolicy: policy)
+                    modelSelectionPolicy: policy,
+                    catalogRefreshFailed: partial && currentModel != nil)
             },
             modelCatalogEventsProvider: {
                 let events = await gateway.subscribe()
                 subscriptions += 1
                 return events
+            },
+            settingsPatchProvider: { _, settings in
+                currentModel = settings.model ?? nil
+                return nil
             })
         defer { model.endPresentation() }
         do {
@@ -85,7 +103,9 @@ struct QuickChatCatalogPublicationTests {
                 subscriptions == 1 && !model.isLoadingModelControls
             }
             model.text = "Unsent draft"
+            if authChanged { model.selectThinkingLevel("high") }
             model.selectModel("fixture/choice")
+            if authChanged { try await postSettingsRead.wait("post-settings catalog") }
             #expect(model.selectedModelSelectionID == "fixture/choice")
             print("Quick Chat catalog \(event): initial=\(model.modelChoices.map(\.name)), draft=\(model.text)")
 
@@ -98,11 +118,17 @@ struct QuickChatCatalogPublicationTests {
             print(
                 "Quick Chat catalog \(event): seq=1, published=\(model.modelChoices.map(\.name)), draft=\(model.text)")
 
+            #expect(model.selectedThinkingLevel == (partial ? "high" : nil))
+            #expect(model.canSend == !partial)
+            let priorStatus = model.modelControlStatusMessage
             fails.setValue(true)
             socket.emitReceiveSuccess(.data(publication(2)))
-            try await TestWait.observed("catalog refresh failure") { model.modelControlStatusMessage != nil }
+            try await TestWait.observed("catalog refresh failure") {
+                model.modelControlStatusMessage != nil && model.modelControlStatusMessage != priorStatus
+            }
             #expect(model.modelChoices.map(\.name) == (retiresChoices ? [] : ["Published choice"]))
             #expect(model.canSelectDefaultModel == !retiresChoices)
+            #expect(model.selectedThinkingLevel == (partial ? "high" : nil))
             #expect(model.currentSessionModelSelectionID == "fixture/choice")
             #expect(model.selectedModelSelectionID == (retiresChoices ? nil : "fixture/choice"))
             #expect(model.displayedModelSelectionID == (retiresChoices ? nil : "fixture/choice"))
@@ -110,6 +136,7 @@ struct QuickChatCatalogPublicationTests {
             print(
                 "Quick Chat catalog \(event): seq=2, failedRefresh=\(model.modelControlStatusMessage != nil), retained=\(model.modelChoices.map(\.name)), draft=\(model.text)")
 
+            partial = false
             fails.setValue(false)
             publishedName.setValue("Recovered choice")
             socket.emitReceiveSuccess(.data(publication(3)))
@@ -117,6 +144,8 @@ struct QuickChatCatalogPublicationTests {
                 model.modelChoices.first?.name == "Recovered choice"
             }
             #expect(model.modelControlStatusMessage == nil)
+            #expect(model.selectedThinkingLevel == nil)
+            #expect(model.canSend)
             print(
                 "Quick Chat catalog \(event): seq=3, recovered=\(model.modelChoices.map(\.name)), draft=\(model.text)")
 

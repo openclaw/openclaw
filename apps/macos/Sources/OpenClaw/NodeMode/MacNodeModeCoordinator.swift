@@ -150,6 +150,7 @@ final class MacNodeModeCoordinator: NSObject {
             session: session,
             runtime: MacNodeRuntime(
                 nodeHostWorker: nodeHostWorker,
+                windowObservationDirectory: WindowObservationArtifacts.processDirectory,
                 canvasSurfaceUrl: { await session.currentCanvasHostUrl() },
                 refreshCanvasSurfaceUrl: { observedURL in
                     await session.refreshCanvasHostUrl(replacing: observedURL)

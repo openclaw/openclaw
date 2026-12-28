@@ -330,7 +330,7 @@ public enum OpenClawChatGatewayPayloadCodec {
         // Both native Chat and Usage can keep their catalogs after a verbosity-only change.
         guard let paths = payload?.changedPaths, !paths.isEmpty,
               paths.allSatisfy({ $0 == "logging.level" || $0 == "logging.consoleLevel" })
-        else { return .modelSelectionChanged }
+        else { return .configChanged }
         return nil
     }
     #endif
@@ -347,14 +347,14 @@ public enum OpenClawChatGatewayPayloadCodec {
 
     private static func metadataChangeEvent(_ payload: MetadataChangedPayload?) -> OpenClawChatTransportEvent? {
         guard payload?.usageUpdatedAt == nil else { return nil }
-        if let payload, payload.modelSelectionChanged == true || payload.authChanged == true {
-            guard payload.modelSelectionChanged != true || payload.modelCatalogChanged == true,
-                  let agentID = ChatPayloadDecoding.trimmedNonEmptyString(payload.agentId)
+        if let payload, payload.modelSelectionChanged == true {
+            guard let agentID = ChatPayloadDecoding.trimmedNonEmptyString(payload.agentId)
             else { return .modelSelectionChanged }
+            guard payload.modelCatalogChanged == true else { return .chatMetadataChanged() }
             return .modelCatalogRetired(agentID: agentID.lowercased())
         }
         return .chatMetadataChanged(
-            modelCatalogChanged: payload?.modelCatalogChanged != false,
+            modelCatalogChanged: payload?.modelCatalogChanged != false || payload?.authChanged == true,
             agentID: payload?.agentId)
     }
 
@@ -415,7 +415,7 @@ public enum OpenClawChatGatewayPayloadCodec {
             #if os(iOS)
             return self.configChangeEvent(decode(ConfigChangedPayload.self))
             #else
-            return .modelSelectionChanged
+            return .configChanged
             #endif
         case .sessionsChanged:
             return decode(OpenClawChatSessionsChangedEvent.self).map(OpenClawChatTransportEvent.sessionsChanged)

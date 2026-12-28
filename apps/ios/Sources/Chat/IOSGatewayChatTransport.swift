@@ -1140,7 +1140,8 @@ OpenClawComposerReplacementTransport, ChatPRReaderTransport {
                     }
                     if let mapped = OpenClawChatGatewayPayloadCodec.event(from: evt) {
                         switch mapped {
-                        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired, .seqGap, .routeChanged:
+                        case .chatMetadataChanged, .modelSelectionChanged, .modelCatalogRetired, .configChanged,
+                             .seqGap, .routeChanged:
                             await self.sourceResourceLoader?.invalidate()
                         default:
                             break

@@ -5,6 +5,12 @@ import Testing
 @testable import OpenClawKit
 
 struct ChatGatewayEventSubscriptionTests {
+    static let catalogChanges: [(payload: String, retires: Bool)] = [
+        (#"{"agentId":" MAIN ","modelSelectionChanged":true,"modelCatalogChanged":true}"#, true),
+        (#"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#, false),
+        (#"{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}"#, false),
+    ]
+
     @Test
     func `chat admission preserves mapped events through an unrelated burst`() async throws {
         // Fixed wire fixtures cover the codec's public event contract, including
@@ -21,19 +27,7 @@ struct ChatGatewayEventSubscriptionTests {
                 """#,
                 "metadata:research:false"),
             ("chat.metadata.changed", #"{"modelSelectionChanged":true}"#, "modelSelection"),
-            (
-                "chat.metadata.changed",
-                #"{"agentId":" Research ","modelSelectionChanged":true,"modelCatalogChanged":true}"#,
-                "retired:research"),
-            (
-                "chat.metadata.changed",
-                #"{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"#,
-                "retired:main"),
-            (
-                "chat.metadata.changed",
-                #"{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}"#,
-                "retired:main"),
-            ("config.changed", "null", "modelSelection"),
+            ("config.changed", "null", "config"),
             ("users.prefs.changed", #"{"profileId":"me","keys":["ui.railShortcuts"]}"#, "personalPins"),
             ("users.prefs.changed", #"{"profileId":"me","keys":["ui.modelFavorites:main"]}"#, "modelFavorites"),
             (
@@ -203,7 +197,9 @@ struct ChatGatewayEventSubscriptionTests {
                 #"{"kind":"btw","runId":"run-2","sessionKey":"global","question":"why?","text":"Because.","ts":1}"#,
                 "side:run-2:Because."),
             ("question.resolved", #"{"id":"ask-1","status":"answered","answers":{"answers":{}}}"#, "resolved:ask-1"),
-        ]
+        ] + Self.catalogChanges.map {
+            ("chat.metadata.changed", $0.payload, $0.retires ? "retired:main" : "metadata:main:true")
+        }
         let gateway = GatewayNodeSession()
         let chat = await gateway.makeServerEventSubscription(
             matching: { OpenClawChatGatewayPayloadCodec.acceptsEvent($0) })
@@ -270,6 +266,7 @@ struct ChatGatewayEventSubscriptionTests {
         case let .chatMetadataChanged(catalog, agent): "metadata:\(agent ?? ""):\(catalog)"
         case .personalPinsChanged: "personalPins"
         case .modelFavoritesChanged: "modelFavorites"
+        case .configChanged: "config"
         case .modelSelectionChanged: "modelSelection"
         case let .modelCatalogRetired(agentID): "retired:\(agentID)"
         case let .sessionsChanged(change):

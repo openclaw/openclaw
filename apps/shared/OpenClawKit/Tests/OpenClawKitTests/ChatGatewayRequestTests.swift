@@ -1232,12 +1232,14 @@ struct ChatGatewayPayloadCodecTests {
         }
 
         for eventName in ["chat.metadata.changed", "config.changed"] {
-            guard case .modelSelectionChanged = OpenClawChatGatewayPayloadCodec.event(from: EventFrame(
+            let event = OpenClawChatGatewayPayloadCodec.event(from: EventFrame(
                 type: "event",
                 event: eventName,
                 payload: eventName == "chat.metadata.changed" ? AnyCodable(["modelSelectionChanged": true]) : nil))
-            else {
-                Issue.record("expected modelSelectionChanged for \(eventName)")
+            switch (eventName, event) {
+            case ("config.changed", .configChanged?), ("chat.metadata.changed", .modelSelectionChanged?): break
+            default:
+                Issue.record("unexpected model refresh for \(eventName)")
                 return
             }
         }

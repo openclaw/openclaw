@@ -1823,7 +1823,17 @@ class NodeRuntime internal constructor(
     appearancePreferenceRefreshGuard.invalidate()
     _gatewayAgents.value = emptyList()
     resetLegacyMetadataRefresh()
-    clearModelCatalogs()
+    modelCatalogRefreshGuard.invalidate()
+    modelCatalogRefresh = null
+    modelCatalogNeedsStatusRefresh = false
+    _modelCatalog.value = emptyList()
+    providerModelCatalogRefreshGuard.invalidate()
+    providerModelCatalogRefresh = null
+    providerModelCatalogNeedsStatusRefresh = true
+    _providerModelCatalog.value = emptyList()
+    _providerModelCatalogRefreshing.value = false
+    _providerModelCatalogErrorText.value = null
+    _modelAuthProviders.value = emptyList()
     talkSetupRefreshGuard.invalidate()
     _talkSetupReadiness.value = GatewayTalkSetupReadiness.unverified()
     voiceWakeWordsSaveSeq.incrementAndGet()
@@ -2424,32 +2434,22 @@ class NodeRuntime internal constructor(
       autoLabel = buildAndroidAppSessionLabel(prefs.displayName.value, identityStore.loadOrCreate().deviceId),
     )
 
-  private fun modelCatalogAgentId(): String? {
-    val selected = selectedChatAgentId
-    if (selected != null || gatewayAdvertisesCapability("session-scoped-model-catalog") != true) return selected
-    return resolveAgentIdFromMainSessionKey(_mainSessionKey.value)
-  }
-
-  private fun clearModelCatalogs() {
-    modelCatalogRefreshGuard.invalidate()
-    modelCatalogRefresh = null
-    modelCatalogNeedsStatusRefresh = false
-    _modelCatalog.value = emptyList()
-    providerModelCatalogRefreshGuard.invalidate()
-    providerModelCatalogRefresh = null
-    providerModelCatalogNeedsStatusRefresh = true
-    _providerModelCatalog.value = emptyList()
-    _providerModelCatalogRefreshing.value = false
-    _providerModelCatalogErrorText.value = null
-    _modelAuthProviders.value = emptyList()
-  }
-
   private fun updateMainSessionKey(sessionKey: String): Boolean =
     synchronized(gatewayDataScopeLock) {
       if (_mainSessionKey.value == sessionKey) return@synchronized false
       // Retire reads before publishing an agent change, including a switch back to the same agent.
       resetLegacyMetadataRefresh()
-      clearModelCatalogs()
+      modelCatalogRefreshGuard.invalidate()
+      modelCatalogRefresh = null
+      modelCatalogNeedsStatusRefresh = false
+      providerModelCatalogRefreshGuard.invalidate()
+      providerModelCatalogRefresh = null
+      providerModelCatalogNeedsStatusRefresh = true
+      _modelCatalog.value = emptyList()
+      _providerModelCatalog.value = emptyList()
+      _modelAuthProviders.value = emptyList()
+      _providerModelCatalogRefreshing.value = false
+      _providerModelCatalogErrorText.value = null
       _mainSessionKey.value = sessionKey
       if (operatorConnected) {
         refreshModelCatalog()
@@ -6163,13 +6163,8 @@ class NodeRuntime internal constructor(
     }
     if (operatorConnected && (event == "config.changed" || event == "chat.metadata.changed")) {
       val change = if (event == "chat.metadata.changed") parseJsonParamsObject(payloadJson) else null
-      val retiresCatalog = change.retiresModelCatalog()
-      val affectsSelectedAgent =
-        synchronized(gatewayDataScopeLock) {
-          val affects = change.chatMetadataAffectsAgent(modelCatalogAgentId())
-          if (affects && retiresCatalog) clearModelCatalogs()
-          affects
-        }
+      val changedAgentId = change.nonBlankString("agentId")
+      val affectsSelectedAgent = changedAgentId == null || selectedChatAgentId == null || changedAgentId.equals(selectedChatAgentId, ignoreCase = true)
       val legacyHint =
         event == "chat.metadata.changed" &&
           change?.keys.orEmpty().none {
@@ -6183,8 +6178,8 @@ class NodeRuntime internal constructor(
       }
       // Usage publications do not change catalogs; retain auth and selection invalidation.
       if (
-        affectsSelectedAgent &&
-        (retiresCatalog || change?.get("modelCatalogChanged") != JsonPrimitive(false))
+        change.boolean("modelSelectionChanged") ||
+        (affectsSelectedAgent && (change?.get("modelCatalogChanged") != JsonPrimitive(false) || change.boolean("authChanged")))
       ) {
         refreshModelCatalog()
         refreshProviderModels()
@@ -7385,7 +7380,7 @@ class NodeRuntime internal constructor(
     val attempt =
       synchronized(gatewayDataScopeLock) {
         gatewayScope = captureGatewayDataScope() ?: return
-        agentId = modelCatalogAgentId()
+        agentId = selectedChatAgentId
         if (legacyHint && modelCatalogRefresh != null) {
           legacyMetadataRefreshPending = true
           return
@@ -7439,7 +7434,7 @@ class NodeRuntime internal constructor(
     val attempt =
       synchronized(gatewayDataScopeLock) {
         gatewayScope = captureGatewayDataScope() ?: return
-        agentId = modelCatalogAgentId()
+        agentId = selectedChatAgentId
         if (legacyHint && providerModelCatalogRefresh != null) {
           legacyMetadataRefreshPending = true
           return

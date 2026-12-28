@@ -191,7 +191,7 @@ extension ChatSessionSidebar {
         for await event in self.viewModel.transport.events() {
             switch event {
             case .health(true) where !loaded, .personalPinsChanged, .modelSelectionChanged, .reconnected, .routeChanged,
-                 .seqGap:
+                 .seqGap, .configChanged:
                 let scope = self.batch.scope
                 do {
                     guard let connection = self.menuActions.connection else { return }

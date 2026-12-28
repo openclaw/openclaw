@@ -626,21 +626,23 @@ struct ChatMarkdownListView: View {
                         .gridColumnAlignment(.trailing)
                         .padding(.top, 1)
 
-                    VStack(alignment: .leading, spacing: 7 * self.typography.bodyScale) {
-                        if self.list.items[index].content.isEmpty {
-                            Text(verbatim: " ")
-                                .font(self.typography.proseFont)
-                        } else {
-                            ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
-                                self.content(self.list.items[index].content[contentIndex])
-                                    .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
+                    ChatEdgeAlignedLayout {
+                        VStack(alignment: .leading, spacing: 7 * self.typography.bodyScale) {
+                            if self.list.items[index].content.isEmpty {
+                                Text(verbatim: " ")
+                                    .font(self.typography.proseFont)
+                            } else {
+                                ForEach(self.list.items[index].content.indices, id: \.self) { contentIndex in
+                                    self.content(self.list.items[index].content[contentIndex])
+                                        .chatCodeOffset(codeOffsets.isEmpty ? 0 : codeOffsets[index][contentIndex])
+                                }
                             }
                         }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        // Grid cells otherwise accept compressed row proposals and ellipsize
+                        // wrapped text. Preserve the item's ideal height while still wrapping.
+                        .fixedSize(horizontal: false, vertical: true)
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    // Grid cells otherwise accept compressed row proposals and ellipsize
-                    // wrapped text. Preserve the item's ideal height while still wrapping.
-                    .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }

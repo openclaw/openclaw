@@ -25,7 +25,7 @@ struct RootEventSubscriptionTests {
             let frame = try JSONDecoder().decode(EventFrame.self, from: Data(json.utf8))
             let event = OpenClawChatGatewayPayloadCodec.event(from: frame)
             if shouldRefresh {
-                guard case .modelSelectionChanged = event else {
+                guard case .configChanged = event else {
                     Issue.record("Expected model refresh for \(payload)")
                     continue
                 }

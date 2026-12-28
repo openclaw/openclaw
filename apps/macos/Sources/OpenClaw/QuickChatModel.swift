@@ -239,6 +239,7 @@ final class QuickChatModel {
     private(set) var thinkingOptions: [OpenClawChatThinkingLevelOption] = []
     private(set) var speed = OpenClawChatFastModeProfile.resolve(session: nil, model: nil)
     private var requestedModelSelectionID: String?
+    @ObservationIgnored private var needsThinkingValidation = false
 
     private(set) var selectedModelSelectionID: String? {
         get {
@@ -905,6 +906,7 @@ final class QuickChatModel {
         let previousTarget = self.routingTarget
         self.setRoutingTarget(target)
         if previousTarget != target {
+            self.needsThinkingValidation = false
             self.invalidateModelChoices()
             // Explicit overrides survive target changes, but the target's underlying
             // session state must be read again before the compact control claims a value.
@@ -1186,6 +1188,7 @@ extension QuickChatModel {
         let normalized = level?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let selection = normalized?.isEmpty == false ? normalized : nil
         guard selection != self.selectedThinkingLevel else { return }
+        self.needsThinkingValidation = false
         self.selectedThinkingLevel = selection
         self.modelControlStatusMessage = nil
         self.retryIdentities[self.retryAddress] = nil
@@ -1308,8 +1311,9 @@ extension QuickChatModel {
                   metadata.refreshesModelCatalog(
                       forAgentID: target.agentID ?? OpenClawChatSessionKey.agentID(from: target.sessionKey))
             else { return }
-            if metadata.retiresModelCatalog {
-                self.invalidateModelChoices()
+            switch metadata {
+            case .modelSelectionChanged, .modelCatalogRetired: self.invalidateModelChoices()
+            default: self.cancelModelControlRefresh()
             }
         case .snapshot, .seqGap:
             self.invalidateModelChoices()
@@ -1332,6 +1336,7 @@ extension QuickChatModel {
 
     private func refreshModelControls(for target: OpenClawChatSessionTarget, afterSettingsChange: Bool = false) {
         guard self.isPresentationActive else { return }
+        if afterSettingsChange { self.needsThinkingValidation = self.selectedThinkingLevel != nil }
         self.modelControlsTask?.cancel()
         self.modelControlsTask = Task { [weak self] in
             guard let self else { return }
@@ -1351,7 +1356,8 @@ extension QuickChatModel {
                 self.thinkingOptions = snapshot.thinkingOptions
                 self.modelDefaultProvider = snapshot.defaultProvider
                 self.speed = snapshot.speed
-                if afterSettingsChange, !snapshot.catalogRefreshFailed, !self.thinkingOptions.isEmpty {
+                if self.needsThinkingValidation, !snapshot.catalogRefreshFailed, !self.thinkingOptions.isEmpty {
+                    self.needsThinkingValidation = false
                     self.selectThinkingLevel(QuickChatModelControlLogic.validatedThinkingSelection(
                         self.selectedThinkingLevel, options: self.thinkingOptions))
                 }

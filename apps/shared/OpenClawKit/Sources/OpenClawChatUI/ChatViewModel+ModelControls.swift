@@ -24,14 +24,18 @@ extension OpenClawChatViewModel {
         return "Default: \(defaultModelID)"
     }
 
+    func supersedeModelCatalogRead() {
+        self.nextModelCatalogRequestID &+= 1
+        self.presentationModelCatalogRequest?.task.cancel()
+        self.presentationModelCatalogRequest = nil
+    }
+
     func invalidateModelChoices(awaitingRefresh: Bool = false) {
         #if os(iOS)
         self.refreshingConfirmedModel = false
         self.isAwaitingModelCatalog = awaitingRefresh
         #endif
-        self.nextModelCatalogRequestID &+= 1
-        self.presentationModelCatalogRequest?.task.cancel()
-        self.presentationModelCatalogRequest = nil
+        self.supersedeModelCatalogRead()
         self.modelCatalogInvalidated = true
         self.hasReceivedModelCatalog = false
         self.modelChoices = []
@@ -100,7 +104,8 @@ extension OpenClawChatViewModel {
             requestID: self.nextModelCatalogRequestID)
     }
 
-    private func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+    func fetchModels(session: SessionSnapshot, requestID: UInt64) async {
+        guard requestID == self.nextModelCatalogRequestID, self.isCurrentSession(session) else { return }
         #if os(iOS)
         if self.isLoading, !self.refreshingConfirmedModel, self.isWaitingForComposerModelName,
            requestID == self.nextModelCatalogRequestID

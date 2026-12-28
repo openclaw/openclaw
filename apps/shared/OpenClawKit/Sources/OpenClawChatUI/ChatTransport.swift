@@ -22,6 +22,7 @@ public enum OpenClawChatTransportEvent: Sendable {
     case modelFavoritesChanged
     case modelSelectionChanged
     case modelCatalogRetired(agentID: String)
+    case configChanged
     case sessionsChanged(OpenClawChatSessionsChangedEvent)
     case sessionObserver(SessionObserverDigest)
     case chat(OpenClawChatEventPayload)
@@ -42,22 +43,17 @@ public enum OpenClawChatTransportEvent: Sendable {
     case reconnected
     case seqGap
 
-    var modelCatalogChange: (agentID: String?, retiresChoices: Bool)? {
-        switch self {
-        case let .chatMetadataChanged(true, agentID): (agentID, false)
-        case .modelSelectionChanged: (nil, true)
-        case let .modelCatalogRetired(agentID): (agentID, true)
-        default: nil
-        }
-    }
-
-    public var retiresModelCatalog: Bool { self.modelCatalogChange?.retiresChoices == true }
-
     public func refreshesModelCatalog(forAgentID agentID: String?) -> Bool {
-        guard let change = self.modelCatalogChange else { return false }
-        guard let changedAgentID = ChatPayloadDecoding.trimmedNonEmptyString(change.agentID),
-              let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID) else { return true }
-        return changedAgentID.lowercased() == agentID.lowercased()
+        switch self {
+        case let .chatMetadataChanged(true, changedAgentID?), let .modelCatalogRetired(changedAgentID):
+            guard let changedAgentID = ChatPayloadDecoding.trimmedNonEmptyString(changedAgentID),
+                  let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID) else { return true }
+            return changedAgentID.lowercased() == agentID.lowercased()
+        case .chatMetadataChanged(true, nil), .modelSelectionChanged, .configChanged:
+            return true
+        default:
+            return false
+        }
     }
 }
 

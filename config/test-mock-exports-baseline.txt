@@ -4033,7 +4033,6 @@
 ["src/gateway/server-methods/config.read-recovery.test.ts","../../secrets/runtime.js","1c09eedf0857cceb6f2872fe624802144b9e1e6781456cda572b5d214697cf2c",1]
 ["src/gateway/server-methods/config.read-recovery.test.ts","../config-get-response.js","2678396cf16310e710af395279132cfcaaf36d4d8462ccc09e8acf2189231e51",1]
 ["src/gateway/server-methods/config.shared-auth.test.ts","../../infra/restart.js","e9b6d23cdbb37662db3306addc0511115b964d7efca536883f85314e277a7afc",1]
-["src/gateway/server-methods/config.shared-auth.test.ts","../../secrets/runtime-state.js","b5f4526e27841611a757ec2d4aeff426969f95af5e0fd2ff3838c0720dbe1ca0",1]
 ["src/gateway/server-methods/config.shared-auth.test.ts","../../secrets/runtime.js","5a54769ef17be4ef9b34f3e62e85d9b4fab72faf8faebfeb4de15bf975f2bab0",1]
 ["src/gateway/server-methods/config.test.ts","../../secrets/runtime.js","1c16b62f5dd4d5caae7d5b38ff52328913497e60b6de5904415753d5aa5f21f5",1]
 ["src/gateway/server-methods/conversations.test.ts","../../sessions/conversation-turns.js","b479b8b4057121fe8cd5315f4b76f8ab2932c80052718f1593921ff63b63fa95",1]

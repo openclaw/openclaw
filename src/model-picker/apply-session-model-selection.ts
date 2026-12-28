@@ -12,6 +12,7 @@ import {
   createModelVisibilityPolicy,
   type ModelVisibilityPolicy,
 } from "../agents/model-visibility-policy.js";
+import { resolveAgentHarnessOperatorPolicyError } from "../agents/operator-access-program.js";
 import { resolveOperatorModelDefault } from "../agents/operator-model-policy.js";
 import { resolveSessionModelRef } from "../agents/session-model-ref.js";
 import {
@@ -239,12 +240,15 @@ export async function applySessionModelSelectionInternal(
         params.storePath,
       )
     : undefined;
+  await using catalogResources =
+    source === "command" && request.profileOverride ? new AsyncDisposableStack() : undefined;
   const prepared = await prepareModelSelectionRuntime({
     cfg: params.cfg,
     agentId: params.agentId,
     workspaceDir: startingEntry.spawnedWorkspaceDir,
     sessionEntry: startingEntry,
     profileOverride: request.profileOverride,
+    profileSelection: catalogResources && { accountOnly: false, catalogResources },
     provider: request.provider,
     previousProvider: startingEntry.agentRuntimeOverride
       ? (resolveSessionModelRef(params.cfg, startingEntry, params.agentId)?.provider ??
@@ -272,6 +276,7 @@ export async function applySessionModelSelectionInternal(
   const validateSelection = () =>
     validateOperatorSelection() ??
     params.validateAuthProfileSelection?.() ??
+    resolveAgentHarnessOperatorPolicyError(prepared.harness, operatorAuthority) ??
     prepared.validateRuntimeSelection?.();
   const authProfileError = validateSelection();
   if (authProfileError) {
