@@ -104,9 +104,9 @@ export function grantTurnAudio(
   }
 }
 
-/** Running turns take steered input as text, so a recording without a transcript cannot join one. */
+/** Text-only steering cannot carry this turn's recording, even alongside a transcript. */
 export function turnAudioNeedsOwnExecution(recorder: UserTurnTranscriptRecorder): boolean {
-  return Boolean(grants.get(recorder)?.transcribe.length);
+  return grants.has(recorder);
 }
 
 /** What an attempt gets: originals only on the same reply model and account. */

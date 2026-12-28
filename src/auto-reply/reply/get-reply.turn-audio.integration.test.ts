@@ -368,6 +368,15 @@ describe("channel voice notes from the reply entry to the provider request", () 
     },
   );
 
+  it("keeps the recording when transcription fails and a dual-input turn becomes busy", async () => {
+    const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], {
+      busy: "steer",
+      mode: "with-transcript",
+      script: "exit 1",
+    });
+    expect(originals(voice!)).toEqual([original(0)]);
+  });
+
   it("transcribes as usual when a channel model override could move the turn", async () => {
     const [voice] = await converse(note.slice(0, 1), { channelModel: true });
     expect(voice).toContain("spoken words");

@@ -43,16 +43,13 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
 
 With `"original"`, OpenClaw skips automatic transcription for an eligible turn. Spoken commands and transcript echo do not work on that turn, and later turns have neither the recording nor its text.
 
-`"original"` keeps the usual transcript and sends no recording when:
-
-- The channel already transcribed the note, for example to detect a mention in a group.
+For `"original"`, set `agentRuntime.id` to `"openclaw"` as shown above. If the runtime cannot be confirmed before transcription, OpenClaw keeps the normal transcription path. If the channel already transcribed the note, the reply model receives only that text. For example, Telegram can transcribe an uncaptioned private voice note before selecting the reply model.
 
 It also transcribes as usual when the session is busy, has a model or runtime override, `channels.modelByChannel` is set, the message contains a `/` command, a clip is over the size limit, or the model or a fallback does not use the `openclaw` runtime. If that transcription yields no text, the recording can still be sent.
 
-If the session becomes busy only after transcription was skipped, the note is not steered into the running turn. It waits for its own turn and keeps the recording.
-
 In both modes:
 
+- A note carrying original audio waits for its own turn instead of joining an active turn as text.
 - Only your model config grants it. Catalog or plugin model metadata does not.
 - Only the turn that carried the voice note sends it. Later turns do not send it again.
 - Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
