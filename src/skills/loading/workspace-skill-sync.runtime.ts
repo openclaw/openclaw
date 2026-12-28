@@ -574,6 +574,14 @@ export async function syncWorkspaceSkills(params: {
         const revision = prepareSkillBundle(files).revision;
         runtimeFiles.set(plan.identity, files);
         const destination = `${path.basename(plan.destinationPath)}-${revision}`;
+        for (const retirement of legacyRetirements) {
+          if (
+            retirement.identity === plan.identity &&
+            retirement.contextKey === params.sandboxRuntime.contextKey
+          ) {
+            retirement.replacement = destination;
+          }
+        }
         const previousDestination = manifest?.destinations[plan.identity];
         if (
           typeof previousDestination === "string" &&
