@@ -125,6 +125,7 @@ it("retains accepted background artifacts across bounded placement and compactio
     const resultId = await manager.appendMessageAsync(pending);
     assert(resultId);
     const signed = makeAgentAssistantMessage({
+      timestamp: 1,
       content: [{ type: "text", text: "Provider output" }],
     });
     const afterEntryId = await manager.appendMessageAsync(signed);
@@ -183,6 +184,12 @@ it("retains accepted background artifacts across bounded placement and compactio
     ]) {
       expect((await read()).buildSessionContext().messages).toEqual([placed, next]);
     }
+    await manager.appendCustomEntryAsync("recovery-checkpoint", {});
+    const shortened = readSessionTranscriptModelContext(scope, undefined, {
+      ...tail,
+      startAtSecondNewest: { idPrefix: "", recordedBy: Date.now() },
+    });
+    expect(shortened.historyTail?.contextStartTimestamp).toBe(placed.timestamp);
     await manager.appendCompactionAsync("Earlier conversation", marker, 100);
     const compacted = (await SessionManager.openModelContextAsync(scope)).buildSessionContext()
       .messages;

@@ -6,7 +6,6 @@ import {
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
-import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
@@ -192,27 +191,61 @@ export function readHistoryTailStart(
       .where("active.session_id", "=", resolved.sessionId)
       .where("active.event_seq", "<=", lastSeq)
       .select(["active.active_position", "active.event_seq"]);
-    const identity = db
-      .selectFrom("transcript_event_identities")
-      .select(["session_id", "seq", "event_type"])
-      .modifyEnd(engineIndexHint(database.db, "idx_agent_transcript_event_identity_sequence"))
-      .as("identity");
+    const requestsFor = (sequences: number[]) => {
+      const rows = new Map<number, ModelContextNavigationRow>();
+      for (const batch of chunkItems(
+        sequences.filter((seq) => !navigation.has(seq)),
+        MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
+      )) {
+        for (const row of readRows(-1, lastSeq, batch)) {
+          rows.set(row.entry.seq, row);
+        }
+      }
+      const lookup = (seq: number) => navigation.get(seq) ?? rows.get(seq);
+      const entries = sequences.map((seq) => lookup(seq)!.entry);
+      const sources: ContextEntry[] = [];
+      for (const entry of entries) {
+        for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
+          if (entries.some((candidate) => candidate.id === id)) {
+            continue;
+          }
+          const source = executeSqliteQueryTakeFirstSync(
+            database.db,
+            selectActiveTranscriptIdentityRows(database)
+              .select("identity.seq")
+              .where("identity.session_id", "=", resolved.sessionId)
+              .where("identity.event_id", "=", id)
+              .where("identity.seq", "<", entry.seq),
+          );
+          if (source) {
+            const [row] = readRows(source.seq - 1, source.seq);
+            if (row) {
+              rows.set(source.seq, row);
+              sources.push(row.entry);
+            }
+          }
+        }
+      }
+      return collectSessionModelContextRequests([...sources, ...entries]).map((request) => ({
+        request,
+        row: lookup(request.entry.seq)!,
+      }));
+    };
     const candidates = active
-      .crossJoin(identity)
-      .whereRef("identity.session_id", "=", "active.session_id")
-      .whereRef("identity.seq", "=", "active.event_seq")
       .where("active.active_position", ">", reset?.boundaryActivePosition ?? -1)
-      .where("active.context_eligible", "=", 1)
-      .where("identity.event_type", "in", ["message", "custom_message", "branch_summary"])
       .orderBy("active.active_position", "desc");
-    const page = (before: number, count: number) =>
-      Array.from(
+    const readPage = (before: number) => {
+      const recent = Array.from(
         iterateSqliteQuerySync(
           database.db,
-          candidates.where("active.active_position", "<", before).limit(count),
+          candidates.where("active.active_position", "<", before).limit(MODEL_CONTEXT_PAGE_SIZE),
         ),
       );
-    const recent = page(projection.state.activeEventCount, limits.maxEvents + 1);
+      return {
+        nextBefore: recent.at(-1)?.active_position ?? 0,
+        batch: requestsFor(recent.toReversed().map((row) => row.event_seq)),
+      };
+    };
     const kept = reset
       ? iterateSqliteQuerySync(
           database.db,
@@ -226,35 +259,30 @@ export function readHistoryTailStart(
             .orderBy("active.active_position", "asc"),
         )
       : [];
-    const sequences = [...kept, ...recent.toReversed()].map((row) => row.event_seq);
-    for (const batch of chunkItems(
-      sequences.filter((seq) => !navigation.has(seq)),
-      MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
-    )) {
-      for (const row of readRows(-1, lastSeq, batch)) {
-        navigation.set(row.entry.seq, row);
+    const requests: ModelContextRequest[] = [];
+    const appendNewestFirst = (batch: ReturnType<typeof requestsFor>) => {
+      for (const { request, row } of batch.toReversed()) {
+        navigation.set(request.entry.seq, row);
+        requests.push(request);
       }
+    };
+    let before = projection.state.activeEventCount;
+    while (before > 0 && requests.length <= limits.maxEvents) {
+      const page = readPage(before);
+      appendNewestFirst(page.batch);
+      before = page.nextBefore;
     }
-    const requests = collectSessionModelContextRequests(
-      sequences.map((seq) => navigation.get(seq)!.entry),
-    );
-    const selected = selectBoundedModelRequests(requests, readSizes, limits, {
+    appendNewestFirst(requestsFor(Array.from(kept, (row) => row.event_seq)));
+    const selected = selectBoundedModelRequests(requests.toReversed(), readSizes, limits, {
       get bytes() {
-        if (recent.length <= limits.maxEvents) {
-          return 0;
-        }
         let bytes = 0;
-        let older = recent;
-        do {
-          older = page(older.at(-1)!.active_position, MODEL_CONTEXT_PAGE_SIZE);
-          const ids = older.map((row) => row.event_seq);
-          for (const row of readRows(-1, lastSeq, ids)) {
-            const [request] = collectSessionModelContextRequests([row.entry]);
-            if (request) {
-              bytes += request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
-            }
+        while (before > 0) {
+          const page = readPage(before);
+          for (const { request, row } of page.batch) {
+            bytes += request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
           }
-        } while (older.length === MODEL_CONTEXT_PAGE_SIZE);
+          before = page.nextBefore;
+        }
         return bytes;
       },
     });
