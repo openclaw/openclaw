@@ -23,7 +23,7 @@ import {
   appendSupervisorCapturedOutput,
   DEFAULT_MAX_CAPTURED_OUTPUT_CHARS,
 } from "./supervisor-captured-output.js";
-import { waitForExecRootCompletion } from "./supervisor-completion.js";
+import { createExecRootCompletion } from "./supervisor-completion.js";
 import {
   recordScopeCleanupFailure,
   releaseRuns,
@@ -302,7 +302,9 @@ export function createProcessSupervisor(): ProcessSupervisor & {
     };
     const overallDeadline = createDeadline("overall-timeout", input.timeoutMs);
     const outputDeadline = createDeadline("no-output-timeout", input.noOutputTimeoutMs);
+    const rootCompletion = createExecRootCompletion(input, () => forcedReason !== null);
     const touchOutput = () => {
+      rootCompletion.onOutput();
       lastOutputAtMs = Date.now();
       outputDeadline.reset();
     };
@@ -578,7 +580,7 @@ export function createProcessSupervisor(): ProcessSupervisor & {
       }
 
       const waitPromise = (async (): Promise<RunExit> => {
-        const result = await waitForExecRootCompletion(input, adapter, () => forcedReason !== null);
+        const result = await rootCompletion.wait(adapter);
         const terminalReason = forcedReason;
         settleResult(adapter);
 
