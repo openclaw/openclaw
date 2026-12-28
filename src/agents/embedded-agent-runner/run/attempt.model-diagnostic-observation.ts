@@ -618,6 +618,7 @@ export function createModelObserver(params: {
         const id = state.retainedTools.get(index);
         return id !== undefined && request.allowsToolTiming?.(index, id) !== false;
       };
+      let selectedToolAt: number | undefined;
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
         const confirmed = typeof acceptance === "number" || acceptance.confirmed;
         if (!eligible(candidate.contentIndex) || confirmed === false || (settled && !confirmed)) {
@@ -625,12 +626,12 @@ export function createModelObserver(params: {
         }
         if (!settled && typeof acceptance !== "number") {
           interruptedOutput = Math.min(interruptedOutput ?? candidate.elapsed, candidate.elapsed);
-        } else {
+        } else if (selectedToolAt === undefined || candidate.elapsed < selectedToolAt) {
+          selectedToolAt = candidate.elapsed;
           snapshotsAtFirstLive = candidate.snapshotsSeen;
           timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
           timeToFirstTokenUpperBoundMs = candidate.buffered ? candidate.elapsed : undefined;
         }
-        break;
       }
       const snapshot =
         settled && request.retainedTextEndAt !== undefined

@@ -398,9 +398,33 @@ type ToolPreview = {
   raw: string;
   prefix: string;
   fragment: boolean;
-  firstValue?: string | null;
+  fragments?: { end: number; decision: { confirmed?: boolean } }[];
   decision: { confirmed?: boolean };
 };
+
+function retainedValueFragment(preview: ToolPreview, text: string) {
+  const fragments = preview.fragments;
+  if (!fragments || !text.startsWith(preview.prefix)) {
+    return undefined;
+  }
+  const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
+  for (const token of text.matchAll(tokens)) {
+    if (token[1]) {
+      continue;
+    }
+    const quote = token[0].startsWith('"') ? 1 : 0;
+    const start = Math.max(preview.prefix.length, token.index + quote);
+    if (start >= token.index + token[0].length - quote) {
+      continue;
+    }
+    const part = fragments.find((fragment) => fragment.end > start);
+    if (part && text.startsWith((preview.prefix + preview.raw).slice(0, part.end))) {
+      return part.decision;
+    }
+    return undefined;
+  }
+  return undefined;
+}
 
 function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
   if (!tool || tool.id !== preview.id || tool.name !== preview.name || !preview.raw.trim()) {
@@ -413,17 +437,19 @@ function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
     const encoded = JSON.stringify(tool.arguments);
     const signature = tool.argumentsSignature;
     const value = preview.prefix + preview.raw;
-    const retained = (text: string) =>
-      text.startsWith(value) || (preview.firstValue != null && text.startsWith(preview.firstValue));
-    if (retained(encoded)) {
+    const raw =
+      signature?.value === encoded &&
+      stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
+        ? signature.raw
+        : undefined;
+    if (encoded.startsWith(value) || raw?.startsWith(value)) {
       return true;
     }
-    if (
-      signature?.value === encoded &&
-      retained(signature.raw) &&
-      stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
-    ) {
-      return true;
+    const part =
+      retainedValueFragment(preview, encoded) ?? (raw && retainedValueFragment(preview, raw));
+    if (part) {
+      part.confirmed = true;
+      return part === preview.decision;
     }
     const original: unknown = JSON.parse(value);
     return stableStringify(original) === stableStringify(tool.arguments);
@@ -447,7 +473,11 @@ export class AssistantMessageEventStream
     ) {
       return undefined;
     }
-    if (event.type === "toolcall_end" && !this.pendingTools?.has(event.contentIndex)) {
+    if (
+      event.type === "toolcall_end" &&
+      !this.pendingTools?.has(event.contentIndex) &&
+      assistantEventTimes.get(event)?.snapshotAt === undefined
+    ) {
       return undefined;
     }
     const block =
@@ -488,19 +518,21 @@ export class AssistantMessageEventStream
       pending[key] = preview;
     }
     if (event.type === "toolcall_delta") {
-      if (preview.firstValue === undefined && event.delta.trim()) {
-        const first = preview.prefix + preview.raw + event.delta;
-        preview.firstValue = /[:[]\s*(?:"[^"]|[-0-9ftn])/u.test(first) ? first : null;
-      }
       preview.raw += event.delta;
-    } else {
-      try {
-        const fragment = event.type === "toolcall_start" ? block.partialJson : undefined;
-        preview.fragment = Boolean(fragment);
-        preview.raw = fragment || stableStringify(block.arguments);
-      } catch {
-        preview.decision.confirmed = false;
+      if (!event.delta.trim()) {
+        return preview.decision;
       }
+      const fragments = (preview.fragments ??= []);
+      const decision = fragments.length ? {} : preview.decision;
+      fragments.push({ end: preview.prefix.length + preview.raw.length, decision });
+      return decision;
+    }
+    try {
+      const fragment = event.type === "toolcall_start" ? block.partialJson : undefined;
+      preview.fragment = Boolean(fragment);
+      preview.raw = fragment || stableStringify(block.arguments);
+    } catch {
+      preview.decision.confirmed = false;
     }
     return event.type === "toolcall_start" && !event.buffered ? undefined : preview.decision;
   }
@@ -708,6 +740,9 @@ export class AssistantMessageEventStream
           : undefined;
       for (const preview of [pending.seed, pending.live, pending.end]) {
         if (preview) {
+          for (const part of preview.fragments ?? []) {
+            part.decision.confirmed = false;
+          }
           preview.decision.confirmed = confirmsPreview(preview, accepted);
         }
       }
