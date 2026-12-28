@@ -81,7 +81,7 @@ export class CliSessionHistoryIndex {
     this.database = openNodeSqliteDatabase("");
     this.db = getNodeSqliteKysely<HistoryDatabase>(this.database);
     const columns = `id INTEGER PRIMARY KEY, local_seq INTEGER, import_ref INTEGER, message_id TEXT, payload TEXT, bytes INTEGER NOT NULL, role TEXT,
-      text TEXT, drift_text TEXT, timestamp REAL, external_key TEXT, media_key TEXT,
+      text TEXT, drift_text TEXT, timestamp REAL, record_timestamp REAL, external_key TEXT, media_key TEXT,
       media_prompt INTEGER NOT NULL, metadata TEXT, consumed INTEGER NOT NULL,
       ordinal INTEGER`;
     // sqlite-allow-raw -- Reconstructible temporary schema; no canonical writes or durability.
@@ -91,7 +91,6 @@ export class CliSessionHistoryIndex {
       CREATE TABLE floors (role TEXT NOT NULL, text TEXT NOT NULL, minimum_order INTEGER NOT NULL, PRIMARY KEY(role,text));
       CREATE INDEX match_external ON messages(external_key, id);
       CREATE INDEX match_text ON messages(role, text, consumed, id);
-      CREATE INDEX match_timed_text ON messages(role, text, consumed, id) WHERE timestamp IS NOT NULL;
       CREATE INDEX match_undated_text ON messages(role, text, consumed, id) WHERE timestamp IS NULL;
       CREATE INDEX match_media ON messages(media_key, consumed, id);
       CREATE INDEX message_identity ON messages(message_id);
@@ -188,6 +187,7 @@ export class CliSessionHistoryIndex {
         text: parameter((row) => row.text),
         drift_text: parameter((row) => row.drift_text),
         timestamp: parameter((row) => row.timestamp),
+        record_timestamp: parameter((row) => row.record_timestamp),
         external_key: parameter((row) => row.external_key),
         media_key: parameter((row) => row.media_key),
         media_prompt: parameter((row) => row.media_prompt),
@@ -398,17 +398,17 @@ export class CliSessionHistoryIndex {
               query = query.where("external_key", "is", null);
             }
             if (time === "window") {
-              query = query
-                .where(
-                  "timestamp",
-                  ">=",
-                  parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
-                )
-                .where(
-                  "timestamp",
-                  "<=",
-                  parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
-                );
+              query = query.where((eb) =>
+                eb.or(
+                  (["timestamp", "record_timestamp"] as const).map((column) =>
+                    eb.between(
+                      column,
+                      parameter((row) => (row.timestamp ?? 0) - DEDUPE_TIMESTAMP_WINDOW_MS),
+                      parameter((row) => (row.timestamp ?? 0) + DEDUPE_TIMESTAMP_WINDOW_MS),
+                    ),
+                  ),
+                ),
+              );
             } else if (time === "missing") {
               query = query.where("timestamp", "is", null);
             }
@@ -466,6 +466,7 @@ export class CliSessionHistoryIndex {
             "text",
             "drift_text",
             "timestamp",
+            "record_timestamp",
             "external_key",
             "media_key",
             "media_prompt",

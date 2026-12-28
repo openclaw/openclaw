@@ -103,8 +103,11 @@ export class MemoryCliSessionHistoryIndex implements CliHistoryIndex {
           }
           if (
             time === "window" &&
-            (row.timestamp === null ||
-              Math.abs(row.timestamp - (params.timestamp ?? 0)) > DEDUPE_TIMESTAMP_WINDOW_MS)
+            ![row.timestamp, row.record_timestamp].some(
+              (timestamp) =>
+                timestamp !== null &&
+                Math.abs(timestamp - (params.timestamp ?? 0)) <= DEDUPE_TIMESTAMP_WINDOW_MS,
+            )
           ) {
             continue;
           }

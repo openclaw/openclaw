@@ -190,6 +190,7 @@ export type HistoryRow = {
   text: string | null;
   drift_text: string | null;
   timestamp: number | null;
+  record_timestamp: number | null;
   external_key: string | null;
   media_key: string | null;
   media_prompt: number;
@@ -239,6 +240,8 @@ export function createCliHistoryRow(message: unknown, id: number, localSeq?: num
     drift_text:
       comparable.driftNoteText === undefined ? null : JSON.stringify(comparable.driftNoteText),
     timestamp: asFiniteNumber(record?.timestamp) ?? null,
+    record_timestamp:
+      localSeq === undefined ? null : (asFiniteNumber(meta?.recordTimestampMs) ?? null),
     external_key:
       localSeq !== undefined &&
       meta?.importedFrom === "claude-cli" &&

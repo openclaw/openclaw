@@ -19,8 +19,8 @@ export function mergeCliHistoryWithLookupStats(
           .call(this, `EXPLAIN QUERY PLAN ${sql}`)
           .all(...Array.from(sql.matchAll(/\?/g), () => null));
         expect(plan).toHaveLength(1);
-        const index = sql.includes('"timestamp" is null') ? "undated" : "timed";
-        expect(plan[0]?.detail).toContain(`INDEX match_${index}_text`);
+        const index = sql.includes('"timestamp" is null') ? "match_undated_text" : "match_text";
+        expect(plan[0]?.detail).toContain(`INDEX ${index} `);
         expect(plan[0]?.detail).toContain("role=? AND text=? AND consumed=? AND id>?");
       }
       return prepare.call(this, sql);

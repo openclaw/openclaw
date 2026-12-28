@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { buildCliSessionDriftNote } from "../agents/cli-session-drift.js";
+import { MemoryCliSessionHistoryIndex } from "./cli-session-history-index-memory.js";
+import { CliSessionHistoryIndex } from "./cli-session-history-index.worker.js";
 import {
   answer,
   cliMeta,
@@ -80,4 +82,32 @@ describe("imported Claude history merge", () => {
     });
     expect(messages).toEqual([{ ...localMessage, __openclaw: { ...localMeta, ...importedMeta } }]);
   });
+
+  it.each([
+    { name: "matches", importedAfterRecord: 1_771, rows: 1 },
+    { name: "keeps apart", importedAfterRecord: 300_001, rows: 2 },
+  ])(
+    "$name a queued prompt by when it was recorded, not when it was sent",
+    ({ importedAfterRecord, rows }) => {
+      const sentAt = 1_798_485_480_287;
+      const recordedAt = sentAt + 683_806;
+      const local = user("Take it out", sentAt, {
+        idempotencyKey: "run-1:user",
+        recordTimestampMs: recordedAt,
+      });
+      const imported = user(
+        "Take it out",
+        recordedAt + importedAfterRecord,
+        cliMeta("claude-user"),
+      );
+      for (const Index of [CliSessionHistoryIndex, MemoryCliSessionHistoryIndex]) {
+        const messages = mergeImportedChatHistoryMessages(
+          { localMessages: [local], importedMessages: [imported] },
+          new Index(),
+        );
+        expect(messages).toHaveLength(rows);
+        expect(messages[0]).toMatchObject({ timestamp: sentAt });
+      }
+    },
+  );
 });
