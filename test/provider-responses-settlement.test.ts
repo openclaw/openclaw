@@ -1260,6 +1260,52 @@ it.each([
 
 const liveRewrites = [
   {
+    prefix: "live stacked",
+    from: /x$/,
+    to: "",
+    expected: "xy",
+    exact: false,
+    chunks: ["Ax", "B"],
+    outer: [
+      { from: "A", to: "" },
+      { from: "xB", to: "xy" },
+    ],
+  },
+  {
+    prefix: "live stacked common",
+    from: /x$/,
+    to: "",
+    expected: "Axy",
+    exact: true,
+    chunks: ["Ax", "B"],
+    outer: [{ from: "xB", to: "xy" }],
+  },
+  {
+    prefix: "live split code point",
+    from: /^(.).+(.)$/,
+    to: "$1$2",
+    expected: "😀",
+    exact: false,
+    chunks: ["😀", "😀"],
+  },
+  {
+    prefix: "live whole code point",
+    from: /^(.).$/u,
+    to: "$1",
+    expected: "😀",
+    exact: true,
+    chunks: ["😀", "😀"],
+  },
+  {
+    prefix: "live pending capture",
+    from: /(?<=(x):)\d+/,
+    to: "$1",
+    expected: "x",
+    exact: false,
+    chunks: [":1", "2"],
+    cleanup: { from: "DRAFTx:", to: "" },
+  },
+  {
     prefix: "live later lookahead capture",
     from: /^col(?=:(col))/,
     to: "$1or",
@@ -1353,7 +1399,10 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
     )
     .flatMap((prefix) =>
       (["item", "terminal"] as const).flatMap((boundary) =>
-        (prefix.startsWith("live ") ? [true, false] : [true]).map((replay) => ({
+        (prefix.startsWith("live ") && prefix !== "live pending capture"
+          ? [true, false]
+          : [true]
+        ).map((replay) => ({
           schedule,
           prefix,
           boundary,
@@ -1428,21 +1477,25 @@ it.each(replaySchedules)(
           ]
         : []),
     ];
+    const transformed = wrapStreamFnTextTransforms({
+      streamFn: produce,
+      output: live
+        ? [
+            ...(replay
+              ? [
+                  { from: "DRAFTy", to: "" },
+                  ...("cleanup" in live ? [] : [{ from: "DRAFTx", to: "" }]),
+                ]
+              : []),
+            { from: live.from, to: live.to },
+            ...("cleanup" in live ? [live.cleanup] : []),
+          ]
+        : output,
+    });
     const call = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({
-        streamFn: produce,
-        output: live
-          ? [
-              ...(replay
-                ? [
-                    { from: "DRAFTy", to: "" },
-                    { from: "DRAFTx", to: "" },
-                  ]
-                : []),
-              { from: live.from, to: live.to },
-            ]
-          : output,
-      }),
+      live && "outer" in live
+        ? wrapStreamFnTextTransforms({ streamFn: transformed, output: [...live.outer] })
+        : transformed,
       {
         runId: "replay",
         provider: model.provider,

@@ -28,6 +28,7 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 type LiveAppend = {
   first: number;
   end: number;
+  possibleEnd?: number;
   snapshotsSeen?: number;
   previous?: LiveAppend;
 };
@@ -95,7 +96,7 @@ export function updateAssistantTextPrefix(
   event: Record<string, unknown>,
   length: number,
   liveRange?: number[],
-  independentEnd?: (sourceEnd: number, outputStart: number) => number,
+  independentEnd?: (sourceEnd: number, outputStart: number, sourceStart: number) => number,
 ) {
   const times = assistantEventTimes.get(event);
   if (times?.firstTextLength === undefined) {
@@ -119,7 +120,10 @@ export function updateAssistantTextPrefix(
         break;
       }
       if (!live && independentEnd && latestEnd !== undefined && latestEnd > start) {
-        end = Math.min(latestEnd, independentEnd(part.end, start));
+        end = Math.min(
+          latestEnd,
+          independentEnd(part.end, start, part.previous?.end ?? times.firstTextLength),
+        );
         if (end <= start) {
           markBuffered(event);
           assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
@@ -127,7 +131,13 @@ export function updateAssistantTextPrefix(
         }
       }
       if (end > start) {
-        live = { first: part.first, snapshotsSeen: part.snapshotsSeen, end, previous: live };
+        live = {
+          first: part.first,
+          snapshotsSeen: part.snapshotsSeen,
+          end,
+          possibleEnd: latestEnd,
+          previous: live,
+        };
       }
     }
     if (length === 0 && !live) {
@@ -145,11 +155,12 @@ export function updateAssistantTextPrefix(
     }
     return;
   }
-  if (length === 0 || (independentEnd && !independentEnd(times.firstTextLength, 0))) {
+  const verified = length && independentEnd ? independentEnd(times.firstTextLength, 0, 0) : length;
+  if (verified === 0) {
     markBuffered(event);
     assistantEventTimes.set(event, replayTiming(times));
-  } else if (times.firstTextLength !== length) {
-    assistantEventTimes.set(event, { ...times, firstTextLength: length });
+  } else if (times.firstTextLength !== verified) {
+    assistantEventTimes.set(event, { ...times, firstTextLength: verified });
   }
 }
 

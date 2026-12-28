@@ -56,6 +56,7 @@ function replacementWidth(
   text: string,
   length: number,
   to: string,
+  sourceStart = 0,
 ) {
   const whole = spans[0]!;
   const [start, end] = whole;
@@ -118,6 +119,9 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
+      if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
+        return { retained, partial: true };
+      }
       if (span[0] < start && prefixEnd === retained) {
         prefixEnd = retained + Math.min(start, span[1]) - span[0];
       }
@@ -138,7 +142,13 @@ function replacementWidth(
   return { retained, partial: false, prefixEnd, suffixStart, copied };
 }
 
-function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
+function rewrittenPrefixLength(
+  text: string,
+  length: number,
+  from: string | RegExp,
+  to: string,
+  sourceStart = 0,
+) {
   const initial =
     typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
   let cursor = 0;
@@ -160,7 +170,7 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
-    const width = replacementWidth(spans, prefixSpans, text, length, to);
+    const width = replacementWidth(spans, prefixSpans, text, length, to, sourceStart);
     retained += width.retained;
     if (width.partial) {
       return retained;
@@ -176,7 +186,7 @@ export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
   dataRanges?: RuntimeContextDataRange[],
-  queuedPrefix?: { length: number; liveRange?: number[] },
+  queuedPrefix?: { length: number; liveRange?: number[]; sourceStart?: number },
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
@@ -187,7 +197,18 @@ export function applyPluginTextReplacements(
       mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
       queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
     } else if (queuedPrefix?.length) {
-      queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
+      queuedPrefix.length = rewrittenPrefixLength(
+        next,
+        queuedPrefix.length,
+        from,
+        to,
+        queuedPrefix.sourceStart,
+      );
+      if (queuedPrefix.sourceStart) {
+        const bounds = [queuedPrefix.sourceStart, queuedPrefix.sourceStart, next.length];
+        mapSnapshotRanges(next, bounds, from, to);
+        queuedPrefix.sourceStart = bounds[1];
+      }
     }
     if (!dataRanges?.length || to.includes("$")) {
       const rewritten = next.replace(from, to);
@@ -299,7 +320,7 @@ function transformAssistantEventText(
         append;
         append = append.previous
       ) {
-        liveRange.push(append.end, append.end);
+        liveRange.push(append.possibleEnd ?? append.end, append.end);
       }
       liveRange.push(length, length);
       liveRange.reverse();
@@ -319,11 +340,8 @@ function transformAssistantEventText(
         prefix.length,
         prefix.liveRange,
         initial
-          ? (sourceEnd, outputStart) => {
-              if (sourceEnd === source.length) {
-                return rewritten.length;
-              }
-              const proven = { length: sourceEnd };
+          ? (sourceEnd, outputStart, sourceStart) => {
+              const proven = { length: sourceEnd, sourceStart };
               if (liveRange) {
                 applyPluginTextReplacements(
                   source,
@@ -332,11 +350,24 @@ function transformAssistantEventText(
                   proven,
                 );
               }
-              const early = applyPluginTextReplacements(source.slice(0, sourceEnd), initial);
-              return early.startsWith(rewritten.slice(0, outputStart)) &&
-                early.codePointAt(outputStart) === rewritten.codePointAt(outputStart)
-                ? Math.min(early.length, liveRange ? proven.length : prefix.length)
-                : 0;
+              const early =
+                sourceEnd === source.length
+                  ? rewritten
+                  : applyPluginTextReplacements(source.slice(0, sourceEnd), initial);
+              const limit = Math.min(
+                early.length,
+                rewritten.length,
+                liveRange ? proven.length : prefix.length,
+              );
+              let end = 0;
+              while (end < limit && early.codePointAt(end) === rewritten.codePointAt(end)) {
+                const width = rewritten.codePointAt(end)! > 0xffff ? 2 : 1;
+                if (end + width > limit) {
+                  break;
+                }
+                end += width;
+              }
+              return end > outputStart ? end : 0;
             }
           : undefined,
       );
