@@ -202,6 +202,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -251,10 +252,12 @@ import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -656,6 +659,7 @@ internal fun ChatScreen(
   }
   val composerState = remember(viewModel) { viewModel.chatComposerState }
   val inputDrafts = composerState.textDrafts
+  val composerField = remember { mutableStateOf(TextFieldValue()) }
   val imagePickerOwnerCheckpoint =
     rememberSaveable(saver = ChatComposerMediaCheckpoint.Saver) { ChatComposerMediaCheckpoint() }
   val filePickerOwnerCheckpoint =
@@ -1213,10 +1217,12 @@ internal fun ChatScreen(
       composerNotices = {
         if (!tabletop) conversationStatus()
         val draft = inputDrafts[composerOwner]
-        sessionReferenceQuery(draft)?.let { query ->
+        val field = composerField.value.takeIf { it.text == draft } ?: TextFieldValue(draft, TextRange(draft.length))
+        field.sessionReferenceQuery()?.let { query ->
           SessionReferenceList(viewModel, sessions, sessionKey, query) { title, key ->
             if (viewModel.isCurrentChatComposerOwner(composerOwner)) {
-              inputDrafts[composerOwner] = draft.dropLast(query.length + 1) + sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty())
+              composerField.value = field.withSessionReference(query, sessionReferenceLink(title, key, sourcePreviewConfig?.basePath.orEmpty()))
+              inputDrafts[composerOwner] = composerField.value.text
               detailsExpanded = false
             }
           }
@@ -1230,6 +1236,7 @@ internal fun ChatScreen(
       },
       progressCard = progressCard,
       progressCardPaused = progressCard?.let { progressCardIsPaused(it, selectedActiveRun.count, activeSession) } == true,
+      fieldState = composerField,
       readValue = { inputDrafts[composerOwner] },
       onValueChange = {
         if (!viewModel.isCurrentChatComposerOwner(composerOwner)) return@ChatComposer
@@ -3543,6 +3550,7 @@ private fun ChatComposer(
   composerNotices: @Composable () -> Unit,
   progressCard: ChatProgressCard?,
   progressCardPaused: Boolean,
+  fieldState: MutableState<TextFieldValue>,
   readValue: () -> String,
   onValueChange: (String) -> Unit,
   attachments: List<PendingAttachment>,
@@ -3682,6 +3690,7 @@ private fun ChatComposer(
             value = value,
             onValueChange = onValueChange,
             keyHandler = hardwareEnterHandler,
+            fieldState = fieldState,
           ) { textFieldValue, updateTextFieldValue ->
             val scroll = rememberScrollState()
             var textLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }

@@ -12,6 +12,8 @@ import ai.openclaw.app.ui.sessionPresentationTitle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.UriHandler
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import java.net.URLDecoder
 import java.net.URLEncoder
 
@@ -22,6 +24,22 @@ private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 internal fun sessionReferenceQuery(input: String): String? {
   if (input.trimStart().startsWith("/")) return null
   return sessionReferenceToken.find(input)?.groupValues?.get(1)
+}
+
+/** The `#` text that ends at the cursor; nothing while text is selected or for a `#` put in front of a number. */
+internal fun TextFieldValue.sessionReferenceQuery(): String? {
+  if (!selection.collapsed) return null
+  val query = sessionReferenceQuery(text.take(selection.start))
+  return query.takeUnless { it == "" && text.getOrNull(selection.start)?.isDigit() == true }
+}
+
+/** Replaces the `#` text before the cursor with [link] and puts the cursor after it. */
+internal fun TextFieldValue.withSessionReference(
+  query: String,
+  link: String,
+): TextFieldValue {
+  val linked = text.take(selection.start).dropLast(query.length + 1) + link
+  return TextFieldValue(linked + text.drop(selection.start), TextRange(linked.length))
 }
 
 internal fun sessionReferenceLink(

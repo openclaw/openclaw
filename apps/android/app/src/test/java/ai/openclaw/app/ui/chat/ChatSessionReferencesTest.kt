@@ -38,6 +38,20 @@ class ChatSessionReferencesTest {
   }
 
   @Test
+  fun hashBeforeTheCursorSearchesAndKeepsTheRest() {
+    for (rest in listOf(" and tell me why", "and tell me why", "\nThen")) {
+      val field = TextFieldValue("compare #rel$rest", TextRange(12))
+      assertEquals(rest, "rel", field.sessionReferenceQuery())
+      val linked = field.withSessionReference("rel", "[Release](/chat?session=a) ")
+      assertEquals("compare [Release](/chat?session=a) $rest", linked.text)
+      assertEquals(TextRange(linked.text.length - rest.length), linked.selection)
+    }
+    assertNull(TextFieldValue("compare with #rel", TextRange(8)).sessionReferenceQuery())
+    assertNull(TextFieldValue("see #rel", TextRange(4, 8)).sessionReferenceQuery())
+    assertNull(TextFieldValue("fix #123", TextRange(5)).sessionReferenceQuery())
+  }
+
+  @Test
   fun listsMatchingTitlesWithTheExactOneFirst() {
     val sessions =
       listOf(
@@ -97,12 +111,13 @@ class ChatSessionReferencesTest {
   }
 
   @Test
-  fun replacedDraftPutsTheCaretAtItsEnd() {
+  fun replacedDraftPutsTheCaretAtItsEndUnlessPlaced() {
     var draft by mutableStateOf("")
+    val state = mutableStateOf(TextFieldValue())
     lateinit var field: TextFieldValue
     lateinit var update: (TextFieldValue) -> Unit
     composeRule.setContent {
-      ChatTextFieldValueAdapter(draft, { draft = it }, PhysicalChatSendKeyHandler()) { value, onChange ->
+      ChatTextFieldValueAdapter(draft, { draft = it }, PhysicalChatSendKeyHandler(), state) { value, onChange ->
         field = value
         update = onChange
       }
@@ -112,5 +127,10 @@ class ChatSessionReferencesTest {
     composeRule.runOnIdle { assertEquals(TextRange(draft.length), field.selection) }
     composeRule.runOnIdle { update(field.copy(selection = TextRange(3))) }
     composeRule.runOnIdle { assertEquals(TextRange(3), field.selection) }
+    composeRule.runOnIdle {
+      state.value = TextFieldValue("see [Plan](/chat?session=b) too", TextRange(28))
+      draft = state.value.text
+    }
+    composeRule.runOnIdle { assertEquals(TextRange(28), field.selection) }
   }
 }
