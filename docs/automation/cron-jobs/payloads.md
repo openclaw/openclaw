@@ -94,7 +94,7 @@ An agent-created job cannot use another conversation’s saved workspace or work
 
 A job created by a channel sender runs with that linked person's current role; a configured command owner keeps owner access. A sender without a linked profile gets `gateway.roles.default` and its sandbox.
 
-If a job needs fresh authorization, `openclaw automations status` shows a `reauthorizationRequired` count and each blocked job has a flag. Save the `toolsAllow` list again from the creator's signed-in turn, or recreate the job from the intended account.
+`openclaw automations status` counts jobs flagged `reauthorizationRequired`. From the creator's original signed-in chat, save the same `toolsAllow` with `toolsAllowMode: "exact"` to exclude defaults, or pause and recreate the job from the intended account. After one-time failures, choose **Run Now** or reschedule.
 
 ### Inference account continuity
 

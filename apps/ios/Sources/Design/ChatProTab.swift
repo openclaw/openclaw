@@ -405,6 +405,11 @@ struct ChatProTab: View {
             self.isGatewayTransitionPending
     }
 
+    private var canStartNewChat: Bool {
+        self.viewModel != nil && self.appModel.canStartNewChat && !self.isAttachmentOwnerPinned &&
+            !self.isGatewayTransitionPending
+    }
+
     private var forwardedSessionAccess: OpenClawForwardedSessionAccess? {
         guard self.selectLinkedSession != nil, !self.areSessionActionsDisabled, let model = self.viewModel else {
             return nil
@@ -682,7 +687,7 @@ struct ChatProTab: View {
             stored: self.endPullShortcut,
             isMainChat: self.isMainChat,
             hasInfoPage: self.canOpenInfo,
-            canStartNewChat: self.viewModel?.isNewChatDraft == false && !self.areSessionActionsDisabled)
+            canStartNewChat: self.viewModel?.isNewChatDraft == false && self.canStartNewChat)
         switch shortcut {
         case .sessions:
             return sessions
@@ -699,7 +704,7 @@ struct ChatProTab: View {
         case .newChat:
             // The same request as New Chat in the chat menu.
             return OpenClawChatEndPull(title: shortcut.title) {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.handOff { self.appModel.requestNewChat() }
             }
         }
@@ -1220,13 +1225,15 @@ struct ChatProTab: View {
             isMainChat: self.isMainChat,
             hasInfoPage: self.childKey == nil && self.viewModel?.isNewChatDraft == false,
             isDisabled: self.areSessionActionsDisabled,
+            canStartNewChat: self.canStartNewChat,
             newChat: {
-                guard !self.areSessionActionsDisabled else { return }
+                guard self.canStartNewChat else { return }
                 self.appModel.requestNewChat()
             },
             // Sharing needs someone to share with: a Gateway several people sign in to.
             share: self.viewModel?.gatewayHasMultiplePeople == true ? { self.showsShare = true } : nil,
-            sideChat: self.openSideChat)
+            sideChat: self.openSideChat,
+            sideRail: self.headerSidebarAction?.sideRail)
     }
 
     /// Chat follows the operator session; buildChat reports connected only when it can serve chat.

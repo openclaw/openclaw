@@ -291,6 +291,9 @@ struct RootTabs: View {
                         isRootCovered: self.presentedSheet != nil || self.showGatewayProblemDetails ||
                             self.showOnboarding || self.isSearchPresented)),
                 contentSafeAreaInsets: proxy.safeAreaInsets)
+                .onGeometryChange(for: CGFloat.self) { geometry in
+                    geometry.frame(in: .global).maxY
+                } action: { self.sidebarPresentation.contentBottom = $0 }
                 .overlay(alignment: .bottomTrailing) {
                     if isDrawerLayout, let edge = self.verticalToolbarEdge {
                         RootSideRail(
@@ -330,6 +333,9 @@ struct RootTabs: View {
                 .task(id: "\(self.sidebarRefreshID):events") {
                     guard !self.appModel.isBackgrounded else { return }
                     await self.sidebarModel.observeSessionEvents(appModel: self.appModel)
+                }
+                .task(id: self.appModel.chatViewModelIdentityID) {
+                    await self.sidebarModel.observePendingChats(appModel: self.appModel)
                 }
                 .background {
                     self.sessionObserverVisibilityTask
@@ -571,7 +577,11 @@ struct RootTabs: View {
                 ? Self.sidebarHideButtonAccessibilityIdentifier
                 : Self.sidebarShowButtonAccessibilityIdentifier,
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
-            staysShownBesideDrawer: self.hasVerticalToolbar,
+            sideRail: self.hasVerticalToolbar ? self.sidebarPresentation : nil,
+            newChat: {
+                self.appModel.requestNewChat()
+                self.selectSidebarDestination(.chat)
+            },
             hasApprovalAttention: self.hasApprovalInAnotherSession,
             action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
     }
