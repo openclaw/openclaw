@@ -365,7 +365,26 @@ describe("Workboard gateway lifecycle sync", () => {
       metadata: { attempts: [{ status: "running" }] },
     });
     await sweep(sessions, { now: ts + 6 * 60_000 });
-    expect((await read())?.status).toBe("review");
+    const reviewed = await read();
+    expect(reviewed?.status).toBe("review");
+    expect(reviewed?.metadata?.claim).toBeUndefined();
+  });
+
+  it("honors the runtime limit when a sweep sees expiry before dispatch", async () => {
+    const sessionKey = "agent:worker:limited";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    await store.update(card.id, { maxRuntimeSeconds: 30 });
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
+    const ts = claimed.updatedAt + 1;
+    await sweep([lifecycleSession(sessionKey, "done", ts)], { now: ts + 6 * 60_000 });
+    expect((await read())?.status).toBe("blocked");
+    await store.dispatch(ts + 7 * 60_000);
+    const blocked = await read();
+    expect(blocked).toMatchObject({
+      status: "blocked",
+      metadata: { attempts: [{ status: "blocked" }], failureCount: 1 },
+    });
+    expect(blocked?.metadata?.claim).toBeUndefined();
   });
 
   it("still hands off a finished session when the saved claim has no expiry", async () => {
