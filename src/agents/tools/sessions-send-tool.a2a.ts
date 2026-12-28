@@ -1,3 +1,4 @@
+import { applyReplyMediaDirectives } from "../../auto-reply/reply-payload.js";
 import { HEARTBEAT_TOKEN } from "../../auto-reply/tokens.js";
 import { getRuntimeConfig } from "../../config/config.js";
 import { bindInProcessSessionDeliveryGeneration } from "../../gateway/in-process-session-delivery.js";
@@ -160,7 +161,7 @@ export async function runSessionsSendA2AFlow(params: {
             messageProvider: deliveryTarget.channel,
             accountId: deliveryTarget.accountId,
             requesterOrigin,
-          })({ text: message, mediaUrls });
+          })(applyReplyMediaDirectives({ text: message, mediaUrls }, split));
           message = normalized.text ?? "";
           mediaUrls = normalized.mediaUrls;
         }

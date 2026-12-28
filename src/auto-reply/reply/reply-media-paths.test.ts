@@ -38,7 +38,12 @@ vi.mock("../../media/read-capability.js", () => ({
 
 import { normalizeReplyPayloadDirectives } from "./reply-delivery.js";
 import { parseReplyDirectives } from "./reply-directives.js";
-import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
+import {
+  applyPreparedReplyMedia,
+  createReplyMediaPathNormalizer,
+  createReplyMediaSourcePreparer,
+  prepareReplyPayloadMedia,
+} from "./reply-media-paths.js";
 
 function requireRecord(value: unknown, label: string): Record<string, unknown> {
   if (!isRecord(value)) {
@@ -154,6 +159,18 @@ it.each(["reports/Quarterly reports/summary.pdf", "reports/v1.2 Draft/summary.pd
 const ambiguousSource = "art/cover other/detail.png";
 const missingSource = new LocalMediaAccessError("not-found", "missing test fixture");
 const blockedSource = new HostReadMediaTypeError("blocked test fixture");
+
+it("keeps an explicit source intact when another reply in the batch can split it", async () => {
+  const explicit = { mediaUrls: [ambiguousSource] };
+  const { payload } = normalizeReplyPayloadDirectives({ payload: { text: `MEDIA:${ambiguousSource}` } });
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
+  const prepared = await prepareReplyPayloadMedia(
+    [explicit, payload],
+    createReplyMediaSourcePreparer({ cfg: {}, workspaceDir: "/tmp/agent-workspace" }),
+  );
+  expectNoMedia(applyPreparedReplyMedia(explicit, prepared));
+  expect(applyPreparedReplyMedia(payload, prepared).mediaUrls).toHaveLength(2);
+});
 
 it("recovers both relative attachments in order when the unquoted path is missing", async () => {
   resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);

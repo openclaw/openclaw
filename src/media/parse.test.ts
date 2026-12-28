@@ -456,6 +456,8 @@ describe("splitMediaFromOutput", () => {
     ["reports/Sample Folder/Sample Report.pdf", "MEDIA:reports/Sample Folder/Sample Report.pdf"],
     ["reports/Quarterly reports/summary.pdf", "MEDIA:reports/Quarterly reports/summary.pdf"],
     ["reports/v1.2 Draft/summary.pdf", "MEDIA:reports/v1.2 Draft/summary.pdf"],
+    ["My Reports/January Summary.pdf", "MEDIA:My Reports/January Summary.pdf"],
+    ["reports/Annual report.v2 final.pdf", "MEDIA:reports/Annual report.v2 final.pdf"],
     ["media://inbound/image.png", "MEDIA:media://inbound/image.png"],
     ["./screenshot.png", " MEDIA:./screenshot.png"],
     ["./screenshot.png", "  MEDIA:./screenshot.png"],

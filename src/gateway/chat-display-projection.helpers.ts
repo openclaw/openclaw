@@ -256,13 +256,6 @@ export function hasAssistantDisplayableNonTextContent(message: unknown): boolean
   return hasAssistantNonTextContent(message, false);
 }
 
-export function shouldPreserveAssistantControlReplyText(message: Record<string, unknown>): boolean {
-  if (isProjectedForwardedMessage(message)) {
-    return true;
-  }
-  return hasAssistantDisplayableNonTextContent(message);
-}
-
 export function asRoleContentMessage(message: Record<string, unknown>): RoleContentMessage | null {
   const role = typeof message.role === "string" ? message.role.toLowerCase() : "";
   if (!role) {

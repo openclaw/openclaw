@@ -29,7 +29,7 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { FsSafeError } from "../../infra/fs-safe.js";
 import { collectReplyMediaEntries } from "../../infra/outbound/reply-media-entries.js";
-import { isPathInside } from "../../infra/path-guards.js";
+import { hasNodeErrorCode, isPathInside } from "../../infra/path-guards.js";
 import { resolveOutboundMediaMaxBytes } from "../../media/configured-max-bytes.js";
 import { ImageOptimizationLimitError } from "../../media/image-optimization-error.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
@@ -84,8 +84,9 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
       return "file-too-large";
     }
     if (
-      (current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
-      current.code === "not-found"
+      ((current instanceof LocalMediaAccessError || current instanceof FsSafeError) &&
+        current.code === "not-found") ||
+      (depth === 0 && hasNodeErrorCode(current, "ENOENT"))
     ) {
       return "file-not-found";
     }
@@ -562,25 +563,25 @@ export async function prepareReplyPayloadMedia(
     ...new Set(payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls)),
   ];
   const prepared = await prepare(sources);
-  const results: PreparedReplyMedia[number][] = [];
-  for (const entry of prepared) {
-    if ("failure" in entry.outcome && entry.outcome.failure.code === "file-not-found") {
-      const parts = payloads
-        .map((payload) => getReplyPayloadMetadata(payload)?.relativeMediaSplits?.get(entry.source))
-        .find(Boolean);
-      if (parts) {
-        const split = await prepare(parts);
-        if (split.some(({ outcome }) => !("failure" in outcome))) {
-          for (const { outcome } of split) {
-            results.push({ source: entry.source, outcome });
-          }
-          continue;
+  const missing = new Set(
+    prepared
+      .filter(({ outcome }) => "failure" in outcome && outcome.failure.code === "file-not-found")
+      .map(({ source }) => source),
+  );
+  if (!missing.size) {
+    return prepared;
+  }
+  const alternatives = new Set<string>();
+  for (const payload of payloads) {
+    for (const [source, parts] of getReplyPayloadMetadata(payload)?.relativeMediaSplits ?? []) {
+      if (missing.has(source)) {
+        for (const part of parts) {
+          alternatives.add(part);
         }
       }
     }
-    results.push(entry);
   }
-  return results;
+  return alternatives.size ? [...prepared, ...(await prepare([...alternatives]))] : prepared;
 }
 
 export function applyPreparedReplyMedia(
@@ -591,7 +592,8 @@ export function applyPreparedReplyMedia(
   if (!mediaList.length || !prepared.length) {
     return payload;
   }
-  const bySource = Map.groupBy(prepared, ({ source }) => source);
+  const bySource = new Map(prepared.map(({ source, outcome }) => [source, outcome]));
+  const splits = getReplyPayloadMetadata(payload)?.relativeMediaSplits;
   const normalizedMedia: string[] = [];
   const normalizedAttachments: NonNullable<ReplyPayload["attachments"]> = [];
   const previousSourceUrls = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
@@ -600,13 +602,27 @@ export function applyPreparedReplyMedia(
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
-  const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap(({ url, attachment }) => {
-    const preparedEntries = bySource.get(url) ?? [
-      { source: url, outcome: { mediaUrl: url, trustedLocalMedia: false } },
-    ];
-    return preparedEntries.map(({ outcome }) => ({ media: url, attachment, normalized: outcome }));
+  const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap((entry) => {
+    const outcome = bySource.get(entry.url);
+    const parts = splits?.get(entry.url);
+    if (
+      outcome &&
+      "failure" in outcome &&
+      outcome.failure.code === "file-not-found" &&
+      parts?.some((part) => {
+        const preparedPart = bySource.get(part);
+        return preparedPart && !("failure" in preparedPart);
+      })
+    ) {
+      return parts.map((url) => ({ ...entry, url, original: entry.url }));
+    }
+    return [{ ...entry, original: entry.url }];
   });
-  for (const { media, attachment, normalized } of mediaEntries) {
+  for (const { url: media, original, attachment } of mediaEntries) {
+    const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
+      mediaUrl: media,
+      trustedLocalMedia: false,
+    };
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
       failureSources.set(normalized.failure, media);
@@ -616,12 +632,13 @@ export function applyPreparedReplyMedia(
       continue;
     }
     const normalizedKey = normalizeMediaReferenceForComparison(normalized.mediaUrl);
-    const sourceKey = normalizeMediaReferenceForComparison(media);
+    const sourceKey = normalizeMediaReferenceForComparison(original);
     const sourceUrls = sourcesByReference.get(normalizedKey) ?? new Set<string>();
     for (const source of previousSourceUrls?.get(sourceKey) ?? []) {
       sourceUrls.add(source);
     }
     if (normalized.mediaUrl !== media) {
+      sourceUrls.add(original);
       sourceUrls.add(media);
     }
     if (sourceUrls.size > 0) {

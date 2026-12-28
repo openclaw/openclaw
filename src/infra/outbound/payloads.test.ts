@@ -28,6 +28,12 @@ const image = (name: string) => `https://x.test/${name}.png`;
 const images = (...names: string[]) => names.map(image);
 
 describe("outbound payloads", () => {
+  it("keeps the saved file boundaries when replaying an ambiguous directive", () => {
+    const mediaUrls = ["art/cover", "other/detail.png"];
+    const plan = createPlan([{ text: "Ready\nMEDIA:art/cover other/detail.png", mediaUrls }]);
+    expect(toMirror(plan)).toEqual({ text: "Ready", mediaUrls });
+  });
+
   it("deduplicates a file URL directive with its explicit local path: café 100% image.png", () => {
     const fileName = "café 100% image.png";
 

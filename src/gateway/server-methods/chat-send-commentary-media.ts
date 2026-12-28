@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from "node:util";
 import { trySafeFileURLToPath } from "@openclaw/fs-safe/advanced";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { getReplyPayloadMetadata } from "../../auto-reply/reply-payload.js";
+import {
+  applyReplyMediaDirectives,
+  getReplyPayloadMetadata,
+} from "../../auto-reply/reply-payload.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { rewritePreparedTranscriptMessageAtAnchor } from "../../config/sessions/session-message-rewrite.js";
 import { readActiveTranscriptEntryAnchorAsync } from "../../config/sessions/session-transcript-anchor-read.js";
@@ -141,21 +144,25 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       readAssistantTextBlocksForPhase(message, "commentary"),
     );
     const commentaryIndexes = new Set<number>();
-    const mediaUrls = Array.from(
-      new Set(
-        message.content.flatMap((value, index) => {
-          const block = asOptionalRecord(value);
-          if (commentaryBlocks.has(value)) {
-            commentaryIndexes.add(index);
-          }
-          return block && commentaryIndexes.has(index) && typeof block.text === "string"
-            ? (splitMediaFromOutput(block.text).mediaUrls ?? []).filter((url) =>
-                authoredMedia.has(url),
-              )
-            : [];
-        }),
-      ),
-    );
+    const sources = new Map<string, { mediaUrls: string[] }>();
+    for (const [index, value] of message.content.entries()) {
+      if (!commentaryBlocks.has(value)) {
+        continue;
+      }
+      commentaryIndexes.add(index);
+      const block = asOptionalRecord(value);
+      if (typeof block?.text !== "string") {
+        continue;
+      }
+      const parsed = splitMediaFromOutput(block.text, { knownMediaUrls: authoredMedia });
+      for (const url of parsed.mediaUrls ?? []) {
+        if (authoredMedia.has(url)) {
+          const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
+          sources.set(url, applyReplyMediaDirectives(payload, parsed));
+        }
+      }
+    }
+    const mediaUrls = [...sources.keys()];
     const key = `${target.sessionId}:${messageId}`;
     if (mediaUrls.length === 0 || seen.has(key)) {
       return;
@@ -224,9 +231,7 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
               await withChannelReadAuthority(mediaScope.assertCurrent, async () => {
                 const payloads = await normalizeWebchatReplyMediaPathsForDisplay({
                   ...mediaScope,
-                  payloads: mediaUrls.map((url) => ({
-                    mediaUrls: [trySafeFileURLToPath(url) ?? url],
-                  })),
+                  payloads: [...sources.values()],
                 });
                 const localRoots = getWebchatReplyMediaLocalRoots(mediaScope);
                 assertCurrent();

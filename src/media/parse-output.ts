@@ -426,35 +426,41 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
     ) {
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
       pending = undefined;
-    } else {
-      parts.push(match[0]);
-      if (
-        candidate !== match[0] ||
-        beginsIndependentMediaSource(candidate) ||
-        hasTraversalOrUnsupportedHomeDirPrefix(candidate)
-      ) {
-        pending = undefined;
-      } else if (HAS_FILE_EXT.test(candidate) && !/\.\d+$/.test(candidate)) {
-        if (pending) {
-          const source = payload.slice(pending.start, end);
-          const fragments = parts.slice(pending.index);
-          const known = options?.knownMediaUrls;
-          if (
-            isValidMedia(source, { allowSpaces: true }) &&
-            (known?.has(source) || !fragments.some((part) => known?.has(part)))
-          ) {
-            parts.splice(pending.index, fragments.length, source);
-            if (fragments.every((part) => isValidMedia(part))) {
-              options?.onRelativeMediaGroup?.(source, fragments);
-            }
-          }
-          pending = undefined;
-        }
-      } else if (!pending && looksLikeLocalFilePath(candidate)) {
-        pending = { start: match.index, index: parts.length - 1 };
-      }
+      previousEnd = end;
+      continue;
     }
     previousEnd = end;
+    parts.push(match[0]);
+    if (
+      candidate !== match[0] ||
+      beginsIndependentMediaSource(candidate) ||
+      hasTraversalOrUnsupportedHomeDirPrefix(candidate)
+    ) {
+      pending = undefined;
+      continue;
+    }
+    if (!HAS_FILE_EXT.test(candidate) || /\.\d+$/.test(candidate)) {
+      if (!pending && looksLikeLocalFilePath(candidate)) {
+        pending = { start: match.index, index: parts.length - 1 };
+      }
+      continue;
+    }
+    if (!pending) {
+      continue;
+    }
+    const { start, index } = pending;
+    pending = undefined;
+    const source = payload.slice(start, end);
+    const fragments = parts.slice(index).filter((part) => isValidMedia(part));
+    const known = options?.knownMediaUrls;
+    if (
+      fragments.length > 1 &&
+      isValidMedia(source, { allowSpaces: true }) &&
+      (known?.has(source) || !fragments.some((part) => known?.has(part)))
+    ) {
+      parts.splice(index, parts.length - index, source);
+      options?.onRelativeMediaGroup?.(source, fragments);
+    }
   }
   return parts;
 }
@@ -480,7 +486,8 @@ function parseMediaReferences(
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
-  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload, options));
+  const parts =
+    quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload, options));
   const media: string[] = [];
   let rejected = 0;
   let cursor = 0;
@@ -517,7 +524,7 @@ function parseMediaReferences(
     !unwrapped &&
     media.length === 1 &&
     invalidParts.length > 0 &&
-    !/\s/.test(media[0] ?? "") &&
+    !parts.some((part) => /\s/.test(part) && !beginsIndependentMediaSource(part)) &&
     !parts.slice(1).some(beginsIndependentMediaSource) &&
     /\s/.test(payloadValue) &&
     looksLikeLocalPath

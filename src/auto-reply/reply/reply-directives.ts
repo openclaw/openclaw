@@ -21,16 +21,18 @@ export function parseReplyDirectives(
   raw: string,
   options: {
     currentMessageId?: string;
+    knownMedia?: { mediaUrls?: readonly string[]; mediaUrl?: string };
     extractMarkdownImages?: boolean;
     preserveTrailingWhitespace?: boolean;
     onAudioDirective?: () => void;
   } = {},
 ): ReplyDirectiveParseResult {
-  let relativeMediaSplits: Map<string, string[]> | undefined;
+  const known = options.knownMedia;
   const split = splitMediaFromOutput(raw, {
-    onRelativeMediaGroup: (source, parts) => {
-      (relativeMediaSplits ??= new Map()).set(source, parts);
-    },
+    knownMediaUrls:
+      known?.mediaUrls?.length || known?.mediaUrl
+        ? new Set([...(known.mediaUrls ?? []), ...(known.mediaUrl ? [known.mediaUrl] : [])])
+        : undefined,
     extractMarkdownImages: options.extractMarkdownImages,
     preserveTrailingWhitespace: options.preserveTrailingWhitespace,
     onAudioDirective: options.onAudioDirective,
@@ -61,7 +63,7 @@ export function parseReplyDirectives(
   return {
     text: appendReplyMediaFailures(text, mediaFailures) ?? "",
     mediaUrls: split.mediaUrls?.map((source) => trySafeFileURLToPath(source) ?? source),
-    ...(relativeMediaSplits ? { relativeMediaSplits } : {}),
+    ...(split.relativeMediaSplits ? { relativeMediaSplits: split.relativeMediaSplits } : {}),
     ...(mediaFailures.length ? { mediaFailures } : {}),
     replyToId: replyParsed?.replyToId,
     replyToCurrent: replyParsed?.replyToCurrent || undefined,

@@ -66,6 +66,7 @@ export function normalizeReplyPayloadDirectives(params: {
 
   const parsed = shouldParse
     ? parseReplyDirectives(sourceText, {
+        knownMedia: payload,
         currentMessageId: params.currentMessageId,
         extractMarkdownImages: params.extractMarkdownImages,
       })

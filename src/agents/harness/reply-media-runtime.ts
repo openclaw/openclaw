@@ -65,7 +65,9 @@ export async function prepareHarnessReplyMedia(params: {
     },
   });
   if (request.kind === "payload") {
-    const directives = parseReplyDirectives(request.payload.text ?? "");
+    const directives = parseReplyDirectives(request.payload.text ?? "", {
+      knownMedia: request.payload,
+    });
     const payload = copyReplyPayloadMetadata(request.payload, {
       ...request.payload,
       text: directives.text,

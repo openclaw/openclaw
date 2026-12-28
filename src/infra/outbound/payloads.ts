@@ -138,6 +138,7 @@ function normalizeRawOutboundPayload(
     return prepareProviderFailurePayload(payload, { cfg: context.cfg, channel: context.surface });
   }
   const parsed = parseReplyDirectives(stripLeadingInboundMetadata(payload.text ?? ""), {
+    knownMedia: payload,
     extractMarkdownImages: context.extractMarkdownImages,
   });
   const explicitMediaUrls = payload.mediaUrls ?? parsed.mediaUrls;

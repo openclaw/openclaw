@@ -10,7 +10,8 @@ import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { getReplyPayloadMetadata } from "../reply-payload.js";
+import { applyReplyMediaDirectives, getReplyPayloadMetadata } from "../reply-payload.js";
+import { parseReplyDirectives } from "./reply-directives.js";
 import { createReplyMediaPathNormalizer } from "./reply-media-paths.js";
 
 const sandboxMocks = vi.hoisted(() => ({
@@ -82,6 +83,16 @@ it("hydrates channel media from the bridge instead of the host mirror", async ()
   expect(result.attachments?.[0]).toMatchObject({ name: "draft.md", mimeType: "text/markdown" });
   expect(getReplyPayloadMetadata(result)?.assistantMediaFailures).toBeUndefined();
   expect(dispose).toHaveBeenCalledOnce();
+});
+
+it("recovers separate remote files only after the bridge reports the combined path missing", async () => {
+  readFile.mockRejectedValueOnce(Object.assign(new Error("missing"), { code: "ENOENT" }));
+  const parsed = parseReplyDirectives("Ready\nMEDIA:notes/cover other/draft.md");
+  const payload = applyReplyMediaDirectives({ text: parsed.text, mediaUrls: parsed.mediaUrls }, parsed);
+  const result = await normalizer()(payload);
+  expect(result.text).toBe("Ready");
+  expect(result.attachments?.map((file) => file.name)).toEqual(["cover", "draft.md"]);
+  expect(readFile).toHaveBeenCalledTimes(3);
 });
 
 it("maps remote absolute paths and blocks paths outside the workspace", async () => {

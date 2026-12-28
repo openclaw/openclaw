@@ -58,17 +58,21 @@ export function splitMediaFromOutput(
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
     keepFileLink?: (destination: string) => boolean;
-    onRelativeMediaGroup?: (source: string, parts: string[]) => void;
+    knownMediaUrls?: ReadonlySet<string>;
     onAudioDirective?: () => void;
   } = {},
-): ReturnType<typeof splitMediaOutput> {
+): ReturnType<typeof splitMediaOutput> & { relativeMediaSplits?: ReadonlyMap<string, string[]> } {
   const extractMarkdownImages =
     options.markdownImageAllowlist !== undefined || options.extractMarkdownImages === true;
   const extractFileLinks = options.extractMediaDirectives !== false;
-  return splitMediaOutput(
+  let relativeMediaSplits: Map<string, string[]> | undefined;
+  const result = splitMediaOutput(
     raw,
     {
       ...options,
+      onRelativeMediaGroup: (source, parts) => {
+        (relativeMediaSplits ??= new Map()).set(source, parts);
+      },
       extractAudioDirectives:
         options.extractAudioDirectives === false ? false : parseInlineDirectives,
     },
@@ -89,4 +93,5 @@ export function splitMediaFromOutput(
         }, options)
       : undefined,
   );
+  return relativeMediaSplits ? { ...result, relativeMediaSplits } : result;
 }
