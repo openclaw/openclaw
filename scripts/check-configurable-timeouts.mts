@@ -41,6 +41,14 @@ const directDeadlineNames = new Map(
 );
 
 const nodeRequest = /^https?\.(?:request|get)$/u;
+function isNodeRequest(node: ts.CallExpression | ts.NewExpression, api: string) {
+  return ts.isNewExpression(node) ? api === "http.ClientRequest" : nodeRequest.test(api);
+}
+const listenerMethod =
+  /^(?:on|once|addListener|prependListener|prependOnceListener|off|removeListener|removeAllListeners)$/u;
+const fluentRequestMethod = (name: string) =>
+  listenerMethod.test(name) ||
+  /^(?:setTimeout|setMaxListeners|setHeader|setHeaders|appendHeader|end)$/u.test(name);
 const transportOptionSlots: readonly [RegExp, number[]][] = [
   [/^(?:src\/gateway\/call\.js\.callGateway|axios\.create)$/u, [0]],
   [/^(?:bun\.spawn(?:Sync)?|axios\.(?:default|request))$/u, [0, 1]],
@@ -1469,7 +1477,13 @@ function fixedTimeouts(
   }
   const reassigned = new Set<ts.Node>();
   const replacedResolverGroups = new Set<ts.Expression>();
-  const writes = new Map<ts.Expression, Map<string, ts.BinaryExpression[]>>();
+  type FieldWrite = { node: ts.Expression; value?: ts.Expression };
+  const writes = new Map<ts.Expression, Map<string, FieldWrite[]>>();
+  const changedMembers = new Map<ts.Expression, Set<string | undefined>>();
+  function changedMember(owner: ts.Expression, member: string) {
+    const changes = changedMembers.get(owner);
+    return changes?.has(member) || changes?.has(undefined);
+  }
   const observedOptions = new Map<ts.Node, string>();
   const blockingOptions = new Set<ts.Node>();
   function blockOf(node: ts.Node) {
@@ -1479,17 +1493,23 @@ function fixedTimeouts(
     }
     return parent;
   }
-  function recordWrite(node: ts.BinaryExpression) {
+  function recordWrite(node: ts.BinaryExpression | ts.DeleteExpression) {
     if (
-      node.operatorToken.kind !== ts.SyntaxKind.EqualsToken ||
-      !ts.isExpressionStatement(node.parent)
+      ts.isBinaryExpression(node) &&
+      (node.operatorToken.kind < ts.SyntaxKind.FirstAssignment ||
+        node.operatorToken.kind > ts.SyntaxKind.LastAssignment)
     ) {
       return;
     }
-    const target = unwrapExpression(node.left);
+    const assigned =
+      ts.isBinaryExpression(node) &&
+      node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+      ts.isExpressionStatement(node.parent);
+    const target = unwrapExpression(ts.isBinaryExpression(node) ? node.left : node.expression);
     if (ts.isIdentifier(target)) {
       const declaration = checker.getSymbolAtLocation(target)?.valueDeclaration?.resolve();
       if (
+        assigned &&
         declaration &&
         (ts.isParameterDeclaration(declaration) || ts.isBindingElement(declaration)) &&
         declaration.name &&
@@ -1499,8 +1519,10 @@ function fixedTimeouts(
         previous.push(node);
         replacements.set(declaration.name, previous);
         for (const [key, assignments] of writes.get(declaration.name) ?? []) {
-          for (const write of assignments) {
-            observedOptions.set(write, key);
+          if (deadlineField.test(key)) {
+            for (const write of assignments) {
+              observedOptions.set(write.node, key);
+            }
           }
         }
       }
@@ -1512,13 +1534,34 @@ function fixedTimeouts(
     ) {
       return;
     }
-    const object = resolveObjectInitializer(target.expression);
     const key = ts.isPropertyAccessExpression(target)
       ? target.name.text
       : ts.isStringLiteral(target.argumentExpression)
         ? target.argumentExpression.text
         : undefined;
+    recordMemberWrite(target.expression, key, node, assigned ? node.right : undefined);
+  }
+  function recordMemberWrite(
+    owner: ts.Identifier,
+    key: string | undefined,
+    node: ts.Expression,
+    value?: ts.Expression,
+  ) {
+    const object = resolveObjectInitializer(owner);
     if (
+      !key ||
+      key === "signal" ||
+      key === "abort" ||
+      key === "destroy" ||
+      fluentRequestMethod(key)
+    ) {
+      const identity = deadlineReceiver(owner) ?? reference(owner).value;
+      const members = changedMembers.get(identity) ?? new Set<string | undefined>();
+      members.add(key);
+      changedMembers.set(identity, members);
+    }
+    if (
+      value &&
       key &&
       object &&
       /^(?:promise|resolve|reject)$/u.test(key) &&
@@ -1527,13 +1570,14 @@ function fixedTimeouts(
     ) {
       replacedResolverGroups.add(object);
     }
-    if (!key || !object || !deadlineField.test(key)) {
+    if (!object || (key !== undefined && key !== "signal" && !(value && deadlineField.test(key)))) {
       return;
     }
-    const fields = writes.get(object) ?? new Map<string, ts.BinaryExpression[]>();
-    const assignments = fields.get(key) ?? [];
-    assignments.push(node);
-    fields.set(key, assignments);
+    const field = key ?? "signal";
+    const fields = writes.get(object) ?? new Map<string, FieldWrite[]>();
+    const assignments = fields.get(field) ?? [];
+    assignments.push({ node, value: key ? value : undefined });
+    fields.set(field, assignments);
     writes.set(object, fields);
   }
   function entryLiteral(
@@ -1659,6 +1703,7 @@ function fixedTimeouts(
       possible: readonly string[];
       blocking: EntryFilter;
       candidates: Map<ts.Node, string>;
+      dataOnly?: boolean;
     },
     include?: EntryFilter,
     form: OptionsForm = "options",
@@ -1691,7 +1736,7 @@ function fixedTimeouts(
       }
       const literal = deadlineKeys.possible.includes(key) ? entryLiteral(propertyValue) : undefined;
       supply(key, {
-        value: retained ? propertyValue : undefined,
+        value: retained && !(key === "signal" && deadlineKeys.dataOnly) ? propertyValue : undefined,
         configurable: materialized?.configurable ?? literal === unknownEntry,
         noPositiveLiteral: materialized?.noPositiveLiteral ?? noPositiveLiteral(literal),
         optional: retained !== true || Boolean(materialized?.optional),
@@ -1763,32 +1808,36 @@ function fixedTimeouts(
           }
           const block = blockOf(node);
           const possible = history.filter(
-            (write) => write.end < node.pos || write.parent.parent !== block,
+            (write) => write.node.end < node.pos || write.node.parent.parent !== block,
           );
           const last = possible.at(-1);
           if (!last) {
             continue;
           }
           const later = keys.get(key);
-          const direct = last.parent.parent === block && last.end < node.pos;
-          const values = direct ? undefined : possible.map((write) => entryLiteral(write.right));
+          const direct = last.node.parent.parent === block && last.node.end < node.pos;
+          if (key === "signal") {
+            claim(key, direct ? last.value : undefined);
+            continue;
+          }
+          const values = direct ? undefined : possible.map((write) => entryLiteral(write.value));
           const blocking = values
             ? claim(key, undefined, {
                 configurable: values.includes(unknownEntry),
                 noPositiveLiteral: values.every(noPositiveLiteral),
                 optional: true,
               })
-            : claim(key, last.right);
+            : claim(key, last.value);
           if (direct && blocking) {
-            observedOptions.set(last, key);
-            deadlineKeys.candidates.set(last, key);
+            observedOptions.set(last.node, key);
+            deadlineKeys.candidates.set(last.node, key);
           } else if (later) {
             if (!later.value) {
-              observedOptions.set(last, key);
+              observedOptions.set(last.node, key);
             }
           } else if (blocking !== undefined) {
             for (const write of possible) {
-              observedOptions.set(write, key);
+              observedOptions.set(write.node, key);
             }
           }
         }
@@ -1803,6 +1852,10 @@ function fixedTimeouts(
     } else if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const first = node.arguments?.[0];
       const input = first && inputForm(node, form, checker, namedList);
+      const inputKeys =
+        input && ts.isCallExpression(node) && dataTransform(node.expression, checker)
+          ? { ...deadlineKeys, dataOnly: true }
+          : deadlineKeys;
       if (first && typeof input === "object") {
         const selected = input.open ? include : intersectFilters(input.include, include);
         if (!input.plain) {
@@ -1814,7 +1867,7 @@ function fixedTimeouts(
           first,
           serialized,
           new Set(seen),
-          { ...deadlineKeys, blocking: intersectFilters(deadlineKeys.blocking, input.include) },
+          { ...inputKeys, blocking: intersectFilters(deadlineKeys.blocking, input.include) },
           selected,
           "options",
         );
@@ -1831,7 +1884,7 @@ function fixedTimeouts(
             materialized,
             seen,
             {
-              ...deadlineKeys,
+              ...inputKeys,
               blocking: intersectFilters(deadlineKeys.blocking, include),
             },
             undefined,
@@ -1841,7 +1894,7 @@ function fixedTimeouts(
             claim(key, field.value, field);
           }
         } else {
-          collectOptions(first, keys, seen, deadlineKeys, include, input);
+          collectOptions(first, keys, seen, inputKeys, include, input);
         }
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const filtering = node.expression.name.text === "filter";
@@ -1934,7 +1987,10 @@ function fixedTimeouts(
     let value = unwrapExpression(expression);
     const seen = new Set<ts.Node>();
     while (ts.isIdentifier(value)) {
-      const declarations = checker.getSymbolAtLocation(value)?.declarations;
+      const symbol = ts.isShorthandPropertyAssignment(value.parent)
+        ? checker.getShorthandAssignmentValueSymbol(value.parent)
+        : checker.getSymbolAtLocation(value);
+      const declarations = symbol?.declarations;
       const binding = declarations?.length === 1 ? declarations[0]!.resolve() : undefined;
       if (!binding || seen.has(binding) || reassigned.has(binding)) {
         break;
@@ -2055,18 +2111,16 @@ function fixedTimeouts(
     if (ts.isIdentifier(value)) {
       value = resolveObjectInitializer(value) ?? value;
     }
-    const seen = new Set<ts.Node>();
+    const chain = new Map<ts.CallExpression, string>();
     while (
       ts.isCallExpression(value) &&
       ts.isPropertyAccessExpression(value.expression) &&
-      /^(?:on|once|addListener|off|removeListener|removeAllListeners|setTimeout)$/u.test(
-        value.expression.name.text,
-      )
+      fluentRequestMethod(value.expression.name.text)
     ) {
-      if (seen.has(value)) {
+      if (chain.has(value)) {
         return undefined;
       }
-      seen.add(value);
+      chain.set(value, value.expression.name.text);
       value = reference(value.expression.expression).value;
     }
     if (!ts.isCallExpression(value) && !ts.isNewExpression(value)) {
@@ -2078,7 +2132,15 @@ function fixedTimeouts(
       : /^(?:net\.(?:connect|createConnection)|(?:tls|http2)\.connect|https?\.(?:request|get|createServer))$/u.test(
           member,
         );
-    return supported && (!seen.size || nodeRequest.test(member)) ? value : undefined;
+    if (supported && (!chain.size || isNodeRequest(value, member))) {
+      for (const method of chain.values()) {
+        if (changedMember(value, method)) {
+          return undefined;
+        }
+      }
+      return value;
+    }
+    return undefined;
   }
   function functionOwner(node: ts.Node) {
     let current = node;
@@ -2107,40 +2169,63 @@ function fixedTimeouts(
       globalPromise(node.expression)
     );
   }
-  function resolverPart(value: ts.Expression) {
-    let key: ts.Node | undefined;
-    let owner: ts.Expression | undefined;
+  function memberOrigin(expression: ts.Expression) {
+    const { value, binding } = reference(expression);
     if (ts.isPropertyAccessExpression(value)) {
-      key = value.name;
-      owner = value.expression;
-    } else if (ts.isIdentifier(value)) {
-      const binding = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
+      return { name: value.name.text, owner: value.expression };
+    }
+    if (ts.isElementAccessExpression(value) && ts.isStringLiteral(value.argumentExpression)) {
+      return { name: value.argumentExpression.text, owner: value.expression };
+    }
+    if (
+      binding &&
+      ts.isBindingElement(binding) &&
+      !binding.dotDotDotToken &&
+      ts.isObjectBindingPattern(binding.parent)
+    ) {
+      const declaration = binding.parent.parent;
+      const key = binding.propertyName ?? binding.name;
       if (
-        binding &&
-        ts.isBindingElement(binding) &&
-        !binding.dotDotDotToken &&
-        ts.isObjectBindingPattern(binding.parent)
+        ts.isVariableDeclaration(declaration) &&
+        declaration.parent.flags & ts.NodeFlags.Const &&
+        declaration.initializer &&
+        key &&
+        (ts.isIdentifier(key) || ts.isStringLiteral(key))
       ) {
-        const declaration = binding.parent.parent;
-        if (
-          ts.isVariableDeclaration(declaration) &&
-          declaration.parent.flags & ts.NodeFlags.Const
-        ) {
-          key = binding.propertyName ?? binding.name;
-          owner = declaration.initializer;
-        }
+        return { name: key.text, owner: declaration.initializer };
       }
     }
-    const group = owner && boundValue(owner);
-    return key &&
-      (ts.isIdentifier(key) || ts.isStringLiteral(key)) &&
+    return undefined;
+  }
+  function resolverPart(value: ts.Expression) {
+    const part = memberOrigin(value);
+    const group = part && boundValue(part.owner);
+    return part &&
       group &&
       ts.isCallExpression(group) &&
       promiseMethod(group.expression, "withResolvers") &&
       !replacedResolverGroups.has(group)
-      ? { name: key.text, group }
+      ? { name: part.name, group }
       : undefined;
   }
+  function abortController(expression: ts.Expression) {
+    const { value } = reference(expression);
+    if (!ts.isNewExpression(value) || changedMember(value, "abort")) {
+      return undefined;
+    }
+    const ctor = reference(value.expression).value;
+    const global =
+      ts.isPropertyAccessExpression(ctor) &&
+      ctor.name.text === "AbortController" &&
+      ts.isIdentifier(ctor.expression) &&
+      ctor.expression.text === "globalThis"
+        ? ctor.expression
+        : ts.isIdentifier(ctor) && ctor.text === "AbortController"
+          ? ctor
+          : undefined;
+    return global && !checker.getSymbolAtLocation(global)?.declarations?.length ? value : undefined;
+  }
+  const requestControllers = new Map<ts.Expression, ts.NewExpression>();
   const raced = new Set<ts.Expression>();
   function recordRace(node: ts.CallExpression) {
     const list = node.arguments[0] && unwrapExpression(node.arguments[0]);
@@ -2225,7 +2310,12 @@ function fixedTimeouts(
   }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
-    idle?: { receiver: ts.Expression; server: boolean; request: boolean },
+    idle?: {
+      receiver: ts.Expression;
+      server: boolean;
+      request: boolean;
+      controller?: ts.NewExpression;
+    },
     seen = new Set<ts.Node>(),
   ): "deadline" | "possible" | "delay" {
     if (!handler) {
@@ -2302,21 +2392,16 @@ function fixedTimeouts(
           const owner = unwrapExpression(target.expression);
           if (idle?.request && (name === "abort" || name === "destroy")) {
             if (
-              (emitterThis && owner.kind === ts.SyntaxKind.ThisKeyword) ||
-              (ts.isIdentifier(owner) && deadlineReceiver(owner) === idle.receiver)
+              (!changedMember(idle.receiver, name) &&
+                ((emitterThis && owner.kind === ts.SyntaxKind.ThisKeyword) ||
+                  deadlineReceiver(owner) === idle.receiver)) ||
+              (name === "abort" && idle.controller && abortController(owner) === idle.controller)
             ) {
               return true;
             }
           } else if (ts.isIdentifier(owner) && !idle?.request) {
             const value = resolveObjectInitializer(owner);
-            if (
-              name === "abort" &&
-              value &&
-              ts.isNewExpression(value) &&
-              ts.isIdentifier(value.expression) &&
-              value.expression.text === "AbortController" &&
-              !checker.getSymbolAtLocation(value.expression)?.declarations?.length
-            ) {
+            if (name === "abort" && abortController(owner)) {
               return true;
             }
             if (idle && /^(?:abort|destroy|close|end)$/u.test(name)) {
@@ -2347,14 +2432,22 @@ function fixedTimeouts(
     return provesDeadline(handler.body) ? "deadline" : possible ? "possible" : "delay";
   }
   function enforcesDeadline(
-    node: ts.CallExpression,
+    node: ts.CallExpression | ts.NewExpression,
     receiver: ReturnType<typeof deadlineReceiver>,
   ) {
     if (!receiver) {
       return false;
     }
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "setTimeout" &&
+      changedMember(receiver, "setTimeout")
+    ) {
+      return false;
+    }
     const api = optionMember(receiver.expression)?.api ?? "";
-    const request = nodeRequest.test(api) || api === "http.ClientRequest";
+    const request = isNodeRequest(receiver, api);
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
     const callbacks: NonNullable<ReturnType<typeof callbackIdentity>>[] = [];
@@ -2437,9 +2530,8 @@ function fixedTimeouts(
     if (!callbacks.length) {
       return server && !uncertain;
     }
-    return callbacks.some(
-      (handler) => timerIntent(handler, { receiver, server, request }) === "deadline",
-    );
+    const idle = { receiver, server, request, controller: requestControllers.get(receiver) };
+    return callbacks.some((handler) => timerIntent(handler, idle) === "deadline");
   }
   function playwrightMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression) {
     if (!playwright || !call.arguments.length) {
@@ -2465,17 +2557,9 @@ function fixedTimeouts(
   }
   function optionSlots(node: ts.CallExpression | ts.NewExpression, api: string): number[] {
     const callee = unwrapExpression(node.expression);
-    if (ts.isNewExpression(node)) {
-      if (gatewayClientOwner.test(api)) {
-        return [0];
-      }
-      return /^(?:openai\.(?:default|OpenAI)|@anthropic-ai\/sdk\.(?:default|Anthropic))$/u.test(api)
-        ? [0]
-        : [];
-    }
-    if (nodeRequest.test(api)) {
-      const [first, second] = node.arguments;
-      if (!first || node.arguments.some(ts.isSpreadElement)) {
+    if (isNodeRequest(node, api)) {
+      const [first, second] = node.arguments ?? [];
+      if (!first || node.arguments?.some(ts.isSpreadElement)) {
         return [];
       }
       const input = boundValue(first);
@@ -2495,6 +2579,14 @@ function fixedTimeouts(
         writes.has(input) ||
         (ts.isCallExpression(input) && inputForm(input, "options", checker, namedList));
       return !second || callback || firstOptions ? [0] : [1];
+    }
+    if (ts.isNewExpression(node)) {
+      if (gatewayClientOwner.test(api)) {
+        return [0];
+      }
+      return /^(?:openai\.(?:default|OpenAI)|@anthropic-ai\/sdk\.(?:default|Anthropic))$/u.test(api)
+        ? [0]
+        : [];
     }
     if (api) {
       return transportOptionSlots.find(([matches]) => matches.test(api))?.[1] ?? [];
@@ -2560,28 +2652,49 @@ function fixedTimeouts(
           reassigned.add(decl);
         }
       }
-      recordWrite(node);
       if (
         node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
         node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
         (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
       ) {
         const member = optionMember(node.left);
-        if (member && (member.api.startsWith("axios.") || nodeRequest.test(member.api))) {
+        if (
+          member &&
+          (member.api.startsWith("axios.") ||
+            nodeRequest.test(member.api) ||
+            member.api === "http.ClientRequest")
+        ) {
           const owners = replaced.get(member.api) ?? new Set();
           owners.add(member.owner);
           replaced.set(member.api, owners);
         }
       }
     }
+    if (ts.isBinaryExpression(node) || ts.isDeleteExpression(node)) {
+      recordWrite(node);
+    } else if (
+      ts.isCallExpression(node) &&
+      node.arguments[0] &&
+      ts.isIdentifier(node.arguments[0])
+    ) {
+      const method = objectMethod(node.expression, checker);
+      if (method === "assign" || method === "defineProperty" || method === "defineProperties") {
+        const key =
+          method === "defineProperty" && node.arguments[1]
+            ? literalKey(node.arguments[1])
+            : undefined;
+        recordMemberWrite(node.arguments[0], key, node);
+      }
+    }
     node.forEachChild(collectWrites);
   }
   collectWrites(source);
-  const requestOptions: [ts.CallExpression, ts.Node][] = [];
+  const requestOptions: [ts.CallExpression | ts.NewExpression, ts.Node][] = [];
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const api = optionMember(node.expression)?.api ?? "";
       const slots = optionSlots(node, api);
+      const request = isNodeRequest(node, api);
       const keys =
         api === "src/gateway/call.js.callGateway"
           ? ["timeoutMs"]
@@ -2593,13 +2706,21 @@ function fixedTimeouts(
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
         collectOptions(argument, claimed, new Set(), {
-          possible: fields,
+          possible: request && fields.length ? [...fields, "signal"] : fields,
           blocking: (key) => fields.includes(key),
           candidates,
         });
+        const signal = request && fields.length ? claimed.get("signal") : undefined;
+        if (signal?.value && !signal.optional) {
+          const part = memberOrigin(signal.value);
+          const controller = part?.name === "signal" && abortController(part.owner);
+          if (controller && !changedMember(controller, "signal")) {
+            requestControllers.set(node, controller);
+          }
+        }
         for (const [candidate, key] of candidates) {
           if (!claimed.get(key)?.configurable) {
-            if (ts.isCallExpression(node) && nodeRequest.test(api)) {
+            if (request) {
               requestOptions.push([node, candidate]);
             } else {
               blockingOptions.add(candidate);
@@ -2617,7 +2738,7 @@ function fixedTimeouts(
       }
       const isTimer = method === "setTimeout";
       const isListener =
-        /^(?:on|once|addListener|off|removeListener|removeAllListeners)$/u.test(method) &&
+        listenerMethod.test(method) &&
         (event
           ? ts.isStringLiteral(event) && event.text === "timeout"
           : method === "removeAllListeners");
@@ -2625,9 +2746,10 @@ function fixedTimeouts(
         const receiver = deadlineReceiver(node.expression.expression);
         if (
           receiver &&
+          !changedMember(receiver, method) &&
           (isListener ||
             node.arguments[1] ||
-            nodeRequest.test(optionMember(receiver.expression)?.api ?? ""))
+            isNodeRequest(receiver, optionMember(receiver.expression)?.api ?? ""))
         ) {
           const calls = listeners.get(receiver) ?? [];
           calls.push(node);

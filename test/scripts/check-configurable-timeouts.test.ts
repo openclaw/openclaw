@@ -797,6 +797,16 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
     ).flatMap(([name, setup]) =>
       (
         [
+          [
+            "signal-option",
+            'const c=new AbortController();const req=send({timeout:5000,signal:c.signal});req.once("timeout",()=>c.abort());',
+            true,
+          ],
+          [
+            "signal-timer",
+            "const c=new AbortController();const req=send(url,{signal:c.signal},observe);req.setTimeout(5000,()=>c.abort());",
+            true,
+          ],
           ["option-observe", 'const req=send(url,{timeout:5000}).once("timeout",observe);', false],
           [
             "option-destroy",
@@ -893,6 +903,146 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
         ],
       ] as const
     ).map(([name, body, blocks]) => ["ts", "http-" + name, httpImport + body, blocks] as const),
+    ...(
+      [
+        [
+          "end-destroy",
+          'const r=request({timeout:5000}).end(body);r.once("timeout",()=>r.destroy());',
+          true,
+        ],
+        [
+          "end-notify",
+          'const r=request({timeout:5000}).end(body);r.once("timeout",observe);',
+          false,
+        ],
+        [
+          "headers-end",
+          'const r=request({timeout:5000}).setHeader("accept","*/*").end();r.prependOnceListener("timeout",()=>r.destroy());',
+          true,
+        ],
+        [
+          "non-fluent",
+          'const r=request({timeout:5000}).getHeaders();r.on("timeout",()=>r.destroy());',
+          false,
+        ],
+        [
+          "replaced-end",
+          'const r=request({timeout:5000});const alias=r.setMaxListeners(10);alias.end=custom;const x=r.end();x.on("timeout",()=>x.destroy());',
+          false,
+        ],
+        [
+          "end-remove",
+          'const stop=()=>r.destroy();const r=request({timeout:5000}).on("timeout",stop).end().off("timeout",stop);',
+          false,
+        ],
+      ] as const
+    ).map(([name, body, blocks]) => ["ts", "http-" + name, httpImport + body, blocks] as const),
+    ...(
+      [
+        [
+          "aliases",
+          'const a=c;const signal=a.signal;const o={signal};request({timeout:5000,...o}).end().on("timeout",()=>a.abort());',
+          true,
+        ],
+        [
+          "binding",
+          'const {signal:s}=c;request({signal:s,timeout:5000}).once("timeout",()=>c.abort());',
+          true,
+        ],
+        [
+          "shorthand",
+          'const AC=globalThis.AbortController;const local=new AC();const {signal}=local;new http.ClientRequest({signal,timeout:5000}).end().on("timeout",()=>local.abort());',
+          true,
+        ],
+        [
+          "other",
+          'request({timeout:5000,signal:other.signal}).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "wrong-slot",
+          'request(url,{timeout:5000},{signal:c.signal}).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "wrong-request",
+          'const r=request({timeout:5000});request({signal:c.signal});r.on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "wrong-event",
+          'request({signal:c.signal,timeout:5000}).on("response",()=>c.abort());',
+          false,
+        ],
+        ["shadow", 'request({timeout:5000,signal:c.signal}).on("timeout",c=>c.abort());', false],
+        [
+          "shadow-constructor",
+          'function send(AbortController){const local=new AbortController();request({timeout:5000,signal:local.signal}).on("timeout",()=>local.abort());}',
+          false,
+        ],
+        [
+          "opaque-spread",
+          'request({signal:c.signal,...opts,timeout:5000}).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "last-spread",
+          'request({...opts,signal:c.signal,timeout:5000}).on("timeout",()=>c.abort());',
+          true,
+        ],
+        ...(
+          [
+            ["replaced", "o.signal=other.signal"],
+            ["maybe-write", "if(flag)o.signal=other.signal"],
+            ["opaque-write", "o[key]=other.signal"],
+            ["assign", "Object.assign(o,{signal:other.signal})"],
+            ["delete", "delete o.signal"],
+          ] as const
+        ).map(
+          ([name, mutation]) =>
+            [
+              name,
+              "const o={signal:c.signal,timeout:5000};" +
+                mutation +
+                ';request(o).on("timeout",()=>c.abort());',
+              false,
+            ] as const,
+        ),
+        [
+          "write",
+          'const o={timeout:5000};o.signal=c.signal;request(o).on("timeout",()=>c.abort());o.signal=other.signal;',
+          true,
+        ],
+        [
+          "clone",
+          'request(structuredClone({timeout:5000,signal:c.signal})).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "json",
+          'request(JSON.parse(JSON.stringify({timeout:5000,signal:c.signal}))).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "replaced-abort",
+          'c.abort=observe;request({timeout:5000,signal:c.signal}).on("timeout",()=>c.abort());',
+          false,
+        ],
+        [
+          "conditional",
+          'request({timeout:5000,signal:c.signal}).on("timeout",()=>flag&&c.abort());',
+          false,
+        ],
+      ] as const
+    ).map(
+      ([name, body, blocks]) =>
+        [
+          "ts",
+          "http-signal-" + name,
+          httpImport + "const c=new AbortController(),other=new AbortController();" + body,
+          blocks,
+        ] as const,
+    ),
     ["ts", "callback-http", httpImport + "http.request(url, {timeout:5000}, onResponse)", false],
     [
       "ts",
