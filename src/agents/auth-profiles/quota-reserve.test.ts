@@ -17,6 +17,9 @@ import {
 } from "./session-override.test-support.js";
 import type { AuthProfileStore, OAuthCredential } from "./types.js";
 
+const { reconcileAuthProfileQuotaBlocks } =
+  await vi.importActual<typeof import("./usage.js")>("./usage.js");
+
 const primary = "openai:primary@example.test";
 const secondary = "openai:secondary@example.test";
 const start = Date.parse("2026-12-24T12:00:00Z");
@@ -161,6 +164,30 @@ describe("auth profile quota reserve", () => {
     expect(store.usageStats).toBeUndefined();
   });
 
+  const probedAccounts = () =>
+    fetchMock.mock.calls.map(([, init]) => new Headers(init?.headers).get("ChatGPT-Account-Id"));
+
+  it("reads no usage for an account on another provider's route", async () => {
+    const store = twoAccounts();
+    await resolveAutomaticAuthProfileId({ cfg: reservePrimary, store, provider: "anthropic" });
+    await reconcileAuthProfileQuotaBlocks({
+      config: reservePrimary,
+      authProfileStore: store,
+      provider: "anthropic",
+      modelId: "claude-test",
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("reads usage only for accounts admitted by the auth order", async () => {
+    usage.set("secondary", { short: 10 });
+    const store = twoAccounts();
+    store.order = { openai: [secondary] };
+    const cfg = reserveConfig({ [primary]: 20, [secondary]: 20 });
+    await expect(select(cfg, store)).resolves.toBe(secondary);
+    expect(probedAccounts()).toEqual(["account-secondary"]);
+  });
+
   it("names the reserve when every automatic account is at its floor", async () => {
     usage.set("primary", { short: 90 });
     usage.set("secondary", { weekly: 90 });
@@ -180,7 +207,11 @@ describe("auth profile quota reserve", () => {
     delete store.profiles[secondary];
     vi.stubEnv("OPENAI_API_KEY", "synthetic-ambient-key");
     try {
-      await refreshAuthProfileQuotaReserves({ cfg: reservePrimary, store });
+      await refreshAuthProfileQuotaReserves({
+        cfg: reservePrimary,
+        store,
+        providers: ["openai"],
+      });
       expect(() =>
         prepareAuthFixture({
           provider: "openai",

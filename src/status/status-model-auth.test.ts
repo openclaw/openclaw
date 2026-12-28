@@ -277,7 +277,11 @@ it("shows an account skipped for its quota reserve", async () => {
       },
     },
   };
-  await refreshAuthProfileQuotaReserves({ cfg: config, store: { version: 1, profiles } });
+  await refreshAuthProfileQuotaReserves({
+    cfg: config,
+    store: { version: 1, profiles },
+    providers: ["openai"],
+  });
   const automatic = await statusAuth({ config, profiles });
   expect(automatic.authLabel).toMatch(
     /^oauth \(openai:next\) · skipped .*Work.* \(20% quota reserve, usage unknown\)$/u,
@@ -288,4 +292,10 @@ it("shows an account skipped for its quota reserve", async () => {
   );
   const chosen = await statusAuth({ config, profiles, sessionEntry: pinnedProfile(reserved) });
   expect(chosen.authLabel).toMatch(/^token \(.*Work.*\)$/u);
+  const onlyHeld = await statusAuth({
+    config: { ...config, auth: { ...config.auth, order: { openai: [reserved] } } },
+    profiles: { [reserved]: profiles[reserved] },
+    isGroup: true,
+  });
+  expect(onlyHeld.authLabel).toBe("token · skipped account (20% quota reserve, usage unknown)");
 });
