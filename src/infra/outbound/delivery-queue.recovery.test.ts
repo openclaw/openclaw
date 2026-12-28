@@ -584,6 +584,9 @@ describe("delivery-queue recovery", () => {
     let outage = scenario.endsWith("-outage");
     const verify = (step: string) => {
       if (outage && scenario === step + "-outage") {
+        if (step === "sender") {
+          throw new Error("token file unavailable");
+        }
         throw new SecretSurfaceUnavailableError({
           ownerKind: "account",
           ownerId: "telegram:work",

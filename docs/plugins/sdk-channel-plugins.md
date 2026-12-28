@@ -416,7 +416,7 @@ A channel that renders a `ModelPickerAction` declares its `ModelPickerCapability
 
 ### Resolve and inspect accounts
 
-`config.resolveOutboundSenderId(cfg, accountId)` optionally identifies the effective sender for deferred replies. Return a stable, non-secret ID that changes with the posting identity. OpenClaw persists and compares it across restarts. Never return credentials. Return `undefined` when uncertain. Private handoffs stay private without a verified sender.
+`config.resolveOutboundSenderId(cfg, accountId)` optionally identifies the effective sender for deferred replies. Return a stable, non-secret ID that changes with the posting identity. OpenClaw persists and compares it across restarts. Never return credentials. Return `undefined` when the account has no sender identity, which ends the private reply. Throw when a configured identity cannot be read right now. OpenClaw then keeps a queued reply and checks again.
 
 `config.inspectAccount` is synchronous and returns metadata for read-only diagnostics, including for disabled accounts and unavailable credentials. Return `enabled`, `configured`, and credential status fields without resolving secrets, using the same decisions as the runtime. Without `configured`, diagnostics use a recorded Gateway value or report that the status is unavailable. Directory auto-selection needs `configured: true`.
 

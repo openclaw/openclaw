@@ -5,7 +5,6 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { QueuedOperatorRecoverySource } from "../../gateway/operator-run-recovery-source.codec.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
 import { resolveChannelAccountKey } from "../../routing/account-lookup.js";
-import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 
 export type ExecReplyOrigin = Readonly<{
@@ -45,7 +44,7 @@ export function outboundRouteBinding(
       }
       binding.push(id);
     } catch (error) {
-      if (purpose === "recovery" && isTrustedSecretSurfaceUnavailableError(error)) {
+      if (purpose === "recovery") {
         throw error;
       }
       return "";
@@ -78,6 +77,6 @@ export function matchesBoundReplyRoute(params: {
   }
   return (
     Boolean(expectedRouteKey) &&
-    outboundRouteBinding(cfg, { channel, to, accountId, threadId }) === expectedRouteKey
+    outboundRouteBinding(cfg, { channel, to, accountId, threadId }, "recovery") === expectedRouteKey
   );
 }

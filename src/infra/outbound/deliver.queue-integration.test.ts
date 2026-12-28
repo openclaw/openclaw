@@ -132,6 +132,13 @@ describe("durable outbound queue delivery", () => {
     plugin.threading = {
       resolveReplyTransport: ({ threadId }) => ({ threadId: null, replyToId: String(threadId) }),
     };
+    let offline = false;
+    plugin.config.resolveOutboundSenderId = () => {
+      if (offline) {
+        throw new Error("credential file unavailable");
+      }
+      return "poster";
+    };
     setActivePluginRegistry(createTestRegistry([{ pluginId: "slack", source: "test", plugin }]));
     const route = {
       channel: "slack",
@@ -139,19 +146,24 @@ describe("durable outbound queue delivery", () => {
       accountId: "default",
       threadId: "10.000",
     };
+    const expectedRouteKey = outboundRouteBinding({}, route);
     const send = (replyToId: string) =>
       deliverOutboundPayloads({
         ...route,
         cfg: {},
         threadId: null,
         replyToId: route.threadId,
-        expectedRouteKey: outboundRouteBinding({}, route),
+        expectedRouteKey,
         payloads: [{ text: "answer" }],
         preparedBatch: createUnmodifiedPreparedOutboundBatch([{ text: "answer", replyToId }]),
       });
     await send("10.000");
     expect(sendText).toHaveBeenCalledOnce();
     await expect(send("11.000")).rejects.toThrow("original conversation");
+    expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+    offline = true;
+    await expect(send("10.000")).rejects.toThrow("could not be verified");
+    expect(await loadPendingDeliveries(tmpDir)).toHaveLength(1);
     expect(sendText).toHaveBeenCalledOnce();
   });
   it("never lets startup or reconnect impersonate a permanent live producer", async () => {

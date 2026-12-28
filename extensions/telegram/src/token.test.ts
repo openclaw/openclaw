@@ -77,6 +77,18 @@ it("identifies the outbound bot when a named account falls back to the channel",
   expect(resolve()).toBe("456");
 });
 
+it("reports an unreadable token file as unavailable until the same file returns", () => {
+  const token = ["123", "fixture"].join(":");
+  const tokenFile = createTokenFile("sender-token", token);
+  const cfg = telegramConfig({ accounts: { work: { tokenFile } } });
+  const resolve = () => config.resolveOutboundSenderId?.(cfg, "work");
+  expect(resolve()).toBe("123");
+  fs.rmSync(tokenFile);
+  expect(resolve).toThrow("unavailable");
+  fs.writeFileSync(tokenFile, token);
+  expect(resolve()).toBe("123");
+});
+
 it.each([
   { accountId: "work", configured: false },
   { accountId: "ops", configured: true },

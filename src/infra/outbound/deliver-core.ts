@@ -444,22 +444,30 @@ export async function deliverOutboundPayloadsCore(
 
       params.onPayload?.(payloadSummary);
       const replyToResolution = resolveCurrentReplyTo(effectivePayload);
-      if (
-        params.expectedRouteKey !== undefined &&
-        !matchesBoundReplyRoute({
-          cfg,
-          channel,
-          to,
-          accountId,
-          expectedRouteKey: params.expectedRouteKey,
-          threadId: preparedTarget.threadId,
-          replyToId: replyToResolution.replyToId,
-        })
-      ) {
-        throw new PlatformMessageNotDispatchedError(
-          "The prepared reply no longer matches the original conversation.",
-          { cause: undefined, retryable: false },
-        );
+      if (params.expectedRouteKey !== undefined) {
+        let matches: boolean;
+        try {
+          matches = matchesBoundReplyRoute({
+            cfg,
+            channel,
+            to,
+            accountId,
+            expectedRouteKey: params.expectedRouteKey,
+            threadId: preparedTarget.threadId,
+            replyToId: replyToResolution.replyToId,
+          });
+        } catch (cause) {
+          throw new PlatformMessageNotDispatchedError(
+            "The reply sender could not be verified before delivery.",
+            { cause, retryable: true },
+          );
+        }
+        if (!matches) {
+          throw new PlatformMessageNotDispatchedError(
+            "The prepared reply no longer matches the original conversation.",
+            { cause: undefined, retryable: false },
+          );
+        }
       }
       const sendOverrides: OutboundMessageSendOverrides = {
         replyToId: replyToResolution.replyToId,

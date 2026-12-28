@@ -5,7 +5,6 @@ import { isSameSessionOccurrence } from "../../config/sessions/session-archive-u
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { type ExecReplyOrigin, outboundRouteBinding } from "../../infra/outbound/route-binding.js";
 import { channelRouteDedupeKey } from "../../plugin-sdk/channel-route.js";
-import { isTrustedSecretSurfaceUnavailableError } from "../../secrets/runtime-degraded-state.js";
 import type { ChatRef } from "../../sessions/chat-ref.js";
 import { isDashboardSessionKey } from "../../sessions/session-key-utils.js";
 import { deliveryContextFromSession } from "../../utils/delivery-context.read.js";
@@ -190,15 +189,18 @@ export async function checkExecReportRoute(
   if (!plugin) {
     return false;
   }
-  const { validateExplicitMessageAccountSelection } =
-    await import("../../infra/outbound/message-account-selection.js");
+  const [{ validateExplicitMessageAccountSelection }, { MessageActionDeniedError }] =
+    await Promise.all([
+      import("../../infra/outbound/message-account-selection.js"),
+      import("../../infra/outbound/message-action-denial.js"),
+    ]);
   const verified = await validateExplicitMessageAccountSelection({
     cfg,
     plugin,
     channel: route.channel,
     accountId: route.accountId,
   }).catch((error: unknown) => {
-    if (recovery && isTrustedSecretSurfaceUnavailableError(error)) {
+    if (recovery && !(error instanceof MessageActionDeniedError)) {
       throw error;
     }
     return undefined;

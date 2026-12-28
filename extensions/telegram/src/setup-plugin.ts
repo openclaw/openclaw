@@ -57,10 +57,13 @@ export function createTelegramSetupPluginBase(params: {
     configSchema: TelegramChannelConfigSchema,
     config: {
       ...telegramConfigAdapter,
-      resolveOutboundSenderId: (cfg, accountId) =>
-        resolveTelegramBotUserIdFromToken(
-          resolveTelegramAccount({ cfg, accountId }).token,
-        )?.toString(),
+      resolveOutboundSenderId: (cfg, accountId) => {
+        const account = resolveTelegramAccount({ cfg, accountId });
+        if (account.tokenStatus === "configured_unavailable") {
+          throw new Error("The configured Telegram bot token is unavailable.");
+        }
+        return resolveTelegramBotUserIdFromToken(account.token)?.toString();
+      },
       hasConfiguredState: ({ env }) =>
         typeof env?.TELEGRAM_BOT_TOKEN === "string" && env.TELEGRAM_BOT_TOKEN.trim().length > 0,
       isConfigured: (account, cfg) => {
