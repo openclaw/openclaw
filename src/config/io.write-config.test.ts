@@ -1549,6 +1549,8 @@ it.each([
   { layout: "include", input: "runtime", edit: "explicit-default" },
   { layout: "include", input: "runtime", edit: "model-unset" },
   { layout: "include", input: "runtime", edit: "array-unset" },
+  { layout: "root", input: "runtime", edit: "multi-array-unset" },
+  { layout: "include", input: "runtime", edit: "multi-array-unset" },
   { layout: "root", input: "runtime", edit: "null-and-omit" },
   { layout: "root", input: "runtime", edit: "policy-unset" },
   { layout: "include", input: "legacy", edit: "active-overlay" },
@@ -1585,7 +1587,7 @@ it.each([
     };
     if (edit === "null-and-omit") {
       setAt(authored, [...defaultsPath, "params", "topP"], 0.8);
-    } else if (edit === "array-unset") {
+    } else if (edit === "array-unset" || edit === "multi-array-unset") {
       setAt(authored, fallbacksPath, fallbacks);
     } else if (edit === "model-unset") {
       setAt(authored, [...defaultsPath, "modelPolicy"], {});
@@ -1647,6 +1649,12 @@ it.each([
         } else if (edit === "array-unset") {
           writeOptions.unsetPaths = [[...fallbacksPath, "1"]];
           setAt(expected, fallbacksPath, [fallbacks[0], fallbacks[2]]);
+        } else if (edit === "multi-array-unset") {
+          writeOptions.unsetPaths = [
+            [...fallbacksPath, "0"],
+            [...fallbacksPath, "1"],
+          ];
+          setAt(expected, fallbacksPath, [fallbacks[2]]);
         } else if (edit === "model-unset") {
           writeOptions.unsetPaths = [[...modelsPath, canonicalModel]];
           setAt(expected, modelsPath, { [otherModel]: otherEntry });

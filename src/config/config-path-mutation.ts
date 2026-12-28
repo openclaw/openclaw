@@ -7,8 +7,18 @@ import type { OpenClawConfig } from "./types.js";
 
 const MANAGED_CONFIG_UNSET_PATHS = [["plugins", "installs"]] as const;
 const WRITE_PRUNED_OBJECT = Symbol("write-pruned-object");
+const WRITE_PRUNED_ARRAY_ENTRY = Symbol("write-pruned-array-entry");
 
-function unsetPathForWriteAt(value: unknown, pathSegments: string[], depth: number): unknown {
+function hasPrunedArrayEntry(value: unknown, prunedContainers: WeakSet<object>): boolean {
+  return typeof value === "object" && value !== null && prunedContainers.has(value);
+}
+
+function unsetPathForWriteAt(
+  value: unknown,
+  pathSegments: string[],
+  depth: number,
+  prunedContainers: WeakSet<object>,
+): unknown {
   if (depth >= pathSegments.length) {
     return value;
   }
@@ -17,20 +27,24 @@ function unsetPathForWriteAt(value: unknown, pathSegments: string[], depth: numb
 
   if (Array.isArray(value)) {
     const index = parseConfigPathArrayIndex(segment);
-    if (index === undefined || index >= value.length) {
+    if (index === undefined || index >= value.length || value[index] === WRITE_PRUNED_ARRAY_ENTRY) {
       return value;
     }
     const child = isLeaf
       ? WRITE_PRUNED_OBJECT
-      : unsetPathForWriteAt(value[index], pathSegments, depth + 1);
+      : unsetPathForWriteAt(value[index], pathSegments, depth + 1, prunedContainers);
     if (Object.is(child, value[index])) {
       return value;
     }
     const next = value.slice();
     if (child === WRITE_PRUNED_OBJECT) {
-      next.splice(index, 1);
+      next[index] = WRITE_PRUNED_ARRAY_ENTRY;
+      prunedContainers.add(next);
     } else {
       next[index] = child;
+      if (prunedContainers.has(value) || hasPrunedArrayEntry(child, prunedContainers)) {
+        prunedContainers.add(next);
+      }
     }
     return next;
   }
@@ -40,7 +54,7 @@ function unsetPathForWriteAt(value: unknown, pathSegments: string[], depth: numb
   }
   const child = isLeaf
     ? WRITE_PRUNED_OBJECT
-    : unsetPathForWriteAt(value[segment], pathSegments, depth + 1);
+    : unsetPathForWriteAt(value[segment], pathSegments, depth + 1, prunedContainers);
   if (Object.is(child, value[segment])) {
     return value;
   }
@@ -50,7 +64,50 @@ function unsetPathForWriteAt(value: unknown, pathSegments: string[], depth: numb
   } else {
     next[segment] = child;
   }
-  return Object.keys(next).length === 0 ? WRITE_PRUNED_OBJECT : next;
+  if (Object.keys(next).length === 0) {
+    return WRITE_PRUNED_OBJECT;
+  }
+  if (prunedContainers.has(value) || hasPrunedArrayEntry(child, prunedContainers)) {
+    prunedContainers.add(next);
+  }
+  return next;
+}
+
+function compactPrunedArrayEntries(value: unknown, prunedContainers: WeakSet<object>): unknown {
+  if (!hasPrunedArrayEntry(value, prunedContainers)) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    const compacted: unknown[] = [];
+    let writeIndex = 0;
+    for (let i = 0; i < value.length; i += 1) {
+      if (!Object.hasOwn(value, i)) {
+        writeIndex += 1;
+        continue;
+      }
+      const entry = value[i];
+      if (entry === WRITE_PRUNED_ARRAY_ENTRY) {
+        continue;
+      }
+      compacted[writeIndex] = compactPrunedArrayEntries(entry, prunedContainers);
+      writeIndex += 1;
+    }
+    compacted.length = writeIndex;
+    return compacted;
+  }
+  if (!isRecord(value)) {
+    return value;
+  }
+  let next: Record<string, unknown> | undefined;
+  for (const key of Object.keys(value)) {
+    const entry = value[key];
+    const compacted = compactPrunedArrayEntries(entry, prunedContainers);
+    if (!Object.is(compacted, entry)) {
+      next ??= { ...value };
+      next[key] = compacted;
+    }
+  }
+  return next ?? value;
 }
 
 export function applyUnsetPathsForWrite(
@@ -66,18 +123,19 @@ export function applyUnsetPathsForWrite(
   unsetPaths: readonly string[][] | undefined,
 ): unknown {
   let next = root;
+  const prunedContainers = new WeakSet<object>();
   for (const unsetPath of unsetPaths ?? []) {
     if (!Array.isArray(unsetPath) || unsetPath.length === 0) {
       continue;
     }
-    const unsetResult = unsetPathForWriteAt(next, unsetPath, 0);
+    const unsetResult = unsetPathForWriteAt(next, unsetPath, 0, prunedContainers);
     if (unsetResult === WRITE_PRUNED_OBJECT) {
       next = {};
     } else if (isRecord(unsetResult)) {
       next = unsetResult;
     }
   }
-  return next;
+  return compactPrunedArrayEntries(next, prunedContainers);
 }
 
 export function resolveManagedUnsetPathsForWrite(

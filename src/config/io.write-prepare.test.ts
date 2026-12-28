@@ -576,6 +576,62 @@ describe("config io write prepare", () => {
   });
 
   it.each([
+    [
+      "multiple indices without shifting survivors",
+      fallbacks(["a", "b", "c"]),
+      paths("agents.defaults.model.fallbacks.0", "agents.defaults.model.fallbacks.1"),
+      fallbacks(["c"]),
+    ],
+    [
+      "multiple object-emptying paths in one array",
+      { values: [{ value: "remove0" }, { value: "remove1" }, { value: "keep" }] },
+      paths("values.0.value", "values.1.value"),
+      { values: [{ value: "keep" }] },
+    ],
+    [
+      "multi-key emptying without touching the next entry",
+      { values: [{ a: 1 }, { b: 2, keep: 3 }] },
+      paths("values.0.a", "values.0.b"),
+      { values: [{ b: 2, keep: 3 }] },
+    ],
+    [
+      "duplicate indices and ancestor/descendant array paths",
+      {
+        dup: ["a", "b", "c"],
+        ancFirst: [{ k: 1, m: 2 }, { k: 3 }],
+        descFirst: [{ k: 1, m: 2 }, { k: 3 }],
+      },
+      paths("dup.0", "dup.0", "ancFirst.0", "ancFirst.0.k", "descFirst.0.k", "descFirst.0"),
+      { dup: ["b", "c"], ancFirst: [{ k: 3 }], descFirst: [{ k: 3 }] },
+    ],
+    [
+      "nested arrays and full array emptiness",
+      { groups: [{ items: ["x", "y"] }, { items: ["p"] }, { items: ["keep"] }] },
+      paths("groups.0.items.0", "groups.0.items.1", "groups.1", "groups.1.items.0"),
+      { groups: [{ items: [] }, { items: ["keep"] }] },
+    ],
+  ] as const)("defers array compaction for %s", (_name, input, unsetPaths, expected) => {
+    const before = structuredClone(input);
+    expect(applyUnsetPathsForWrite(input, unsetPaths)).toEqual(expected);
+    expect(input).toEqual(before);
+  });
+
+  it("preserves sparse array holes when compacting pruned entries", () => {
+    const sparse: string[] = [];
+    sparse[0] = "a";
+    sparse[2] = "c";
+    const single = applyUnsetPathsForWrite({ sparse }, paths("sparse.0")) as { sparse: unknown[] };
+    expect(single.sparse).toHaveLength(2);
+    expect(Object.hasOwn(single.sparse, 0)).toBe(false);
+    expect(single.sparse[1]).toBe("c");
+    const multi = applyUnsetPathsForWrite({ sparse }, paths("sparse.0", "sparse.2")) as {
+      sparse: unknown[];
+    };
+    expect(multi.sparse).toHaveLength(1);
+    expect(Object.hasOwn(multi.sparse, 0)).toBe(false);
+  });
+
+  it.each([
     ["invalid array suffix", ["tools", "alsoAllow", "1abc"]],
     ["prototype key", ["commands", "__proto__"]],
   ] as const)("treats %s unset paths as immutable no-ops", (_name, unsetPath) => {
