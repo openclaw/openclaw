@@ -7,6 +7,7 @@ import {
   verifyInstallSmokeCandidatePayload,
 } from "../../scripts/install-smoke-candidate-payload.mts";
 import { packToArchive } from "../../src/plugins/test-helpers/archive-fixtures.js";
+import { withEnvAsync } from "../../src/test-utils/env.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import { writeTarball } from "./prepublish-plugin-registry.fixture.js";
 
@@ -86,16 +87,28 @@ async function sealFixture() {
   };
 }
 
-function seal(fixture: Awaited<ReturnType<typeof createFixture>>) {
+function seal(fixture: Awaited<ReturnType<typeof createFixture>>, archiveReader?: string) {
   return sealInstallSmokeCandidatePayload({
     ...IDENTITY,
     archivePath: fixture.archivePath,
+    archiveReader,
     outputDir: fixture.payloadDir,
     packageDir: fixture.packageDir,
   });
 }
 
 describe("install smoke candidate payload", () => {
+  it("reports how to seal with a missing compiler or missing prebuilt reader", async () => {
+    const fixture = await createFixture();
+    await withEnvAsync({ PATH: fixture.payloadDir }, async () => {
+      await expect(seal(fixture)).rejects.toThrow(/requires Go 1\.20.*--archive-reader/);
+      await expect(seal(fixture, path.join(fixture.root, "missing-reader"))).rejects.toThrow(
+        /Could not start .*missing-reader.*--archive-reader/,
+      );
+    });
+    expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+  });
+
   it("embeds the archived launchd probe without importing it", async () => {
     const fixture = await createFixture();
     const daemon = path.join(fixture.root, "candidate-root/src/daemon");

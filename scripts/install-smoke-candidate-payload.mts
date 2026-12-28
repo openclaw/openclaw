@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ExecFileSyncOptionsWithBufferEncoding } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
@@ -128,10 +128,27 @@ async function readJson(filePath: string, label: string): Promise<unknown> {
   }
 }
 
+function runArchiveTool(
+  command: string,
+  args: string[],
+  options: ExecFileSyncOptionsWithBufferEncoding,
+): Buffer {
+  try {
+    return execFileSync(command, args, { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  } catch (cause) {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      throw new Error(
+        `Could not start ${command}. Checkout sealing requires Go 1.20 or newer on PATH or --archive-reader <path> to a trusted reader built for this host and harness revision.`,
+        { cause },
+      );
+    }
+    throw cause;
+  }
+}
+
 function readArchive(reader: string, mode: string, archive: string, member: string): Buffer {
-  return execFileSync(reader, [mode, archive, member], {
+  return runArchiveTool(reader, [mode, archive, member], {
     maxBuffer: 16 * 1024 * 1024,
-    stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
@@ -206,7 +223,7 @@ async function readCandidateInputs(
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "install-smoke-archive-reader-"));
   try {
     const reader = path.join(scratch, process.platform === "win32" ? "reader.exe" : "reader");
-    execFileSync("go", ["build", "-trimpath", "-o", reader, source], {
+    runArchiveTool("go", ["build", "-trimpath", "-o", reader, source], {
       cwd: path.dirname(source),
       env: {
         PATH: process.env.PATH,
@@ -220,7 +237,6 @@ async function readCandidateInputs(
         GOTOOLCHAIN: "local",
         GOPROXY: "off",
       },
-      stdio: ["ignore", "pipe", "pipe"],
     });
     return readCandidateArchives(reader, options.archivePath, sourceTarballPath);
   } finally {
