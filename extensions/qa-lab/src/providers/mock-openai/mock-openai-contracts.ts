@@ -181,8 +181,7 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
 };
 
 type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
-export type MockToolPlan = MockCallIdentity &
-  Pick<
+export type MockToolPlan = MockCallIdentity & { completed?: true } & Pick<
     MockOpenAiRequestSnapshot,
     "plannedToolName" | "plannedToolArgs" | "plannedWireToolName" | "toolOutputCallId"
   >;

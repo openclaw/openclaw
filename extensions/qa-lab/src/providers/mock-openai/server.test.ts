@@ -1382,6 +1382,20 @@ describe("qa mock openai server", () => {
       const changed = String(exec[field]).replace("compaction-retry-summary.txt", "other.txt");
       expect(changed).toContain("other.txt");
       const otherFile = { ...exec, [field]: changed };
+      const retargeted = await respondOpenAi(
+        server,
+        userInputs(
+          compactionPrompt,
+          { ...otherFile, id: "different" },
+          {
+            ...pending,
+            call_id: `${call_id}|different`,
+          },
+        ),
+        options("direct"),
+      );
+      expectNoTool(retargeted);
+      expect(outputText(retargeted)).toBe("");
       for (const replay of [
         [otherFile, wait, resumed],
         [otherFile, resumed],
@@ -1432,7 +1446,9 @@ describe("qa mock openai server", () => {
       expectNoTool(rejected);
       expect(outputText(rejected)).toBe("");
       const chain = [...running, wait, stillPending];
-      const second = findToolCall(await respondOpenAi(server, chain, options("waiting")), "wait");
+      expectNoTool(await respondOpenAi(server, chain, options("waiting")));
+      const polling = options("polling");
+      const second = findToolCall(await respondOpenAi(server, chain, polling), "wait");
       const done = toolResult(callIdOf(second, "wait"), result.output);
       const mixed = options("mixed");
       expect(
@@ -1460,10 +1476,10 @@ describe("qa mock openai server", () => {
       }
       for (const invalid of [wrongTarget, otherWait]) {
         const replay = [...running, invalid, stillPending, second, done];
-        expect(await openAiReply(server, replay, options("waiting"))).toBe("");
-        expect(await openAiReply(server, [invalid, done], options("waiting"))).toBe("");
+        expect(await openAiReply(server, replay, polling)).toBe("");
+        expect(await openAiReply(server, [invalid, done], polling)).toBe("");
       }
-      expect(await openAiReply(server, [redirected, done], options("waiting"))).toBe("");
+      expect(await openAiReply(server, [redirected, done], polling)).toBe("");
       const restored = options("restored-chain");
       for (const earlier of [
         [wrongTarget, stillPending],
@@ -1498,14 +1514,15 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
       // A second poll issued from the first poll's pending result is a chain.
       expect(await openAiReply(server, [resumed, done], restored)).toBe("");
-      expect(await openAiReply(server, [resumed, done], options("waiting"))).toBe("");
+      expect(await openAiReply(server, [resumed, done], polling)).toBe("");
       for (const invalid of [wrongTarget, otherWait]) {
         expect(await openAiReply(server, [invalid, done], restored)).toBe("");
       }
       expect(await openAiReply(server, [resumed], restored)).toBe(marker);
       expect(await openAiReply(server, [done], restored)).toBe(marker);
-      expect(await openAiReply(server, [...chain, second, done], options("waiting"))).toBe(marker);
-      expect(await openAiReply(server, [done], options("waiting"))).toBe(marker);
+      expect(await openAiReply(server, [...chain, second, done], polling)).toBe(marker);
+      expect(await openAiReply(server, [done], polling)).toBe(marker);
+      expect(await openAiReply(server, [resumed], polling)).toBe(marker);
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [...running, wait, resumed], options("resumed"))).toBe(
         marker,
@@ -1789,6 +1806,36 @@ describe("qa mock openai server", () => {
       expect.objectContaining({ type: "function_call", name: "image_generate" }),
     );
   });
+  it("does not reopen a completed code mode yield or its answered poll", async () => {
+    const server = await startMockServer();
+    const prompt = "Subagent self yield QA worker.";
+    const options = (session_id: string) => ({
+      tools: CODE_MODE_TOOLS,
+      client_metadata: { session_id },
+    });
+    const fresh = options("yield");
+    const exec = findToolCall(await respondOpenAi(server, prompt, fresh), "exec");
+    const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"yield"}');
+    const done = JSON.stringify({ status: "completed", value: { status: "nothing_pending" } });
+    const direct = toolResult(pending.call_id, done);
+    expectNoTool(await respondOpenAi(server, [direct], fresh));
+    const reopened = await respondOpenAi(server, [pending], fresh);
+    expectNoTool(reopened);
+    expect(outputText(reopened)).toBe("");
+
+    const running = userInputs(prompt, exec, pending);
+    const warm = options("yield-poll");
+    const wait = findToolCall(await respondOpenAi(server, running, warm), "wait");
+    const result = toolResult(callIdOf(wait, "wait"), done);
+    for (const session of [warm, options("yield-restored")]) {
+      expectNoTool(await respondOpenAi(server, [...running, wait, result], session));
+      const late = await respondOpenAi(server, [{ ...pending, call_id: result.call_id }], session);
+      expectNoTool(late);
+      expect(outputText(late)).toBe("");
+      findToolCall(await respondOpenAi(server, [pending], session), "wait");
+    }
+  });
+
   it.each([
     { prompt: "Forked subagent context QA check.", spawned: true },
     { prompt: "Delegate one bounded QA task.", spawned: true },

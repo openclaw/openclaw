@@ -1951,6 +1951,18 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.waits.push({ ...wait, root });
       }
     }
+    if (currentYield && !completion.conflictingEcho && completion.completedYields.size > 0) {
+      // A terminal poll cannot be reopened. Its parent and sibling polls still
+      // have their own receipts and may be redelivered independently.
+      for (const call of [
+        currentYield,
+        ...task.waits.filter((wait) => wait.root === currentYield),
+      ]) {
+        if (call.plannedToolCallId && completion.completedYields.has(call.plannedToolCallId)) {
+          call.completed = true;
+        }
+      }
+    }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
       ? QA_COMPACTION_OUTPUT_RECOVERY_OVERFLOW_THRESHOLD_BYTES

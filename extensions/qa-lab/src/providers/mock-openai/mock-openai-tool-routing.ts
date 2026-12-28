@@ -206,13 +206,15 @@ function pendingWaitTarget(receipt: Record<string, unknown> | null) {
     : undefined;
 }
 
+function readControlReceipt(item: ResponsesInputItem) {
+  return (
+    parseNativeCodeModeOutput(item.output) ??
+    parseCodeModeOutput(stringifyScenarioToolOutput(item.output))
+  );
+}
+
 function readPendingTarget(item: ResponsesInputItem) {
-  return hasReceiptError(item)
-    ? undefined
-    : pendingWaitTarget(
-        parseNativeCodeModeOutput(item.output) ??
-          parseToolOutputJson(stringifyScenarioToolOutput(item.output)),
-      );
+  return hasReceiptError(item) ? undefined : pendingWaitTarget(readControlReceipt(item));
 }
 
 function findGeneratedCodeModeWaitTarget(
@@ -366,6 +368,7 @@ function conflictsWithToolPlan(
   input: ResponsesInputItem[],
   plan: NonNullable<ReturnType<FindMockToolPlan>>,
   recovering: boolean,
+  completedYields: Set<string>,
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
@@ -395,6 +398,15 @@ function conflictsWithToolPlan(
         );
       }
       receipts.set(key, call);
+      if (plan.plannedToolName === "sessions_yield" && plan.plannedWireToolName === "exec") {
+        const receipt = readControlReceipt(call);
+        if (prior.completed && receipt.status === "waiting") {
+          return true;
+        }
+        if (receipt.status === "completed" && !hasReceiptError(call) && !hasReceiptError(receipt)) {
+          completedYields.add(key);
+        }
+      }
       let poll: MockToolPlan | undefined = prior;
       while (poll?.plannedToolName === "wait" && poll.toolOutputCallId) {
         const parent: string = poll.toolOutputCallId.split("|", 1)[0];
@@ -540,9 +552,10 @@ export function readScenarioToolCompletion(
   const rawToolOutput = extractToolOutput(input);
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
   const toolOutputCallId = extractToolOutputCallId(input);
-  // Match the complete result ID against the session before looking up echoes.
-  // Otherwise a mismatched item can make a replay look like a result-only turn.
-  const plan = toolOutputCallId ? findPlan?.(toolOutputCallId) : undefined;
+  // Look up the issued call first. An unexpected item suffix must fail validation
+  // against that identity rather than establish a new plan from the echo.
+  const [callId] = toolOutputCallId.split("|", 1);
+  const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
   const completedToolCall = findToolCallByCallId(
     input,
@@ -620,8 +633,10 @@ export function readScenarioToolCompletion(
     expectedTarget &&
     codeModeControlJson?.status === "waiting" &&
     !isDeepStrictEqual(pending, expectedTarget);
+  const completedYields = new Set<string>();
   return {
     rawToolOutput,
+    completedYields,
     hasCodeModeControlOutput,
     codeModeControlJson,
     toolOutput,
@@ -633,7 +648,7 @@ export function readScenarioToolCompletion(
       changedTarget ||
       recovered === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
-      (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan)),
+      (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan, completedYields)),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
