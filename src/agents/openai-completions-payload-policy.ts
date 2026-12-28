@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { isProxy } from "node:util/types";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
@@ -59,24 +60,60 @@ export const EXTRA_BODY_KEYS = ["extra_body", "extraBody"] as const;
 
 const FRAMEWORK_MANAGED_EXTRA_BODY_KEYS = new Set(["messages", "model", "stream"]);
 
+const REASONING_FIELDS = [
+  "reasoning_effort",
+  "messages",
+  "thinking",
+  "reasoning",
+  "reasoningEffort",
+  "thinking_budget",
+  "enable_thinking",
+  "chat_template_kwargs",
+];
+
 function reasoningInput(payload: Record<string, unknown>) {
-  if (
-    !isPlainData(payload) ||
-    !Object.hasOwn(payload, "reasoning_effort") ||
-    payload.reasoning_effort !== null
-  ) {
-    return undefined;
+  // Inspect only wire fields. Reading a hook's getter or toJSON here would run it twice.
+  const seen = new Set<object>();
+  function readable(value: unknown, fields?: string[]): boolean {
+    if (!value || typeof value !== "object") {
+      return typeof value !== "function";
+    }
+    if (value === payload && !fields) {
+      return false;
+    }
+    if (seen.has(value)) {
+      return true;
+    }
+    seen.add(value);
+    if (isProxy(value) || "toJSON" in value) {
+      return false;
+    }
+    const prototype = Object.getPrototypeOf(value);
+    const array = Array.isArray(value);
+    if (prototype !== null && prototype !== (array ? Array.prototype : Object.prototype)) {
+      return false;
+    }
+    const keys = fields ?? (array ? Object.getOwnPropertyNames(value) : Object.keys(value));
+    return keys.every((key) => {
+      if (array && !/^(0|[1-9]\d*)$/.test(key)) {
+        return true;
+      }
+      const entry = Object.getOwnPropertyDescriptor(value, key);
+      if (!entry) {
+        return true;
+      }
+      return "value" in entry && readable(entry.value);
+    });
   }
   try {
-    return JSON.stringify({
-      messages: payload.messages,
-      thinking: payload.thinking,
-      reasoning: payload.reasoning,
-      reasoningEffort: payload.reasoningEffort,
-      thinking_budget: payload.thinking_budget,
-      enable_thinking: payload.enable_thinking,
-      chat_template_kwargs: payload.chat_template_kwargs,
-    });
+    if (
+      !readable(payload, REASONING_FIELDS) ||
+      !Object.hasOwn(payload, "reasoning_effort") ||
+      payload.reasoning_effort !== null
+    ) {
+      return undefined;
+    }
+    return JSON.stringify(Object.fromEntries(REASONING_FIELDS.map((key) => [key, payload[key]])));
   } catch {
     return undefined;
   }

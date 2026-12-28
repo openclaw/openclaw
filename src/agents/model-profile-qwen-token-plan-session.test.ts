@@ -1075,6 +1075,8 @@ it.each([
     templateOn,
   ],
   ["zai", "glm-5.4", "off", "extra_body", {}, { thinking: explicitThinking }],
+  ["zai", "glm-5.2", "off", "extra_body", {}, { ...clearEffort, thinking: explicitThinking }],
+  ["xiaomi", "mimo-v2.5", "off", "extraBody", {}, { ...clearEffort, thinking: explicitThinking }],
   ["zai", "glm-5.2", "high", "extra_body", binaryTemplate, clearTemplate],
   ["qwen-token-plan", "qwen3.8-max", "xhigh", "extra_body", disabledTemplate, clearTemplate],
   ["zai", "glm-5.2", "high", "extraBody", offOrLow, scalarOff, undefined, explicitOff],
@@ -1287,6 +1289,11 @@ it.each([
           return copy;
         });
         expect(plain).toEqual(payload);
+        const stamped = await completion.send(stream, (input) => {
+          assert(input && typeof input === "object");
+          return { ...input, note: new Date(0) };
+        });
+        expect(stamped).toEqual({ ...payload, note: new Date(0).toISOString() });
         for (const edit of [false, true]) {
           const annotated = await completion.send(stream, (input) => {
             const copy = structuredClone(input);
@@ -1298,7 +1305,14 @@ it.each([
             );
             const first: unknown = copy.messages[0];
             assert(first && typeof first === "object");
-            Object.assign(first, { [Symbol("annotation")]: true, note: Symbol("note") });
+            Object.assign(copy, { [Symbol("trace")]: new Date(0) });
+            Object.assign(copy.messages, { trace: new Date(0) });
+            Object.assign(first, { [Symbol("annotation")]: new Date(0), note: Symbol("note") });
+            Object.defineProperty(first, "trace", {
+              get() {
+                throw new Error("Non-enumerable message metadata was read");
+              },
+            });
             if (edit) {
               Object.assign(first, { content: "edited" });
             }
