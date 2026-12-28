@@ -12,6 +12,7 @@ import { gatewaySuccessFrame } from "../test-helpers/gateway-frames.test-support
 import { makeUiSettings } from "../test-helpers/settings-node.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
+import type { ApplicationGatewayOptions } from "./gateway.ts";
 import { resolveApplicationStartupSettings } from "./startup-settings.ts";
 
 const gatewayUrl = "wss://gateway.example/work/";
@@ -114,6 +115,7 @@ function nativeAuthorization(
 
 describe("native authenticated Control UI", () => {
   let gateway: ReturnType<typeof createApplicationGateway> | undefined;
+  let stopped = false;
   const ports: MessagePort[] = [];
   let bridge: {
     onmessage: ((event: { data: string }) => void) | null;
@@ -162,6 +164,7 @@ describe("native authenticated Control UI", () => {
   }
 
   async function stopWithoutRetry(socketCount: number) {
+    stopped = true;
     gateway!.stop();
     expect(vi.getTimerCount()).toBe(0);
     await vi.advanceTimersByTimeAsync(30_000);
@@ -220,10 +223,23 @@ describe("native authenticated Control UI", () => {
       search: "",
       hash: window.location.hash,
     });
+    const pending = startup.pendingNativeControlAuth ?? null;
+    const clientOptions: ApplicationGatewayOptions["clientOptions"] =
+      startup.nativeClient ?? (pending ? {} : undefined);
+    stopped = false;
     gateway = createApplicationGateway(startup.settings, "", "", {
       persistDefaultConnectionSettings: false,
-      clientOptions: startup.nativeClient ?? undefined,
+      clientOptions,
     });
+    if (pending) {
+      void pending.admitted.then(() => {
+        if (stopped || !clientOptions) {
+          return;
+        }
+        clientOptions.nativeConnectAuth = pending.nativeConnectAuth;
+        gateway?.connect({ gatewayUrl: pending.gatewayUrl, token: "", password: "" });
+      });
+    }
     return startup;
   }
   function usePortTransport() {
@@ -241,9 +257,9 @@ describe("native authenticated Control UI", () => {
     return currentSocket(challenge.nonce, challenge.ts);
   }
 
-  it.each(["before challenge", "after challenge"])(
+  it.each(["before browser connect", "after browser connect"])(
     "uses the approved native identity on older WebViews when the port arrives %s",
-    async (arrival) => {
+    async (phase) => {
       usePortTransport();
       const { channel, send } = nativePort();
       channel.port1.on("message", (message: string) => {
@@ -251,26 +267,24 @@ describe("native authenticated Control UI", () => {
       });
       const deliver = (source: unknown, origin: string, target = gatewayUrl) =>
         deliverPort(channel.port2, source, origin, target);
-      if (arrival === "before challenge") {
-        const startup = createGateway();
-        expect(startup.nativeClient?.nativeConnectAuth).toBeTypeOf("function");
-        deliver(null, "");
-        gateway!.connect();
-        currentSocket();
-      } else {
-        const socket = connect();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(socket.sent).toEqual([]);
-        expect(localStorage.getItem(identityKey)).toBeNull();
-        deliver(window, window.location.origin);
-        deliver(null, "https://foreign.example");
-        deliver(null, "", "wss://gateway.example/other/");
-        await vi.advanceTimersByTimeAsync(0);
-        expect(socket.sent).toEqual([]);
-        expect(send).not.toHaveBeenCalled();
-        deliver(null, "");
+      const startup = createGateway(
+        makeUiSettings(gatewayUrl, { token: "obsolete-browser-secret" }),
+      );
+      expect(startup.nativeClient).toBeNull();
+      expect(startup.pendingNativeControlAuth?.nativeConnectAuth).toBeTypeOf("function");
+      if (phase === "after browser connect") {
+        gateway!.connect({ gatewayUrl });
+        expect(wsInstances).toHaveLength(1);
       }
-      const socket = wsInstances.at(-1) as RecordingSocket;
+      deliver(window, window.location.origin);
+      deliver(null, "https://foreign.example");
+      deliver(null, "", "wss://gateway.example/other/");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(send).not.toHaveBeenCalled();
+      expect(wsInstances).toHaveLength(phase === "after browser connect" ? 1 : 0);
+      deliver(null, "");
+      await vi.advanceTimersByTimeAsync(0);
+      const socket = currentSocket();
       const frame = await socket.connect.promise;
       expectNativeGrant(frame.params, { deviceToken: "synthetic-native-grant" });
       expect(send).toHaveBeenCalledOnce();
@@ -294,6 +308,7 @@ describe("native authenticated Control UI", () => {
       if (transport === "native reply") {
         await vi.waitFor(() => expect(request).toBeDefined());
       }
+      stopped = true;
       gateway!.stop();
       if (transport === "legacy port") {
         const { channel, send } = nativePort();

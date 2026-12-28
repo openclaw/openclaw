@@ -81,6 +81,7 @@ describe("resolveApplicationStartupSettings", () => {
     expect(startup.settings.gatewayUrl).toBe(gatewayUrl);
     expect(startup.changed).toBe(false);
     expect(startup.nativeClient).toBeNull();
+    expect(startup.pendingNativeControlAuth).toBeNull();
     expect(isNativeMobileHost()).toBe(false);
   });
 
@@ -95,11 +96,12 @@ describe("resolveApplicationStartupSettings", () => {
         hash: `#nativeControlAuth=${encodeURIComponent(`${pageGatewayUrl}/`)}`,
       },
     );
-    expect(startup.settings.gatewayUrl).toBe(pageGatewayUrl);
-    expect(startup.settings.token).toBe("");
-    expect(startup.changed).toBe(true);
-    expect(startup.deferSettingsPersistence).toBe(true);
-    expect(startup.nativeClient?.nativeConnectAuth).toBeTypeOf("function");
+    expect(startup.settings.gatewayUrl).toBe("wss://saved.example");
+    expect(startup.settings.token).toBe("saved-token");
+    expect(startup.changed).toBe(false);
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe(pageGatewayUrl);
+    expect(startup.pendingNativeControlAuth?.nativeConnectAuth).toBeTypeOf("function");
+    expect(startup.nativeClient).toBeNull();
     expect(isNativeMobileHost()).toBe(true);
   });
 
@@ -112,8 +114,21 @@ describe("resolveApplicationStartupSettings", () => {
     });
     expect(startup.settings.gatewayUrl).toBe(gatewayUrl);
     expect(startup.changed).toBe(false);
-    expect(startup.deferSettingsPersistence).toBe(false);
+    expect(startup.pendingNativeControlAuth).toBeNull();
     expect(startup.nativeClient).toBeNull();
+  });
+
+  it("accepts the Android queryless marker despite a saved query selection and route spelling", () => {
+    vi.stubGlobal("navigator", { userAgent: "Android", platform: "Linux armv8l" });
+    setTestLocation({ protocol: "https:", host: "gateway.example", pathname: "/openclaw/" });
+    const savedGatewayUrl = "wss://gateway.example/openclaw?tenant=saved";
+    const startup = resolveApplicationStartupSettings(makeUiSettings(savedGatewayUrl), {
+      pathname: "/openclaw/",
+      search: "",
+      hash: `#nativeControlAuth=${encodeURIComponent("wss://gateway.example/openclaw/")}`,
+    });
+    expect(startup.settings.gatewayUrl).toBe(savedGatewayUrl);
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe("wss://gateway.example/openclaw/");
   });
 
   it("clears a cached shared token when the native dashboard selects browser identity", () => {

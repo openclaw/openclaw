@@ -541,10 +541,12 @@ describe("pending Gateway credentials", () => {
 
     const initial = prepareApplicationStartup();
 
-    expect(initial.deferConnectionSettingsPersistence).toBe(true);
-    expect(initial.startup.deferSettingsPersistence).toBe(true);
-    expect(initial.settings.gatewayUrl).toBe(pageGatewayUrl);
+    expect(initial.startup.pendingNativeControlAuth?.gatewayUrl).toBe(pageGatewayUrl);
+    expect(initial.settings.gatewayUrl).toBe(savedGatewayUrl);
     expect(loadSettings()).toMatchObject({ gatewayUrl: savedGatewayUrl, token: "saved-token" });
+    const app = bootstrapApplication(initial);
+    expect(app.context.gateway.connection.gatewayUrl).toBe(savedGatewayUrl);
+    app.stop();
   });
 
   it("re-scopes credentials before confirming a changed Gateway URL", () => {

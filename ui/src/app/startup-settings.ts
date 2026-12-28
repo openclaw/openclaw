@@ -20,8 +20,35 @@ import { isRemoteControlUiIngress } from "./remote-ingress.ts";
 import {
   resolveGatewayCredentialsForUrlEdit,
   resolvePageGatewaySettings,
+  resolvePageGatewayUrl,
   type UiSettings,
 } from "./settings.ts";
+
+type PendingNativeControlAuth = {
+  gatewayUrl: string;
+  nativeConnectAuth: ReturnType<typeof createNativeGatewayConnectAuth>;
+  admitted: Promise<void>;
+};
+
+function preserveAdmittedGatewayRoute(pageGatewayUrl: string, requestedGatewayUrl: string): string {
+  try {
+    const page = new URL(pageGatewayUrl);
+    const requested = new URL(requestedGatewayUrl);
+    const pagePath = page.pathname === "/" ? "/" : page.pathname.replace(/\/+$/, "");
+    const allowedPaths = pagePath === "/" ? new Set(["/"]) : new Set([pagePath, `${pagePath}/`]);
+    if (!allowedPaths.has(requested.pathname)) {
+      return pageGatewayUrl;
+    }
+    if (requested.pathname === page.pathname) {
+      return pageGatewayUrl;
+    }
+    page.pathname = requested.pathname;
+    page.search = "";
+    return page.toString();
+  } catch {
+    return pageGatewayUrl;
+  }
+}
 
 type NativeControlAuth = {
   gatewayUrl?: string | null;
@@ -74,7 +101,6 @@ export function resolveApplicationStartupSettings(
     ? { ...resolvePageGatewaySettings(initialSettings), token: "" }
     : initialSettings;
   let changed = remoteIngress;
-  let deferSettingsPersistence = false;
   let password: string | null = null;
   let pendingGatewayUrl: string | null = null;
   let pendingGatewayToken: string | null = null;
@@ -109,22 +135,31 @@ export function resolveApplicationStartupSettings(
   const requestedNativeGateway =
     !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
   const pageGatewayUrl =
-    requestedNativeGateway && !injectedNativeAuth
-      ? resolvePageGatewaySettings(initialSettings).gatewayUrl
-      : null;
-  const nativePortGateway =
+    requestedNativeGateway && !injectedNativeAuth ? resolvePageGatewayUrl() : null;
+  const matchedNativeGateway =
     requestedNativeGateway &&
     pageGatewayUrl &&
     gatewayCredentialScope(requestedNativeGateway) === gatewayCredentialScope(pageGatewayUrl)
-      ? pageGatewayUrl
+      ? preserveAdmittedGatewayRoute(pageGatewayUrl, requestedNativeGateway)
       : null;
-  const fragmentNativeAuth = !injectedNativeAuth && Boolean(nativePortGateway);
-  const nativeAuth =
-    injectedNativeAuth ??
-    (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
-  setNativeControlHost(Boolean(nativeAuth));
+  let pendingNativeControlAuth: PendingNativeControlAuth | null = null;
+  if (matchedNativeGateway) {
+    let admit: (() => void) | undefined;
+    const admitted = new Promise<void>((resolve) => {
+      admit = resolve;
+    });
+    pendingNativeControlAuth = {
+      gatewayUrl: matchedNativeGateway,
+      nativeConnectAuth: createNativeGatewayConnectAuth(matchedNativeGateway, {
+        messagePort: true,
+        onMessagePort: () => admit?.(),
+      }),
+      admitted,
+    };
+  }
+  const nativeAuth = injectedNativeAuth;
+  setNativeControlHost(Boolean(nativeAuth || pendingNativeControlAuth));
   if (nativeAuth) {
-    deferSettingsPersistence = fragmentNativeAuth;
     try {
       delete window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
     } catch {
@@ -159,9 +194,7 @@ export function resolveApplicationStartupSettings(
     }
     if (nativeAuth.nativeConnectAuth === true && gatewayUrl) {
       nativeClient = {
-        nativeConnectAuth: createNativeGatewayConnectAuth(gatewayUrl, {
-          messagePort: !injectedNativeAuth && Boolean(nativePortGateway),
-        }),
+        nativeConnectAuth: createNativeGatewayConnectAuth(gatewayUrl),
       };
     }
     updateSettings({
@@ -188,9 +221,9 @@ export function resolveApplicationStartupSettings(
       pendingBootstrapToken,
       pendingBootstrapProfile,
       nativeClient,
+      pendingNativeControlAuth,
       location,
       changed,
-      deferSettingsPersistence,
     };
   }
 
@@ -290,6 +323,6 @@ export function resolveApplicationStartupSettings(
         }
       : location,
     changed,
-    deferSettingsPersistence,
+    pendingNativeControlAuth,
   };
 }

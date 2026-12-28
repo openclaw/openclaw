@@ -69,6 +69,7 @@ import type { EarlyApplicationGateway } from "./early-gateway.ts";
 import { startGatewayPageActivation } from "./gateway-page-activation.ts";
 import { startGatewayPresenceActivity } from "./gateway-presence-activity.ts";
 import { createApplicationGateway } from "./gateway-store.ts";
+import type { ApplicationGatewayOptions } from "./gateway.ts";
 import { createGuestWelcome } from "./guest-welcome-handle.ts";
 import { startControlUiInteractionTiming } from "./interaction-timing.ts";
 import { startLinkReaderRouting } from "./link-reader-routing.ts";
@@ -119,11 +120,13 @@ export function bootstrapApplication(
     startsApplicationRouter,
     ownsWarmBoot,
     hasPendingGateway,
-    deferConnectionSettingsPersistence,
   } = initial;
   const firstRunDefaultLanding =
     startsApplicationRouter && isDefaultChatLanding(applicationLocation, basePath);
   const connectionBootstrap = createConnectionBootstrapCoordinator();
+  const pendingNativeControlAuth = startup.pendingNativeControlAuth ?? null;
+  const connectionClientOptions: ApplicationGatewayOptions["clientOptions"] =
+    startup.nativeClient ?? (pendingNativeControlAuth ? {} : undefined);
   const gateway = createApplicationGateway(
     settings,
     startup.password ?? "",
@@ -131,8 +134,7 @@ export function bootstrapApplication(
     {
       earlyGateway,
       connectionBootstrap,
-      persistDefaultConnectionSettings:
-        documentMode === null && !deferConnectionSettingsPersistence,
+      persistDefaultConnectionSettings: documentMode === null,
       ownsWarmBoot,
       resourceBasePath,
       get chatTimeouts() {
@@ -148,7 +150,7 @@ export function bootstrapApplication(
       ...(!hasPendingGateway && startup.pendingBootstrapProfile
         ? { bootstrapProfile: startup.pendingBootstrapProfile }
         : {}),
-      ...(startup.nativeClient ? { clientOptions: startup.nativeClient } : {}),
+      ...(connectionClientOptions ? { clientOptions: connectionClientOptions } : {}),
     },
   );
   const getGatewayAuth = () => ({
@@ -178,6 +180,20 @@ export function bootstrapApplication(
     : undefined;
   const agents = createAgentCapability(gateway);
   const startupLifecycle = createStartupLifecycle();
+  if (pendingNativeControlAuth) {
+    const pending = pendingNativeControlAuth;
+    void pending.admitted.then(() => {
+      if (startupLifecycle.signal.aborted || !connectionClientOptions) {
+        return;
+      }
+      connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
+      gateway.connect({
+        gatewayUrl: pending.gatewayUrl,
+        token: "",
+        password: "",
+      });
+    });
+  }
   const parsedInitialSession = parseAgentSessionKey(settings.sessionKey);
   const deferInitialLocationUntilGateway = firstRunDefaultLanding && !parsedInitialSession;
   let resolveInitialFirstRunDecision: (() => void) | null = null;
@@ -441,7 +457,10 @@ export function bootstrapApplication(
   let lastPostConnectClient: GatewayBrowserClient | null = null;
   let lastRecoveryClient: GatewayBrowserClient | null = null;
   let browserBootstrapAttempted = Boolean(
-    hasPendingGateway || startup.nativeClient || startup.pendingBootstrapToken,
+    hasPendingGateway ||
+    startup.nativeClient ||
+    pendingNativeControlAuth ||
+    startup.pendingBootstrapToken,
   );
   const initialConnectionRevision = gateway.connectionRevision;
   let firstConfigConnection = true;

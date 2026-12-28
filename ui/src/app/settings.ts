@@ -147,6 +147,10 @@ export function deriveDefaultGatewayUrl(): { pageUrl: string; effectiveUrl: stri
   return { pageUrl, effectiveUrl: `${proto}://${host}:18789` };
 }
 
+export function resolvePageGatewayUrl(): string {
+  return deriveDefaultGatewayUrl().effectiveUrl;
+}
+
 export function resolvePageGatewaySettings(settings: UiSettings): UiSettings {
   const { effectiveUrl } = deriveDefaultGatewayUrl();
   if (gatewayOriginScope(settings.gatewayUrl) === gatewayOriginScope(effectiveUrl)) {
