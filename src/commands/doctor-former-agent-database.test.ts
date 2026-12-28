@@ -911,6 +911,20 @@ it.runIf(process.platform !== "win32" && process.getuid?.() !== 0)(
   },
 );
 
+it("does not read a former database while the legacy-main owner is unresolved", async () => {
+  await withFormerStore(async ({ former }) => {
+    seedClaim({ databaseAgentId: "scribe", databasePath: former, key: "agent:main:archived" });
+    await closeOpenClawAgentDatabasesAsync();
+    const result = await migrateLegacyMainSessionKeys({
+      cfg: config({ scribe: {}, coder: {} }),
+      env: { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+      mode: "doctor-fix",
+    });
+    expect(result.complete).toBe(false);
+    expect(result.outcomes.map((outcome) => outcome.kind)).toEqual(["not-armed"]);
+  });
+});
+
 it("hides a former database from repairs only during an update", async () => {
   await withFormerStore(async ({ former }) => {
     const cfg = config({ scribe: {} });

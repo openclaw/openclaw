@@ -393,6 +393,10 @@ async function migrateLegacyMainSessionKeysInternal(
       return deferred;
     }
   }
+  const createFormerMatcher =
+    params.mode === "doctor-fix"
+      ? createUpdateHeldFormerDatabaseMatcher
+      : createHeldFormerDatabaseMatcher;
   if (!arming.armed) {
     if (arming.reason === "owner-unresolved") {
       let rowsMayExist: boolean;
@@ -401,10 +405,13 @@ async function migrateLegacyMainSessionKeysInternal(
           resolvePhysicalStores({ cfg, env, legacyAgentId, mode }),
         );
         base.warnings = resolved.warnings;
+        const isHeldFormer = createFormerMatcher(cfg, env);
+        const stores = resolved.stores.filter((store) => !isHeldFormer(store.path));
         rowsMayExist =
+          stores.length !== resolved.stores.length ||
           resolved.unreadable.length > 0 ||
           resolved.jsonPaths.length > 0 ||
-          (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores: resolved.stores }));
+          (await storesHaveLegacyAgentSessionKey({ env, legacyAgentId, stores }));
       } catch {
         rowsMayExist = true;
       }
@@ -456,10 +463,7 @@ async function migrateLegacyMainSessionKeysInternal(
       `session: deferred legacy-main session migration for JSON store ${pathname}; run openclaw doctor --fix`,
     );
   }
-  const isHeldFormer =
-    params.mode === "doctor-fix"
-      ? createUpdateHeldFormerDatabaseMatcher(cfg, env)
-      : createHeldFormerDatabaseMatcher(cfg, env);
+  const isHeldFormer = createFormerMatcher(cfg, env);
   const heldStores = resolved.stores.filter((entry) => isHeldFormer(entry.path));
   for (const store of heldStores) {
     outcomes.push({
