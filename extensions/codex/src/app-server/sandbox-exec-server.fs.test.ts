@@ -306,6 +306,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
     ],
     [
+      "SANDBOX_CREATION_SOURCE_FILE",
+      "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
+    ],
+    [
+      "SANDBOX_CREATION_SOURCE_PARENT",
+      "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
+    ],
+    [
       "SANDBOX_UNTRUSTED_CREATION_SOURCE",
       "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
     ],

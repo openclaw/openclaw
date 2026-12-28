@@ -406,9 +406,12 @@ fi`,
       }
     }
 
-    throw Object.assign(new Error("Path escapes sandbox root"), {
-      code: "SANDBOX_OUTSIDE_ROOT",
-    });
+    throw Object.assign(
+      new Error("Path escapes sandbox root. Choose a path under a sandbox mount."),
+      {
+        code: "SANDBOX_OUTSIDE_ROOT",
+      },
+    );
   }
 }
 

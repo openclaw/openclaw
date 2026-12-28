@@ -153,6 +153,16 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
           { cause: error },
         );
+      case "SANDBOX_CREATION_SOURCE_FILE":
+        return new Error(
+          "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
+          { cause: error },
+        );
+      case "SANDBOX_CREATION_SOURCE_PARENT":
+        return new Error(
+          "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
+          { cause: error },
+        );
       case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
         return new Error(
           "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",

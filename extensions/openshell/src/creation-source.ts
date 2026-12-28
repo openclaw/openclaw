@@ -55,13 +55,20 @@ export async function withOpenShellCreationSource<T>(params: {
   ].filter((value): value is string => Boolean(value));
   const lexicalRoots = roots.map((root) => path.resolve(resolveUserPath(root)));
   const writableRoots = await Promise.all(lexicalRoots.map(canonicalPathFromExistingAncestor));
-  const reject = (source: string, detail: string): never => {
+  const messages = {
+    SANDBOX_UNTRUSTED_CREATION_SOURCE:
+      "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
+    SANDBOX_CREATION_SOURCE_FILE:
+      "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
+    SANDBOX_CREATION_SOURCE_PARENT:
+      "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
+  };
+  const reject = (source: string, detail: string, code: keyof typeof messages): never => {
     throw Object.assign(
-      new Error(
-        "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
-        { cause: new Error(`OpenShell creation source ${JSON.stringify(source)}: ${detail}`) },
-      ),
-      { code: "SANDBOX_UNTRUSTED_CREATION_SOURCE" },
+      new Error(messages[code], {
+        cause: new Error(`OpenShell creation source ${JSON.stringify(source)}: ${detail}`),
+      }),
+      { code },
     );
   };
   const assertOutsideWorkspaces = async (source: string) => {
@@ -70,7 +77,7 @@ export async function withOpenShellCreationSource<T>(params: {
       lexicalRoots.some((root) => isPathInside(root, source)) ||
       writableRoots.some((root) => isPathInside(root, canonical))
     ) {
-      reject(source, "the path is agent-writable or mirrored");
+      reject(source, "the path is agent-writable or mirrored", "SANDBOX_UNTRUSTED_CREATION_SOURCE");
     }
     return canonical;
   };
@@ -90,6 +97,7 @@ export async function withOpenShellCreationSource<T>(params: {
         reject(
           configured,
           "the source must be a private regular file owned by the operator or root",
+          "SANDBOX_CREATION_SOURCE_FILE",
         );
       }
       for (let dir = path.dirname(canonical); ; dir = path.dirname(dir)) {
@@ -100,7 +108,11 @@ export async function withOpenShellCreationSource<T>(params: {
             (parent.mode & 0o022) !== 0 &&
             (parent.mode & 0o1000) === 0)
         ) {
-          reject(configured, `parent directory ${JSON.stringify(dir)} is writable by another user`);
+          reject(
+            configured,
+            `parent directory ${JSON.stringify(dir)} is writable by another user`,
+            "SANDBOX_CREATION_SOURCE_PARENT",
+          );
         }
         if (process.platform === "win32") {
           const permissions = await inspectPathPermissions(dir);
@@ -113,6 +125,7 @@ export async function withOpenShellCreationSource<T>(params: {
             reject(
               configured,
               `parent directory ${JSON.stringify(dir)} has untrusted Windows permissions`,
+              "SANDBOX_CREATION_SOURCE_PARENT",
             );
           }
         }
@@ -128,7 +141,11 @@ export async function withOpenShellCreationSource<T>(params: {
           permissions.groupWritable ||
           permissions.worldWritable
         ) {
-          reject(configured, "the file's owner or Windows permissions could not be trusted");
+          reject(
+            configured,
+            "the file's owner or Windows permissions could not be trusted",
+            "SANDBOX_CREATION_SOURCE_FILE",
+          );
         }
       }
       return { canonical, handle };

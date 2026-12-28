@@ -129,11 +129,19 @@ describe("OpenShell creation-source admission", () => {
       });
       const result = backend.runShellCommand({ script: "true" });
       await expect(result).rejects.toThrow(/operator-owned/);
-      await expect(result).rejects.toMatchObject({
-        code: "SANDBOX_UNTRUSTED_CREATION_SOURCE",
-        message:
-          "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
-      });
+      await expect(result).rejects.toMatchObject(
+        kind === "hardlink"
+          ? {
+              code: "SANDBOX_CREATION_SOURCE_FILE",
+              message:
+                "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
+            }
+          : {
+              code: "SANDBOX_UNTRUSTED_CREATION_SOURCE",
+              message:
+                "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
+            },
+      );
       expect(
         cliMocks.runOpenShellCli.mock.calls.some(
           ([call]) => call.args[1] === "create" && !call.args.includes("--help"),

@@ -317,10 +317,22 @@ it.each([
   }
 });
 
+const outsideRootFailure = {
+  code: "SANDBOX_OUTSIDE_ROOT",
+  message: "Path escapes sandbox root. Choose a path under a sandbox mount.",
+};
+
+it("gives ordinary mirror callers safe guidance before guest execution", () => {
+  expect(() => bridge.resolvePath({ filePath: "/unmounted/reports" })).toThrow(
+    expect.objectContaining(outsideRootFailure),
+  );
+  expect(backend.runRemoteShellScript).not.toHaveBeenCalled();
+});
+
 it("refuses an out-of-root mirror listing before guest execution without exposing host paths", async () => {
   await expect(
     bridge.resolveDirectoryReadPolicyPath({ filePath: "/unmounted/reports" }),
-  ).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT", message: "Path escapes sandbox root" });
+  ).rejects.toMatchObject(outsideRootFailure);
   expect(backend.runRemoteShellScript).not.toHaveBeenCalled();
 });
 
