@@ -22,31 +22,37 @@ Values used below. Shell variables do not persist between separate commands, so 
    ```sh
    "$ANDROID_HOME/emulator/emulator" -list-avds
    emulator_pid=
+   booted=
    avd=<avd>
    port=5580
    serial="emulator-$port"
-   ! lsof -nP -iTCP:"$port" -iTCP:"$((port + 1))" -sTCP:LISTEN >/dev/null && ! "$adb" devices | grep -qw "$serial" &&
-     { "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -read-only -no-snapshot -no-window -no-audio -no-boot-anim & emulator_pid=$!; } &&
-     "$adb" -s "$serial" wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != "1" ]; do sleep 2; done; getprop ro.build.version.sdk' &&
-     [ "$("$adb" -s "$serial" emu avd name | head -n 1 | tr -d '\r')" = "$avd" ] && kill -0 "$emulator_pid" && echo owned
+   [ -x "$adb" ] && ! lsof -nP -iTCP:"$port" -iTCP:"$((port + 1))" -sTCP:LISTEN >/dev/null && ! "$adb" devices | grep -qw "$serial" &&
+     { "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -read-only -no-snapshot -no-window -no-audio -no-boot-anim >"${TMPDIR:-/tmp}/android-e2e-emu-$port.log" 2>&1 </dev/null & emulator_pid=$!; } &&
+     for try in $(seq 60); do
+       kill -0 "$emulator_pid" || break
+       [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && booted=1 && break
+       sleep 2
+     done &&
+     [ -n "$booted" ] && [ "$("$adb" -s "$serial" emu avd name | head -n 1 | tr -d '\r')" = "$avd" ] && kill -0 "$emulator_pid" && echo owned ||
+     { [ -n "$emulator_pid" ] && kill "$emulator_pid"; }
    ```
 
-   If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the chain prints `owned`.
+   The wait gives up after about two minutes (60 tries, 2 s apart), or as soon as the emulator process exits; if the chain does not print `owned`, it stops the emulator this attempt started. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the chain prints `owned`.
 
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
-2. Build: `pnpm android:assemble` (phone Play debug, Wear and shared).
-3. Select the phone APK, install it, clear the app's data, then launch once:
+2. Build (phone Play debug, Wear and shared), select the phone APK, install it, clear the app's data, then launch once:
 
    ```sh
    apk=
-   set -- apps/android/app/build/outputs/apk/play/debug/openclaw-*-play-debug.apk && [ "$#" -eq 1 ] && [ -f "$1" ] && apk="$1" &&
+   [ -n "$serial" ] && pnpm android:assemble &&
+     set -- apps/android/app/build/outputs/apk/play/debug/openclaw-*-play-debug.apk && [ "$#" -eq 1 ] && [ -f "$1" ] && apk="$1" &&
      "$adb" -s "$serial" install -r "$apk" &&
      [ "$("$adb" -s "$serial" shell pm clear "$pkg" | tr -d '\r')" = Success ] &&
      "$adb" -s "$serial" shell am start -W -n "$pkg/ai.openclaw.app.MainActivity"
    ```
 
-   The app launches only if the glob matches exactly one APK, `install -r` succeeds and `pm clear` prints exactly `Success`; `tr` strips the carriage return adb can add. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
+   The app launches only if the build succeeds, the glob matches exactly one APK, `install -r` succeeds and `pm clear` prints exactly `Success`; `tr` strips the carriage return adb can add. `install -r` keeps existing app data. A reused AVD can already hold a paired debug app from earlier work, possibly pointing at another Gateway. Run `pm clear` before every proof so the app opens on **Welcome to OpenClaw**. Do not read the old data. `pm clear` removes the app's credentials, but a Gateway the app paired with earlier keeps its paired-device record.
 
 ## Drive the UI
 
@@ -101,7 +107,7 @@ grep -h -o '<testsuite [^>]*>' apps/android/app/build/test-results/testPlayDebug
 3. Let the emulator reach the loopback Gateway: `"$adb" -s "$serial" reverse tcp:19035 tcp:19035`; `"$adb" -s "$serial" reverse --list` shows it.
 4. Pair through the real onboarding UI with a setup code:
    1. Run `oc devices list` and note the device IDs already listed.
-   2. In the app: **Continue** → **Scan QR or setup code** → **Enter setup code**, tap the field. Then generate and type the short-lived code in one command, without printing it: `"$adb" -s "$serial" shell input text "$(node openclaw.mjs --profile android-emu qr --url ws://127.0.0.1:19035 --setup-code-only)"`. The field masks the code on screen, so use screenshots to read positions; take no UI dump while the field holds the code, and keep screenshots of the populated field out of PR evidence. Tap **Use setup code**.
+   2. In the app: **Continue** → **Scan QR or setup code** → **Enter setup code**, tap the field. Then generate and type the short-lived code in one command, without printing it: `( set +x; [ "$OPENCLAW_STATE_DIR" = "$HOME/.openclaw-android-emu" ] && [ -n "$serial" ] && code=$(node openclaw.mjs --profile android-emu qr --url ws://127.0.0.1:19035 --setup-code-only) && [ -n "$code" ] && "$adb" -s "$serial" shell input text "$code" )`. Run it in the shell prepared by [Setup](#setup) step 3, and not in a recorded terminal session. The field masks the code on screen, so use screenshots to read positions; take no UI dump while the field holds the code, and keep screenshots of the populated field out of PR evidence. Tap **Use setup code**.
    3. The trust prompt must show `http://127.0.0.1:19035`; read it from a screenshot, not a dump. Leave proxy authentication on **None** and tap **Connect**.
    4. **Gateway paired** appears without a manual approval (the setup code's bootstrap token approves it). Run `oc devices list` again: the new row is the device ID that was not in the first list, and it must show `node, operator` roles.
    5. **Continue**, then **Continue** on Permissions without allowing anything. Overview shows **Online**, agent `main` and Nodes **1 online** (**1 of N online** when the profile holds earlier pairings).
