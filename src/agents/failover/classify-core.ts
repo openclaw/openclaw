@@ -297,26 +297,27 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
     !status ||
     info?.proxy ||
     (match && !serverStatus) ||
-    (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type))) ||
-    rejection?.index === 0 ||
-    rejection?.[0].trimEnd().endsWith(":")
+    (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type)))
   ) {
     return failoverReasonFromClassification(match);
   }
   const label =
     classifyFailoverReasonFromCode(info?.code) ??
     classifyCoreFailoverReasonFromErrorType(info?.type, false);
-  return (
-    label ??
-    failoverReasonFromClassification(
-      classifyFailoverClassificationFromHttpStatus(
-        status.code,
-        prose,
-        match,
-        status.code,
-        provider,
-      ) ?? match,
-    )
+  if (label) {
+    return label;
+  }
+  if (rejection?.index === 0 || rejection?.[0].trimEnd().endsWith(":")) {
+    return failoverReasonFromClassification(match);
+  }
+  return failoverReasonFromClassification(
+    classifyFailoverClassificationFromHttpStatus(
+      status.code,
+      prose,
+      match,
+      status.code,
+      provider,
+    ) ?? match,
   );
 }
 
@@ -340,6 +341,15 @@ function classifySelectedProxyFailure(
   }
   const text = selected.message && withoutRejectedInput(selected.message);
   if (!rejectedInput && text === selected.message) {
+    return null;
+  }
+  // A field on the selected validation error confirms the existing format
+  // decision. A generic wrapper type alone does not identify a bad parameter.
+  if (
+    currentReason === "format" &&
+    selected.param &&
+    classifyCoreFailoverReasonFromErrorType(selected.type, false) === "format"
+  ) {
     return null;
   }
   const classification = text

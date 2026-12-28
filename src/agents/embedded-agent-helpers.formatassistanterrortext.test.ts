@@ -958,6 +958,20 @@ describe("formatAssistantErrorText", () => {
   it.each([
     [{ detail: "Upstream connect error." }, {}, {}, "server_error"],
     [{}, { details: ["Service temporarily unavailable."] }, {}, "overloaded"],
+    [
+      {},
+      {
+        details: [
+          {
+            status: 503,
+            type: "overloaded_error",
+            message: "Invalid request: dependency unavailable",
+          },
+        ],
+      },
+      {},
+      "overloaded",
+    ],
     [{ details: [{ message: "Upstream connect error." }] }, {}, {}, "server_error"],
     [{}, { details: ['Invalid value for mode: "Bad gateway"'] }, {}, "format"],
     [{}, { detail: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, {}, "server_error"],
@@ -1120,6 +1134,28 @@ describe("formatAssistantErrorText", () => {
       }
     },
   );
+
+  it("retains explicit field validation on the selected attempt after filtering a wrapper", () => {
+    for (const typed of [false, true]) {
+      const rejection = {
+        message: "Request rejected",
+        param: "mode",
+        ...(typed && { type: "invalid_request_error" }),
+      };
+      const error = {
+        message: 'Invalid value for other_mode: "ordinary"',
+        attempts: [{ status: 503, details: { error: rejection } }],
+      };
+      const assistant = makeAssistantMessageFixture(
+        projectProviderError({ status: 502, body: { error } }),
+      );
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignalCore(signal);
+      expect(classification).toMatchObject({ reason: typed ? "format" : "server_error" });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(!typed);
+      expect(isRetryableAssistantError(assistant)).toBe(!typed);
+    }
+  });
 
   it("retains the outer overload reason when the selected proxy attempt echoes input", () => {
     const error = {
