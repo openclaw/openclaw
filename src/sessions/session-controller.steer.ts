@@ -124,6 +124,11 @@ async function beginSessionControllerInputSteer(
   if (!(await injection.admit())) {
     return undefined;
   }
+  // Withdrawal can win between admission and this continuation, before any dispatch.
+  if (params.input.injection?.withdrawal.signal.aborted && !params.input.abortSignal.aborted) {
+    injection.finish(false);
+    return undefined;
+  }
   const queueIdentity = params.options.queueIdentity ?? params.input.instance.id;
   let attempt: ReplyMessageInjectionAttempt;
   try {
