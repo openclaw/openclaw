@@ -18,15 +18,13 @@ To set up an embedding provider interactively, run `openclaw configure --section
 
 ## Remember across conversations
 
-Adjust targeting, model, prompt, and latency in [Active Memory](/concepts/active-memory).
-
 | Key                           | Type      | Default                                                    | Description                                                                    |
 | ----------------------------- | --------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | `rememberAcrossConversations` | `boolean` | On for personal installs; off with configured DM isolation | Use relevant context from this agent's other recognized private conversations. |
 
-Recall is on by default when `session.dmScope` is unset or `"main"` and no binding overrides it.
+Recall defaults to on if `session.dmScope` is unset or `"main"` without binding overrides.
 
-When you enable recall, the running Gateway starts indexing past and new chats in the background. Your embedding provider may receive eligible chats and charge you before your first search.
+Built-in memory indexes earlier and new chats only for [Active Memory](/concepts/active-memory) recall, chat history in `memory_search`, or Voice Call fast context with sessions. Your embedding provider may receive chats and charge you before your first search.
 
 To enable it for one trusted agent:
 
@@ -530,7 +528,7 @@ Index session transcripts and return them from `memory_search`:
 
 | Key                           | Type       | Default                                     | Description                                                   |
 | ----------------------------- | ---------- | ------------------------------------------- | ------------------------------------------------------------- |
-| `rememberAcrossConversations` | `boolean`  | [See above](#remember-across-conversations) | Index transcripts and allow private cross-conversation recall |
+| `rememberAcrossConversations` | `boolean`  | [See above](#remember-across-conversations) | Allow recall across private conversations for the same agent. |
 | `experimental.sessionMemory`  | `boolean`  | `false`                                     | Index transcripts for `memory_search`                         |
 | `sources`                     | `string[]` | `["memory"]`                                | Add `"sessions"` to search transcripts                        |
 

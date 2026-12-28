@@ -613,6 +613,7 @@ export function assignTransportErrorDetails(
   error: unknown,
   signal?: AbortSignal,
   diagnostic?: TransportFailureDiagnostic,
+  retryAfterMs?: number,
 ): ProviderErrorProjection {
   try {
     const host = getAiTransportHost();
@@ -649,7 +650,7 @@ export function assignTransportErrorDetails(
       host.logWarn("provider-error", "Model request failed", metadata);
     }
   } catch {}
-  const projection = projectProviderError(error, signal);
+  const projection = projectProviderError(error, signal, retryAfterMs);
   Object.assign(output, projection);
   if (projection.stopReason === "error" && projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
     appendAssistantMessageDiagnostic(
@@ -682,6 +683,7 @@ export function assignTransportErrorDetails(
 }
 
 export function failTransportStream(params: {
+  retryAfterMs?: number;
   stream: WritableTransportStream;
   output: AssistantMessage;
   signal?: AbortSignal;
@@ -690,7 +692,13 @@ export function failTransportStream(params: {
   cleanup?: () => void;
 }): void {
   const { stream, output, signal, error, cleanup } = params;
-  const projection = assignTransportErrorDetails(output, error, signal, params.diagnostic);
+  const projection = assignTransportErrorDetails(
+    output,
+    error,
+    signal,
+    params.diagnostic,
+    params.retryAfterMs,
+  );
   cleanup?.();
   stream.push({ type: "error", reason: projection.stopReason, error: output });
   stream.end();

@@ -148,6 +148,7 @@ export function registerAgentRunContext(
   if (context.sessionEventDelivery === false) {
     existing.sessionEventDelivery = false;
   }
+  existing.privateParentCompletion ??= context.privateParentCompletion;
   existing.sessionEventScheduledOrigin ??= context.sessionEventScheduledOrigin;
   if (!existing.sessionEventRequesterOrigin) {
     existing.sessionEventRequesterOrigin = context.sessionEventRequesterOrigin;
