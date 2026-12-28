@@ -1327,6 +1327,15 @@ const liveRewrites = [
     cleanup: { from: "DRAFTx:x", to: "" },
   },
   {
+    prefix: "live pending capture suffix",
+    from: /(?<=(x):)\d+/,
+    to: "$&$1",
+    expected: "12x",
+    exact: true,
+    chunks: [":1", "2"],
+    cleanup: { from: "DRAFTx:", to: "" },
+  },
+  {
     prefix: "live later lookahead capture",
     from: /^col(?=:(col))/,
     to: "$1or",

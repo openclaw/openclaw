@@ -75,6 +75,7 @@ function replacementWidth(
     retained += literal.length;
   };
   let prefixEnd = 0;
+  let pendingStart: number | undefined;
   let pendingEnd = 0;
   let suffixStart: number | undefined;
   let offset = 0;
@@ -121,6 +122,7 @@ function replacementWidth(
         return { retained, partial: true };
       }
       if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
+        pendingStart ??= retained;
         pendingEnd = retained + Math.min(sourceStart, span[1]) - span[0];
       }
       if (span[0] < start && prefixEnd === retained) {
@@ -140,7 +142,7 @@ function replacementWidth(
   }
   appendLiteral(to.slice(offset));
 
-  return { retained, partial: false, prefixEnd, suffixStart, copied, pendingEnd };
+  return { retained, partial: false, prefixEnd, suffixStart, copied, pendingStart, pendingEnd };
 }
 
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
@@ -177,11 +179,18 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
   return retained + length - cursor;
 }
 
+type QueuedPrefix = {
+  length: number;
+  liveRange?: number[];
+  sourceStart?: number;
+  pending?: [number, number];
+};
+
 export function applyPluginTextReplacements(
   text: string,
   replacements?: PluginTextReplacement[],
   dataRanges?: RuntimeContextDataRange[],
-  queuedPrefix?: { length: number; liveRange?: number[]; sourceStart?: number },
+  queuedPrefix?: QueuedPrefix,
 ): string {
   if (!replacements || replacements.length === 0 || !text) {
     return text;
@@ -193,10 +202,18 @@ export function applyPluginTextReplacements(
       queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
     } else if (queuedPrefix?.length) {
       queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
-      if (queuedPrefix.sourceStart) {
-        const bounds = [queuedPrefix.sourceStart, queuedPrefix.sourceStart, next.length];
-        mapSnapshotRanges(next, bounds, from, to, queuedPrefix.sourceStart);
+      if (queuedPrefix.sourceStart || queuedPrefix.pending) {
+        const start = queuedPrefix.sourceStart ?? 0;
+        const bounds = [start, start, ...(queuedPrefix.pending ?? []), next.length];
+        const copied = mapSnapshotRanges(next, bounds, from, to, start);
         queuedPrefix.sourceStart = bounds[1];
+        if (queuedPrefix.pending && bounds[2]! < bounds[3]!) {
+          queuedPrefix.pending = copied
+            ? [Math.min(bounds[2]!, copied[0]), Math.max(bounds[3]!, copied[1])]
+            : [bounds[2]!, bounds[3]!];
+        } else {
+          queuedPrefix.pending = copied;
+        }
       }
     }
     if (!dataRanges?.length || to.includes("$")) {
@@ -330,7 +347,7 @@ function transformAssistantEventText(
         prefix.liveRange,
         initial
           ? (sourceEnd, outputStart, sourceStart) => {
-              const proven = { length: sourceEnd, sourceStart };
+              const proven: QueuedPrefix = { length: sourceEnd, sourceStart };
               if (liveRange) {
                 applyPluginTextReplacements(
                   source,
@@ -338,8 +355,11 @@ function transformAssistantEventText(
                   undefined,
                   proven,
                 );
-                if (proven.sourceStart > outputStart) {
+                if ((proven.sourceStart ?? 0) > outputStart) {
                   return 0;
+                }
+                if (proven.pending && proven.pending[1] > outputStart) {
+                  proven.length = Math.min(proven.length, proven.pending[0]);
                 }
               }
               const early =
@@ -421,10 +441,11 @@ function mapSnapshotRanges(
   from: string | RegExp,
   to: string,
   sourceStart = 0,
-) {
+): [number, number] | undefined {
   const lengthIndex = ends.length - 1;
   const cursors = [0, 1];
   const substitution = to.includes("$");
+  let pendingStart: number | undefined;
   let pendingEnd = 0;
   let shift = 0;
   for (const spans of replacementOffsets(text, from)) {
@@ -436,7 +457,8 @@ function mapSnapshotRanges(
     const replacement = substitution
       ? replacementWidth(spans, spans, text, text.length, to, sourceStart)
       : undefined;
-    if (replacement?.pendingEnd) {
+    if (replacement?.pendingStart !== undefined) {
+      pendingStart ??= start + shift + replacement.pendingStart;
       pendingEnd = start + shift + replacement.pendingEnd;
     }
     const width = replacement?.retained ?? to.length;
@@ -478,9 +500,7 @@ function mapSnapshotRanges(
     }
   }
   ends[lengthIndex] = text.length + shift;
-  if (pendingEnd) {
-    ends[1] = Math.max(ends[1] ?? 0, pendingEnd);
-  }
+  return pendingStart === undefined ? undefined : [pendingStart, pendingEnd];
 }
 
 function projectSnapshotText(
