@@ -88,6 +88,7 @@ export type ExecAuthorizationPlan =
       reason: string;
       inspection?: ExecCommandSegment[] | "incomplete";
       loginOperand?: ExecCommandSegment;
+      reviewPlan?: ExecAuthorizationPlan;
       groups: [];
       operators: [];
     };
@@ -700,6 +701,7 @@ function unanalyzablePlan(params: {
   reason: string;
   inspection?: ExecCommandSegment[] | "incomplete";
   loginOperand?: ExecCommandSegment;
+  reviewPlan?: ExecAuthorizationPlan;
 }): ExecAuthorizationPlan {
   return {
     ok: false,
@@ -708,6 +710,7 @@ function unanalyzablePlan(params: {
     reason: params.reason,
     inspection: params.inspection,
     loginOperand: params.loginOperand,
+    reviewPlan: params.reviewPlan,
     groups: [],
     operators: [],
   };
@@ -758,9 +761,7 @@ async function planFromExplanation(params: {
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
   const bindOutput =
-    params.context.localFileBinding &&
-    blockingRisk === "dynamic-argument" &&
-    canBindLocalizedOutput(params.explanation);
+    blockingRisk === "dynamic-argument" && canBindLocalizedOutput(params.explanation);
   if (
     !params.explanation.ok ||
     !topLevelStep ||
@@ -854,13 +855,23 @@ async function planFromExplanation(params: {
       transport: { kind: "direct" },
       risks: params.explanation.risks,
     });
-  return {
+  const plan: ExecAuthorizationPlan = {
     ok: true,
     dialect: "posix-shell",
     originalCommand: params.command,
     groups,
     operators: params.explanation.operators ?? [],
   };
+  if (bindOutput && !params.context.localFileBinding) {
+    return unanalyzablePlan({
+      dialect: plan.dialect,
+      command: params.command,
+      reason: blockingRisk,
+      inspection: topLevelSteps.map(({ segment }) => segment),
+      reviewPlan: plan,
+    });
+  }
+  return plan;
 }
 
 export async function planShellAuthorization(
