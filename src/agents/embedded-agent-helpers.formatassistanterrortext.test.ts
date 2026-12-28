@@ -957,6 +957,17 @@ describe("formatAssistantErrorText", () => {
 
   it.each([
     [{ detail: "Upstream connect error." }, {}, {}, "server_error"],
+    [{}, { details: ["Service temporarily unavailable."] }, {}, "overloaded"],
+    [{ details: [{ message: "Upstream connect error." }] }, {}, {}, "server_error"],
+    [{}, { details: ['Invalid value for mode: "Bad gateway"'] }, {}, "format"],
+    [{}, { detail: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, {}, "server_error"],
+    [{}, {}, { body: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, "server_error"],
+    [
+      {},
+      { detail: 'HTTP 503: {"error":{"message":"Invalid value for mode: \\"ordinary\\""}}' },
+      {},
+      "format",
+    ],
     [{ type: "overloaded_error" }, {}, {}, "overloaded"],
     [{}, { type: "server_error" }, {}, "server_error"],
     [{}, { body: JSON.stringify({ error: "HTTP 503: Dependency incident." }) }, {}, "server_error"],

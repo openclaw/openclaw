@@ -10,6 +10,7 @@ import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/pro
 import {
   readDiagnostic,
   readProviderFailure,
+  REJECTED_LABEL,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
@@ -270,7 +271,8 @@ function isServerFailure(reason: FailoverReason | null) {
 
 function proxyProseReason(raw: string, provider: string | undefined) {
   const text = stripRetryTiming(raw);
-  const body = extractErrorHttpStatus(text, "rejection")?.rest ?? text;
+  const status = extractErrorHttpStatus(text, "rejection");
+  const body = status?.rest ?? text;
   const wrapper = readDiagnostic(body);
   // A clipped JSON envelope can still contain a superseded attempt.
   const prose = wrapper
@@ -279,9 +281,16 @@ function proxyProseReason(raw: string, provider: string | undefined) {
     : body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
       ? undefined
       : text;
-  return prose
-    ? failoverReasonFromClassification(classifyFailoverClassificationFromMessage(prose, provider))
-    : null;
+  if (!prose) {
+    return null;
+  }
+  const match = classifyFailoverClassificationFromMessage(prose, provider);
+  if (match || !wrapper || !status || REJECTED_LABEL.test(prose)) {
+    return failoverReasonFromClassification(match);
+  }
+  return failoverReasonFromClassification(
+    classifyFailoverClassificationFromHttpStatus(status.code, prose, null, undefined, provider),
+  );
 }
 
 function classifySelectedProxyFailure(

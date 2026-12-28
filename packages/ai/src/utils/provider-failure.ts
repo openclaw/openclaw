@@ -252,7 +252,7 @@ function boundedDetail(text: string, filter: boolean) {
 export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
   const proxy = scope === "proxy";
   const fields = proxy
-    ? ["message", "error", "detail", "body"]
+    ? ["message", "error", "detail", "body", "details"]
     : ["message", "param", "code", "type", "error", "detail", "body"];
   const candidates = new Set<string>();
   const seen = new Set<object>();
@@ -282,7 +282,14 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
     }
     seen.add(record);
     for (const field of fields) {
-      collect(record[field]);
+      const detail = record[field];
+      if (proxy && field === "details" && Array.isArray(detail)) {
+        for (const item of detail.slice(0, MAX_DETAIL_CANDIDATES)) {
+          collect(item);
+        }
+      } else {
+        collect(detail);
+      }
       if (candidates.size >= MAX_DETAIL_CANDIDATES) {
         break;
       }
