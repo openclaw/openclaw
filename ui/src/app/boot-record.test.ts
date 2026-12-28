@@ -273,22 +273,25 @@ describe("Control UI boot record", () => {
     expect(readBootRecord(recordScope, credential)).toBeNull();
     expect(clearBootRecords).not.toThrow();
   });
-  it("keeps paired confirmation through replacement and a failed marker update", async () => {
+  it.each(["trusted-proxy", "password", "tailscale"])("guards %s pairing", async (authMethod) => {
     const { scope, key } = createConnection();
     const device = record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
-    persistBootRecord(device);
-    localStorage.setItem(key, JSON.stringify({ ...accountRecord(scope), savedAt: 0 }));
+    persistBootRecord(Object.freeze(device));
+    localStorage.setItem(key, JSON.stringify({ ...accountRecord(scope), authMethod, savedAt: 0 }));
     await settleWrite();
     expect(readBootRecord(scope, () => "")).toBeNull();
     expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
-    const bytes = JSON.stringify(device);
-    localStorage.setItem(key, bytes);
-    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-      openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
-    });
+    localStorage.setItem(key, JSON.stringify(device));
+    const ui = { openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}' };
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue(ui);
+    await write({ ...device, authMethod: "token" });
     vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
-    expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
-    expect(localStorage.getItem(key)).toBe(bytes);
+    const paired = readBootRecord(scope, (method) => (method === "token" ? "" : credential()));
+    expect(paired).toEqual({ ...device, proxy: true });
+    await write(device);
+    expect(localStorage.getItem(key)).toBe(JSON.stringify(device));
+    await write({ ...device, sectionOrder: [...device.sectionOrder, "category:More"] });
+    expect([localStorage.getItem(key), localStorage.key(0)]).toEqual([null, `${key}#token`]);
   });
   it.each(["trusted-proxy", "tailscale", "password"])(
     "retains %s storage identity without a credential",

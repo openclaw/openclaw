@@ -870,9 +870,7 @@ suite.define(() => {
         await gateway.waitForRequest("sessions.list");
         await sidebar.locator(".sidebar-footer-bar__home").waitFor();
         await sidebar.getByText("Live only session", { exact: true }).waitFor();
-        if (profile === "trusted-proxy") {
-          await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
-        }
+        await sidebar.getByRole("button", { name: /^Observatory ·/u }).waitFor();
         expect(await sidebar.getByText("Cached only session", { exact: true }).count()).toBe(0);
         const finalText =
           profile === "different" ? "This is profile B's conversation." : transcriptText;

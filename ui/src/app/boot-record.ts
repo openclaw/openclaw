@@ -159,14 +159,29 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   }
 }
 
-function hasExternalViewer(record: BootRecord) {
+function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string): void | false {
+  const device = rec.authMethod === "device-token";
+  const old = device && json ? parseBootRecord(kv.getItem(key), rec.scope) : null;
+  const id = old?.recoveryScope ? "recoveryScope" : "credential";
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
-  const page: ControlUiBootstrapConfig | undefined =
-    raw && record.authMethod === "device-token" ? JSON.parse(raw) : undefined;
+  const page: ControlUiBootstrapConfig | undefined = device && raw ? JSON.parse(raw) : undefined;
   const origin = globalThis.location?.origin.replace(/^http/u, "ws");
-  return page?.preferences?.profileId && record.scope === origin + page.basePath;
+  const external = page?.preferences?.profileId && rec.scope === origin + page.basePath;
+  if (external || (needsConfirmation(old) && old?.[id] && old[id] === rec[id])) {
+    rec.proxy = true;
+    try {
+      const str = JSON.stringify(rec);
+      return new TextEncoder().encode(str).length <= BOOT_RECORD_MAX_BYTES && kv.setItem(key, str);
+    } catch {
+      const stale = json && !needsConfirmation(old) && json.length > (kv.getItem(key)?.length ?? 0);
+      if (stale && old && sameBootRecordOwner(bootRecordOwner(old), bootRecordOwner(rec))) {
+        kv.removeItem(key);
+      }
+      return false;
+    }
+  }
+  return json ? kv.setItem(key, json) : undefined;
 }
-
 export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
@@ -195,14 +210,8 @@ export function readBootRecord(
         )
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
-        if (matchesCredentialSelection && !record.proxy && hasExternalViewer(record)) {
-          record.proxy = true;
-          try {
-            const marked = JSON.stringify(record);
-            if (new TextEncoder().encode(marked).length <= BOOT_RECORD_MAX_BYTES) {
-              storage?.setItem(key, marked);
-            }
-          } catch {}
+        if (matchesCredentialSelection && !record.proxy && storage) {
+          saveBootRecord(storage, key, record);
         }
         return matchesCredentialSelection ? record : null;
       } catch {
@@ -321,7 +330,7 @@ function cancelPendingBootRecord(): void {
 }
 
 function flushBootRecord(): void {
-  let record = pending;
+  const record = pending;
   cancelPendingBootRecord();
   if (!record) {
     return;
@@ -329,14 +338,6 @@ function flushBootRecord(): void {
   const storage = getSafeLocalStorage();
   const key = bootRecordKey(record.scope, record.authMethod === "token");
   try {
-    if (storage && record.authMethod === "device-token" && !record.proxy) {
-      const prior = parseBootRecord(storage.getItem(key), record.scope);
-      const id = prior?.recoveryScope ? "recoveryScope" : "profileId";
-      const proxy = prior?.authMethod === "trusted-proxy" || prior?.proxy;
-      if (hasExternalViewer(record) || (proxy && prior?.[id] && prior[id] === record[id])) {
-        record = { ...record, proxy: true };
-      }
-    }
     const agents = {
       ...record.agents,
       agents: record.agents.agents.map((agent) => {
@@ -351,8 +352,7 @@ function flushBootRecord(): void {
     const json = JSON.stringify({ ...record, agents });
     if (new TextEncoder().encode(json).length > BOOT_RECORD_MAX_BYTES) {
       removeOwnedBootRecord(record.scope, bootRecordOwner(record));
-    } else if (storage) {
-      storage.setItem(key, json);
+    } else if (storage && saveBootRecord(storage, key, { ...record, agents }, json) !== false) {
       const ordinaryKey = bootRecordKey(record.scope);
       const earlier =
         key !== ordinaryKey && parseBootRecord(storage.getItem(ordinaryKey), record.scope);

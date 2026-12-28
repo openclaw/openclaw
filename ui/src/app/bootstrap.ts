@@ -163,10 +163,8 @@ export function bootstrapApplication(
   const router = createApplicationRouter();
   const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
   const bootRecord = early ? early.pending() : initial.bootRecord;
-  const pendingIdentity = needsConfirmation(bootRecord);
-  if (early && !bootRecord) {
-    retireBootComposer();
-  }
+  const retireDraftIf = (rejected: boolean) => rejected && retireBootComposer();
+  retireDraftIf(Boolean(early && !bootRecord));
   let warmBoot = bootRecord !== null;
   const warmBootConnectionRevision = gateway.connectionRevision;
   initial.prewarmChatSnapshot();
@@ -175,9 +173,7 @@ export function bootstrapApplication(
   }
   const stopWarmBootConnection = ownsWarmBoot
     ? subscribeWarmBootConnection(gateway, bootRecord, () => {
-        if (warmBoot && pendingIdentity) {
-          retireBootComposer();
-        }
+        retireDraftIf(warmBoot && needsConfirmation(bootRecord));
         warmBoot = false;
         finishBootFrame();
       })
@@ -310,7 +306,7 @@ export function bootstrapApplication(
       !startsApplicationRouter ||
       (!usesBrowserDrawer(isMobileNavLayout()) &&
         navigationUsesSessionRoster(routeIdFromPath(applicationLocation.pathname, basePath))),
-    bootRecord: pendingIdentity ? null : bootRecord,
+    bootRecord: needsConfirmation(bootRecord) ? null : bootRecord,
     connectionBootstrap,
   });
   const bootRecordPersistence = ownsWarmBoot

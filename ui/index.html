@@ -1595,6 +1595,7 @@
         input.addEventListener("keydown", function (event) {
           if (
             event.key !== "Enter" ||
+            input.closest("openclaw-login-gate") ||
             event.shiftKey ||
             touch ||
             event.isComposing ||
