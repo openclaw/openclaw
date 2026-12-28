@@ -724,6 +724,7 @@ describe("Codex app-server attempt context", () => {
           executionWorkspace: executionDir,
           effectiveWorkspace: executionDir,
           tools: [],
+          nativeFileTools: [],
           ringZeroActive: entry.ringZeroActive,
         },
         entry.overrides,
