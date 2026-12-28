@@ -273,9 +273,10 @@ test("drain abandons a stalled attempt at the budget deadline", async (t) => {
 
 test("logs only nonempty getUpdates counts and preserves response bytes", async (t) => {
   let payload;
+  let status = 200;
   const proxy = await startTelegramTestApiProxy({
     fetchImpl: async () =>
-      new Response(payload, { headers: { "content-type": "application/json" } }),
+      new Response(payload, { status, headers: { "content-type": "application/json" } }),
   });
   t.after(() => proxy.close());
   const bodies = [
@@ -295,6 +296,32 @@ test("logs only nonempty getUpdates counts and preserves response bytes", async 
     assert.equal(response.status, 200);
     assert.equal(await response.text(), body);
   }
+  const snapshot = proxy.getPollingCounts();
+  assert.deepEqual(snapshot, {
+    empty: 1,
+    nonempty: 1,
+    updates: 2,
+    http409: 0,
+    rateLimited: 0,
+    other4xx: 0,
+    http5xx: 0,
+    invalid: 3,
+    fetchFailed: 0,
+  });
+  payload = '{"ok":false,"description":"private text"}';
+  for (status of [409, 429, 403, 503]) {
+    const response = await fetch(`${proxy.apiRoot}/bot123:ABC/getUpdates`);
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), payload);
+  }
+  assert.deepEqual(proxy.getPollingCounts(), {
+    ...snapshot,
+    http409: 1,
+    rateLimited: 1,
+    other4xx: 1,
+    http5xx: 1,
+  });
+  assert.equal(snapshot.http409, 0);
   const rows = proxy.getRequestLog();
   assert.equal(rows.length, 1);
   assert.deepEqual(Object.keys(rows[0]).toSorted(), [
@@ -655,6 +682,41 @@ test("reports upstream failures without exposing exception details or bot tokens
     errorCode: "ECONNRESET",
   });
   assert.doesNotMatch(line, /123:ABC|synthetic-private/u);
+});
+
+test("counts interrupted getUpdates bodies as transport failures but ignores shutdown", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const started = Promise.withResolvers();
+  let interrupt = true;
+  const proxy = await startTelegramTestApiProxy({
+    fetchImpl: async (_url, { signal }) =>
+      new Response(
+        new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('{"ok":'));
+            if (interrupt) {
+              controller.error(new Error("interrupted body"));
+              return;
+            }
+            signal.addEventListener("abort", () => controller.error(signal.reason), { once: true });
+            started.resolve();
+          },
+        }),
+      ),
+  });
+  t.after(() => proxy.close());
+  const poll = () =>
+    fetch(`${proxy.apiRoot}/bot123:ABC/getUpdates`).then((response) => response.text());
+  await poll().catch(() => undefined);
+  const counts = proxy.getPollingCounts();
+  assert.equal(counts.fetchFailed, 1);
+  assert.equal(counts.invalid, 0);
+  interrupt = false;
+  const pending = poll().catch(() => undefined);
+  await started.promise;
+  await proxy.close();
+  await pending;
+  assert.deepEqual(proxy.getPollingCounts(), counts);
 });
 
 test("getUpdates preserves the caller offset after upstream failure and closes without failure noise", async (t) => {
