@@ -91,7 +91,12 @@ type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
+const openShellSkillsPublicationAvailableEntries = new Map<string, ReadonlySet<string>>();
 const openShellLegacySkillsInspectionPending = new Set<string>();
+type OpenShellSkillsPublicationInspection = {
+  state: OpenShellSkillsWorkspacePublication;
+  availableEntries?: ReadonlySet<string>;
+};
 
 function openShellSkillsPublicationStoreKey(execContext: OpenShellExecContext): string {
   return createHash("sha256")
@@ -113,6 +118,7 @@ async function writeOpenShellSkillsPublicationState(
   const key = openShellRuntimeIdentityKey(execContext);
   const storeKey = openShellSkillsPublicationStoreKey(execContext);
   openShellLegacySkillsInspectionPending.delete(key);
+  openShellSkillsPublicationAvailableEntries.delete(key);
   if (publicationStore) {
     try {
       await publicationStore.register(storeKey, value);
@@ -135,6 +141,7 @@ async function deleteOpenShellSkillsPublicationState(
 ): Promise<void> {
   const key = openShellRuntimeIdentityKey(execContext);
   openShellSkillsPublicationStates.delete(key);
+  openShellSkillsPublicationAvailableEntries.delete(key);
   openShellLegacySkillsInspectionPending.delete(key);
   if (publicationStore) {
     await publicationStore.delete(openShellSkillsPublicationStoreKey(execContext));
@@ -351,6 +358,7 @@ export function createOpenShellSandboxBackendFactory(
     });
     const execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
     const runtimeKey = openShellRuntimeIdentityKey(execContext);
+    openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
     const mirrorMode = params.pluginConfig.mode === "mirror";
     const canPublishSkills =
       mirrorMode &&
@@ -376,12 +384,13 @@ export function createOpenShellSandboxBackendFactory(
             openShellLegacySkillsInspectionPending.add(runtimeKey);
           }
         }
-      } else if (registeredRuntime && currentMemoryState !== undefined) {
-        if (currentMemoryState === "incomplete") {
-          openShellLegacySkillsInspectionPending.add(runtimeKey);
-          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
-        }
-      } else {
+      } else if (
+        !registeredRuntime ||
+        currentMemoryState === undefined ||
+        currentMemoryState === "incomplete"
+      ) {
+        // Reconcile unresolved attachments with the durable row, but require a
+        // fresh guest inspection before using it even when the row is settled.
         let lookupFailed = false;
         let stored: unknown = undefined;
         try {
@@ -498,6 +507,12 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
+  private getSkillsWorkspacePublicationAvailableEntries(): ReadonlySet<string> | undefined {
+    return openShellSkillsPublicationAvailableEntries.get(
+      openShellRuntimeIdentityKey(this.params.execContext),
+    );
+  }
+
   private async setSkillsWorkspacePublication(
     value: OpenShellSkillsWorkspacePublication | undefined,
   ): Promise<void> {
@@ -532,9 +547,9 @@ class OpenShellSandboxBackendImpl {
     if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
       return;
     }
-    let state: OpenShellSkillsWorkspacePublication;
+    let inspection: OpenShellSkillsPublicationInspection;
     try {
-      state = await this.inspectLegacySkillsWorkspacePublication(
+      inspection = await this.inspectLegacySkillsWorkspacePublication(
         this.legacySkillsInspectionSignal(signal),
       );
     } catch (error) {
@@ -542,26 +557,33 @@ class OpenShellSandboxBackendImpl {
         throw error;
       }
       openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+      openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
       return;
     }
     if (this.params.publicationStore) {
       try {
         await this.params.publicationStore.register(
           openShellSkillsPublicationStoreKey(this.params.execContext),
-          state,
+          inspection.state,
         );
       } catch {
         openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+        openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
         return;
       }
     }
     openShellLegacySkillsInspectionPending.delete(runtimeKey);
-    openShellSkillsPublicationStates.set(runtimeKey, state);
+    openShellSkillsPublicationStates.set(runtimeKey, inspection.state);
+    if (inspection.state === "incomplete" && inspection.availableEntries !== undefined) {
+      openShellSkillsPublicationAvailableEntries.set(runtimeKey, inspection.availableEntries);
+    } else {
+      openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+    }
   }
 
   private async inspectLegacySkillsWorkspacePublication(
     signal?: AbortSignal,
-  ): Promise<OpenShellSkillsWorkspacePublication> {
+  ): Promise<OpenShellSkillsPublicationInspection> {
     signal?.throwIfAborted();
     const getResult = await this.runCli(
       ["sandbox", "get", this.params.execContext.sandboxName, "--output", "json"],
@@ -575,7 +597,7 @@ class OpenShellSandboxBackendImpl {
         throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
       }
       if (/\bsandbox not found\b/iu.test(getResult.stderr)) {
-        return "absent";
+        return { state: "absent" };
       }
       throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
     }
@@ -619,7 +641,7 @@ class OpenShellSandboxBackendImpl {
     }
     const probe = parsed as { status?: unknown; entries?: unknown };
     if (probe.status === "absent") {
-      return "absent";
+      return { state: "absent" };
     }
     if (probe.status !== "entries" || !Array.isArray(probe.entries)) {
       throw new Error("legacy skills publication probe returned an invalid result");
@@ -637,16 +659,23 @@ class OpenShellSandboxBackendImpl {
     }
     const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
     if (!skillsWorkspaceDir) {
-      return "incomplete";
+      return { state: "incomplete" };
     }
     const hostEntries = await hostSkillsPublicationEntries(skillsWorkspaceDir, signal);
     if (hostEntries === undefined) {
-      return guestKeys.size === 0 ? "empty" : "incomplete";
+      return { state: guestKeys.size === 0 ? "empty" : "incomplete" };
     }
-    if (hostEntries.every((entry) => guestKeys.has(`${entry.type}:${entry.path}`))) {
-      return "uploaded";
+    const availableEntries = new Set<string>();
+    for (const entry of hostEntries) {
+      const key = `${entry.type}:${entry.path}`;
+      if (guestKeys.has(key)) {
+        availableEntries.add(key);
+      }
     }
-    return "incomplete";
+    if (availableEntries.size === hostEntries.length) {
+      return { state: "uploaded" };
+    }
+    return { state: "incomplete", availableEntries };
   }
 
   constructor(
@@ -713,6 +742,8 @@ class OpenShellSandboxBackendImpl {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
+      skillsWorkspacePublicationAvailableEntries: () =>
+        this.getSkillsWorkspacePublicationAvailableEntries(),
       resolveLegacySkillsWorkspacePublication: (signal) =>
         this.resolveLegacySkillsWorkspacePublication(signal),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),

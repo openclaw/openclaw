@@ -251,7 +251,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
     if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
-      if (publicationState !== "uploaded") {
+      if (!this.mirrorSkillsPublicationHostBacked()) {
         return this.finalizeCopySourcePolicyPaths({
           containerPath: rawTarget.containerPath,
           policyPaths: [normalizeMirrorContainerPath(target.containerPath)],
@@ -478,6 +478,21 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     }
   }
 
+  private mirrorSkillsWorkspaceAvailableEntries(): ReadonlySet<string> | undefined {
+    if (this.mirrorSkillsWorkspacePublicationState() !== "incomplete") {
+      return undefined;
+    }
+    return this.backend.skillsWorkspacePublicationAvailableEntries?.();
+  }
+
+  private mirrorSkillsPublicationHostBacked(): boolean {
+    return (
+      this.mirrorSkillsWorkspacePublicationState() === "uploaded" ||
+      (this.mirrorSkillsWorkspacePublicationState() === "incomplete" &&
+        this.mirrorSkillsWorkspaceAvailableEntries() !== undefined)
+    );
+  }
+
   private mirrorMaterializedSkillsRemotePath(): string {
     return normalizeMirrorContainerPath(
       resolveRemoteMaterializedSkillsWorkspaceDir(
@@ -501,10 +516,20 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
       return false;
     }
-    return (
-      isOpenShellRemotePathInside(this.mirrorMaterializedSkillsRemotePath(), containerPath) &&
-      this.mirrorSkillsWorkspacePublicationState() === "incomplete"
-    );
+    const skillsRemote = this.mirrorMaterializedSkillsRemotePath();
+    if (!isOpenShellRemotePathInside(skillsRemote, containerPath)) {
+      return false;
+    }
+    if (this.mirrorSkillsWorkspacePublicationState() !== "incomplete") {
+      return false;
+    }
+    const availableEntries = this.mirrorSkillsWorkspaceAvailableEntries();
+    if (availableEntries === undefined) {
+      return true;
+    }
+    const relative = path.posix.relative(skillsRemote, containerPath);
+    // A partial inventory proves individual files, never a complete directory.
+    return !availableEntries.has(`f:${relative}`);
   }
 
   private mirrorSkillsPublicationIncompleteError(containerPath: string): Error {
@@ -546,7 +571,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           ),
           owner: "workspace",
           value: path.resolve(this.sandbox.skillsWorkspaceDir),
-          hostBacked: skillsPublication === "uploaded",
+          hostBacked:
+            skillsPublication === "uploaded" ||
+            (skillsPublication === "incomplete" &&
+              this.mirrorSkillsWorkspaceAvailableEntries() !== undefined),
         });
       }
     }
@@ -967,6 +995,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<SandboxFsStat | null> {
     const rawTarget = this.resolveTarget(params);
     const publicationState = this.mirrorSkillsWorkspacePublicationState();
+    if (
+      this.mirrorSkillsWorkspaceAvailableEntries() !== undefined &&
+      this.mirrorSkillsPublicationIncompleteFor(rawTarget.containerPath)
+    ) {
+      return null;
+    }
     let target = this.resolveCopySourceTarget(params);
     let mappedUnsettledSkills = false;
     if (

@@ -21,6 +21,12 @@ export type OpenShellMirrorBackend = {
    * publication cleared the root and no skills publication has settled since.
    */
   skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
+  /**
+   * Reports host skills entries verified present in the guest inventory for an
+   * `incomplete` publication. Keys are `<type>:<path>` where type is `d` or `f`
+   * and path is relative to the materialized skills workspace root.
+   */
+  skillsWorkspacePublicationAvailableEntries?: () => ReadonlySet<string> | undefined;
   resolveLegacySkillsWorkspacePublication?: (signal?: AbortSignal) => Promise<void>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(

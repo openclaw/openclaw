@@ -1806,6 +1806,90 @@ it("settles runtime removal even when publication metadata cleanup fails", async
   expect(publicationStore.deleteAttempts).toBe(1);
 });
 
+it("admits a verified legacy file before and after reattaching with a stored incomplete row", async () => {
+  const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, {
+    ".openclaw/settings.json": "{}",
+    "note.txt": "note",
+  });
+  const skillsWorkspaceDir = await createWorkspace("skills-legacy-reattach");
+  await writeFiles(skillsWorkspaceDir, {
+    "skills/demo/SKILL.md": "# Host\n",
+    "skills/demo/EXTRA.md": "# Extra\n",
+  });
+  const otherSkillsDir = await createWorkspace("skills-legacy-partial");
+  await writeFiles(otherSkillsDir, { "skills/demo/SKILL.md": "# Guest partial\n" });
+  const scopeKey = "agent:skills-legacy-reattach";
+  const legacyBackend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "legacy-reattach",
+  });
+  const guestProbe = await skillsProbeOutput(otherSkillsDir);
+  sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+    const command = String(remoteCommand);
+    if (command.includes("python3 -c") && command.includes(".openclaw/sandbox-skills")) {
+      return sshResult(guestProbe);
+    }
+    return sshResult(command.includes("openclaw-validate-workdir") ? "/sandbox\n" : "");
+  });
+  const publicationStore = createMemoryPublicationStore();
+  const uploadsBefore = seedUploadCalls().length;
+  const clearsBefore = sshCalls("rm -rf").length;
+  for (const attempt of [1, 2]) {
+    const lookups = publicationStore.lookupAttempts;
+    const mismatchedBackend = await createBackend(scopeKey, workspaceDir, {
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+      gateway: "legacy-mismatch",
+      publicationStore,
+      registeredRuntimeIds: [legacyBackend.runtimeId],
+    });
+    const mismatchedSandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: mismatchedBackend.workdir,
+        backend: mismatchedBackend,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const mismatchedBridge = expectDefined(
+      mismatchedBackend.createFsBridge?.({ sandbox: mismatchedSandbox }),
+      "mismatch bridge",
+    );
+    const mismatchedAdmission = expectDefined(
+      mismatchedBridge.copySourceAdmission,
+      "mismatch admission",
+    );
+    const rootPath = "/sandbox/.openclaw/sandbox-skills";
+    const filePath = `${rootPath}/skills/demo/SKILL.md`;
+    const paths = await mismatchedAdmission.resolvePolicyPaths({ filePath });
+    await expect(
+      mismatchedBridge.readFile({
+        filePath,
+        expectedPolicyPath: paths[0],
+        expectedPolicyPaths: paths,
+      }),
+    ).resolves.toEqual(Buffer.from("# Host\n"));
+    await expect(
+      mismatchedAdmission.resolvePolicyPaths({
+        filePath: `${rootPath}/skills/demo/EXTRA.md`,
+      }),
+    ).rejects.toThrow("publication is incomplete");
+    await expect(mismatchedAdmission.resolvePolicyPaths({ filePath: rootPath })).rejects.toThrow(
+      "publication is incomplete",
+    );
+    expect(publicationStore.lookupAttempts).toBeGreaterThan(lookups);
+    expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
+    expect(publicationStore.registerAttempts).toBe(attempt);
+  }
+  expect(seedUploadCalls()).toHaveLength(uploadsBefore);
+  expect(sshCalls("rm -rf")).toHaveLength(clearsBefore);
+});
+
 it("keeps a mismatched legacy guest skills view unresolved instead of presenting host content", async () => {
   const workspaceDir = await createWorkspace();
   await writeFiles(workspaceDir, {
