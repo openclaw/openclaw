@@ -90,41 +90,44 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
   );
 }
 
-it.each(["[Details](https://example.com)", '[Details](https://example.com "Release notes")'])(
-  "keeps %s on its own native record through a transcript hook",
-  async (link) => {
-    const { persist, target } = await transcriptFixture("native-link");
-    const registry = createEmptyPluginRegistry();
-    const seen: string[] = [];
-    registry.typedHooks.push({
-      pluginId: "observe-link",
-      source: "test",
-      hookName: "before_message_write",
-      handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
-        const block = message.role === "assistant" ? message.content[0] : undefined;
-        if (block?.type === "text") {
-          seen.push(block.text);
-        }
-      },
-    });
-    initializeGlobalHookRunner(registry);
-    const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: "Details" };
-    await persist(
-      resolveCliAssistantRows({
-        output: { text: "NO_REPLY", answerNativeIds: { 0: ["label"] } },
-        nativeReplies: [native, { ...native, externalId: "closing", text: "NO_REPLY" }],
-        preserveNativeWrites: true,
-        sourceReplyWasDelivered: false,
-        nativeFallbackParts: [link, ""],
-      }),
-    );
-    expect(seen).toHaveLength(2);
-    expect(await transcriptMessages(target)).toMatchObject([
-      { content: [{ text: link }], __openclaw: { externalId: "label" } },
-      { content: [{ text: "NO_REPLY" }] },
-    ]);
-  },
-);
+const titledLink = '[Details](https://example.com "Release notes")';
+it.each([
+  { link: "[Details](https://example.com)", tail: [] },
+  { link: titledLink, tail: [] },
+  { link: titledLink, tail: ["[Follow-up](https://example.org)"] },
+])("keeps links on separate records through a transcript hook %j", async ({ link, tail }) => {
+  const { persist, target } = await transcriptFixture("native-link");
+  const registry = createEmptyPluginRegistry();
+  const seen: string[] = [];
+  registry.typedHooks.push({
+    pluginId: "observe-link",
+    source: "test",
+    hookName: "before_message_write",
+    handler: ({ message }: PluginHookBeforeMessageWriteEvent) => {
+      const block = message.role === "assistant" ? message.content[0] : undefined;
+      if (block?.type === "text") {
+        seen.push(block.text);
+      }
+    },
+  });
+  initializeGlobalHookRunner(registry);
+  const native = { cliSessionId: "session", timestamp: 10, externalId: "label", text: "Details" };
+  await persist(
+    resolveCliAssistantRows({
+      output: { text: "NO_REPLY", answerNativeIds: { 0: ["label"] } },
+      nativeReplies: [native, { ...native, externalId: "closing", text: "NO_REPLY" }],
+      preserveNativeWrites: true,
+      sourceReplyWasDelivered: false,
+      nativeFallbackParts: [[link, ...tail].join("\n\n"), ""],
+    }),
+  );
+  expect(seen).toEqual([link, ...tail, "NO_REPLY"]);
+  expect(await transcriptMessages(target)).toMatchObject([
+    { content: [{ text: link }], __openclaw: { externalId: "label" } },
+    ...tail.map((text) => ({ content: [{ text }] })),
+    { content: [{ text: "NO_REPLY" }] },
+  ]);
+});
 it("saves missing narration outside model context and gives transcript hooks each original reply", async () => {
   const { persist, target } = await transcriptFixture("tool-narration");
   const registry = createEmptyPluginRegistry();

@@ -1,5 +1,6 @@
 import { markdownToIR } from "../../../packages/markdown-core/src/ir.js";
 import { findMarkdownLinkSourceSpans } from "../../../packages/markdown-core/src/link-spans.js";
+import { SILENT_REPLY_TOKEN } from "../../auto-reply/tokens.js";
 import { prepareAgentRunTerminalReply } from "../agent-run-terminal-reply.js";
 import type { CliNativeReply, CliOutput, CliPreToolText } from "../cli-output-contracts.js";
 import { missingMessageBoundarySeparator } from "../cli-output-records.js";
@@ -176,12 +177,13 @@ function mergeInterimAnswers(
       );
       const linkStart = match.start - 1;
       const linkEnd = link && linkSpans?.get(linkStart);
-      rows.push(
-        linkEnd && text[linkStart] === "[" && text.startsWith("](", match.end)
-          ? { ...match.reply, text: text.slice(linkStart, linkEnd) }
-          : match.reply,
-      );
-      offset = match.end;
+      if (linkEnd && text[linkStart] === "[" && text.startsWith("](", match.end)) {
+        rows.push({ ...match.reply, text: text.slice(linkStart, linkEnd) });
+        offset = linkEnd;
+      } else {
+        rows.push(match.reply);
+        offset = match.end;
+      }
     }
     addUncovered(text.length);
   }
@@ -219,11 +221,20 @@ export function resolveCliAssistantRows(params: {
     if (params.finalMessageText && !params.sourceReplyWasDelivered && output.resumeCheckpointId) {
       independent.add(output.resumeCheckpointId);
     }
-    replies = replies.filter(
-      (reply) =>
-        (output.pendingUserReply && independent.has(reply.externalId)) ||
-        !mirrored.has(reply.text.trim()),
-    );
+    const echoes = new Set(output.taskEchoNativeIds);
+    replies = replies.flatMap((reply) => {
+      if (output.pendingUserReply && independent.has(reply.externalId)) {
+        return [reply];
+      }
+      if (
+        echoes.has(reply.externalId) &&
+        mirrored.has(prepareAgentRunTerminalReply({ rawText: reply.text }).text.trim())
+      ) {
+        // Keep the identity so Gateway history cannot reimport the echo from Claude's JSONL.
+        return [{ ...reply, text: SILENT_REPLY_TOKEN }];
+      }
+      return mirrored.has(reply.text.trim()) ? [] : [reply];
+    });
   }
   let prefix: CliTranscriptRow[] = [];
   if (

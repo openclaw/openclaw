@@ -341,14 +341,18 @@ describe("CLI message send evidence", () => {
     { notification: true, interim: "Done." },
     { notification: true, interim: "NO_REPLY\nDone." },
     { notification: false, interim: "Done." },
+    { notification: true, interim: "NO_REPLY\nDone.", native: true },
+    { notification: false, interim: "Done.", native: true },
   ])(
     "checks interim task echoes before live delivery and history %j",
-    ({ notification, interim }) => {
+    ({ notification, interim, native }) => {
       const { context, tracking, send } = startSteeredTurn();
       tracking.onInputSubmitted(true, createSteerRecorder());
       send("Done.", true);
       const live: string[] = [];
+      const replies: CliNativeReply[] = [];
       const parser = createClaudeParser({
+        onNativeReply: (reply) => replies.push(reply),
         isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
         onCompletedReply: (text) => live.push(text),
       });
@@ -356,6 +360,16 @@ describe("CLI message send evidence", () => {
       parser.push(
         joinJsonlFrames(
           { type: "system", subtype: "init", session_id: "native" },
+          ...(native
+            ? [
+                {
+                  type: "assistant",
+                  uuid: "native-answer",
+                  session_id: "native",
+                  message: { role: "assistant", content: [{ type: "text", text: interim }] },
+                },
+              ]
+            : []),
           {
             ...result,
             result: interim,
@@ -373,10 +387,14 @@ describe("CLI message send evidence", () => {
       const prepared = prepareCliRunTerminalReply(context, output);
       const rows = resolveCliAssistantRows({
         output,
-        nativeReplies: [],
+        nativeReplies: replies,
         nativeFallbackParts: prepared.nativeFallbackParts,
         sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
       });
+      const persisted = notification ? "NO_REPLY" : interim;
+      expect(rows.nativeReplies).toMatchObject(
+        native ? [{ externalId: "native-answer", text: persisted }] : [],
+      );
       expect.soft(live).toEqual(notification ? [] : ["Done."]);
       expect(rows.text).toBe(notification ? "" : "Done.");
     },

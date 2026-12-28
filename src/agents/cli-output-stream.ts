@@ -495,6 +495,10 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         interim &&
         taskNotification &&
         params.isDeliveredTaskEcho?.(prepareAgentRunTerminalReply({ rawText: nextText }).text);
+      const taskEchoNativeIds =
+        taskEcho && resultNativeIds.size
+          ? [...(output?.taskEchoNativeIds ?? []), ...resultNativeIds]
+          : output?.taskEchoNativeIds;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         taskEcho ? "" : nextText,
@@ -533,6 +537,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
+        ...(taskEchoNativeIds && { taskEchoNativeIds }),
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,
         }),
