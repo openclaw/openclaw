@@ -340,12 +340,12 @@ const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
 function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown>) {
-  return captureConfiguredTemplate(level, structuredClone(body));
+  return captureConfiguredTemplate(level, { extra_body: structuredClone(body) });
 }
 
 function captureConfiguredTemplate(
   level: "off" | "high",
-  body: Record<string, unknown>,
+  extraParams: Record<string, unknown>,
   compat: Model<"openai-completions">["compat"] = binaryTemplate,
   route = { id: "qwen4-max", provider: "qwen" },
 ) {
@@ -356,7 +356,6 @@ function captureConfiguredTemplate(
     baseUrl: "https://example.invalid/v1",
     compat,
   });
-  const extraParams = { extra_body: body };
   const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
     provider: model.provider,
     modelId: model.id,
@@ -397,7 +396,7 @@ it.each(["qwen", "qwen-chat-template"] as const)(
     const body = { ...clearEffort, ...disabledSwitch };
     const { completion, stream } = captureConfiguredTemplate(
       "high",
-      body,
+      { extra_body: body },
       { ...binaryTemplate, thinkingFormat },
       { provider: "qwen-token-plan", id: "kimi-k2.5" },
     );
@@ -414,31 +413,35 @@ it.each(["qwen", "qwen-chat-template"] as const)(
   },
 );
 
-it("isolates annotated Qwen template settings across requests", async () => {
-  const settings = { language: "en" };
-  const note = Symbol("annotation");
-  const template = { note, settings, alias: settings };
-  const { completion, stream } = captureConfiguredTemplate("high", {
-    ...clearEffort,
-    chat_template_kwargs: template,
-  });
-  const edited = await completion.send(stream, (input) => {
-    assert(input && typeof input === "object");
-    const current: unknown = Reflect.get(input, "chat_template_kwargs");
-    assert(current && typeof current === "object");
-    expect(current).toHaveProperty("note", note);
-    const local: unknown = Reflect.get(current, "settings");
-    assert(local && typeof local === "object");
-    Object.assign(local, { language: "fr" });
-    return { ...input };
-  });
-  expect(edited).toHaveProperty("chat_template_kwargs.alias.language", "fr");
-  expect(settings.language).toBe("en");
-  const direct = await completion.send(stream);
-  expect(direct).toHaveProperty("reasoning_effort", null);
-  expect(direct).toHaveProperty("chat_template_kwargs.settings.language", "en");
-  expect(direct).not.toHaveProperty("chat_template_kwargs.note");
-});
+it.each(["extra_body", "chat_template_kwargs", "chatTemplateKwargs"])(
+  "isolates annotated Qwen template settings across requests via %s",
+  async (source) => {
+    const settings = { language: "en" };
+    const note = Symbol("annotation");
+    const template = { note, settings, alias: settings };
+    const params =
+      source === "extra_body"
+        ? { extra_body: { ...clearEffort, chat_template_kwargs: template } }
+        : { extra_body: { ...clearEffort }, [source]: template };
+    const { completion, stream } = captureConfiguredTemplate("high", params);
+    const edited = await completion.send(stream, (input) => {
+      assert(input && typeof input === "object");
+      const current: unknown = Reflect.get(input, "chat_template_kwargs");
+      assert(current && typeof current === "object");
+      expect(current).toHaveProperty("note", note);
+      const local: unknown = Reflect.get(current, "settings");
+      assert(local && typeof local === "object");
+      Object.assign(local, { language: "fr" });
+      return { ...input };
+    });
+    expect(edited).toHaveProperty("chat_template_kwargs.alias.language", "fr");
+    expect(settings.language).toBe("en");
+    const direct = await completion.send(stream);
+    expect(direct).toHaveProperty("reasoning_effort", null);
+    expect(direct).toHaveProperty("chat_template_kwargs.settings.language", "en");
+    expect(direct).not.toHaveProperty("chat_template_kwargs.note");
+  },
+);
 
 it.each([false, null, undefined])(
   "keeps a copied nested clear when High maps to Off with switch=%s",
@@ -451,7 +454,11 @@ it.each([false, null, undefined])(
         preserve_thinking: false,
       },
     };
-    const { completion, stream } = captureConfiguredTemplate("high", body, clearTemplateEffort);
+    const { completion, stream } = captureConfiguredTemplate(
+      "high",
+      { extra_body: body },
+      clearTemplateEffort,
+    );
     const copy = await completion.sendCopies(stream);
     expect(copy).toHaveProperty("reasoning_effort", null);
     expect(copy).toHaveProperty("chat_template_kwargs", {

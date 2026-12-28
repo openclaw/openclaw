@@ -207,17 +207,22 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       return streamFn(model, context, options);
     }
     const clearBody = extraBody?.reasoning_effort === null ? { ...extraBody } : undefined;
-    const template = asOptionalRecord(clearBody?.chat_template_kwargs);
-    if (clearBody && template && isPlainData(template)) {
-      clearBody.chat_template_kwargs = copyTemplate(template);
+    const bodyOwnsTemplate = clearBody && Object.hasOwn(clearBody, "chat_template_kwargs");
+    const template = bodyOwnsTemplate
+      ? asOptionalRecord(clearBody.chat_template_kwargs)
+      : configuredChatTemplateKwargs;
+    const requestTemplate =
+      clearBody && template && isPlainData(template) ? copyTemplate(template) : template;
+    if (bodyOwnsTemplate && requestTemplate) {
+      clearBody.chat_template_kwargs = requestTemplate;
     }
     const applyConfig = (payload: Record<string, unknown>) => {
-      if (configuredChatTemplateKwargs) {
+      if (!bodyOwnsTemplate && requestTemplate) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
           existing && typeof existing === "object" && !Array.isArray(existing)
-            ? { ...existing, ...configuredChatTemplateKwargs }
-            : configuredChatTemplateKwargs;
+            ? { ...existing, ...requestTemplate }
+            : requestTemplate;
       }
       if (extraBody) {
         const clobberedManagedKeys = Object.keys(extraBody).filter(

@@ -945,11 +945,7 @@ export {
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 export { streamWithPayloadPatch };
 
-/**
- * Patch OpenAI-compatible reasoning fields. Reconcile in-place edits and copies
- * that preserve a host-configured effort clear. All other replacements, including
- * standalone streams without that configuration, run the full patch.
- */
+/** @internal Bundled reasoning wrappers reconcile edits and host-verified clears. Standalone replacements get the full patch. */
 export function streamWithOpenAICompatibleReasoningPatch(
   underlying: StreamFn,
   model: Parameters<StreamFn>[0],

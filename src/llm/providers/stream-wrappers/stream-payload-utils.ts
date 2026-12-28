@@ -78,8 +78,6 @@ export function streamWithPayloadPolicy(
             if (edited) {
               observer?.replaced(edited, replacement);
             }
-            // Only reasoning wrappers may settle a host-verified clear as an edit.
-            // Ordinary plugins still own the full patch for every replacement.
             if (copyPolicy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
               copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
             } else {
