@@ -11,11 +11,13 @@ import { parseSkillsPromptCatalog } from "../../skills/loading/skill-prompt-cata
 import { buildSkillSnapshotProjection } from "../../skills/loading/skill-snapshot-projection.js";
 import { recordSkillFileHost, resolveSkillFileHost } from "../../skills/skill-file-host.js";
 import type { SkillSnapshot } from "../../skills/types.js";
+import { createAgentToolsSandboxContext } from "../test-helpers/agent-tools-sandbox-context.js";
 import {
   remapExplicitSkillSelectionPath,
   remapSkillReferencePaths,
   resolveSandboxSkillRuntimeInputs,
 } from "./sandbox-skills.js";
+import { prepareEmbeddedSkills } from "./skill-runtime.js";
 import { prepareRuntimeSkillEntries, resolveRuntimeSkillsPrompt } from "./skills-prompt.js";
 
 const temps = useAutoCleanupTempDirTracker(afterEach);
@@ -88,11 +90,27 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     for (const name of copies) {
       const directory = path.join(workspace, "skills", name);
       await fs.mkdir(directory, { recursive: true });
-      await fs.writeFile(path.join(directory, "SKILL.md"), `---\nname: demo\ndescription: ${name}\n---\n${name}\n`);
+      await fs.writeFile(
+        path.join(directory, "SKILL.md"),
+        `---\nname: demo\ndescription: ${name}\n---\n${name}\n`,
+      );
     }
     const retainedPath = path.join(workspace, "skills", "demo-old", "SKILL.md");
-    const sandbox = { ...materializedSandbox, skillsWorkspaceDir: workspace, skillsSelectionBound: true,
-      skillUsagePaths: [{ readPath: retainedPath, skillFile: retainedPath, skillName: "demo", skillSource: "bundled" as const, sourceRevision: "a".repeat(64), sourceArtifact: "skills/demo" }] };
+    const sandbox = {
+      ...materializedSandbox,
+      skillsWorkspaceDir: workspace,
+      skillsSelectionBound: true,
+      skillUsagePaths: [
+        {
+          readPath: retainedPath,
+          skillFile: retainedPath,
+          skillName: "demo",
+          skillSource: "bundled" as const,
+          sourceRevision: "a".repeat(64),
+          sourceArtifact: "skills/demo",
+        },
+      ],
+    };
     const inputs = resolveRuntime(sandbox, snapshot);
     expect(inputs.skillUsagePaths?.[0]?.sourceReadPath).toBeUndefined();
     const result = await promptFor(sandbox, snapshot);
@@ -100,6 +118,51 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     expect(result.prompt).toContain("demo-old");
     expect(result.prompt).not.toContain("demo-current");
     expect((await promptFor({ ...sandbox, skillUsagePaths: [] }, snapshot)).prompt).toBe("");
+  });
+
+  it("preserves session overrides through bound loading and both model prompt builders", async () => {
+    const workspace = temps.make("sandbox-session-selection-");
+    const selected = path.join(workspace, "skills", "demo", "SKILL.md");
+    await fs.mkdir(path.dirname(selected), { recursive: true });
+    await fs.writeFile(
+      selected,
+      "---\nname: demo\ndescription: Selected guest instructions\n---\nGuest body\n",
+    );
+    const sandbox = {
+      ...createAgentToolsSandboxContext({ workspaceDir: workspace, skillsWorkspaceDir: workspace }),
+      skillsSelectionBound: true,
+      skillUsagePaths: [{ ...usagePath("demo"), readPath: selected }],
+    };
+    const config = { plugins: { enabled: false }, agents: { defaults: { skills: [] } } };
+    for (const enabled of [true, false]) {
+      const selectedSnapshot = { ...snapshot, skillOverrides: { demo: enabled } };
+      const params = { ...runtimeParams(sandbox, selectedSnapshot), config, agentId: "main" };
+      const entries = await prepareRuntimeSkillEntries(params);
+      const prompt = await resolveRuntimeSkillsPrompt(params);
+      const embedded = await prepareEmbeddedSkills({
+        attempt: { config, skillsSnapshot: selectedSnapshot },
+        effectiveWorkspace: workspace,
+        sandbox,
+        sessionAgentId: "main",
+        includeCodeModeSkills: false,
+        resolveSkillEnvironment: false,
+      });
+      expect(entries.skillEntries.map((entry) => entry.skill.filePath)).toEqual(
+        enabled ? [selected] : [],
+      );
+      expect(entries.skillsSnapshot).toBeUndefined();
+      expect(embedded.skillsSnapshotForRun?.skillOverrides).toEqual({ demo: enabled });
+      for (const text of [prompt.prompt, embedded.skillsPrompt]) {
+        if (enabled) {
+          expect(text).toContain("Selected guest instructions");
+          expect(text).toContain(deliveredPath("demo"));
+        } else {
+          expect(text).toBe("");
+        }
+        expect(text).not.toContain(hostSkillPath);
+        expect(text).not.toContain("Demo skill");
+      }
+    }
   });
 
   it.each([false, true])(

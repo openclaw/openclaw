@@ -60,6 +60,7 @@ export async function prepareEmbeddedSkills(params: {
   const {
     skillsEligibility,
     skillUsagePaths,
+    skillOverrides,
     skillsPromptWorkspaceDir,
     skillsSnapshot: preparedSnapshot,
     skillsWorkspaceDir,
@@ -88,6 +89,7 @@ export async function prepareEmbeddedSkills(params: {
       config: params.attempt.config,
       agentId: params.sessionAgentId,
       eligibility: skillsEligibility,
+      skillOverrides,
       preserveEntryOrder,
       assertCurrent: params.assertCurrent,
     }));
@@ -102,6 +104,7 @@ export async function prepareEmbeddedSkills(params: {
       workspaceDir: skillsPromptWorkspaceDir,
       agentId: params.sessionAgentId,
       eligibility: skillsEligibility,
+      skillOverrides,
       preserveEntryOrder,
     }),
     params.sandbox?.enabled

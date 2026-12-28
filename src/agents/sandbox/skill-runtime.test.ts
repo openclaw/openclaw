@@ -1,5 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { LINUX_NODE_RUNTIME_TARGETS } from "../../shared/node-runtime-release.js";
 import { sandboxNodeGeneration } from "../../shared/sandbox-node-runtime.js";
 import type { SandboxBackendHandle } from "./backend-handle.types.js";
@@ -8,6 +13,7 @@ import * as mounts from "./mount-plan.js";
 import { admitSandboxSkillRuntime, bindContainerSkillRuntimeOwner } from "./skill-runtime.js";
 
 afterEach(() => vi.restoreAllMocks());
+const temps = useAutoCleanupTempDirTracker(afterEach);
 
 function setup() {
   const image = "a".repeat(64);
@@ -183,6 +189,7 @@ it.each(["node", "bun"] as const)(
       expect.objectContaining({ args: [requiredRuntime.executable] }),
     );
     expect(f.run.mock.calls[0]![0].script).not.toContain("command -v");
+    expect(f.run.mock.calls[0]![0].script.includes("--no-install")).toBe(family === "bun");
     expect(f.stage).not.toHaveBeenCalled();
   },
 );
@@ -286,3 +293,57 @@ it.each([
   }
   expect(f.run.mock.calls.every(([request]) => !request.script.includes("command -v"))).toBe(true);
 });
+
+it.skipIf(process.platform !== "linux")(
+  "publishes and requalifies the invoked wrapper with its required environment",
+  async () => {
+    const f = setup();
+    const root = temps.make("sandbox-runtime-wrapper-");
+    const bin = path.join(root, "runtime with spaces");
+    await fs.mkdir(bin);
+    const wrapper = path.join(bin, "node");
+    await fs.writeFile(
+      wrapper,
+      `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"\n`,
+      { mode: 0o700 },
+    );
+    const execute = promisify(execFile);
+    let shadowCommand = false;
+    f.run.mockReset().mockImplementation(async (request) => {
+      const result = await execute(
+        "/bin/sh",
+        [
+          "-c",
+          `${shadowCommand ? "node() { :; }; " : ""}${request.script}`,
+          "fixture",
+          ...(request.args ?? []),
+        ],
+        {
+          env: { PATH: bin },
+          encoding: "buffer",
+          signal: request.signal,
+        },
+      );
+      return { code: 0, stdout: result.stdout, stderr: result.stderr };
+    });
+    const input = { ...f.input, implicitDefault: false };
+    const admission = await admitSandboxSkillRuntime(input);
+    expect(admission).toMatchObject({ kind: "installed", family: "node", executable: wrapper });
+    const requiredRuntime = {
+      kind: "installed" as const,
+      family: "node" as const,
+      executable: wrapper,
+    };
+    expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
+      requiredRuntime,
+    );
+    const helper = 'process.exitCode=process.env.OPENCLAW_WRAPPER_CONTROL==="qualified"?0:9';
+    await expect(execute(wrapper, ["-e", helper], { env: { PATH: bin } })).resolves.toBeDefined();
+    await expect(
+      execute(process.execPath, ["-e", helper], { env: { PATH: bin } }),
+    ).rejects.toMatchObject({ code: 9 });
+    shadowCommand = true;
+    await expect(admitSandboxSkillRuntime(input)).rejects.toMatchObject({ code: 3 });
+    expect(f.stage).not.toHaveBeenCalled();
+  },
+);

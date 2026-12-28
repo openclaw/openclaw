@@ -108,6 +108,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   skillsWorkspaceDir: string;
   workspaceOnly: boolean;
   selectedSkillPaths?: string[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
 } {
   if (params.sandbox?.enabled === true) {
     const skillsWorkspaceDir = params.sandbox.skillsWorkspaceDir ?? params.skillsAnchorWorkspace;
@@ -205,7 +206,9 @@ export function resolveSandboxSkillRuntimeInputs(params: {
       skillsSnapshot: selectedSnapshot,
       ...(params.sandbox.skillsSelectionBound
         ? {
+            // Keep session selection policy, never host content or paths.
             skillsSnapshot: undefined,
+            skillOverrides: snapshot?.skillOverrides,
             selectedSkillPaths: (params.sandbox.skillUsagePaths ?? []).map(
               (usage) => usage.readPath,
             ),

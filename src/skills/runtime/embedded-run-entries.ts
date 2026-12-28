@@ -24,6 +24,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
   skillsSnapshot?: SkillSnapshot;
   workspaceOnly?: boolean;
   selectedSkillPaths?: string[];
+  skillOverrides?: SkillSnapshot["skillOverrides"];
   assertCurrent?: () => void;
 }): Promise<{
   shouldLoadSkillEntries: boolean;
@@ -71,9 +72,7 @@ export async function resolveEmbeddedRunSkillEntries(params: {
       ...(params.skillsSnapshot?.skillFilter
         ? { skillFilter: params.skillsSnapshot.skillFilter }
         : {}),
-      ...(params.skillsSnapshot?.skillOverrides
-        ? { skillOverrides: params.skillsSnapshot.skillOverrides }
-        : {}),
+      skillOverrides: params.skillOverrides ?? params.skillsSnapshot?.skillOverrides,
       ...(params.workspaceOnly === true ? { workspaceOnly: true } : {}),
       ...(selectedPaths
         ? {

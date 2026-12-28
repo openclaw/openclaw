@@ -29,6 +29,7 @@ export async function prepareRuntimeSkillEntries(params: RuntimeSkillsPromptPara
     skillsSnapshot: inputs.skillsSnapshot,
     workspaceOnly: inputs.workspaceOnly,
     selectedSkillPaths: inputs.selectedSkillPaths,
+    skillOverrides: inputs.skillOverrides,
   });
   return {
     ...inputs,
@@ -60,6 +61,7 @@ export async function resolveRuntimeSkillsPrompt(params: RuntimeSkillsPromptPara
       agentId: params.agentId,
       eligibility: prepared.skillsEligibility,
       preserveEntryOrder: prepared.preserveEntryOrder,
+      skillOverrides: prepared.skillOverrides,
     }),
   };
 }

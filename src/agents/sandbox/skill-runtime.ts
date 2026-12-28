@@ -131,15 +131,17 @@ export async function admitSandboxSkillRuntime(params: {
     // over an older Node without changing the guest's PATH.
     const installedProbe = [
       'let fatal=false;try{new TextDecoder("utf-8",{fatal:true}).decode(Uint8Array.of(255))}catch{fatal=true}',
-      'const supported=fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
-      'process.stdout.write(JSON.stringify({platform:process.platform,supported,family:process.versions.bun?"bun":"node",executable:process.execPath}));if(!supported)process.exitCode=3;',
+      'const family=process.versions.bun?"bun":"node";const supported=family===process.argv[2]&&fatal&&typeof TextDecoder==="function"&&typeof Buffer==="function"&&typeof require("node:util").parseArgs==="function"&&typeof Object.hasOwn==="function"&&typeof [].at==="function"&&typeof [].toSorted==="function";',
+      "process.stdout.write(JSON.stringify({platform:process.platform,supported,family,executable:process.argv[1]}));if(!supported)process.exitCode=3;",
     ].join(";");
+    // Report the invoked wrapper, not its inner process.execPath: wrappers may
+    // supply required environment. Probe the same family flags we publish.
     // Retained instructions name one invocation. A different preferred runtime
     // cannot qualify those bytes, even when it can execute the same helper API.
     const installed = await backend.runShellCommand({
       script: params.requiredRuntime
-        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" -e '${installedProbe}'`
-        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; result=$("$runtime" -e '${installedProbe}' 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; exit 3`,
+        ? `unset NODE_OPTIONS NODE_PATH; exec "$1" ${params.requiredRuntime.family === "bun" ? "--no-install " : ""}-e '${installedProbe}' "$1" '${params.requiredRuntime.family}'`
+        : `unset NODE_OPTIONS NODE_PATH; for name in node bun; do runtime=$(command -v "$name") || continue; case "$runtime" in /*) ;; */*) runtime="$PWD/$runtime" ;; *) continue ;; esac; for family in node bun; do set --; [ "$family" != bun ] || set -- --no-install; result=$("$runtime" "$@" -e '${installedProbe}' "$runtime" "$family" 2>/dev/null) && { printf '%s' "$result"; exit 0; }; done; done; exit 3`,
       args: params.requiredRuntime ? [params.requiredRuntime.executable] : undefined,
       allowFailure: true,
       signal,
