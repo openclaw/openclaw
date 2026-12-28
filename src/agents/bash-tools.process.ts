@@ -638,8 +638,12 @@ export function createProcessTool(
             truncated: record.truncated,
           });
           return ended
-            ? attachInternalToolResultAcknowledgement(result, () =>
-                acknowledgeNotifyOnExitFrom(record, defaults),
+            ? markShellPollResult(
+                attachInternalToolResultAcknowledgement(result, () =>
+                  acknowledgeNotifyOnExitFrom(record, defaults),
+                ),
+                record,
+                toolCallId,
               )
             : result;
         }
