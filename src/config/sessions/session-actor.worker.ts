@@ -481,24 +481,25 @@ export function createSessionActorWorker(
               preimagePending = false;
             }
           };
+          const { expected, handoff } = command.input;
           if (
-            command.input.expected !== undefined &&
-            !isDeepStrictEqual(before.hot.version, command.input.expected)
+            expected !== undefined &&
+            (!isDeepStrictEqual(before.hot.version, expected) ||
+              (handoff !== undefined && !isDeepStrictEqual(handoff.version, expected)))
           ) {
             const error = new Error("Session actor version changed before command admission");
             error.name = "SessionActorStaleVersionError";
             stale = {
               kind: "stale-version",
-              expected: command.input.expected,
+              expected,
               postimage: structuredClone(before.hot),
               error: errorFacts(error),
             };
             throw error;
           }
-          const handoff = command.input.handoff;
           const beforeVersion =
             context.postgresWriter !== undefined &&
-            !command.input.expected &&
+            expected === undefined &&
             handoff?.writeToken === writeToken &&
             isDeepStrictEqual(target, preimageTarget)
               ? handoff.version
