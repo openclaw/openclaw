@@ -151,6 +151,18 @@ describe("remote shell command cancellation", () => {
 });
 
 describe("remote skills refresh", () => {
+  it.each(["shell", "workdir"])("preserves raw refresh failure for %s", async (entry) => {
+    const { backend, session } = await createCommandCancellationFixture();
+    const error = Object.assign(new Error("unsafe remote directory component: /private/skills"), {
+      code: 1,
+      stderr: Buffer.from("original"),
+    });
+    session.runCommand.mockRejectedValueOnce(error);
+    await expect(
+      entry === "shell" ? run(backend) : backend.validateWorkdir!(backend.workdir),
+    ).rejects.toBe(error);
+  });
+
   it("classifies a blocked skills directory before listing without disclosing its path", async () => {
     const { backend, session } = await createCommandCancellationFixture();
     const cause = Object.assign(new Error("unsafe remote directory symlink: /private/skills"), {

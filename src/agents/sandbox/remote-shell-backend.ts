@@ -338,6 +338,7 @@ class RemoteShellSandboxBackendImpl {
   private async refreshRemoteSkillsWorkspace(
     session: RemoteShellSandboxSession,
     signal?: AbortSignal,
+    diagnoseTransport = false,
   ): Promise<void> {
     const { cfg, skillsWorkspaceDir } = this.params.createParams;
     if (this.params.preprovisionedWorkdir || cfg.workspaceAccess !== "rw" || !skillsWorkspaceDir) {
@@ -369,6 +370,7 @@ class RemoteShellSandboxBackendImpl {
       },
     }).catch((cause: unknown) => {
       if (
+        diagnoseTransport &&
         !signal?.aborted &&
         cause instanceof Error &&
         /unsafe remote directory (?:symlink|component):/.test(cause.message) &&
@@ -426,10 +428,10 @@ class RemoteShellSandboxBackendImpl {
       // Keep cancellation and runtime validation per command, not per listing.
       const scope = this.listing.getStore();
       if (scope) {
-        scope.refresh ??= this.refreshRemoteSkillsWorkspace(session, params.signal);
+        scope.refresh ??= this.refreshRemoteSkillsWorkspace(session, params.signal, true);
         await scope.refresh;
       } else {
-        await this.refreshRemoteSkillsWorkspace(session, params.signal);
+        await this.refreshRemoteSkillsWorkspace(session, params.signal, params.diagnoseTransport);
       }
       params.signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();

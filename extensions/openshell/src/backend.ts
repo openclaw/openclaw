@@ -88,6 +88,22 @@ function providerFailure(
   });
 }
 
+function originalStartupFailure(error: unknown): unknown {
+  if (error instanceof Error && "code" in error && error.cause !== undefined) {
+    switch (error.code) {
+      case "SANDBOX_BACKEND_SETUP":
+      case "SANDBOX_SETUP_STORAGE":
+      case "SANDBOX_SSH_CONFIG":
+      case "SANDBOX_WORKSPACE_PREPARATION":
+      case "SANDBOX_WORKSPACE_ROOT_SYMLINK":
+      case "SANDBOX_WORKSPACE_SYMLINK":
+      case "SANDBOX_WORKSPACE_COMPONENT":
+        return error.cause;
+    }
+  }
+  return error;
+}
+
 function isSshFailure(error: unknown): boolean {
   if (
     error instanceof Error &&
@@ -531,9 +547,8 @@ class OpenShellSandboxBackendImpl {
   async runRemoteShellScript(
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> {
-    // Startup may be shared. Select the diagnostic at the caller boundary.
+    await this.ensureSandboxExists(params.diagnoseTransport);
     try {
-      await this.ensureSandboxExists();
       if (this.params.execContext.config.mode === "mirror") {
         await this.prepareRemoteWorkspace(params.signal);
       }
@@ -541,17 +556,7 @@ class OpenShellSandboxBackendImpl {
         return await this.runRemoteShellScriptInternal(params);
       }
     } catch (error) {
-      if (
-        !params.diagnoseTransport &&
-        error instanceof Error &&
-        "code" in error &&
-        (error.code === "SANDBOX_BACKEND_SETUP" ||
-          error.code === "SANDBOX_WORKSPACE_PREPARATION") &&
-        error.cause !== undefined
-      ) {
-        throw error.cause;
-      }
-      throw error;
+      throw params.diagnoseTransport ? error : originalStartupFailure(error);
     }
     try {
       return await this.runRemoteShellScriptInternal(params);
@@ -819,7 +824,16 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
-  private async ensureSandboxExists(): Promise<void> {
+  private async ensureSandboxExists(diagnoseTransport = false): Promise<void> {
+    // A listing and an exec can await the same startup. Translate per caller.
+    try {
+      await this.ensureSharedRuntime();
+    } catch (error) {
+      throw diagnoseTransport ? error : originalStartupFailure(error);
+    }
+  }
+
+  private async ensureSharedRuntime(): Promise<void> {
     if (this.ensurePromise) {
       return await this.ensurePromise;
     }
