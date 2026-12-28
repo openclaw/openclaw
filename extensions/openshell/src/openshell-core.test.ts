@@ -406,6 +406,32 @@ describe("openshell backend manager", () => {
     });
   });
 
+  it("preserves SSH host verification guidance when the initial managed roots probe throws", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    const failure = Object.assign(
+      new Error(
+        "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+        { cause: new Error("private.example /secret") },
+      ),
+      { code: "SANDBOX_SSH_HOST_KEY" },
+    );
+    sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(failure);
+    await expect(
+      backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+    ).rejects.toBe(failure);
+    expect(sandboxMocks.runSshSandboxCommand).toHaveBeenCalledTimes(1);
+    expect(sandboxMocks.runSshSandboxCommand.mock.calls[0]?.[0]?.allowFailure).toBeUndefined();
+  });
+
   it("classifies remote initial workspace publication before listing", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

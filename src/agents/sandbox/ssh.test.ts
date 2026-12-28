@@ -52,6 +52,15 @@ it.skipIf(process.platform === "win32").each([
     });
     expect(result).toMatchObject({ code: 255, sshFailure });
     expect(result.stderr.toString()).toBe("private.example: " + diagnostic);
+    const bootstrap = runSshSandboxCommand({ session, remoteCommand: "true" });
+    await expect(bootstrap).rejects.toMatchObject({
+      code: sshFailure,
+      cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
+    });
+    await expect(bootstrap).rejects.not.toThrow("private.example");
+    if (sshFailure === "SANDBOX_SSH_HOST_KEY") {
+      await expect(bootstrap).rejects.toThrow("verify the host fingerprint and trusted host keys");
+    }
   },
 );
 

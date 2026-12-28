@@ -152,29 +152,56 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   });
 }
 
-export async function runSshSandboxCommand(
-  params: RunSshSandboxCommandParams,
-): Promise<SandboxBackendCommandResult> {
-  const result = await commandSession(params.session).runCommand(params);
-  if (result.code !== 255) {
-    return result;
-  }
-  const diagnostic = result.stderr.toString("utf8");
+function classifySshFailure(
+  stderr: Buffer,
+): NonNullable<SandboxBackendCommandResult["sshFailure"]> {
+  const diagnostic = stderr.toString("utf8");
   if (
     /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
       diagnostic,
     )
   ) {
-    return { ...result, sshFailure: "SANDBOX_SSH_HOST_KEY" };
+    return "SANDBOX_SSH_HOST_KEY";
   }
   if (
     /permission denied \(|authentication failed|too many authentication failures|no supported authentication methods/i.test(
       diagnostic,
     )
   ) {
-    return { ...result, sshFailure: "SANDBOX_SSH_AUTH" };
+    return "SANDBOX_SSH_AUTH";
   }
-  return { ...result, sshFailure: "SANDBOX_SSH_CONNECTION" };
+  return "SANDBOX_SSH_CONNECTION";
+}
+
+export async function runSshSandboxCommand(
+  params: RunSshSandboxCommandParams,
+): Promise<SandboxBackendCommandResult> {
+  const result = await commandSession(params.session)
+    .runCommand(params)
+    .catch((cause: unknown) => {
+      if (
+        cause instanceof Error &&
+        "code" in cause &&
+        cause.code === 255 &&
+        "stderr" in cause &&
+        Buffer.isBuffer(cause.stderr)
+      ) {
+        const code = classifySshFailure(cause.stderr);
+        const messages = {
+          SANDBOX_SSH_HOST_KEY:
+            "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+          SANDBOX_SSH_AUTH:
+            "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
+          SANDBOX_SSH_CONNECTION:
+            "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+        };
+        throw Object.assign(new Error(messages[code], { cause }), { code });
+      }
+      throw cause;
+    });
+  return result.code === 255
+    ? { ...result, sshFailure: classifySshFailure(result.stderr) }
+    : result;
 }
 
 export async function prepareSshSandboxExec(

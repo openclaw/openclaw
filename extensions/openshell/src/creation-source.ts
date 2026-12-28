@@ -81,25 +81,29 @@ export async function withOpenShellCreationSource<T>(params: {
     }
     return canonical;
   };
+  const rethrowSourceAccessError = (cause: unknown): never => {
+    if (
+      cause instanceof Error &&
+      "code" in cause &&
+      (cause.code === "EACCES" || cause.code === "EPERM")
+    ) {
+      throw Object.assign(
+        new Error(
+          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
+          { cause },
+        ),
+        { code: "SANDBOX_CREATION_SOURCE_UNREADABLE" },
+      );
+    }
+    throw cause;
+  };
   const admitFile = async (configured: string, kind: "rootfs" | "policy") => {
     const requested = configuredPath(configured);
-    const canonical = await assertOutsideWorkspaces(requested);
+    const canonical = await assertOutsideWorkspaces(requested).catch(rethrowSourceAccessError);
     const handle = await fs
       .open(canonical, constants.O_RDONLY | constants.O_NOFOLLOW)
+      .catch(rethrowSourceAccessError)
       .catch((cause: unknown) => {
-        if (
-          cause instanceof Error &&
-          "code" in cause &&
-          (cause.code === "EACCES" || cause.code === "EPERM")
-        ) {
-          throw Object.assign(
-            new Error(
-              "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
-              { cause },
-            ),
-            { code: "SANDBOX_CREATION_SOURCE_UNREADABLE" },
-          );
-        }
         if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) {
           throw cause;
         }
@@ -195,7 +199,8 @@ export async function withOpenShellCreationSource<T>(params: {
     (!configuredFrom.includes("/") &&
       !configuredFrom.includes(":") &&
       /dockerfile/iu.test(configuredFrom));
-  const localExists = (await lstatIfExists(localFrom)) !== undefined;
+  const localExists =
+    (await lstatIfExists(localFrom).catch(rethrowSourceAccessError)) !== undefined;
   let from = configuredFrom;
   let sourceIdentity = `image:${from}`;
   if (looksLocal || (rootfsArchive && localExists)) {

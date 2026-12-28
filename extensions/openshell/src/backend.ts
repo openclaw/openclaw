@@ -75,11 +75,15 @@ type OpenShellWorkspaceLease = {
   release: () => void;
 };
 
-function isSshSetupFailure(error: unknown): boolean {
+function isSshFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "SANDBOX_BACKEND_SETUP" || error.code === "SANDBOX_SSH_CONFIG")
+    (error.code === "SANDBOX_BACKEND_SETUP" ||
+      error.code === "SANDBOX_SSH_CONFIG" ||
+      error.code === "SANDBOX_SSH_HOST_KEY" ||
+      error.code === "SANDBOX_SSH_AUTH" ||
+      error.code === "SANDBOX_SSH_CONNECTION")
   );
 }
 
@@ -508,7 +512,7 @@ class OpenShellSandboxBackendImpl {
       return await this.runRemoteShellScriptInternal(params);
     } catch (cause) {
       params.signal?.throwIfAborted();
-      if (isSshSetupFailure(cause) || !params.allowFailure) {
+      if (isSshFailure(cause) || !params.allowFailure) {
         throw cause;
       }
       throw Object.assign(
@@ -721,7 +725,7 @@ class OpenShellSandboxBackendImpl {
       }
     } catch (cause) {
       signal?.throwIfAborted();
-      if (isSshSetupFailure(cause)) {
+      if (isSshFailure(cause)) {
         throw cause;
       }
       const symlink =

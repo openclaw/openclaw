@@ -122,20 +122,29 @@ describe("OpenShell creation-source admission", () => {
     },
   );
 
-  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each(["policy", "archive"])(
-    "redacts an unreadable %s before startup",
-    async (kind) => {
-      await using temp = await createOpenShellTestWorkspace("unreadable-source");
-      const workspace = path.join(temp.dir, "workspace");
-      await fs.mkdir(workspace);
-      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(temp.dir, "openclaw.json"));
-      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
-        args.includes("--help")
-          ? { code: 0, stdout: "  --detach", stderr: "" }
-          : { code: 1, stdout: "", stderr: "sandbox not found" },
-      );
-      const file = path.join(temp.dir, kind === "archive" ? "private.tar" : "private.yaml");
-      await fs.writeFile(file, "private", { mode: 0 });
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0).each([
+    ["policy", "open"],
+    ["archive", "open"],
+    ["policy", "lookup"],
+    ["archive", "lookup"],
+  ])("redacts an unreadable %s during %s before startup", async (kind, phase) => {
+    await using temp = await createOpenShellTestWorkspace("unreadable-source");
+    const workspace = path.join(temp.dir, "workspace");
+    await fs.mkdir(workspace);
+    vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(temp.dir, "openclaw.json"));
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+      args.includes("--help")
+        ? { code: 0, stdout: "  --detach", stderr: "" }
+        : { code: 1, stdout: "", stderr: "sandbox not found" },
+    );
+    const parent = path.join(temp.dir, "private-source");
+    await fs.mkdir(parent);
+    const file = path.join(parent, kind === "archive" ? "private.tar" : "private.yaml");
+    await fs.writeFile(file, "private", { mode: phase === "lookup" ? 0o600 : 0 });
+    if (phase === "lookup") {
+      await fs.chmod(parent, 0);
+    }
+    try {
       const factory = createOpenShellSandboxBackendFactory({
         config: {},
         pluginConfig: resolveOpenShellPluginConfig({
@@ -165,8 +174,10 @@ describe("OpenShell creation-source admission", () => {
         ),
       ).toBe(false);
       expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
-    },
-  );
+    } finally {
+      await fs.chmod(parent, 0o700);
+    }
+  });
 
   it.each(["Dockerfile", "directory", "missing-policy"])(
     "redacts %s first-start failures before allocation",
