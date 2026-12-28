@@ -193,12 +193,15 @@ function summarize({ snapshot, nodes, edges, strings }) {
     return node;
   };
   const label = (edge, type) => {
-    const index = edges.unsignedAt(edge * edgeWidth + edgeFields.name_or_index);
-    // V8 serializes element and hidden edges with numeric indices instead of string IDs.
+    const offset = edge * edgeWidth + edgeFields.name_or_index;
+    // V8 writes numeric element and hidden indices as signed ints, including sparse array keys.
     if (type === "element" || type === "hidden") {
+      if (!Number.isSafeInteger(edges.at(offset))) {
+        throw new Error("Invalid heap snapshot edge index");
+      }
       return "";
     }
-    const value = strings.at(index);
+    const value = strings.at(edges.unsignedAt(offset));
     if (typeof value !== "string") {
       throw new Error("Unknown heap snapshot edge name");
     }

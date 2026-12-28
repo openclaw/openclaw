@@ -197,6 +197,28 @@ it("counts run tools by property shape and the first shortest strong owner path"
   }
 });
 
+it("counts a wrapped tool retained at a sparse V8 array index", () => {
+  const directory = tempDirs.make("run-tool-retention-");
+  const file = "settled.heapsnapshot";
+  const capture = `
+    const list = [];
+    list[2 ** 31] = { [Symbol("openclaw.beforeToolCallWrapped")]: {} };
+    globalThis.syntheticSparseRoot = list;
+    require("node:v8").writeHeapSnapshot(process.argv[1]);
+  `;
+  execFileSync(process.execPath, ["-e", capture, file], { cwd: directory, env: {} });
+  const output = execFileSync(
+    process.execPath,
+    ["scripts/perf/run-tool-retention-counts.mjs", path.join(directory, file)],
+    { encoding: "utf8" },
+  );
+  expect(JSON.parse(output)).toMatchObject({
+    wrappedToolObjects: 1,
+    toolMetadataMarkerKeys: 1,
+    strongReachableToolsExcludingEphemerons: 1,
+  });
+});
+
 it("rejects missing or malformed run-tool snapshots without disclosing their contents", () => {
   const directory = tempDirs.make("run-tool-retention-");
   const file = path.join(directory, "settled.heapsnapshot");
