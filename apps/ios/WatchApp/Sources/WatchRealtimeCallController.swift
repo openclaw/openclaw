@@ -388,10 +388,10 @@ final class WatchRealtimeCallController {
                         GatewayPush.event($0).isTerminalChatEvent
                     }
                     return (subscription.events, subscription)
-                }, request: { method, params in
+                }, request: { method, params, timeoutMs in
                     try self.checkCurrent(attempt)
                     let data = try await attempt.gateway.request(
-                        method: method, params: params, timeoutMs: 30000, ifCurrentRoute: route)
+                        method: method, params: params, timeoutMs: timeoutMs, ifCurrentRoute: route)
                     try self.checkCurrent(attempt)
                     return data
                 })

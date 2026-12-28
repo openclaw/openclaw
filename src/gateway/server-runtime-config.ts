@@ -123,6 +123,25 @@ export function assertGatewayRuntimeSecurityConfig(
   }
 }
 
+export async function assertGatewayRestartCandidateAuth(params: {
+  cfg: OpenClawConfig;
+  auth?: GatewayAuthConfig;
+  tailscale?: GatewayTailscaleConfig;
+}): Promise<void> {
+  if ((params.auth?.mode ?? params.cfg.gateway?.auth?.mode) !== "none") {
+    return;
+  }
+  const tailscaleMode = (params.tailscale?.mode ?? params.cfg.gateway?.tailscale?.mode) || "off";
+  const bindMode = params.cfg.gateway?.bind ?? defaultGatewayBindMode(tailscaleMode);
+  const bindHost = await resolveGatewayBindHost(bindMode, params.cfg.gateway?.customBindHost);
+  if (isLoopbackHost(bindHost)) {
+    return;
+  }
+  throw new GatewayEffectiveConfigConflictError(
+    `gateway.bind=${bindMode} needs Gateway auth, but gateway.auth.mode=none turns auth off, so the Gateway would not start again. Set gateway.auth.mode to token or password, then set gateway.bind again`,
+  );
+}
+
 export async function resolveGatewayRuntimeConfig(params: {
   cfg: OpenClawConfig;
   port: number;

@@ -46,10 +46,12 @@ export type WorkspaceSandboxParams = Pick<
   | "requireWorkspaceOnly"
   | "workspaceDir"
   | "nativePlacementSandbox"
-> & {
-  admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
-  placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
-};
+> &
+  Partial<Pick<EmbeddedRunAttemptParams, "runId" | "sessionForkRequest">> & {
+    startSandboxInBackground?: boolean;
+    admittedRunContext?: EmbeddedRunAttemptParams["admittedRunContext"];
+    placementSandbox?: Awaited<ReturnType<typeof resolveSandboxContext>>;
+  };
 
 function assertSandboxCwd(requestedCwd: string | undefined, workspaceDir: string) {
   if (requestedCwd && requestedCwd !== workspaceDir) {
@@ -147,6 +149,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
   const sandboxSessionKey = params.sandboxSessionKey?.trim() || sessionKey;
   let preparedWorktreePath: string | undefined;
   let sessionWorktreePath: string | undefined;
+  let workspaceNotice: string | undefined;
   let fullAccessConsentSessionId: string | undefined;
   let grant: SandboxExecutionGrant | undefined;
   let placementRequired = false;
@@ -200,7 +203,11 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
         updatedAt: entry.updatedAt,
         assertCurrent,
         turn: true,
+        ...(params.sessionForkRequest
+          ? {}
+          : { restore: { signal: params.abortSignal, runId: params.runId } }),
       });
+      workspaceNotice = prepared?.notice;
       if (prepared) {
         await recordRegistryWorktreeActivity(
           prepared.context.environment,
@@ -244,7 +251,11 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
               }
             : params.nativePlacementSandbox)) ??
         (sandboxRuntime && sandboxRuntimeStatus
-          ? await sandboxRuntime.resolveSandboxContext({
+          ? await sandboxRuntime[
+              params.startSandboxInBackground
+                ? "resolveSandboxContextBeforeStart"
+                : "resolveSandboxContext"
+            ]({
               config: params.config,
               agentId: sandboxRuntimeStatus.agentId,
               execOverrides: params.execOverrides,
@@ -305,6 +316,7 @@ export async function resolveAttemptWorkspaceSandbox(params: WorkspaceSandboxPar
           effectiveWorkspace,
           resolvedWorkspace,
           ...(sessionWorktreePath ? { sessionWorktreePath } : {}),
+          ...(workspaceNotice ? { workspaceNotice } : {}),
           sessionPermissionRoot,
           sessionPermissionPolicy,
           sandbox,

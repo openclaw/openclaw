@@ -53,7 +53,7 @@ installer_error() {
   log "Support: https://community.openclaw.ai/"
 }
 installer_npm_version_error() {
-  log "ERROR: unable to determine npm version; no package changes were made"
+  log "ERROR: unable to determine npm version; no package changes were made" >&2
   log "Support: https://community.openclaw.ai/" >&2
 }
 installer_clone_error() {

@@ -1,3 +1,4 @@
+import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   ErrorCodes,
   errorShape,
@@ -7,6 +8,7 @@ import {
   validateNodePairRejectParams,
   validateNodePairRemoveParams,
   validateNodeRenameParams,
+  validateNodeUpdateParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import {
   approveNodePairing,
@@ -20,7 +22,9 @@ import {
   listApprovedPairedDeviceRoles,
   removePairedDeviceRole,
 } from "../../infra/device-pairing.js";
+import { VERSION } from "../../version.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
+import { canRequestNodeUpdate, invokeNodeUpdate } from "../node-registry-private.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
 import type { NodeSession } from "../node-session.types.js";
 import { invalidateNodeWakeState } from "../node-wake-state.js";
@@ -43,7 +47,7 @@ import { assertValidParams } from "./validation.js";
 function emitNodePairingDeniedSecurityEvent(params: {
   authz: DeviceManagementAuthz;
   nodeId: string;
-  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename";
+  controlId: "node.pair.approve" | "node.pair.reject" | "node.rename" | "node.update";
 }): void {
   emitDeviceManagementSecurityEvent({
     action: "device.pairing.denied",
@@ -118,6 +122,9 @@ function emitNodeRoleRemovalSecurityEvent(params: {
     },
   });
 }
+
+const UPDATE_BY_HAND =
+  "On the device, stop the node, run openclaw update, then start the node again.";
 
 export const nodePairingHandlers: GatewayRequestHandlers = {
   "node.pair.list": async ({ params, respond, client }) => {
@@ -349,6 +356,73 @@ export const nodePairingHandlers: GatewayRequestHandlers = {
         return;
       }
       respond(true, { nodeId: updated.nodeId, displayName: updated.displayName }, undefined);
+    });
+  },
+  "node.update": async ({ params, respond, context, client }) => {
+    if (!assertValidParams(params, validateNodeUpdateParams, "node.update", respond)) {
+      return;
+    }
+    const nodeId = params.nodeId.trim();
+    await respondUnavailableOnThrow(respond, async () => {
+      const authz = resolveDeviceManagementAuthz(client, nodeId);
+      if (deniesCrossDeviceManagement(authz)) {
+        context.logGateway.warn(
+          `node update denied node=${authz.normalizedTargetDeviceId} reason=device-ownership-mismatch`,
+        );
+        emitNodePairingDeniedSecurityEvent({
+          authz,
+          nodeId: authz.normalizedTargetDeviceId,
+          controlId: "node.update",
+        });
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            `Only an admin can update another device from here. ${UPDATE_BY_HAND}`,
+          ),
+        );
+        return;
+      }
+      const session = await context.nodeRegistry.getCurrentConnected(nodeId);
+      if (!session) {
+        respond(
+          false,
+          undefined,
+          errorShape(ErrorCodes.UNAVAILABLE, "This device is offline. Connect it and try again."),
+        );
+        return;
+      }
+      if (!canRequestNodeUpdate(context.nodeRegistry, session)) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.INVALID_REQUEST,
+            `This device cannot update itself from here. ${UPDATE_BY_HAND}`,
+          ),
+        );
+        return;
+      }
+      const result = await invokeNodeUpdate(context.nodeRegistry, {
+        nodeId,
+        expectedConnId: session.connId,
+        params: { targetVersion: VERSION },
+        timeoutMs: 30_000,
+      });
+      if (!result.ok) {
+        respond(
+          false,
+          undefined,
+          errorShape(
+            ErrorCodes.UNAVAILABLE,
+            result.error?.message ?? "The device did not accept the update request.",
+          ),
+        );
+        return;
+      }
+      const requestId = safeParseJsonRecord(result.payloadJSON ?? "")?.requestId;
+      respond(true, { nodeId, requestId }, undefined);
     });
   },
 };

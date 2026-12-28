@@ -73,6 +73,7 @@ async function fixture(
       let child;
       const fork = childProcess.fork;
       childProcess.fork = (...args) => {
+        if (args[2]?.windowsHide) console.log("NO NEW CONSOLE");
         child = fork(...args);
         child.on("message", message => {
           if (message.type === "openclaw.trial") {
@@ -130,10 +131,14 @@ function start(
   env?: NodeJS.ProcessEnv,
   executable = process.execPath,
 ) {
-  const child = spawn(executable, [...(clock ? ["--import", clock] : []), launcher, ...args], {
-    stdio: "pipe",
-    env: { ...process.env, ...env, NODE_OPTIONS: "" },
-  });
+  const child = spawn(
+    executable,
+    [...(clock ? ["--import", pathToFileURL(clock).href] : []), launcher, ...args],
+    {
+      stdio: "pipe",
+      env: { ...process.env, ...env, NODE_OPTIONS: "" },
+    },
+  );
   let stdout = "";
   let stderr = "";
   child.stdout.on("data", (chunk) => {
@@ -449,6 +454,7 @@ describe("resident update launcher", () => {
       await output(run.child, `TIMER ${nextDelay}\n`, run.stdout);
       expect(run.stdout().match(/START/g)).toHaveLength(++starts);
     }
+    expect(run.stdout().match(/NO NEW CONSOLE/g) ?? []).toHaveLength(starts);
   });
 
   it("rolls back a trial whose new build refuses the configuration with exit 78", async () => {
@@ -487,6 +493,15 @@ describe("resident update launcher", () => {
     await output(run.child, "SECOND", run.stdout);
     run.child.kill("SIGTERM");
     expect((await run.exited)[0]).toBe(23);
+    expect(run.stdout()).toContain("STOP");
+  });
+
+  it.skipIf(process.platform === "win32")("stops its Gateway on SIGQUIT", async () => {
+    const { launcher } = await fixture("");
+    const run = start(launcher);
+    await output(run.child, "READY", run.stdout);
+    run.child.kill("SIGQUIT");
+    expect(await run.exited).toEqual([23, null]);
     expect(run.stdout()).toContain("STOP");
   });
 

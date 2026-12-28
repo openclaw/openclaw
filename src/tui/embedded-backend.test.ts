@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred as deferred } from "../../test/helpers/promise.js";
+import { AgentHarnessPreflightError } from "../agents/harness/errors.js";
 import { QuestionAnswerUnconfirmedError } from "../agents/harness/gateway-question-dispatch.js";
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
 import { resolveThinkingDefault } from "../agents/model-thinking-default.js";
@@ -2751,6 +2752,32 @@ describe("EmbeddedTuiBackend", () => {
       });
     },
   );
+
+  it("shows why a /btw question was refused in plain language", async () => {
+    const entry = { sessionId: "session-main", updatedAt: Date.now() };
+    loadSessionEntryMock.mockReturnValueOnce(
+      localSessionEntry("agent:main:main", undefined, {
+        entry,
+        store: { "agent:main:main": entry },
+      }),
+    );
+    runSessionSideForkMock.mockRejectedValueOnce(
+      new AgentHarnessPreflightError("internal diagnostic", {
+        userMessage: "Ask in the chat instead.",
+      }),
+    );
+    const backend = new EmbeddedTuiBackend();
+    const events = captureBackendEvents(backend);
+
+    backend.start();
+    await sendMainChat(backend, "/btw what changed?", "run-btw-refused");
+    await vi.waitFor(() =>
+      expect(events.at(-1)).toMatchObject({
+        event: "chat",
+        payload: { state: "error", errorMessage: "Ask in the chat instead." },
+      }),
+    );
+  });
 
   it("finalizes exhausted fallback failures without waiting for retry grace", async () => {
     const pending = deferred<EmbeddedAgentResult>();

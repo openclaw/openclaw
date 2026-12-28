@@ -39,7 +39,10 @@ import type { GatewayKernelRuntime } from "./server-kernel-request-runtime.js";
 import { clearGatewayMaintenanceHandles } from "./server-maintenance-lifecycle.js";
 import { refreshConnectedNodeSurfaceCaches } from "./server-methods/nodes.read.js";
 import { broadcastPortalChange } from "./server-methods/portals.session.js";
-import { assertGatewayRuntimeSecurityConfig } from "./server-runtime-config.js";
+import {
+  assertGatewayRestartCandidateAuth,
+  assertGatewayRuntimeSecurityConfig,
+} from "./server-runtime-config.js";
 import { logGatewayReady } from "./server-startup-readiness.js";
 import { startGatewayTlsRenewal } from "./server-tls-renewal.js";
 import type { GatewayHttpTransport } from "./server-transport-bridge.js";
@@ -523,13 +526,14 @@ export async function finishGatewayStartup(params: {
     initialCompareConfig: configSnapshot.sourceConfig,
     initialSnapshotRawHash: configSnapshot.exists ? hashConfigRaw(configSnapshot.raw) : null,
     initialAuthoredConfig: configSnapshot.parsed,
+    initialSshSource: configSnapshot.authoredConfig?.gateway?.nodes?.ssh,
     initialIncludedPaths: configSnapshot.includedPaths ?? [],
     initialSnapshotValid: configSnapshot.valid,
     initialSnapshotIssues: configSnapshot.issues,
     watchPath: configSnapshot.path,
     readSnapshot: readConfigFileSnapshotForRuntimeTransaction,
     promoteSnapshot: promoteConfigSnapshotToLastKnownGood,
-    subscribeToWrites: (listener) =>
+    subscribeToWrites: (listener, getAcceptedSource) =>
       registerConfigWriteListener(listener, {
         ownsRuntimeActivationFor: configSnapshot.path,
         preCommitRuntimePreflight: async (sourceConfig, runtimeRefresh, baseSnapshot) => {
@@ -546,12 +550,17 @@ export async function finishGatewayStartup(params: {
             runtimeConfig,
             sourceConfig,
           });
-          const prepared = await activateRuntimeSecrets(candidate.runtimeConfig, {
-            reason: "reload",
-            activate: false,
-            env: candidate.runtimeEnv.env,
-            includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
-          });
+          const prepare = () =>
+            activateRuntimeSecrets(candidate.runtimeConfig, {
+              reason: "reload",
+              activate: false,
+              env: candidate.runtimeEnv.env,
+              includeAuthStoreRefs: runtimeRefresh?.includeAuthStoreRefs,
+              assertCurrent: runtimeRefresh?.assertPreflightCurrent,
+            });
+          const prepared = await (runtimeRefresh?.prepareSecrets
+            ? runtimeRefresh.prepareSecrets(candidate.runtimeConfig, prepare, getAcceptedSource?.())
+            : prepare());
           const previousConfig = getRuntimeConfig();
           const plan = buildGatewayReloadPlan(
             diffGatewayReloadPaths(
@@ -575,7 +584,13 @@ export async function finishGatewayStartup(params: {
               );
             }
           }
-          if (!plan.restartGateway) {
+          if (plan.restartGateway) {
+            await assertGatewayRestartCandidateAuth({
+              cfg: prepared.config,
+              auth: opts.auth,
+              tailscale: opts.tailscale,
+            });
+          } else {
             assertRuntimeSecurityConfig(prepared.config, candidate.runtimeEnv.env);
           }
           return candidate;

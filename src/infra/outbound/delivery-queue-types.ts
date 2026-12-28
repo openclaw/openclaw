@@ -72,6 +72,7 @@ export type QueuedReplyPayloadSendingHook = {
 export type QueuedDeliveryPayload = Pick<DeliveryQueueEntryState, "cronRunReceipt"> & {
   sessionGeneration?: ChatRef;
   transcriptProvenance?: BackgroundSessionResultProvenance;
+  transcriptDisplayOnly?: true;
   channel: string;
   to: string;
   accountId?: string;

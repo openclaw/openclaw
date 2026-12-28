@@ -905,9 +905,9 @@ extension RealtimeTalkRelaySession {
                 return (subscription.events, subscription)
             }
             return await (self.transport.subscribeServerEvents(200), nil)
-        }, request: { method, params in
+        }, request: { method, params, timeoutMs in
             try await self.ensureCurrentLifecycle(lifecycleGeneration)
-            let data = try await self.transport.request(method, params, 30000)
+            let data = try await self.transport.request(method, params, timeoutMs)
             try await self.ensureCurrentLifecycle(lifecycleGeneration)
             return data
         })

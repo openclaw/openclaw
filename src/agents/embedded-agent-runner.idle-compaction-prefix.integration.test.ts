@@ -292,8 +292,7 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           expect(stored).toMatchObject({ result: { summary: idle.result.summary } });
           if (startedWithHistory || reply === "restored-cold" || reply === "restored-warm") {
             const owner = expectDefined(settled.getSessionTarget(), "idle checkpoint owner");
-            // Replace only this session's in-memory slot. Discarding the summary also clears its row.
-            warm.held.prepare(key, owner)[Symbol.dispose]();
+            warm.held.clear();
             expect(warm.held.get(key, owner)).toBeUndefined();
             expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toEqual(stored);
           }
@@ -304,10 +303,13 @@ it.for(["valid", "malformed", "restored-cold", "restored-warm", "code-mode", "re
           const resumed = snapshotProviderPrefix(api, requests[2]?.body).history.join("");
           const after = await SessionManager.openAsync(target);
           const checkpoints = after.getEntries().filter((entry) => entry.type === "compaction");
-          expect(warm.held.get(key, after.getSessionTarget())).toBeUndefined();
+          const kept = reply === "restored-warm";
+          expect(warm.held.get(key, after.getSessionTarget()) !== undefined).toBe(kept);
           clock.mockReset();
           await vi.waitFor(async () =>
-            expect((await readSessionEntryReadOnlyInWorker(target))?.idleSummary).toBeUndefined(),
+            expect(
+              (await readSessionEntryReadOnlyInWorker(target))?.idleSummary !== undefined,
+            ).toBe(kept),
           );
           expect(resumed).toContain(recentAnswer);
           expect(resumed).toContain("Continue the inventory.");

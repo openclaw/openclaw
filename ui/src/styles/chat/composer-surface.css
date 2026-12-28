@@ -46,6 +46,10 @@
   );
 }
 
+.chat-activity-pills[data-navigates]:not([hidden]) + .chat-footer__context {
+  padding-block: 0 4px;
+}
+
 .chat-footer__context {
   display: flex;
   flex: 0 1 auto;
@@ -1065,6 +1069,10 @@
 
     &:has(.chat-attachments-preview) {
       padding-block-start: var(--chat-attachment-hit-slop);
+
+      [data-dashboard-dock] & {
+        max-height: var(--chat-footer-max-height, 100dvh);
+      }
     }
 
     &:has(.agent-chat__attach-menu[open]) {

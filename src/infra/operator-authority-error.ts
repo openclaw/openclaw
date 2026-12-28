@@ -39,6 +39,32 @@ export function isOperatorAuthorityUnavailable(error: unknown): boolean {
   );
 }
 
+const pendingChatRecovery = resolveGlobalSingleton(
+  Symbol.for("openclaw.pendingChatRecoveryErrors"),
+  () => new WeakSet<Error>(),
+);
+
+export function markPendingChatRecovery(error: unknown): void {
+  if (error instanceof Error && isOperatorAuthorityUnavailable(error)) {
+    pendingChatRecovery.add(error);
+  }
+}
+
+export function isPendingChatRecovery(error: unknown): boolean {
+  return collectNestedErrorCandidates(error).some(
+    (candidate) => candidate instanceof Error && pendingChatRecovery.has(candidate),
+  );
+}
+
+/**
+ * The requester may not use this session. Trying again later cannot help.
+ * It keeps the plain "Error" name because automations show the text to people.
+ */
+export class SessionAccessRefusedError extends Error {}
+
+/** A setting turned this work off. Trying again later cannot help. */
+export class WorkTurnedOffError extends Error {}
+
 type OperatorAuthorityFailure = {
   operatorAuthorityReason:
     | "source-invalidated"

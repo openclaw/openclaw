@@ -13,8 +13,8 @@ import {
   settleRestartInterruptedSubagentRun,
   settleUnreachableYieldedSubagentRun,
 } from "../agents/subagents/registry/subagent-registry-sweep-settle.js";
-import { prepareSessionEventInput } from "../auto-reply/reply/session-event-context.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import { readSessionEventTargetOperatorAuthority } from "../auto-reply/reply/session-event-target.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { loadExactSessionEntry } from "../config/sessions/session-accessor.js";
 import { replaceSessionEntrySync } from "../config/sessions/session-accessor.sqlite-entry.js";
@@ -508,12 +508,13 @@ it("preserves requester custody and resumes a subagent yielded on a background e
     }> = [];
     const resume = vi
       .spyOn(sessionEvents, "enqueueSessionEventForHost")
-      .mockImplementation((text, options) => {
+      .mockImplementation((_text, options) => {
         resumedSessions.push({
           sessionKey: options.sessionKey,
           source: options.source,
           operatorSource: captureQueuedOperatorRecoverySource(
-            prepareSessionEventInput(text, options).operatorAuthority,
+            options.expectedTarget &&
+              readSessionEventTargetOperatorAuthority(options.expectedTarget),
           ),
         });
         return {

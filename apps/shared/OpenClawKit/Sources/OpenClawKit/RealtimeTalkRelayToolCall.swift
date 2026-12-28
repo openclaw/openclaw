@@ -19,6 +19,10 @@ public struct RealtimeTalkRelayToolCall {
         let message: AnyCodable?
     }
 
+    private static let requestTimeoutMs: Double = 30000
+    private static let terminalReplyWaitMs = 10000
+    private static let terminalReplyRequestTimeoutMs: Double = 15000
+
     public let callID: String
     private let name: String
     private let args: AnyCodable?
@@ -37,7 +41,7 @@ public struct RealtimeTalkRelayToolCall {
 
     public func respond(
         subscribe: () async -> (AsyncStream<EventFrame>, GatewayServerEventSubscription?),
-        request: (String, [String: AnyCodable]) async throws -> Data) async throws
+        request: (String, [String: AnyCodable], Double) async throws -> Data) async throws
     {
         let result: [String: AnyCodable]
         do {
@@ -52,20 +56,23 @@ public struct RealtimeTalkRelayToolCall {
                 if let mode = control?["mode"]?.stringValue?.trimmedNonEmpty {
                     payload["mode"] = AnyCodable(mode)
                 }
-                let data = try await request("talk.session.steer", payload)
+                let data = try await request("talk.session.steer", payload, Self.requestTimeoutMs)
                 let response = try JSONDecoder().decode(AnyCodable.self, from: data)
                 result = response.dictionaryValue ?? ["result": response]
             } else {
                 let (events, subscription) = await subscribe()
                 defer { subscription?.cancel() }
                 try Task.checkCancellation()
-                let data = try await request("talk.client.toolCall", [
-                    "sessionKey": AnyCodable(self.sessionKey),
-                    "callId": AnyCodable(self.callID),
-                    "name": AnyCodable(self.name),
-                    "args": self.args ?? AnyCodable([String: AnyCodable]()),
-                    "relaySessionId": AnyCodable(self.relaySessionID),
-                ])
+                let data = try await request(
+                    "talk.client.toolCall",
+                    [
+                        "sessionKey": AnyCodable(self.sessionKey),
+                        "callId": AnyCodable(self.callID),
+                        "name": AnyCodable(self.name),
+                        "args": self.args ?? AnyCodable([String: AnyCodable]()),
+                        "relaySessionId": AnyCodable(self.relaySessionID),
+                    ],
+                    Self.requestTimeoutMs)
                 let start = try JSONDecoder().decode(ToolCallStartResponse.self, from: data)
                 guard let runID = start.runId ?? start.idempotencyKey else {
                     throw NSError(domain: "RealtimeTalkRelay", code: 3, userInfo: [
@@ -73,9 +80,14 @@ public struct RealtimeTalkRelayToolCall {
                     ])
                 }
                 let completion = await self.waitForChatCompletion(runId: runID, stream: events)
+                let text = if completion.failed || completion.text != nil {
+                    completion.text
+                } else {
+                    try await self.terminalReplyText(runId: runID, request: request)
+                }
                 result = completion.failed
                     ? ["error": AnyCodable("OpenClaw tool call failed")]
-                    : ["text": AnyCodable(completion.text ?? "OpenClaw finished with no text.")]
+                    : ["text": AnyCodable(text ?? "OpenClaw finished with no text.")]
             }
         } catch is CancellationError {
             throw CancellationError()
@@ -83,12 +95,27 @@ public struct RealtimeTalkRelayToolCall {
             result = ["error": AnyCodable(error.localizedDescription)]
         }
         try Task.checkCancellation()
-        let response = try await request("talk.session.submitToolResult", [
-            "sessionId": AnyCodable(self.relaySessionID),
-            "callId": AnyCodable(self.callID),
-            "result": AnyCodable(result),
-        ])
+        let response = try await request(
+            "talk.session.submitToolResult",
+            [
+                "sessionId": AnyCodable(self.relaySessionID),
+                "callId": AnyCodable(self.callID),
+                "result": AnyCodable(result),
+            ],
+            Self.requestTimeoutMs)
         _ = try JSONDecoder().decode(TalkSessionOkResult.self, from: response)
+    }
+
+    private func terminalReplyText(
+        runId: String,
+        request: (String, [String: AnyCodable], Double) async throws -> Data) async throws -> String?
+    {
+        let payload: [String: AnyCodable] = [
+            "runId": AnyCodable(runId),
+            "timeoutMs": AnyCodable(Self.terminalReplyWaitMs),
+        ]
+        let response = try? await request("agent.wait", payload, Self.terminalReplyRequestTimeoutMs)
+        return response.flatMap(RealtimeTalkTerminalReply.visibleText(fromAgentWait:))
     }
 
     private func waitForChatCompletion(

@@ -228,7 +228,7 @@ struct WatchVoiceRelayTests {
         try await call.respond(subscribe: {
             subscribed = true
             return (events, nil)
-        }, request: { method, params in
+        }, request: { method, params, _ in
             methods.append(method)
             #expect(params["callId"]?.stringValue == "ask")
             if method == "talk.client.toolCall" {
@@ -263,7 +263,7 @@ struct WatchVoiceRelayTests {
             try await call.respond(subscribe: {
                 Issue.record("Control does not wait for a chat result")
                 return (AsyncStream { $0.finish() }, nil)
-            }, request: { method, params in
+            }, request: { method, params, _ in
                 methods.append(method)
                 #expect(params["sessionId"]?.stringValue == "relay-1")
                 #expect(params["text"]?.stringValue == "status")
