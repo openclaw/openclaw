@@ -55,4 +55,4 @@ export {
   registerMemoryCapability,
 } from "../plugins/memory-state.js";
 
-export { normalizeAgentIdSelectorStrict, parseAgentSessionKey } from "../routing/session-key.js";
+export { parseAgentSessionKey } from "../routing/session-key.js";

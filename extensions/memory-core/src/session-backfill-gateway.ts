@@ -9,7 +9,6 @@ import {
 import { createLazyRuntimeModule } from "openclaw/plugin-sdk/lazy-runtime";
 import {
   listAgentIds,
-  normalizeAgentIdSelectorStrict,
   resolveDefaultAgentId,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolvePluginConfigObject } from "openclaw/plugin-sdk/plugin-config-runtime";
@@ -76,9 +75,10 @@ function readGatewayParams(
       ...(rollback ? ["agentId"] : ["agentId", "from", "to", "limitDays"]),
     ]),
   );
-  const agentId =
+  const requestedAgentId =
     readStringParam(params, "agentId", { required: !cliResult || params.agentId !== undefined }) ??
     defaultAgentId();
+  const agentId = requestedAgentId.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
   if (rollback) {
     return { agentId, ownerId, cliResult, drain };
   }
@@ -93,17 +93,15 @@ function readGatewayParams(
   return { agentId, ...selection, ownerId, cliResult, drain };
 }
 
-function resolveExecutionContext(api: OpenClawPluginApi, requestedAgentId: string) {
+function resolveExecutionContext(api: OpenClawPluginApi, agentId: string) {
   const config = api.runtime.config.current() as OpenClawConfig;
-  const selector = normalizeAgentIdSelectorStrict(requestedAgentId);
-  if (!selector.ok || !listAgentIds(config).includes(selector.value)) {
-    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${requestedAgentId}".`);
+  const configuredAgentIds = listAgentIds(config);
+  if (!configuredAgentIds.includes(agentId)) {
+    throw new InvalidSessionBackfillRequestError(`Unknown agent id "${agentId}".`);
   }
-  const agentId = selector.value;
   const workspaceDir = api.runtime.agent.resolveAgentWorkspaceDir(config, agentId);
   const pluginConfig = resolvePluginConfigObject(config, "memory-core");
   return {
-    agentId,
     workspaceDir,
     ...(config.agents?.defaults?.userTimezone
       ? { timezone: config.agents.defaults.userTimezone }
@@ -184,11 +182,11 @@ export function registerSessionBackfillGatewayMethods(api: OpenClawPluginApi): v
             return;
           }
           try {
-            const { agentId, ownerId, cliResult, drain, ...selection } = request;
+            const { ownerId, cliResult, drain, ...selection } = request;
             let assertOwnerCurrent: (() => void) | undefined;
             const run = async (assertCurrent?: () => void) => {
               assertOwnerCurrent = assertCurrent;
-              const context = resolveExecutionContext(api, agentId);
+              const context = resolveExecutionContext(api, request.agentId);
               const runtime = await loadSessionBackfillGatewayRuntime();
               assertCurrent?.();
               const options = {
