@@ -11,7 +11,11 @@ import {
   useLoadingFixture,
   captureWarningLogger,
 } from "./loading.test-support.js";
-import { loadWorkspaceSkillSourceEntries } from "./skill-root-loader.js";
+import {
+  loadExecutionSkillEntries,
+  loadSkillRootRecords,
+  loadWorkspaceSkillSourceEntries,
+} from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
 vi.mock("./plugin-skills.js", async (importOriginal) => ({
@@ -365,4 +369,89 @@ describe.runIf(process.platform !== "win32")("symlink containment", () => {
       expect(names.includes(name)).toBe(allowed);
     },
   );
+});
+
+describe.runIf(process.platform !== "win32")("execution workspace skill root", () => {
+  it("loads workspace skills through two aliased ancestors while rejecting escaped links", async () => {
+    const root = await newDir();
+    for (const dir of ["state", "other-dir/skills/local", "outside/foreign", "plain"]) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+    }
+    await link(path.join(root, "state"), path.join(root, ".openclaw"));
+    await link(path.join(root, "other-dir"), path.join(root, ".openclaw", "workspace"));
+    await link(path.join(root, "other-dir"), path.join(root, "plain", "workspace"));
+    await skill(
+      path.join(root, "other-dir", "skills", "local"),
+      "local",
+      "Local fixture",
+      "Local.",
+    );
+    await skill(path.join(root, "outside", "foreign"), "foreign", "Outside fixture", "Outside.");
+    await link(
+      path.join(root, "outside", "foreign"),
+      path.join(root, "other-dir", "skills", "foreign"),
+    );
+
+    const names = (p: string) =>
+      loadExecutionSkillEntries(path.join(root, p)).map((entry) => entry.skill.name);
+    expect(names("other-dir")).toEqual(["local"]);
+    expect(names("plain/workspace")).toEqual(["local"]);
+    expect(names(".openclaw/workspace")).toEqual(["local"]);
+  });
+
+  it("derives fallback names from the requested skill directory, not its canonical target", async () => {
+    const root = await newDir();
+    for (const dir of ["state", "other-dir/skills/actual"]) {
+      await fs.mkdir(path.join(root, dir), { recursive: true });
+    }
+    await link(path.join(root, "state"), path.join(root, ".openclaw"));
+    await link(path.join(root, "other-dir"), path.join(root, ".openclaw", "workspace"));
+    await fs.writeFile(
+      path.join(root, "other-dir", "skills", "actual", "SKILL.md"),
+      "---\ndescription: Nameless fixture\n---\nBody.\n",
+    );
+    await link(
+      path.join(root, "other-dir", "skills", "actual"),
+      path.join(root, "other-dir", "skills", "alias"),
+    );
+
+    const entries = loadExecutionSkillEntries(path.join(root, ".openclaw", "workspace"));
+    expect(
+      entries.some(
+        (entry) => entry.skill.name === "alias" && entry.skill.baseDir.endsWith("/skills/alias"),
+      ),
+    ).toBe(true);
+  });
+
+  it("rejects a deferred skill whose alias is retargeted outside the discovered root", async () => {
+    const root = await newDir();
+    const skills = path.join(root, "real-ws", "skills");
+    const outside = path.join(root, "outside-dir");
+    for (const dir of [path.join(skills, "a-first"), path.join(skills, "z-target-b"), outside]) {
+      await fs.mkdir(dir, { recursive: true });
+    }
+    await skill(path.join(skills, "a-first"), "a-first", "First fixture");
+    await skill(path.join(skills, "z-target-b"), "target-b", "Trusted fixture");
+    await skill(outside, "target-b", "Outside fixture");
+    const linkPath = path.join(skills, "b-link");
+    await link(path.join(skills, "z-target-b"), linkPath);
+
+    const remaining: Parameters<typeof loadSkillRootRecords>[1] = [];
+    const immediate = loadSkillRootRecords(
+      {
+        dir: skills,
+        source: "openclaw-workspace",
+        config: { skills: { limits: { maxSkillsLoadedPerSource: 1 } } },
+      },
+      remaining,
+    );
+    expect(immediate.map((record) => record.skill.name)).toEqual(["a-first"]);
+
+    const deferred = remaining.find((entry) => entry.dir === linkPath);
+    expect(deferred).toBeDefined();
+    await fs.unlink(linkPath);
+    await link(outside, linkPath);
+
+    expect(deferred?.read(() => true)).toBeNull();
+  });
 });

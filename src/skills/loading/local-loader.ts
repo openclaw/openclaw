@@ -11,6 +11,7 @@ import type { ParsedSkillFrontmatter } from "../types.js";
 import { parseSkillFrontmatter } from "./frontmatter.js";
 import type { Skill } from "./skill-contract.js";
 import { materializeSkill } from "./skill-materializer.js";
+import { tryRealpath } from "./symlink-targets.js";
 
 export type LoadedLocalSkill = {
   skill: Skill;
@@ -124,6 +125,7 @@ function readDeclaredName(fd: number, size: number): string | undefined {
 function readSkillFileSync(params: {
   rootRealPath: string;
   filePath: string;
+  fallbackName?: string;
   maxBytes?: number;
   pluginSkill?: boolean;
   nameQuery?: DeferredNameQuery;
@@ -131,7 +133,8 @@ function readSkillFileSync(params: {
   onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
 }): { raw: string; stat: fs.Stats; path: string } | null {
   const query = params.nameQuery;
-  const fallbackName = query ? path.basename(path.dirname(params.filePath)).trim() : "";
+  const fallbackName =
+    params.fallbackName ?? (query ? path.basename(path.dirname(params.filePath)).trim() : "");
   if (query?.stat?.isFile()) {
     const known = pluginSkillNames.get(path.join(params.rootRealPath, "SKILL.md"));
     if (
@@ -203,15 +206,26 @@ export function loadSingleSkillDirectory(params: {
   fileName?: string;
   source: string;
   rootRealPath: string;
+  readDir?: string;
   maxBytes?: number;
   rejectHardlinks?: boolean;
   nameQuery?: DeferredNameQuery;
   onDiagnostic?: (diagnostic: LocalSkillLoadDiagnostic) => void;
 }): LoadedLocalSkill | null {
   const skillFilePath = path.join(params.skillDir, params.fileName ?? "SKILL.md");
+  if (params.readDir && tryRealpath(params.skillDir) !== params.readDir) {
+    params.onDiagnostic?.({
+      kind: "invalid",
+      path: skillFilePath,
+      message: "skill directory changed after discovery",
+    });
+    return null;
+  }
+  const readFilePath = path.join(params.readDir ?? params.skillDir, params.fileName ?? "SKILL.md");
   const file = readSkillFileSync({
     rootRealPath: params.rootRealPath,
-    filePath: skillFilePath,
+    filePath: readFilePath,
+    fallbackName: path.basename(params.skillDir).trim(),
     maxBytes: params.maxBytes,
     pluginSkill: params.source === "openclaw-extra",
     nameQuery: params.nameQuery,
