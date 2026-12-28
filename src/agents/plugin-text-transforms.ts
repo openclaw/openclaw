@@ -246,6 +246,22 @@ function transformContentText(
   return next;
 }
 
+function copyReplacementState(replacements: PluginTextReplacement[]) {
+  const patterns = new Map<RegExp, RegExp>();
+  return replacements.map(({ from, to }) => {
+    if (typeof from === "string") {
+      return { from, to };
+    }
+    let copy = patterns.get(from);
+    if (!copy) {
+      copy = new RegExp(from.source, from.flags);
+      copy.lastIndex = from.lastIndex;
+      patterns.set(from, copy);
+    }
+    return { from: copy, to };
+  });
+}
+
 function transformAssistantEventText(
   event: unknown,
   replacements?: PluginTextReplacement[],
@@ -274,6 +290,7 @@ function transformAssistantEventText(
     }
     const prefix = length !== undefined ? { length, liveRange } : undefined;
     const source = next.delta;
+    const initial = liveRange ? copyReplacementState(replacements) : undefined;
     const rewritten = applyPluginTextReplacements(source, replacements, undefined, prefix);
     next.delta = rewritten;
     if (prefix) {
@@ -281,19 +298,13 @@ function transformAssistantEventText(
         next,
         prefix.length,
         prefix.liveRange,
-        liveRange
+        initial
           ? (sourceEnd, outputStart) => {
               if (sourceEnd === source.length) {
                 return true;
               }
-              const early = projectSnapshotText(
-                source.slice(0, sourceEnd),
-                replacements,
-                undefined,
-                "settled",
-              );
+              const early = applyPluginTextReplacements(source.slice(0, sourceEnd), initial);
               return (
-                early !== undefined &&
                 early.startsWith(rewritten.slice(0, outputStart)) &&
                 early.codePointAt(outputStart) === rewritten.codePointAt(outputStart)
               );

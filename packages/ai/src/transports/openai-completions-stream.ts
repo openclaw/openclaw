@@ -6,7 +6,10 @@ import type {
   ThinkingContent as ThinkingBlock,
   ToolCall,
 } from "@openclaw/llm-core";
-import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import {
+  appendAssistantThinking,
+  recordAssistantEventSnapshot,
+} from "@openclaw/llm-core/event-stream";
 import {
   asNonNegativeFiniteNumber,
   asNonNegativeInteger,
@@ -229,12 +232,17 @@ export async function processCompletionsStream(
       bufferedOutput = previous;
     }
   };
-  const pushStreamEvent = (event: AssistantMessageEvent) => {
+  const pushStreamEvent = (event: AssistantMessageEvent, recoveredAt?: number) => {
     chunkPushedEvent = true;
     if (bufferedOutput && "delta" in event) {
       event.buffered = true;
     }
-    stream.push(detachPartialSnapshot(event));
+    const outgoing = detachPartialSnapshot(event);
+    if (recoveredAt !== undefined) {
+      const preview = event.type === "toolcall_delta";
+      recordAssistantEventSnapshot(outgoing, recoveredAt, preview, preview ? "tool" : undefined);
+    }
+    stream.push(outgoing);
   };
   const appendBlock = (block: TextBlock | ThinkingBlock | ToolCallBlock) => {
     const contentIndex = output.content.push(block) - 1;
@@ -335,7 +343,7 @@ export async function processCompletionsStream(
       appendContentDelta({ kind: "text", text });
     }
   };
-  const recoveredToolCallBlocks = new Set<ToolCall>();
+  const recoveredToolCallBlocks = new Map<ToolCall, number>();
   const appendRecoveredToolCall = (toolCall: RecoveredTextToolCall) => {
     finishToolCallContent();
     const block: ToolCallBlock = {
@@ -345,16 +353,20 @@ export async function processCompletionsStream(
       arguments: toolCall.arguments,
       partialJson: toolCall.partialJson,
     };
-    recoveredToolCallBlocks.add(block);
+    const recoveredAt = Date.now();
+    recoveredToolCallBlocks.set(block, recoveredAt);
     currentBlock = block;
     const contentIndex = appendBlock(block);
-    pushStreamEvent({
-      type: "toolcall_delta",
-      contentIndex,
-      delta: toolCall.partialJson,
-      buffered: true,
-      partial: output,
-    });
+    pushStreamEvent(
+      {
+        type: "toolcall_delta",
+        contentIndex,
+        delta: toolCall.partialJson,
+        buffered: true,
+        partial: output,
+      },
+      recoveredAt,
+    );
   };
   const appendRecoveredParts = (
     recoveredParts: readonly TextToolCallRecoveryPart[],
@@ -721,12 +733,15 @@ export async function processCompletionsStream(
       if (directMode) {
         return;
       }
-      pushStreamEvent({
-        type: "toolcall_end",
-        contentIndex,
-        toolCall: block,
-        partial: output,
-      });
+      pushStreamEvent(
+        {
+          type: "toolcall_end",
+          contentIndex,
+          toolCall: block,
+          partial: output,
+        },
+        recoveredToolCallBlocks.get(block),
+      );
     },
   });
   if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {

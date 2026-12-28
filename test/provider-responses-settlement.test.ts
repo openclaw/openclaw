@@ -8,6 +8,13 @@ import {
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
+import { processCompletionsStream } from "../packages/ai/src/transports/openai-completions-stream.js";
+import {
+  createAssistantOutput,
+  makeCompletionsChunk,
+  makeCompletionsToolDelta,
+  openRouterModel,
+} from "../packages/ai/src/transports/openai-completions.test-support.js";
 import { processResponsesStream } from "../packages/ai/src/transports/openai-responses-stream-internal.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
@@ -1084,6 +1091,93 @@ it.each(
   });
 });
 
+it.each(["before", "same", "after", "retained", "length"] as const)(
+  "settles recovered argument timing with native precedence: %s",
+  async (order) => {
+    const start = 1_800_000_000_000;
+    let now = start;
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const content =
+      '<|DSML|tool_calls><|DSML|invoke name="read">{"path":"recovered.md"}</|DSML|invoke></|DSML|tool_calls>';
+    const native = makeCompletionsToolDelta("call_native", "read", '{"path":"native.md"}');
+    async function* wire() {
+      if (order === "before") {
+        now = start + 40;
+        yield makeCompletionsChunk(native);
+      }
+      now = start + 60;
+      yield makeCompletionsChunk(order === "same" ? { content, ...native } : { content });
+      if (order === "after") {
+        now = start + 80;
+        yield makeCompletionsChunk(native);
+      }
+      now = start + 100;
+      yield makeCompletionsChunk(
+        {},
+        order === "length" ? "length" : order === "retained" ? "stop" : "tool_calls",
+      );
+    }
+    const source = createAssistantMessageEventStream();
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      async () => {
+        const message = createAssistantOutput(openRouterModel);
+        const at = await processCompletionsStream(wire(), message, openRouterModel, source, {
+          mode: "managed",
+        });
+        source.push(
+          { type: "done", reason: order === "length" ? "length" : "toolUse", message },
+          at,
+        );
+        source.end(message);
+        return source;
+      },
+      {
+        runId: "recovery",
+        provider: openRouterModel.provider,
+        model: openRouterModel.id,
+        api: openRouterModel.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(openRouterModel, { messages: [] });
+    const accepted = [];
+    const previews = [];
+    for await (const event of stream) {
+      if (event.type === "toolcall_delta" && event.buffered) {
+        previews.push(event.delta);
+      }
+      if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall);
+      }
+    }
+    const result = await stream.result();
+    const expected =
+      order === "length"
+        ? []
+        : [
+            {
+              type: "toolCall",
+              name: "read",
+              arguments: { path: order === "retained" ? "recovered.md" : "native.md" },
+            },
+          ];
+    expect(accepted).toMatchObject(expected);
+    expect(result.content).toMatchObject(expected);
+    expect(result.stopReason).toBe(order === "length" ? "length" : "toolUse");
+    if (order === "after" || order === "retained") {
+      expect(previews).toEqual(['{"path":"recovered.md"}']);
+    }
+    const first =
+      order === "before" ? 40 : order === "same" ? 60 : order === "after" ? 80 : undefined;
+    expect(await exportedTiming()).toEqual({
+      bound: order === "retained" ? 60 : undefined,
+      first,
+      generation: first === undefined ? undefined : 100 - first,
+    });
+  },
+);
+
 const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
   (
     [
@@ -1099,6 +1193,8 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
       "context leading character",
       "context negative lookahead",
       "context standalone",
+      "context sticky",
+      "context sticky lookahead",
       "context lookbehind",
     ] as const
   )
@@ -1140,13 +1236,17 @@ it.each(replaySchedules)(
             { from: "DRAFTx", to: "" },
             {
               from:
-                leading || prefix === "context lookahead"
-                  ? /A(?=B)/
-                  : prefix === "context negative lookahead"
-                    ? /A(?!$)/
-                    : prefix === "context lookbehind"
-                      ? /(?<=A)B/
-                      : /A/,
+                prefix === "context sticky"
+                  ? /A/y
+                  : prefix === "context sticky lookahead"
+                    ? /A(?=B)/y
+                    : leading || prefix === "context lookahead"
+                      ? /A(?=B)/
+                      : prefix === "context negative lookahead"
+                        ? /A(?!$)/
+                        : prefix === "context lookbehind"
+                          ? /(?<=A)B/
+                          : /A/,
               to: "X",
             },
             { from: /[AB]/g, to: "" },
@@ -1269,7 +1369,7 @@ it.each(replaySchedules)(
     const timing = await exportedTiming();
     if (context) {
       expect(timing).toEqual(
-        leading || prefix === "context standalone"
+        leading || prefix === "context standalone" || prefix === "context sticky"
           ? { bound: undefined, first: 60, generation: 40 }
           : prefix === "context lookbehind"
             ? { bound: undefined, first: 70, generation: 30 }
