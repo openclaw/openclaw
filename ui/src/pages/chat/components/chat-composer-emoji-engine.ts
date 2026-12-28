@@ -261,8 +261,10 @@ export function createComposerEmojiEngine(
     const chosen: { value: ReturnType<typeof selection> } = { value: null };
     setState((draft) => {
       if (!draft.items.length) {
-        if (event.key === "Escape" && draft.target?.session) {
+        if (event.key === "Escape" && sessions.isPending()) {
+          event.preventDefault();
           dismissDraft(draft, target);
+          handled = true;
         }
         return;
       }

@@ -67,10 +67,12 @@ export function createSessionReferences(
   let found: GatewaySessionRow[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
+  let pending = false;
 
   function cancel() {
     clearTimeout(timer);
     revision += 1;
+    pending = false;
   }
 
   function present(
@@ -112,21 +114,29 @@ export function createSessionReferences(
       if (search) {
         const requested = revision;
         const load = async () => {
-          const result = await active.application.sessions.list({
-            ...SESSION_SEARCH_SCOPE,
-            ...DEFAULT_SESSION_LIST_QUERY,
-            search,
-            searchTitlesOnly: true,
-          });
-          if (result && revision === requested) {
+          const result = await active.application.sessions
+            .list({
+              ...SESSION_SEARCH_SCOPE,
+              ...DEFAULT_SESSION_LIST_QUERY,
+              search,
+              searchTitlesOnly: true,
+            })
+            .catch(() => null);
+          if (revision !== requested) {
+            return;
+          }
+          pending = false;
+          if (result) {
             found = result.sessions;
             publish(present(active, search, found));
           }
         };
-        timer = setTimeout(() => void load().catch(() => undefined), SEARCH_DELAY_MS);
+        pending = true;
+        timer = setTimeout(() => void load(), SEARCH_DELAY_MS);
       }
       return present(active, search);
     },
+    isPending: () => pending,
     reset() {
       cancel();
       found = [];

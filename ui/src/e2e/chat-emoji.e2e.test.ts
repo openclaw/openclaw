@@ -172,7 +172,7 @@ suite.define(() => {
       await expect.poll(() => composer.inputValue()).toBe("compare #reland tell me why");
     });
   });
-  it("stays closed when a # search answers after Escape", async () => {
+  it("cancels a pending # search with Escape and leaves the reply running", async () => {
     await suite.withPage({}, async ({ page }) => {
       const gateway = await installMockGateway(page, {
         methodResponses: {
@@ -182,24 +182,33 @@ suite.define(() => {
       await page.goto(`${suite.server.baseUrl}chat`);
       const composer = page.locator(".agent-chat__composer-combobox > textarea");
       const menu = page.getByRole("listbox", { name: "Session suggestions" });
-      const answer = sessionsListResponse([sessionRow("agent:main:old", "Older notes", 1)]);
-      for (const cancelled of [true, false]) {
-        const match = { search: cancelled ? "older" : "notes" };
-        await gateway.deferNext("sessions.list", match);
+      await composer.fill("Keep this run active.");
+      await composer.press("Enter");
+      await gateway.waitForRequest("chat.send");
+      const older = sessionRow("agent:main:old", "Older notes", 1);
+      const search = async (query: string) => {
+        await gateway.deferNext("sessions.list", { search: query });
         await composer.fill("");
-        await composer.pressSequentially(`#${match.search}`);
-        await gateway.waitForRequest("sessions.list", { match });
-        if (cancelled) {
-          await composer.press("Escape");
-        }
-        await gateway.resolveDeferred("sessions.list", answer);
-        if (cancelled) {
-          await page.waitForTimeout(300);
-          expect(await menu.count()).toBe(0);
-        } else {
-          await menu.getByRole("option", { name: "Older notes" }).waitFor();
-        }
-      }
+        await composer.pressSequentially(`#${query}`);
+        await gateway.waitForRequest("sessions.list", { match: { search: query } });
+      };
+
+      await search("older");
+      await composer.press("Escape");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([older]));
+      await page.waitForTimeout(300);
+      expect(await menu.count()).toBe(0);
+      expect(await gateway.getRequests("sessions.abort")).toHaveLength(0);
+
+      await search("notes");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([older]));
+      await menu.getByRole("option", { name: "Older notes" }).waitFor();
+
+      await search("nothing");
+      await gateway.resolveDeferred("sessions.list", sessionsListResponse([]));
+      await page.waitForTimeout(300);
+      await composer.press("Escape");
+      await gateway.waitForRequest("sessions.abort");
     });
   });
   it("dismisses the menu when its token is scrolled out of view", async () => {
