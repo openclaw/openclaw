@@ -17,7 +17,7 @@ import {
   resolveEnvApiKey,
   resolveUsableCustomProviderApiKey,
 } from "../agents/model-auth.js";
-import { formatCliCommand } from "../cli/command-format.js";
+import { formatCliCommand, formatRecoveryCommand } from "../cli/command-format.js";
 import { resolveCommandSecretRefsViaGateway } from "../cli/command-secret-gateway.js";
 import { getMemoryEmbeddingCommandSecretTargetIds } from "../cli/command-secret-targets.js";
 import { captureRuntimeConfig } from "../config/runtime-source-projection.js";
@@ -629,10 +629,10 @@ async function inspectMemorySearchHealthForAgent(
       "",
       "Fix (pick one):",
       `- Set ${envVar} in your environment`,
-      `- Configure credentials: ${formatCliCommand("openclaw configure --section model")}`,
-      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatCliCommand(`openclaw memory index --force --agent ${agentId}`)}`,
+      `- Configure credentials: ${formatRecoveryCommand("openclaw configure --section model", opts.env)}`,
+      `- For keyword-only recall without a key, set memory.search.provider to "none" for this agent (including any agent override), then run ${formatRecoveryCommand(`openclaw memory index --force --agent ${agentId}`, opts.env)}`,
       "",
-      `Then rerun: ${formatCliCommand("openclaw doctor")}`,
+      `Then rerun: ${formatRecoveryCommand("openclaw doctor", opts.env)}`,
     ].join("\n"),
   );
 }
