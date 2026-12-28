@@ -33,7 +33,7 @@ export function createMountedPanes(
   readBarrier?: Promise<void>,
   responses?: Partial<Record<(typeof responseMethods)[number], GatewayRequestHandler>>,
 ) {
-  const client = createTestGatewayClient(async (method, raw, requestOptions) => {
+  const request: GatewayRequestHandler = async (method, raw, requestOptions) => {
     const key = responseMethods.find((candidate) => candidate === method);
     const response = key && responses?.[key];
     if (response) {
@@ -72,9 +72,14 @@ export function createMountedPanes(
       default:
         return {};
     }
-  });
-  const fixture = createTestChatPane({ client });
+  };
+  const fixture = createTestChatPane({ client: createTestGatewayClient(request) });
   const context = fixture.pane.context;
+  const reconnect = () => {
+    const client = createTestGatewayClient(request);
+    fixture.pane.applyGatewaySnapshot({ ...context.gateway.snapshot, client });
+    return client;
+  };
   const { runtimeConfig, placementStartup } = Object.assign(context, {
     config: createApplicationConfigCapability({ resourceBasePath: "" }),
     runtimeConfig: createRuntimeConfigCapability(context.gateway),
@@ -104,7 +109,7 @@ export function createMountedPanes(
     placementStartup.dispose();
     await vi.dynamicImportSettled();
   });
-  return { ...fixture, context, mount };
+  return { ...fixture, context, mount, reconnect };
 }
 
 export function refreshPane(pane: ReturnType<typeof createTestChatPane>["pane"]) {

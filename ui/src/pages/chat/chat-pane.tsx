@@ -141,7 +141,8 @@ export const ChatPaneView = defineSolidBridge<ChatPaneProps, PaneMethods>(
       adoptPrefetchedHistory: (host, history, requestedCursor) =>
         runtimes.get(host)?.adoptPrefetchedHistory(history, requestedCursor),
       prepareForEviction: (host) => runtimes.get(host)?.prepareForEviction(),
-      discardStagedAttachments: (host) => runtimes.get(host)?.discardStagedAttachments(),
+      discardStagedAttachments: (host, reason) =>
+        runtimes.get(host)?.discardStagedAttachments(reason),
       resumeStagedAttachments: (host) => runtimes.get(host)?.resumeStagedAttachments(),
       captureNavigationFace: (host) => runtimes.get(host)?.captureNavigationFace(),
       settleSessionSwitch: (host) => runtimes.get(host)?.settleSessionSwitch(),

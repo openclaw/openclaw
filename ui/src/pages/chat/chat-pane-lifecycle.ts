@@ -160,10 +160,12 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   };
 
-  public discardStagedAttachments(): void {
+  public discardStagedAttachments(reason?: "close-pane"): void {
     this.suppressStagedAttachmentHandoffOnDisconnect = true;
     this.chatState.attachmentReads.abortReads();
-    discardStateStagedAttachments(this.state);
+    if (reason !== "close-pane") {
+      discardStateStagedAttachments(this.state);
+    }
   }
 
   public resumeStagedAttachments(): void {
@@ -741,15 +743,14 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.activeSessionResources.sync(null);
     this.composerPresentation?.dispose();
     this.composerPresentation = undefined;
+    const discarded = this.suppressStagedAttachmentHandoffOnDisconnect ? this.state : undefined;
     if (this.state) {
       disposeChatLiveEvents(this.state);
       cancelChatModelRecovery(this.state);
       retireInitialChatSnapshot(this.state);
       chatAvatars.invalidateChatAvatarCache(this.state);
       retireChatMetadataRequests(this.state);
-      if (this.suppressStagedAttachmentHandoffOnDisconnect) {
-        discardStateStagedAttachments(this.state);
-      } else {
+      if (!discarded) {
         preparePaneStagedAttachments(
           this.context,
           this.paneId,
@@ -797,5 +798,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     this.connectedClient = null;
     disposeQuestionPromptState(this.questionPromptState);
     super.dispose();
+    discardStateStagedAttachments(discarded);
   }
 }

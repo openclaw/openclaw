@@ -9,6 +9,7 @@ import { visibleStoredSessionMatches } from "../../lib/sessions/navigation.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { generateUUID } from "../../lib/uuid.ts";
 import { isInitialChatHistoryUnavailable } from "./chat-history-state.ts";
+import type { Reservation } from "./chat-outbox-admissions.ts";
 import type { QueuedChatSendResult } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import { readQueuedMessageById } from "./chat-queue.ts";
@@ -24,11 +25,13 @@ type PendingAdmission = {
 };
 const pendingAdmissions = new WeakMap<ChatHost, Set<PendingAdmission>>();
 
+type Admission = ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>;
+type SubmitReservation = Reservation & {
+  ownsDraft?: (pane: ChatHost) => boolean;
+};
+
 export type ChatSubmitGuard = {
-  reservation?: Exclude<
-    ReturnType<ReturnType<typeof chatOutboxOwner>["admissions"]["reserve"]>,
-    false
-  >;
+  reservation?: Exclude<Admission, false> & SubmitReservation;
   releaseAdmission(): void;
   preserveComposerAttachments(target: ChatHost): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
@@ -153,7 +156,9 @@ export async function withChatSubmitGuard<T>(
           scope,
           options.runId,
           options.kind,
-          options.kind === "payload" && admission.signatures.size ? host : undefined,
+          options.kind === "payload" && admission.signatures.size
+            ? (entry: SubmitReservation) => entry.ownsDraft?.(host)
+            : undefined,
         )
       : undefined;
   if (reservation === false) {

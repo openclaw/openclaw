@@ -330,7 +330,7 @@ export class ChatPageRetainedSessions {
   discardPane(paneId: string): void {
     for (const pane of chatPanesWithin(this.host)) {
       if (pane.paneId === paneId) {
-        pane.discardStagedAttachments?.();
+        pane.discardStagedAttachments?.("close-pane");
       }
     }
     const context = this.bindings.context();

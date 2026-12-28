@@ -2391,7 +2391,7 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
     status: "ok",
     messageSeq: 1,
   }));
-  const { context } = createMountedPanes(
+  const { context, reconnect } = createMountedPanes(
     [original, elsewhere, ...extraSessions].map((key) => ({
       key,
       sessionId: `id-${key}`,
@@ -2476,7 +2476,7 @@ function mountedAdmissionFixture(extraSessions: readonly string[] = [], keyboard
     );
     return { pane, state };
   };
-  return { original, elsewhere, send, context, mountPage, visit };
+  return { original, elsewhere, send, context, mountPage, visit, reconnect };
 }
 
 function typeComposerDraft(editor: HTMLTextAreaElement, value: string) {
@@ -3005,6 +3005,134 @@ it.each(["committed", "missing", "newer draft", "missing with newer draft"] as c
   },
 );
 
+async function pauseUnverifiedPdf(
+  source: MountedAdmissionPane,
+  signal: AbortSignal,
+  missing = false,
+) {
+  const { state, pane } = source;
+  const caption = "Read this brief";
+  const file = createStagedAttachment("unverified-pdf");
+  const bytes = "JVBERi0xLjQK";
+  state.settings = { ...state.settings, chatFollowUpMode: "queue" };
+  state.chatRunId = "active-run";
+  state.chatAttachments = [file];
+  state.handleChatDraftChange(caption);
+  state.composerDraftChanged?.();
+  const scope = expectDefined(resolveChatComposerDurableScope(state), "draft scope");
+  await vi.waitFor(async () => {
+    const saved = await readDurableComposerDraft(scope);
+    expect(saved.status === "found" && saved.draft.text).toBe(caption);
+    expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
+  });
+  const gate = holdPayloadWrite();
+  const { completion } = await clickAdmissionSend(source, "original Send");
+  onTestFinished(async () => {
+    gate.release.resolve();
+    await completion;
+  });
+  await enteredBeforeSettling(gate.entered.promise, completion);
+  await state.handleAbortChat({ scope: "session", preserveDraft: true });
+  state.chatRunId = null;
+  const parked = [...(parkedChatQueueRows(state) ?? [])];
+  expect(parked).toHaveLength(1);
+  const recover = interruptQueueReadback(state, caption, missing);
+  gate.release.resolve();
+  expect(await withinTest(completion, signal)).toBe(false);
+  const editor = expectDefined(pane.composerElement, "paused composer");
+  expect(editor.value).toBe(caption);
+  expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
+    "data:application/pdf;base64," + bytes,
+  ]);
+  return { caption, bytes, editor, scope, parked, recover };
+}
+
+it.for(["unchanged", "changed caption", "removed file"] as const)(
+  "settles a paused PDF after closing the split pane during read failure: %s",
+  async (scenario, { signal }) => {
+    vi.stubGlobal("localStorage", createStorageMock());
+    const fixture = mountedAdmissionFixture([], true);
+    const { original, elsewhere, context, mountPage, visit, send } = fixture;
+    const page = mountPage(elsewhere);
+    const other = await visit(page, elsewhere);
+    other.state.handleChatDraftChange("Unrelated notes");
+    other.state.composerDraftChanged?.();
+    const { UI_COMMAND_EVENT } = await import("../../components/panel-toggle-contract.ts");
+    const split = new CustomEvent(UI_COMMAND_EVENT, {
+      cancelable: true,
+      detail: { command: { kind: "split", direction: "right", sessionKey: original } },
+    });
+    expect(window.dispatchEvent(split)).toBe(false);
+    const source = await visit(page, original);
+    expect(source.pane.paneId).not.toBe(other.pane.paneId);
+    const paused = await pauseUnverifiedPdf(source, signal);
+    const { caption, bytes, editor, scope, parked, recover } = paused;
+    const removed = scenario === "removed file";
+    const changed = scenario === "changed caption";
+    const revised = "Keep this draft";
+    if (removed) {
+      within(source.pane).getByRole("button", { name: "Remove brief.pdf" }).click();
+      await vi.waitFor(() => expect(source.state.chatAttachments).toHaveLength(0));
+    } else if (changed) {
+      typeComposerDraft(editor, revised);
+    }
+    const before = await vi.waitFor(async () => {
+      const saved = await readDurableComposerDraft(scope);
+      expect(saved.status === "found" && saved.draft.text).toBe(changed ? revised : caption);
+      expect(saved.status === "found" && saved.draft.attachments).toHaveLength(removed ? 0 : 1);
+      return saved;
+    });
+    expectDefined(source.pane.onClosePane, "Close pane")(source.pane.paneId);
+    const surviving = await visit(page, elsewhere);
+    await vi.waitFor(() => expect(source.pane.isConnected).toBe(false));
+    expect(surviving.pane.composerElement?.value).toBe("Unrelated notes");
+    expect(await readDurableComposerDraft(scope)).toEqual(before);
+    const retired = expectDefined(context.gateway.snapshot.client, "submitting client");
+    retired.retireOfflineRecoveryScope();
+    const client = fixture.reconnect();
+    expect(client).not.toBe(retired);
+    const retiredRequests = vi.spyOn(retired, "request");
+    recover();
+    const { state, pane } = await visit(page, original);
+    expect(state.client).toBe(client);
+    const stored = () => listStoredChatOutboxes(state).flatMap(({ queue }) => queue);
+    const rows = stored();
+    expect(rows.map(({ id }) => id)).toEqual(parked);
+    const expected = changed ? revised : removed ? caption : "";
+    const files = changed ? ["data:application/pdf;base64," + bytes] : [];
+    const resume = await vi.waitFor(() => {
+      expect(pane.composerElement?.value).toBe(expected);
+      expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(files);
+      return expectDefined(
+        pane.querySelector<HTMLButtonElement>("button.chat-queue__resume:not(:disabled)"),
+        "Resume",
+      );
+    });
+    expect(send).not.toHaveBeenCalled();
+    resume.click();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    await resumeStoredChatOutboxes(state, chatOutboxDrainDependencies);
+    expect(send.mock.calls.map(([, params]) => params)).toMatchObject([
+      {
+        sessionKey: original,
+        idempotencyKey: rows[0]?.sendRunId,
+        message: caption,
+        attachments: [{ fileName: "brief.pdf", content: bytes }],
+      },
+    ]);
+    expect(stored()).toEqual([]);
+    expect(retiredRequests.mock.calls.map(([method]) => method)).not.toContain("chat.send");
+    expect(pane.composerElement?.value).toBe(expected);
+    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(files);
+    const saved = await readDurableComposerDraft(scope);
+    expect(saved.status).toBe(expected ? "found" : "not-found");
+    if (saved.status === "found") {
+      expect(saved.draft.text).toBe(expected);
+      expect(saved.draft.attachments).toHaveLength(files.length);
+    }
+  },
+);
+
 it.for(["repeat", "Resume first", "changed caption", "missing row"] as const)(
   "resolves an unverified paused PDF before another delivery: %s",
   async (scenario, { signal }) => {
@@ -3012,42 +3140,11 @@ it.for(["repeat", "Resume first", "changed caption", "missing row"] as const)(
     const { original, mountPage, visit, send } = mountedAdmissionFixture([], true);
     const source = await visit(mountPage(original), original);
     const { state, pane } = source;
-    const caption = "Read this brief";
-    const revised = "Read the updated brief";
-    const file = createStagedAttachment("unverified-pdf");
-    const bytes = "JVBERi0xLjQK";
-    state.settings = { ...state.settings, chatFollowUpMode: "queue" };
-    state.chatRunId = "active-run";
-    state.chatAttachments = [file];
-    state.handleChatDraftChange(caption);
-    state.composerDraftChanged?.();
-    const scope = expectDefined(resolveChatComposerDurableScope(state), "draft scope");
-    await vi.waitFor(async () => {
-      const saved = await readDurableComposerDraft(scope);
-      expect(saved.status === "found" && saved.draft.text).toBe(caption);
-      expect(saved.status === "found" && saved.draft.attachments.length).toBe(1);
-    });
-    const gate = holdPayloadWrite();
-    const { completion } = await clickAdmissionSend(source, "original Send");
-    onTestFinished(async () => {
-      gate.release.resolve();
-      await completion;
-    });
-    await enteredBeforeSettling(gate.entered.promise, completion);
-    await state.handleAbortChat({ scope: "session", preserveDraft: true });
-    state.chatRunId = null;
-    const parked = [...(parkedChatQueueRows(state) ?? [])];
-    expect(parked).toHaveLength(1);
     const missing = scenario === "missing row";
     const changed = scenario === "changed caption";
-    const recover = interruptQueueReadback(state, caption, missing);
-    gate.release.resolve();
-    expect(await withinTest(completion, signal)).toBe(false);
-    const editor = expectDefined(pane.composerElement, "paused composer");
-    expect(editor.value).toBe(caption);
-    expect(state.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([
-      "data:application/pdf;base64," + bytes,
-    ]);
+    const revised = "Read the updated brief";
+    const paused = await pauseUnverifiedPdf(source, signal, missing);
+    const { caption, bytes, editor, parked, recover } = paused;
     if (scenario === "repeat") {
       const blocked = await clickAdmissionSend(source, "Send during read failure");
       expect(await withinTest(blocked.completion, signal)).toBe(false);

@@ -7,7 +7,6 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
-import type { ChatHost } from "./chat-send-contract.ts";
 
 type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
 
@@ -15,7 +14,7 @@ function sameScope(a: RequestScope, b: RequestScope) {
   return a.sessionKey === b.sessionKey && a.agentId === b.agentId;
 }
 
-type Reservation = {
+export type Reservation = {
   scope: RequestScope;
   runId: string;
   ordered: boolean;
@@ -24,7 +23,6 @@ type Reservation = {
   cancelled?: "discarded" | "interrupted";
   isParked?: () => boolean | undefined;
   displaced?: () => boolean;
-  ownsDraft?: (composer: ChatHost) => boolean;
   row?: ChatQueueItem;
   sourceId?: string;
   verify?: () => "admitted" | "missing" | "unverified";
@@ -125,13 +123,18 @@ export class ChatOutboxAdmissions {
     return true;
   }
 
-  reserve(scope: RequestScope, runId: string, kind: "text" | "payload", composer?: ChatHost) {
+  reserve(
+    scope: RequestScope,
+    runId: string,
+    kind: "text" | "payload",
+    repeatsDraft?: (entry: Reservation) => boolean | undefined,
+  ) {
     const earlier: Reservation[] = [];
     for (const entry of this.reservations) {
       if (entry.cancelled || !sameScope(entry.scope, scope)) {
         continue;
       }
-      const repeat = composer && entry.ownsDraft?.(composer);
+      const repeat = repeatsDraft?.(entry);
       const result = entry.verify?.();
       if (result === "missing") {
         continue;
