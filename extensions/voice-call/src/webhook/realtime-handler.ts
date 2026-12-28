@@ -280,13 +280,16 @@ export class RealtimeCallHandler {
       if (!session) {
         if (direction === "inbound") {
           if (!this.hasUsableInboundStream(callId)) {
-            await this.manager.recordInboundCapacityRejection?.({
-              providerCallId: callId,
-              from: params.get("From") ?? undefined,
-              to: params.get("To") ?? undefined,
-              timestamp: Date.now(),
-            });
-            this.manager.releaseInboundCallAdmission?.(callId);
+            try {
+              await this.manager.recordInboundCapacityRejection?.({
+                providerCallId: callId,
+                from: params.get("From") ?? undefined,
+                to: params.get("To") ?? undefined,
+                timestamp: Date.now(),
+              });
+            } finally {
+              this.manager.releaseInboundCallAdmission?.(callId);
+            }
           }
         }
         return {

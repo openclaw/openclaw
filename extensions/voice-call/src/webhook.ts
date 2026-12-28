@@ -703,8 +703,14 @@ export class VoiceCallWebhookServer {
         const parsed = this.provider.parseWebhookEvent(ctx, {
           verifiedRequestKey: verification.verifiedRequestKey,
         });
-        if (!isReplay && (await this.processParsedEvents(parsed.events))) {
+        const parsedResult = isReplay
+          ? { replayable: false, rejectedCapacity: false }
+          : await this.processParsedEvents(parsed.events);
+        if (parsedResult.replayable) {
           verification.releaseReplay?.();
+        }
+        if (parsedResult.rejectedCapacity && this.provider.name === "twilio") {
+          return buildTwilioResponse('<Reject reason="busy"/>');
         }
 
         return {
@@ -831,33 +837,42 @@ export class VoiceCallWebhookServer {
     );
   }
 
-  private async processParsedEvents(events: NormalizedEvent[]): Promise<boolean> {
+  private async processParsedEvents(
+    events: NormalizedEvent[],
+  ): Promise<{ replayable: boolean; rejectedCapacity: boolean }> {
     let replayable = false;
+    let rejectedCapacity = false;
     for (const event of events) {
-      replayable = (await this.processEventWithAutoResponse(event)) || replayable;
+      const result = await this.processEventWithAutoResponse(event);
+      replayable = result.replayable || replayable;
+      rejectedCapacity = result.rejectedCapacity || rejectedCapacity;
     }
-    return replayable;
+    return { replayable, rejectedCapacity };
   }
 
   private async processEventWithAutoResponse(
     event: NormalizedEvent,
     isCurrent?: () => boolean,
     isPaused?: () => boolean,
-  ): Promise<boolean> {
+  ): Promise<{ replayable: boolean; rejectedCapacity: boolean }> {
     const result = await this.manager.processEvent(event);
     if (result.kind !== "final-speech") {
-      return result.replayable === true;
+      return {
+        replayable: result.replayable === true,
+        rejectedCapacity:
+          (result.kind === "processed" && result.rejectedCapacity === true) || false,
+      };
     }
     if (result.waiterResolved) {
-      return false;
+      return { replayable: false, rejectedCapacity: false };
     }
     if (isCurrent && !isCurrent()) {
       this.logger.info(`Automatic reply discarded ${result.call.callId} stage=transcript`);
-      return false;
+      return { replayable: false, rejectedCapacity: false };
     }
     const callMode = result.call.metadata?.mode;
     if (result.call.direction !== "inbound" && callMode !== "conversation") {
-      return false;
+      return { replayable: false, rejectedCapacity: false };
     }
 
     void this.handleInboundResponse(result.call.callId, result.transcript, isPaused?.()).catch(
@@ -865,7 +880,7 @@ export class VoiceCallWebhookServer {
         this.logger.warn(`Failed to auto-respond: ${String(err)}`);
       },
     );
-    return false;
+    return { replayable: false, rejectedCapacity: false };
   }
 
   private async handleInboundResponse(

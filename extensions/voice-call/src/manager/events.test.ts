@@ -835,7 +835,7 @@ describe("processEvent (functional inbound calls)", () => {
     });
 
     const event = inboundEvent("evt-capacity", "provider-capacity", "+15552222222");
-    expect(await processEvent(ctx, event)).toEqual({ kind: "processed" });
+    expect(await processEvent(ctx, event)).toEqual({ kind: "processed", rejectedCapacity: true });
     expect(ctx.activeCalls.size).toBe(1);
     expect(ctx.activeCalls.has("existing-outbound")).toBe(true);
     expect(hangup).toHaveBeenCalledExactlyOnceWith({
@@ -912,7 +912,7 @@ describe("processEvent (functional inbound calls)", () => {
 
     expect(
       await processEvent(ctx, inboundEvent("evt-retained-capacity", "retained-capacity-provider")),
-    ).toEqual({ kind: "processed" });
+    ).toEqual({ kind: "processed", rejectedCapacity: true });
     expect(ctx.activeCalls.size).toBe(0);
     expect(hangup).toHaveBeenCalledExactlyOnceWith({
       callId: "retained-capacity-provider",

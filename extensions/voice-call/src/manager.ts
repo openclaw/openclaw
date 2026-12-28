@@ -75,6 +75,7 @@ export class CallManager {
   private readonly mutationQueue = new KeyedAsyncQueue();
   private readonly pendingCallAdmissions = new Set<CallId>();
   private readonly registrationOwnedInboundAdmissions = new Set<string>();
+  private readonly pendingRefusalSettlements = new Map<string, Promise<void>>();
   private inboundStreamContinuationProbe?: (providerCallId: string) => boolean;
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
@@ -690,11 +691,12 @@ export class CallManager {
     if (this.getCallByProviderCallId(providerCallId)) {
       return true;
     }
+    if (this.rejectedProviderCallIds.has(providerCallId)) {
+      await this.pendingRefusalSettlements.get(providerCallId);
+      return false;
+    }
     if (this.pendingCallAdmissions.has(providerCallId)) {
       return true;
-    }
-    if (this.rejectedProviderCallIds.has(providerCallId)) {
-      return false;
     }
     const retained = await this.runOperation(() =>
       findCallInStore(this.storePath, providerCallId, this.stateRuntime),
@@ -702,11 +704,12 @@ export class CallManager {
     if (this.getCallByProviderCallId(providerCallId)) {
       return true;
     }
+    if (this.rejectedProviderCallIds.has(providerCallId)) {
+      await this.pendingRefusalSettlements.get(providerCallId);
+      return false;
+    }
     if (this.pendingCallAdmissions.has(providerCallId)) {
       return true;
-    }
-    if (this.rejectedProviderCallIds.has(providerCallId)) {
-      return false;
     }
     if (retained) {
       return false;
@@ -732,15 +735,19 @@ export class CallManager {
     this.inboundStreamContinuationProbe = probe;
   }
 
-  recordInboundCapacityRejection(params: {
+  async recordInboundCapacityRejection(params: {
     providerCallId: string;
     from?: string;
     to?: string;
     timestamp?: number;
   }): Promise<void> {
     const providerCallId = params.providerCallId;
+    const existing = this.pendingRefusalSettlements.get(providerCallId);
+    if (existing) {
+      return await existing;
+    }
     rememberManagerReplayKey(this.rejectedProviderCallIds, providerCallId);
-    return this.runOperation(() =>
+    const settlement = this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () => {
         const retained = await findCallInStore(this.storePath, providerCallId, this.stateRuntime);
         if (retained) {
@@ -772,6 +779,14 @@ export class CallManager {
       this.rejectedProviderCallIds.delete(providerCallId);
       throw error;
     });
+    this.pendingRefusalSettlements.set(providerCallId, settlement);
+    try {
+      await settlement;
+    } finally {
+      if (this.pendingRefusalSettlements.get(providerCallId) === settlement) {
+        this.pendingRefusalSettlements.delete(providerCallId);
+      }
+    }
   }
 
   getActiveCalls(): CallRecord[] {

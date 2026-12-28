@@ -30,7 +30,7 @@ const log = createSubsystemLogger("voice-call/events");
 
 export type ProcessEventResult =
   | { kind: "ignored"; replayable?: true }
-  | { kind: "processed"; replayable?: true }
+  | { kind: "processed"; replayable?: true; rejectedCapacity?: true }
   | {
       kind: "final-speech";
       call: CallRecord;
@@ -282,6 +282,10 @@ async function processEventInQueue(
         ctx.pendingCallAdmissions.delete(pendingAdmissionKey);
       }
       const rejectionReason = policyAdmitted ? "max-concurrent-calls" : "inbound-policy";
+      const rejectionResult: ProcessEventResult =
+        rejectionReason === "max-concurrent-calls"
+          ? { kind: "processed", rejectedCapacity: true }
+          : { kind: "processed" };
       if (!ctx.provider) {
         log.warn(
           `Inbound call rejected (${rejectionReason}) but no provider to hang up (providerCallId: ${pid}, caller=${redactIdentifier(event.from)}); call will time out on provider side.`,
@@ -310,7 +314,7 @@ async function processEventInQueue(
         ctx.stateRuntime,
       );
       if (ctx.isStopping()) {
-        return { kind: "processed" };
+        return rejectionResult;
       }
       rememberManagerReplayKey(ctx.rejectedProviderCallIds, pid);
       rememberManagerReplayKey(ctx.processedEventIds, dedupeKey);
@@ -332,7 +336,7 @@ async function processEventInQueue(
             log.warn(`Failed to reject inbound call ${pid}: ${message}`);
           }),
       );
-      return { kind: "processed" };
+      return rejectionResult;
     }
 
     const callId = crypto.randomUUID();

@@ -457,6 +457,41 @@ describe("RealtimeCallHandler path routing", () => {
     expect(release).toHaveBeenCalledWith("CA-over-cap");
   });
 
+  it("releases the inbound admission when refusal settlement fails", async () => {
+    const recordRejection = vi.fn(async () => {
+      throw new Error("storage down");
+    });
+    const release = vi.fn();
+    const { handler } = makeCallHarness(
+      {},
+      {
+        deps: {
+          manager: {
+            getMaxConcurrentCalls: () => 1,
+            recordInboundCapacityRejection: recordRejection,
+            releaseInboundCallAdmission: release,
+          },
+        },
+      },
+    );
+    for (let index = 0; index < 10; index++) {
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: `CA-cap-${index}`,
+        direction: "inbound",
+      });
+    }
+
+    await expect(
+      handler.buildTwiMLPayload(
+        makeRequest("/voice/webhook", "127.0.0.1:3334"),
+        new URLSearchParams("Direction=inbound"),
+        "CA-over-cap",
+      ),
+    ).rejects.toThrow("storage down");
+    expect(release).toHaveBeenCalledWith("CA-over-cap");
+  });
+
   it("releases a pending inbound admission when its stream credential expires", () => {
     vi.useFakeTimers();
     try {
