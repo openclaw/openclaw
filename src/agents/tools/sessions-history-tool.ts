@@ -151,7 +151,6 @@ const SessionsHistoryOutputSchema = Type.Union([
           { additionalProperties: false },
         ),
       ),
-      learningWindow: Type.Optional(Type.String()),
       sessionLinkRule: Type.Optional(Type.String({ description: SESSION_LINK_RULE_DESCRIPTION })),
       offset: Type.Optional(Type.Number()),
       nextOffset: Type.Optional(Type.Number()),
@@ -891,12 +890,6 @@ export function createSessionsHistoryTool(opts?: {
                   : page.hasMore;
             const payload = {
               sessionKey: displayKey,
-              ...(segment && (oldestTotal || segment.from)
-                ? {
-                    learningWindow:
-                      "Learn from every returned message, including equal timestamps. Finish this segment with its latest message timestamp.",
-                  }
-                : {}),
               ...(view ? { view } : {}),
               messages: sanitized.map((item) => item.message),
               truncated: droppedMessages || contentTruncated,

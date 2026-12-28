@@ -77,7 +77,11 @@ owner's time zone).
    it returns as `pending` need work. A `covered` entry is already learned;
    count zero new writes for it and continue. A later plan cannot cancel earlier work.
 3. **Learn.** Use `sessions_history` only for pending keys from this run's
-   in-scope list. Learn only from messages newer than the corresponding checkpoint.
+   in-scope list. Apply a timestamp cutoff only when the planner returns a
+   completed checkpoint in `previousCursors`. Otherwise learn from every
+   message returned, including messages that share a timestamp. A long chat
+   can return one segment per run. Finish that segment with its latest message
+   timestamp; the reader resumes from the next unread message.
    A checkpoint is a cursor, not a source list: ignore old entries that do not
    match a listed key, including entries for other agents. Leave those entries
    and existing claims unchanged for the owner to review.
