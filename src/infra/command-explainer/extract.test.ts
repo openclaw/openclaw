@@ -191,6 +191,8 @@ describe("command explainer tree-sitter runtime", () => {
       String.raw`printf \u03bb\U0001F980`,
     ],
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
+    ["sh -c '[ ]'", ["[", "]"], "[ ]"],
+    ["sh -c '[ ok ]'", ["[", "ok", "]"], "[ ok ]"],
     ['sh -c true""', ["true"], "true"],
     ["sh -c \"true\"''", ["true"], "true"],
     ["sh -c 'printf'' %s ok'", ["printf", "%s", "ok"], "printf'' %s ok"],

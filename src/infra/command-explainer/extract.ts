@@ -1309,6 +1309,8 @@ function visitNode(
       });
     } else if (parsed) {
       const commandId = `command-${output.commands.length}`;
+      const executableNode =
+        node.type === "test_command" && node.firstChild?.type === "[" ? node.firstChild : nameNode;
       const step: RecordedCommandStep = {
         id: commandId,
         context,
@@ -1316,10 +1318,9 @@ function visitNode(
         argv: parsed.argv,
         text: node.text,
         span,
-        executableSpan:
-          nameNode !== null
-            ? spanFromNode(nameNode, state.spanBase)
-            : (parsed.arguments[0]?.span ?? span),
+        executableSpan: executableNode
+          ? spanFromNode(executableNode, state.spanBase)
+          : (parsed.arguments[0]?.span ?? span),
       };
       if (node.parent?.type === "pipeline" && node.previousNamedSibling) {
         step.pipeInput = true;
