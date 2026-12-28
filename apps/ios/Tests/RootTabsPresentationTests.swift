@@ -1,10 +1,10 @@
-import OpenClawChatUI
 import OpenClawKit
 import OpenClawProtocol
 import SwiftUI
 import Testing
 import UIKit
 @testable import OpenClaw
+@testable import OpenClawChatUI
 
 @MainActor
 struct RootTabsPresentationTests {
@@ -79,6 +79,70 @@ struct RootTabsPresentationTests {
         #expect(RootSidebar.gatewayName(serverName: "  ", remoteAddress: " gateway.example ") == "gateway.example")
         #expect(RootSidebar.gatewayName(serverName: "Gateway", remoteAddress: "fallback") == "Gateway")
         #expect(RootSidebar.gatewayName(serverName: nil, remoteAddress: "\n") == "Connection")
+    }
+
+    @Test(arguments: [false, true])
+    func `slash new waits for an allowed draft and preserves subsequent edits`(editAfterSend: Bool) async throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = []
+        let source = "agent:alpha:shared"
+        app.openChat(sessionKey: source)
+        app.chatPresentation.sync(appModel: app, restoring: [])
+        let chat = try #require(app.chatPresentation.viewModel)
+        defer { chat.detachTransport() }
+        chat.input = "/new"
+        await chat.send()?.value
+
+        #expect(chat.sessionKey == source)
+        #expect(chat.input == "/new")
+        #expect(app.toasts.current?.toast.text == "No agents available. Check the sidebar and try again.")
+        #expect(!chat.recallPreviousInput(caretOnFirstLine: true))
+
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        let retry = chat.send()
+        if editAfterSend { chat.input = "Keep this" }
+        await retry?.value
+        #expect(chat.isNewChatDraft)
+        #expect(OpenClawChatSessionKey.agentID(from: app.chatSessionKey) == "bravo")
+        #expect(chat.input.isEmpty)
+
+        chat.switchSession(to: source)
+        #expect(chat.input == (editAfterSend ? "Keep this" : ""))
+        #expect(chat.recallPreviousInput(caretOnFirstLine: true))
+        #expect(chat.input == "/new")
+    }
+
+    @Test func `an excerpt from a shared chat follows the focused draft to the allowed agent`() throws {
+        let app = NodeAppModel()
+        app.enterScreenshotFixtureMode()
+        let gatewayID = "excerpt-" + UUID().uuidString
+        app.connectedGatewayID = gatewayID
+        app.activeGatewayConnectConfig = try GatewayConnectConfig(
+            url: #require(URL(string: "ws://excerpt.invalid")),
+            stableID: gatewayID,
+            token: "synthetic",
+            nodeOptions: GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions)
+        let owner = app.chatPresentation
+        defer {
+            owner.viewModel?.detachTransport()
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayID, sessionKey: nil)
+        }
+        app.gatewayDefaultAgentId = "alpha"
+        app.gatewayAgents = [AgentSummary(id: "bravo")]
+        app.openChat(sessionKey: "agent:alpha:shared")
+        owner.sync(appModel: app, restoring: [])
+        let shared = try #require(owner.viewModel)
+        let excerpt = OpenClawChatReplyTarget(messageID: UUID(), excerpt: "Chosen words", senderLabel: "Writer")
+        try #require(shared.startNewChatDraft(focusComposer: true))
+        shared.replyTarget = excerpt
+        owner.sync(appModel: app)
+        let draft = try #require(owner.viewModel)
+        #expect(OpenClawChatSessionKey.agentID(from: draft.sessionKey) == "bravo")
+        #expect(draft.newChatDraft?.requestsComposerFocus == true)
+        #expect(draft.replyTarget == excerpt)
+        #expect(app.allowsChatSubmission(in: draft))
     }
 
     @Test func `new chat request is consumed once by the active chat owner`() {

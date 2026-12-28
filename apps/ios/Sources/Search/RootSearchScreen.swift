@@ -6,7 +6,7 @@ import SwiftUI
 struct RootSearchScreen: View {
     @Environment(NodeAppModel.self) private var appModel
     let sidebarModel: RootSidebarModel
-    let open: (RootSearchTarget) -> Void
+    let open: (RootSearchTarget) -> Bool
     let close: () -> Void
 
     @State private var model = RootSearchModel()
@@ -453,8 +453,7 @@ struct RootSearchScreen: View {
         @ViewBuilder label: () -> some View) -> some View
     {
         Button {
-            self.isFieldFocused = false
-            self.open(target)
+            if self.open(target) { self.isFieldFocused = false }
         } label: {
             label()
         }

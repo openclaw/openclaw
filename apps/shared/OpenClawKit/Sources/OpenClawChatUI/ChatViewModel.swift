@@ -56,6 +56,9 @@ public final class OpenClawChatViewModel {
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var openNewChat: (@MainActor () -> Void)?
+    /// Hosts with a local draft can settle the switch synchronously instead of posting a navigation request.
+    public var openNewChatDraft: (@MainActor (_ focusComposer: Bool) -> Bool)?
+    @ObservationIgnored var newChatCommandRevision: UInt64?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -961,9 +964,15 @@ public final class OpenClawChatViewModel {
     }
 
     @discardableResult
+    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+        if agentID == nil, let openNewChatDraft { return openNewChatDraft(focusComposer) }
+        return self.startNewChatDraft(agentID: agentID, fallbackAgentID: nil, focusComposer: focusComposer)
+    }
+
+    @discardableResult
     public func startNewChatDraft(
         agentID: String? = nil,
-        fallbackAgentID: String? = nil,
+        fallbackAgentID: String?,
         focusComposer: Bool = false) -> Bool
     {
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
@@ -1556,6 +1565,7 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
+        self.consumeNewChatCommandIfAccepted(newChat?.draft)
         self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, newChat: newChat)
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)

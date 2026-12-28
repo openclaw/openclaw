@@ -96,6 +96,26 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
+    @discardableResult
+    static func startNewChat(
+        in chat: OpenClawChatViewModel?,
+        appModel: NodeAppModel?,
+        focusComposer: Bool = false) -> Bool
+    {
+        guard let appModel else { return false }
+        if let chat, appModel.startNewChatDraft(
+            in: chat,
+            focusComposer: focusComposer || UIDevice.current.userInterfaceIdiom == .phone)
+        {
+            return true
+        }
+        let message = appModel.canStartNewChat
+            ? String(localized: "Couldn’t start a new chat. Try again.")
+            : String(localized: "No agents available. Check the sidebar and try again.")
+        appModel.toasts.post(.failure(message))
+        return false
+    }
+
     func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
@@ -199,7 +219,9 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
-        viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
+        viewModel.openNewChatDraft = { [weak appModel, weak viewModel] focusComposer in
+            Self.startNewChat(in: viewModel, appModel: appModel, focusComposer: focusComposer)
+        }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)
         self.hydratedComposerModel = previousComposer?.handOffComposerDraft(to: viewModel)

@@ -2108,7 +2108,7 @@ extension OpenClawChatView {
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
-            if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
+            if destination == .newChat, !self.viewModel.startNewChatDraft(focusComposer: true) { return }
             self.selectedText = nil
             self.viewModel.replyTarget = target
             self.focusAfterTextSelection = true
