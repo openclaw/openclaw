@@ -15,6 +15,7 @@ import {
 } from "../../../../packages/ai/src/provider-types.js";
 import type { Context, ImageContent, TextContent } from "../../../llm/types.js";
 import { DEFAULT_MEDIA_TOTAL_TIMEOUT_MS } from "../../../media/fetch.js";
+import { readImageMetadataFromHeader } from "../../../media/image-header-metadata.js";
 import { parseInboundMediaUri } from "../../../media/inbound-media-uri.js";
 import {
   applyRunHydrationSuppression,
@@ -49,6 +50,7 @@ import {
   resolveSandboxedBridgeMediaPath,
 } from "../../sandbox-media-paths.js";
 import type { SandboxFsBridge } from "../../sandbox/fs-bridge.js";
+import { getSandboxStart } from "../../sandbox/starting-context.js";
 import {
   type ImageOmissionReason,
   MAX_IMAGE_INPUT_BYTES,
@@ -237,6 +239,9 @@ async function loadMediaFromRef(
       )?.prepareTurnAttachments,
     );
   const sandbox = gatewayAttachment ? undefined : options.sandbox;
+  if (sandbox) {
+    await getSandboxStart(sandbox.bridge)?.(options.signal);
+  }
   try {
     let targetPath = ref.resolved;
 
@@ -325,6 +330,7 @@ export async function detectAndLoadPromptImages(
     media?: readonly MediaFact[];
     existingImages?: ImageContent[];
     previouslyIncluded?: (image: ImageContent, part: number | null) => boolean;
+    onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void;
     existingImageFactIndexes?: readonly ImageFactIndex[];
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
@@ -489,33 +495,52 @@ export async function detectAndLoadPromptImages(
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
-    const heicSource = ref && isHeic(media[ref.factIndex]?.contentType);
-    let derivative =
-      managedId && !heicSource
-        ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
-        : undefined;
-    if (!derivative && managedId && convertHeic) {
-      derivative = await readInboundImageDerivative(managedId, heicVariant).catch(() => undefined);
-    }
     const existing = takeExisting(slot.factIndex, slot.kind === "inline");
+    const resized = managedId
+      ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
+      : undefined;
+    const heicSource = ref && isHeic(media[ref.factIndex]?.contentType);
+    const derivative =
+      resized ??
+      (managedId && (convertHeic || heicSource)
+        ? await readInboundImageDerivative(managedId, heicVariant).catch(() => undefined)
+        : undefined);
+    let original: ImageContent | null | undefined;
     if (derivative && ref) {
       const image: ImageContent = {
         type: "image",
         data: derivative.toString("base64"),
         mimeType: "image/jpeg",
       };
-      // Another session may have cached a conversion after this one sent the original.
       if (!params.previouslyIncluded || params.previouslyIncluded(image, ref.factIndex)) {
-        promptImages.push({ image, factIndex: ref.factIndex, derivative: true });
-        counts.loadedCount++;
-        continue;
+        if (!resized && (!convertHeic || (params.onHeicConversion && !params.previouslyIncluded))) {
+          original = existing?.image ?? (await loadRef(ref, true));
+          if (original && isHeic(original.mimeType)) {
+            params.onHeicConversion?.(original, image);
+          }
+        }
+        const buffer = original && !convertHeic ? Buffer.from(original.data, "base64") : undefined;
+        const header = buffer && readImageMetadataFromHeader(buffer);
+        const requiresResize =
+          buffer &&
+          header &&
+          (buffer.byteLength > (params.maxBytes ?? DEFAULT_IMAGE_MAX_BYTES) ||
+            Math.max(header.width, header.height) >
+              (params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX));
+        if (resized || convertHeic || requiresResize) {
+          promptImages.push({ image, factIndex: ref.factIndex, derivative: true });
+          if (!original || existing) {
+            counts.loadedCount++;
+          }
+          continue;
+        }
       }
     }
     if (existing) {
       promptImages.push(existing);
       continue;
     }
-    const image = ref?.hydrate ? await loadRef(ref, true) : null;
+    const image = original === undefined && ref?.hydrate ? await loadRef(ref, true) : original;
     if ((ref?.hydrate || slot.kind === "inline") && !image) {
       counts.failedMediaCount++;
       failedMediaReasons.add("no image available from source");
@@ -550,18 +575,19 @@ export async function detectAndLoadPromptImages(
     }
     const result = await sanitizeImageBlocks([entry.image], "prompt:images", {
       ...(entry.factIndex === null ? imageSanitization : structuredImageSanitization),
-      convertHeic: convertHeic && !params.previouslyIncluded?.(entry.image, entry.factIndex),
+      convertHeic,
     });
     const image = result.images[0];
     if (image) {
-      sanitized.push({
-        image: { type: "image", data: image.data, mimeType: image.mimeType },
-        factIndex: entry.factIndex,
-      });
+      const output: ImageContent = { type: "image", data: image.data, mimeType: image.mimeType };
+      sanitized.push({ image: output, factIndex: entry.factIndex });
+      if (isHeic(entry.image.mimeType) && output.mimeType === "image/jpeg") {
+        params.onHeicConversion?.(entry.image, output);
+      }
       if (entry.managedId && image.mimeType === "image/jpeg" && image.data !== entry.image.data) {
         await writeInboundImageDerivative(
           entry.managedId,
-          isHeic(entry.image.mimeType) ? heicVariant : derivativeVariant,
+          convertHeic && isHeic(entry.image.mimeType) ? heicVariant : derivativeVariant,
           Buffer.from(image.data, "base64"),
         ).catch((error: unknown) => {
           log.warn(`Native image: could not store a resized copy: ${String(error)}`);
@@ -611,8 +637,12 @@ type PromptMediaOptions = {
   imageSessionKey?: string;
 };
 
-export function buildPromptImageFailureNotice(count: number): string {
-  return `System note: ${count} image attachment${count === 1 ? "" : "s"} could not be loaded; their image contents are unavailable. Tell the user and ask them to resend ${count === 1 ? "the image" : "the images"}; do not claim inspection.`;
+export function buildPromptImageFailureNotice(
+  count: number,
+  reasons?: PromptImageFailureReason[],
+): string {
+  const format = reasons?.includes("incomplete HEIC image") ? " as JPEG or PNG" : "";
+  return `System note: ${count} image attachment${count === 1 ? "" : "s"} could not be loaded; their image contents are unavailable. Tell the user and ask them to resend ${count === 1 ? "the image" : "the images"}${format}; do not claim inspection.`;
 }
 
 const VIDEO_OMISSION = {
@@ -774,29 +804,27 @@ async function materializePromptMediaMessages(
       media: readonly MediaFact[],
       inlineImages: ImageContent[],
       previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
+      onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void,
     ) =>
-      detectAndLoadPromptImages({
-        ...options,
-        prompt: "",
-        media,
-        existingImages: inlineImages,
-        previouslyIncluded,
-        existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
-        mediaImageLayout,
-      });
+      detectAndLoadPromptImages(
+        {
+          ...options,
+          prompt: "",
+          media,
+          existingImages: inlineImages,
+          previouslyIncluded,
+          onHeicConversion,
+          existingImageFactIndexes: readPersistedImageBlockFactIndexes(message),
+          mediaImageLayout,
+        },
+        options.signal,
+      );
     const result = !options.model.input?.includes("image")
       ? { images: [], imageFactIndexes: [], failedMediaCount: 0 }
       : options.imageSessionKey &&
           (existingImages.length > 0 || resolvedMedia.some(isImageMediaFact))
         ? await resolvePromptImageDecisions({
             sessionKey: options.imageSessionKey,
-            responsesHeic:
-              usesResponsesImages(options.model.api) &&
-              (existingImages.some((image) => isHeic(image.mimeType)) ||
-                resolvedMedia.some(
-                  (fact) =>
-                    isHeic(fact.contentType) || /\.hei[cf]$/i.test(fact.path ?? fact.url ?? ""),
-                )),
             message,
             messageIndex: index,
             media: resolvedMedia,
@@ -864,17 +892,12 @@ async function materializePromptMediaMessages(
       if (index === activeUserIndex) {
         options.onCurrentTurnImageFailure?.(result.failedMediaCount);
       }
-      if (
-        !projectedContent.some(
-          (block) =>
-            block.type === "text" &&
-            block.text === buildPromptImageFailureNotice(result.failedMediaCount),
-        )
-      ) {
-        projectedContent.push({
-          type: "text",
-          text: buildPromptImageFailureNotice(result.failedMediaCount),
-        });
+      const notice = buildPromptImageFailureNotice(
+        result.failedMediaCount,
+        result.failedMediaReasons,
+      );
+      if (!projectedContent.some((block) => block.type === "text" && block.text === notice)) {
+        projectedContent.push({ type: "text", text: notice });
       }
     }
     hydrated ??= messages.slice();

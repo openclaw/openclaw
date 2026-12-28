@@ -1,3 +1,4 @@
+import { parseIpAddressOrCidr } from "@openclaw/net-policy/ip";
 import { z } from "zod";
 import { LoggingLevelSchema } from "./zod-schema.root-support.js";
 
@@ -31,6 +32,16 @@ export const DiagnosticsConfigSchema = z
         flushIntervalMs: z.number().int().nonnegative().optional(),
         captureContent: z.boolean().optional(),
         controlUi: z.boolean().optional(),
+        httpTraceparentProxies: z
+          .array(
+            z
+              .string()
+              .refine(
+                (peer) => parseIpAddressOrCidr(peer) !== undefined,
+                "Expected a proxy IP address or CIDR",
+              ),
+          )
+          .optional(),
         postgresTraceComment: z.boolean().optional(),
       })
       .optional(),

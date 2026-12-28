@@ -216,7 +216,7 @@ it("sends delivery notices through normal outbound without invoking plugin actio
     const runtime = createRuntime({ context });
 
     try {
-      const idempotencyKey = "main-session-restart-recovery:run-1:failed-notice";
+      const idempotencyKey = "main-session-restart-recovery:run-1:failed-notice" as const;
       const target = {
         to: "+15551234567",
         accountId: "work",
@@ -254,7 +254,7 @@ it("sends delivery notices through normal outbound without invoking plugin actio
 
       const guardedDurableNotice = {
         ...notice,
-        idempotencyKey: "main-session-restart-recovery:subagent:run-3:resumed-notice",
+        idempotencyKey: "main-session-restart-recovery:subagent:run-3:resumed-notice" as const,
         isCurrent: () => true,
       };
       await runtime.lifecycle.sendNotice(guardedDurableNotice);

@@ -2,17 +2,21 @@ import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
 import { isImageMediaFact, type MediaFact } from "../../../media/media-facts.js";
 import type { AgentRunSessionTarget } from "../../run-session-target.types.js";
+import type { ImageOmissionReason } from "../../tool-images.js";
 
 type ImageResolution = {
   images: ImageContent[];
   imageFactIndexes: (number | null)[];
   failedMediaCount: number;
+  failedMediaReasons?: (ImageOmissionReason | "no image available from source")[];
 };
 type ImageDecision = {
   media: Map<number, MediaFact>;
   hashes: Map<number | null, Set<string>>;
+  converted: Set<string>;
   includedCount: number;
   failedMediaCount: number;
+  failedMediaReasons?: ImageResolution["failedMediaReasons"];
 };
 
 const MAX_IMAGE_DECISION_SESSIONS = 1_000;
@@ -38,7 +42,6 @@ function imageHash(image: ImageContent): string {
 
 export async function resolvePromptImageDecisions(params: {
   sessionKey: string;
-  responsesHeic?: boolean;
   message: UserMessage;
   messageIndex: number;
   media: readonly MediaFact[];
@@ -47,10 +50,10 @@ export async function resolvePromptImageDecisions(params: {
     media: readonly MediaFact[],
     existingImages: ImageContent[],
     previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
+    onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void,
   ) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
   const key = JSON.stringify([
-    params.responsesHeic === true,
     Reflect.get(params.message, "idempotencyKey") ?? [
       params.message.timestamp ?? params.messageIndex,
       params.media.map((fact) => fact.url ?? fact.path ?? null),
@@ -66,6 +69,7 @@ export async function resolvePromptImageDecisions(params: {
     }
   }
   const previous = decisions.get(key);
+  const sources = new Map<ImageContent, string>();
   const result = await params.load(
     previous
       ? params.media.map((fact, index) =>
@@ -82,13 +86,20 @@ export async function resolvePromptImageDecisions(params: {
     previous
       ? (image, part) => previous.hashes.get(part)?.has(imageHash(image)) === true
       : undefined,
+    (source, jpeg) => sources.set(jpeg, imageHash(source)),
   );
   if (!previous) {
     const hashes = new Map<number | null, Set<string>>();
+    const converted = new Set<string>();
     result.images.forEach((image, index) => {
       const part = result.imageFactIndexes[index] ?? null;
       const values = hashes.get(part) ?? new Set<string>();
       values.add(imageHash(image));
+      const source = sources.get(image);
+      if (source) {
+        values.add(source);
+        converted.add(`${part}:${source}`);
+      }
       hashes.set(part, values);
     });
     const media = new Map(
@@ -99,8 +110,10 @@ export async function resolvePromptImageDecisions(params: {
     decisions.set(key, {
       media,
       hashes,
+      converted,
       includedCount: result.images.length,
       failedMediaCount: result.failedMediaCount,
+      failedMediaReasons: result.failedMediaReasons,
     });
     return result;
   }
@@ -108,7 +121,14 @@ export async function resolvePromptImageDecisions(params: {
   const imageFactIndexes: (number | null)[] = [];
   result.images.forEach((image, index) => {
     const part = result.imageFactIndexes[index] ?? null;
-    if (previous.hashes.get(part)?.has(imageHash(image))) {
+    const allowed = previous.hashes.get(part);
+    const hash = imageHash(image);
+    const source = sources.get(image);
+    if (source && allowed?.has(source) && !previous.converted.has(`${part}:${source}`)) {
+      allowed.add(hash);
+      previous.converted.add(`${part}:${source}`);
+    }
+    if (allowed?.has(hash)) {
       images.push(image);
       imageFactIndexes.push(part);
     }
@@ -122,6 +142,7 @@ export async function resolvePromptImageDecisions(params: {
   return {
     images,
     imageFactIndexes,
+    failedMediaReasons: previous.failedMediaReasons ?? result.failedMediaReasons,
     failedMediaCount:
       previous.failedMediaCount + Math.max(0, previous.includedCount - images.length),
   };

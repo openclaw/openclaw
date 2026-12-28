@@ -22,8 +22,7 @@ export const MATRIX_QA_KEYS_SIGNATURES_UPLOAD_ENDPOINT =
   "/_matrix/client/v3/keys/signatures/upload";
 export const MATRIX_QA_SYNC_ENDPOINT = "/_matrix/client/v3/sync";
 export const MATRIX_QA_SYNC_STATE_AFTER_FAULT_RULE_ID = "sync-state-after-missing-encryption";
-export const MATRIX_QA_SYNC_STATE_AFTER_KEY = "org.matrix.msc4222.state_after";
-export const MATRIX_QA_SYNC_STATE_AFTER_PARAM = "org.matrix.msc4222.use_state_after";
+export const MATRIX_QA_SYNC_STATE_AFTER_PARAM = "use_state_after";
 
 type MatrixQaE2eeBootstrapResult = Awaited<ReturnType<typeof runMatrixQaE2eeBootstrap>>;
 

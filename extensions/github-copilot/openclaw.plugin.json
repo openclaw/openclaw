@@ -309,6 +309,7 @@
       "github-copilot": "refreshable"
     }
   },
+  "providerUsageProfileTypes": { "github-copilot": ["oauth", "token"] },
   "contracts": {
     "embeddingProviders": ["github-copilot"],
     "usageProviders": ["github-copilot"]

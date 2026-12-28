@@ -113,6 +113,9 @@ export function clearGeneratedMediaTaskActivity(runId: string): void {
     phase: "end",
     status: delivered ? "completed" : "failed",
   });
+  if (live.runs.size === 0) {
+    live.draft.fail?.();
+  }
 }
 
 export function adoptMediaGenerationProgressDraft(

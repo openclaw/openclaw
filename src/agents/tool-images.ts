@@ -21,6 +21,7 @@ type ImageContentBlock = Extract<ToolContentBlock, { type: "image" }>;
 export type ImageOmissionReason =
   | "invalid image payload"
   | "image size limit exceeded"
+  | "incomplete HEIC image"
   | "image processing failed";
 
 type ToolImageSanitizationOptions = ImageSanitizationLimits & {
@@ -249,7 +250,11 @@ export async function sanitizeContentBlocksImages(
           // Decode at the source size first, then resize only that verified frame.
           let decoded: Buffer;
           try {
-            decoded = await imageOps.convertHeicToJpeg(buf);
+            const needsLargeSource =
+              meta !== null && meta.width > imageOps.MAX_IMAGE_INPUT_PIXELS / meta.height;
+            decoded = needsLargeSource
+              ? await imageOps.convertHeicToJpeg(buf, { forDownscale: true })
+              : await imageOps.convertHeicToJpeg(buf);
           } catch (err) {
             if (
               requiresJpeg &&
@@ -268,6 +273,7 @@ export async function sanitizeContentBlocksImages(
           }
           const frame = readImageMetadataFromHeader(decoded);
           if (!meta || !frame || frame.width !== meta.width || frame.height !== meta.height) {
+            failureReason = "incomplete HEIC image";
             throw new Error("Incomplete HEIC conversion");
           }
           if (

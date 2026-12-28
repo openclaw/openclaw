@@ -40,12 +40,41 @@ it("copies small files through owned descriptors with the same bytes, identity a
     capturedIdentity: pluginSourceStatIdentity(fs.lstatSync(target, { bigint: true })),
   });
   expect(fs.statSync(target).ino).not.toBe(fs.statSync(source).ino);
+  expect(fs.statSync(source, { bigint: true }).mtimeNs).toBe(admitted.mtimeNs);
+  if (process.platform === "linux") {
+    const stat = fs.statSync(target, { bigint: true });
+    expect(stat.mtimeNs).toBeLessThan(stat.ctimeNs);
+  }
   if (process.platform !== "win32") {
     expect(fs.statSync(target).mode & 0o777).toBe(0o700);
   }
   fs.writeFileSync(source, "edited");
   expect(fs.readFileSync(target)).toEqual(bytes);
 });
+
+it.runIf(process.platform === "linux")(
+  "withholds the receipt shortcut when the filesystem cannot distinguish same-tick writes",
+  () => {
+    const { target, copy } = fixture();
+    const read = fs.fstatSync;
+    // Model a filesystem where write and chmod land in the same clock tick.
+    vi.spyOn(fs, "fstatSync").mockImplementation((fd, options) => {
+      const stat = read(fd, options);
+      if ("mtimeNs" in stat) {
+        stat.mtimeNs = stat.ctimeNs;
+      }
+      return stat;
+    });
+    const timestamps = vi.spyOn(fs, "futimesSync").mockImplementation(() => {
+      throw Object.assign(new Error("timestamps unavailable"), { code: "EPERM" });
+    });
+    const content = copy()!;
+    expect(content.contentHash).toBe(createHash("sha256").update("captured").digest("hex"));
+    expect(fs.readFileSync(target, "utf8")).toBe("captured");
+    expect(timestamps).toHaveBeenCalledOnce();
+    expect(content.capturedIdentity).toBeUndefined();
+  },
+);
 
 it.each(["capture", "receipt"])(
   "closes native batch descriptors without Node warnings during %s",

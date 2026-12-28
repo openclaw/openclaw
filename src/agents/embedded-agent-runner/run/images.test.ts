@@ -18,6 +18,7 @@ import {
   attachRuntimePromptMediaFacts,
   readRuntimePromptMediaFacts,
 } from "../../../media/media-facts.js";
+import { writeInboundImageDerivative } from "../../../media/store.image-derivatives.js";
 import {
   buildPersistedUserTurnMessage,
   mergePreparedUserTurnMessageForRuntime,
@@ -892,43 +893,119 @@ describe("persisted image replay", () => {
   beforeEach(() => {
     workspaceDir = tempDirs.make("openclaw-replay-");
   });
-  it("retains a stable image on each route when switching between HEIC and Responses", async () => {
-    const jpeg = await imageOps.resizeToJpeg({
-      buffer: createSolidPngBuffer(160, 96, { r: 10, g: 20, b: 30 }),
-      maxSide: 160,
-      quality: 90,
-    });
-    vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(jpeg);
-    vi.spyOn(imageOps, "resizeToJpeg").mockResolvedValue(jpeg);
+  it.each(["inline", "managed"])(
+    "keeps %s HEIC through the provider handoff without reviving omitted siblings",
+    async (kind) => {
+      const jpeg = await imageOps.resizeToJpeg({
+        buffer: createSolidPngBuffer(160, 96, { r: 10, g: 20, b: 30 }),
+        maxSide: 160,
+        quality: 90,
+      });
+      vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(jpeg);
+      vi.spyOn(imageOps, "resizeToJpeg").mockResolvedValue(jpeg);
+      const data = await fs.readFile(
+        new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+        "base64",
+      );
+      const block = { ...image(data), mimeType: "image/heic" };
+      setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+      const id = "switch.heic";
+      await writeImage(
+        path.join(workspaceDir, "media", "inbound"),
+        id,
+        Buffer.from(data, "base64"),
+      );
+      const session = { ...options(), imageSessionKey: workspaceDir };
+      const responses = "openai-chatgpt-responses";
+      for (const first of [responses, "google-generative-ai"]) {
+        const key = workspaceDir + first;
+        const late = path.join(workspaceDir, first + ".png");
+        const message = persistedMessage(kind === "inline" ? [block] : [], [
+          kind === "inline"
+            ? { kind: "image" }
+            : { url: "media://inbound/" + id, contentType: "image/heic" },
+          ...mediaAt(late),
+        ]);
+        const send = async (api: string, imageSessionKey: string) => {
+          const hydrated = await hydratePromptMediaMessages([structuredClone(message)], {
+            ...session,
+            imageSessionKey,
+            model: { ...session.model, api },
+          });
+          const request = await materializeProviderContext({
+            ...session,
+            imageSessionKey,
+            modelApi: api,
+            context: { messages: convertToLlm(hydrated) },
+          });
+          const content = request.messages[0]?.content;
+          return Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
+        };
+        const initial = await send(first, key);
+        await writeImage(workspaceDir, first + ".png");
+        expect(await send("google-generative-ai", key)).toEqual([block]);
+        expect(await send(responses, key)).toEqual([
+          {
+            type: "image",
+            mimeType: "image/jpeg",
+            data: jpeg.toString("base64"),
+          },
+        ]);
+        expect(await send(first, key)).toEqual(initial);
+      }
+    },
+  );
+  it("asks for JPEG or PNG when only a HEIC tile was decoded", async () => {
     const data = await fs.readFile(
       new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
       "base64",
     );
-    const block = { ...image(data), mimeType: "image/heic" };
-    const message = persistedMessage([block], [{ kind: "image" }]);
-    const session = { ...options(), imageSessionKey: workspaceDir };
-    const send = async (api: string, imageSessionKey: string) =>
-      contentOf(
-        (
-          await hydratePromptMediaMessages([structuredClone(message)], {
-            ...session,
-            imageSessionKey,
-            model: { ...session.model, api },
-          })
-        )[0],
-      );
-    const responses = "openai-chatgpt-responses";
-    for (const first of [responses, "google-generative-ai"]) {
-      const key = workspaceDir + first;
-      const initial = await send(first, key);
-      expect(await send("google-generative-ai", key)).toContainEqual(block);
-      expect(await send(responses, key)).toContainEqual({
-        type: "image",
-        mimeType: "image/jpeg",
-        data: jpeg.toString("base64"),
-      });
-      expect(await send(first, key)).toEqual(initial);
-    }
+    const tile = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+    vi.spyOn(imageOps, "convertHeicToJpeg").mockResolvedValue(tile);
+    const message = persistedMessage(
+      [{ ...image(data), mimeType: "image/heic" }],
+      [{ kind: "image" }],
+    );
+    const session = {
+      ...options(),
+      maxDimensionPx: 511,
+      imageSessionKey: workspaceDir,
+      model: { input: ["text", "image"], api: "openai-responses" },
+    };
+    const hydrated = await hydratePromptMediaMessages([message], session);
+    const request = await materializeProviderContext({
+      ...session,
+      modelApi: session.model.api,
+      context: { messages: convertToLlm(hydrated) },
+    });
+    expect(request.messages[0]?.content).toEqual([
+      { type: "text", text: expect.stringContaining("JPEG or PNG") },
+    ]);
+  });
+  it("reuses a managed resized HEIC on a native route with no decoder", async () => {
+    setTestEnvValue("OPENCLAW_STATE_DIR", workspaceDir);
+    const id = "cached.heic";
+    const data = await fs.readFile(
+      new URL("../../../gateway/fixtures/thumbnail-still.heic", import.meta.url),
+    );
+    const jpeg = await imageOps.resizeToJpeg({ buffer: png(), maxSide: 1, quality: 90 });
+    await writeImage(path.join(workspaceDir, "media", "inbound"), id, data);
+    await writeInboundImageDerivative(id, "80x5242880", jpeg);
+    const decode = vi
+      .spyOn(imageOps, "convertHeicToJpeg")
+      .mockRejectedValue(new Error("no decoder"));
+    const message = persistedMessage(
+      [],
+      [{ url: "media://inbound/" + id, contentType: "image/heic" }],
+    );
+    const [result] = await hydratePromptMediaMessages([message], {
+      ...options(),
+      maxDimensionPx: 80,
+    });
+    expect(contentOf(result)).toEqual([
+      { type: "image", data: jpeg.toString("base64"), mimeType: "image/jpeg" },
+    ]);
+    expect(decode).not.toHaveBeenCalled();
   });
   it("keeps omitted images omitted and resized inline images included on later requests", async () => {
     const imagePath = path.join(workspaceDir, "late.png");
