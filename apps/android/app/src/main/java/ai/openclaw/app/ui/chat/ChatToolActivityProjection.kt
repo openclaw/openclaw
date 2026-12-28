@@ -139,9 +139,9 @@ internal fun PreparedChatHistory.projectToolActivity(
     val single = matches.singleOrNull()
     val scope =
       when {
+        recorded == "root" && qualifiedKey != null && single?.savedResult != null && single.key == qualifiedKey -> recorded
         original == toolScope || original in anchors || durable.any { it.toolScope == original } -> original
         original == "root" && rootAnchor != null && qualifiedKey != null -> original
-        recorded == "root" && qualifiedKey != null && single?.savedResult != null && single.key == qualifiedKey -> recorded
         else -> return@forEach
       }
     val key = single?.identity ?: call.presentationKey()

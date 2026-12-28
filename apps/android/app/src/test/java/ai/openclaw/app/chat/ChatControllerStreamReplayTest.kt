@@ -1216,6 +1216,49 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun advertisedObserverKeepsSavedResultAboveUnrelatedSend() = assertObservedReceiptPosition(staged = false)
+
+  @Test
+  fun stagedObserverKeepsSavedResultAboveUnrelatedSend() = assertObservedReceiptPosition(staged = true)
+
+  private fun assertObservedReceiptPosition(staged: Boolean) =
+    runTest {
+      withPendingRunReplay {
+        fun advertise() {
+          controller.handleGatewayEvent("sessions.changed", """{"session":{"key":"${owner.sessionKey}","agentId":"main","activeRunIds":["remote"],"hasActiveRun":true}}""")
+        }
+        if (!staged) advertise()
+        gateway.respond("chat.send") {
+          controller.handleGatewayEvent(
+            "session.tool",
+            """{"sessionKey":"${owner.sessionKey}","runId":"remote","stream":"tool","data":{"name":"exec","toolCallId":"call","phase":"start","args":{"command":"check report"}}}""",
+          )
+          if (staged) advertise()
+          sendAck("next", "started")
+        }
+        assertTrue(send("next"))
+        val followup = controller.messages.value.single()
+        assertEquals("next", followup.runId)
+        terminal("remote", "lifecycle-end")
+        val visible = controller.selectedActiveRunPresentation.value
+        val receipt = ChatMessageContent(type = "toolResult", toolActivity = ChatToolActivity("call", "exec", null, "report missing", true))
+        val saved = ChatMessage("saved", "toolresult", listOf(receipt), 3, runId = "remote")
+        val rows =
+          prepareChatHistory(listOf(saved, followup), owner.sessionKey, owner.sessionKey)
+            .buildTimeline(visible.count, visible.tools?.calls.orEmpty(), null)
+            .items
+        val group = rows.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+        val question = rows.filterIsInstance<ChatTimelineItem.Message>().single()
+        val command = group.tools.single().activity
+        assertEquals("check report", completedCommandText(command))
+        assertEquals("report missing", command.result)
+        assertEquals("Failed", completedToolResultPresentation(command).outcome)
+        assertEquals("root", group.toolScope)
+        assertTrue(rows.indexOf(group) > rows.indexOf(question))
+      }
+    }
+
+  @Test
   fun attachedResultBeforeAnyPromptStaysAboveTheFirstUnrelatedSend() = assertFirstUnrelatedSend(finished = false)
 
   @Test
