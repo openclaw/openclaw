@@ -467,14 +467,16 @@ export function createEmbeddedRunLaneController<
       current.config?.agents?.defaults?.subagents?.maxConcurrentPerTask
         ? await import("../../subagents/registry/subagent-task-capacity.js")
         : undefined;
+    const instance = (current.preparedRunAdmission ?? current.admittedRunContext)
+      ?.operationalRunInstance;
     const taskExecution = taskAdmission?.resolveSubagentTaskExecution(
-      (current.preparedRunAdmission ?? current.admittedRunContext)?.operationalRunInstance,
+      instance,
       current.sessionKey,
       current.sessionId,
     );
     const queueOptions: CommandQueueAdmissionOptions & AdmissionDiagnostics = {
-      ...(taskExecution
-        ? { subagentTask: taskExecution.capacity, subagentTaskOwner: taskExecution.owner }
+      ...(taskAdmission
+        ? { subagentTask: taskExecution?.capacity, subagentTaskOwner: instance }
         : {}),
       taskIdentity,
       abortSignal,

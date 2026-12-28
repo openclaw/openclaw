@@ -214,10 +214,10 @@ export function getQueueState() {
 export function onHeldSubagentSlotChange(owner: object, listener: () => void) {
   const entry = queueState.subagentHolders.get(owner)?.entry;
   const lane = entry && queueState.lanes.get(entry.lane);
-  if (!entry?.subagentTask || !lane) {
+  if (!entry || !lane) {
     return undefined;
   }
-  const resources = [lane, entry.subagentTask];
+  const resources = entry.subagentTask ? [lane, entry.subagentTask] : [lane];
   for (const resource of resources) {
     const listeners = queueState.slotChanges.get(resource) ?? new Set<() => void>();
     listeners.add(listener);

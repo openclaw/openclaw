@@ -12,6 +12,12 @@ import type {
   ReplyOperation,
   SessionControllerMailbox,
 } from "../../../sessions/session-controller.contracts.js";
+import {
+  getRpcSourceIdentity,
+  isRpcSourceWaitingForTurn,
+  isRpcSourceRegistered,
+  type RpcSourceRef,
+} from "../../../sessions/session-controller.rpc-sources.js";
 import { controllerEntryByOperation } from "../../../sessions/session-controller.storage.js";
 import { resolveGlobalSingleton } from "../../../shared/global-singleton.js";
 import { createChangeListeners } from "../../../shared/listeners.js";
@@ -182,13 +188,13 @@ export function inheritSubagentTaskExecWake(
 
 export function watchSubagentTaskMailbox(
   instance: OperationalRunInstanceRef,
-  mailbox: SessionControllerMailbox | undefined,
+  source: RpcSourceRef | undefined,
   sessionId: string,
 ) {
-  const member = turns.get(instance);
-  if (!member?.parent || !mailbox) {
+  if (!source || getRpcSourceIdentity(source).sessionId !== sessionId) {
     return undefined;
   }
+  const mailbox = source.input.mailbox;
   const blocked = new AbortController();
   const check = () => {
     const operation = mailbox.claim?.operation;
@@ -198,21 +204,26 @@ export function watchSubagentTaskMailbox(
       !operation.abortSignal.aborted &&
       !operation.result &&
       wait &&
+      isRpcSourceRegistered(source) &&
+      (source.input.claim === mailbox.claim || isRpcSourceWaitingForTurn(source)) &&
       isSubagentWaitBlockedBy(instance, wait.ticket, wait.capacity)
     ) {
       blocked.abort();
     }
   };
+  const stopSlots = onHeldSubagentSlotChange(instance, check);
+  if (!stopSlots) {
+    return undefined;
+  }
   const changes = waitChanges.get(mailbox) ?? createChangeListeners();
   waitChanges.set(mailbox, changes);
   const unsubscribe = changes.subscribe(check);
-  const stopSlots = onHeldSubagentSlotChange(instance, check);
   check();
   return {
     signal: blocked.signal,
     [Symbol.dispose]() {
       unsubscribe();
-      stopSlots?.();
+      stopSlots();
     },
   };
 }

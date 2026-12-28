@@ -23,6 +23,7 @@ import {
 } from "../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { bindSessionRowProjection } from "../../gateway/session-row-projection-access.js";
 import { createSessionRowProjection } from "../../gateway/session-row-projection.js";
+import { createRpcSourceForTest } from "../../gateway/test-helpers.rpc-source.js";
 import { createDiagnosticToolExecutionLiveness } from "../../infra/diagnostic-tool-execution-liveness.js";
 import {
   drainSystemEvents,
@@ -44,6 +45,7 @@ import {
 } from "../../process/gateway-work-admission.js";
 import { stripInterSessionPromptPrefixForDisplay } from "../../sessions/input-provenance.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
 import { createReplyTurnParticipants } from "../../sessions/session-controller.tool-authority.js";
 import { onSessionLifecycleEvent } from "../../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -419,6 +421,8 @@ describe("sessions_send dispatch admission", () => {
 
   it.each([
     { relation: "sibling", title: "waits for the new sibling turn, not the running sibling" },
+    { relation: "later", title: "returns the completed reply despite a later claimant blocking" },
+    { relation: "fresh", title: "ends a fresh sender's wait when it owns the only Main slot" },
     {
       relation: "blocked",
       title: "returns a queued receipt behind a sibling waiting for the sender's slot",
@@ -460,9 +464,17 @@ describe("sessions_send dispatch admission", () => {
     const transition = relation === "transition" || fillLane;
     const other = relation === "other-lane";
     const cap = relation === "blocked" || relation === "late" ? 1 : 2;
-    const blocked = cap === 1 || sameLane || transition;
+    const fresh = relation === "fresh";
+    const later = relation === "later";
+    const blocked = cap === 1 || sameLane || transition || fresh;
     const { root, caller, cfg } = prepareTaskSender(cap);
-    const sibling = relation === "sibling" || blocked || other;
+    const sibling = relation === "sibling" || blocked || other || later;
+    const acting = fresh
+      ? {
+          ...caller,
+          operationalRunInstance: createTestPreparedRunAdmission("fresh").operationalRunInstance,
+        }
+      : caller;
     const parent = sibling ? root.sessionKey : requesterSessionKey;
     await putSession(root.sessionKey, { sessionId: "origin-session", updatedAt: Date.now() });
     await putSession(requesterSessionKey, {
@@ -508,7 +520,12 @@ describe("sessions_send dispatch admission", () => {
     let queued = false;
     const callGateway = mockGateway(async (request) => {
       if (request.method === "agent") {
-        response = withSessionTurn(target, async () => {
+        const rpc = createRpcSourceForTest(
+          { kind: "agent" },
+          { ...target, storeScope: target.storePath, runId },
+        );
+        registerRpcSource(runId, rpc);
+        response = withSessionTurn({ ...target, controllerInput: rpc.input }, async () => {
           starts.push("new");
           return "new reply";
         });
@@ -536,7 +553,37 @@ describe("sessions_send dispatch admission", () => {
           return { status: "timeout" };
         }
         release.resolve();
-        return { status: "ok", terminalReply: { disposition: "visible", text: await response } };
+        const text = await response;
+        if (later) {
+          const parked = createDeferredCore();
+          additional = withSessionTurn(target, async (replyOperation) => {
+            const { controller } = createLaneControllerFixture(
+              {
+                ...target,
+                sessionPersistence: "detached",
+                replyOperation,
+                runId: "unrelated-later",
+                preparedRunAdmission: createTestPreparedRunAdmission("unrelated-later"),
+                sessionFile: target.sessionId,
+                workspaceDir: ".",
+                prompt: "next",
+                timeoutMs: 15000,
+                config: cfg,
+              },
+              { globalLane: "subagent:test-sender", configureRuntime: false },
+            );
+            return controller.enqueueGlobal(
+              async () => {
+                starts.push("later");
+                return { meta: { durationMs: 1 } };
+              },
+              { onQueued: () => parked.resolve() },
+            );
+          });
+          await awaitGateBeforeSettlement(parked.promise, additional, "later turn did not queue");
+          stopped = request.signal?.aborted === true;
+        }
+        return { status: "ok", terminalReply: { disposition: "visible", text } };
       }
       return unexpectedRequest(request);
     });
@@ -547,7 +594,7 @@ describe("sessions_send dispatch admission", () => {
       expectedTargetSessionId: "target-session",
     });
     const send = () =>
-      withGatewayToolCallerIdentity(caller, () =>
+      withGatewayToolCallerIdentity(acting, () =>
         execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
       );
     if (sibling) {
@@ -592,13 +639,13 @@ describe("sessions_send dispatch admission", () => {
         );
       }
       const ticket = {
-        subagentTask: sender.capacity,
-        subagentTaskOwner: caller.operationalRunInstance,
+        subagentTask: fresh ? undefined : sender.capacity,
+        subagentTaskOwner: acting.operationalRunInstance,
         maxConcurrent: fillLane ? 2 : 1,
       };
       try {
         const result = await enqueueCommandInLane(
-          sameLane || fillLane ? sender.lane : "subagent:test-sender",
+          fresh ? "main" : sameLane || fillLane ? sender.lane : "subagent:test-sender",
           async () => {
             earlier = withSessionTurn(target, async (replyOperation) => {
               if (late) {
@@ -670,7 +717,7 @@ describe("sessions_send dispatch admission", () => {
         );
         expect(stopped).toBe(late || transition);
         await Promise.all([earlier, response, additional]);
-        expect(starts).toEqual(["earlier", "new"]);
+        expect(starts).toEqual(later ? ["earlier", "new", "later"] : ["earlier", "new"]);
         expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
       } finally {
         maintenance.resolve();

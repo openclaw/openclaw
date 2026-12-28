@@ -454,11 +454,11 @@ export function enqueueCommandInLane<T>(
     notifyFullLane(state);
   }
   return new Promise<T>((resolve, reject) => {
-    const subagentTask = cleaned.startsWith(SWARM_LANE_PREFIX) ? undefined : opts?.subagentTask;
+    const swarm = cleaned.startsWith(SWARM_LANE_PREFIX);
     const entry: QueueEntry = {
       lane: cleaned,
-      subagentTask,
-      subagentTaskOwner: subagentTask ? opts?.subagentTaskOwner : undefined,
+      subagentTask: swarm ? undefined : opts?.subagentTask,
+      subagentTaskOwner: swarm ? undefined : opts?.subagentTaskOwner,
       task: () =>
         runInAsyncContext(() =>
           runningLaneTask.run(entry, runWithGatewayRootWorkReadmission, task),

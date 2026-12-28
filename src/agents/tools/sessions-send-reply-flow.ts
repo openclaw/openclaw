@@ -12,7 +12,7 @@ import { stringifyRouteThreadId } from "../../plugin-sdk/channel-route.js";
 import { runWithGatewayDetachedWorkContinuation } from "../../process/gateway-work-admission.js";
 import { chatRef } from "../../sessions/chat-ref.js";
 import { annotateInterSessionPromptText } from "../../sessions/input-provenance.js";
-import { getExistingSessionControllerMailbox } from "../../sessions/session-controller.mailbox.js";
+import { getRpcSourceForGateway } from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionTarget } from "../../sessions/session-controller.target.js";
 import { recordSessionParticipantBestEffort } from "../../sessions/session-participant-recording.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -370,15 +370,16 @@ export async function finishSessionsSendReply(params: {
     timeoutSeconds > 0 &&
     start.targetDisposition === "queued" &&
     cfg.agents?.defaults?.subagents?.maxConcurrentPerTask
-      ? getGatewayToolCallerIdentity()?.operationalRunInstance
+      ? getGatewayToolCallerIdentity()
       : undefined;
   const sessionId = caller && targetSession.store[acceptedTargetSessionKey]?.sessionId;
   using wait =
-    caller && sessionId
+    caller?.operationalRunInstance && sessionId
       ? watchSubagentTaskMailbox(
-          caller,
-          getExistingSessionControllerMailbox(
-            acceptedTargetSessionKey,
+          caller.operationalRunInstance,
+          getRpcSourceForGateway(
+            runId,
+            caller.gatewayContextResolver,
             captureSessionTarget({
               storeScope: targetSession.storePath,
               agentId: replyContext.targetAgentId,
