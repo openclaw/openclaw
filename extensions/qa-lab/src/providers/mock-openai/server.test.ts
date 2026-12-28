@@ -2315,9 +2315,9 @@ describe("qa mock openai server", () => {
         tools: [SESSIONS_YIELD_TOOL, MESSAGE_TOOL],
         client_metadata: { session_id: flag },
       };
-      const reply = await respondOpenAi(server, userInputs(prompt, call, receipt), options);
-      expectNoTool(reply, "sessions_yield");
-      expect(callArgs(findToolCall(reply, "message"))).toMatchObject({
+      const response = await respondOpenAi(server, userInputs(prompt, call, receipt), options);
+      expectNoTool(response, "sessions_yield");
+      expect(callArgs(findToolCall(response, "message"))).toMatchObject({
         action: "send",
         message: "QA-YIELD-REJECTION-ACK",
       });

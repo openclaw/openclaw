@@ -126,6 +126,11 @@ export function resolveCurrentToolDeclarationSurface(
   };
 }
 
+function baseCallId(id: string) {
+  const separator = id.indexOf("|");
+  return separator < 0 ? id : id.slice(0, separator);
+}
+
 function findToolCallByCallId(input: ResponsesInputItem[], callId: string) {
   return input.findLast(
     (item) =>
@@ -384,7 +389,7 @@ function conflictsWithToolPlan(
   const conflict = input.some((call) => {
     if (isResponsesToolCallOutput(call)) {
       const id = readToolOutputCallId(call);
-      const prior = calls.get(id) ?? calls.get(id.split("|", 1)[0]);
+      const prior = calls.get(id) ?? calls.get(baseCallId(id));
       if (!prior?.plannedToolCallId) {
         return false;
       }
@@ -415,7 +420,7 @@ function conflictsWithToolPlan(
       }
       let poll: MockToolPlan | undefined = prior;
       while (poll?.plannedToolName === "wait" && poll.toolOutputCallId) {
-        const parent: string = poll.toolOutputCallId.split("|", 1)[0];
+        const parent = baseCallId(poll.toolOutputCallId);
         if (parents.has(parent)) {
           break;
         }
@@ -523,7 +528,7 @@ function readEchoedWaits(
         toolOutputCallId = id;
         continue;
       }
-      const call = calls.get(id.split("|", 1)[0]);
+      const call = calls.get(baseCallId(id));
       if (!call) {
         continue;
       }
@@ -580,7 +585,7 @@ export function readScenarioToolCompletion(
   const toolOutputCallId = extractToolOutputCallId(input);
   // Look up the issued call first. An unexpected item suffix must fail validation
   // against that identity rather than establish a new plan from the echo.
-  const [callId] = toolOutputCallId.split("|", 1);
+  const callId = baseCallId(toolOutputCallId);
   const plan = callId ? findPlan?.(callId) : undefined;
   const wire = plan?.matchedWait ?? plan;
   const completedToolCall = findToolCallByCallId(
@@ -650,7 +655,12 @@ export function readScenarioToolCompletion(
   const recovered = !plan && echoedPlan && replay ? readEchoedWaits(input, replay) : undefined;
   // Use the same validation for an in-memory plan and one rebuilt from a replay.
   const validationPlan =
-    plan ?? (echoedPlan && { ...echoedPlan, plannedToolArgs: completedTool?.args, ...recovered });
+    plan ??
+    (echoedPlan && {
+      ...echoedPlan,
+      plannedToolArgs: completedTool?.args ?? undefined,
+      ...recovered,
+    });
   // A result-only poll has no call in this request. Its recorded target
   // still owns every subsequent wait, including after a partial replay.
   const expectedTarget =
