@@ -1060,6 +1060,9 @@ it.each([false, true])(
       expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime).toBeUndefined();
       return;
     }
+    await fs.writeFile(path.join(f.skill, "helper.mjs"), 'console.log("replacement retry");\n');
+    const retriedRevision = await f.publish();
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
     f.admission.mockResolvedValue({
       kind: "installed",
       image: "image",
@@ -1068,7 +1071,7 @@ it.each([false, true])(
       executable: "/usr/bin/node",
     });
     const [current] = await f.sync();
-    expect(current?.sourceRevision).toBeDefined();
+    expect(current?.sourceRevision).toBe(retriedRevision);
     expect(current!.readPath).not.toBe(legacy!.readPath);
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
     await retireWorkspaceSkillGenerations({
