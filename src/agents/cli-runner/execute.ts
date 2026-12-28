@@ -26,6 +26,7 @@ import { resolveCliExecutableIdentity } from "../cli-executable-identity.js";
 import { openingCliForks, type LiveCliForkRequester } from "../cli-fork-requester.js";
 import { hashCliImageTurnEntryId } from "../cli-image-turn-correlation.js";
 import type { CliNativeReplyCallbacks, CliOutput } from "../cli-output-contracts.js";
+import { suspendQueuedExecutionCapacity } from "../embedded-agent-runner/run/execution-capacity.js";
 import {
   detectImageReferences,
   hasHydratableMediaImages,
@@ -795,9 +796,15 @@ export async function executePreparedCliRun(
     });
   };
   try {
-    completedOutput = await enqueueCommandInLane(
+    let reacquire: (() => Promise<void>) | undefined;
+    const queued = enqueueCommandInLane(
       `cli:${queueKey}`,
-      () => {
+      async () => {
+        if (reacquire) {
+          const resume = reacquire;
+          reacquire = undefined;
+          await resume();
+        }
         const runQueuedAttempt = async () => {
           params.assertCurrent?.();
           assertAdmitted();
@@ -856,8 +863,14 @@ export async function executePreparedCliRun(
         const consumer = context.pluginExecutionConsumer;
         return consumer ? consumer.run(runQueuedAttempt) : runQueuedAttempt();
       },
-      { abortSignal: params.abortSignal },
+      {
+        abortSignal: params.abortSignal,
+        onQueued: () => {
+          reacquire = suspendQueuedExecutionCapacity(run, params.abortSignal);
+        },
+      },
     );
+    completedOutput = await (reacquire ? queued.finally(() => reacquire?.()) : queued);
     const checkpointId =
       completedOutput.sourceReplyCheckpoint?.resultId ?? completedOutput.resumeCheckpointId;
     if (!params.controlOperation && !nodePlacement && completedOutput.sessionId && checkpointId) {

@@ -29,6 +29,7 @@ import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { resolveAdmittedRunActiveAssertion } from "./admitted-run-context.js";
 import { resolveSessionAgentIds } from "./agent-scope.js";
 import { resolveGlobalLane } from "./embedded-agent-runner/lanes.js";
+import { withReleasableExecutionCapacity } from "./embedded-agent-runner/run/execution-capacity.js";
 import type { RunEmbeddedAgentInternalParams } from "./embedded-agent-runner/run/internal-params.js";
 import { resolveEmbeddedRunSessionLanePolicy } from "./embedded-agent-runner/run/lane-runtime.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
@@ -472,37 +473,47 @@ export async function withLocalSessionPlacementTurnSettlement(
           }
         };
         const result = taskExecution
-          ? await enqueueCommandInLane(
-              options.lane?.trim() === CommandLane.Subagent
-                ? taskExecution.lane
-                : resolveGlobalLane(options.lane),
-              () => {
-                endWait();
-                assertAdmissionCurrent();
-                return execute();
-              },
-              {
-                subagentTask: taskExecution.capacity,
-                subagentTaskOwner: taskExecution.owner,
-                abortSignal: signal,
-                priority: resolveEmbeddedRunSessionLanePolicy(
-                  options.trigger,
-                  options.inputProvenance,
-                ).priority,
-                onQueued: (wait) => {
-                  operation?.markWaitingForGlobalLane();
-                  const releaseTask = taskAdmission?.trackSubagentLaneWait(
-                    operation,
-                    wait,
-                    taskExecution.capacity,
-                  );
-                  const releaseRun = registerAgentRunCapacityWait(claim.runId, lifecycleGeneration);
-                  releaseWait = () => {
-                    releaseTask?.();
-                    releaseRun?.();
-                  };
-                },
-              },
+          ? await withReleasableExecutionCapacity(
+              (ticket, admission) =>
+                enqueueCommandInLane(
+                  options.lane?.trim() === CommandLane.Subagent
+                    ? taskExecution.lane
+                    : resolveGlobalLane(options.lane),
+                  () => {
+                    endWait();
+                    assertAdmissionCurrent();
+                    return ticket();
+                  },
+                  {
+                    subagentTask: taskExecution.capacity,
+                    subagentTaskOwner: taskExecution.owner,
+                    abortSignal: admission?.abortSignal
+                      ? AbortSignal.any([signal, admission.abortSignal])
+                      : signal,
+                    priority: resolveEmbeddedRunSessionLanePolicy(
+                      options.trigger,
+                      options.inputProvenance,
+                    ).priority,
+                    onQueued: (wait) => {
+                      operation?.markWaitingForGlobalLane();
+                      const releaseTask = taskAdmission?.trackSubagentLaneWait(
+                        operation,
+                        wait,
+                        taskExecution.capacity,
+                      );
+                      const releaseRun = registerAgentRunCapacityWait(
+                        claim.runId,
+                        lifecycleGeneration,
+                      );
+                      releaseWait = () => {
+                        releaseTask?.();
+                        releaseRun?.();
+                      };
+                    },
+                  },
+                ),
+              execute,
+              taskExecution.owner,
             ).finally(endWait)
           : await execute();
         if (options.isFinalFallbackAttempt === undefined) {
