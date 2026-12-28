@@ -395,7 +395,7 @@ export async function runTestProjects(
     }
     for (const config of unrunnableConfigs) {
       console.error(
-        `[test] ${config} cannot run through test-projects; no tests were started. If it is a standalone config, use \`node scripts/run-vitest.mjs run --config <config>\` with the working directory, build and environment it needs.`,
+        `[test] ${config} cannot run through test-projects; no tests were started. If it is a standalone config, use \`node scripts/run-vitest.mjs ${nativeCommand === "list" ? "list" : "run"} --config <config>\` with the working directory, build and environment it needs.`,
       );
     }
     printTestSummary(
