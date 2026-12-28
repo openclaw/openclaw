@@ -549,14 +549,16 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       if (!runtime.isCurrent()) {
         throw new PluginInventoryRetiredError();
       }
-      const scheduledExecution = await params.occurrence.mint({
-        cfg: runtime.context.config,
-        agentId: runtime.context.agentId,
-        runId,
-        runSessionKey: runtime.context.sessionKey,
-        toolsAllow: request.toolsAllow,
-        operatorAuthority: operator?.authority,
-      });
+      const scheduledExecution = await withPluginRuntimeRegistryScope(runtime.pluginRegistry, () =>
+        params.occurrence.mint({
+          cfg: runtime.context.config,
+          agentId: runtime.context.agentId,
+          runId,
+          runSessionKey: runtime.context.sessionKey,
+          toolsAllow: request.toolsAllow,
+          operatorAuthority: operator?.authority,
+        }),
+      );
       if (!runtime.isCurrent()) {
         scheduledExecution.release();
         throw new PluginInventoryRetiredError();

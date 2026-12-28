@@ -250,6 +250,7 @@ it("retries an interrupted preparation with the plugins the reload published", a
   const runScheduled = createScheduledGatewayRunner(undefined, () => owner.registry);
   const prepared: string[][] = [];
   const admittedRegistries: unknown[] = [];
+  let recovered: unknown;
   const runtime = createCronScriptRuntime({
     loadPluginRegistry: async (input) => {
       if (prepared.length === 0) {
@@ -259,6 +260,7 @@ it("retries an interrupted preparation with the plugins the reload published", a
         throw new PluginInventoryRetiredError();
       }
       const registry = await loadPreparedInboundPluginRegistry(input);
+      recovered = registry;
       prepared.push(registry.plugins.map((plugin) => plugin.id));
       return registry;
     },
@@ -284,7 +286,7 @@ it("retries an interrupted preparation with the plugins the reload published", a
     );
     expect(prepared).toEqual([[], expect.arrayContaining(["cold-probe", "late-probe"])]);
     expect(admittedRegistries).toHaveLength(1);
-    expect(admittedRegistries[0]).toBe(owner.registry);
+    expect(admittedRegistries[0]).toBe(recovered);
   } finally {
     await owner.close();
   }

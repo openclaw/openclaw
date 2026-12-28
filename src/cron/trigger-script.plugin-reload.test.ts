@@ -1,5 +1,8 @@
 import { afterEach, expect, it } from "vitest";
 import { jsonResult } from "../agents/tools/common.js";
+import type { ChannelPlugin } from "../channels/plugins/types.public.js";
+import { captureTelegramPostingRestrictions } from "../channels/telegram-posting-restrictions.js";
+import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
   adoptRuntimeChannelRegistrations,
   captureRuntimeChannelSource,
@@ -16,6 +19,7 @@ import {
   restoreActivePluginRegistrySnapshot,
   setActivePluginRegistry,
 } from "../plugins/runtime.js";
+import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
 import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { TEST_SCHEDULED_OCCURRENCE } from "./scheduled-occurrence.test-support.js";
@@ -217,6 +221,47 @@ it("restarts when a reload retires the plugins while the occurrence is authorize
   ).resolves.toMatchObject({ kind: "completed", state: { generation: 2 } });
   expect(preparations).toBe(2);
   expect(releases[0]).toBe(1);
+});
+
+it("keeps Telegram permissions when it starts before the reload publishes", async () => {
+  const createTelegramRuntime = (generation: number) => {
+    const runtime = preparePluginRuntime(generation);
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "telegram" }),
+      messaging: {
+        captureBoundConversationPermissions: runtime.instance.wrap(async () => ({ "42": true })),
+      },
+    };
+    runtime.registry.channels.push({ pluginId: "probe", plugin, source: "test" });
+    return runtime;
+  };
+  const stopped = createTelegramRuntime(1);
+  stopped.instance.quiesce();
+  const fresh = createTelegramRuntime(2);
+  const cfg: OpenClawConfig = {
+    agents: { entries: { main: {}, other: {} } },
+    bindings: [{ agentId: "other", match: { channel: "telegram", accountId: "shared" } }],
+  };
+  const permissions: unknown[] = [];
+  const runtime = createCronScriptRuntime({
+    config: {},
+    prepareRuntime: async () => fresh.prepared,
+  });
+  await expect(
+    withPluginRuntimeRegistryScope(stopped.registry, () =>
+      runtime.executePayload({
+        ...request,
+        occurrence: {
+          ...TEST_SCHEDULED_OCCURRENCE,
+          mint: async (run) => {
+            permissions.push(await captureTelegramPostingRestrictions(cfg, "main"));
+            return await TEST_SCHEDULED_OCCURRENCE.mint(run);
+          },
+        },
+      }),
+    ),
+  ).resolves.toMatchObject({ kind: "completed", state: { generation: 2 } });
+  expect(permissions).toEqual([[{ accountId: "shared", conversations: { "42": true } }]]);
 });
 
 it.each([
