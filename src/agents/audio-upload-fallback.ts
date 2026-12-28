@@ -8,15 +8,12 @@ import {
   type MediaFact,
 } from "../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../sessions/user-turn-transcript.types.js";
-import {
-  audioUploadText,
-  resolveMediaFactLocalRef,
-} from "./embedded-agent-runner/run/images.media-refs.js";
+import { audioUploadText } from "./embedded-agent-runner/run/images.media-refs.js";
 import type { AgentMessage } from "./runtime/index.js";
 
 const transcribedTurns = new WeakMap<
   UserTurnTranscriptRecorder,
-  { identities: (string | undefined)[]; transcripts: ReadonlyMap<string, string> }
+  { urls: (string | undefined)[]; transcripts: ReadonlyMap<string, string> }
 >();
 
 type UploadContext = {
@@ -44,11 +41,10 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   }
   const turn = scope.userTurnTranscriptRecorder;
   const prepared = turn && transcribedTurns.get(turn);
-  const identities = uploads.map((file) => resolveMediaFactLocalRef(file)?.raw);
   if (
     prepared &&
-    prepared.identities.length === identities.length &&
-    identities.every((identity, index) => identity === prepared.identities[index])
+    prepared.urls.length === uploads.length &&
+    uploads.every((file, index) => file.url === prepared.urls[index])
   ) {
     signal?.throwIfAborted();
     assertCurrent();
@@ -81,18 +77,18 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
   }
   const transcripts = new Map<string, string>();
   for (const output of ctx.MediaUnderstanding ?? []) {
-    const identity = identities[output.attachmentIndex];
+    const file = ctx.media?.[output.attachmentIndex];
     if (
       output.kind === "audio.transcription" &&
-      ctx.media?.[output.attachmentIndex]?.transcribed &&
-      identity &&
+      file?.transcribed &&
+      file.url &&
       output.text.trim()
     ) {
-      transcripts.set(identity, output.text);
+      transcripts.set(file.url, output.text);
     }
   }
   if (turn && transcripts.size) {
-    transcribedTurns.set(turn, { identities, transcripts });
+    transcribedTurns.set(turn, { urls: uploads.map((file) => file.url), transcripts });
   }
   return transcripts;
 }
@@ -100,7 +96,6 @@ export async function transcribeAudioUploads(uploads: readonly MediaFact[], scop
 export function projectAudioUploads(
   messages: AgentMessage[],
   transcripts?: ReadonlyMap<string, string>,
-  select: (fact: MediaFact) => boolean = () => true,
 ): AgentMessage[] {
   let projected: AgentMessage[] | undefined;
   for (const [index, message] of messages.entries()) {
@@ -108,14 +103,14 @@ export function projectAudioUploads(
       continue;
     }
     const media = readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message);
-    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload && select(fact))) {
+    if (!media?.some((fact) => fact.nativeAudio && fact.audioUpload)) {
       continue;
     }
     const content = Array.isArray(message.content)
       ? [...message.content]
       : [{ type: "text" as const, text: message.content }];
     for (const fact of media) {
-      const text = select(fact) ? audioUploadText(fact, transcripts) : undefined;
+      const text = audioUploadText(fact, transcripts);
       if (text) {
         content.push({ type: "text", text });
       }
@@ -123,7 +118,7 @@ export function projectAudioUploads(
     projected ??= messages.slice();
     projected[index] = attachRuntimePromptMediaFacts(
       { ...message, content },
-      media.map((fact) => (select(fact) ? asOrdinaryAudioUpload(fact) : fact)),
+      media.map(asOrdinaryAudioUpload),
     );
   }
   return projected ?? messages;

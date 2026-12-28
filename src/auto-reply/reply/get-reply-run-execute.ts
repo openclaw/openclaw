@@ -24,6 +24,7 @@ import { conversationIdentityFromMsgContext } from "../../config/sessions/conver
 import { resolveGroupSessionKey } from "../../config/sessions/group.js";
 import { getGatewayLocalUserIngress } from "../../gateway/local-user-ingress.js";
 import { resolveReportedTimeZone } from "../../infra/format-time/format-datetime.js";
+import { grantTurnAudio } from "../../media-understanding/turn-audio.js";
 import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { readDirectChannelInputProvenance } from "../../sessions/channel-input-origin.js";
 import {
@@ -432,6 +433,15 @@ export async function executePreparedReplyRun(
             : undefined,
         })
       : undefined);
+  // Original recordings follow only the turn a person just sent, never scheduled or replayed work.
+  if (
+    userTurnTranscriptRecorder &&
+    !opts?.scheduledAutomation &&
+    !opts?.internalEventExecution &&
+    (!inputProvenance || inputProvenance.kind === "external_user")
+  ) {
+    grantTurnAudio(userTurnTranscriptRecorder, { cfg, ctx, provider, model });
+  }
   if (userTurnTranscriptRecorder) {
     await opts?.internalEventExecution?.prepareInput?.(
       userTurnTranscriptRecorder,

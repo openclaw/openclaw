@@ -1,9 +1,6 @@
-import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
-import { normalizeMimeType } from "@openclaw/media-core/mime";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import pMap from "p-map";
 import type { ActiveMediaModel } from "../../packages/media-understanding-common/src/active-model.js";
-import { isMediaUnderstandingSkipError } from "../../packages/media-understanding-common/src/errors.js";
 import {
   applyAttachmentMarkerBudget,
   type AttachmentContextBlock,
@@ -17,13 +14,12 @@ import type {
   MediaUnderstandingDecision,
   MediaUnderstandingOutput,
 } from "../../packages/media-understanding-common/src/types.js";
-import { configuredModelSupportsOgg } from "../agents/model-input.js";
 import { finalizeInboundContext } from "../auto-reply/reply/inbound-context.js";
 import type { MsgContext } from "../auto-reply/templating.js";
 import { isTranscriptCommand, markTranscriptCommand } from "../auto-reply/transcript-command.js";
 import type { OpenClawConfig } from "../config/types.js";
 import { logVerbose, shouldLogVerbose } from "../globals.js";
-import { normalizeMediaFacts, type MediaFact } from "../media/media-facts.js";
+import { normalizeMediaFacts } from "../media/media-facts.js";
 import { resolveAttachmentKind } from "./attachments.normalize.js";
 import { selectAttachments } from "./attachments.select.js";
 import { DEFAULT_ECHO_TRANSCRIPT_FORMAT, sendTranscriptEcho } from "./echo-transcript.js";
@@ -32,7 +28,7 @@ import { extractFileContext } from "./file-context.js";
 import { resolveFileExtractionLimits } from "./file-extraction-limits.js";
 import { assertMediaExecutionCurrent, type MediaExecutionContext } from "./provider-execution.js";
 import type { MediaUnderstandingProvider } from "./provider-types.js";
-import { resolveConcurrency, resolveModelEntries, resolveScopeDecision } from "./resolve.js";
+import { resolveConcurrency } from "./resolve.js";
 import { createScopedMediaAttachmentCache } from "./runner.attachments.js";
 import { buildProviderRegistry, normalizeMediaAttachments, runCapability } from "./runner.js";
 
@@ -51,43 +47,6 @@ const EMPTY_VOICE_NOTE_PLACEHOLDER =
 
 const SELF_SERVE_CONTEXT_FIELDS = ["Body", "BodyForAgent", "agentText"] as const;
 
-/**
- * The runner caps the native audio of one turn. A batch known to exceed it stays on transcription;
- * a size that cannot be read here is left to the runner.
- */
-async function fitsNativeAudioLimit(
-  media: readonly MediaFact[],
-  params: Parameters<typeof createScopedMediaAttachmentCache>[1],
-): Promise<boolean> {
-  const clips = media.flatMap((fact, index) => (fact.nativeAudio ? [index] : []));
-  const cache = createScopedMediaAttachmentCache(
-    normalizeMediaAttachments({
-      media: media.map((fact) => ({ ...fact, nativeAudio: undefined })),
-    }),
-    params,
-  );
-  let remaining = MAX_AUDIO_BYTES;
-  try {
-    for (const attachmentIndex of clips) {
-      try {
-        const clip = await cache.getBuffer({
-          attachmentIndex,
-          maxBytes: remaining,
-          timeoutMs: 30_000,
-        });
-        remaining -= clip.size;
-      } catch (error) {
-        if (isMediaUnderstandingSkipError(error) && error.reason === "maxBytes") {
-          return false;
-        }
-      }
-    }
-    return true;
-  } finally {
-    await cache.cleanup();
-  }
-}
-
 export async function applyMediaUnderstanding(params: {
   ctx: MsgContext;
   cfg: OpenClawConfig;
@@ -96,8 +55,6 @@ export async function applyMediaUnderstanding(params: {
   workspaceDir?: string;
   providers?: Record<string, MediaUnderstandingProvider>;
   activeModel?: ActiveMediaModel;
-  /** Reply model when overrides change it; null when not yet known, which keeps transcription. */
-  replyModel?: ActiveMediaModel | null;
   execution?: MediaExecutionContext;
   processingMode?: "audio-only" | "files-only" | "audio-and-files";
   selfServeLocalPaths?: boolean;
@@ -114,6 +71,8 @@ export async function applyMediaUnderstanding(params: {
       ? normalizeOptionalString(ctx.Body)
       : undefined);
 
+  const media = normalizeMediaFacts(ctx.media);
+  const attachments = normalizeMediaAttachments(ctx);
   let builtProviderRegistry: ReturnType<typeof buildProviderRegistry> | undefined;
   let providerRegistryError: { error: unknown } | undefined;
   const providerRegistry = (): ReturnType<typeof buildProviderRegistry> => {
@@ -127,50 +86,6 @@ export async function applyMediaUnderstanding(params: {
       throw error;
     }
   };
-  const media = normalizeMediaFacts(ctx.media);
-  const audio = cfg.tools?.media?.audio;
-  const reply = params.replyModel === undefined ? params.activeModel : params.replyModel;
-  if (
-    reply?.model &&
-    params.processingMode !== "files-only" &&
-    params.processingMode !== "audio-only" &&
-    audio?.enabled === undefined &&
-    !audio?.language &&
-    !audio?.prompt &&
-    !audio?.preferredModel &&
-    !isTranscriptCommand(ctx, senderText) &&
-    !audio?.echoTranscript &&
-    resolveScopeDecision({ scope: audio?.scope, ctx }) === "allow" &&
-    media.some((fact) => normalizeMimeType(fact.contentType) === "audio/ogg") &&
-    configuredModelSupportsOgg({
-      cfg,
-      provider: reply.provider,
-      modelId: reply.model,
-      api: reply.api,
-    }) &&
-    (!cfg.tools?.media?.models?.length ||
-      resolveModelEntries({
-        cfg,
-        capability: "audio",
-        config: audio,
-        providerRegistry: providerRegistry(),
-      }).length === 0)
-  ) {
-    const native = media.map((fact) =>
-      (fact.path || fact.url?.startsWith("media://inbound/")) &&
-      !fact.nativeAudio &&
-      !fact.source &&
-      !fact.transcribed &&
-      !fact.hydrationSuppressed &&
-      normalizeMimeType(fact.contentType) === "audio/ogg"
-        ? { ...fact, nativeAudio: true as const, audioUpload: true as const }
-        : fact,
-    );
-    if (await fitsNativeAudioLimit(native, params)) {
-      ctx.media = native;
-    }
-  }
-  const attachments = normalizeMediaAttachments(ctx);
   const cache = createScopedMediaAttachmentCache(attachments, params);
 
   try {

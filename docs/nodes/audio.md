@@ -9,11 +9,43 @@ This page covers transcription of inbound voice notes. For audio and video playe
 
 ## What it does
 
-When audio understanding is on, OpenClaw transcribes the first audio attachment. It tries the configured models in order until one works. The agent then receives an `[Audio]` block with the transcript, and `{{Transcript}}` is set. You can speak slash commands such as `/help` in a voice note. An Ogg upload sent as original audio to a model with [`mediaInput.audio.ogg`](/plugins/manifest/models) is not transcribed, so commands spoken in it are not recognized.
+When audio understanding is on, OpenClaw transcribes the first audio attachment. It tries the configured models in order until one works. The agent then receives an `[Audio]` block with the transcript, and `{{Transcript}}` is set. You can speak slash commands such as `/help` in a voice note.
 
 **Type session reset commands.** If you say `/new`, `/reset`, or `/reset soft` in a voice note, OpenClaw treats the words as speech and keeps the current session.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
+
+## Send the original Ogg voice note
+
+A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, you can let a reply model hear channel voice notes too. Include `audio` in that model's `input` and set `mediaInput.audio.ogg` to `true`:
+
+```json5
+{
+  models: {
+    providers: {
+      myprovider: {
+        api: "openai-responses",
+        models: [
+          { id: "my-model", input: ["text", "audio"], mediaInput: { audio: { ogg: true } } },
+        ],
+      },
+    },
+  },
+}
+```
+
+The model receives the original recording in addition to the usual handling. Transcription and spoken commands work as before.
+
+This permission is narrow:
+
+- Only your model config grants it. Catalog or plugin model metadata does not.
+- Only the turn that carried the voice note sends it. Later turns do not send it again.
+- Only the reply model and account that started the turn receive it. A fallback model does not.
+- The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.
+- Quoted voice notes, `tools.media.audio.enabled: false`, and a denying `scope` send nothing.
+- It applies to the built-in OpenClaw runtime. Other runtimes use the transcript.
+
+A clip over the 16 MiB native audio limit is not sent.
 
 ## Auto-detection (default)
 

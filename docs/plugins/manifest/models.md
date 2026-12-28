@@ -149,16 +149,12 @@ Manifests do not author recommendations: `recommendedModels` is ignored. See the
 | `inference`                 | `object`                                                       | [Task-specific inference metadata](#task-specific-inference-metadata).      |
 | `upstreamModel`             | `string`                                                       | `provider/model` ref of the same upstream model in another bundled catalog. |
 | `family`                    | `string`                                                       | [Model family](#model-family); overrides the provider `family`.             |
-| `mediaInput`                | `object`                                                       | Image limits and audio format support.                                      |
+| `mediaInput`                | `object`                                                       | Per-modality input config. `image` is the only modality.                    |
 | `status`                    | `"available"` \| `"preview"` \| `"deprecated"` \| `"disabled"` | Listing status. Suppress only when the row must not appear at all.          |
 | `statusReason`              | `string`                                                       | Reason shown with a non-available status.                                   |
 | `replaces`                  | `string[]`                                                     | Older model ids this model supersedes.                                      |
 | `replacedBy`                | `string`                                                       | Replacement model id for deprecated rows.                                   |
 | `tags`                      | `string[]`                                                     | Stable tags used by pickers and filters.                                    |
-
-For an `openai-responses` endpoint that accepts Ogg data URLs, include `audio` in the model's `input` and set `mediaInput.audio.ogg` to `true` in `models.providers.*.models[]`. A plugin manifest alone does not enable automatic forwarding of channel uploads. Leave this option off (the default) for WAV/MP3-only endpoints.
-
-Eligible recordings go to the reply provider instead of automatic transcription. Spoken slash commands then go unrecognized. Explicit transcription settings take precedence. If preprocessing detects more than 16 MiB of audio, ordinary media handling applies. If the runner discovers the limit later, it keeps the caption and adds an attachment notice instead of transcribing the omitted Ogg clip.
 
 Set `upstreamModel` only when another bundled catalog names the same model differently, so that flags such as `compat.codeMode` stay consistent. Vendor prefixes and casing are already ignored. See [Code mode](/tools/code-mode/configuration#models-shipped-by-more-than-one-provider).
 

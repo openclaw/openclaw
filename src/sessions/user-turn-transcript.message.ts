@@ -44,7 +44,10 @@ export function applyUserTurnReplacementText(
 const URL_LIKE_MEDIA_PATH_PATTERN = /^[a-z][a-z0-9+.-]*:/i;
 const MIME_TYPE_PATTERN = /^[a-z0-9!#$&^_.+-]+\/[a-z0-9!#$&^_.+-]+$/iu;
 
-function resolveTranscriptMediaPath(pathValue: string, workspaceDir: string | undefined): string {
+export function resolveTranscriptMediaPath(
+  pathValue: string,
+  workspaceDir: string | undefined,
+): string {
   if (!workspaceDir || path.isAbsolute(pathValue) || URL_LIKE_MEDIA_PATH_PATTERN.test(pathValue)) {
     return pathValue;
   }

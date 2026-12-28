@@ -9,7 +9,6 @@ import { resolveStoredModelOverrideAsync } from "../../sessions/stored-model-ove
 export async function resolveReplyStoredModelSelection(params: {
   sessionEntry: SessionEntry;
   sessionStore: Record<string, SessionEntry>;
-  loadSessionEntry?: (sessionKey: string) => SessionEntry | undefined;
   sessionKey: string;
   parentSessionKey?: string;
   defaultProvider: string;

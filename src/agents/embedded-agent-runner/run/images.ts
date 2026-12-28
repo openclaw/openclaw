@@ -36,6 +36,7 @@ import {
 import { getMediaDir } from "../../../media/store.js";
 import { loadWebMediaRaw, type WebMediaResult } from "../../../media/web-media.js";
 import { findExternalContentFrames } from "../../../security/external-content.js";
+import { resolveTranscriptMediaPath } from "../../../sessions/user-turn-transcript.message.js";
 import type { UserTurnTranscriptRecorder } from "../../../sessions/user-turn-transcript.types.js";
 import { resolveUserPath } from "../../../utils.js";
 import {
@@ -626,15 +627,8 @@ async function materializeAudioFact(
     }
     return unsupportedAudio;
   }
-  const uploadNotice =
-    options.supportsOgg && normalizeMimeType(fact.contentType) === "audio/ogg"
-      ? audioUploadText(fact)
-      : undefined;
   if (budget.remaining === 0 || (fact.sizeBytes ?? 0) > budget.remaining) {
     if (current) {
-      if (uploadNotice) {
-        return { type: "text", text: uploadNotice };
-      }
       throw new Error(
         "The recordings exceed the audio input limit. Send fewer recordings together.",
       );
@@ -658,9 +652,6 @@ async function materializeAudioFact(
     !(isNativeAudioMime(mimeType) || (options.supportsOgg && mimeType === "audio/ogg"))
   ) {
     if (current) {
-      if (uploadNotice) {
-        return { type: "text", text: uploadNotice };
-      }
       throw new Error(
         fact.audioUpload
           ? "This upload is unavailable. Attach the original audio file again."
@@ -898,16 +889,67 @@ export async function hydratePromptMediaMessages(
   return await materializePromptMediaMessages(messages, options);
 }
 
+/**
+ * Adds this turn's permitted original recordings to the provider request, beside the message that
+ * records them. The transcript and the recorded turn are unchanged, so later requests omit them.
+ */
+async function appendTurnAudio(
+  source: readonly AgentMessage[],
+  messages: AgentMessage[],
+  clips: readonly MediaFact[],
+  options: PromptMediaOptions,
+): Promise<AgentMessage[]> {
+  const refs = new Set(
+    clips
+      .flatMap((fact) => [
+        fact.url,
+        fact.path && resolveTranscriptMediaPath(fact.path, fact.workspaceDir),
+      ])
+      .filter(Boolean),
+  );
+  const index = source.findLastIndex(
+    (message) =>
+      message.role === "user" &&
+      (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
+        (fact) => refs.has(fact.url) || refs.has(fact.path),
+      ),
+  );
+  const target = messages[index];
+  if (target?.role !== "user") {
+    return messages;
+  }
+  const budget = { remaining: MAX_AUDIO_BYTES };
+  const audio: ModelInputContent[] = [];
+  for (const fact of clips) {
+    // Not the current-turn contract: an unreadable or oversized clip leaves the transcript alone.
+    const block = await materializeAudioFact(fact, options, budget, false);
+    if (block.type === "audio") {
+      audio.push(block);
+    }
+  }
+  if (!audio.length) {
+    return messages;
+  }
+  const content =
+    typeof target.content === "string"
+      ? [{ type: "text" as const, text: target.content }]
+      : target.content;
+  const appended = messages.slice();
+  appended[index] = { ...target, content: [...content, ...audio] } as AgentMessage;
+  return appended;
+}
+
 export async function materializeProviderContext(
   params: Omit<PromptMediaOptions, "provider" | "model" | "maxBytes"> & {
     context: Context;
     readAudioOwner?: AbortSignal;
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
+    turnAudio?: readonly MediaFact[];
   },
 ): Promise<ProviderContext> {
   const owner = params.supportsNativeAudio && params.readAudioOwner;
   let insertions: ReturnType<typeof projectReadAudio>;
-  const messages = await materializePromptMediaMessages(
+  let messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
@@ -926,6 +968,14 @@ export async function materializeProviderContext(
         }
       : undefined,
   );
+  if (params.turnAudio) {
+    messages = await appendTurnAudio(
+      params.context.messages as AgentMessage[],
+      messages,
+      params.turnAudio,
+      { ...params, model: {}, supportsNativeAudio: true, supportsOgg: true },
+    );
+  }
   params.signal?.throwIfAborted();
   const context: ProviderContext =
     messages === params.context.messages

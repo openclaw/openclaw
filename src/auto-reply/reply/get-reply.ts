@@ -10,11 +10,13 @@ import { findModelInCatalog } from "../../agents/model-catalog-lookup.js";
 import type { ModelCatalogSnapshot } from "../../agents/model-catalog.types.js";
 import { prepareProvisionalModelProfile } from "../../agents/model-profile-selection.js";
 import { NO_MODEL_CONFIGURED_MESSAGE } from "../../agents/model-selection-config.js";
+import { resolveModelRefFromString } from "../../agents/model-selection.js";
 import { publishedModelCatalogOwnerMatchesAgent } from "../../agents/prepared-model-catalog-owner.js";
 import { resolveIngressWorkspaceOverrideForSessionRun } from "../../agents/spawned-context.js";
 import { resolveEffectiveAgentRuntime } from "../../agents/thinking-runtime.js";
 import { resolveAgentTimeoutMs } from "../../agents/timeout.js";
 import { DEFAULT_AGENT_WORKSPACE_DIR } from "../../agents/workspace.js";
+import { resolveSessionChannelModelOverride } from "../../channels/model-overrides.js";
 import { type OpenClawConfig, getRuntimeConfig } from "../../config/config.js";
 import { isSessionWorkStartInvalidatedError } from "../../config/sessions/lifecycle.js";
 import { resolveSessionModelOverrideSource } from "../../config/sessions/model-override-provenance.js";
@@ -63,11 +65,7 @@ import {
   resolveReplyAgentScope,
 } from "./get-reply-preprocessing.js";
 import { runPreparedReply } from "./get-reply-run.js";
-import {
-  resolveActiveMediaModel,
-  resolveOggReplyModel,
-  resolveReplyOverrideModel,
-} from "./get-reply-turn-model.js";
+import { resolveActiveMediaModel } from "./get-reply-turn-model.js";
 import {
   prepareInternalGetReplyOptions,
   withExtractedFileImages,
@@ -95,6 +93,7 @@ import { SessionResetCleanupError } from "./session-reset-cleanup.js";
 import { initSessionState, resolveReplySessionPreprocessingState } from "./session.js";
 import { mergeSkillFilters } from "./skill-filter.js";
 import { stageRemoteInboundMediaIfNeeded } from "./stage-remote-inbound-media.js";
+import { resolveReplyStoredModelSelection } from "./stored-model-override.js";
 import { createTypingController } from "./typing.js";
 
 const stageReplyMediaRuntimeLoader = createLazyImportLoader(() => import("./stage-reply-media.js"));
@@ -418,20 +417,6 @@ async function resolveReplyFromConfig(
     const utilityModelSelectionLocked = isModelSelectionLocked(preprocessingState?.sessionEntry);
 
     if (mediaUnderstandingRequested) {
-      const replyModel = await resolveOggReplyModel({
-        cfg,
-        agentId,
-        ctx: finalized,
-        session: preprocessingState,
-        defaultProvider,
-        defaultModel,
-        aliasIndex,
-        provider,
-        model,
-        hasResolvedTurnModelOverride,
-        catalog: preparedModelCatalog?.entries,
-        opts,
-      });
       const mediaResult = await traceGetReplyPhase("reply.apply_media_understanding", () =>
         applyMediaUnderstandingIfNeeded({
           ctx: finalized,
@@ -439,7 +424,6 @@ async function resolveReplyFromConfig(
             optsWithSkillFilter?.userTurnTranscriptRecorder?.recordAudioApiKeyFailures,
           ...workspaceContext,
           activeModel: resolveActiveMediaModel(provider, model, preparedModelCatalog?.entries),
-          replyModel,
           selfServeLocalPaths: false,
           restrictToConfiguredAudio: utilityModelSelectionLocked,
         }),
@@ -613,24 +597,69 @@ async function resolveReplyFromConfig(
       }
     }
 
-    const overrideSelection = await resolveReplyOverrideModel({
-      cfg,
-      agentId,
-      ctx: sessionCtx,
-      groupResolution,
+    const channelModelOverride = cfg.channels?.modelByChannel
+      ? resolveSessionChannelModelOverride({
+          cfg,
+          sessionEntry,
+          sessionKey,
+          ctx: sessionCtx,
+          groupResolution,
+        })
+      : null;
+    const resolvedChannelModelOverride =
+      channelModelOverride && !hasResolvedTurnModelOverride && !sessionModelSelectionLocked
+        ? resolveModelRefFromString({
+            cfg,
+            agentId,
+            raw: channelModelOverride.model,
+            defaultProvider,
+            aliasIndex,
+          })
+        : null;
+    const primaryProvider = resolvedChannelModelOverride?.ref.provider ?? defaultProvider;
+    const primaryModel = resolvedChannelModelOverride?.ref.model ?? defaultModel;
+    const {
+      modelOverride: storedModelOverride,
+      autoFallbackPrimaryProbe,
+      hasEffectiveStoredModelOverride,
+    } = await resolveReplyStoredModelSelection({
       sessionEntry,
       sessionStore,
       sessionKey,
+      parentSessionKey:
+        sessionEntry.parentSessionKey ??
+        sessionCtx.ModelParentSessionKey ??
+        sessionCtx.ParentSessionKey,
       defaultProvider,
       defaultModel,
-      aliasIndex,
-      provider,
-      model,
+      primaryProvider,
+      primaryModel,
+      sessionModelSelectionLocked,
       hasResolvedTurnModelOverride,
-      producingRunModel: opts?.internalEventExecution?.producingRunModel,
     });
-    ({ provider, model } = overrideSelection);
-    const { primaryProvider, primaryModel, autoFallbackPrimaryProbe } = overrideSelection;
+    if (storedModelOverride) {
+      provider = storedModelOverride.provider;
+      model = storedModelOverride.model;
+    }
+    if (
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      resolvedChannelModelOverride
+    ) {
+      provider = resolvedChannelModelOverride.ref.provider;
+      model = resolvedChannelModelOverride.ref.model;
+    }
+    const producingRunModel = opts?.internalEventExecution?.producingRunModel;
+    if (
+      producingRunModel &&
+      !sessionModelSelectionLocked &&
+      !hasResolvedTurnModelOverride &&
+      !hasEffectiveStoredModelOverride &&
+      !resolvedChannelModelOverride
+    ) {
+      provider = producingRunModel.provider;
+      model = producingRunModel.model;
+    }
 
     const conversation =
       resolvedOpts?.replyConversation ??
