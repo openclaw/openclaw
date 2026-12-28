@@ -1868,7 +1868,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const scenarioState: MockScenarioState = previousState ?? {
       anthropicThinkingErrorScenarioKeys: new Set<string>(),
       compactionOverflowInjected: false,
-      task: { compactionRetryActive: false, yields: [], waits: [] },
+      task: { started: false, compactionRetryActive: false, yields: [], waits: [] },
       subagentFanoutCompletedWorkers: new Set<"alpha" | "beta">(),
       subagentFanoutPhase: 0,
       subagentHandoffSpawned: false,
@@ -1885,9 +1885,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       currentPrompt &&
       subagentTurn?.kind !== "completion" &&
       subagentTurn?.kind !== "settled" &&
-      (!previousState || !isContinuationUserText(currentPrompt))
+      (!scenarioState.task.started || !isContinuationUserText(currentPrompt))
     ) {
       scenarioState.task = {
+        started: true,
         compactionRetryActive:
           compactionRequested ||
           taskPrompt.includes(QA_COMPACTION_RETRY_DURABLE_MARKER) ||
@@ -1917,13 +1918,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const canonicalWrite =
       !toolOutputStructuredError &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
-    // A cold mock can recover a full call and receipt. A missing ID in a warm
-    // session can mean the task was superseded, even for the same prompt.
-    if (!previousState && echoedPlan && !toolOutputStructuredError) {
+    // Summaries and fixture checks can open a session without starting a task.
+    // After a task starts an unknown call can belong to a superseded prompt.
+    const recovering = !task.started && requestKind === "tool-continuation";
+    if (recovering && echoedPlan) {
       if (echoedPlan.plannedToolName === "sessions_yield") {
         task.yields.push(echoedPlan);
       } else if (
         compactionRequested &&
+        !toolOutputStructuredError &&
         isCompactionRetryWrite(completion) &&
         (canonicalWrite ||
           (codeModeControlJson?.status === "waiting" && !hasReceiptError(codeModeControlJson)))
@@ -1939,8 +1942,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? task.yields.findLast((plan) => plan.plannedToolCallId === completedToolCallId)
         : undefined;
     const root = currentYield ?? (currentCompactionWrite ? task.write : undefined);
-    if (!previousState && root && completion.echoedWait) {
-      task.waits.push({ ...completion.echoedWait, root });
+    if (recovering && root) {
+      task.started = true;
+      if (completion.echoedWait) {
+        task.waits.push({ ...completion.echoedWait, root });
+      }
     }
     const rawByteLength = Buffer.byteLength(request.raw);
     const compactionOverflowThresholdBytes = hasCompactionOutputRecoveryMarker(fixtureText)
@@ -2100,6 +2106,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     });
     if (recorded.outcome === "success") {
       if (plan.plannedToolName === "sessions_yield") {
+        task.started = true;
         // Other sessions can rotate the diagnostic log before a result arrives.
         // Keep just this task's bounded identities, including duplicate yields.
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {

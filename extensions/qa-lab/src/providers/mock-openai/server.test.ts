@@ -1259,6 +1259,11 @@ describe("qa mock openai server", () => {
       expectNoTool(response);
       expect(outputText(response)).not.toBe(marker);
     }
+    const afterSummary = { client_metadata: { session_id: "after-summary" } };
+    expectCheckpointHeadings(
+      await openAiReply(server, checkpointInput(compactionPrompt), afterSummary),
+    );
+    expect(await openAiReply(server, replay, afterSummary)).toBe(marker);
     const first = await respondOpenAi(server, replay);
     expectNoTool(first);
     expect(outputText(first)).toBe(marker);
@@ -1310,6 +1315,11 @@ describe("qa mock openai server", () => {
       expect(await openAiReply(server, [result], options("direct"))).toBe(marker);
 
       const running = userInputs(compactionPrompt, exec, pending);
+      const afterSummary = options("after-summary");
+      expectCheckpointHeadings(
+        await openAiReply(server, checkpointInput(compactionPrompt), afterSummary),
+      );
+      findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
@@ -1968,6 +1978,25 @@ describe("qa mock openai server", () => {
       }
     },
   );
+
+  it("acknowledges a rejected yield replay after restart", async () => {
+    const server = await startMockServer();
+    for (const flag of ["isError", "is_error"]) {
+      const prompt = "Yield rejection QA check.";
+      const call = functionCall("sessions_yield", {}, "rejected");
+      const receipt = { ...toolResult("rejected", '{"status":"error"}'), [flag]: true };
+      const options = {
+        tools: [SESSIONS_YIELD_TOOL, MESSAGE_TOOL],
+        client_metadata: { session_id: flag },
+      };
+      const reply = await respondOpenAi(server, userInputs(prompt, call, receipt), options);
+      expectNoTool(reply, "sessions_yield");
+      expect(callArgs(findToolCall(reply, "message"))).toMatchObject({
+        action: "send",
+        message: "QA-YIELD-REJECTION-ACK",
+      });
+    }
+  });
 
   it("starts a fresh self-yield even with a late result from an identical task", async () => {
     const server = await startMockServer();

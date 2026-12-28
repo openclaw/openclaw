@@ -400,6 +400,7 @@ export type MockScenarioState = {
   anthropicThinkingErrorScenarioKeys: Set<string>;
   compactionOverflowInjected: boolean;
   task: {
+    started: boolean;
     compactionRetryActive: boolean;
     write?: MockToolPlan;
     yields: MockToolPlan[];
