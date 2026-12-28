@@ -10,7 +10,10 @@ import {
   registerManagedRuntimeConfigWriteOwner,
   preflightManagedRuntimeConfigWrite,
 } from "../../config/runtime-snapshot.js";
-import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationStatus,
+} from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import * as sshClient from "../../infra/ssh-client.js";
@@ -29,7 +32,11 @@ const precommit =
   vi.fn<
     (params: { sourceConfig: OpenClawConfig; writeOptions?: ConfigWriteOptions }) => Promise<void>
   >();
-const runtimeApplication = { claimed: true, onClaim: vi.fn() };
+const runtimeApplication = {
+  claimed: true,
+  onClaim: vi.fn(),
+  outcome: vi.fn<() => RuntimeConfigWriteApplicationStatus>(() => "applied"),
+};
 const validateConfigObjectWithPluginsMock = vi.fn();
 const prepareSecretsRuntimeSnapshotMock = vi.fn();
 const scheduleGatewayRestartMock = vi.fn(() => ({
@@ -54,7 +61,7 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
     if (params.writeOptions && runtimeApplication.claimed) {
       const claim = getRuntimeConfigWriteApplication(params.writeOptions)?.claim();
       runtimeApplication.onClaim(claim);
-      claim?.settle("applied");
+      claim?.settle(runtimeApplication.outcome());
     }
     return {
       path: "/tmp/openclaw.json",
@@ -330,6 +337,48 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         expect(verify).toHaveBeenCalledOnce();
         expect(verify.mock.calls[0]?.[0].machine.settings.host).toBe(saved.host);
         expect(writeConfigFileMock).toHaveBeenCalledOnce();
+        expect(recovery.respond.mock.calls[0]).toMatchObject([
+          true,
+          { hash: expect.any(String) },
+          undefined,
+        ]);
+
+        const edit = { ...config(saved), logging: { level: "debug" } };
+        runtimeApplication.outcome.mockReturnValueOnce("failed");
+        const written = await runWrite(method, edit);
+        expect(written.respond.mock.calls[0]?.[2]).toMatchObject({
+          code: "UNAVAILABLE",
+          message: expect.stringContaining("persisted but was not applied"),
+          details: { persistedConfig: { hash: expect.any(String) } },
+        });
+
+        if (method === "config.patch") {
+          for (const outcome of [
+            "failed",
+            "superseded",
+            "stopped",
+            "unclaimed",
+            "restart-pending",
+            { status: "deferred", reason: "busy", appliesWhen: "later" },
+          ] as const) {
+            runtimeApplication.outcome.mockReturnValueOnce(outcome);
+            const refused = await runWrite(method, config(saved));
+            const [ok, , error] = refused.respond.mock.calls[0] ?? [];
+            expect(ok).toBe(false);
+            expect(error).toMatchObject({
+              code: "UNAVAILABLE",
+              message: expect.stringMatching(/not activated.*no settings were changed/i),
+            });
+            expect(error).not.toHaveProperty("details");
+            expect(JSON.stringify(error)).not.toMatch(/persisted|restart|config\.apply/i);
+          }
+          runtimeApplication.outcome.mockReturnValueOnce("applied-restart-required");
+          const active = await runWrite(method, config(saved));
+          expectRpcError(active.respond, {
+            message: expect.stringMatching(/sign-in is active.*recovery restart/i),
+          });
+          expect(active.respond.mock.calls[0]?.[2]).not.toHaveProperty("details");
+        }
       } finally {
         precommit.mockReset();
         unregister();
