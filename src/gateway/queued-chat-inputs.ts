@@ -2,6 +2,7 @@ import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import { WorkerTaskError } from "@openclaw/worker-runtime";
 import { captureOwedRequesterTarget } from "../agents/bash-tools.exec-notify.js";
+import { readExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type { ScriptWakeOrigin } from "../auto-reply/reply/session-event-contract.js";
 import { readMessageClientSources } from "../chat/message-client-source.js";
 import { readTranscriptSenderIdentity } from "../chat/sender-identity.js";
@@ -405,6 +406,7 @@ export async function continueSessionQueuedInputs(
             text: owedText,
             originFacts: {
               sourceRunId: normalizeOptionalString(originFacts?.sourceRunId),
+              execDelivery: readExecExitDelivery(originFacts?.execDelivery),
               mcpTask: originFacts?.mcpTask === true || undefined,
             },
           },
