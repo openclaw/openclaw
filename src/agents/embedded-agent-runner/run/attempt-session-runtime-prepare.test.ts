@@ -22,7 +22,9 @@ import {
   getOwnedSessionTranscriptReader,
 } from "../../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
+import { createContext } from "../../../gateway/server-plugin-in-process-dispatch.test-support.js";
 import { createPluginManifestRecordFixture } from "../../../plugins/plugin-metadata.test-support.js";
+import { withPluginRuntimeGatewayContextResolver } from "../../../plugins/runtime/gateway-request-scope.js";
 import { getPluginToolMeta, setPluginToolMeta } from "../../../plugins/tool-metadata.js";
 import * as processExec from "../../../process/exec.js";
 import {
@@ -155,6 +157,7 @@ vi.mock("./attempt-transcript-helpers.js", () => ({
 
 import { listSessionForkTools } from "../session-fork-request.js";
 import {
+  buildSystemPromptRouteKey,
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
   prepareSessionSystemPrompt,
@@ -165,6 +168,8 @@ import {
   readSessionToolSnapshot,
 } from "../session-prompt-state.js";
 import { SYSTEM_PROMPT_UPDATE_HEADER } from "../session-prompt-update.js";
+import { resolveSessionToolPolicyDigest } from "../session-tool-checkpoint.js";
+import { describeSessionToolDefinition } from "../session-tool-definition.js";
 import { prepareEmbeddedAttemptSessionRuntime } from "./attempt-session-runtime-prepare.js";
 import { wrapStreamFnTrimToolCallNames } from "./attempt-tool-call-stream-normalization.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "./attempt-tool-call-text-promotion.js";
@@ -340,6 +345,7 @@ function createFixture() {
       effectiveWorkspace: "/tmp/workspace",
     },
     toolBase: {
+      toolSurfaceRuntime: { plan: {} },
       toolsEnabled: true,
       codeModeControlsEnabledForRun: false,
       toolSearchConfig: resolveToolSearchConfig({ tools: { toolSearch: false } }),
@@ -464,6 +470,42 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(systemPrompts).toEqual(Array<string>(4).fill(systemPrompts[0]!));
   });
 
+  it("rebuilds a saved prefix once when the same Messages alias changes wire targets", async () => {
+    const fixture = createHistoryFixture();
+    const attempt = fixture.input.attempt;
+    attempt.modelId = "anthropic/team-sonnet";
+    const turn = async (wireModelId: string | undefined, current: string) => {
+      attempt.model = {
+        ...attempt.model,
+        id: attempt.modelId,
+        api: "anthropic-messages",
+        wireModelId,
+      };
+      const runtime = await fixture.prepare();
+      const prompt = await runtime.prepareSystemPromptUpdate!(current);
+      prompt.commit?.();
+      await fixture.persist(runtime);
+      return [runtime.state.systemPromptSeries, prompt.systemPrompt];
+    };
+    await turn(undefined, "Instructions saved before wire identity.");
+    expect(await turn("target-a", "Target A instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target A instructions.",
+    ]);
+    expect(await turn("target-a", "Changed A instructions.")).toEqual([
+      "pinned",
+      "Target A instructions.",
+    ]);
+    expect(await turn("target-b", "Target B instructions.")).toEqual([
+      "restarted:route:wireModel",
+      "Target B instructions.",
+    ]);
+    expect(await turn("target-b", "Changed B instructions.")).toEqual([
+      "pinned",
+      "Target B instructions.",
+    ]);
+  });
+
   it("keeps direct tools after a tool-free turn until the model loses support", async () => {
     const fixture = createHistoryFixture();
     const { input } = fixture;
@@ -498,6 +540,25 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     expect(await turn(false)).toBe("pinned");
     expect(await turn(true)).toBe("restarted:route:surface");
     expect(await turn(true)).toBe("pinned");
+  });
+
+  it("drops the full tool list an older version saved for an exact grant", async () => {
+    const fixture = createHistoryFixture();
+    const { input } = fixture;
+    const [read, write] = [createStubTool("read"), createStubTool("write")];
+    const turn = async (tools: AnyAgentTool[]) => {
+      const runtime = await fixture.prepare();
+      (await runtime.prepareSystemPromptUpdate!("same chat")).commit?.();
+      const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+      const listed = (pinTools(tools) as AnyAgentTool[]).map((tool) => tool.name);
+      await fixture.persist(runtime);
+      return { series: runtime.state.systemPromptSeries, listed };
+    };
+    // Older versions saved the whole list without marking the run as narrowed.
+    expect((await turn([read, write])).listed).toEqual(["read", "write"]);
+    input.toolBase.toolSurfaceRuntime.plan.exactGrantDisabledControls = true;
+    expect(await turn([read])).toEqual({ series: "restarted:route:surface", listed: ["read"] });
+    expect(await turn([read])).toEqual({ series: "pinned", listed: ["read"] });
   });
 
   it.each(["direct", "search", "code-mode"] as const)(
@@ -1701,9 +1762,13 @@ describe("saved MCP aliases", () => {
     const manager = SessionManager.inMemory();
     const calls: string[] = [];
     const current = { routeKey: "weather", toolPolicy: "active", requesterMcpListingKey: "alice" };
+    const isCheckpoint = (entry: ReturnType<typeof manager.getBranch>[number]) =>
+      entry.type === "custom" && entry.customType === "openclaw.system-prompt";
     const load = () => ({
       ...current,
-      entries: manager.getBranch(),
+      entries: manager
+        .getBranch()
+        .filter((entry, i, all) => !isCheckpoint(entry) || i === all.findLastIndex(isCheckpoint)),
       state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
     });
     const save = async (pin: ReturnType<typeof load>, persist = true) => {
@@ -1774,9 +1839,16 @@ describe("saved MCP aliases", () => {
         },
       });
     };
-    const open = async (raw: string[], search?: Search, instructions?: string) => {
-      const pin = load();
+    const open = async (
+      raw: string[],
+      search?: Search,
+      instructions?: string,
+      { pin = load(), reversed = false } = {},
+    ) => {
       const tools = weatherTools(calls, raw, instructions, marked);
+      if (reversed) {
+        tools.reverse();
+      }
       const catalog = await build(tools, search);
       const { liveAllowedToolNames } = catalog.toolSearchRunPlan;
       await catalog.installToolListingPin(
@@ -1798,8 +1870,11 @@ describe("saved MCP aliases", () => {
         tools.splice(0, tools.length, ...weatherTools(calls, next, guide, marked));
         catalog.refreshTools(() => {});
       };
-      const run = async (...requests: WeatherCall[]) =>
-        (await invoke(list(), liveAllowedToolNames, requests)).results;
+      const run = async (...requests: WeatherCall[]) => {
+        const listed = list();
+        const guard = readReservedMcpNames(pin);
+        return (await invoke(listed, liveAllowedToolNames, requests, guard)).results;
+      };
       const lookup = async (requests: WeatherCall[], listed = list()) => {
         const { results } = await invoke(listed, liveAllowedToolNames, [
           ...requests,
@@ -1816,6 +1891,43 @@ describe("saved MCP aliases", () => {
   }
 
   const both = [other, original];
+
+  it("refreshes coordinator fields without losing a verified MCP name", async () => {
+    const { build, fixture, calls } = weatherSession();
+    const { input, appendCustomEntryAsync, prepare } = fixture;
+    const probe = weatherTools(calls, [original])[0]!;
+    const send = createStubTool("sessions_send");
+    input.toolCatalog = await build([...weatherTools(calls, both), send], false);
+    await appendCustomEntryAsync("openclaw.system-prompt", {
+      prefix: "same chat",
+      historyId: null,
+      routeKey: buildSystemPromptRouteKey({
+        provider: input.attempt.provider,
+        model: input.attempt.modelId,
+        api: input.attempt.model.api,
+        harness: "openclaw",
+        surface: "direct:worker-owner",
+      }),
+      toolPolicy: resolveSessionToolPolicyDigest(input.attempt.config, "main"),
+      tools: [
+        describeSessionToolDefinition(probe),
+        describeSessionToolDefinition({
+          ...send,
+          parameters: Type.Object({ timeoutSeconds: Type.Number() }),
+        }),
+      ],
+    });
+    const gateway = createContext();
+    gateway.startupRequiredAgentId = "main";
+    await withPluginRuntimeGatewayContextResolver(() => gateway, prepare);
+    const { pinTools } = mocks.prepareAgentSession.mock.calls.at(-1)![0].clientToolPreparation;
+    const listed: AnyAgentTool[] = pinTools(input.toolCatalog.effectiveTools);
+    await listed.find((tool) => tool.name === alias)!.execute("probe", {});
+    expect(calls).toEqual([original]);
+    const refreshed = listed.find((tool) => tool.name === send.name);
+    expect(refreshed).toBeDefined();
+    expect(refreshed?.parameters).not.toHaveProperty("properties.timeoutSeconds");
+  });
 
   it.each(["tools", "directory", "code-mode"] as const)(
     "keeps a newly available message tool callable through %s without advertising a direct schema",
@@ -2072,11 +2184,15 @@ describe("saved MCP aliases", () => {
     expect(calls).toEqual([other]);
   });
 
-  it.each(["inventory", "policy", "offline", "route", "model", "requester"])(
+  it.each(["inventory", "policy", "offline", "route", "model", "requester", "joined", "alone"])(
     "restores only verified direct calls after a change of %s",
     async (change) => {
       const { manager, current, calls, open, load, surface } = weatherSession();
       const turn = (raw: string[]) => open(raw, false);
+      const route = (value: string) => buildSystemPromptRouteKey({ surface: value });
+      if (change === "joined" || change === "alone") {
+        current.routeKey = route(change === "joined" ? "direct" : "direct:shared");
+      }
       const first = await turn([original]);
       expect(first.list()[0]?.name).toBe(alias);
       await first.save();
@@ -2085,6 +2201,9 @@ describe("saved MCP aliases", () => {
       }
       if (change === "route") {
         current.routeKey = "new";
+      }
+      if (change === "joined" || change === "alone") {
+        current.routeKey = route(change === "joined" ? "direct:shared" : "direct");
       }
       if (change === "requester") {
         current.requesterMcpListingKey = "bob";
@@ -2122,6 +2241,282 @@ describe("saved MCP aliases", () => {
       expect(calls).toEqual([]);
     },
   );
+
+  it.each(["same tool", "other tool", "both tools", "model", "no field", "text", "number"])(
+    "restores a name after people without the tool write (%s)",
+    async (change) => {
+      const { manager, current, calls, open, load } = weatherSession();
+      const turn = (requester: string, raw: string[]) => {
+        current.requesterMcpListingKey = requester;
+        return open(raw, false);
+      };
+      const first = await turn("alice", [original]);
+      expect(first.list().map((tool) => tool.name)).toEqual([alias]);
+      await first.save();
+      for (const requester of ["bob", "bob", "carol", "bob"]) {
+        const absent = await turn(requester, []);
+        expect(absent.list()).toEqual([]);
+        await absent.save();
+      }
+      current.toolPolicy = "new";
+      const rebuilt = await turn("bob", []);
+      expect(rebuilt.list()).toEqual([]);
+      await rebuilt.save();
+      if (change === "model") {
+        await manager.appendModelChange("fixture", "replacement");
+      }
+      const damaged = { "no field": undefined, text: "broken", number: { [alias]: 7 } }[change];
+      if (damaged || change === "no field") {
+        const saved = load().entries.findLast((entry) => entry.type === "custom")!;
+        await manager.appendCustomEntryAsync("openclaw.system-prompt", {
+          ...(saved.data as object),
+          missingToolIdentities: damaged,
+        });
+      }
+      const live = { "other tool": [other], "both tools": both }[change] ?? [original];
+      const back = await turn("alice", live);
+      const [result] = await back.run(makeCall(alias));
+      if (change === "same tool") {
+        expect(back.list().map((tool) => tool.name)).toEqual([alias]);
+        expect(calls).toEqual([original]);
+      } else {
+        expectRefused(result);
+        expect(calls).toEqual([]);
+      }
+    },
+  );
+
+  it.each([[[original]], [both]])(
+    "keeps a tool that returns for the same person (%j)",
+    async (raw) => {
+      const { current, calls, open } = weatherSession();
+      const first = await open([original], false);
+      first.list();
+      await first.save();
+      current.requesterMcpListingKey = "bob";
+      const absent = await open([], false);
+      expect(absent.list()).toEqual([]);
+      await absent.save();
+      const back = await open(raw, false);
+      const names = back.list().map((tool) => tool.name);
+      const [saved] = await back.run(makeCall(alias));
+      if (raw.length === 1) {
+        expect(names).toEqual([alias]);
+      } else {
+        expectRefused(saved);
+        expect(calls).toEqual([]);
+        await back.run(...names.filter((name) => name !== alias).map((name) => makeCall(name)));
+      }
+      expect(calls).toContain(original);
+    },
+  );
+
+  it.each([undefined, false] as const)(
+    "keeps a saved name when its tool returns to the same person (search %s)",
+    async (search) => {
+      const { current, calls, open } = weatherSession();
+      for (const [requester, raw] of [
+        ["alice", [original]],
+        ["bob", []],
+      ] as const) {
+        current.requesterMcpListingKey = requester;
+        const turn = await open([...raw], search);
+        turn.list();
+        await turn.save();
+      }
+      const back = await open([original], search);
+      const names = back.list().map((tool) => tool.name);
+      expect(names.filter((name) => name.startsWith("weather"))).toEqual([alias]);
+      await back.run(makeCall(alias));
+      expect(calls).toEqual([original]);
+    },
+  );
+
+  it.each([undefined, false] as const)(
+    "keeps a saved name after a similar tool was refused (search %s)",
+    async (search) => {
+      const { current, calls, open } = weatherSession();
+      for (const [requester, raw] of [
+        ["alice", [original]],
+        ["bob", []],
+        ["alice", [other]],
+      ] as const) {
+        current.requesterMcpListingKey = requester;
+        const turn = await open([...raw], search);
+        turn.list();
+        if (raw[0] === other) {
+          expectRefused((await turn.run(makeCall(alias)))[0]);
+          expect(calls).toEqual([]);
+        }
+        await turn.save();
+      }
+      const back = await open([original], search);
+      expect(back.list().map((tool) => tool.name)).toContain(alias);
+      await back.run(makeCall(alias));
+      expect(calls).toEqual([original]);
+    },
+  );
+
+  const directWeather: Search = {
+    enabled: true,
+    mode: "tools",
+    exclude: [{ source: "mcp", name: "weather__*" }],
+  };
+  it.each(
+    ["bob", "alice"].flatMap((who) =>
+      [undefined, false, directWeather].flatMap((search) =>
+        [original, other].map((raw) => ({ who, search, raw })),
+      ),
+    ),
+  )("keeps a saved suffix on its own tool (%j)", async ({ who, search, raw }) => {
+    const { current, calls, open } = weatherSession();
+    const suffix = alias + "-2";
+    const turn = async (requester: string, live: string[]) => {
+      current.requesterMcpListingKey = requester;
+      const opened = await open(live, search);
+      opened.list();
+      return opened;
+    };
+    const first = await turn("alice", both);
+    await first.run(makeCall(suffix));
+    expect(calls.splice(0)).toEqual([original]);
+    await first.save();
+    await (await turn("bob", [])).save();
+    for (const live of [[raw], both, [other], [original]]) {
+      const next = await turn(who, live);
+      const results = await next.run(makeCall(alias), makeCall(suffix));
+      for (const [i, owner] of [other, original].entries()) {
+        if (!live.includes(owner)) {
+          expect(results[i]).toMatchObject({ toolName: i ? suffix : alias });
+          expect(JSON.stringify(results[i])).toMatch(/not available|not found/);
+        }
+      }
+      expect(calls.splice(0)).toEqual(both.filter((name) => live.includes(name)));
+      await next.save();
+    }
+  });
+
+  it.each([undefined, false, directWeather])(
+    "keeps every saved name after its tool also got a suffix (search %j)",
+    async (search) => {
+      const { current, calls, open } = weatherSession();
+      const names = [alias];
+      for (const [requester, live] of [
+        ["alice", [original]],
+        ["bob", both],
+        ["alice", [original]],
+        ["alice", [original]],
+      ] as const) {
+        current.requesterMcpListingKey = requester;
+        const turn = await open([...live], search);
+        turn.list();
+        if (requester === "alice") {
+          await turn.run(...names.map((name) => makeCall(name)));
+          expect(calls.splice(0)).toEqual(names.map(() => original));
+        } else {
+          names.push(alias + "-2");
+        }
+        await turn.save();
+      }
+    },
+  );
+
+  it.each([
+    { between: [["bob", [original]]] },
+    {
+      between: [
+        ["bob", []],
+        ["alice", [original]],
+        ["bob", []],
+      ],
+    },
+  ] as const)(
+    "offers a similar tool beside the returning owner of a saved name (%j)",
+    async ({ between }) => {
+      const { current, calls, open } = weatherSession();
+      for (const [requester, live] of [
+        ["alice", [other]] as const,
+        ...between,
+        ["bob", both] as const,
+      ]) {
+        current.requesterMcpListingKey = requester;
+        const turn = await open([...live], directWeather);
+        turn.list();
+        if (live === both) {
+          await turn.run(makeCall(alias), makeCall(alias + "-2"));
+          expect(calls).toEqual(both);
+        }
+        await turn.save();
+      }
+    },
+  );
+
+  it.each([{ before: [] }, { before: [["bob", []]] }] as const)(
+    "keeps a colliding tool deferred for another person (%j)",
+    async ({ before }) => {
+      const { current, calls, open } = weatherSession();
+      const exact: Search = { enabled: true, mode: "tools", exclude: [selector] };
+      for (const [requester, live] of [
+        ["alice", [original]] as const,
+        ...before,
+        ["bob", both] as const,
+        ["bob", both] as const,
+      ]) {
+        current.requesterMcpListingKey = requester;
+        const turn = await open([...live], exact);
+        const names = turn.list().map((tool) => tool.name);
+        if (live === both) {
+          expect(names).not.toContain(alias + "-2");
+          await turn.run(dispatch("mcp:weather:" + alias + "-2"));
+          expect(calls.splice(0)).toEqual([original]);
+        }
+        await turn.save();
+      }
+    },
+  );
+
+  const searches: Search[] = [
+    { enabled: true, mode: "tools" },
+    false,
+    directWeather,
+    { enabled: true, mode: "tools", include: [{ source: "mcp" }] },
+  ];
+  it.each(
+    searches.flatMap((search) =>
+      [false, true].flatMap((reversed) =>
+        [false, true].map((persisted) => ({ search, reversed, persisted })),
+      ),
+    ),
+  )("lists each name once beside a similar tool (%j)", async ({ search, reversed, persisted }) => {
+    for (const pair of [both, ["weather-Probe", other]]) {
+      for (const [first, second] of [pair, pair.toReversed()]) {
+        for (const requesters of [
+          ["alice", "bob", "bob", "alice"],
+          ["alice", "bob", "alice", "bob"],
+        ]) {
+          const { current, calls, load, open, save } = weatherSession();
+          const memory = load();
+          const owners = new Map<string, string>();
+          for (const [i, live] of [[first!], [second!], pair, pair].entries()) {
+            current.requesterMcpListingKey = requesters[i]!;
+            const pin = persisted ? load() : { ...memory, ...current };
+            const turn = await open(live, search, undefined, { pin, reversed });
+            const names = turn.list().map((tool) => tool.name);
+            expect(new Set(names.map((name) => name.toLowerCase())).size).toBe(names.length);
+            const saved = names.filter((name) => name.startsWith("weather__"));
+            for (const name of new Set([...saved, ...owners.keys()])) {
+              await turn.run(makeCall(name));
+              for (const raw of calls.splice(0)) {
+                expect(owners.get(name) ?? raw).toBe(raw);
+                owners.set(name, raw);
+              }
+            }
+            await save(pin, persisted);
+          }
+        }
+      }
+    }
+  });
 
   async function expectGated(tool: AnyAgentTool) {
     expect((await tool.execute("old", {})).details).toMatchObject({ gated: true });
@@ -2171,20 +2566,24 @@ describe("saved MCP aliases", () => {
   );
 
   it.each([false, true])(
-    "keeps alternating requester names distinct (persisted=%s)",
+    "never moves an alternating requester's name to another tool (persisted=%s)",
     async (persisted) => {
       const { save, current, load, surface } = weatherSession();
       const memory = load();
-      const seen = new Set<string>();
-      for (const requester of ["alice", "bob", "alice", "bob"]) {
+      const owners = new Map<string, string>();
+      for (const requester of ["alice", "bob", "alice", "bob", "bob", "alice"]) {
         current.requesterMcpListingKey = requester;
         const pin = persisted ? load() : { ...memory, ...current };
-        const tools = weatherTools([], [requester === "alice" ? original : other]);
+        const raw = requester === "alice" ? original : other;
+        const tools = weatherTools([], [raw]);
         const listed = surface(pin, tools);
-        expect(listed).toHaveLength(seen.size ? 2 : 1);
-        const live = listed.find((t) => t.execute === tools[0]!.execute)!;
-        expect(seen.has(live.name)).toBe(false);
-        seen.add(live.name);
+        const live = listed.filter((t) => t.execute === tools[0]!.execute);
+        expect(live).toHaveLength(1);
+        for (const refused of listed.filter((t) => t !== live[0])) {
+          await expectGated(refused);
+        }
+        expect(owners.get(live[0]!.name) ?? raw).toBe(raw);
+        owners.set(live[0]!.name, raw);
         await save(pin, persisted);
       }
     },

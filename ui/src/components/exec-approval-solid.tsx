@@ -50,56 +50,63 @@ export type ExecApprovalProps = {
   onDecision: ExecApprovalCardProps["onDecision"];
 };
 
-function renderApprovalQueueList(params: {
+function ApprovalQueueList(props: {
   queue: readonly ExecApprovalRequest[];
-  activeId: string;
+  activeId: string | undefined;
   agentLabel: (id: string) => string;
   onSelect: (approvalId: string, row: HTMLButtonElement) => void;
 }) {
-  const others = params.queue.filter((entry) => entry.id !== params.activeId);
-  if (others.length === 0) {
-    return undefined;
-  }
-  const label = t("execApproval.morePending", { count: String(others.length) });
+  const others = createMemo(() => props.queue.filter((entry) => entry.id !== props.activeId));
+  const label = () => t("execApproval.morePending", { count: String(others().length) });
   return (
-    <div class="exec-approval-list" aria-label={label}>
-      <div class="exec-approval-list__heading">{label}</div>
-      <For each={others}>
-        {(entry) => {
-          const command = entry.request.command;
-          const agentId = entry.request.agentId?.trim();
-          const agent = createMemo(() => (agentId ? params.agentLabel(agentId) : "—"));
-          return (
-            <button
-              class="exec-approval-list__item"
-              type="button"
-              aria-label={t("execApproval.reviewRequest", { agent: agent(), command })}
-              onClick={(event) => params.onSelect(entry.id, event.currentTarget)}
-            >
-              <Show
-                when={agentId}
-                fallback={<span class="exec-approval-list__agent" aria-hidden="true" />}
+    <Show when={others().length > 0}>
+      <div class="exec-approval-list" aria-label={label()}>
+        <div class="exec-approval-list__heading">{label()}</div>
+        <For each={others()} keyed={(entry) => entry.id}>
+          {(entry) => {
+            const command = () => entry().request.command;
+            const agentId = createMemo(() => entry().request.agentId?.trim());
+            const agent = createMemo(() => {
+              const id = agentId();
+              return id ? props.agentLabel(id) : "—";
+            });
+            return (
+              <button
+                class="exec-approval-list__item"
+                type="button"
+                aria-label={t("execApproval.reviewRequest", {
+                  agent: agent(),
+                  command: command(),
+                })}
+                onClick={(event) => props.onSelect(entry().id, event.currentTarget)}
               >
-                {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
-              </Show>
-              <span class="exec-approval-list__request">
-                {agentId && (
-                  <span class="exec-approval-list__name" title={agentId}>
-                    {agent()}
+                <Show
+                  when={agentId()}
+                  fallback={<span class="exec-approval-list__agent" aria-hidden="true" />}
+                >
+                  {(id) => <ApprovalAgentAvatar agentId={id()} class="exec-approval-list__agent" />}
+                </Show>
+                <span class="exec-approval-list__request">
+                  <Show when={agentId()}>
+                    {(id) => (
+                      <span class="exec-approval-list__name" title={id()}>
+                        {agent()}
+                      </span>
+                    )}
+                  </Show>
+                  <span class="exec-approval-list__command mono" title={command()}>
+                    {command()}
                   </span>
-                )}
-                <span class="exec-approval-list__command mono" title={command}>
-                  {command}
                 </span>
-              </span>
-              <span class="exec-approval-list__expiry" aria-hidden="true">
-                <ApprovalCountdown expiresAtMs={entry.expiresAtMs} compact={true} />
-              </span>
-            </button>
-          );
-        }}
-      </For>
-    </div>
+                <span class="exec-approval-list__expiry" aria-hidden="true">
+                  <ApprovalCountdown expiresAtMs={entry().expiresAtMs} compact={true} />
+                </span>
+              </button>
+            );
+          }}
+        </For>
+      </div>
+    </Show>
   );
 }
 
@@ -167,6 +174,14 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
         }
       });
     };
+    const renderPendingQueue = (agentLabel: (id: string) => string) => (
+      <ApprovalQueueList
+        agentLabel={agentLabel}
+        queue={queue()}
+        activeId={active()?.id}
+        onSelect={reviewApproval}
+      />
+    );
     const sourceSession = createMemo(() => {
       const key = active()?.sourceSessionKey ?? active()?.request.sessionKey;
       return key
@@ -286,13 +301,7 @@ export const ExecApproval = defineSolidBridge<{ props?: ExecApprovalProps }, Met
                   variant: "modal",
                   queueCount: queue().length,
                   onReviewHeading: (element) => (reviewHeading = element),
-                  renderPendingQueue: (agentLabel) =>
-                    renderApprovalQueueList({
-                      agentLabel,
-                      queue: queue(),
-                      activeId: active()!.id,
-                      onSelect: reviewApproval,
-                    }),
+                  renderPendingQueue,
                   onDecision: bridgeProps.props!.onDecision,
                   onDecisionReady: (handler, busy) => {
                     decide = handler;

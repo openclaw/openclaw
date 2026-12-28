@@ -18,7 +18,11 @@ const enDevices = {
       pair: "Pair a device",
       use: "Use SSH",
       description:
-        "Let agents run commands over SSH without installing OpenClaw on the other computer.",
+        "Let agents run commands over SSH without installing OpenClaw on the other computer. After saving, choose which agents can use it.",
+      noAccess: "No agent can use it yet",
+      accessHint:
+        "Agents need permission to use this machine. Choose an agent, then open Tools → SSH machines.",
+      accessAction: "Choose an agent",
       name: "Machine name",
       example: "Try asking “How much disk space is left on {name}?”",
       host: "Host name or IP address",
@@ -113,7 +117,7 @@ const enDevices = {
       backgroundStopUnavailableTitle:
         "If someone loses access, this device can’t confirm that their background commands have stopped.",
       backgroundStopUpdateCli:
-        "Run openclaw update on this device. For an installed service, run openclaw node restart. If you started it in a terminal, stop and rerun your openclaw node run command.",
+        "If the node runs as a service, run openclaw node stop, openclaw update, then openclaw node start, even if the update fails. If you installed it with npx or started it in a terminal, follow the steps in the docs.",
       backgroundStopUpdateMac:
         "In the OpenClaw Mac app, go to Dashboard → Settings → Updates → This Mac and choose Check for Updates. Reopen the app if it doesn’t relaunch.",
       backgroundStopUpdateOther: "Update OpenClaw on this device, then reconnect it.",

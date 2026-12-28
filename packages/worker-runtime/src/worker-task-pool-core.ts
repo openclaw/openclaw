@@ -14,6 +14,7 @@ import {
 import { captureWorkerTaskContext } from "./worker-task-context.js";
 import {
   WorkerTaskError,
+  WorkerTaskQueueAbortError,
   workerTaskRetirementError,
   workerTaskTimeoutError,
   workerTaskUnavailableError,
@@ -44,6 +45,7 @@ import {
 } from "./worker-task-pool-owned.js";
 import { startCloseWorkerPoolResources } from "./worker-task-pool-resources.js";
 import { createWorkerTaskPoolRetirement } from "./worker-task-pool-retirement.js";
+import { createWorkerTaskPoolStall } from "./worker-task-pool-stall.js";
 import { createWorkerTaskPoolWorker, sendWorkerTaskInput } from "./worker-task-pool-worker.js";
 import type {
   OwnedWorkerTask,
@@ -99,6 +101,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     }),
   };
   private readonly retirement;
+  private readonly stall;
   private readonly queue: Task<Input, Output>[] = [];
   private readonly bootstrap = createWorkerTaskPoolBootstrap(
     this.slots,
@@ -153,6 +156,12 @@ export class WorkerTaskPoolCore<Input, Output> {
       serviceDeadlines: this.expireTasks,
       markWorkerRetirement: (worker, reason) => host.workerRetiring(worker, reason),
       serviceHost: host,
+    });
+    this.stall = createWorkerTaskPoolStall({
+      slots: this.slots,
+      policy: ownerOptions.stalledTasks,
+      runInContext: runInWorkerPoolContext,
+      dispatch: () => this.dispatch(),
     });
     host.pools.register(this, options.workerUrl);
   }
@@ -224,6 +233,14 @@ export class WorkerTaskPoolCore<Input, Output> {
       input,
       options: { ...options },
       abort: () => {
+        if (task.slot && task.options.signal?.reason instanceof WorkerTaskQueueAbortError) {
+          if (task.preparedAt === undefined) {
+            this.finish(task, task.options.signal.reason);
+          } else {
+            task.options.signal = undefined;
+          }
+          return;
+        }
         const error = toErrorObject(task.options.signal?.reason, "worker task aborted");
         if (
           task.owner &&
@@ -351,18 +368,74 @@ export class WorkerTaskPoolCore<Input, Output> {
     );
   }
 
+  prewarm(affinityKey: string): void {
+    if (
+      !this.computeCapacity ||
+      this.closedError ||
+      !this.retirement.dispatchAllowed ||
+      this.bootstrap.error() ||
+      this.options.prepareWorker ||
+      this.host.requiresReady ||
+      this.queue.length ||
+      this.slots.size >= this.maxWorkers
+    ) {
+      return;
+    }
+    for (const slot of this.slots) {
+      if (slot.affinityKey === affinityKey && !slot.retiring && !slot.retirementFailed) {
+        return;
+      }
+    }
+    this.memory.sync(this.slots.size, false);
+    if (this.memory.budget) {
+      return;
+    }
+    const slot: Slot<Input, Output> = {
+      affinityKey,
+      nativeSections: createWorkerNativeSectionState(),
+    };
+    this.slots.add(slot);
+    try {
+      this.createWorker(slot);
+      this.idle(slot);
+    } catch (error) {
+      this.fail(slot, toErrorObject(error, "worker prewarm failed"), true);
+    }
+  }
+
   private dispatch(): void {
     if (!this.slots.size) {
       memoryPressure.unsubscribe(this.retireIdleOnPressure);
     }
     if (!this.queue.length || this.closedError || !this.retirement.dispatchAllowed) {
       this.computeCapacity?.remove(this.resumeCompute);
+      this.stall.stop();
     }
     this.memory.sync(this.slots.size, this.closedError !== undefined);
     while (!this.closedError && this.retirement.dispatchAllowed && this.queue.length) {
       const nextTask = this.queue[0]!;
-      const workerLimit = this.memory.workerLimit(nextTask, this.activeTasks);
-      let slot = this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
+      const workerLimit = this.memory.workerLimit(
+        nextTask,
+        this.activeTasks,
+        this.stall.extraWorkers(),
+      );
+      const affinityKey = nextTask.options.affinityKey;
+      let slot: Slot<Input, Output> | undefined;
+      if (affinityKey && this.activeTasks < workerLimit) {
+        for (const candidate of this.slots) {
+          if (
+            candidate.affinityKey === affinityKey &&
+            candidate.worker &&
+            !candidate.task &&
+            !candidate.retiring &&
+            !candidate.retirementFailed
+          ) {
+            slot = candidate;
+            break;
+          }
+        }
+      }
+      slot ??= this.activeTasks < workerLimit ? this.retirement.preferredIdle : undefined;
       slot ??= [...this.slots].find(
         (entry) =>
           this.activeTasks < workerLimit &&
@@ -388,6 +461,7 @@ export class WorkerTaskPoolCore<Input, Output> {
               occupied.task.exchange.pressure.abort();
             }
           }
+          this.stall.watch();
           return;
         }
       }
@@ -413,12 +487,16 @@ export class WorkerTaskPoolCore<Input, Output> {
         this.slots.add(slot);
       }
       this.retirement.clearIdle(slot);
+      if (affinityKey) {
+        slot.affinityKey = affinityKey;
+      }
       const task = this.queue.shift()!;
       this.memory.dispatched(task, this.slots.size);
       slot.task = task;
       this.activeTasks++;
       task.slot = slot;
       task.startedAt = performance.now();
+      slot.occupiedSince = task.startedAt;
       armWorkerTaskTimeout(task, task.options.timeoutMs, this.timeout, "dispatch");
       task.observation?.started();
       task.runInContext(() => {
@@ -699,7 +777,7 @@ export class WorkerTaskPoolCore<Input, Output> {
     } else if (slot.task) {
       this.finish(slot.task, error, undefined, nativeFailure ?? true);
     } else {
-      void this.retirement.retire(slot).catch(() => undefined);
+      void this.retirement.retire(slot, "failure").catch(() => undefined);
     }
   }
 
@@ -759,6 +837,7 @@ export class WorkerTaskPoolCore<Input, Output> {
   }
 
   private idle(slot: Slot<Input, Output>): void {
+    slot.occupiedSince = undefined;
     if (slot.worker && !this.resourceClosures.get(slot.worker)?.pending) {
       slot.worker.unref();
     }

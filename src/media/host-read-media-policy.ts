@@ -7,6 +7,7 @@ import {
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
 import { HostReadMediaTypeError } from "./local-media-access.js";
+import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
 const HOST_READ_TEXT_PLAIN_ALIASES = new Set([
   "text/csv",
@@ -169,6 +170,14 @@ export function assertHostReadMediaAllowed(params: {
       return;
     }
     throw new HostReadMediaTypeError(HOST_READ_DECLARED_TEXT_ERROR);
+  }
+  if (
+    normalizedMime === PATCH_MIME &&
+    !params.sniffedContentType &&
+    params.buffer &&
+    confirmPatchMime(params.filePath, params.buffer) === PATCH_MIME
+  ) {
+    return;
   }
   const sniffedKind = kindFromMime(params.sniffedContentType);
   if (sniffedKind === "image" || sniffedKind === "audio" || sniffedKind === "video") {

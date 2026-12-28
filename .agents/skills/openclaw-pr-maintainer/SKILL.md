@@ -49,7 +49,7 @@ ghx issue view <issue> --repo openclaw/openclaw \
 - **Uncertain/product decision:** state gap; no speculative merge/automatic out-of-scope close.
 - Follow `$openclaw-testing` for proof and isolation and [landing](references/landing.md#red-main-and-inherited-failures) for CI. Never run untrusted source locally. Optional live gap: prove the boundary and state the limitation. Explicit live, external API and authenticated-risk proof remain mandatory. Mocks, skips and old heads do not count.
 - Added or changed error, empty, or loading states: [state-by-state capture](references/media.md#error-empty-and-loading-states), including copy-only edits and real-channel notice/link forms.
-- Behavioral changes: [boundary-proof contract](../../../contributing/help/testing/writing-tests.md#prove-behavior-at-the-owning-boundary) + `$test-audit`. Requested behavior and repo standards: check separately.
+- Behavioral changes: check the requested outcome separately from repo standards. For test changes, compare [failure detection and setup cost](../../../contributing/help/testing/writing-tests.md#cost-budget).
 
 ## CODEOWNERS review
 

@@ -4,10 +4,13 @@ import type { MessageGroup, NormalizedMessage } from "../../../lib/chat/chat-typ
 import { normalizeMessage } from "../../../lib/chat/message-normalizer.ts";
 import { formatSenderLabel, type SenderIdentity } from "../../../lib/chat/sender-label.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { isDirectAnswer } from "../chat-turn-boundary.ts";
 import type { ReplyPreview, ReplyPreviewLookup } from "./chat-reply-preview.types.ts";
 
-export type ReplyLine = {
-  state: "hidden" | "reserved" | "named" | "unavailable";
+export type ReplyLine = (
+  | { state: "hidden" | "reserved" | "named" | "unavailable"; externalReply?: never }
+  | { state: "external"; externalReply: NonNullable<NormalizedMessage["externalReply"]> }
+) & {
   name?: string;
   text?: string;
   sender?: SenderIdentity;
@@ -116,6 +119,9 @@ export function resolveMessageReplyLine(
   userId: string | null | undefined,
   shared: boolean | undefined,
 ): ReplyLine {
+  if (message.externalReply) {
+    return { state: "external", externalReply: message.externalReply };
+  }
   const target = message.replyTarget;
   if (target?.kind !== "id") {
     return NO_REPLY_LINE;
@@ -167,7 +173,10 @@ export function resolveGroupReplyLine(
       ? resolveSource(source.message, sender, lookup, group.replyPreviousMessageId)
       : NO_REPLY_LINE;
   }
-  return group.replyToSender
+  if (isDirectAnswer(group)) {
+    return NO_REPLY_LINE;
+  }
+  return group.replyToSender || group.replyToMessage
     ? resolveSource(
         group.replyToMessage?.message,
         group.replyToSender,

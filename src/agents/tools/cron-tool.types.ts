@@ -1,3 +1,4 @@
+import type { ChatType } from "../../channels/chat-type.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { CronRuntimeAuthority } from "../../cron/runtime-authority.js";
 import type { CronCreatorAuthorityGrant } from "../../gateway/cron-creator-authority-grant.types.js";
@@ -53,6 +54,7 @@ export type CronToolOptions = {
   sandboxed?: boolean;
   sandboxContext?: SandboxContext;
   currentDeliveryContext?: DeliveryContext;
+  currentChatType?: ChatType;
   creatorToolAllowlist?: CronCreatorToolAllowlistEntry[];
   creatorToolAllowlistCaptureRef?: CronToolsAllowCaptureRef;
   resolveCreatorToolAuthority?: (options?: {

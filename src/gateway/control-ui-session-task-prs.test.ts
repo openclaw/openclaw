@@ -87,11 +87,22 @@ function receipt(
   row.request_digest = repositoryGitHubPublicationDigest(row);
   insertRepositoryGitHubPublicationFixture(row, () => {});
 }
-function snapshots(socket = fixture.socket): ControlUiSessionPullRequestSnapshot[] {
+function deliveries(
+  socket = fixture.socket,
+): Record<string, ControlUiSessionPullRequestSnapshot>[] {
   return socket.send.mock.calls
     .map(([raw]) => JSON.parse(String(raw)))
     .filter((frame) => frame.event === "controlUi.sessionPullRequests.changed")
-    .map((frame) => frame.payload.sessions[sessionKey]);
+    .map((frame) => frame.payload.sessions);
+}
+function snapshots(socket = fixture.socket) {
+  return deliveries(socket).map((sessions) => {
+    const snapshot = sessions[sessionKey];
+    if (!snapshot) {
+      throw new Error("Expected a snapshot for the watched session");
+    }
+    return snapshot;
+  });
 }
 const latest = () => snapshots().at(-1);
 const taskNumbers = () => latest()?.taskPullRequests?.map((pr) => pr.number);
@@ -145,17 +156,17 @@ it("retires watcher currency on owner publications", async () => {
   try {
     await f.seed("agent:main:currency-unrelated", f.profile.id);
     await projection.ensureMaterialized();
-    const selections = vi.spyOn(projection, "selectEntries");
+    const memberships = vi.spyOn(projection, "hasMembership");
     try {
       expect(await read()).toBe(target);
-      expect(selections).toHaveBeenCalledTimes(1);
       await f.seed("agent:main:currency-unrelated", f.profile.id, { label: "Updated" });
       await projection.ensureMaterialized();
       captures.mockClear();
       expect(await read()).toBe(target);
+      expect(memberships).not.toHaveBeenCalled();
       expect(captures.mock.calls.map(([query]) => query.key)).toEqual([sessionKey]);
     } finally {
-      selections.mockRestore();
+      memberships.mockRestore();
     }
 
     const admissions = listAgentDatabaseAdmissionRefusals();
@@ -445,10 +456,10 @@ it("projects three descendant receipts without mixing the parent's current branc
   expect(latest()?.taskPullRequests?.every((pr) => pr.pullRequest?.state === "closed")).toBe(true);
 });
 
-async function passive(client = fixture.client) {
+async function passive(client = fixture.client, passiveSessionKeys = [sessionKey]) {
   const { request, respond } = startExactAuthorizationRequest(
     "controlUi.sessionPullRequests.subscribe",
-    { sessionKeys: [], passiveSessionKeys: [sessionKey] },
+    { sessionKeys: [], passiveSessionKeys },
     { client, context: fixture.context },
     "passive",
   );
@@ -456,6 +467,129 @@ async function passive(client = fixture.client) {
   expect(respond).toHaveBeenCalledWith(true, { subscribed: true }, undefined);
   await fixture.subscriptions.pollNow();
 }
+
+it.each([false, true])(
+  "sends only populated initial receipt snapshots across 42 sidebar watches (saved=%s)",
+  async (saved) => {
+    const keys = [sessionKey];
+    for (let i = 1; i < 42; i++) {
+      const key = "agent:main:sidebar-" + i;
+      await fixture.seed(key);
+      keys.push(key);
+    }
+    if (saved) {
+      receipt(sessionKey, 73);
+    }
+    const offline = stubOffline();
+    const observe = async (reader: Pick<typeof fixture, "client" | "socket">) => {
+      reader.socket.send.mockClear();
+      await passive(reader.client, keys);
+      expect(deliveries(reader.socket).map(Object.keys)).toEqual(saved ? [[sessionKey]] : []);
+      expect(snapshots(reader.socket)).toMatchObject(
+        saved ? [{ branchRead: false, taskPullRequests: [{ number: 73 }] }] : [],
+      );
+    };
+    await observe(fixture);
+    await fixture.subscribe([]);
+    await observe(fixture);
+    await observe(fixture.addReader("fresh"));
+    expect(offline).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["pause", "replace", "pause then replace"] as const)(
+  "clears a withdrawn badge once for a returning viewer but not a fresh reader after %s",
+  async (mode) => {
+    const other = "agent:main:other-sidebar";
+    const keys = [sessionKey];
+    if (mode !== "pause") {
+      await fixture.seed(other);
+      keys.push(other);
+    }
+    const child = "agent:main:prior-publication";
+    await fixture.seed(child, fixture.other.id, { parentSessionKey: sessionKey });
+    receipt(child, 73);
+    await passive(fixture.client, keys);
+    expect(taskNumbers()).toEqual([73]);
+    if (mode !== "replace") {
+      await fixture.subscribe([]);
+    }
+    if (mode !== "pause") {
+      await passive(fixture.client, [other]);
+    }
+    await fixture.seed(child, fixture.other.id, {
+      parentSessionKey: sessionKey,
+      visibility: "draft",
+      updatedAt: 2,
+    });
+    const fresh = fixture.addReader("fresh");
+    await passive(fresh.client);
+    expect(snapshots(fresh.socket)).toEqual([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+    expect(latest()).toMatchObject({
+      branchRead: false,
+      taskPullRequests: [],
+      taskPullRequestCount: 0,
+    });
+    await fixture.subscribe([]);
+    await passive(fixture.client, keys);
+    expect(snapshots()).toHaveLength(2);
+  },
+);
+
+it("delivers one empty recovery when an unrelated receipt follows a failed first passive read", async () => {
+  const other = "agent:main:unrelated";
+  await fixture.seed(other);
+  const read = stateReads.executeExistingOpenClawStateRead;
+  const failReceipts: typeof read = async (options, command, readOptions) => {
+    if (command.type === "githubPublications.taskReceipts") {
+      throw new Error("Receipt read unavailable");
+    }
+    return read(options, command, readOptions);
+  };
+  const reads = vi
+    .spyOn(stateReads, "executeExistingOpenClawStateRead")
+    .mockImplementation(failReceipts);
+  await passive();
+  reads.mockRestore();
+  expect(snapshots()).toMatchObject([{ status: "unavailable" }]);
+  receipt(other, 73);
+  await vi.waitFor(() => expect(latest()?.status).toBe("ready"));
+  receipt(other, 74);
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "unavailable" },
+    { status: "ready", branchRead: false, taskPullRequestCount: 0, taskPullRequests: [] },
+  ]);
+});
+
+it("recovers a rate-limited passive row only for the reader that received the warning", async () => {
+  await fixture.seedRepository();
+  const other = "agent:main:other";
+  await fixture.seed(other);
+  vi.stubGlobal("fetch", async () => githubJson({}, 429));
+  await fixture.subscribe();
+  await fixture.subscriptions.pollNow();
+  await passive();
+  expect(latest()).toMatchObject({
+    status: "rate-limited",
+    branchRead: false,
+    taskPullRequestCount: 0,
+  });
+  await passive(fixture.client, [other]);
+  const fresh = fixture.addReader("fresh");
+  await passive(fresh.client);
+  expect(deliveries(fresh.socket)).toEqual([]);
+  fixture.socket.send.mockClear();
+  await passive();
+  expect(snapshots()).toMatchObject([
+    { status: "ready", branchRead: false, taskPullRequestCount: 0 },
+  ]);
+  await fixture.subscribe([]);
+  await passive();
+  expect(snapshots()).toHaveLength(1);
+});
 
 it("does not recheck unrelated PR audiences for owner-certified metadata writes", async () => {
   const unrelated = "agent:main:metadata-only";
@@ -480,8 +614,11 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   const grandchild = "agent:main:grandchild";
   await fixture.seed(child, fixture.profile.id, { parentSessionKey: sessionKey });
   await fixture.seed(grandchild, fixture.profile.id, { parentSessionKey: child });
+  const attached = "agent:main:attached";
+  await fixture.seed(attached);
   receipt(sessionKey, 1);
   receipt(grandchild, 2);
+  receipt(attached, 4);
   const fetcher = stubOffline("No GitHub allowed for passive rows");
   const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
   await passive();
@@ -502,6 +639,8 @@ it("reads own and nested receipts without a checkout, refreshes on commit, and n
   ).toHaveLength(work);
   receipt(child, 3);
   await vi.waitFor(() => expect(latest()?.taskPullRequestCount).toBe(3));
+  await fixture.seed(attached, fixture.profile.id, { parentSessionKey: child });
+  await vi.waitFor(() => expect(taskNumbers()?.toSorted()).toEqual([1, 2, 3, 4]));
   expect(fetcher).not.toHaveBeenCalled();
 });
 
@@ -765,8 +904,8 @@ it("reuses unrestricted task publication lineage selection across connections an
   expect(callsForRootA).toHaveLength(1);
   expect(callsForRootB).toHaveLength(1);
 
-  // Interleaved assertCurrent across both targets after an unrelated session bumps taskPublicationRevision
   await fixture.seed("agent:main:dashboard:unrelated-bump", fixture.profile.id, {
+    parentSessionKey: "agent:main:dashboard",
     sessionId: "unrelated-bump-id",
     updatedAt: 5,
   });

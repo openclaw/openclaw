@@ -1,9 +1,9 @@
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { expect, it } from "vitest";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { admitSqliteSchema } from "../infra/sqlite-schema-facts.js";
+import { useAgentDatabaseDirectories } from "./openclaw-agent-db-lifecycle.test-support.js";
 import {
   closeOpenClawAgentDatabasesForTest as closeDatabases,
   openOpenClawAgentDatabase as openDatabase,
@@ -19,7 +19,7 @@ import {
   captureOpenClawMigrationWitness,
 } from "./openclaw-migration-witness.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAgentDatabaseDirectories();
 const schemaEntry = (database: Parameters<typeof ensureArchives>[0], type: string, name: string) =>
   database
     .prepare("SELECT name FROM main.sqlite_schema WHERE type = ? AND name = ?")
@@ -50,8 +50,6 @@ function metadata(database: Parameters<typeof ensureArchives>[0]) {
       .get(),
   };
 }
-
-afterEach(() => closeDatabases());
 
 it("keeps a current database table-free until first archive use without changing its version", () => {
   const { options, before } = withMissingArchiveTable();

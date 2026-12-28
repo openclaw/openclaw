@@ -1,3 +1,4 @@
+import Foundation
 import OpenClawKit
 
 /// In-flight run adoption shared by history replay and live transport events.
@@ -34,10 +35,11 @@ extension OpenClawChatViewModel {
         self.isApplyingRunSnapshot = true
         defer { self.isApplyingRunSnapshot = false }
         self.updateActiveSessionRunWithoutChatSnapshot(false)
-        self.adoptRun(runId: runId, bufferedText: snapshot.text)
+        let text = snapshot.text.isEmpty ? self.unsavedStreamingText(for: runId) : snapshot.text
+        self.adoptRun(runId: runId, bufferedText: text)
         // Reconstruct this snapshot separately, then merge once against newer live telemetry.
         // Buffered text has no agent sequence and must not erase a live retry on reconnect.
-        var startup: ChatRunStartup? = snapshot.text.isEmpty
+        var startup: ChatRunStartup? = text.isEmpty
             ? nil : ChatRunStartup(runID: runId, state: .answering, seq: nil)
         let events = (snapshot.events ?? []).filter { $0.runId == runId }.sorted { ($0.seq ?? -1) < ($1.seq ?? -1) }
         for event in events {
@@ -56,6 +58,116 @@ extension OpenClawChatViewModel {
         for event in events {
             self.handleAgentNarration(event)
         }
+    }
+
+    private func unsavedStreamingText(for runID: String) -> String {
+        guard self.pendingRuns.contains(runID), self.streamingAssistantRunID == runID,
+              let text = self.streamingAssistantText else { return "" }
+        var source = text
+        var savedMessageIDs = self.messageIDsBeforeHeldReply
+        if let held = self.heldReply, held.runID == runID, held.unsaved == text { source = held.source }
+        var unsaved = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        for message in self.messages
+            where message.role.lowercased() == "assistant" && message.workRunID == runID &&
+            (savedMessageIDs.contains(message.id) || !self.streamingPriorMessageIDs.contains(message.id))
+        {
+            let saved = message.rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if saved.hasPrefix(unsaved) { return "" }
+            if unsaved.hasPrefix(saved) {
+                unsaved = unsaved.dropFirst(saved.count).trimmingCharacters(in: .whitespacesAndNewlines)
+                savedMessageIDs.insert(message.id)
+            }
+        }
+        self.heldReply = HeldReply(runID: runID, source: source, unsaved: unsaved, savedMessageIDs: savedMessageIDs)
+        return unsaved
+    }
+
+    struct HeldReply {
+        let runID: String
+        let source: String
+        let unsaved: String
+        let savedMessageIDs: Set<UUID>
+    }
+
+    var messageIDsBeforeHeldReply: Set<UUID> {
+        guard let held = self.heldReply, held.runID == self.streamingAssistantRunID,
+              held.unsaved == self.streamingAssistantText else { return [] }
+        return held.savedMessageIDs
+    }
+
+    struct RunsHeldAcrossGap {
+        let runIDs: Set<String>
+        let toolCalls: [String: OpenClawChatPendingToolCall]
+        let startup: ChatRunStartup?
+        var resumedRunIDs: Set<String> = []
+    }
+
+    func holdRunsAcrossGap() {
+        guard !self.pendingRuns.isEmpty else {
+            self.runsHeldAcrossGap = nil
+            self.clearStreamingActivity()
+            return
+        }
+        self.runsHeldAcrossGap = RunsHeldAcrossGap(
+            runIDs: (self.runsHeldAcrossGap?.runIDs ?? []).union(self.pendingRuns),
+            toolCalls: self.turnToolCallsById,
+            startup: self.runStartup)
+        self.cliAssistantStream = nil
+        for runID in self.pendingRuns {
+            self.clearLiveRunState(for: runID)
+        }
+    }
+
+    func settleRunsHeldAcrossGap(liveRunID runID: String) {
+        guard let held = self.runsHeldAcrossGap, self.liveRunStateByRunID[runID]?.terminal != true else { return }
+        if held.runIDs.contains(runID) {
+            self.runsHeldAcrossGap?.resumedRunIDs.insert(runID)
+        } else if held.resumedRunIDs.isEmpty, self.pendingRuns.isSubset(of: held.runIDs) {
+            self.releaseRunsHeldAcrossGap()
+        }
+    }
+
+    func recordLiveUpdate(for runID: String, carriesText: Bool) {
+        if self.runsHeldAcrossGap?.runIDs.contains(runID) == true {
+            self.settleRunsHeldAcrossGap(liveRunID: runID)
+            guard carriesText else { return }
+        }
+        self.invalidateRunSnapshots()
+    }
+
+    func releaseRunsHeldAcrossGap(continuing snapshotRunID: String? = nil) {
+        guard let held = self.runsHeldAcrossGap else { return }
+        self.runsHeldAcrossGap = nil
+        let runID = held.resumedRunIDs.first { self.pendingRuns == [$0] } ?? snapshotRunID
+        if let runID, held.runIDs.contains(runID), self.pendingRuns.contains(runID) {
+            let ended = held.runIDs.intersection(self.pendingRuns).subtracting(held.resumedRunIDs).subtracting([runID])
+            self.gapReleasedRunIDs.formUnion(ended)
+            for runID in ended {
+                self.clearPendingRun(runID)
+            }
+            for runID in held.runIDs {
+                self.pendingLocalUserEchoMessageIDsByRunID[runID] = nil
+            }
+            if self.runStartup == held.startup { self.runStartup = nil }
+            self.turnToolCallsById = self.turnToolCallsById.filter { held.toolCalls[$0.key] != $0.value }
+            return
+        }
+        let ended = held.runIDs.intersection(self.pendingRuns).subtracting(held.resumedRunIDs)
+        guard !ended.isEmpty else { return }
+        self.gapReleasedRunIDs.formUnion(ended)
+        guard self.pendingRuns == ended else {
+            for runID in ended {
+                self.clearPendingRun(runID)
+            }
+            return
+        }
+        self.clearPendingRuns()
+        self.clearStreamingActivity()
+    }
+
+    func adoptRunReportingStatus(_ runID: String) {
+        self.settleRunsHeldAcrossGap(liveRunID: runID)
+        if self.pendingRuns.isEmpty { self.adoptRun(runId: runID, bufferedText: "") }
     }
 
     func adoptRun(runId: String, bufferedText: String) {

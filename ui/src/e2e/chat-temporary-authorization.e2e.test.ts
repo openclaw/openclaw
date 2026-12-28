@@ -102,7 +102,7 @@ suite.define(() => {
       }
       expect(await card.getByRole("button").count()).toBe(1);
       expect(await card.getByRole("link").count()).toBe(0);
-      expect(await page.locator(".chat-error--reply").count()).toBe(0);
+      expect(await page.locator(".agent-chat__composer-notices .chat-error").count()).toBe(0);
       const originalRequests = mode === "live" ? 1 : 0;
       expect(await gateway.getRequests("chat.send")).toHaveLength(originalRequests);
       await retry.click();

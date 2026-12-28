@@ -33,7 +33,10 @@ openclaw sandbox explain --json
 | ------------ | ----------------------------------------------------------------------------- |
 | `"off"`      | None, unless the creator's role requires a sandbox                            |
 | `"non-main"` | Everything except the agent's main session. Groups and channels are included. |
-| `"all"`      | All                                                                           |
+| `"all"`      | The tool sandbox applies to every session by default.                         |
+
+When you use [Claude Code locally](/gateway/cli-backends), it runs on the host.
+The sandbox limits OpenClaw's file and command tools.
 
 `agents.defaults.sandbox.workspaceAccess` (`"none"`, `"ro"`, or `"rw"`) decides how much of
 the agent workspace the sandbox can use.
@@ -113,8 +116,8 @@ Elevated affects only `exec`. It does not add tools or override a tool policy.
 - Commands run on the Gateway host, or on a node if the session's exec target is already a node.
 - If the session is not sandboxed, commands already run on the host.
 
-Turn it on with `tools.elevated.enabled`, and list who can use it in
-`tools.elevated.allowFrom.<provider>`. Both also exist per agent under
+Elevated is on unless `tools.elevated.enabled` is set to `false`. The sender list in
+`tools.elevated.allowFrom.<provider>` decides who may use it. Both also exist per agent under
 `agents.entries.*.tools.elevated`. See [Elevated Mode](/tools/elevated).
 
 ## Common "sandbox jail" fixes

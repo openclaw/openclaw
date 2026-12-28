@@ -18,7 +18,7 @@ How OpenClaw starts and reaches the Codex app-server. For every `appServer` fiel
 | `"unix"`              | An app-server already running on this host       | [Existing local Codex login and threads](/plugins/codex-harness/native-features#use-an-existing-local-configtoml) |
 | `"websocket"`         | An app-server already running at `appServer.url` | Non-production testing. Codex classifies it as experimental and unsupported                                       |
 
-With stdio, OpenClaw runs `codex app-server --listen stdio://` from the binary shipped with the plugin (`@openai/codex` `0.179.0`) or from a [newer Codex you installed](#newer-installed-codex). Set `appServer.command` only to run a different executable.
+With stdio, OpenClaw runs `codex app-server --listen stdio://` from the binary shipped with the plugin (`@openai/codex` `0.180.0`) or from a [newer Codex you installed](#newer-installed-codex). Set `appServer.command` only to run a different executable.
 
 Custom, remote, and macOS desktop-owned app-servers must report a semantic version of `0.149.0` or newer. Older, malformed, and unversioned servers are rejected; newer ones log a compatibility warning and continue.
 
@@ -46,8 +46,8 @@ Once per Gateway process, OpenClaw checks the first `codex` on `PATH` and uses i
 Otherwise the shipped binary runs. The Gateway logs its choice and the reason:
 
 ```text
-Codex app-server: using installed /usr/local/bin/codex 0.180.0 (newer than bundled 0.179.0)
-Codex app-server: using bundled 0.179.0 (installed /usr/local/bin/codex 0.159.0 is not newer)
+Codex app-server: using installed /usr/local/bin/codex 0.181.0 (newer than bundled 0.180.0)
+Codex app-server: using bundled 0.180.0 (installed /usr/local/bin/codex 0.159.0 is not newer)
 ```
 
 If the installed Codex later fails to start, OpenClaw logs a warning and uses the shipped binary until the Gateway restarts. If a newer release misbehaves, set `appServer.command` to a specific binary or take that `codex` off the Gateway's `PATH`.

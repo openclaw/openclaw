@@ -1,4 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { stableStringify } from "@openclaw/normalization-core/stable-stringify";
 import { filterStringEntries } from "@openclaw/normalization-core/string-normalization";
 import { redactSensitiveArgv } from "../config/redact-argv.js";
 import { toMcpEnvRecord } from "./mcp-config-shared.js";
@@ -45,6 +46,23 @@ export function resolveStdioMcpServerLaunchConfig(
       cwd,
     },
   };
+}
+
+export function normalizedStdioLaunch(server: unknown) {
+  const launch = resolveStdioMcpServerLaunchConfig(server);
+  if (!launch.ok) {
+    return undefined;
+  }
+  const { command, args = [], env = {}, cwd } = launch.config;
+  return { command, args, env, cwd };
+}
+
+export function sameMcpStdioLaunch(before: unknown, after: unknown): boolean {
+  const prior = normalizedStdioLaunch(before);
+  const next = normalizedStdioLaunch(after);
+  return (
+    prior !== undefined && next !== undefined && stableStringify(prior) === stableStringify(next)
+  );
 }
 
 export function describeStdioMcpServerLaunchConfig(config: StdioMcpServerLaunchConfig): string {

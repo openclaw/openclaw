@@ -3,7 +3,10 @@ import { CLIENT_CREDENTIAL_CUTOVER_SCHEMA_VERSION } from "../state/openclaw-stat
 import { tableExists } from "../state/openclaw-state-db-schema-helpers.js";
 import { readStateSchemaContentVersion } from "../state/openclaw-state-db-schema-version.js";
 import { resolveStateClientCredentialEnvironment } from "./client-credential-paths.js";
-import { readClientCredentialReceipt } from "./client-credential-readiness.js";
+import {
+  readClientCredentialReceipt,
+  readStoredClientCredentialReceipt,
+} from "./client-credential-readiness.js";
 import {
   isSameClientCredentialFile,
   readClientCredentialFileIdentity,
@@ -34,7 +37,7 @@ export function planClientCredentialReceiptRecovery(
   const metadata = source
     .prepare("SELECT created_at FROM schema_meta WHERE meta_key = 'primary'")
     .get();
-  const stored = readClientCredentialReceipt(database);
+  const stored = readStoredClientCredentialReceipt(database, undefined, true);
   if (!stored) {
     throw new Error("Local credential receipt is missing; restore its matching backup.");
   }
@@ -76,6 +79,7 @@ export function planClientCredentialReceiptRecovery(
     sameFile &&
     original?.dev === file.dev &&
     !sameNativeBootstrap &&
+    !stored.repaired &&
     provenance
   ) {
     return { kind: "complete" };

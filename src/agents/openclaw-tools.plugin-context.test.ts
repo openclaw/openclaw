@@ -17,6 +17,7 @@ import {
   resolveOpenClawPluginToolInputs,
   type OpenClawPluginToolOptions,
 } from "./openclaw-tools.plugin-context.js";
+import { createAgentToolsSandboxContext } from "./test-helpers/agent-tools-sandbox-context.js";
 
 vi.mock("../config/sessions/session-delivery-generation.js", async () => {
   const { fakeSessionGenerationModule } =
@@ -30,6 +31,27 @@ function resolve(options: OpenClawPluginToolOptions) {
     resolvedConfig: options.config,
   }).context;
 }
+
+it("limits plugin writes to the agent workspace even when the checkout is writable", () => {
+  const sandbox = createAgentToolsSandboxContext({ workspaceDir: "/workspace" });
+  const options = {
+    agentSessionKey: "agent:main:workboard",
+    sandboxed: true,
+    config: { agents: { defaults: { sandbox: { workspaceAccess: "rw" } } } },
+  } as const;
+  expect(resolve({ ...options, sandbox }).sandboxWorkspaceWritable).toBe(true);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, required: true } }).sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, config: {}, sandbox: { ...sandbox, placement: true } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
+  expect(
+    resolve({ ...options, sandbox: { ...sandbox, workspaceAccess: "ro" } })
+      .sandboxWorkspaceWritable,
+  ).toBe(false);
+});
 
 it("forwards one host-minted memory audience and its currency assertion", async () => {
   const sessionId = randomUUID();

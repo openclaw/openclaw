@@ -5,6 +5,9 @@
   ],
   "name": "X (Twitter)",
   "description": "Allowlisted X mentions and public replies",
+  "homepage": "https://docs.x.com/overview",
+  "privacyPolicyUrl": "https://x.com/en/privacy",
+  "termsOfServiceUrl": "https://docs.x.com/developer-terms/agreement",
   "activation": {
     "onStartup": false
   },

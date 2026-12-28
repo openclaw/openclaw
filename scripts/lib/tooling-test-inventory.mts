@@ -71,6 +71,8 @@ export const EXACT_TOOLING_TARGETS = new Map<string, string[]>([
     [...WORKFLOW_PLANNING_TEST_FILES, "android-sdk-install"],
   ],
   [".github/actions/setup-android-toolchain/install-packages.sh", ["android-sdk-install"]],
+  [".github/actions/setup-android-toolchain/setup-java.sh", ["android-sdk-install"]],
+  [".github/actions/setup-android-toolchain/adoptium.asc", ["android-sdk-install"]],
   [".github/workflows/docs-sync-publish.yml", ["docs-sync-publish"]],
   [".github/workflows/docs-agent.yml", ["docs-agent-workflow"]],
   ["scripts/generate-ci-git-owner.mts", ["ci-git-owner"]],
@@ -416,13 +418,7 @@ export const SEMANTIC_TOOLING_TARGET_PATTERNS: Array<[RegExp, string[]]> = [
     [npmPostpublish, "openclaw-npm-extended-stable-workflow", packageAcceptance],
   ],
   [
-    new RegExp(
-      [
-        "^\\.github\\/workflows\\/(?:auto-response|clawsweeper-dispatch|labeler|",
-        "real-behavior-proof|stale)\\.yml$",
-      ].join(""),
-      "u",
-    ),
+    /^\.github\/workflows\/(?:auto-response|clawsweeper-dispatch|labeler|stale)\.yml$/u,
     [workflowGuards],
   ],
   [

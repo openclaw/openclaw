@@ -159,7 +159,9 @@ export async function discoverClaudeSource(input?: string): Promise<ClaudeSource
 
   const userSettingsPath = homeDir ? path.join(homeDir, "settings.json") : undefined;
   const userLocalSettingsPath = homeDir ? path.join(homeDir, "settings.local.json") : undefined;
-  const userClaudeJsonPath = inspectGlobal ? path.join(os.homedir(), ".claude.json") : undefined;
+  const userClaudeJsonPath = inspectGlobal
+    ? path.join(explicitInput ? path.dirname(root) : os.homedir(), ".claude.json")
+    : undefined;
   const userMemoryPath = homeDir ? path.join(homeDir, "CLAUDE.md") : undefined;
   const desktopConfigPath = inspectGlobal
     ? path.join(

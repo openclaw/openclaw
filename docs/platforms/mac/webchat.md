@@ -24,6 +24,11 @@ copied to another Gateway, account, or SSH tunnel address.
 If the Dashboard cannot load, use **Reload** (Shift-Cmd-R) or **Connection Settings…** on
 the recovery page.
 
+In the Web experience, the Dock badge counts unread sessions loaded in the main
+Dashboard sidebar. A pinned session counts once, even when it also appears in a
+group. Other Gateway windows do not add to the count. The badge clears when
+there are no unread sessions, the main window closes, or its Gateway disconnects.
+
 Native chat opens the selected agent's primary session. Quick Chat is native in either
 experience.
 
@@ -191,8 +196,11 @@ Choose **File → New Gateway Window…** to open a new independent window for a
 Gateway. The **Gateways** menu lists the primary Gateway, **This Mac**, and saved
 Gateways with Command-1 through Command-9. Hold Option (or press Option-Command
 with the digit) to open another window. Cards show health, version, endpoint,
-latency, and window count. The Dock menu lists **Open Dashboard**, **Settings…**,
-and every Gateway.
+latency, and window count. The Dock menu lists **Open OpenClaw**, **Settings…**,
+and every Gateway. In the Web experience, clicking the Dock icon or choosing
+**Open OpenClaw** returns to the last focused Dashboard window when both it and
+the main Dashboard window remain open. To open or focus a specific Gateway,
+choose it from the Dock menu's Gateway list.
 
 The app reopens the selected Gateway after restart. In the Web experience, the
 sidebar identity menu lists the same Gateways; Command-click or Control-click
@@ -205,9 +213,11 @@ control their Gateway.
 
 ## Quick Chat bar
 
-Press Option-Space (⌥Space) or choose **Quick Chat** from the menu bar to open a
-floating composer for the selected agent's main session. Change or disable the
-shortcut under **Dashboard → Settings → This Mac → App**.
+Quick Chat is off on new installs. Updates keep your current settings.
+In **Dashboard → Settings → This Mac → App**, turn on **Quick chat enabled**.
+Press Option-Space (⌥Space) in any app or choose **Quick Chat** from the menu bar
+to open a floating composer for the selected agent's main session.
+To use different keys or clear the shortcut, choose **Change…** beside **Quick chat shortcut**.
 
 - Return sends and shows the reply above the composer. Command-Return sends and
   opens the full chat window. Shift-Return adds a newline. Escape or clicking

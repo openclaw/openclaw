@@ -194,7 +194,7 @@ smallest static config that matches it.
 | `imageArg` / `imageMode`                                  | Image path flag and how to pass multiple images (`repeat` or `list`)                                   |
 | `imagePathScope`                                          | Where staged image files live before handoff: `temp` or `workspace`                                    |
 | `serialize`                                               | Keep same-backend runs ordered                                                                         |
-| `reseedFromRawTranscriptWhenUncompacted`                  | Opt in to bounded raw-transcript reseed before compaction for safe session resets                      |
+| `reseedFromRawTranscriptWhenUncompacted`                  | Allow bounded raw-transcript reseed before compaction for safe resets and single-use sessions          |
 | `freshSessionRecovery`                                    | Fresh recovery policy after a recoverable resumed-session failure                                      |
 | `reliability.watchdog`                                    | No-output timeout tuning, separate for fresh vs resumed runs. Omit it to inherit the standard profiles |
 
@@ -208,7 +208,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 - Undefined or `"replace-binding"`: clear the persisted binding and retry with a
   fresh session when the failure is eligible for recovery.
 - `"invalidated-only"`: replace the session only when it is proven dead
-  (`session_expired`). The bundled Anthropic backend uses this.
+  (`session_expired`). Bundled Anthropic and Google backends use this.
 
 ## Advanced backend hooks
 
@@ -305,6 +305,14 @@ and `options.promptContext` belong to the queued input, not the running turn. Se
 `acceptsImages: true` when the runtime can deliver `options.images` (base64 data
 and MIME type); otherwise input with images waits for the next turn.
 
+If the runtime reads new input only between tool calls, call `options.onInputWritten`
+once the native write succeeds, before waiting for consumption. The host then lets
+the next message through instead of holding it until this one is read. For a
+person's message it also ends the run's interruptible OpenClaw tool waits, such as
+a foreground command, until the message is read, without stopping the work. See
+[Runtime boundary](/concepts/queue-steering#runtime-boundary). A sink that never
+calls it keeps later messages and those waits as they are.
+
 **Turn status.** `capture()` returns `{ isCurrent, assess }` for the exact native
 input, or `undefined`. `assess({ signal })` returns only `closed` facts or
 `unknown` (`process_present`, `status_unsupported`, `busy`, or `transient_error`)
@@ -342,6 +350,7 @@ OpenClaw tool names. Declare how the backend enforces it:
 - `toolAvailabilityEnforcement: "prepare-execution"` requires `prepareExecution`.
   The hook must stage an exact per-run policy and return
   `toolAvailabilityEnforced: true`; otherwise launch is blocked.
+  Return `singleUseSession: true` if cleanup deletes the native session.
 
 Runtime caps such as cron `toolsAllow` disable native tools. A backend without a
 complete declared enforcement path fails before execution.

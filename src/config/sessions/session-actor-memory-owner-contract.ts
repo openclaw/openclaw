@@ -29,7 +29,10 @@ export type MemorySessionActorOwner = MemoryOwnerOptions &
       sessionKey: string,
       authority: SessionActorAuthority,
     ) => SessionActorHotState | undefined;
-    captureSessionReadGuard(sessionKey: string): () => void;
+    captureSessionReadGuard(
+      sessionKey: string,
+      expected?: Pick<InternalSessionEntry, "sessionId" | "lifecycleRevision">,
+    ): () => void;
     readStorage<Key extends keyof SessionActorStorageReads>(
       sessionKey: string,
       query: { type: Key; input: SessionActorStorageReads[Key]["input"] },
