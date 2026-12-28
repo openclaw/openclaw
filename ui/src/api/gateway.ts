@@ -81,6 +81,7 @@ const CONNECT_FAILED_CLOSE_CODE = 4008;
 const STARTUP_RETRY_CLOSE_CODE = 4013;
 const BROWSER_WEBSOCKET_CLOSE_CODE = 1006;
 const INBOUND_SILENCE_CHECK_INTERVAL_MS = 1_000;
+const HISTORY_PROBE_WINDOW_MS = 15_000;
 const UNANSWERED_REQUEST_SILENCE_MS = 5_000;
 const INBOUND_SILENCE_PROBE_TIMEOUT_MS = 10_000;
 const WAKE_REPLY_GRACE_MS = 500;
@@ -743,25 +744,25 @@ export class GatewayBrowserClient {
     }
     const history: string[] = [];
     for (const [id, sent] of this.#historyChecks) {
-      if (elapsedMs(sent, now) < FIRST_REPLY_TIMEOUT_MS - 1.5 * INBOUND_SILENCE_PROBE_TIMEOUT_MS) {
+      if (elapsedMs(sent, now) < FIRST_REPLY_TIMEOUT_MS - HISTORY_PROBE_WINDOW_MS) {
         break;
       }
       this.#historyChecks.delete(id);
       history.push(id);
     }
     if (history.length) {
-      const connection = this.#connectionHello;
+      const hello = this.#connectionHello;
       void this.#client
-        .request("health.ping", undefined, { timeoutMs: INBOUND_SILENCE_PROBE_TIMEOUT_MS })
+        .request("health.ping", undefined, { timeoutMs: HISTORY_PROBE_WINDOW_MS })
         .then(
           () => {
-            if (connection === this.#connectionHello) {
+            if (hello === this.#connectionHello) {
               for (const id of history) {
                 this.#retireReplyDeadline(id);
               }
             }
           },
-          () => {},
+          (error: unknown) => this.#handlePingError(hello, error),
         );
     }
     let probe = this.#inboundSilenceProbe;
@@ -817,33 +818,35 @@ export class GatewayBrowserClient {
         signal: probe.abort.signal,
         onSent: (id) => probe.sent.set(id, now),
       })
-      .catch((error: unknown) => {
-        if (
-          hello === this.#connectionHello &&
-          isGatewayProtocolResponseError(error) &&
-          ((error.gatewayCode === "INVALID_REQUEST" &&
-            error.message === "unknown method: health.ping") ||
-            (error.gatewayCode === "FORBIDDEN" &&
-              readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
-        ) {
-          this.stop();
-          const mismatch = new GatewayRequestError({
-            code: error.gatewayCode,
-            message: error.message,
-            details: { code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH },
-          });
-          this.#opts.onClose?.({
-            code: CONNECT_FAILED_CLOSE_CODE,
-            reason: "protocol mismatch",
-            error: toGatewayErrorInfo(mismatch),
-            willRetry: false,
-          });
-          return;
-        }
-        if (this.#inboundSilenceProbe === probe) {
-          this.checkInboundSilence();
-        }
+      .catch((error: unknown) => this.#handlePingError(hello, error, probe));
+  }
+
+  #handlePingError(hello: GatewayHelloOk | null, error: unknown, probe?: SilenceProbe): void {
+    if (
+      hello === this.#connectionHello &&
+      isGatewayProtocolResponseError(error) &&
+      ((error.gatewayCode === "INVALID_REQUEST" &&
+        error.message === "unknown method: health.ping") ||
+        (error.gatewayCode === "FORBIDDEN" &&
+          readMissingScopeErrorDetails(error.details)?.missingScope === "operator.admin"))
+    ) {
+      this.stop();
+      const mismatch = new GatewayRequestError({
+        code: error.gatewayCode,
+        message: error.message,
+        details: { code: ConnectErrorDetailCodes.PROTOCOL_MISMATCH },
       });
+      this.#opts.onClose?.({
+        code: CONNECT_FAILED_CLOSE_CODE,
+        reason: "protocol mismatch",
+        error: toGatewayErrorInfo(mismatch),
+        willRetry: false,
+      });
+      return;
+    }
+    if (this.#inboundSilenceProbe === probe) {
+      this.checkInboundSilence();
+    }
   }
 
   #mayReplaceEarly(probe: SilenceProbe): boolean {
@@ -1056,17 +1059,15 @@ export class GatewayBrowserClient {
       this.#controlUiHandshake &&
       !isNativeMobileHost() &&
       !options?.background;
-    const timeoutMs =
-      browserHistory && options?.signal && options.timeoutMs === undefined
-        ? FIRST_REPLY_TIMEOUT_MS
-        : options?.timeoutMs;
+    const timeoutMs = options?.timeoutMs;
     const requestOptions: GatewayProtocolRequestOptions = {
       ...options,
       timeoutMs: presenceReport
         ? typeof timeoutMs === "number" && timeoutMs >= 0 && timeoutMs < FIRST_REPLY_TIMEOUT_MS
           ? timeoutMs
           : FIRST_REPLY_TIMEOUT_MS
-        : options?.detachedCommand && this.#supportsReceipts
+        : (options?.detachedCommand && this.#supportsReceipts) ||
+            (browserHistory && options?.signal && timeoutMs === undefined)
           ? FIRST_REPLY_TIMEOUT_MS
           : timeoutMs,
       expectFinal: longOperation || options?.expectFinal,
@@ -1089,11 +1090,12 @@ export class GatewayBrowserClient {
           if (this.#awaitingReply.size === 1) {
             this.#armFirstReplyTimer();
           }
+          const limit = requestOptions.timeoutMs;
           if (
             browserHistory &&
-            typeof timeoutMs === "number" &&
-            timeoutMs >= 0 &&
-            timeoutMs <= FIRST_REPLY_TIMEOUT_MS
+            typeof limit === "number" &&
+            limit >= 0 &&
+            limit <= FIRST_REPLY_TIMEOUT_MS
           ) {
             this.#historyChecks.set(requestId, now);
           }

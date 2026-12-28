@@ -147,13 +147,25 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
     { methods: ["health"], error: unknownPing },
     { methods: ["health", "health.ping"], error: unknownPing },
     { methods: ["health"], error: missingAdmin },
+    { methods: ["health"], error: unknownPing, history: true },
+    { methods: ["health"], error: missingAdmin, history: true },
   ])(
-    "reports incompatible versions for $error.code when the Gateway lacks the ping method (methods: $methods)",
-    async ({ methods, error }) => {
+    "reports incompatible versions for $error.code on ping (methods: $methods, history: $history)",
+    async ({ methods, error, history }) => {
       const onClose = vi.fn();
-      const client = createClient({ onClose });
+      const client = createClient({
+        onClose,
+        clientName: history ? "openclaw-control-ui" : undefined,
+      });
       const ws = await connect(client, 30_000, [], methods);
-      client.checkInboundSilence(true);
+      if (history) {
+        void client
+          .request("chat.history", { sessionKey: "main" }, { timeoutMs: 60_000 })
+          .catch(() => {});
+        await advanceWithTicks(ws, 45_000);
+      } else {
+        client.checkInboundSilence(true);
+      }
       expect(probes(ws).map((p) => p.method)).toEqual(["health.ping"]);
       ws.emitMessage(gatewayErrorFrame(probes(ws)[0]!.id, error));
       await vi.advanceTimersByTimeAsync(0);
@@ -705,14 +717,19 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       expect(await original).toMatchObject({ code: "CLIENT_TIMEOUT" });
       const retry = history(60_000);
       const retryId = JSON.parse(ws.sent.at(-1)!).id;
+      const probesAtRetry = probes(ws).length;
       if (connection === "hidden") {
         vi.stubGlobal("document", { visibilityState: "hidden" });
       }
-      await advanceWithTicks(ws, 18_500);
+      await advanceWithTicks(ws, 14_500);
+      const probe = probes(ws)[probesAtRetry];
+      await advanceWithTicks(ws, 11_000);
       if (connection === "retry stalls") {
-        ws.emitMessage(gatewaySuccessFrame(probes(ws)[0].id, {}));
+        assert(probe);
+        expect(probe.method).toBe("health.ping");
+        ws.emitMessage(gatewaySuccessFrame(probe.id, {}));
       }
-      await advanceWithTicks(ws, 10_999);
+      await advanceWithTicks(ws, 3_999);
       expect(ws.lastClose).toBeNull();
       await vi.advanceTimersByTimeAsync(1);
       if (connection === "one-way") {
@@ -729,7 +746,7 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
         }
         ws.emitMessage(gatewaySuccessFrame(retryId, { messages: [] }));
         expect(await retry).toEqual({ messages: [] });
-        expect(probes(ws)).toHaveLength(connection === "hidden" ? 0 : 1);
+        expect(probes(ws).slice(probesAtRetry)).toHaveLength(connection === "hidden" ? 0 : 1);
       }
     },
   );
@@ -756,7 +773,9 @@ describe("GatewayBrowserClient heartbeat recovery", () => {
       .catch((error: unknown) => error);
     await advanceWithTicks(ws, 52_500);
     expect(probes(ws)).toHaveLength(1);
-    ws.emitMessage(gatewaySuccessFrame(probes(ws)[0].id, {}));
+    const [probe] = probes(ws);
+    assert(probe);
+    ws.emitMessage(gatewaySuccessFrame(probe.id, {}));
     await advanceWithTicks(ws, 6_999);
     ws.emitMessage(gatewaySuccessFrame(earlierId, { sessions: [] }));
     expect(await earlier).toEqual({ sessions: [] });
