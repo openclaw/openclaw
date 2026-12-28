@@ -1,9 +1,10 @@
 import { getEventListeners } from "node:events";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 // Prepare worker-backed SDK fixtures before the timed first-stream lifecycle cases.
 import "openclaw/plugin-sdk/provider-transport-runtime";
-import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeProviderModel } from "../../packages/ai/src/providers/provider-model.test-support.js";
 import { buildGoogleProvider } from "./provider-registration.js";
+import { createGoogleVertexTransportStreamFn } from "./transport-stream.js";
 
 const { guardedFetch, beforeConsume } = vi.hoisted(() => ({
   guardedFetch: vi.fn(),
@@ -79,6 +80,50 @@ describe("Google stream lifecycle", () => {
     vi.unstubAllEnvs();
   });
 
+  it.each(["google-generative-ai", "google-vertex"] as const)(
+    "leaves a temporary %s failure to the configured retry budget",
+    async (api) => {
+      const vertex = api === "google-vertex";
+      vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+      vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+      guardedFetch.mockImplementation(async () =>
+        Response.json(
+          { error: { code: 503, status: "UNAVAILABLE", message: "Service unavailable" } },
+          { status: 503, headers: vertex ? { "retry-after-ms": "2000" } : { "retry-after": "0" } },
+        ),
+      );
+      const model = makeProviderModel(
+        api,
+        vertex ? "google-vertex" : "google",
+        "gemini-2.5-flash",
+        {
+          baseUrl: vertex
+            ? "https://{location}-aiplatform.googleapis.com"
+            : "https://generativelanguage.googleapis.com/v1beta",
+        },
+      );
+      const stream = buildGoogleProvider().createStreamFn?.({
+        model,
+        modelId: model.id,
+        provider: model.provider,
+      });
+      assert(stream);
+      const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+      const result = await (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          options,
+        )
+      ).result();
+      expect(result.stopReason).toBe("error");
+      if (vertex) {
+        expect(result.retryAfterMs).toBe(2000);
+      }
+      expect(guardedFetch).toHaveBeenCalledOnce();
+    },
+  );
+
   it.each<[string, readonly unknown[], object]>([
     [
       "terminal marker",
@@ -137,6 +182,22 @@ describe("Google stream lifecycle", () => {
     expect(guardedFetch).not.toHaveBeenCalled();
   });
 
+  it.each([{ text: "partial" }, { functionCall: { name: "lookup", args: { id: 1 } } }])(
+    "never reopens after output %j",
+    async (part) => {
+      vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
+      guardedFetch
+        .mockResolvedValueOnce(
+          response([{ candidates: [{ content: { parts: [part] } }] }, quotaError]),
+        )
+        .mockResolvedValueOnce(response([terminal]));
+      const stream = await startStream(new AbortController().signal);
+      const result = await stream.result();
+      expect(result.stopReason).toBe("error");
+      expect(result.content[0]?.type).toBe("text" in part ? "text" : "toolCall");
+      expect(guardedFetch).toHaveBeenCalledOnce();
+    },
+  );
   it("rotates keys on the first provider frame's quota status", async () => {
     vi.stubEnv("OPENCLAW_LIVE_GEMINI_KEY", "");
     vi.stubEnv("GEMINI_API_KEYS", "fixture-key-2");
@@ -150,6 +211,100 @@ describe("Google stream lifecycle", () => {
     ).toEqual(["fixture-key-1", "fixture-key-2"]);
     expect(guardedFetch.mock.calls[1]?.[1].body).toBe(guardedFetch.mock.calls[0]?.[1].body);
   });
+
+  it.each([
+    { wait: "20s", expected: 20000, short: false },
+    { wait: "1s", expected: 5000, short: true },
+    { wait: "9007199254740992s", expected: null, short: false },
+  ])("preserves the longer Vertex wait ($wait)", async ({ wait, expected, short }) => {
+    vi.stubEnv("GOOGLE_CLOUD_PROJECT", "fixture");
+    vi.stubEnv("GOOGLE_CLOUD_LOCATION", "global");
+    const detail = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: wait };
+    guardedFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          error: {
+            ...quotaError.error,
+            message: short ? "busy" : "busy ".repeat(140),
+            details: [detail],
+          },
+        },
+        { status: 429, headers: short ? { "retry-after": "5" } : undefined },
+      ),
+    );
+    const model = makeProviderModel("google-vertex", "google-vertex", "gemini-2.5-flash", {
+      baseUrl: "https://{location}-aiplatform.googleapis.com",
+    });
+    const stream = createGoogleVertexTransportStreamFn();
+    const options = { apiKey: "fixture-key", openclawProviderRetryManaged: true };
+    const result = await (
+      await stream(model, { messages: [{ role: "user", content: "hello", timestamp: 0 }] }, options)
+    ).result();
+    expect(result.stopReason).toBe("error");
+    if (!short) {
+      expect(result.errorBody).not.toContain("retryDelay");
+    }
+    expect(result.retryAfterMs).toBe(expected);
+    expect(guardedFetch).toHaveBeenCalledOnce();
+  });
+
+  it.each(["slow", "silent"])(
+    "leaves a %s Gemini 3 stream to the caller's watchdog under a configured budget",
+    async (mode) => {
+      vi.useFakeTimers();
+      vi.stubEnv("OPENCLAW_GOOGLE_GEMINI_FIRST_RESPONSE_RETRY_MS", "45000");
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (mode === "slow") {
+            setTimeout(() => {
+              controller.enqueue(
+                new TextEncoder().encode(encodeEvent(terminal) + encodeEvent("[DONE]")),
+              );
+              controller.close();
+            }, 50_000);
+          }
+        },
+      });
+      guardedFetch.mockResolvedValueOnce(
+        new Response(body, { headers: { "content-type": "text/event-stream" } }),
+      );
+      const model = makeProviderModel("google-generative-ai", "google", "gemini-3.1-pro-preview", {
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+      });
+      const stream = buildGoogleProvider().createStreamFn?.({
+        provider: model.provider,
+        model,
+        modelId: model.id,
+      });
+      assert(stream);
+      const controller = new AbortController();
+      const options = {
+        apiKey: "fixture-key",
+        signal: controller.signal,
+        openclawProviderRetryManaged: true,
+      };
+      const pending = (
+        await stream(
+          model,
+          { messages: [{ role: "user", content: "hello", timestamp: 0 }] },
+          options,
+        )
+      ).result();
+      const completed = vi.fn();
+      void pending.then(completed);
+      await vi.advanceTimersByTimeAsync(46_000);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(14_000);
+      if (mode === "silent") {
+        expect(completed).not.toHaveBeenCalled();
+        controller.abort(new Error("LLM idle timeout"));
+        expect((await pending).stopReason).toBe("aborted");
+      } else {
+        expect(await pending).toMatchObject(completedResponse);
+      }
+      expect(guardedFetch).toHaveBeenCalledOnce();
+    },
+  );
 
   it("keeps the deadline while only metadata and empty content arrive", async () => {
     vi.useFakeTimers();

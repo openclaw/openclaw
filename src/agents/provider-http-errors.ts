@@ -4,6 +4,7 @@ import {
   asOptionalRecord,
 } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { resolveProviderErrorRetrySeconds } from "../../packages/ai/src/internal/retry-after.js";
 import { readTransportDiagnosticLabel } from "../../packages/ai/src/utils/provider-error.js";
 import { normalizeOptionalString as trimToUndefined } from "../../packages/normalization-core/src/string-coerce.js";
 import {
@@ -300,11 +301,18 @@ async function extractProviderErrorInfo(
       ? redactProviderResponseErrorText(rawRequestId, options.requestHeaders)
       : rawRequestId;
   const rawBody = trimToUndefined(prefix?.text);
-  const retryAfterSeconds = parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
-  const headerRetryAfterMs =
+  const retryAfterSeconds =
+    options && "includeRetryFloor" in options && options.includeRetryFloor === true
+      ? resolveProviderErrorRetrySeconds({
+          headers: response.headers,
+          status: response.status,
+          body: rawBody,
+        })
+      : parseRetryAfterHeaderSeconds(response.headers.get("Retry-After"));
+  const retryAfterMs =
     retryAfterSeconds === undefined ? undefined : Math.ceil(retryAfterSeconds * 1000);
   if (!rawBody) {
-    return { requestId, retryAfterMs: headerRetryAfterMs };
+    return { requestId, retryAfterMs };
   }
   // Redact before metadata extraction or preview truncation can split a credential.
   const safeBody = options?.requestHeaders
@@ -320,7 +328,7 @@ async function extractProviderErrorInfo(
       detail: (metadata.detail && redactSensitiveText(metadata.detail)) || body,
       code: metadata.code,
       type: metadata.type,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
       body,
       requestId,
     };
@@ -329,7 +337,7 @@ async function extractProviderErrorInfo(
       detail: body,
       body,
       requestId,
-      retryAfterMs: headerRetryAfterMs,
+      retryAfterMs,
     };
   }
 }

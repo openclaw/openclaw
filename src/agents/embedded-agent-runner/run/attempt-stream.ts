@@ -426,6 +426,8 @@ export function installEmbeddedAttemptStreamGuards(
   const firstModelCallNumber = modelCallSequence.value + 1;
   let modelResponseTerminal = false;
   let activeModelCallId: string | undefined;
+  const providerRetry =
+    input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings();
   installStreamWrapper(wrapStreamFnWithDiagnosticModelCallEvents, {
     config: attempt.config,
     runId: attempt.runId,
@@ -437,9 +439,8 @@ export function installEmbeddedAttemptStreamGuards(
     model: attempt.modelId,
     api: attempt.model.api,
     transport: effectiveAgentTransport,
-    headersTimeoutMs:
-      input.prepared.sessionRuntime.agentSession.settingsManager.getProviderRetrySettings()
-        .timeoutMs,
+    providerRetryMaxRetries: providerRetry.maxRetries,
+    headersTimeoutMs: providerRetry.timeoutMs,
     requestTimeoutMs:
       idleTimeoutMs || Math.min(attempt.timeoutMs, DEFAULT_UNDICI_STREAM_TIMEOUT_MS),
     ...(attempt.contextWindowInfo?.tokens

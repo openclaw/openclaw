@@ -15,6 +15,7 @@ import { parseStrictNonNegativeInteger } from "openclaw/plugin-sdk/number-runtim
 import { executeWithApiKeyRotation } from "openclaw/plugin-sdk/provider-auth-runtime";
 import {
   createProviderHttpError,
+  ProviderHttpError,
   providerOperationRetryConfig,
   resolveProviderRequestHeaders,
 } from "openclaw/plugin-sdk/provider-http";
@@ -85,6 +86,7 @@ type GoogleTransportModel = ProviderModel<GoogleTransportApi> & {
 
 type GoogleTransportOptions = SimpleStreamOptions &
   ProviderCallStreamOptions & {
+    openclawProviderRetryManaged?: boolean;
     cachedContent?: string;
     topP?: number;
     seed?: number;
@@ -421,6 +423,7 @@ async function openGoogleSseAttempt(params: {
   guardedFetch: ReturnType<typeof buildGuardedModelFetch>;
   url: string;
   headers: Record<string, string>;
+  kind: CanonicalGoogleTransportApi;
   request: GoogleGenerateContentRequest;
   videoSlots: Record<string, unknown>[];
   parentSignal?: AbortSignal;
@@ -451,7 +454,14 @@ async function openGoogleSseAttempt(params: {
     });
     if (!response.ok) {
       attemptSignal?.clearDeadline();
-      throw await createProviderHttpError(response, params.errorPrefix);
+      const errorOptions = {
+        signal,
+        includeRetryFloor:
+          params.kind === "google-vertex" &&
+          params.options?.openclawProviderRetryManaged &&
+          (response.status === 429 || response.status === 503),
+      };
+      throw await createProviderHttpError(response, params.errorPrefix, errorOptions);
     }
     const chunks = parseGoogleSseChunks(response, signal);
     const prefetched: GoogleSseChunk[] = [];
@@ -588,6 +598,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           }
           const request = params;
           const requestContext = {
+            kind,
             model,
             options,
             guardedFetch,
@@ -601,6 +612,7 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
               ? "Google Vertex AI API error"
               : "Google Generative AI API error";
           const retryMs =
+            !options?.openclawProviderRetryManaged &&
             kind === "google-generative-ai" &&
             isOfficialGoogleAiStudioBaseUrl(model.baseUrl) &&
             (isGoogleGemini3ProModel(model.id) || isGoogleGemini3FlashModel(model.id))
@@ -640,7 +652,9 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openSse,
               })
             : await openSse(apiKey);
@@ -659,6 +673,20 @@ function createGoogleTransportStreamFn(kind: CanonicalGoogleTransportApi): Strea
           resolveStopReason: mapStopReasonString,
         });
       } catch (error) {
+        // Reuse the projection's timing parser without retaining provider headers.
+        // The clipped error body may omit RetryInfo or carry a shorter wait.
+        if (
+          kind === "google-vertex" &&
+          options?.openclawProviderRetryManaged &&
+          !options.signal?.aborted &&
+          error instanceof ProviderHttpError &&
+          (error.status === 429 || error.status === 503) &&
+          error.retryAfterMs !== undefined
+        ) {
+          Object.defineProperty(error, "headers", {
+            value: { "retry-after-ms": error.retryAfterMs },
+          });
+        }
         failTransportStream({ stream, output, signal: options?.signal, error });
       }
     })();
@@ -675,7 +703,8 @@ export function createGoogleVertexTransportStreamFn(): StreamFn {
 }
 
 export function createGoogleInteractionsTransportStreamFn(): StreamFn {
-  return (model, context, options) => {
+  return (model, context, rawOptions) => {
+    const options = rawOptions as GoogleTransportOptions | undefined;
     const { eventStream, stream } = createWritableTransportEventStream();
     void (async () => {
       const output = buildAssistantMessage({
@@ -718,7 +747,9 @@ export function createGoogleInteractionsTransportStreamFn(): StreamFn {
             ? await executeWithApiKeyRotation({
                 provider: model.provider,
                 apiKeys,
-                transientRetry: providerOperationRetryConfig("read"),
+                transientRetry: options?.openclawProviderRetryManaged
+                  ? false
+                  : providerOperationRetryConfig("read"),
                 execute: openStream,
               })
             : await openStream(apiKey);

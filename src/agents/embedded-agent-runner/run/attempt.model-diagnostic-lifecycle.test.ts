@@ -164,6 +164,38 @@ async function completeSuppressedReasoning(params: {
 }
 
 describe("model diagnostic lifecycle", () => {
+  it.each([undefined, 0, 2])(
+    "marks an explicit retry budget of %s for the transport",
+    async (providerRetryMaxRetries) => {
+      let managed = false;
+      const stream = wrap(
+        (_model, _context, options) => {
+          managed =
+            !!options &&
+            "openclawProviderRetryManaged" in options &&
+            options.openclawProviderRetryManaged === true;
+          return {
+            async *[Symbol.asyncIterator]() {},
+            result: async () => makeAssistantMessageFixture(),
+          };
+        },
+        { providerRetryMaxRetries },
+      );
+      await (
+        await stream(
+          makeProviderModelFixture({
+            api: "google-interactions",
+            provider: "google",
+            id: "fixture-model",
+            baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+          }),
+          { messages: [] },
+        )
+      ).result();
+      expect(managed).toBe(providerRetryMaxRetries !== undefined);
+    },
+  );
+
   it.each([
     ["openai-completions", 2000, 2000, undefined],
     ["openai-responses", 2000, 2000, undefined],

@@ -85,6 +85,7 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
   headersTimeoutMs?: number;
+  providerRetryMaxRetries?: number;
   priority?: "interactive" | "background";
 };
 
@@ -332,6 +333,7 @@ export function createModelLifecycle(params: {
   const requestOptions = {
     ...options,
     requestId: callId,
+    ...(ctx.providerRetryMaxRetries !== undefined && { openclawProviderRetryManaged: true }),
     ...((options?.headers || traceparent) && { headers }),
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
