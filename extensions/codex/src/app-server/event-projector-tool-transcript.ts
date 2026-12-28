@@ -356,12 +356,14 @@ export class CodexToolTranscriptProjection {
     } else {
       this.runningCodeModeCellIds.delete(callId);
     }
+    let waitSettledCellId: string | undefined;
     if (rawCall?.name === "wait" && !yieldedCell) {
       const waitedCell = readCodeModeWaitCellId(rawCall.arguments);
       const settled = waitedCell && this.yieldedCodeModeCallIdsByCell.get(waitedCell);
       if (settled) {
         this.yieldedCodeModeCallIdsByCell.delete(waitedCell);
         this.runningCodeModeCellIds.delete(settled);
+        waitSettledCellId = settled;
       }
     }
     if (codeModeCall && !codeModeCall.nativeItemObserved) {
@@ -419,12 +421,14 @@ export class CodexToolTranscriptProjection {
           name,
           arguments: args,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
+          ...(waitSettledCellId ? { codeModeWrapperOwnerId: waitSettledCellId } : {}),
         });
         this.recordToolResult({
           id: callId,
           name,
           text,
           codeModeWrapper: codeModeWrapperKind(name, responseText, execution),
+          ...(waitSettledCellId ? { codeModeWrapperOwnerId: waitSettledCellId } : {}),
           isError: commandWorkspaceRejected || execution?.[1]?.toLowerCase() === "failed",
           ...(!execution && !commandWorkspaceRejected ? { outcomeUnknown: true } : {}),
         });

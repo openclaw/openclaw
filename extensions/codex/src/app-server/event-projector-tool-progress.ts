@@ -76,6 +76,7 @@ export type ToolTranscriptCallInput = {
   arguments?: unknown;
   hideFromChannelProgress?: boolean;
   codeModeWrapper?: "empty" | "with-output";
+  codeModeWrapperOwnerId?: string;
   deferredGroupedCodeMode?: boolean;
   parentToolCallId?: string;
 };
@@ -90,6 +91,7 @@ export type ToolTranscriptResultInput = {
   details?: unknown;
   resultContentSource?: ReturnType<typeof getInternalToolResultContentSource>;
   codeModeWrapper?: "empty" | "with-output";
+  codeModeWrapperOwnerId?: string;
 };
 
 type ToolProgressRawSignature = { length: number; prefix: string };
@@ -453,7 +455,7 @@ export class CodexToolProgressProjection {
     if (
       this.params.groupedToolProgress &&
       params.codeModeWrapper &&
-      this.groupedWrapperChildIds.has(params.id)
+      this.groupedWrapperChildIds.has(params.codeModeWrapperOwnerId ?? params.id)
     ) {
       if (params.codeModeWrapper === "empty") {
         this.transcriptProgressSuppressedIds.add(params.id);
@@ -587,7 +589,7 @@ export class CodexToolProgressProjection {
 
   recordTranscriptResult(params: ToolTranscriptResultInput): void {
     if (this.params.groupedToolProgress && this.deferredGroupedCodeModeIds.delete(params.id)) {
-      if (this.groupedWrapperChildIds.has(params.id)) {
+      if (this.groupedWrapperChildIds.has(params.codeModeWrapperOwnerId ?? params.id)) {
         if (params.codeModeWrapper === "empty") {
           this.transcriptProgressSuppressedIds.add(params.id);
           return;
