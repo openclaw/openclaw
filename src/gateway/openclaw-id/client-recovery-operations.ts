@@ -144,15 +144,18 @@ export async function advance(
 ): Promise<ClientTrust> {
   const revision = (previous?.revision ?? 0) + 1;
   const { membership, digest } = await recoveryMembership(binding, revision, subjects, nodes);
-  const activity =
-    previous?.activity && sameGeneration(previous.binding, binding)
+  const peers = [...subjects.flatMap((s) => s.devices), ...nodes];
+  const retained = <T>(entries: Record<string, T> | undefined) =>
+    entries && previous && sameGeneration(previous.binding, binding)
       ? Object.fromEntries(
-          [...subjects.flatMap((s) => s.devices), ...nodes].flatMap((d) => {
-            const time = previous.activity?.[d.peerKey];
-            return time === undefined ? [] : [[d.peerKey, time]];
+          peers.flatMap(({ peerKey }) => {
+            const value = entries[peerKey];
+            return value === undefined ? [] : [[peerKey, value]];
           }),
         )
       : undefined;
+  const activity = retained(previous?.activity);
+  const deviceKinds = retained(previous?.deviceKinds);
   return {
     binding,
     ...(previous?.delivery ? { delivery: previous.delivery } : {}),
@@ -162,6 +165,7 @@ export async function advance(
     digest,
     ...(nodes.length ? { nodes } : {}),
     ...(activity ? { activity } : {}),
+    ...(deviceKinds ? { deviceKinds } : {}),
     ...(previous?.binding.bindingDigest === binding.bindingDigest && previous.invites?.length
       ? { invites: previous.invites }
       : {}),

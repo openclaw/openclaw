@@ -50,6 +50,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { ResetScheduler } from "./client-trust.js";
+import { recordDeviceKind, type DeviceKind } from "./device-kind.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { nextPeopleExpiry } from "./invite-expiry.js";
 import {
@@ -831,7 +832,7 @@ export function createOpenClawIdAuthority(
 
     currentPeer,
 
-    recordSeen(peerKey: string): Promise<void> {
+    recordSeen(peerKey: string, kind?: DeviceKind): Promise<void> {
       return serialize(async () => {
         const current = await load();
         if (
@@ -844,7 +845,8 @@ export function createOpenClawIdAuthority(
           if (!live) {
             return;
           }
-          const updated = recordLiveActivity(trust, peerKey, nowSeconds());
+          const seen = recordLiveActivity(trust, peerKey, nowSeconds());
+          const updated = (kind && recordDeviceKind(seen ?? trust, peerKey, kind)) ?? seen;
           if (updated) {
             await commit({ ...current, client_trust: updated }, () => {
               if (!live()) {

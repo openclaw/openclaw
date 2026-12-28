@@ -25,6 +25,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { ClientTrust, Subject, V2Invite } from "./client-trust.js";
+import { deviceLabel } from "./device-kind.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
 import type { OpenClawIdMemberActivityReader } from "./member-activity.js";
@@ -193,7 +194,7 @@ export function createLiveMembership(owner: {
       const devicesOf = (s: Subject) =>
         s.devices.map((d) => ({
           peerKey: d.peerKey,
-          label: d.label ?? (s.member ? "Device" : `Device · ${d.peerKey.slice(-8)}`),
+          label: deviceLabel(trust, d) ?? (s.member ? "Device" : `Device · ${d.peerKey.slice(-8)}`),
           enrolledAtMs: d.enrolledAtMs,
           ...activity?.[d.peerKey],
           lastSeenAt: Math.max(

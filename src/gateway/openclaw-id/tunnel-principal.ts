@@ -6,6 +6,7 @@ import type { GatewayOperatorRoleDefinition } from "../../config/types.gateway.j
 import { freezeJsonSnapshot } from "../../shared/immutable-data.js";
 import { notifyListeners, registerListener } from "../../shared/listeners.js";
 import { OperatorRefusalError } from "../operator-refusal.js";
+import type { DeviceKind } from "./device-kind.js";
 import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
 
 type Listing = { clawId: string; rootPub: string; listedSeq: number; ownerDevice?: string };
@@ -48,7 +49,7 @@ export type ScheduledOwnerLookup = (
 let scheduledOwner: ScheduledOwnerLookup | undefined;
 let lookup: OpenClawIdTunnelPrincipalLookup | undefined;
 let prepareLookup: (() => Promise<void>) | undefined;
-let recordActivity: ((peerKey: string) => void) | undefined;
+let recordActivity: ((peerKey: string, kind?: DeviceKind) => void) | undefined;
 let memberAccountLookup: ((accountId: string) => boolean) | undefined;
 
 export function setOpenClawIdMemberAccountLookup(
@@ -288,9 +289,12 @@ export async function prepareOpenClawIdTunnelPrincipal(
   }
 }
 
-export function recordOpenClawIdTunnelActivity(principal: OpenClawIdTunnelPrincipal): void {
+export function recordOpenClawIdTunnelActivity(
+  principal: OpenClawIdTunnelPrincipal,
+  kind?: DeviceKind,
+): void {
   if (isOpenClawIdTunnelPrincipalCurrent(principal)) {
-    recordActivity?.(principal.peerKey);
+    recordActivity?.(principal.peerKey, kind);
   }
 }
 

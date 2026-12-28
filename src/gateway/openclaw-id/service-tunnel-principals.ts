@@ -94,11 +94,11 @@ export function createTunnelPrincipalPublisher(params: {
             params.current()?.current()?.authority?.nodes[peerKey]?.description)
           : undefined,
       );
-      setOpenClawIdTunnelActivityRecorder((peerKey) => {
+      setOpenClawIdTunnelActivityRecorder((peerKey, kind) => {
         if (params.enabled()) {
           void params
             .current()
-            ?.recordSeen(peerKey)
+            ?.recordSeen(peerKey, kind)
             .catch((error: unknown) =>
               params.warn(`openclaw-id: could not record device activity: ${String(error)}`),
             );

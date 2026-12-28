@@ -350,13 +350,15 @@ it("records the approving owner peer on a new device and revokes it with that pe
   const signal = new AbortController().signal;
   await enrollment.serve(signal);
   const { operationId, code } = enrollment.pending()!;
-  expect(
-    await enrollment.approve(operationId, code, () => {}, signal, {
-      kind: "owner",
-      peerKey: a.peerKey,
-    }),
-  ).toEqual({ ok: true });
+  await authority.recordSeen(a.peerKey, "Mac");
+  const approver = { kind: "owner" as const, peerKey: a.peerKey };
+  const [approved] = await Promise.all([
+    enrollment.approve(operationId, code, () => {}, signal, approver),
+    authority.recordSeen(d.peerKey, "iPhone"),
+  ]);
+  expect(approved).toEqual({ ok: true });
   const enrolled = await read();
+  expect(enrolled.deviceKinds).toEqual({ [a.peerKey]: "Mac", [d.peerKey]: "iPhone" });
   expect(enrolled.subjects[0]?.devices.at(-1)).toMatchObject({ peerKey, approvedBy: a.peerKey });
   await remove({ kind: "owner", peerKey: d.peerKey }, a.peerKey, enrolled);
   expect((await read()).subjects[0]?.devices).toEqual([d]);
@@ -553,4 +555,22 @@ it("stops a member's old kit once it is cleared or replaced, keeping the browser
   expect(await duringClear.complete()).toBe(false);
   expect(await f.refusal()).toEqual({ refusal: "no_recovery_kit" });
   expect(f.member()?.devices).toEqual(devices);
+});
+
+it("saves a device's kind when it connects, without changing membership, until it is removed", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const { authority, a, d, read, remove } = await fixture();
+  await authority.load();
+  const before = await read();
+  await authority.recordSeen(d.peerKey);
+  await authority.recordSeen(d.peerKey, "iPhone");
+  await authority.recordSeen(a.peerKey, "Mac");
+  await authority.recordSeen("unknown", "iPad");
+  const saved = await read();
+  expect(saved.deviceKinds).toEqual({ [d.peerKey]: "iPhone", [a.peerKey]: "Mac" });
+  expect([saved.revision, saved.digest]).toEqual([before.revision, before.digest]);
+  await remove({ kind: "owner", peerKey: a.peerKey }, d.peerKey);
+  expect((await read()).deviceKinds).toEqual({ [a.peerKey]: "Mac" });
 });

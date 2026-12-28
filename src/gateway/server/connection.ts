@@ -27,7 +27,9 @@ import {
 } from "../ingress-attribution.js";
 import { isLoopbackAddress } from "../net.js";
 import { clearNodeWakeState } from "../node-wake-state.js";
+import { deviceKindOf } from "../openclaw-id/device-kind.js";
 import { recordOpenClawIdTunnelConnection } from "../openclaw-id/tunnel-connections.js";
+import { recordOpenClawIdTunnelActivity } from "../openclaw-id/tunnel-principal.js";
 import {
   indexPluginNodeCapabilitySurfaces,
   reconcileClientPluginNodeCapabilities,
@@ -607,6 +609,13 @@ export function attachGatewayConnection(params: AttachGatewayConnectionParams) {
         next.connId,
         next.internal.openclawIdPeerKey,
         connectionController.signal,
+      );
+    }
+    if (next.internal?.openclawIdPrincipal) {
+      const { platform, deviceFamily } = next.connect.client;
+      recordOpenClawIdTunnelActivity(
+        next.internal.openclawIdPrincipal,
+        deviceKindOf({ platform, deviceFamily, userAgent: requestUserAgent }),
       );
     }
     if (

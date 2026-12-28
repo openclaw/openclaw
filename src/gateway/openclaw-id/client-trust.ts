@@ -142,6 +142,7 @@ export type ClientTrust = {
   previousGrantDigest?: string;
   stagedGrantDigest?: string;
   activity?: Record<string, number>;
+  deviceKinds?: Record<string, string>;
   pendingReset?: PendingReset;
   notices: { type: "notify_owners"; event: "kit_used"; ref: string }[];
 };
