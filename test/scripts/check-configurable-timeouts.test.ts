@@ -130,6 +130,97 @@ it.each([
   },
 );
 
+it("compares imported deadline calls by owner, amount and severity, not local spelling", async () => {
+  const { root, write, git } = timeoutFixture();
+  const owned = "src/process/owned-stdio.ts";
+  const moved = "src/process/stdio-cleanup.ts";
+  const cleanup = [
+    'import { settlesWithin } from "../shared/settle-within.js";',
+    "export async function finishCleanup(startupCleanup) {",
+    "  const cleanup = (await settlesWithin(startupCleanup, 5_000))",
+    "    ? await startupCleanup",
+    '    : { failure: new Error("stdio startup cleanup did not settle within 5s") };',
+    "  return cleanup;",
+    "}",
+    "",
+  ].join("\n");
+  const aliased = cleanup
+    .replace("{ settlesWithin }", "{ settlesWithin as wait }")
+    .replace("await settlesWithin(", "await wait(");
+  const race = (owner: string, ms: number) =>
+    `import { raceWithTimeout as run } from "${owner}";\nrun(job, ${ms});`;
+  const timer = (binding: string, owner: string, name: string, callback = "() => gate.abort()") =>
+    `import { ${binding} as ${name} } from "${owner}";\nconst gate = new AbortController();\n${name}(${callback}, 5000);`;
+  const promiseTimer = (name: string) =>
+    `import * as ${name} from "node:timers/promises";\nawait ${name}.setTimeout(5000);`;
+  const indirectPause = (name: string) =>
+    `import timers from "node:timers/promises";\nconst ${name} = timers.setTimeout;\nawait ${name}(5000);`;
+  const cases = [
+    ["amount", race("@openclaw/retry", 5000), race("@openclaw/retry", 6000)],
+    ["owner", race("@openclaw/retry", 5000), race("openclaw/plugin-sdk/time-runtime", 5000)],
+    [
+      "promoted",
+      'import { settlesWithin } from "./metrics.js";\nsettlesWithin(job, 5000);',
+      'import { settlesWithin } from "./shared/settle-within.js";\nsettlesWithin(job, 5000);',
+    ],
+    [
+      "node-timer",
+      timer("setTimeout", "node:timers", "arm"),
+      timer("setTimeout", "timers", "schedule"),
+    ],
+    [
+      "safe-timer",
+      timer("setSafeTimeout", "./utils/timer-delay.js", "arm"),
+      timer("setSafeTimeout", "./utils/timer-delay.js", "schedule"),
+    ],
+    [
+      "timer-severity",
+      timer("setTimeout", "node:timers", "arm", "onTimeout"),
+      timer("setTimeout", "node:timers", "arm"),
+    ],
+    ["promise-timer", promiseTimer("timers"), promiseTimer("clock")],
+    ["indirect-pause", indirectPause("pause"), indirectPause("sleep")],
+    [
+      "promise-amount",
+      'import { setTimeout as pause } from "node:timers/promises";\nawait pause(5000);',
+      'import { setTimeout as sleep } from "node:timers/promises";\nawait sleep(6000);',
+    ],
+  ] as const;
+  write(owned, cleanup);
+  for (const [name, before] of cases) {
+    write(`src/${name}.ts`, before);
+  }
+  git("add", ".");
+  git("commit", "-m", "base");
+
+  write(owned, aliased);
+  git("add", owned);
+  const advisories: string[] = [];
+  const warn = (message: string) => advisories.push(message);
+  expect.soft(await findNewFixedTimeouts(root, ["--staged"], warn)).toEqual([]);
+  expect.soft(advisories).toEqual([]);
+
+  git("mv", owned, moved);
+  write(moved, aliased + "export const extra = (job) => wait(job, 5000);");
+  for (const [name, , after] of cases) {
+    write(`src/${name}.ts`, after);
+  }
+  expect(git("diff", "--find-renames", "--name-status", "HEAD", "--", owned, moved).trim()).toMatch(
+    /^R\d+\tsrc\/process\/owned-stdio\.ts\tsrc\/process\/stdio-cleanup\.ts$/u,
+  );
+  advisories.length = 0;
+  expect
+    .soft(await findNewFixedTimeouts(root, ["--base", "HEAD"], warn))
+    .toEqual([
+      "src/amount.ts:2 fixed run: 6000",
+      "src/owner.ts:2 fixed run: 5000",
+      "src/process/stdio-cleanup.ts:8 fixed wait: 5000",
+      "src/promoted.ts:2 fixed settlesWithin: 5000",
+      "src/timer-severity.ts:3 fixed arm: 5000",
+    ]);
+  expect(advisories).toEqual(["src/promise-amount.ts:2 fixed sleep: 6000"]);
+});
+
 it("checks registered deadline consumers even without a timeout keyword", async () => {
   const { root, write, git } = timeoutFixture();
   const existing = [

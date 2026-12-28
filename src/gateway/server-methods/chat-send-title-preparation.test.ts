@@ -579,6 +579,70 @@ it.each([
   );
 });
 
+it("names a scheduled iOS opening at expiry without using its late reply", async () => {
+  await withTitle(
+    {
+      sessionKey: "agent:main:ios-first-chat",
+      cfg: {
+        agents: { defaults: { model: "openai/gpt-5.6-sol" } },
+        timeouts: { "session-title": 1_000 },
+      },
+    },
+    async ({ scope, cfg, context, append, reply }) => {
+      const message = "Review this";
+      const anchor = await append(message);
+      const delivered = await reply("The release checklist is ready");
+      const turn = createDeferredCore<readonly DeliveredChatSendReply[]>();
+      const prepared = createDeferredCore();
+      const read = transcript.readSessionTitleFieldsFromTranscriptAsync;
+      using reader = vi.spyOn(transcript, "readSessionTitleFieldsFromTranscriptAsync");
+      reader.mockImplementation(async (...args) => {
+        const result = await read(...args);
+        prepared.resolve();
+        return result;
+      });
+      using write = vi.spyOn(sessionAccessor, "patchSessionEntryCore");
+      vi.useFakeTimers({ toFake: ["performance", "setTimeout", "clearTimeout"] });
+      try {
+        scheduleChatDashboardSessionTitle(
+          {
+            ...scope,
+            admittedSessionId: scope.sessionId,
+            cfg,
+            context,
+            request: { rawMessage: message, normalizedAttachments: [] },
+          },
+          turn.promise,
+          anchor,
+        );
+        const pending = sessionTitleRequests.get(scope);
+        expect(pending).toBeDefined();
+        await prepared.promise;
+        await vi.advanceTimersByTimeAsync(999);
+        expect(write).not.toHaveBeenCalled();
+        expect(generate).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await pending;
+        const name = loadSessionEntry(scope)?.displayName;
+        expect.soft(isCrustaceanSlug(name ?? "")).toBe(true);
+        await vi.advanceTimersByTimeAsync(250);
+        turn.resolve(delivered);
+        await vi.advanceTimersByTimeAsync(0);
+        const current = loadSessionEntry(scope);
+        expect(current?.displayName).toBe(name);
+        expect(current?.titleFallbackReady).toBeUndefined();
+        expect(current?.updatedAt).toBe(1);
+        expect(generate).not.toHaveBeenCalled();
+        expect(reader).toHaveBeenCalledOnce();
+        expect(write).toHaveBeenCalledOnce();
+      } finally {
+        turn.resolve(delivered);
+        vi.useRealTimers();
+      }
+    },
+  );
+});
+
 it("still infers a native title from the opening after a failed turn", async () => {
   await withTitle(
     { sessionKey: "agent:main:ios-first-chat" },

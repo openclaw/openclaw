@@ -15,7 +15,13 @@ import { loadRatchetSources, parseRatchetArgs, resolveRatchetBase } from "./lib/
 import { getPropertyNameText, toLine, unwrapExpression } from "./lib/ts-guard-utils.mts";
 
 const jsSource = /[.](?:[cm]?[jt]s|[jt]sx)$/u;
-type TimeoutHit = { key: string; line: number; advisory?: boolean };
+type TimeoutHit = {
+  label: string;
+  amount?: string;
+  api?: string;
+  line: number;
+  advisory?: boolean;
+};
 
 const directDeadlineArguments = new Map([
   ["@openclaw/retry.raceWithTimeout", 1],
@@ -971,7 +977,7 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
         operand !== undefined
           ? !operand
           : /^\w+\s*[:=]/u.test(hit[0]) && !/(?:\.|--)\s*$/u.test(line.slice(0, hit.index));
-      hits.push({ key: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
+      hits.push({ label: hit[0].replaceAll(/\s+/gu, " "), line: index + 1, advisory });
     }
   }
   return hits;
@@ -3081,10 +3087,10 @@ function fixedTimeouts(
     return undefined;
   }
   const hits: TimeoutHit[] = [];
-  function check(name: string, value: ts.Expression | undefined, advisory = false) {
+  function check(label: string, value: ts.Expression | undefined, advisory = false, api?: string) {
     const fixed = value && fixedValue(value);
     if (value && fixed) {
-      hits.push({ key: name + ": " + fixed, line: toLine(source, value), advisory });
+      hits.push({ label, amount: fixed, api, line: toLine(source, value), advisory });
     }
   }
   function visit(node: ts.Node) {
@@ -3099,6 +3105,8 @@ function fixedTimeouts(
       const callee = node.expression.getText(source);
       const api = importedMember(node.expression) ?? "";
       const position = directDeadlineArguments.get(api);
+      const checkArgument = (slot: number, advisory = false, owner = api) =>
+        check(callee, node.arguments[slot], advisory, owner || undefined);
       if (
         ts.isIdentifier(node.expression) &&
         (api === "timers/promises.setTimeout" ||
@@ -3106,14 +3114,13 @@ function fixedTimeouts(
             unwrapExpression(constantAt(node.expression, constants, checker) ?? node.expression),
           ) === "timers/promises.setTimeout")
       ) {
-        check(callee, node.arguments[0], true);
+        checkArgument(0, true, "timers/promises.setTimeout");
       } else if (
         callee === "AbortSignal.timeout" &&
         ts.isPropertyAccessExpression(node.expression)
       ) {
-        check(
-          callee,
-          node.arguments[0],
+        checkArgument(
+          0,
           Boolean(checker.getSymbolAtLocation(node.expression.expression)?.declarations?.length),
         );
       } else if (
@@ -3121,11 +3128,11 @@ function fixedTimeouts(
         node.expression.name.text === "waitForTimeout" &&
         playwrightMethod(node, node.expression)
       ) {
-        check(callee, node.arguments[0], true);
+        checkArgument(0, true);
       } else if (position !== undefined) {
-        check(callee, node.arguments[position]);
+        checkArgument(position);
       } else if (directDeadlineNames.has(callee)) {
-        check(callee, node.arguments[directDeadlineNames.get(callee)!], true);
+        checkArgument(directDeadlineNames.get(callee)!, true);
       } else if (
         ts.isPropertyAccessExpression(node.expression) &&
         node.expression.name.text === "setTimeout" &&
@@ -3134,11 +3141,7 @@ function fixedTimeouts(
           ? !["window", "globalThis"].includes(node.expression.expression.text)
           : Boolean(deadlineReceiver(node.expression.expression)))
       ) {
-        check(
-          callee,
-          node.arguments[0],
-          !enforcesDeadline(node, deadlineReceiver(node.expression.expression)),
-        );
+        checkArgument(0, !enforcesDeadline(node, deadlineReceiver(node.expression.expression)));
       } else if (
         /^(?:(?:globalThis|window)\.)?set(?:Safe)?Timeout$/u.test(callee) ||
         api === "timers.setTimeout" ||
@@ -3154,7 +3157,7 @@ function fixedTimeouts(
             !checker.getSymbolAtLocation(target)?.declarations?.length);
         const intent = timerIntent(callbackIdentity(node.arguments[0]));
         if (intent !== "delay") {
-          check(callee, node.arguments[1], !clock || intent === "possible");
+          checkArgument(1, !clock || intent === "possible");
         }
       }
     }
@@ -3318,10 +3321,14 @@ export async function findNewFixedTimeouts(
     const existing = previous && prior ? await scan(previous, prior) : [];
     for (const hit of hits) {
       const index = existing.findIndex(
-        (old) => old.key === hit.key && old.advisory === hit.advisory,
+        (old) =>
+          old.advisory === hit.advisory &&
+          old.amount === hit.amount &&
+          (old.api || hit.api ? old.api === hit.api : old.label === hit.label),
       );
       if (index === -1) {
-        const message = file + ":" + hit.line + " fixed " + hit.key;
+        const value = hit.amount === undefined ? hit.label : hit.label + ": " + hit.amount;
+        const message = file + ":" + hit.line + " fixed " + value;
         if (hit.advisory) {
           onAdvisory?.(message);
         } else {

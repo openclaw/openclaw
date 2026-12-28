@@ -784,11 +784,16 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       return false;
     }
 
+    const finishExpiredNative = (source: string | null | void) =>
+      native && Boolean(source) ? finish(null) : false;
     let titleSource = sourceText ?? "";
     const openingReply = params.openingReply;
     if (openingReply) {
       const reply = await awaitWithinDeadline(() => openingReply, deadline, monotonicNow);
       if (reply === ABSOLUTE_DEADLINE_EXPIRED) {
+        return await finishExpiredNative(sourceText);
+      }
+      if (!reply && (dashboard || !sourceText)) {
         return false;
       }
       const current = await awaitWithinDeadline(
@@ -796,15 +801,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         deadline,
         monotonicNow,
       );
-      if (
-        current === ABSOLUTE_DEADLINE_EXPIRED ||
-        !current ||
-        !isSameSessionOccurrence(entry, current) ||
-        hasExplicitSessionName(current)
-      ) {
-        return false;
+      if (current === ABSOLUTE_DEADLINE_EXPIRED) {
+        return await finishExpiredNative(sourceText || reply);
       }
-      if (!reply && (dashboard || !sourceText)) {
+      if (!current || !isSameSessionOccurrence(entry, current) || hasExplicitSessionName(current)) {
         return false;
       }
       markStarted();
@@ -848,7 +848,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         const runInGenerationContext = AsyncLocalStorage.snapshot();
         const acquisition = sourceAcquisition();
         if (acquisition?.waitMs === 0) {
-          return false;
+          return await finishExpiredNative(titleSource);
         }
         const pending = await withSource((source) => {
           params.commitGuard?.();

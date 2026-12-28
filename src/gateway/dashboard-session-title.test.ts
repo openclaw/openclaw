@@ -44,6 +44,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
 import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
+import { isCrustaceanSlug } from "../agents/session-slug.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -984,6 +985,101 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       ).resolves.toBe(false);
       expectCalls(1, mocks.generate, mocks.patch);
       expect(mocks.load()).toEqual(row);
+    },
+  );
+
+  it.each([
+    ["Review this", "Release notes", "untitled"],
+    ["Review this", undefined, "untitled"],
+    ["", "Release notes", "untitled"],
+    ["", undefined, "untitled"],
+    ["", "late", "untitled"],
+    ["Review this", "late", "untitled"],
+    ["Review this", "Release notes", "renamed"],
+    ["", "Release notes", "replaced"],
+  ] as const)(
+    "settles the native opening at expiry (opening: %s, reply: %s, current: %s)",
+    async (opening, reply, state) => {
+      vi.useFakeTimers();
+      const validation = createDeferredCore<SessionEntry>();
+      const lateReply = createDeferredCore<string>();
+      const row = {
+        ...baseEntry,
+        ...(state === "renamed" ? { label: "My review" } : {}),
+        ...(state === "replaced" ? { lifecycleRevision: "replacement" } : {}),
+      };
+      const params = titleParams();
+      mocks.load.mockReturnValueOnce(baseEntry);
+      if (reply !== "late" && (opening || reply)) {
+        mocks.load.mockReturnValueOnce(validation.promise);
+      }
+      mockSessionUpdate(row);
+      const request = maybeGenerateDashboardSessionTitle({
+        ...params,
+        sessionKey: "agent:main:node-device",
+        userMessage: opening,
+        openingReply: reply === "late" ? lateReply.promise : Promise.resolve(reply),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+      });
+      const eligible = Boolean(opening || (reply && reply !== "late"));
+      const names = eligible && state === "untitled";
+      try {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(mocks.patch).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        await expect(request).resolves.toBe(names);
+      } finally {
+        lateReply.resolve("Release notes");
+        validation.resolve(row);
+        await request;
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      expectCalls(eligible && reply !== "late" ? 2 : 1, mocks.load);
+      expectCalls(opening ? 1 : 0, mocks.readTranscript);
+      expectCalls(eligible ? 1 : 0, mocks.patch);
+      expect(mocks.generate).not.toHaveBeenCalled();
+      if (eligible) {
+        const current = mocks.load();
+        if (names) {
+          expect(isCrustaceanSlug(current.displayName)).toBe(true);
+          expect(current.titleFallbackReady).toBeUndefined();
+        } else {
+          expect(current).toEqual(row);
+        }
+      }
+    },
+  );
+
+  it.each(["available", "busy"] as const)(
+    "uses only a guarded zero-wait write when native model preparation expires (checkout: %s)",
+    async (checkout) => {
+      vi.useFakeTimers();
+      const waits: Array<number | undefined> = [];
+      const withSource: WorktreeSourceStage = async (run, acquisition) => {
+        waits.push(acquisition?.waitMs);
+        if (checkout === "busy") {
+          throw new Error("checkout busy");
+        }
+        return run({ assertCurrent: () => {} });
+      };
+      const request = maybeGenerateDashboardSessionTitle({
+        ...titleParams(),
+        sessionKey: "agent:main:ios-topic",
+        openingReply: Promise.resolve("Release notes"),
+        cfg: { ...cfg, timeouts: { "session-title": 1_000 } },
+        onTitleStateChanged: vi.fn().mockImplementationOnce(() => vi.advanceTimersByTime(1_000)),
+        withSource,
+      });
+      if (checkout === "busy") {
+        await expect(request).rejects.toThrow("checkout busy");
+      } else {
+        await expect(request).resolves.toBe(true);
+      }
+      expect(waits).toEqual([0]);
+      expectCalls(0, mocks.generate);
+      expectCalls(2, mocks.load);
+      expectCalls(checkout === "busy" ? 0 : 1, mocks.patch);
+      expect(isCrustaceanSlug(mocks.load().displayName ?? "")).toBe(checkout === "available");
     },
   );
 
