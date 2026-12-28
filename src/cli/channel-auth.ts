@@ -308,7 +308,7 @@ export async function runChannelLogout(
     });
   }
   const scope = sanitizeForLog(`${plugin.id}/${accountId}`);
-  if (result.unknownAccount === true) {
+  if (!result.cleared && result.unknownAccount === true) {
     const accounts = fromGateway
       ? `openclaw channels status --channel ${channelId} --json`
       : "openclaw channels list --json";

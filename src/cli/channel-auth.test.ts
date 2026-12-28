@@ -421,6 +421,15 @@ describe("channel-auth", () => {
     expect(runtime.log).not.toHaveBeenCalledWith(expect.stringContaining("will clear auth"));
   });
 
+  it("reports a completed logout whose plugin metadata also names an unknown account", async () => {
+    unreachableGateway();
+    mocks.logoutAccount.mockResolvedValue({ cleared: true, unknownAccount: true });
+
+    await runChannelLogout({ channel: "whatsapp", account: "acct-2" }, runtime);
+
+    expect(runtime.log).toHaveBeenLastCalledWith("Cleared saved auth for whatsapp/acct-2.");
+  });
+
   it("does not report completion or clear local auth when remote logout fails", async () => {
     mocks.loadConfig.mockReturnValue({ gateway: { mode: "remote" }, channels: { whatsapp: {} } });
     mocks.callGateway.mockRejectedValue(new Error("remote gateway unreachable"));

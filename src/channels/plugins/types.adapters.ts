@@ -253,7 +253,6 @@ export type ChannelGatewayAdapter<ResolvedAccount = unknown> = {
   }) => Promise<{
     cleared: boolean;
     loggedOut?: boolean;
-    unknownAccount?: boolean;
     [key: string]: unknown;
   }>;
 };
