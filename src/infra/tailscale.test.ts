@@ -216,7 +216,7 @@ describe("tailscale helpers", () => {
       expect(exec).toHaveBeenNthCalledWith(
         1,
         tailscaleBin,
-        ["-n", "sudo", "status", "--json", "--peers=false"],
+        ["-n", "sudo", "status", "--json"],
         expect.objectContaining({ timeoutMs: 5000, logOutput: false }),
       );
       expect(info).toHaveBeenCalledTimes(1);
@@ -465,8 +465,8 @@ describe("tailscale helpers", () => {
       expect(commands.map(({ args }) => args)).toEqual([
         ["status", "--json", "--peers=false"],
         ["serve", "status", "--json"],
-        ["-n", fixture, "status", "--json", "--peers=false"],
-        ["-n", fixture, "status", "--json", "--peers=false"],
+        ["-n", fixture, "status", "--json"],
+        ["-n", fixture, "status", "--json"],
       ]);
     },
   );

@@ -245,8 +245,8 @@ export function registerGatewayStartupFailureTests(
           recoveryEntered = true;
           expect(statusExec).toHaveBeenCalledTimes(2);
           expect(statusExec.mock.calls.map(([command, args]) => [command, args])).toEqual([
-            ["sudo", ["-n", "tailscale", "status", "--json", "--peers=false"]],
-            ["sudo", ["-n", "tailscale", "status", "--json", "--peers=false"]],
+            ["sudo", ["-n", "tailscale", "status", "--json"]],
+            ["sudo", ["-n", "tailscale", "status", "--json"]],
           ]);
           expect(onRestartStartupFailure).toHaveBeenCalledOnce();
           expect(close).not.toHaveBeenCalled();
