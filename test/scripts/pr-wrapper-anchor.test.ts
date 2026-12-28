@@ -273,7 +273,7 @@ exec "$anchor/scripts/pr" "$@"
         '  pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "${pr_bootstrap_components[@]}" || return 1\n',
       )
       .replace(
-        'if "${pr_exporter_command[@]}" "$pr_exporter_root/$pr_exporter_path" "$GIT_EXEC" \\\n' +
+        'if "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \\\n' +
           '            "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then',
         'if pr_git -C "$anchor_git_root" archive "$anchor_commit" -- "${anchor_components[@]}" > "$anchor_exec_dir/anchor.tar" &&\n' +
           '            tar -xf "$anchor_exec_dir/anchor.tar" -C "$anchor_exec_dir"; then\n' +
@@ -298,6 +298,40 @@ exec "$anchor/scripts/pr" "$@"
     expect(result.stderr).toContain("running wrapper code materialized from");
     expect(result.stdout).toContain("canonical wrapper executed");
   });
+
+  itPosix(
+    "completes the historical parent's bootstrap from main while preparing an earlier workflow",
+    () => {
+      const fixture = makeMismatchedWrapperRepo({ toolingOnly: true });
+      seedReadyReview(fixture);
+      const args = ["prepare-init", "123"];
+      const reachedPrepare = "PR #123 targets not-main";
+      const initial = runWrapper(fixture, ["review-guard", "123"], "canonical");
+      expect(initial.status, initial.stdout + initial.stderr).toBe(0);
+      const binding = "refs/openclaw/pr-workflow-bindings/123";
+      const retained = fixture.gitText(["rev-parse", binding]);
+      const selected = fixture.gitText(["rev-parse", "main"]);
+      expect(JSON.parse(fixture.gitText(["show", `${retained}:binding.json`])).source).toBe(
+        selected,
+      );
+
+      const exporter = "scripts/pr-lib/export-tree.sh";
+      fixture.write(
+        exporter,
+        readScript(join(fixture.canonical, exporter)) + "\n# Later main revision.\n",
+      );
+      fixture.commit([exporter], true);
+      useLegacyBootstrapParent(
+        fixture,
+        'pr_git -C "$canonical_repo_root" show "$pr_bootstrap_revision:scripts/pr-lib/export-tree.py" > "$pr_bootstrap_root/scripts/pr-lib/export-tree.py"',
+      );
+      const result = runWrapper(fixture, args);
+      expect(result.stderr).toContain("running wrapper code materialized from");
+      expect(result.stderr).toContain(reachedPrepare);
+      expect(fixture.gitText(["rev-parse", binding])).toBe(retained);
+      expect(matchingEntries(fixture.root, ANCHOR_PREFIX)).toEqual([]);
+    },
+  );
 
   itPosix.each([
     [

@@ -862,6 +862,15 @@ try {
       const visit = (parent, prefix = "") => {
         for (const entry of readdirSync(parent, { withFileTypes: true })) {
           const name = prefix + entry.name;
+          // A Python-exporter parent can already hold the local cleanup lease.
+          // Only its private regular file on inherited FD 7 is outside Git.
+          if (name === "lifetime" && names.has("scripts/pr-lib/export-tree.py") &&
+              entry.isFile() && process.env.OPENCLAW_PR_LIFETIME_FILE === join(directory, name)) {
+            const file = lstatSync(join(directory, name), { bigint: true });
+            const held = fstatSync(7, { bigint: true });
+            if (file.uid === BigInt(process.getuid()) && (file.mode & 0o7777n) === 0o600n &&
+                file.nlink === 1n && file.dev === held.dev && file.ino === held.ino) continue;
+          }
           if (entry.isDirectory() && directories.has(name)) visit(join(parent, entry.name), name + "/");
           else if (!entry.isFile() || !names.has(name) && name !== "source.json") {
             throw new Error("Unexpected bootstrap entry");
@@ -1043,7 +1052,7 @@ admit_pr_workflow_binding() {
 
 # Parent helpers are a separate trust decision from the retained workflow.
 # Their immutable source record and bytes share the created anchor's FD9 lifetime.
-pr_bootstrap_anchor="" pr_bootstrap_root="" pr_bootstrap_revision="" pr_exporter_root=""
+pr_bootstrap_anchor="" pr_bootstrap_root="" pr_bootstrap_revision=""
 pr_exporter_path=scripts/pr-lib/export-tree.sh
 pr_exporter_command=(bash -p)
 pr_bootstrap_components=(scripts/pr scripts/pr-lib/wrapper-components.txt
@@ -1061,14 +1070,16 @@ pr_verify_bootstrap() {
   [ -z "$pr_bootstrap_revision" ] || [ "$revision" = "$pr_bootstrap_revision" ] || return 1
   local components=("${pr_bootstrap_components[@]}" scripts/pr-lib/export-tree.py)
   if [ "$pr_exporter_path" != scripts/pr-lib/export-tree.py ]; then
-    if [ "$pr_exporter_root" = "$pr_bootstrap_root" ]; then
-      components+=("$pr_exporter_path")
-    else
-      pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_exporter_root" "$pr_exporter_path" || return 1
-    fi
+    components+=("$pr_exporter_path")
   fi
   pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "${components[@]}" || return 1
   pr_bootstrap_revision="$revision"
+}
+
+pr_stage_bootstrap_exporter() {
+  local revision="$1" path="$2"
+  (set -o noclobber; pr_git -C "$canonical_repo_root" show "$revision:$path" > "$pr_bootstrap_root/$path") &&
+    pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "$path"
 }
 
 pr_prepare_bootstrap() {
@@ -1078,7 +1089,6 @@ pr_prepare_bootstrap() {
   [ -z "$pr_bootstrap_anchor" ] || [ "$pr_bootstrap_anchor" = "$anchor" ] || return 1
   pr_bootstrap_anchor="$anchor"
   pr_bootstrap_root="$anchor/.pr-bootstrap"
-  pr_exporter_root="$pr_bootstrap_root"
   if [ -e "$pr_bootstrap_root" ] || [ -L "$pr_bootstrap_root" ]; then
     source_record="$pr_bootstrap_root/source.json"
   fi
@@ -1104,8 +1114,7 @@ pr_prepare_bootstrap() {
     mkdir -m 700 "$pr_bootstrap_root" || return 1
     # Qualify the standalone exporter before loading any extracted helper.
     mkdir -p "$pr_bootstrap_root/scripts/pr-lib" || return 1
-    if ! pr_git -C "$canonical_repo_root" show "$revision:$pr_exporter_path" > "$pr_bootstrap_root/$pr_exporter_path" ||
-      ! pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "$pr_exporter_path"; then
+    if ! pr_stage_bootstrap_exporter "$revision" "$pr_exporter_path"; then
       echo "Bootstrap helper qualification failed; retaining $anchor." >&2
       return 1
     fi
@@ -1119,16 +1128,18 @@ pr_prepare_bootstrap() {
     chmod 400 "$pr_bootstrap_root/source.json" || return 1
     pr_bootstrap_revision="$revision"
   elif [ ! -e "$pr_bootstrap_root/$pr_exporter_path" ] && [ ! -L "$pr_bootstrap_root/$pr_exporter_path" ]; then
-    pr_exporter_root="$script_parent_dir/.."
-    pr_batch_wrapper_git verify "$canonical_repo_root" "$revision" "$pr_exporter_root" "$pr_exporter_path" || return 1
-    if [ ! -e "$pr_bootstrap_root/scripts/pr-lib/export-tree.py" ] &&
-      [ ! -L "$pr_bootstrap_root/scripts/pr-lib/export-tree.py" ]; then
-      pr_batch_wrapper_git bootstrap-owner "$canonical_repo_root" "$anchor" "$$" || return 1
-      pr_batch_wrapper_git bootstrap-verify "$canonical_repo_root" "$revision" \
-        "$pr_bootstrap_root" "${pr_bootstrap_components[@]}" || return 1
-      "${pr_exporter_command[@]}" "$pr_exporter_root/$pr_exporter_path" "$GIT_EXEC" "$canonical_repo_root" \
-        "$revision" "$pr_bootstrap_root" scripts/pr-lib/export-tree.py || return 1
-      if [ "$pr_exporter_path" = scripts/pr-lib/export-tree.py ]; then pr_exporter_root="$pr_bootstrap_root"; fi
+    # A historical parent can select an earlier workflow than its recorded main.
+    # Complete its own verified closure from that record, never from the child.
+    pr_batch_wrapper_git bootstrap-owner "$canonical_repo_root" "$anchor" "$$" || return 1
+    local inherited=("${pr_bootstrap_components[@]}")
+    local staged_python=scripts/pr-lib/export-tree.py
+    if [ -e "$pr_bootstrap_root/$staged_python" ] || [ -L "$pr_bootstrap_root/$staged_python" ]; then
+      inherited+=("$staged_python")
+    fi
+    pr_batch_wrapper_git bootstrap-verify "$canonical_repo_root" "$revision" "$pr_bootstrap_root" "${inherited[@]}" || return 1
+    pr_stage_bootstrap_exporter "$revision" "$pr_exporter_path" || return 1
+    if [ "$pr_exporter_path" != "$staged_python" ] && [ ! -e "$pr_bootstrap_root/$staged_python" ]; then
+      pr_stage_bootstrap_exporter "$revision" "$staged_python" || return 1
     fi
   fi
   pr_verify_bootstrap || {
@@ -1201,7 +1212,7 @@ pr_materialize_dependencies() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
   pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs"
-  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_exporter_command[@]}" "$pr_exporter_root/$pr_exporter_path" <<'EOF_TOOLING'
+  node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
@@ -1573,7 +1584,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           pr_batch_wrapper_git bootstrap-disjoint "$anchor_git_root" "$anchor_commit" \
             "${anchor_components[@]}" || exit 1
           anchor_extraction_valid=0
-          if "${pr_exporter_command[@]}" "$pr_exporter_root/$pr_exporter_path" "$GIT_EXEC" \
+          if "${pr_exporter_command[@]}" "$pr_bootstrap_root/$pr_exporter_path" "$GIT_EXEC" \
             "$anchor_git_root" "$anchor_commit" "$anchor_exec_dir" "${anchor_components[@]}"; then
             # Verify every extracted file byte-matches its anchor blob so an
             # export fault can never smuggle different code past the
