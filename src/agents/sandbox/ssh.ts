@@ -159,9 +159,7 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   });
 }
 
-function classifySshFailure(
-  stderr: Buffer,
-): NonNullable<SandboxBackendCommandResult["sshFailure"]> {
+function classifySshFailure(stderr: Buffer): SandboxBackendCommandResult["sshFailure"] {
   const diagnostic = stderr.toString("utf8");
   if (
     /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
@@ -180,29 +178,35 @@ function classifySshFailure(
   ) {
     return "SANDBOX_SSH_AUTH";
   }
-  return "SANDBOX_SSH_CONNECTION";
+  return sshConnectionReason(stderr) ? "SANDBOX_SSH_CONNECTION" : undefined;
 }
 
 function sshConnectionReason(stderr: Buffer): SandboxBackendCommandResult["sshConnectionReason"] {
   const diagnostic = stderr.toString("utf8");
-  if (
-    /could not resolve hostname|name or service not known|temporary failure in name resolution|getaddrinfo failed/i.test(
-      diagnostic,
-    )
-  ) {
+  if (/^ssh: could not resolve hostname /im.test(diagnostic)) {
     return "dns";
   }
-  if (/connection refused/i.test(diagnostic)) {
+  const transport = diagnostic
+    .split(/\r?\n/)
+    .find((line) =>
+      /^(?:ssh: connect to host .+ port [0-9]+: |connection timed out during banner exchange)/i.test(
+        line,
+      ),
+    );
+  if (!transport) {
+    return undefined;
+  }
+  if (/connection refused/i.test(transport)) {
     return "refused";
   }
   if (
-    /connection timed out|operation timed out|connection timeout|timed out during/i.test(diagnostic)
+    /connection timed out|operation timed out|connection timeout|timed out during/i.test(transport)
   ) {
     return "timeout";
   }
   if (
     /no route to host|network is unreachable|host is unreachable|network unreachable/i.test(
-      diagnostic,
+      transport,
     )
   ) {
     return "routing";
@@ -231,6 +235,9 @@ export async function runSshSandboxCommand(
         Buffer.isBuffer(cause.stderr)
       ) {
         const code = classifySshFailure(cause.stderr);
+        if (!code) {
+          throw cause;
+        }
         const reason = sshConnectionReason(cause.stderr);
         const messages = {
           SANDBOX_SSH_HOST_KEY:
@@ -251,12 +258,9 @@ export async function runSshSandboxCommand(
       }
       throw cause;
     });
-  return result.code === 255
-    ? {
-        ...result,
-        sshFailure: classifySshFailure(result.stderr),
-        sshConnectionReason: sshConnectionReason(result.stderr),
-      }
+  const sshFailure = result.code === 255 ? classifySshFailure(result.stderr) : undefined;
+  return sshFailure
+    ? { ...result, sshFailure, sshConnectionReason: sshConnectionReason(result.stderr) }
     : result;
 }
 

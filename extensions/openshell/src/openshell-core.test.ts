@@ -478,6 +478,35 @@ describe("openshell backend manager", () => {
       expect(await fs.readFile(file, "utf8")).toBe("unchanged");
     },
   );
+  it.runIf(process.platform !== "win32")(
+    "reports a symlinked workspace root without disclosing the path or writing through it",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      await using skills = await createOpenShellTestWorkspace("skills");
+      await using remote = await createOpenShellTestWorkspace("remote");
+      await using agent = await createOpenShellTestWorkspace("agent-remote");
+      await using outside = await createOpenShellTestWorkspace("outside");
+      sandboxMocks.remoteRoot = path.join(remote.dir, "linked");
+      await fs.symlink(outside.dir, sandboxMocks.remoteRoot);
+      sandboxMocks.remoteAgentRoot = agent.dir;
+      await fs.writeFile(path.join(skills.dir, "SKILL.md"), "# Skill");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        skillsWorkspaceDir: skills.dir,
+        mode: "remote",
+      });
+      await expect(backend.runRemoteShellScript!({ script: "true" })).rejects.toMatchObject({
+        code: "SANDBOX_WORKSPACE_ROOT_SYMLINK",
+        message: "Sandbox workspace root is a symlink. Check the workspace mount.",
+      });
+      expect(await fs.readdir(outside.dir)).toEqual([]);
+    },
+  );
   it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

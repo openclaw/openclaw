@@ -248,6 +248,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "OpenShell sandbox creation source could not be verified. Files were preserved. Ask the operator to export and verify a backup of remote work, stop the OpenClaw Gateway, wait for state ownership to release, then run openclaw sandbox recreate --session <scope> offline with the original OpenShell gateway and workspace selected.",
           { cause: error },
         );
+      case "SANDBOX_WORKSPACE_ROOT_SYMLINK":
+        return new Error(
+          "The workspace root is a symlink. Ask the operator to check the workspace mount.",
+          { cause: error },
+        );
       case "SANDBOX_WORKSPACE_COMPONENT":
         return new Error(
           "A non-directory blocks the materialized skills directory. Ask the operator to check the skills mount.",

@@ -745,6 +745,12 @@ class OpenShellSandboxBackendImpl {
       if (isSshFailure(cause)) {
         throw cause;
       }
+      if (cause instanceof Error && cause.message.includes("unsafe remote root symlink:")) {
+        throw Object.assign(
+          new Error("Sandbox workspace root is a symlink. Check the workspace mount.", { cause }),
+          { code: "SANDBOX_WORKSPACE_ROOT_SYMLINK" },
+        );
+      }
       if (cause instanceof Error && cause.message.includes("unsafe remote directory component:")) {
         throw Object.assign(
           new Error(

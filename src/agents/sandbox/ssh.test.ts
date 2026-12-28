@@ -48,11 +48,15 @@ it.skipIf(process.platform === "win32").each([
   "classifies SSH exit 255 without changing command output: %s",
   async (diagnostic, sshFailure) => {
     const command = path.join(makeTempDir(tempDirs, "ssh-listing-"), "ssh");
-    await fs.writeFile(
-      command,
-      "#!/bin/sh\nprintf '%s' 'private.example: " + diagnostic + "' >&2\nexit 255\n",
-      { mode: 0o700 },
-    );
+    const stderr =
+      diagnostic === "Connection refused"
+        ? "ssh: connect to host private.example port 22: " + diagnostic
+        : diagnostic.startsWith("Could not resolve")
+          ? "ssh: " + diagnostic
+          : "private.example: " + diagnostic;
+    await fs.writeFile(command, "#!/bin/sh\nprintf '%s' '" + stderr + "' >&2\nexit 255\n", {
+      mode: 0o700,
+    });
     const session = await createSession({ command });
     const result = await runSshSandboxCommand({
       session,
@@ -60,7 +64,7 @@ it.skipIf(process.platform === "win32").each([
       allowFailure: true,
     });
     expect(result).toMatchObject({ code: 255, sshFailure });
-    expect(result.stderr.toString()).toBe("private.example: " + diagnostic);
+    expect(result.stderr.toString()).toBe(stderr);
     const bootstrap = runSshSandboxCommand({ session, remoteCommand: "true" });
     await expect(bootstrap).rejects.toMatchObject({
       code: 255,
@@ -104,7 +108,8 @@ it.each([
     "Sandbox SSH destination unreachable. Check network connectivity and routing.",
   ],
 ])("preserves operator guidance and a shared RPC category for %s", async (reason, message) => {
-  useFailingSshCommand(reason);
+  const stderr = "ssh: connect to host private.example port 22: " + reason;
+  useFailingSshCommand(stderr);
   const session = await createSession({});
   const params = { session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
@@ -112,7 +117,7 @@ it.each([
     code: 255,
     sshFailure: "SANDBOX_SSH_CONNECTION",
     stdout: Buffer.alloc(0),
-    stderr: Buffer.from("private.example: " + reason),
+    stderr: Buffer.from(stderr),
     sshConnectionReason: reason === "Connection timed out" ? "timeout" : "routing",
   });
   await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toMatchObject({
@@ -132,22 +137,26 @@ function useFailingSshCommand(reason: string) {
           process.execPath,
           "-e",
           "process.stderr.write(process.argv[1]); process.exitCode = 255",
-          "private.example: " + reason,
+          reason,
         ],
       }),
     }),
   );
 }
-it("preserves the guest application diagnostic separately from the RPC category", async () => {
-  useFailingSshCommand("application rejected input");
+it.each([
+  "private.example: application rejected input",
+  "application: connection timed out",
+  "Connection timed out",
+  "database: connection refused",
+])("preserves guest exit 255 without inventing an SSH failure: %s", async (diagnostic) => {
+  useFailingSshCommand(diagnostic);
   const session = await createSession({});
-  await expect(runSshSandboxCommand({ session, remoteCommand: "true" })).rejects.toMatchObject({
-    code: 255,
-    message: "private.example: application rejected input",
-    sshFailure: "SANDBOX_SSH_CONNECTION",
-    sshConnectionReason: undefined,
-    stderr: Buffer.from("private.example: application rejected input"),
-  });
+  const params = { session, remoteCommand: "true" };
+  const raw = { code: 255, stdout: Buffer.alloc(0), stderr: Buffer.from(diagnostic) };
+  const rejected = runSshSandboxCommand(params);
+  await expect(rejected).rejects.toMatchObject({ ...raw, message: diagnostic });
+  await expect(rejected).rejects.not.toHaveProperty("sshFailure");
+  await expect(runSshSandboxCommand({ ...params, allowFailure: true })).resolves.toEqual(raw);
 });
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({
