@@ -321,6 +321,105 @@ struct ChatViewModelOptimisticSendTests {
     }
     #endif
 
+    @Test(arguments: [false, true])
+    func `the next message sends while the accepted one waits for history`(withPhoto: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.historyGate = gate }
+        vm.input = "first"
+        let first = try #require(vm.send())
+        await gate.waitUntilStarted()
+        #expect(await transport.state.sentMessages == ["first"])
+        #expect(vm.hasAbortableRun)
+
+        vm.input = "second"
+        if withPhoto { vm.attachments = [Self.photo()] }
+        #expect(vm.canSend)
+        let second = try #require(vm.send())
+        #expect(vm.send() == nil)
+        await second.value
+        #expect(vm.input.isEmpty && vm.composerAttachments.isEmpty)
+
+        for _ in 0..<500 where await transport.state.sentMessages.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(await transport.state.sentMessages == ["first", "second"])
+
+        vm.input = "third"
+        await gate.release()
+        await first.value
+        #expect(Self.userRows(vm).compactMap { $0.content.first?.text } == ["first", "second"])
+        #expect(vm.input == "third" && vm.canSend)
+    }
+
+    @Test(arguments: [false, true])
+    func `an older send settling keeps the next reply on screen`(nextReplyFinished: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.historyGate = gate }
+        vm.input = "first"
+        let first = try #require(vm.send())
+        await gate.waitUntilStarted()
+        let firstRun = try #require(await transport.state.sentIdempotencyKeys.first)
+        let firstReplyHistory = vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+            runId: firstRun, sessionKey: vm.sessionKey, state: "final",
+            message: AnyCodable([
+                "role": "assistant",
+                "content": [["type": "text", "text": "First reply"]],
+                "timestamp": Date().timeIntervalSince1970 * 1000,
+            ] as [String: Any]),
+            errorMessage: nil)))
+
+        vm.input = "second"
+        let second = try #require(vm.send())
+        for _ in 0..<500 where await transport.state.sentMessages.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let secondRun = try #require(await transport.state.sentIdempotencyKeys.last)
+        try #require(secondRun != firstRun && vm.liveUsageRunID == secondRun)
+        vm.handleTransportEvent(.agent(.init(
+            runId: secondRun, seq: 1, stream: "assistant", ts: 1, data: ["text": .init("Second reply")])))
+        vm.handleTransportEvent(.agent(.init(
+            runId: secondRun, seq: 2, stream: "tool", ts: 2,
+            data: ["phase": .init("start"), "name": .init("read"), "toolCallId": .init("read-1")])))
+        #expect(vm.streamingAssistantText == "Second reply")
+        let nextHistory = OutboxTestGate()
+        await transport.state.update { $0.historyGate = nextHistory }
+        if nextReplyFinished {
+            vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                runId: secondRun, sessionKey: vm.sessionKey, state: "final", message: nil, errorMessage: nil)))
+        }
+
+        await transport.state.update { $0.historyFails = true }
+        await gate.release()
+        await first.value
+        #expect(vm.streamingAssistantText == "Second reply")
+        #expect(vm.pendingToolCalls.map(\.toolCallId) == ["read-1"])
+
+        if !nextReplyFinished {
+            let lastHistory = OutboxTestGate()
+            await nextHistory.waitUntilStarted()
+            await transport.state.update { $0.historyGate = lastHistory }
+            vm.handleTransportEvent(.chat(OpenClawChatEventPayload(
+                runId: secondRun, sessionKey: vm.sessionKey, state: "final", message: nil, errorMessage: nil)))
+            await nextHistory.release()
+            await firstReplyHistory?.value
+            #expect(vm.streamingAssistantText == "Second reply")
+            #expect(vm.pendingToolCalls.map(\.toolCallId) == ["read-1"])
+            await lastHistory.release()
+        }
+        await nextHistory.release()
+        await second.value
+    }
+
     @Test func `a held attachment returns to the draft beneath a history preview`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }

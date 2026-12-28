@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { TextContent } from "@openclaw/llm-core";
 import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
 import { readStringValue } from "@openclaw/normalization-core/string-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -29,6 +30,7 @@ import {
   setMcpCodeModeGuestResultFromAgentResult,
 } from "./mcp-content.js";
 import { captureAgentPluginRuntimeRefresh } from "./plugin-runtime-refresh.js";
+import { isReadAudioBlock, settleReadAudioMarker } from "./read-audio.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import {
   captureToolOutputSelection,
@@ -595,6 +597,7 @@ export class ToolSearchRuntime {
     const parentToolCallId = options?.parentToolCallId ?? toolCallId;
     let excludeNetworkContent = false;
     let acceptedSnapshot: AgentToolResult<unknown> | undefined;
+    let pendingRecording: TextContent | undefined;
     let frameDelivery: ComputerFrameDelivery | undefined;
     const acceptResultBeforeProjection = async (rawResult: AgentToolResult<unknown>) => {
       frameDelivery ??= readComputerFrameDelivery(rawResult);
@@ -603,6 +606,10 @@ export class ToolSearchRuntime {
         this.observeNetworkContent(parentToolCallId);
       } else if (source === "untrusted-memory") {
         this.recalledMemory.add(parentToolCallId);
+      }
+      const last = rawResult.content?.[rawResult.content.length - 1];
+      if (last?.type === "text" && isReadAudioBlock(last)) {
+        pendingRecording = last;
       }
       let candidate = rawResult;
       this.sourceReplyCell.observe(candidate);
@@ -656,6 +663,19 @@ export class ToolSearchRuntime {
       await assertCatalogOutputMatchesSchema(entry, snapshot, executedOutputSelection);
       if (callerOutputSelection && callerOutputSelection.value !== executedOutputSelection?.value) {
         await assertCatalogOutputMatchesSchema(entry, snapshot, callerOutputSelection);
+      }
+      if (pendingRecording) {
+        const block = snapshot.content?.at(-1);
+        settleReadAudioMarker(
+          pendingRecording,
+          candidate.content?.at(-1) === pendingRecording &&
+            block?.type === "text" &&
+            !("isError" in snapshot && snapshot.isError === true) &&
+            !isToolResultError(snapshot)
+            ? block
+            : undefined,
+        );
+        pendingRecording = undefined;
       }
       acceptedSnapshot = snapshot;
       return snapshot;
@@ -767,7 +787,7 @@ export class ToolSearchRuntime {
       if (delivery === "value") {
         let images: AgentToolResult<unknown>["content"] | undefined;
         for (const block of acceptedResult.content) {
-          if (block.type === "image") {
+          if (block.type === "image" || (block.type === "text" && isReadAudioBlock(block))) {
             (images ??= []).push(block);
           }
         }
@@ -787,6 +807,9 @@ export class ToolSearchRuntime {
           : {}),
       };
     } finally {
+      if (pendingRecording) {
+        settleReadAudioMarker(pendingRecording);
+      }
       finalizeToolTerminalPresentation({
         toolCallId,
         runId: this.ctx.runId,
@@ -814,9 +837,13 @@ export function formatToolSearchControlResult<T>(
   const networkContent = runtime?.hasNetworkContent(options.parentToolCallId) ?? false;
   const render = (text: string) => renderToolSearchControlText(text, networkContent).text;
   const result: AgentToolResult<T> = {
-    content: options.modelContent?.map((block) =>
-      block.type === "text" ? { ...block, text: render(block.text) } : block,
-    ) ?? [
+    content: options.modelContent?.map((block) => {
+      if (block.type !== "text") {
+        return block;
+      }
+      const text = render(block.text);
+      return text === block.text ? block : { ...block, text };
+    }) ?? [
       {
         type: "text",
         text: render(

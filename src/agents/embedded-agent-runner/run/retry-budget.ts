@@ -1,4 +1,5 @@
 import type { ConversationScribeWork } from "../../knowledge-conversation-scribe.js";
+import type { PrepareAgentRuntimeAuthPlanParams } from "../../runtime-plan/prepare-auth.types.js";
 
 export type RunRetryKind = "progress_continuation" | "recovery";
 
@@ -34,6 +35,8 @@ export function recordRunRetry(budget: RunRetryBudget, kind: RunRetryKind): void
 export type RunModelWorkState = {
   conversationScribe?: ConversationScribeWork;
   hasModelWork: boolean;
+  offline?: Promise<boolean>;
+  waitsForNetwork?: boolean;
 };
 
 export type ProviderRetryState = RunModelWorkState & {
@@ -41,6 +44,8 @@ export type ProviderRetryState = RunModelWorkState & {
   outputLimitRetryCount: number;
   idleRetryCount: number;
   rateLimitSeen: boolean;
+  rateLimitProfileRotations: number;
+  rateLimitRotation?: PrepareAgentRuntimeAuthPlanParams["rateLimitRotation"];
   sharedTpmFallback: boolean;
   transientRetryWindowStartMs: number | null;
   transientRetryResumedAtMs: number | null;
@@ -53,6 +58,7 @@ export function createProviderRetryState(): ProviderRetryState {
     outputLimitRetryCount: 0,
     idleRetryCount: 0,
     rateLimitSeen: false,
+    rateLimitProfileRotations: 0,
     sharedTpmFallback: false,
     transientRetryWindowStartMs: null,
     transientRetryResumedAtMs: null,

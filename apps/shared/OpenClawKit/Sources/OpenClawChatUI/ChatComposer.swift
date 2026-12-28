@@ -319,6 +319,11 @@ struct OpenClawChatComposer: View {
     #else
     private var platformComposer: some View {
         self.styledComposer
+            .onDrop(of: [.image], isTargeted: nil) { providers in
+                guard self.isAttachmentInputEnabled else { return false }
+                return OpenClawChatAttachmentCaptureOwner(viewModel: self.viewModel)
+                    .addDroppedImages(providers) != nil
+            }
             .onChange(of: self.focusRequest) { _, _ in self.isFocused = true }
             .onChange(of: self.isComposerEnabled) { _, isEnabled in
                 if !isEnabled {

@@ -11,6 +11,9 @@ import type {
   ContextEngineSessionTarget,
 } from "../../context-engine/types.js";
 import { getAgentRunLifecycleGeneration } from "../../infra/agent-run-registry.js";
+import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
+import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import type { UserTurnTranscriptAdmissionReceipt } from "../../sessions/user-turn-transcript.types.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
 import {
   prepareSystemAgentRunAdmission,
@@ -153,6 +156,109 @@ function recover(
 
 describe("compactEmbeddedRunForRecovery", () => {
   beforeEach(() => vi.resetAllMocks());
+
+  const originalRequest = { role: "user" as const, content: "original request", timestamp: 1 };
+  const requestAdmission: UserTurnTranscriptAdmissionReceipt = {
+    agentId: "main",
+    sessionKey: "agent:main:session-1",
+    sessionId: "session-1",
+    storePath: "/tmp/workspace/openclaw-agent.sqlite",
+    generation: "generation-1",
+    entryId: "original-user-entry",
+    rawSeq: 1,
+    effectiveParentId: null,
+    activeMessagePosition: 0,
+    logicalTurnId: "turn-1",
+    role: "user",
+  };
+
+  function recorderWithAdmission(admission?: UserTurnTranscriptAdmissionReceipt) {
+    const recorder = createUserTurnTranscriptRecorder({
+      message: originalRequest,
+      target: () => undefined,
+    });
+    if (admission) {
+      recorder.markRuntimePersisted(originalRequest, admission);
+    }
+    return recorder;
+  }
+
+  it.each(["budget", "overflow"] as const)(
+    "exposes the original admitted user entry during forced %s recovery",
+    async (reason) => {
+      const notification: PersistedUserTurnMessage = {
+        role: "user",
+        content: "inter-session notification",
+        timestamp: 2,
+        provenance: { kind: "inter_session" },
+      };
+      const compact = vi.fn<ContextEngine["compact"]>(async () => ({
+        ok: true,
+        compacted: false,
+      }));
+      await recover(
+        {
+          runParams: {
+            ...baseRunParams,
+            userTurnTranscriptRecorder: recorderWithAdmission(requestAdmission),
+          },
+          attempt: makeAttemptResult({
+            messagesSnapshot: [originalRequest, notification],
+          }),
+          contextEngine: makeContextEngine(compact),
+        },
+        reason === "budget" ? { trigger: "budget" } : {},
+      );
+      expect(compact).toHaveBeenCalledOnce();
+      const params = compact.mock.calls[0]![0];
+      expect(params).toMatchObject({
+        force: true,
+        reason,
+        compactionTarget: "budget",
+        runtimeContext: { requestFromEntryId: "original-user-entry" },
+      });
+      expect(readCompactionAccountingRecorder(params.runtimeContext)?.requestFromEntryId).toBe(
+        "original-user-entry",
+      );
+      for (const key of [
+        "requestAdmission",
+        "admission",
+        "userTurnTranscriptRecorder",
+        "storePath",
+      ]) {
+        expect(params.runtimeContext).not.toHaveProperty(key);
+      }
+    },
+  );
+
+  it.each([
+    { name: "no recorder" },
+    { name: "no receipt", recorder: true },
+    { name: "another agent", receipt: { agentId: "other" } },
+    { name: "another session key", receipt: { sessionKey: "agent:main:other" } },
+    { name: "a stale session ID", receipt: { sessionId: "previous-session" } },
+    { name: "another store", receipt: { storePath: "/tmp/other/openclaw-agent.sqlite" } },
+    { name: "an empty entry ID", receipt: { entryId: "" } },
+    { name: "a blank entry ID", receipt: { entryId: " \t " } },
+  ])("omits the public request entry with $name", async ({ receipt, recorder }) => {
+    const compact = vi.fn<ContextEngine["compact"]>(async () => ({
+      ok: true,
+      compacted: false,
+    }));
+    await recover({
+      runParams: {
+        ...baseRunParams,
+        userTurnTranscriptRecorder: receipt
+          ? recorderWithAdmission({ ...requestAdmission, ...receipt })
+          : recorder
+            ? recorderWithAdmission()
+            : undefined,
+      },
+      contextEngine: makeContextEngine(compact),
+    });
+    expect(compact).toHaveBeenCalledOnce();
+    expect(compact.mock.calls[0]![0].runtimeContext).not.toHaveProperty("requestFromEntryId");
+  });
 
   it("carries locked model, auth, fallback, cache, and overflow facts into compaction", async () => {
     const qualityFacts = { qualityDegraded: true, summaryRefused: true } as const;

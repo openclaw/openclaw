@@ -35,6 +35,8 @@ There is no Slack account or channel override.
 | `"group-mentions"` default | group messages that mention the bot, or opted-in group mentionables; **no DMs** |
 | `"off"` / `"none"`         | never                                                                           |
 
+With the default scope, a message that [joins a running task](/concepts/queue-steering), DMs included, gets 👍 if the bot has not reacted to it. An empty `ackReaction` or message-tool-only replies turn this off.
+
 ## Text streaming
 
 `channels.slack.streaming.mode` controls live previews:

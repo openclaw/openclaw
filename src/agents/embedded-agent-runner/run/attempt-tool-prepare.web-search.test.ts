@@ -11,7 +11,11 @@ import {
   type OpenClawTestState,
 } from "../../../test-utils/openclaw-test-state.js";
 import { expectCollected } from "../../../test-utils/retention.js";
-import { prepareSystemAgentRunAdmission } from "../../admitted-run-context.js";
+import {
+  prepareSystemAgentRunAdmission,
+  prepareAgentRunAdmission,
+  createOperationalRunInstanceRef,
+} from "../../admitted-run-context.js";
 import { createTestOperatorAuthority } from "../../admitted-run-context.test-support.js";
 import { wrapToolWithBeforeToolCallHook } from "../../agent-tools.before-tool-call.js";
 import type { AnyAgentTool } from "../../agent-tools.types.js";
@@ -436,6 +440,36 @@ it.each(["full", null] as const)(
     expect(options.sessionPermissionPolicy?.root).toBe("/tmp/workspace");
   },
 );
+
+it("keeps the scheduling owner's read-only policy when refreshing destination tools", async () => {
+  const runId = "attribution";
+  const admission = prepareAgentRunAdmission({
+    cfg: {},
+    operationalRunInstance: createOperationalRunInstanceRef(runId),
+    executionGrant: { permissionMode: "read-only", scheduledOwnerReadOnly: true },
+    facts: {
+      runId,
+      agentId: "main",
+      ingress: { kind: "system", boundary: "test", state: "present" },
+    },
+  });
+  await using resources = new AsyncDisposableStack();
+  resources.defer(() => admission.close());
+  await using fixture = await createFixture({
+    admittedRunContext: await admission.admit("embedded"),
+    permissionMode: "read-only",
+    execOverrides: { mode: "full" },
+  });
+  for (const mode of ["workspace", null] as const) {
+    await fixture.result.refreshPermissionMode(mode, () => {});
+    const options = codingTools.mock.calls.at(-1)?.[0];
+    assert(options);
+    expect(prepareCoreToolPolicy(options).readOnly).toBe(true);
+    expect(fixture.attempt.permissionMode).toBe("read-only");
+    expect(fixture.attempt.execOverrides?.mode).toBe("deny");
+    expect(options.exec?.mode).toBe("deny");
+  }
+});
 
 it("keeps owner default permission refresh unrestricted", async () => {
   await using fixture = await createFixture({

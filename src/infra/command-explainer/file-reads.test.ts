@@ -23,6 +23,8 @@ describe("findShellCommandFileReads", () => {
     ["cat SKILL.md | head -3", ["SKILL.md"]],
     ["cat SKILL.md 2>/dev/null", ["SKILL.md"]],
     ["cat SKILL.md > /tmp/copy.md", ["SKILL.md"]],
+    ["cat SKILL.md <<EOF\nnotes\nEOF", ["SKILL.md"]],
+    ["cat SKILL.md; printf %s [[", ["SKILL.md"]],
     ["nl -ba SKILL.md; ls", ["SKILL.md"]],
     ["cd /skills/a && cat SKILL.md", ["/skills/a/SKILL.md"]],
     [
@@ -32,6 +34,8 @@ describe("findShellCommandFileReads", () => {
     ["cd a && cat /abs/SKILL.md", ["/abs/SKILL.md"]],
     ["bash -lc 'cat /skills/a/SKILL.md'", ["/skills/a/SKILL.md"]],
     ["bash -lc 'cd /skills/a && cat SKILL.md'", ["/skills/a/SKILL.md"]],
+    ["bash -c '{ cat /skills/a/SKILL.md; }'", ["/skills/a/SKILL.md"]],
+    ["bash -c '(cat /skills/a/SKILL.md; )'", ["/skills/a/SKILL.md"]],
     ["less -p name SKILL.md", ["SKILL.md"]],
   ])("reads files in %j", async (command, expected) => {
     expect(await findShellCommandFileReads(command)).toEqual(expected);

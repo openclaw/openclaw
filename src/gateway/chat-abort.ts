@@ -16,6 +16,7 @@ import {
   getAgentEventLifecycleGeneration,
 } from "../infra/agent-events.js";
 import {
+  getAgentRunContext,
   releaseAgentRunDelegatedAuthority,
   type AgentRunDelegatedAuthority,
 } from "../infra/agent-run-registry.js";
@@ -63,6 +64,7 @@ import {
   isSessionControllerInputWaitingForLocalModel,
   stopSession,
 } from "../sessions/session-controller.stop.js";
+import { ASSISTANT_DISPLAY_CONTENT_FIELD } from "../shared/assistant-display-content.js";
 import { resolveChatAbortDiagnosticReason } from "./chat-abort-diagnostics.js";
 import {
   markChatAbortTerminalOutcome,
@@ -430,8 +432,23 @@ export function abortChatRunById(
       });
   const priorRetirement = active.input.retirementRequested;
   const priorOperationResult = active.input.claim?.operation?.result;
+  const settleQueuedStop =
+    !params.preserveTerminal &&
+    active.adapter.controlUiVisible !== false &&
+    stopReason === "rpc" &&
+    (params.diagnosticReason === "user-stop" || params.diagnosticReason === "rpc")
+      ? active.adapter.captureQueuedChatStop?.()
+      : undefined;
   const { message, liveTextGroup } =
     params.presentation ?? captureChatRunAbortPresentation(ops, runId);
+  const display = settleQueuedStop && message?.[ASSISTANT_DISPLAY_CONTENT_FIELD];
+  const publicMessage =
+    message && display !== undefined ? { ...message, content: display } : message;
+  const queuedStopHidden = () => {
+    const visibility = settleQueuedStop && getAgentRunContext(runId);
+    return visibility?.isControlUiVisible === false && visibility.projectSessionMessages === false;
+  };
+  const hiddenAtCapture = queuedStopHidden();
   const runProjection = ops.chatRunState.getOrCreate(runId);
   const previousMarker = runProjection.abortMarker;
   const previousProjectSessionActive = getRpcSourceProjectSessionActive(active);
@@ -475,6 +492,8 @@ export function abortChatRunById(
     runProjection.abortMarker = previousMarker;
   };
   const localModelMayStillBeFinishing = isSessionControllerInputWaitingForLocalModel(active.input);
+  const queuedErrorMessage =
+    settleQueuedStop && readToolValidationErrorSummary(active.adapter.toolErrorSummary);
   let cancelled: boolean;
   let cancellationFailure: { error: unknown } | undefined;
   try {
@@ -520,12 +539,21 @@ export function abortChatRunById(
   try {
     ops.onRunAborted?.(runId);
   } catch {}
-  if (ops.chatRunState.runs.get(runId) === runProjection) {
+  const queuedSettled = settleQueuedStop?.();
+  if (queuedSettled !== false && ops.chatRunState.runs.get(runId) === runProjection) {
     ops.chatRunState.clearRun(runId);
   }
   const removed = ops.removeChatRun(runId, runId, sessionKey);
-  if (!params.preserveTerminal && active.adapter.controlUiVisible !== false) {
-    const errorMessage = readToolValidationErrorSummary(active.adapter.toolErrorSummary);
+  if (
+    !params.preserveTerminal &&
+    queuedSettled !== false &&
+    !hiddenAtCapture &&
+    !queuedStopHidden() &&
+    active.adapter.controlUiVisible !== false
+  ) {
+    const errorMessage = settleQueuedStop
+      ? queuedErrorMessage
+      : readToolValidationErrorSummary(active.adapter.toolErrorSummary);
     const explicitAgentId = normalizeOptionalLowercaseString(identity.agentId);
     const defaultGlobalAgentId =
       sessionKey === "global" && !explicitAgentId
@@ -542,7 +570,7 @@ export function abortChatRunById(
       stopReason,
       ...(localModelMayStillBeFinishing ? { localModelMayStillBeFinishing: true } : {}),
       ...(errorMessage ? { errorMessage } : {}),
-      message: message ? { ...message, timestamp: Date.now() } : undefined,
+      message: publicMessage ? { ...publicMessage, timestamp: Date.now() } : undefined,
     };
     const deliverySessionKeys = resolveChatAbortDeliverySessionKeys(
       ops,

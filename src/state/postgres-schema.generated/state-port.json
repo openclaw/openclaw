@@ -1218,6 +1218,28 @@
       ]
     },
     {
+      "id": "worker_guest_tickets",
+      "tables": [
+        {
+          "name": "worker_guest_tickets",
+          "identities": [
+            {
+              "column": "sequence",
+              "autoIncrement": false
+            }
+          ]
+        }
+      ],
+      "preData": [
+        0,
+        940
+      ],
+      "postData": [
+        940,
+        1469
+      ]
+    },
+    {
       "id": "worker_environment_session_attachments",
       "tables": [
         {
