@@ -7,6 +7,7 @@ import {
 } from "../../lib/chat/outbox-store-scope.ts";
 import type { ChatComposerScope as Composer } from "../../lib/chat/outbox-store.ts";
 import { resolveUiConversationIdentity } from "../../lib/sessions/session-key.ts";
+import type { ChatHost } from "./chat-send-contract.ts";
 
 type RequestScope = ReturnType<typeof resolveUiConversationIdentity>;
 
@@ -23,7 +24,7 @@ type Reservation = {
   cancelled?: "discarded" | "interrupted";
   isParked?: () => boolean | undefined;
   displaced?: () => boolean;
-  ownsDraft?: (composer: Composer) => boolean;
+  ownsDraft?: (composer: ChatHost) => boolean;
   row?: ChatQueueItem;
   sourceId?: string;
   verify?: () => "admitted" | "missing" | "unverified";
@@ -124,7 +125,7 @@ export class ChatOutboxAdmissions {
     return true;
   }
 
-  reserve(scope: RequestScope, runId: string, kind: "text" | "payload", composer?: Composer) {
+  reserve(scope: RequestScope, runId: string, kind: "text" | "payload", composer?: ChatHost) {
     const earlier: Reservation[] = [];
     for (const entry of this.reservations) {
       if (entry.cancelled || !sameScope(entry.scope, scope)) {

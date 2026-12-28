@@ -93,22 +93,16 @@ export function queuedEditSettlementTarget(
   edit: QueuedMessageEdit,
   retain: boolean,
   target: ChatOutboxHost,
+  findPane: (matches: (pane: ChatOutboxHost) => boolean) => ChatOutboxHost | undefined,
 ) {
-  if (
-    host === target &&
-    (chatOutboxPaneBinding(host) !== null || (!retain && host.chatQueuedEdit === edit))
-  ) {
-    return activeQueuedMessageEdit(host) === edit ? host : undefined;
+  if (!retain) {
+    return target.chatQueuedEdit === edit ? target : host;
   }
   const available = (pane: ChatOutboxHost) =>
     (!pane.chatQueuedEdit || pane.chatQueuedEdit === edit) && ownedEdit(pane, edit) === edit;
   const next =
-    host === target
-      ? chatOutboxOwner(host).findPane(available)
-      : available(target)
-        ? target
-        : undefined;
-  if (next) {
+    chatOutboxPaneBinding(target) !== null && available(target) ? target : findPane(available);
+  if (next && next.chatQueuedEdit !== edit) {
     if (host.chatQueuedEdit === edit) {
       host.chatQueuedEdit = null;
     }
@@ -232,8 +226,11 @@ export function retireEditedQueuedMessageSource(
   replacement: ChatQueueItem,
   edit: QueuedMessageEdit,
   revision: number | undefined,
+  recoveredEditor?: ChatOutboxHost,
 ): void {
-  if (host.chatQueuedEdit !== edit) {
+  const editor = recoveredEditor ?? host;
+  const unchanged = edit.revision === revision;
+  if (editor.chatQueuedEdit !== edit && !(recoveredEditor && admittedDurably && unchanged)) {
     return;
   }
   if (!admittedDurably) {
@@ -247,13 +244,14 @@ export function retireEditedQueuedMessageSource(
       return;
     }
   }
-  host.chatQueuedEdit =
-    edit.revision === revision
+  if (editor.chatQueuedEdit === edit) {
+    editor.chatQueuedEdit = unchanged
       ? null
       : { ...edit, id: replacement.id, source: replacement, sourceWasDurable: admittedDurably };
+  }
   chatOutboxOwner(host).remove(host, edit.id);
-  if (!host.chatQueuedEdit) {
+  if (unchanged) {
     releaseDisplacedChatAttachmentPayloads(edit.attachments, [replacement.attachments ?? []]);
   }
-  publishQueuedMessageEdit(host);
+  publishQueuedMessageEdit(editor);
 }

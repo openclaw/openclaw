@@ -83,6 +83,7 @@ import {
   resetTranscriptTestDom,
 } from "./components/chat-transcript.test-support.ts";
 import { resolveChatComposerDurableScope } from "./composer-persistence-state.ts";
+import { ChatComposerPersistence } from "./composer-persistence.ts";
 import { handleChatDraftChange } from "./input-history.ts";
 import { useChatSendBrowserFixture } from "./outbox-browser.test-support.ts";
 import { prepareOutboxPayload } from "./outbox-payloads.ts";
@@ -1948,6 +1949,68 @@ it.each(["committed", "missing"] as const)(
   },
 );
 
+it.each(["committed", "missing", "revised"] as const)(
+  "settles a correction with the returning editor occupied: %s",
+  async (outcome) => {
+    const { host, wire, owner, failed, correction, recover, detach } = await failedTextEdit(
+      outcome === "missing",
+    );
+    const revised = "Later correction";
+    if (outcome === "revised") {
+      expect(updateQueuedMessageEdit(host, revised)).toBe(true);
+    }
+    detach();
+    expectDefined(host.client, "submitting client").retireOfflineRecoveryScope();
+    const client = createTestGatewayClient(host.request);
+    const busy = makeChatHost({ client, chatMessage: "Another draft" });
+    onTestFinished(chatOutboxOwner(busy).subscribe(busy));
+    const other = expectDefined(
+      busy.chatQueue.find((row) => row.text === "Missing upload"),
+      "unrelated input",
+    );
+    expect(beginQueuedMessageEdit(busy, other.id)).toBe("started");
+    expect(updateQueuedMessageEdit(busy, "My other edit")).toBe(true);
+    recover();
+    const saved = listStoredChatOutboxes(busy).flatMap(({ queue }) => queue);
+    const drain = () => resumeStoredChatOutboxes(busy, chatOutboxDrainDependencies);
+    await drain();
+    if (outcome === "committed") {
+      expect(saved).toMatchObject([{ text: correction, sendRunId: expect.any(String) }]);
+      expect(wire()).toMatchObject([{ message: correction, idempotencyKey: saved[0]?.sendRunId }]);
+    } else {
+      expect(wire()).toEqual([]);
+      const free = makeChatHost({ client, hello: sessionMutationGatewayHello(["operator.read"]) });
+      onTestFinished(chatOutboxOwner(free).subscribe(free));
+      await resumeStoredChatOutboxes(free, chatOutboxDrainDependencies);
+      expect(activeQueuedMessageEdit(free)).toBeNull();
+      expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
+      free.hello = sessionMutationGatewayHello(["operator.write"]);
+      free.sessionKey = "agent:main:other";
+      await drain();
+      expect(activeQueuedMessageEdit(free)).toBeNull();
+      expect(owner.failedDraft(failed.id)?.draftText).toBe("Original text");
+      free.sessionKey = host.sessionKey;
+      await drain();
+      const edit = expectDefined(activeQueuedMessageEdit(free), "recovered edit");
+      expect(edit.id).toBe(outcome === "missing" ? failed.id : saved[0]?.id);
+      expect(edit.draftText).toBe(outcome === "missing" ? correction : revised);
+      expect(wire()).toEqual([]);
+      await handleSendChat(free, edit.draftText, { resumeQueuedMessageEditId: edit.id });
+    }
+    await drain();
+    expect(wire().map((item) => item.message)).toEqual([
+      outcome === "revised" ? revised : correction,
+    ]);
+    expect(owner.failedDraft(failed.id)).toBeUndefined();
+    expect(activeQueuedMessageEdit(busy)).toMatchObject({
+      id: other.id,
+      draftText: "My other edit",
+    });
+    expect(busy.chatMessage).toBe("Another draft");
+    expect(host.chatMessage).toBe("Newer draft");
+  },
+);
+
 async function submitUnverifiedFollowUp(
   host: Parameters<typeof handleSendChat>[0],
   missing = false,
@@ -2826,6 +2889,121 @@ async function clickAdmissionSend({ state, pane }: MountedAdmissionPane, action:
   }
   return { completion: expectDefined(call.value, "submission") };
 }
+
+it.each(["committed", "missing", "newer draft", "missing with newer draft"] as const)(
+  "settles a restored paused PDF after the submitting client retires: %s",
+  async (outcome) => {
+    const caption = "Read this brief";
+    const { host, attachments, dataUrls, wire } = stopFileFixture("");
+    host.chatAttachments = [];
+    const source = new ChatComposerPersistence(() => host);
+    host.getComposerPersistence = () => source;
+    host.captureComposerRecoveryOwner = () => ({
+      resolveOwner: () => (source.active ? host : undefined),
+      retainedAttachmentIds: () => new Set<string>(),
+    });
+    source.start();
+    onTestFinished(() => source.stop());
+    await source.restoring;
+    const detach = chatOutboxOwner(host).subscribe(host);
+    onTestFinished(detach);
+    host.chatAttachments = [attachments[1]!];
+    handleChatDraftChange(host, caption);
+    source.persistNow();
+    const scope = expectDefined(source.durableScope, "draft scope");
+    await vi.waitFor(async () => {
+      const saved = await readDurableComposerDraft(scope);
+      expect(saved.status === "found" && saved.draft.text).toBe(caption);
+    });
+    const gate = holdPayloadWrite();
+    const sending = handleSendChat(host);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await sending;
+    });
+    await enteredBeforeSettling(gate.entered.promise, sending);
+    await handleAbortChat(host, { scope: "session", preserveDraft: true });
+    host.chatRunId = null;
+    const missing = outcome.startsWith("missing");
+    const newer = outcome.endsWith("newer draft");
+    const recover = interruptQueueReadback(host, caption, missing);
+    gate.release.resolve();
+    expect(await sending).toBe(false);
+    expect(host.chatMessage).toBe(caption);
+    source.stop();
+    detach();
+    expectDefined(host.client, "submitting client").retireOfflineRecoveryScope();
+    recover();
+    const next = makeChatHost({ client: createTestGatewayClient(host.request) });
+    const restored = new ChatComposerPersistence(() => next);
+    next.getComposerPersistence = () => restored;
+    next.composerDraftChanged = () => restored.persistChangedState();
+    restored.restore();
+    restored.start();
+    onTestFinished(() => restored.stop());
+    await restored.restoring;
+    expect(next.chatMessage).toBe(caption);
+    expect(next.chatAttachments.map(getChatAttachmentDataUrl)).toEqual([dataUrls[1]]);
+    const saved = listStoredChatOutboxes(next).flatMap(({ queue }) => queue);
+    expect(saved.map((row) => row.text)).toEqual(missing ? [] : [caption]);
+    if (newer) {
+      handleChatDraftChange(next, "Keep this instead");
+      restored.persistNow();
+    }
+    next.hello = sessionMutationGatewayHello(["operator.read"]);
+    const owner = chatOutboxOwner(next);
+    onTestFinished(owner.subscribe(next));
+    const drain = () => resumeStoredChatOutboxes(next, chatOutboxDrainDependencies);
+    await drain();
+    expect(owner.admissions.hasWaitingInput).toBe(true);
+    expect(wire()).toEqual([]);
+    next.hello = sessionMutationGatewayHello(["operator.write"]);
+    if (outcome === "committed") {
+      expect(await handleSendChat(next)).toBe(false);
+      expect(outboxPayloadStore.writeOutboxPayload).toHaveBeenCalledTimes(1);
+    }
+    await drain();
+    await vi.waitFor(() => expect(owner.admissions.hasWaitingInput).toBe(false));
+    expect(wire()).toEqual([]);
+    const expected = newer ? "Keep this instead" : missing ? caption : "";
+    expect(next.chatMessage).toBe(expected);
+    expect(next.chatAttachments.map(getChatAttachmentDataUrl)).toEqual(
+      expected ? [dataUrls[1]] : [],
+    );
+    await vi.waitFor(async () => {
+      const stored = await readDurableComposerDraft(scope);
+      expect(stored.status).toBe(expected ? "found" : "not-found");
+      if (stored.status === "found") {
+        expect(stored.draft.text).toBe(expected);
+        expect(stored.draft.attachments).toHaveLength(1);
+      }
+    });
+    if (missing) {
+      if (newer) {
+        expect(next.chatQueue).toMatchObject([{ text: caption, sendState: "failed" }]);
+        const failed = expectDefined(next.chatQueue[0], "recovered file");
+        expect(owner.failedDraft(failed.id)?.attachments.map(getChatAttachmentDataUrl)).toEqual([
+          dataUrls[1],
+        ]);
+      } else {
+        expect(next.chatQueue).toEqual([]);
+      }
+      expect(parkedChatQueueRows(next)).toBeUndefined();
+      return;
+    }
+    resumeChatQueue(next);
+    await vi.waitFor(() => expect(wire()).toHaveLength(1));
+    await drain();
+    expect(wire()).toMatchObject([
+      {
+        message: caption,
+        idempotencyKey: saved[0]?.sendRunId,
+        attachments: [{ fileName: "brief.pdf", content: "JVBERi0xLjQK" }],
+      },
+    ]);
+    expect(next.chatMessage).toBe(expected);
+  },
+);
 
 it.for(["repeat", "Resume first", "changed caption", "missing row"] as const)(
   "resolves an unverified paused PDF before another delivery: %s",

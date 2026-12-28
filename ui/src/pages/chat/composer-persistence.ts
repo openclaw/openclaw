@@ -234,12 +234,15 @@ export class ChatComposerPersistence {
       clearStored: async (
         sent: { replyTarget: boolean; keepReferences: boolean },
         resolveReplacement: () => ChatComposerPersistence | undefined,
+        owner: ChatComposerPersistenceState,
+        canRecover: () => boolean,
       ) => {
         if (!durable || captured.incognito) {
           return;
         }
         const store = await loadDurableComposerStore().catch(() => undefined);
-        const owned = () => current() && isChatComposerOwnerCurrent(state, captured.owner);
+        const owned = () =>
+          current() && canRecover() && isChatComposerOwnerCurrent(owner, captured.owner);
         if (!store || !owned()) {
           return;
         }
@@ -251,7 +254,7 @@ export class ChatComposerPersistence {
         if (!owned() || (live && !matches(live))) {
           return;
         }
-        const { snapshot: saved, revisions } = loadCapturedChatComposerState(state, captured.scope);
+        const { snapshot: saved, revisions } = loadCapturedChatComposerState(owner, captured.scope);
         if (
           saved?.attachmentVersion !== durable.attachmentVersion ||
           !matchesStoredDraft(saved, revisions.committed, captured)
@@ -272,7 +275,7 @@ export class ChatComposerPersistence {
         }
         if (
           !owned() ||
-          persistCapturedChatComposerStateResult(state, captured, cleared) !== "persisted"
+          persistCapturedChatComposerStateResult(owner, captured, cleared) !== "persisted"
         ) {
           return;
         }
