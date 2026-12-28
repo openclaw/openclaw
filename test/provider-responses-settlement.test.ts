@@ -684,6 +684,13 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "preview revised",
       "preview incomplete",
       "preview after live",
+      "live replaced",
+      "live retained",
+      "live reformatted",
+      "live resumed",
+      "live completed",
+      "live extended",
+      "live replaced after text",
     ] as const
   )
     .filter((mode) => !mode.startsWith("structured") || boundary === "terminal")
@@ -739,23 +746,28 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     const liveIndex = seedFirst ? 2 : 1;
     const finished = [hidden, ...(seedFirst ? [seeded, streamed] : [streamed, seeded])];
     const replay = toolCase?.mode.startsWith("preview") === true;
+    const liveArgs = toolCase?.mode.startsWith("live ") === true;
     const noLive = toolCase?.mode === "no live" || toolCase?.mode === "preview replaced only";
     const draft = '{"q":"draft"}';
     const preview = toolCase?.mode === "preview incomplete" ? '{"q":"obsolete' : draft;
     async function* events() {
       if (toolCase) {
         const tool = { type: "function_call", id: "seed", call_id: "call_seed", name: "read" };
-        const opening = replay
-          ? ""
-          : toolCase.mode === "partial"
-            ? '{"q":"fi'
-            : toolCase.mode === "reordered"
-              ? '{"q":"draft","n":1}'
-              : '{"q": "draft"}';
+        const opening =
+          replay || liveArgs
+            ? ""
+            : toolCase.mode === "partial"
+              ? '{"q":"fi'
+              : toolCase.mode === "reordered"
+                ? '{"q":"draft","n":1}'
+                : '{"q": "draft"}';
         const completed = {
           ...tool,
           arguments:
-            toolCase.mode === "preview retained" || toolCase.mode === "preview after live"
+            toolCase.mode === "preview retained" ||
+            toolCase.mode === "preview after live" ||
+            toolCase.mode === "live retained" ||
+            toolCase.mode === "live reformatted"
               ? draft
               : toolCase.mode === "retained"
                 ? opening
@@ -775,6 +787,39 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           output_index: 0,
           item: { ...tool, arguments: opening },
         };
+        const revision = (args: string) => ({
+          type: "response.function_call_arguments.done",
+          output_index: 0,
+          item_id: "seed",
+          arguments: args,
+        });
+        const fragment = (delta: string) => ({
+          type: "response.function_call_arguments.delta",
+          output_index: 0,
+          item_id: "seed",
+          delta,
+        });
+        if (liveArgs) {
+          now = start + 30;
+          yield fragment(toolCase.mode === "live extended" ? '{"q":"fi' : draft);
+          now = start + 50;
+          if (toolCase.mode === "live resumed") {
+            yield revision(" ");
+            now = start + 55;
+            yield fragment('{"q":"final"}');
+          } else if (
+            toolCase.mode !== "live completed" &&
+            toolCase.mode !== "live replaced after text"
+          ) {
+            yield revision(
+              toolCase.mode === "live reformatted"
+                ? '{"q": "draft"}'
+                : typeof completed.arguments === "string"
+                  ? completed.arguments
+                  : JSON.stringify(completed.arguments),
+            );
+          }
+        }
         if (replay && toolCase.mode !== "preview after live") {
           const whitespace = toolCase.mode === "preview replaced after whitespace";
           if (whitespace) {
@@ -827,6 +872,10 @@ it.each([...crossSlotOrders, ...toolSettlement])(
             item_id: "seed",
             arguments: preview,
           };
+        }
+        if (toolCase.mode === "live replaced after text") {
+          now = start + 80;
+          yield revision('{"q":"final"}');
         }
         if (toolCase.boundary === "item") {
           now = start + 90;
@@ -927,6 +976,33 @@ it.each([...crossSlotOrders, ...toolSettlement])(
     }
     const reply = await stream.result();
     if (toolCase) {
+      if (liveArgs) {
+        const keepsDraft =
+          toolCase.mode === "live retained" ||
+          toolCase.mode === "live reformatted" ||
+          (toolCase.mode === "live completed" && toolCase.boundary === "item");
+        const args = { q: keepsDraft ? "draft" : "final" };
+        expect(accepted).toEqual([args]);
+        expect(reply.stopReason).toBe("toolUse");
+        expect(reply.content).toMatchObject([
+          { type: "toolCall", arguments: args },
+          { type: "text", text: "ready" },
+        ]);
+        const first =
+          keepsDraft || toolCase.mode === "live extended"
+            ? 30
+            : toolCase.mode === "live resumed"
+              ? 55
+              : toolCase.mode === "live replaced"
+                ? undefined
+                : 60;
+        expect(await exportedTiming()).toEqual({
+          first,
+          generation: first === undefined ? undefined : 100 - first,
+          bound: first === undefined ? 50 : undefined,
+        });
+        return;
+      }
       const keepsPreview =
         toolCase.mode === "preview retained" ||
         toolCase.mode === "preview after live" ||
@@ -1476,15 +1552,26 @@ it.each([
   }
 });
 
-it.each(["immediate", "queued"] as const)(
-  "managed Completions retains the first surviving live append for a %s reader",
-  async (schedule) => {
+it.each(
+  ["immediate", "queued"].flatMap((schedule) => [
+    { schedule, buffered: 0, keep: false },
+    { schedule, buffered: 1, keep: false },
+    { schedule, buffered: 1, keep: true },
+    { schedule, buffered: 2, keep: true },
+    { schedule, buffered: 2, keep: false },
+  ]),
+)(
+  "managed Completions retains the first surviving append: $schedule / buffered=$buffered / keep=$keep",
+  async ({ schedule, buffered, keep }) => {
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
     const source = createAssistantMessageEventStream();
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      wrapStreamFnTextTransforms({ streamFn: () => source, output: [{ from: "DRAFT", to: "" }] }),
+      wrapStreamFnTextTransforms({
+        streamFn: () => source,
+        output: [{ from: keep ? "absent" : /DRAFT/g, to: "" }],
+      }),
       {
         runId: "append",
         provider: openRouterModel.provider,
@@ -1511,7 +1598,12 @@ it.each(["immediate", "queued"] as const)(
     }
     async function* wire() {
       for (const [at, content] of [
-        [60, "DRAFT"],
+        ...(buffered === 2
+          ? ([
+              [55, "DRAFT"],
+              [60, "DRAFT"],
+            ] as const)
+          : ([[60, "DRAFT"]] as const)),
         [70, "Ready"],
         [80, "!"],
       ] as const) {
@@ -1527,12 +1619,19 @@ it.each(["immediate", "queued"] as const)(
     const message = createAssistantOutput(openRouterModel);
     const terminalAt = await processCompletionsStream(wire(), message, openRouterModel, source, {
       mode: "managed",
+      bufferedChunkCount: buffered,
     });
     finalizeTransportStream({ stream: source, output: message, terminalAt });
     while (await readDelta()) {}
-    expect(delivered).toEqual(schedule === "queued" ? ["Ready!"] : ["", "Ready", "!"]);
-    expect((await stream.result()).content).toMatchObject([{ type: "text", text: "Ready!" }]);
-    expect(await exportedTiming()).toEqual({ first: 70, generation: 30, bound: undefined });
+    const drafts = Array.from({ length: buffered === 2 ? 2 : 1 }, () => (keep ? "DRAFT" : ""));
+    const text = drafts.join("") + "Ready!";
+    expect(delivered).toEqual(schedule === "queued" ? [text] : [...drafts, "Ready", "!"]);
+    expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
+    expect(await exportedTiming()).toEqual(
+      keep
+        ? { first: undefined, generation: undefined, bound: buffered === 2 ? 55 : 60 }
+        : { first: 70, generation: 30, bound: undefined },
+    );
   },
 );
 

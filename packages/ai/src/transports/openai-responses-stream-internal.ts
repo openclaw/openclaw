@@ -48,6 +48,7 @@ import {
   createResponsesOutputTracker,
   createResponsesOutputSlotTracker,
   readResponsesOutputIndex,
+  retainsResponsesToolArguments,
   RESPONSES_BOOKKEEPING_TIMEOUT_MS,
   type ResponsesStreamOutputSlot,
 } from "./openai-responses-stream-slots-internal.js";
@@ -121,7 +122,7 @@ export async function processResponsesStream<TApi extends Api>(
   type StreamingToolCallState = ResponsesToolCallState & {
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
-    argumentTiming?: { confirmed?: boolean };
+    argumentTiming?: { source: string; decision: { confirmed?: boolean } };
     bufferedTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
@@ -134,9 +135,18 @@ export async function processResponsesStream<TApi extends Api>(
   type ThinkingOutputSlot = Extract<ResponsesOutputSlot, { type: "thinking" }>;
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
-  const settleArguments = (tool: StreamingToolCallState, confirmed: boolean) => {
+  const settleArguments = (
+    tool: StreamingToolCallState,
+    accepted?: Pick<ToolCall, "arguments" | "argumentsSignature">,
+  ) => {
     if (tool.argumentTiming) {
-      tool.argumentTiming.confirmed = confirmed;
+      tool.argumentTiming.decision.confirmed =
+        accepted !== undefined &&
+        retainsResponsesToolArguments(
+          tool.argumentTiming.source,
+          accepted.argumentsSignature?.raw ?? JSON.stringify(accepted.arguments),
+          accepted.arguments,
+        );
     }
     if (tool.bufferedTiming) {
       tool.bufferedTiming.confirmed = false;
@@ -145,7 +155,7 @@ export async function processResponsesStream<TApi extends Api>(
   const rejectActiveArguments = () => {
     if (options?.requestObservation && streamingToolCalls.hasActive()) {
       for (const tool of streamingToolCalls.values()) {
-        settleArguments(tool, false);
+        settleArguments(tool);
       }
     }
   };
@@ -291,7 +301,7 @@ export async function processResponsesStream<TApi extends Api>(
       return;
     }
     if (streamingToolCall) {
-      settleArguments(streamingToolCall, true);
+      settleArguments(streamingToolCall, validated);
       if (streamingToolCall.timingSource) {
         outputs.completeSnapshot(streamingToolCall.timingSource, identity, validated);
       }
@@ -604,6 +614,13 @@ export async function processResponsesStream<TApi extends Api>(
             (doneArguments.length > 0 || previousPartialJson === "")
           ) {
             toolCall.block.partialJson = doneArguments;
+            if (
+              toolCall.argumentTiming &&
+              !retainsResponsesToolArguments(toolCall.argumentTiming.source, doneArguments)
+            ) {
+              toolCall.argumentTiming.decision.confirmed = false;
+              toolCall.argumentTiming = undefined;
+            }
             outputs.observeToolArguments(toolCall.timingSource, doneArguments);
             toolCall.block.arguments = parseStreamingJson(toolCall.block.partialJson);
             toolCall.argumentStreamReliable = true;
@@ -620,7 +637,7 @@ export async function processResponsesStream<TApi extends Api>(
             if (buffered) {
               toolCall.bufferedTiming ??= {};
             } else {
-              toolCall.argumentTiming ??= {};
+              toolCall.argumentTiming ??= { source: toolCall.block.partialJson, decision: {} };
             }
           }
           stream.push(
@@ -632,7 +649,7 @@ export async function processResponsesStream<TApi extends Api>(
               partial: output,
             },
             undefined,
-            buffered ? toolCall.bufferedTiming : toolCall.argumentTiming,
+            buffered ? toolCall.bufferedTiming : toolCall.argumentTiming?.decision,
           );
         }
       } else if (event.type === "response.output_item.done") {

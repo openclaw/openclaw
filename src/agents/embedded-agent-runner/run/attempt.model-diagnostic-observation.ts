@@ -474,7 +474,7 @@ export function createModelObserver(params: {
       }
       if (
         state.bufferedResponse ||
-        (!timing?.liveAppend && isRecord(chunk) && chunk.buffered === true)
+        (timing?.pendingOutput !== "text" && isRecord(chunk) && chunk.buffered === true)
       ) {
         state.timeToFirstTokenUpperBoundMs = elapsed;
       } else {

@@ -46,6 +46,21 @@ type ResponsesOutputIdentityItem = {
   call_id?: string | null;
 };
 
+export function retainsResponsesToolArguments(
+  source: string,
+  raw: string,
+  accepted?: ToolCall["arguments"],
+) {
+  if (raw.startsWith(source)) {
+    return true;
+  }
+  const original = parseJsonObjectPreservingUnsafeIntegers(source);
+  return (
+    original !== null &&
+    isDeepStrictEqual(original, accepted ?? parseJsonObjectPreservingUnsafeIntegers(raw))
+  );
+}
+
 type ResponsesOutputState = {
   type: string;
   callId?: string | null;
@@ -463,8 +478,7 @@ export function createResponsesOutputTracker(
             sameMessage &&
             sameIdentity(item.call_id, completed.call_id) &&
             seed &&
-            (raw.startsWith(seed) ||
-              isDeepStrictEqual(parseJsonObjectPreservingUnsafeIntegers(seed), content.arguments))
+            retainsResponsesToolArguments(seed, raw, content.arguments)
           ) {
             candidate.confirmed = true;
             hasConfirmedSnapshot = true;

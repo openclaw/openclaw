@@ -363,7 +363,10 @@ export class AssistantMessageEventStream
         if (start && end) {
           const firstLive = start.trackTextAppends && previous.delta && !previous.buffered;
           const liveAppend =
-            (start.pendingOutput === "text" || start.liveAppend || firstLive) &&
+            (start.pendingOutput === "text" ||
+              start.liveAppend ||
+              firstLive ||
+              (previous.buffered && end.trackTextAppends)) &&
             !end.pendingOutput &&
             !event.buffered &&
             event.delta
