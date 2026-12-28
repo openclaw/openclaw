@@ -528,6 +528,31 @@ describe("openshell backend manager", () => {
     });
     expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
   });
+  it("preserves a local SSH launch rejection unless the directory probe opts in", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    await backend.runShellCommand({ script: "true" });
+    const cause = Object.assign(new Error("spawn /private/ssh ENOENT"), { code: "ENOENT" });
+    sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause).mockRejectedValueOnce(cause);
+    const params = { script: "true", allowFailure: true };
+    await expect(backend.runShellCommand(params)).rejects.toBe(cause);
+    await expect(
+      backend.runShellCommand({ ...params, diagnoseTransport: true }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_GUEST_COMMAND",
+      message:
+        "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+      cause,
+    });
+  });
   it("does not tag nested SSH commands as OpenShell transport probes", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({
@@ -707,7 +732,11 @@ describe("openshell backend manager", () => {
           new Error("private.example /secret"),
         );
       }
-      const result = backend.runRemoteShellScript!({ script: "true", allowFailure: true });
+      const result = backend.runRemoteShellScript!({
+        script: "true",
+        allowFailure: true,
+        diagnoseTransport: true,
+      });
       const expected = {
         config: [
           "SANDBOX_SSH_CONFIG",

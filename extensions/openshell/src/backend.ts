@@ -535,6 +535,9 @@ class OpenShellSandboxBackendImpl {
     if (this.params.execContext.config.mode === "mirror") {
       await this.prepareRemoteWorkspace(params.signal);
     }
+    if (!params.diagnoseTransport) {
+      return this.runRemoteShellScriptInternal(params);
+    }
     try {
       return await this.runRemoteShellScriptInternal(params);
     } catch (cause) {
