@@ -915,6 +915,19 @@ export async function reloadGatewayPlugins(
                 : "failed",
             });
           }
+          if (saved.size) {
+            try {
+              broadcast?.(
+                "plugins.changed",
+                { generation: getPluginRuntimeGeneration() },
+                { dropIfSlow: true },
+              );
+            } catch (notificationError) {
+              log.warn(
+                `Could not announce plugin update status: ${formatErrorMessage(notificationError)}`,
+              );
+            }
+          }
         }
         throw new PluginRuntimeApplicationError(
           `Plugin operation failed during ${facts.phase}: ${formatErrorMessage(failure)}`,
