@@ -204,10 +204,10 @@ describeLive("session event wake through a live Gateway", () => {
           [
             "Start the existing completion-gate.cjs fixture using the shell exec tool, command node completion-gate.cjs, with background true and timeoutSeconds 180.",
             "Use Code Mode to invoke the shell exec tool. Do not read, modify, or run any other file. Do not poll or wait for the process.",
-            `Once exec returns its running session, copy the entire following marker verbatim as your only reply, preserving every character and case, then end this turn:\n${startedReply}`,
             busySibling
               ? "When its later completion arrives, copy the entire output marker verbatim, preserving every character and its case. Append ' | code ' and the reported numeric exit code. Return only that single line; do not shorten the marker, add explanations, or call any tools for that completion."
               : "When its later completion arrives, copy the entire output marker verbatim as your only reply, preserving every character and case. Do not call any tools for that completion.",
+            `For this first turn, once exec returns its running session, end the turn by copying only the marker on the last line. Preserve every character and case. Do not add punctuation or formatting.\n${startedReply}`,
           ].join("\n"),
         );
         expect(response.status).toBe("ok");
@@ -242,7 +242,7 @@ describeLive("session event wake through a live Gateway", () => {
             [
               "Use Code Mode to invoke the shell exec tool with command node sibling-gate.cjs, background false, yieldMs 120000, and timeoutSeconds 180.",
               "Do not read, modify, or run any other file. Wait for this command to finish; if exec returns a running session, collect its result using process poll before replying.",
-              `Only after the command completes, reply exactly ${siblingReply}.`,
+              `Only after the command completes, reply with only the following marker, exactly as written:\n${siblingReply}`,
             ].join("\n"),
           );
           void siblingRun.then(
