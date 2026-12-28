@@ -215,6 +215,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const deliverRejectedText = async (
     session: SlackStreamSession,
     fallbackError: SlackStreamNotDeliveredError,
+    deferMessageSentHooks = false,
   ) => {
     if (session.stoppedBySlack) {
       return undefined;
@@ -226,7 +227,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
     const sent = await deliverPreparedReply(
       prepareSlackReply({ text: fallbackText }, markdownOptions),
       session.threadTs,
-      true,
+      deferMessageSentHooks,
     );
     if (!sent?.receipt.platformMessageIds.length) {
       return undefined;
@@ -247,6 +248,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
   const deliverPendingStreamFallback = async (
     session: SlackStreamSession,
     err: SlackStreamNotDeliveredError,
+    deferMessageSentHooks = false,
   ): Promise<LivePreviewDeliveryResult | undefined> => {
     if (session.stoppedBySlack) {
       return undefined;
@@ -273,7 +275,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         }
       }
     }
-    const result = await deliverRejectedText(session, fallbackError);
+    const result = await deliverRejectedText(session, fallbackError, deferMessageSentHooks);
     if (!result) {
       return undefined;
     }
@@ -601,7 +603,7 @@ export function createSlackStreamingDeliveryRuntime(setup: SlackDispatchSetup) {
         });
       }
       try {
-        const fallback = await deliverPendingStreamFallback(session, error);
+        const fallback = await deliverPendingStreamFallback(session, error, true);
         if (!fallback && !session.stoppedBySlack) {
           throw error;
         }

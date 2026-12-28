@@ -12,7 +12,7 @@ import { channelReadyPatch } from "openclaw/plugin-sdk/gateway-runtime";
 import { chunkTextForOutbound } from "openclaw/plugin-sdk/text-chunking";
 import { TWITCH_CHAT_MESSAGE_LIMIT } from "./constants.js";
 import { createManagedTwitchAuthProvider } from "./oauth-owner.js";
-import { createTwitchSendReceipt } from "./send.js";
+import { createTwitchSendReceipt } from "./send-receipt.js";
 import { resolveTwitchToken } from "./token.js";
 import type {
   ChannelAccountSnapshot,

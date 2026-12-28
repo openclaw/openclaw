@@ -499,6 +499,29 @@ describe("outbound prepared queue migration", () => {
     expect(getDeliveryQueueEntryStatus(OUTBOUND_DELIVERY_QUEUE_NAME, id, tmpDir())).toBeUndefined();
   });
 
+  it("does not count reconciliation lookups as send attempts", async () => {
+    const id = await enqueueBatch("pending");
+    await reserveDeliveryAttempt(id, 1, tmpDir());
+    await markDeliveryPlatformSendAttemptStarted(id, tmpDir());
+    await markDeliveryPlatformOutcomeUnknown(id, tmpDir());
+    seedDeliveryQueueEntry({
+      queueName: OUTBOUND_DELIVERY_QUEUE_NAME,
+      entry: { ...loadMigrated(id), retryCount: 2, enqueuedAt: 1, lastAttemptAt: 2 },
+      stateDir: tmpDir(),
+    });
+    installReconciliation(async () => ({
+      status: "sent",
+      receipt: createMessageReceiptFromOutboundResults({ results: [{ messageId: "original" }] }),
+    }));
+    const deliver = vi.fn();
+    await recover(deliver);
+    expect(deliver).not.toHaveBeenCalled();
+    expect(hookMocks.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ deliveryId: id, attemptNumber: 1, messageId: "original" }),
+      expect.any(Object),
+    );
+  });
+
   it("reports an unconfirmed send when the final reconciliation times out", async () => {
     const id = await enqueueDelivery(
       {

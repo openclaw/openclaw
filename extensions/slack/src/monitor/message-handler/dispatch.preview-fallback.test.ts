@@ -807,14 +807,7 @@ it.each([
       broadcast: { "slack:C123": agents },
     };
     const rootSessionKey = `agent:root:slack:channel:c123:thread:${THREAD_TS}`;
-    const actualReplies = await vi.importActual<typeof import("../replies.js")>("../replies.js");
-    const { prepareSlackReply } = await import("../../reply-blocks.js");
-    deliverRepliesMock.mockImplementation(async (params) =>
-      actualReplies.deliverReplies({
-        ...params,
-        replies: params.replies.map((reply) => prepareSlackReply(reply)),
-      }),
-    );
+    await useRealReplyDelivery();
     sendMessageSlackMock.mockResolvedValue({
       messageId: "sent-1",
       channelId: "C123",
@@ -1312,6 +1305,46 @@ it.each([false, true])(
     expectCalls(1, startSlackStreamMock, stopSlackStreamMock);
     expectNativeStreamText(`\n${FINAL_REPLY_TEXT}`);
     expect(deliverRepliesMock).not.toHaveBeenCalled();
+  },
+);
+
+async function useRealReplyDelivery() {
+  const actualReplies = await vi.importActual<typeof import("../replies.js")>("../replies.js");
+  const { prepareSlackReply } = await import("../../reply-blocks.js");
+  deliverRepliesMock.mockImplementation(async (params) =>
+    actualReplies.deliverReplies({
+      ...params,
+      replies: params.replies.map((reply) => prepareSlackReply(reply)),
+    }),
+  );
+}
+
+it.each([false, true])(
+  "reports buffered fallback once at stream closeout (partial: %s)",
+  async (partial) => {
+    await useRealReplyDelivery();
+    mockedNativeStreaming = true;
+    const text = FINAL_REPLY_TEXT;
+    startSlackStreamMock.mockResolvedValueOnce({
+      ...createNativeStreamSession(),
+      delivered: false,
+      pendingText: text,
+    });
+    stopSlackStreamMock.mockRejectedValueOnce(new NotDeliveredError(text, "team_not_found"));
+    sendMessageSlackMock.mockImplementationOnce(async (_to, _text, options) => {
+      await options?.onDeliveryResult?.(normalDeliveryResult);
+      if (partial) {
+        throw new Error("second chunk failed");
+      }
+      return normalDeliveryResult;
+    });
+    await dispatch();
+    expect(sendMessageSlackMock).toHaveBeenCalledOnce();
+    expect(emitSlackMessageSentHooksMock).toHaveBeenCalledOnce();
+    expectSentHook(0, text, {
+      success: !partial,
+      receipt: expect.objectContaining({ platformMessageIds: ["normal-final"] }),
+    });
   },
 );
 

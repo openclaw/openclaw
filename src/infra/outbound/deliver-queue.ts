@@ -10,7 +10,6 @@ import {
   captureDeliveryQueueStateContext,
   type DeliveryQueueStateContext,
 } from "../delivery-queue-sqlite.js";
-import { resolveDeliveryQueueAttemptCount } from "../delivery-queue-sqlite.types.js";
 import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { runWithQuestionChannelDeliveries } from "../question-channel-runtime.js";
@@ -576,7 +575,7 @@ async function runOutboundDeliveryWithQueue(
         }
         claimedDeliveryParams = restoreQueuedDeliveryCustody(deliveryParams, queuedEntry);
         if (queueOwner) {
-          queueOwner.attemptNumber = Math.max(1, resolveDeliveryQueueAttemptCount(queuedEntry));
+          queueOwner.attemptNumber = Math.max(1, queuedEntry.attemptCount ?? 0);
         }
         maxAttempts = resolveMaxRetries(queuedEntry);
       }

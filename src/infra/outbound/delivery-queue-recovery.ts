@@ -151,7 +151,7 @@ type EntryRecoveryOptions = RecoveryOptions & {
 function emitRecoveredMessageSentEvents(
   entry: QueuedDelivery,
   events: readonly MessageSentEvent[],
-  attemptNumber = Math.max(1, resolveDeliveryQueueAttemptCount(entry)),
+  attemptNumber = Math.max(1, entry.attemptCount ?? 0),
 ): void {
   const { emitMessageSent } = createOutboundMessageSentEmitter(entry, OUTBOUND_DELIVERY_LOG_SCOPE, {
     deliveryId: entry.id,

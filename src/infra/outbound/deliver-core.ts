@@ -4,6 +4,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
+import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -460,26 +461,20 @@ export async function deliverOutboundPayloadsCore(
       let deliveredPayload: ReplyPayload = effectivePayload;
       let deliveredSummary = payloadSummary;
       let mediaMessageIds: { first?: string; last?: string } | undefined;
-      if (
-        deliveryHandler.sendPayload &&
+      const { sendPayload } = deliveryHandler;
+      const usePayload =
+        sendPayload &&
         ((deliveryHandler.supportsMediaPayload && payloadSummary.mediaUrls.length > 1) ||
           payloadRequiresDurablePayloadTransport(effectivePayload, {
             sendTextOnlyErrorPayloads: deliveryHandler.sendTextOnlyErrorPayloads,
-          }))
-      ) {
-        const delivery = await deliveryHandler.sendPayload(
+          }));
+      if (usePayload) {
+        const delivery = await sendPayload(
           effectivePayload,
           withPreparedTarget(applyReplyToConsumption(sendOverrides)),
         );
         await recordIdentifiedDeliveryResult(delivery);
         adoptSuccessfulResultsSince(beforeCount);
-        if (results.length <= beforeCount) {
-          finishDeliveryDiagnostics(0);
-          recordSuppressedPayload(
-            payloadEvidence.suppressionReason ?? "adapter_returned_no_identity",
-          );
-          continue;
-        }
       } else if (payloadSummary.mediaUrls.length === 0) {
         if (deliveryHandler.sendFormattedText) {
           await recordIdentifiedDeliveryResults(
@@ -575,6 +570,10 @@ export async function deliverOutboundPayloadsCore(
         content: payloadSummary.hookContent ?? payloadSummary.text,
         messageId: lastMessageId,
       });
+      if (usePayload && !deliveredResults.length) {
+        finishDeliveryDiagnostics(0);
+        continue;
+      }
       await maybePinDeliveredMessage({
         handler: deliveryHandler,
         payload: effectivePayload,
@@ -623,7 +622,10 @@ export async function deliverOutboundPayloadsCore(
       finishDeliveryDiagnostics({ error: err });
       recordMessageSentEvent({
         success: false,
-        outcome: failedPayloadResults.length ? "partial_failed" : "failed",
+        outcome:
+          failedPayloadResults.length || isChannelPartialDeliveryError(err)
+            ? "partial_failed"
+            : "failed",
         failureStage: stage,
         results: failedPayloadResults,
         content: payloadSummary.hookContent ?? payloadSummary.text,
