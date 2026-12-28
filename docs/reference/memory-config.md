@@ -502,7 +502,7 @@ Unsupported modalities block indexing unless `multimodal.allowPartial: true`. Re
 
 Managed EmbeddingGemma 2: `allowPartial: true` means text only. With media enabled and `allowPartial: false`, JPEG/PNG/GIF/MP3/WAV/FLAC work. Text and media embeddings send readiness headers only to `baseUrl`’s origin. A separate `localService.healthUrl` must accept anonymous checks.
 
-To reuse compatible vectors, keep existing paths. Append media-only patterns if none existed; otherwise append one combined entry (`**/*.{wav,mp3}`). Separate additions then risk a rebuild. `--force` rebuilds.
+Managed llama.cpp rebuilds unverified text indexes on media opt-in and after preset or launch changes. Keep paths; append media patterns like `**/*.{wav,mp3}`.
 
 ## Embedding cache
 

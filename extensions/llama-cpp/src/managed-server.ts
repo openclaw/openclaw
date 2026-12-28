@@ -80,6 +80,7 @@ export type ManagedLlamaServer = {
   args: string[];
   disableDraft?: () => Promise<boolean>;
   embeddingWeightsChanged?: AbortSignal;
+  embeddingPresetSha256?: string;
 };
 
 const modelPromises = new Map<
@@ -502,7 +503,9 @@ async function updatePreset(
     signal?: AbortSignal;
     embeddingSha256?: string;
   },
-): Promise<Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged">> {
+): Promise<
+  Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged" | "embeddingPresetSha256">
+> {
   return runPresetTransition(async () => {
     params.signal?.throwIfAborted();
     const existing = await fsp.readFile(presetPath, "utf8").catch((error: unknown) => {
@@ -562,8 +565,14 @@ async function updatePreset(
         : undefined;
     }
     presetRevisions.set(reconcileOrigin, revision);
-    const updated: Pick<ManagedLlamaServer, "disableDraft" | "embeddingWeightsChanged"> = {
+    const updated: Pick<
+      ManagedLlamaServer,
+      "disableDraft" | "embeddingWeightsChanged" | "embeddingPresetSha256"
+    > = {
       embeddingWeightsChanged: digest ? revision.weights?.changed.signal : undefined,
+      ...(params.embeddingProjectorPath
+        ? { embeddingPresetSha256: createHash("sha256").update(next).digest("hex") }
+        : {}),
     };
     if (chatModel.mode !== "configure" || !hasManagedLlamaCppDraft(next, chatModel.id)) {
       return updated;

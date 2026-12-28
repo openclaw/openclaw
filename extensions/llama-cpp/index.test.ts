@@ -1056,6 +1056,44 @@ describe("llama.cpp provider plugin", () => {
     expect(await fs.readFile(preset, "utf8")).toBe(original);
   });
 
+  it("separates the verified media bundle from legacy vectors and changed shared settings", async () => {
+    const managed =
+      await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const dir = tempDirs.make("llama-vector-space-");
+    const preset = path.join(dir, "models.ini");
+    service.args = ["--models-preset", preset];
+    service.env = { XDG_CONFIG_HOME: dir, APPDATA: dir };
+    await fs.writeFile(preset, "version = 1\n[*]\npooling = mean\n");
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    const key = async () => {
+      mocks.prepareServer.mockImplementationOnce((params) =>
+        managed.prepareManagedLlamaServer({ ...params, embeddingSha256: undefined }),
+      );
+      const result = await createEmbedding({ ...fixture.options, mediaModalities: ["image"] });
+      return expectDefined(result.provider, "local adapter").weightsSha256;
+    };
+    const first = await key();
+    expect(first).toMatch(/^[a-f0-9]{64}$/u);
+    expect(await key()).toBe(first);
+    await fs.writeFile(
+      preset,
+      (await fs.readFile(preset, "utf8")).replace("pooling = mean", "pooling = last"),
+    );
+    const last = await key();
+    expect(last).not.toBe(first);
+    expect(await key()).toBe(last);
+    service.env.LLAMA_ARG_ROPE_FREQ_BASE = "9000";
+    const env = await key();
+    expect(env).not.toBe(last);
+    service.args.push("--pooling", "mean");
+    const args = await key();
+    expect(args).not.toBe(env);
+    await fs.mkdir(path.join(dir, "llama.cpp"), { recursive: true });
+    await fs.writeFile(path.join(dir, "llama.cpp", "config.ini"), "rope-freq-base = 8000\n");
+    expect(await key()).not.toBe(args);
+  });
+
   it("keeps per-chat sources and text-only router settings out of media admission", async () => {
     const service = expectDefined(fixture.providerConfig.localService, "local service");
     const preset = path.join(tempDirs.make("llama-media-chat-"), "models.ini");

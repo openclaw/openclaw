@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import path from "node:path";
 import {
   getEmbeddingProvider,
@@ -71,6 +72,7 @@ async function prepareEmbeddingServer(
     : undefined;
   const cacheDir = resolveLlamaCppModelCacheDir(provider);
   let executable: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>> | undefined;
+  let launchSettings: string | undefined;
   if (media) {
     const service = provider.localService;
     if (!service || !path.isAbsolute(service.command)) {
@@ -81,7 +83,7 @@ async function prepareEmbeddingServer(
         "Local media embeddings require the managed loopback EmbeddingGemma 2 preset.",
       );
     }
-    await assertManagedMediaSettings(service, preset, cacheDir);
+    launchSettings = await assertManagedMediaSettings(service, preset, cacheDir);
     executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,
@@ -147,9 +149,22 @@ async function prepareEmbeddingServer(
     reconcileBaseUrl: provider.baseUrl,
     localService: provider.localService,
   });
+  const bundle = media
+    ? createHash("sha256")
+        .update(
+          JSON.stringify([
+            LLAMA_SERVER_RELEASE,
+            sha256,
+            resolveKnownLlamaCppModelArtifact(LLAMA_CPP_EMBEDDING_PROJECTOR)?.expectedSha256,
+            launchSettings,
+            server.embeddingPresetSha256,
+          ]),
+        )
+        .digest("hex")
+    : undefined;
   return {
     media,
-    sha256: sha256 === pin ? undefined : sha256,
+    sha256: bundle ?? (sha256 === pin ? undefined : sha256),
     changed: server.embeddingWeightsChanged,
   };
 }

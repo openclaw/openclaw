@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
@@ -58,9 +59,12 @@ export async function assertManagedMediaSettings(
       env[process.platform === "win32" ? key.toUpperCase() : key] = source[key];
     }
   }
-  for (const [key, value] of Object.entries(env)) {
+  const settings = createHash("sha256").update(JSON.stringify(args));
+  for (const key of Object.keys(env).toSorted()) {
+    const value = env[key];
     if (key.startsWith("LLAMA_ARG_") && value !== undefined) {
       assertMediaSource(key, value, "the environment or localService.env");
+      settings.update(JSON.stringify([key, value]));
     }
   }
   async function checkFile(config: string, native: boolean) {
@@ -76,10 +80,14 @@ export async function assertManagedMediaSettings(
     });
     if (contents) {
       assertMediaSourceSettings(contents, native);
+      if (native) {
+        settings.update(JSON.stringify([config, contents]));
+      }
     }
   }
   for (const config of nativeLlamaConfigPaths(env, service.cwd)) {
     await checkFile(config, true);
   }
   await checkFile(path.resolve(service.cwd ?? "", preset), false);
+  return settings.digest("hex");
 }

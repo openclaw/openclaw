@@ -161,6 +161,13 @@ it.each([
   }
 });
 
+it("points operators to shared settings and cache reset without printing preset values", () => {
+  const existing = `${EMBEDDING}\ncontrol-vector = /private/adapter.gguf\n`;
+  expect(() =>
+    refreshEmbedding(existing, { embeddingProjectorPath: "/models/media.gguf" }),
+  ).toThrow(/^(?!.*private).*control-vector.*shared.*memory reset.*memory index/u);
+});
+
 it("keeps matching and shared pooling while ignoring unrelated chat settings", () => {
   const options = {
     embeddingProjectorPath: "/models/media.gguf",

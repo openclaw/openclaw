@@ -445,6 +445,53 @@ describe("local service credential authority", () => {
     }
   });
 
+  it("uses only matching configured headers when chat applies a pending reload", async () => {
+    const { state, model } = fixture;
+    const calls: IncomingMessage["headers"][] = [];
+    state.onProbe = (req, res) => {
+      calls.push(req.headers);
+      res.writeHead(req.headers["x-workspace-access"] === "configured" ? 200 : 401).end();
+      return true;
+    };
+    const target = attachModelProviderRuntimePluginHandle(
+      { ...model, headers: { "X-Workspace-Access": "configured", "X-Other": "original" } },
+      {
+        plugin: {
+          reconcileLocalService: async (ctx: {
+            [LOCAL_SERVICE_RECONCILE_FETCH]: LocalServiceReconcileFetch;
+          }) => {
+            expect(JSON.stringify(ctx)).not.toContain("configured");
+            const result = await ctx[LOCAL_SERVICE_RECONCILE_FETCH]({
+              url: new URL("/healthy", model.baseUrl).href,
+              timeoutMs: 2000,
+              auditContext: "configured-reload",
+            });
+            try {
+              expect(result.response.status).toBe(200);
+            } finally {
+              await result.release();
+            }
+          },
+        },
+      } as never,
+    );
+    const response = await buildGuardedModelFetch(target)(model.baseUrl + "/chat/completions", {
+      method: "POST",
+      headers: {
+        "X-Workspace-Access": "configured",
+        "X-Other": "overridden",
+        "X-Request": "private",
+      },
+      body: "{}",
+    });
+    expect(await response.text()).toBe("ok");
+    expect(state.modelRequests).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.["x-workspace-access"]).toBe("configured");
+    expect(calls[1]?.["x-other"]).toBeUndefined();
+    expect(calls[1]?.["x-request"]).toBeUndefined();
+  });
+
   it("limits authenticated reload to the current API key without other request headers", async () => {
     const { state, model } = fixture;
     const calls: IncomingMessage["headers"][] = [];

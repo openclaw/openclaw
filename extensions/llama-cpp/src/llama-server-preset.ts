@@ -649,7 +649,12 @@ function assertSharedEmbeddingSettings(sections: Map<string, string>) {
         continue;
       }
       if (key !== "pooling") {
-        throw mediaSourceError(name, "an embedding preset section");
+        throw Object.assign(
+          new Error(
+            `Remove ${name} from the [${id}] embedding preset section or use a supported shared setting in [*]. Restart the router. If vector settings changed, run openclaw memory reset --agent <id> followed by openclaw memory index --agent <id> for each affected agent.`,
+          ),
+          { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+        );
       }
       if (selected !== undefined && selected !== value.trim()) {
         return null;
@@ -671,9 +676,6 @@ function assertSharedEmbeddingSettings(sections: Map<string, string>) {
 
 export function assertMediaSourceSettings(contents: string, native: boolean) {
   const { header, sections } = readModelSections(contents);
-  if (!native) {
-    assertSharedEmbeddingSettings(sections);
-  }
   const scopes = native
     ? [sections.get("*"), sections.get("default") ?? header]
     : [sections.get("*"), sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID)];
@@ -686,5 +688,8 @@ export function assertMediaSourceSettings(contents: string, native: boolean) {
         !native,
       );
     }
+  }
+  if (!native) {
+    assertSharedEmbeddingSettings(sections);
   }
 }

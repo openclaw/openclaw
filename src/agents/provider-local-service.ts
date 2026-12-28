@@ -137,7 +137,8 @@ export async function ensureModelProviderLocalService(
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
-  const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
+  const configured = omitNullRequestHeaders(model.headers);
+  const headers = buildHealthProbeHeaders(configured, probeHeaders);
   const service = getModelProviderLocalService(model);
   const diagnosticHeaders = service ? new Headers(headers) : undefined;
   if (diagnosticHeaders) {
@@ -173,6 +174,7 @@ export async function ensureModelProviderLocalService(
     signal,
     diagnosticHeaders,
     headers,
+    configured,
   );
 }
 
@@ -188,14 +190,25 @@ async function ensureProviderLocalServiceWithDiagnostics(
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
   requestHeaders?: Headers,
+  configured?: Record<string, string>,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
   const { baseUrl } = target;
-  const authorization = requestHeaders?.get("authorization");
-  const apiKey = requestHeaders?.get("x-api-key");
+  const credentials = new Headers();
+  for (const [name, value] of new Headers(configured)) {
+    if (requestHeaders?.get(name) === value) {
+      credentials.set(name, value);
+    }
+  }
+  for (const name of ["authorization", "x-api-key"]) {
+    const value = requestHeaders?.get(name);
+    if (value) {
+      credentials.set(name, value);
+    }
+  }
   let active = true;
   const assertCurrent = () => {
     if (!active) {
@@ -213,8 +226,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
     }
     const headers = unwrapHeadersInitSentinelsForProviderEgress(
       {
-        ...(authorization ? { authorization } : {}),
-        ...(apiKey ? { "x-api-key": apiKey } : {}),
+        ...Object.fromEntries(credentials),
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },
       "to reconcile a local model service",
@@ -236,7 +248,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
     const context = {
       baseUrl,
       signal: signal ?? undefined,
-      ...(authorization || apiKey ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
+      ...([...credentials].length ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
     };
     await target.reconcile(context);
     assertCurrent();
