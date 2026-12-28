@@ -240,14 +240,24 @@ export async function collectPluginsTrustFindings(params: {
   env?: NodeJS.ProcessEnv;
 }): Promise<SecurityAuditFinding[]> {
   const findings: SecurityAuditFinding[] = [];
-  const { roots, pluginInstalls, extensionsDir, extensionCount, inventoryComplete } =
+  const { roots, pluginInstalls, extensionsDir, extensionCount, inventoryErrors } =
     await listInstalledPluginDirs({
       env: params.env,
       stateDir: params.stateDir,
     });
+  const allow = params.cfg.plugins?.allow;
+  const allowConfigured = Array.isArray(allow) && allow.length > 0;
+  if (allowConfigured && inventoryErrors.size > 0) {
+    findings.push({
+      checkId: "plugins.allow_inventory_incomplete",
+      severity: "warn",
+      title: "Plugin allowlist check is incomplete",
+      detail: `Could not verify plugins.allow against installed plugins. Could not read: ${[...inventoryErrors].join(", ")}.`,
+      remediation:
+        "Check directory permissions and recorded install paths, then rerun openclaw security audit.",
+    });
+  }
   if (roots.size > 0) {
-    const allow = params.cfg.plugins?.allow;
-    const allowConfigured = Array.isArray(allow) && allow.length > 0;
     const pluginIndex = loadPluginRegistrySnapshot({
       env: params.env,
       workspaceDir: params.workspaceDir,
@@ -276,7 +286,7 @@ export async function collectPluginsTrustFindings(params: {
       if (roots.has(root)) {
         const ids = idsByRoot.get(root) ?? [];
         indexedExtensions.set(plugin.pluginId, plugin);
-        runtimeRootById.set(plugin.pluginId.toLowerCase(), root);
+        runtimeRootById.set(normalizePluginId(plugin.pluginId).toLowerCase(), root);
         ids.push(plugin.pluginId);
         idsByRoot.set(root, ids);
       }
@@ -292,7 +302,7 @@ export async function collectPluginsTrustFindings(params: {
         continue;
       }
       for (const id of runtimeIds ?? [entry.id]) {
-        const selectedRoot = runtimeRootById.get(id.toLowerCase());
+        const selectedRoot = runtimeRootById.get(normalizePluginId(id).toLowerCase());
         if (selectedRoot && selectedRoot !== root) {
           continue;
         }
@@ -303,7 +313,7 @@ export async function collectPluginsTrustFindings(params: {
       }
     }
 
-    if (allowConfigured && inventoryComplete) {
+    if (allowConfigured && inventoryErrors.size === 0) {
       const installedPluginIds = new Set(Array.from(toolCandidates, (id) => id.toLowerCase()));
       const indexedPluginIds = new Set(
         pluginIndex.plugins.map((plugin) => plugin.pluginId.toLowerCase()),

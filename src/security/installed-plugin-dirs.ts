@@ -24,11 +24,11 @@ export async function listInstalledPluginDirs(params: {
   onReadError?: (error: unknown, source: "extensions" | "record") => void;
 }) {
   const extensionsDir = path.join(params.stateDir, "extensions");
-  let inventoryComplete = true;
+  const inventoryErrors = new Set<string>();
   const entries = await fs.readdir(extensionsDir, { withFileTypes: true }).catch((err: unknown) => {
     const code = (err as NodeJS.ErrnoException | null)?.code;
     if (code !== "ENOENT" && code !== "ENOTDIR") {
-      inventoryComplete = false;
+      inventoryErrors.add(`extensions directory (${code ?? "read error"})`);
       params.onReadError?.(err, "extensions");
     }
     return [];
@@ -51,7 +51,7 @@ export async function listInstalledPluginDirs(params: {
     } catch (error) {
       const code = (error as NodeJS.ErrnoException).code;
       if (code !== "ENOENT" && code !== "ENOTDIR") {
-        inventoryComplete = false;
+        inventoryErrors.add(`recorded plugin directory (${code ?? "read error"})`);
         params.onReadError?.(error, "record");
       }
     }
@@ -75,5 +75,5 @@ export async function listInstalledPluginDirs(params: {
       directoryName: entry.name,
     });
   }
-  return { roots, pluginInstalls, extensionsDir, extensionCount, inventoryComplete };
+  return { roots, pluginInstalls, extensionsDir, extensionCount, inventoryErrors };
 }

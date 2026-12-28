@@ -330,6 +330,67 @@ describe("security audit install metadata findings", () => {
     },
   );
 
+  it("keeps a copied legacy basename from borrowing the selected linked tools", async () => {
+    const stateDir = await makeTmpDir("linked-alias");
+    await fs.mkdir(path.join(stateDir, "extensions", "previous-demo"), { recursive: true });
+    mockPackage.linkedRoot = await fs.realpath(await makeTmpDir("linked-winner"));
+    await writePluginIndexInstallRecords(stateDir, {
+      "some-plugin": { source: "path", sourcePath: mockPackage.linkedRoot },
+    });
+    const trust = await runInstallMetadataAudit({}, stateDir);
+    expect(
+      trust.filter((item) => item.checkId.endsWith("tools_reachable_permissive_policy")),
+    ).toEqual([
+      expect.objectContaining({
+        checkId: "plugins.recorded_tools_reachable_permissive_policy",
+        detail: expect.stringContaining("Enabled extension plugins: some-plugin."),
+      }),
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "explains incomplete allowlist checks in the plain audit and resumes them after recovery",
+    async () => {
+      const stateDir = await makeTmpDir("partial");
+      await fs.mkdir(path.join(stateDir, "extensions", "copy"), { recursive: true });
+      const parent = await makeTmpDir("private");
+      const root = path.join(parent, "blocked");
+      await fs.mkdir(root);
+      await writePluginIndexInstallRecords(stateDir, {
+        blocked: { source: "path", installPath: root },
+      });
+      const audit = () =>
+        runSecurityAuditCore({
+          stateDir,
+          env: { OPENCLAW_STATE_DIR: stateDir, OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" },
+          config: { plugins: { allow: ["copy", "stale-id"] } },
+          sourceConfig: {},
+          plugins: [],
+        });
+      await fs.chmod(parent, 0);
+      try {
+        const { findings } = await audit();
+        expect(findings.map((item) => item.checkId)).not.toContain("plugins.allow_phantom_entries");
+        expect(requireInstallFinding(findings, "plugins.allow_inventory_incomplete")).toMatchObject(
+          {
+            severity: "warn",
+            detail: expect.stringContaining("EACCES"),
+            remediation: expect.stringContaining("openclaw security audit"),
+          },
+        );
+      } finally {
+        await fs.chmod(parent, 0o700);
+      }
+      const { findings } = await audit();
+      expect(findings.map((item) => item.checkId)).not.toContain(
+        "plugins.allow_inventory_incomplete",
+      );
+      expect(requireInstallFinding(findings, "plugins.allow_phantom_entries").detail).toContain(
+        "stale-id",
+      );
+    },
+  );
+
   it("reports the configured copied scan path through a symlinked extensions root", async () => {
     const stateDir = await makeTmpDir("symlinked");
     const extensions = path.join(stateDir, "extensions");
