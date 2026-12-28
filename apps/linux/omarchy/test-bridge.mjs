@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import {
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -129,6 +131,7 @@ async function until(check, ms, what) {
 class Bridge {
   constructor(t, scenario) {
     this.folder = mkdtempSync(join(tmpdir(), "openclaw-omarchy-"));
+    this.workspace = this.path("workspace");
     t.after(async () => {
       try {
         await this.stop();
@@ -136,6 +139,7 @@ class Bridge {
         rmSync(this.folder, { recursive: true, force: true });
       }
     });
+    mkdirSync(this.workspace);
     this.env = {
       HOME: this.folder,
       XDG_CONFIG_HOME: this.path("config"),
@@ -177,7 +181,7 @@ class Bridge {
   spawn(program, args, expectedExit = 0) {
     this.expectedExit = expectedExit;
     this.diagnostics = "";
-    this.child = spawn(program, args, { env: this.env, detached: true });
+    this.child = spawn(program, args, { cwd: this.workspace, env: this.env, detached: true });
     this.exit = new Promise((resolve) => {
       this.child.once("error", (error) => {
         this.diagnostics += error.message;
@@ -240,17 +244,28 @@ class Bridge {
     );
   }
   async stop() {
-    if (!this.child) return;
     try {
-      await this.close(5000);
+      if (this.child) await this.close(5000);
     } catch (error) {
-      // Only the session created by this active child belongs to this test.
-      if (this.child.exitCode === null && this.child.signalCode === null && this.child.pid) {
-        process.kill(-this.child.pid, "SIGKILL");
+      const launcher = this.child;
+      if (launcher.pid && launcher.exitCode === null && launcher.signalCode === null) {
+        process.kill(-launcher.pid, "SIGKILL");
         await bounded(this.exit, 5000, "fixture teardown");
       }
       throw error;
+    } finally {
+      await this.releaseSlowCli();
     }
+  }
+  async releaseSlowCli() {
+    const marker = this.path("snapshot-entered");
+    if (!existsSync(marker)) return;
+    const pid = Number(readFileSync(marker, "utf8"));
+    assert(Number.isSafeInteger(pid) && pid > 0);
+    // The fixture can outlive its launcher on a failing EOF test. Removing its
+    // private marker releases it without signaling a numeric PID after exit.
+    rmSync(marker);
+    await until(() => !existsSync("/proc/" + pid), 3000, "the released fixture CLI to exit");
   }
 }
 function globalSessions(snapshot) {
@@ -302,10 +317,15 @@ test("CLI session IDs preserve explicit, inferred and ownerless keys", async (t)
 test("CLI prompt preserves literal text and the new session destination", async (t) => {
   const b = new Bridge(t);
   await b.start();
-  const message = 'Explain the literal $( ) and `quoted`\n"example" 🦞';
+  const note = "Release notes $5.md";
+  const contents = "Original working copy\n";
+  writeFileSync(join(b.workspace, note), contents);
+  const message = `Please read "${note}".\nKeep the author's wording and the café entry.`;
   assert.equal((await b.prompt({ message })).ok, true);
   const { params } = b.calls()[0];
   assert.equal(params.message, message);
+  assert.deepEqual(readdirSync(b.workspace), [note]);
+  assert.equal(readFileSync(join(b.workspace, note), "utf8"), contents);
   assert.equal(params.sessionKey, "agent:builder:review");
   assert.equal(params.deliver, false);
   assert(params.idempotencyKey);
@@ -409,6 +429,29 @@ test("stdin EOF stops a worker with a CLI snapshot in flight", async (t) => {
   assert.equal(existsSync("/proc/" + pid), false, "the worker must reap its in-flight CLI");
   assert.deepEqual(b.calls("cli", "chat.send"), []);
   assert.deepEqual(b.calls("cli", "sessions.create"), []);
+});
+test("teardown releases a slow fixture CLI after the launcher has exited", async (t) => {
+  const b = new Bridge(t);
+  b.env.FIXTURE_SLOW = "1";
+  b.spawn("/bin/sh", [
+    "-c",
+    '"$@" </dev/null >/dev/null 2>&1 &',
+    "fixture-launcher",
+    b.path("openclaw"),
+    "gateway",
+    "call",
+    "agents.list",
+    "--expect-url",
+    "ws://127.0.0.1:18789",
+    "--params",
+    "{}",
+  ]);
+  await b.close(2000);
+  await until(() => existsSync(b.path("snapshot-entered")), 3000, "the fixture CLI to enter");
+  const pid = Number(readFileSync(b.path("snapshot-entered"), "utf8"));
+  assert(existsSync("/proc/" + pid), "the private fixture CLI outlived the launcher");
+  await b.stop();
+  assert.equal(existsSync("/proc/" + pid), false);
 });
 test("invalid prompts never reach the gateway", async (t) => {
   const b = new Bridge(t);
@@ -527,10 +570,20 @@ test("one desktop peer owns its private bus name until the selected worker exits
   await b.close(9000);
 });
 test("a missing bus refuses to start a worker and a missing worker returns failure", async (t) => {
+  const control = new Bridge(t);
+  control.spawn("dbus-run-session", [
+    "--",
+    peer,
+    "desktop",
+    control.path("omarchy-launch-terminal"),
+  ]);
+  await control.close(3000);
+  assert.equal(control.calls("terminal", "launch").length, 1);
   const noBus = new Bridge(t);
   noBus.env.DBUS_SESSION_BUS_ADDRESS = "unix:path=" + noBus.path("absent-socket");
-  noBus.spawn(peer, ["desktop", "/bin/true"], 1);
+  noBus.spawn(peer, ["desktop", noBus.path("omarchy-launch-terminal")], 1);
   await noBus.close(3000);
+  assert.deepEqual(noBus.calls("terminal"), []);
   const noWorker = new Bridge(t);
   noWorker.spawn("dbus-run-session", ["--", peer, "desktop", noWorker.path("absent-worker")], 1);
   await noWorker.close(3000);

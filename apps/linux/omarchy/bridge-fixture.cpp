@@ -91,7 +91,10 @@ int cli(const QStringList &args) {
             const auto pid = QByteArray::number(QCoreApplication::applicationPid());
             if (!entered.open(QIODevice::WriteOnly) || entered.write(pid) != pid.size() || !entered.commit())
                 return 1;
-            QThread::sleep(5);
+            QElapsedTimer slow;
+            slow.start();
+            while (slow.elapsed() < 5000 && QFileInfo::exists(entered.fileName()))
+                QThread::msleep(20);
         }
         if (qEnvironmentVariableIsSet("FIXTURE_FAIL") && (method == "chat.send" || method == "sessions.create")) {
             std::fputs("private connection detail must not reach UI\n", stderr);
@@ -123,7 +126,6 @@ class Desktop : public QObject, protected QDBusContext {
         if (method == "ClaimPresenter" || method == "Activate") {
             if (method == "ClaimPresenter") {
                 if (++claims > 1 && qEnvironmentVariableIsSet("FIXTURE_DELAY_CLAIM")) {
-                    // Keep this call pending while the independent snapshot and final EOF complete.
                     setDelayedReply(true);
                     record("pending-claim", call.service(), timestamp());
                 }
@@ -175,7 +177,6 @@ int launch(QCoreApplication &app, const QString &mode, const QString &workerPath
         if (!bus.registerService("ai.openclaw.linux.SingleInstance")) return 1;
     } else if (mode != "cli") return 1;
 
-    // The peer and its connection stay alive until the selected child has been reaped.
     QProcess worker;
     worker.setInputChannelMode(QProcess::ForwardedInputChannel);
     worker.setProcessChannelMode(QProcess::ForwardedChannels);
