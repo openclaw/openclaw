@@ -2256,6 +2256,139 @@ it.each(
   },
 );
 
+it.each([
+  "eager mutation",
+  "delayed mutation",
+  "bound mutation",
+  "empty name",
+  "producer rejection",
+  "restart",
+  "override",
+  "override retained",
+])("implicit tool observation: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const draft: ToolCall = {
+    type: "toolCall",
+    id: "call",
+    name: mode === "empty name" ? "" : "read",
+    arguments: { q: "draft" },
+    async: true,
+  };
+  const final = { ...draft, arguments: { q: "final" } };
+  const partial = makeAssistantMessageFixture({ content: [draft] });
+  const error = mode === "producer rejection";
+  const override = mode.startsWith("override");
+  const message = makeAssistantMessageFixture({
+    stopReason: error ? "error" : mode === "empty name" ? "stop" : "toolUse",
+    content: error || mode === "empty name" ? [] : [final, { type: "text", text: "live" }],
+  });
+  const before = createAssistantMessageEventStream();
+  function emit(source: ReturnType<typeof createAssistantMessageEventStream>) {
+    clock.mockReturnValue(start + 40);
+    if (mode.endsWith("mutation") || mode === "empty name") {
+      source.push(
+        { type: "toolcall_start", contentIndex: 0, partial, buffered: true },
+        { snapshotAt: start + 40 },
+      );
+      draft.arguments.q = "final";
+    } else if (error) {
+      source.push(
+        { type: "toolcall_end", contentIndex: 0, partial, toolCall: draft },
+        { toolAcceptance: { confirmed: false } },
+      );
+    } else {
+      source.push({
+        type: "toolcall_delta",
+        contentIndex: 0,
+        partial,
+        delta: JSON.stringify(draft.arguments),
+      });
+      if (mode === "restart") {
+        clock.mockReturnValue(start + 50);
+        source.push({ type: "start", partial: message });
+        clock.mockReturnValue(start + 60);
+        source.push({
+          type: "toolcall_delta",
+          contentIndex: 0,
+          partial: message,
+          delta: JSON.stringify(final.arguments),
+        });
+      }
+    }
+    if (!error && mode !== "empty name") {
+      clock.mockReturnValue(start + 80);
+      source.push({ type: "text_delta", contentIndex: 1, delta: "live" });
+    }
+    clock.mockReturnValue(start + 100);
+    if (error) {
+      source.push({ type: "error", reason: "error", error: message });
+    } else {
+      const completed =
+        mode === "override"
+          ? makeAssistantMessageFixture({
+              stopReason: "toolUse",
+              content: [draft, { type: "text", text: "live" }],
+            })
+          : message;
+      source.push({
+        type: "done",
+        reason: completed.stopReason === "stop" ? "stop" : "toolUse",
+        message: completed,
+      });
+    }
+    source.end(message);
+  }
+  const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+    async (_model, _context, options) => {
+      const observation = providerRequestObservation.get(options);
+      if (error && observation) {
+        observation.requireToolAdmission = true;
+        observation.allowsToolTiming = () => true;
+      }
+      if (mode === "delayed mutation") {
+        await Promise.resolve();
+      }
+      const source = mode === "bound mutation" ? before : createAssistantMessageEventStream();
+      if (source !== before) {
+        emit(source);
+      }
+      return override
+        ? {
+            result: async () => message,
+            [Symbol.asyncIterator]: () => source[Symbol.asyncIterator](),
+          }
+        : source;
+    },
+    {
+      runId: "tool-observation",
+      provider: openRouterModel.provider,
+      model: openRouterModel.id,
+      api: openRouterModel.api,
+      trace: createDiagnosticTraceContext(),
+      nextCallId: () => "model",
+    },
+  );
+  const stream = await invoke(openRouterModel, { messages: [] });
+  if (mode === "bound mutation") {
+    emit(before);
+  }
+  const seen = [];
+  for await (const event of stream) {
+    if (event.type === "text_delta") {
+      seen.push(event.delta);
+    }
+  }
+  expect(seen).toEqual(error || mode === "empty name" ? [] : ["live"]);
+  expect(await stream.result()).toBe(message);
+  const first = error || mode === "empty name" ? undefined : mode === "restart" ? 60 : 80;
+  expect(await exportedTiming()).toEqual({
+    first,
+    bound: undefined,
+    generation: first === undefined ? undefined : 100 - first,
+  });
+});
+
 it.each(
   ["live", "seed", "end"].flatMap((source) =>
     [

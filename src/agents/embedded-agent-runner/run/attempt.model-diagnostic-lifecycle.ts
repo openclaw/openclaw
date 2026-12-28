@@ -601,6 +601,7 @@ export function createModelLifecycle(params: {
   return {
     eventBase,
     observer,
+    observeCompletion,
     propagatedOptions,
     runInTransportContext<T>(run: () => T): T {
       return withModelTransportContext(transportContext, run);

@@ -1437,7 +1437,22 @@ describe("model diagnostic lifecycle", () => {
         }
         now += 40;
         const reason = through === "length" ? "length" : "toolUse";
-        const message = makeAssistantMessageFixture({ stopReason: reason });
+        const message = makeAssistantMessageFixture({
+          stopReason: reason,
+          content: [
+            { type: "text", text: "live" },
+            ...(reason === "toolUse"
+              ? [
+                  {
+                    type: "toolCall" as const,
+                    id: "call",
+                    name: "read",
+                    arguments: { path: "here" },
+                  },
+                ]
+              : []),
+          ],
+        });
         if (reason === "toolUse") {
           source.push(
             {

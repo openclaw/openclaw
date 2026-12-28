@@ -3,6 +3,7 @@ import type {
   AssistantMessageEvent,
   AssistantMessageEventStreamContract,
   ThinkingContent,
+  ToolCall,
 } from "../types.js";
 
 const thinkingAppends = new WeakMap<
@@ -25,6 +26,47 @@ export function readAssistantThinkingAppend(
 }
 
 const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
+const observedToolStreams = new WeakSet<object>();
+let toolInterest: import("node:async_hooks").AsyncLocalStorage<boolean> | undefined;
+
+export function withToolPreviewInterest<T>(enabled: boolean, run: () => T): T {
+  if (enabled && !toolInterest && typeof process !== "undefined") {
+    const hooks = process.getBuiltinModule?.("node:async_hooks");
+    if (hooks) {
+      toolInterest = new hooks.AsyncLocalStorage<boolean>();
+    }
+  }
+  return toolInterest ? toolInterest.run(enabled, run) : run();
+}
+export function observeStreamToolPreviews(stream: object) {
+  observedToolStreams.add(stream);
+}
+
+function captureToolPreview(event: AssistantMessageEvent): ToolCall | null | undefined {
+  if (
+    event.type !== "toolcall_start" &&
+    event.type !== "toolcall_delta" &&
+    event.type !== "toolcall_end"
+  ) {
+    return undefined;
+  }
+  try {
+    const block =
+      event.type === "toolcall_end" ? event.toolCall : event.partial.content[event.contentIndex];
+    if (block?.type !== "toolCall") {
+      return null;
+    }
+    return {
+      type: "toolCall",
+      id: block.id,
+      name: block.name,
+      partialJson: block.partialJson,
+      arguments: event.type === "toolcall_delta" ? {} : structuredClone(block.arguments),
+    };
+  } catch {
+    return null;
+  }
+}
 type TextProjection = { text: string; end: number };
 type LiveAppend = {
   first: number;
@@ -40,6 +82,7 @@ type LiveAppend = {
 type AssistantEventTiming = {
   first: number;
   last: number;
+  toolPreview?: ToolCall | null;
   firstTextLength?: number;
   singleLiveTail?: boolean;
   trackTextAppends?: boolean;
@@ -441,6 +484,18 @@ export class AssistantMessageEventStream
         });
       }
     }
+    if (
+      !this.done &&
+      (event.type === "toolcall_start" ||
+        event.type === "toolcall_delta" ||
+        event.type === "toolcall_end") &&
+      observedToolStreams.has(this)
+    ) {
+      const observed = assistantEventTimes.get(event);
+      if (observed && !observed.pendingOutput && observed.toolPreview === undefined) {
+        assistantEventTimes.set(event, { ...observed, toolPreview: captureToolPreview(event) });
+      }
+    }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
       if (
@@ -592,6 +647,9 @@ export class AssistantMessageEventStream
         throw new Error("Unexpected event type for final result");
       },
     );
+    if (toolInterest?.getStore()) {
+      observeStreamToolPreviews(this);
+    }
   }
 }
 

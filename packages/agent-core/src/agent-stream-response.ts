@@ -241,7 +241,7 @@ export async function streamAgentResponse(
     return projected.slice(llmMessages.length);
   });
   const executedIds = new Set<string>();
-  let admittedIndexes: Set<number> | undefined;
+  let admittedCalls: Map<number, AgentToolCall> | undefined;
   const pending = (id: string) => !executedIds.has(id);
   const batches: ExecutedToolCallBatch[] = [];
   let executions = Promise.resolve();
@@ -283,7 +283,7 @@ export async function streamAgentResponse(
       }
       calls.push(item);
       if (offset !== undefined) {
-        (admittedIndexes ??= new Set()).add(offset + index);
+        (admittedCalls ??= new Map()).set(offset + index, item);
       }
     }
     if (calls.length === 0) {
@@ -337,7 +337,8 @@ export async function streamAgentResponse(
     providerRequestObservation.trackToolAdmissions(
       streamOptions,
       (index, pendingId) =>
-        admittedIndexes?.has(index) === true || (pendingId !== undefined && pending(pendingId)),
+        admittedCalls?.has(index) === true || (pendingId !== undefined && pending(pendingId)),
+      (index) => admittedCalls?.get(index),
     );
     const stream = streamFunction(config.model, llmContext, streamOptions);
 

@@ -117,14 +117,17 @@ function settlePreview(preview: ToolPreview, tool: ToolCall | undefined) {
 export class ModelToolPreviews {
   private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview; end?: ToolPreview }>;
 
-  observe(event: Record<string, unknown>, index: number) {
-    const partial = event.type === "toolcall_end" ? undefined : event.partial;
+  observe(event: Record<string, unknown>, index: number, captured?: ToolCall | null) {
+    const partial =
+      event.type === "toolcall_end" || captured !== undefined ? undefined : event.partial;
     const block: unknown =
-      event.type === "toolcall_end"
-        ? event.toolCall
-        : isRecord(partial) && Array.isArray(partial.content)
-          ? partial.content[index]
-          : undefined;
+      captured !== undefined
+        ? captured
+        : event.type === "toolcall_end"
+          ? event.toolCall
+          : isRecord(partial) && Array.isArray(partial.content)
+            ? partial.content[index]
+            : undefined;
     if (
       !isNormalizedToolCall(block) ||
       (event.type === "toolcall_start" && !event.buffered && !block.partialJson)
@@ -183,7 +186,26 @@ export class ModelToolPreviews {
     return event.type === "toolcall_start" && !event.buffered ? undefined : preview.decision;
   }
 
-  settle(result?: Record<string, unknown>) {
+  private terminal?: Record<string, unknown>;
+  retain(result: Record<string, unknown>) {
+    this.terminal = result;
+  }
+
+  reset() {
+    for (const pending of this.pendingTools?.values() ?? []) {
+      for (const preview of [pending.seed, pending.live, pending.end]) {
+        if (preview) {
+          setPreviewDecision(preview, false);
+        }
+      }
+    }
+    this.terminal = undefined;
+    this.pendingTools = undefined;
+  }
+
+  settle(admittedToolAt?: (index: number) => ToolCall | undefined) {
+    const result = this.terminal;
+    this.terminal = undefined;
     if (!this.pendingTools) {
       return;
     }
@@ -196,9 +218,10 @@ export class ModelToolPreviews {
             retained.async === true))
           ? retained
           : undefined;
+      const admitted = admittedToolAt?.(index);
       for (const preview of [pending.seed, pending.live, pending.end]) {
-        if (preview) {
-          settlePreview(preview, accepted);
+        if (preview && (result || admitted)) {
+          settlePreview(preview, admitted ?? accepted);
         }
       }
     }

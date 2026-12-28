@@ -55,7 +55,6 @@ type ModelCallObservationState = {
       buffered: boolean;
       snapshotsSeen?: number;
       contentIndex: number;
-      toolEnd: boolean;
     }
   >;
   timeToFirstTokenMs?: number;
@@ -235,7 +234,8 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       state.providerProcessingMs = asNonNegativeFiniteNumber(timing.details.processingMs);
     }
     const stopReason = value.stopReason;
-    state.previews?.settle(value);
+    state.previews?.retain(value);
+    state.retainedTools = undefined;
     if (
       value.role === "assistant" &&
       (stopReason === "stop" || stopReason === "length" || stopReason === "toolUse")
@@ -358,13 +358,17 @@ function observeModelResponse(
     captureByteStats && toolIndex !== undefined && isRecord(value)
       ? typeof timing?.pendingOutput === "object"
         ? timing.pendingOutput
-        : (state.previews ??= new ModelToolPreviews()).observe(value, toolIndex)
+        : (state.previews ??= new ModelToolPreviews()).observe(
+            value,
+            toolIndex,
+            timing?.toolPreview,
+          )
       : undefined;
   const toolSnapshot = decision ? snapshotAt : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
     if (
-      toolSnapshot === undefined &&
+      toolIndex === undefined &&
       snapshotAt !== undefined &&
       (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === snapshotAt)
     ) {
@@ -380,6 +384,9 @@ function observeModelResponse(
   }
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
+    if (state.previews && isRecord(value) && value.type === "start") {
+      state.previews.reset();
+    }
     if (toolIndex !== undefined && isRecord(value)) {
       const observed = state.timeToFirstTokenMs ?? state.timeToFirstTokenUpperBoundMs;
       const arrival = toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt);
@@ -403,7 +410,6 @@ function observeModelResponse(
               value.buffered === true,
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
-            toolEnd: value.type === "toolcall_end",
           });
         }
       }
@@ -608,6 +614,10 @@ export function createModelObserver(params: {
     },
     terminalFields(startedAt: number, completed: boolean) {
       const settled = completed && state.terminalSucceeded;
+      state.previews?.settle(
+        !settled && request.requireToolAdmission ? request.admittedToolAt : undefined,
+      );
+      state.previews = undefined;
       let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs, snapshotsAtFirstLive } = state;
       let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
       const eligible = (index: number | undefined) => {
@@ -628,10 +638,7 @@ export function createModelObserver(params: {
         if (!eligible(candidate.contentIndex)) {
           continue;
         }
-        const confirmed =
-          !settled && request.requireToolAdmission && candidate.toolEnd
-            ? true
-            : acceptance.confirmed;
+        const confirmed = acceptance.confirmed;
         if (confirmed === false || (settled && !confirmed)) {
           continue;
         }

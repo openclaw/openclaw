@@ -2,7 +2,7 @@ import type Anthropic from "@anthropic-ai/sdk";
 import type { ProviderContext, ProviderModel, ProviderStreamOptions } from "./provider-types.js";
 import type { OpenAIReasoningEffort } from "./providers/openai-reasoning-effort.js";
 import type { OpenAICompletionsToolChoice } from "./providers/openai-tool-projection.js";
-import type { StreamOptions } from "./types.js";
+import type { StreamOptions, ToolCall } from "./types.js";
 
 export type CodeModeToolSurfaceObservation = {
   beforeToolIdentities: readonly string[];
@@ -53,6 +53,7 @@ export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
   onDispatch?: (origin: string) => void;
   allowsToolTiming?: ToolAdmission;
+  admittedToolAt?: (index: number) => ToolCall | undefined;
   requireToolAdmission?: boolean;
   retainedTextEndAt?: number;
   toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
@@ -68,15 +69,19 @@ const observationKey = Symbol.for("openclaw.providerRequestObservation");
 const admissionsKey = Symbol.for("openclaw.toolAdmissions");
 type ObservationCarrier = object & {
   [observationKey]?: ProviderRequestObservation;
-  [admissionsKey]?: ToolAdmission;
+  [admissionsKey]?: Pick<ProviderRequestObservation, "allowsToolTiming" | "admittedToolAt">;
 };
 
 export const providerRequestObservation = {
   tracksTextAppends(options: (ObservationCarrier & SnapshotTextCarrier) | undefined): boolean {
     return Boolean(options?.[observationKey] && options[snapshotTextKey]);
   },
-  trackToolAdmissions(options: ObservationCarrier, allowsToolTiming: ToolAdmission): void {
-    options[admissionsKey] = allowsToolTiming;
+  trackToolAdmissions(
+    options: ObservationCarrier,
+    allowsToolTiming: ToolAdmission,
+    admittedToolAt?: ProviderRequestObservation["admittedToolAt"],
+  ): void {
+    options[admissionsKey] = { allowsToolTiming, admittedToolAt };
   },
   get(options: ObservationCarrier | undefined): ProviderRequestObservation | undefined {
     return options?.[observationKey];
@@ -87,7 +92,8 @@ export const providerRequestObservation = {
   ): T {
     if (observation) {
       if (options[admissionsKey]) {
-        observation.allowsToolTiming = options[admissionsKey];
+        observation.allowsToolTiming = options[admissionsKey].allowsToolTiming;
+        observation.admittedToolAt = options[admissionsKey].admittedToolAt;
       }
       options[observationKey] = observation;
     }
