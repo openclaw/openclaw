@@ -551,7 +551,11 @@ async function buildResponsesPayload(
   const sideEffectKind =
     QA_EMPTY_RESPONSE_SIDE_EFFECT_PROMPT_RE.exec(sideEffectPrompt)?.[1]?.toLowerCase();
   const canCallSessionsSpawn = canCallScenarioTool(toolDeclarationBody, "sessions_spawn");
-  const canCallSessionsYield = canCallScenarioTool(toolDeclarationBody, "sessions_yield");
+  // A child can finish before the requester yields. A matching result, including
+  // nothing_pending, must not start another wait for the same work.
+  const hasCompletedYield = completedToolName === "sessions_yield";
+  const canCallSessionsYield =
+    !hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "sessions_yield");
   const canCallMessage = canCallScenarioTool(toolDeclarationBody, "message", true);
   const { slackProgressDirectives, slackProgressInput } = readSlackProgressTurn(input);
   const slackRequester = buildSlackOwnedRequesterEvents(toolDeclarationBody, input, currentPrompt);
@@ -922,10 +926,7 @@ async function buildResponsesPayload(
         message: "Waiting for the QA yield rejection image.",
       });
     }
-    if (
-      completedToolName === "sessions_yield" &&
-      canCallScenarioTool(toolDeclarationBody, "message")
-    ) {
+    if (hasCompletedYield && canCallScenarioTool(toolDeclarationBody, "message")) {
       return buildToolCallEventsWithArgs("message", {
         action: "send",
         message: QA_YIELD_REJECTION_ACK_MARKER,
@@ -1302,7 +1303,7 @@ async function buildResponsesPayload(
     currentPrompt,
     allInputText,
     hasCompletedToolOutput,
-    hasCompletedYield: completedToolName === "sessions_yield",
+    hasCompletedYield,
     providerVariant,
     scenarioState,
   };

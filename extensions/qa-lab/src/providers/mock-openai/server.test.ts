@@ -1419,6 +1419,27 @@ describe("qa mock openai server", () => {
     );
   });
   it.each([
+    { prompt: "Forked subagent context QA check.", spawned: true },
+    { prompt: "Delegate one bounded QA task.", spawned: true },
+    { prompt: "Subagent direct fallback QA check.", spawned: true },
+    { prompt: "Subagent self yield QA worker.", spawned: false },
+  ])("does not repeat a completed yield for $prompt", async ({ prompt, spawned }) => {
+    const server = await startMockServer();
+    const options = { tools: [SESSIONS_YIELD_TOOL], client_metadata: { session_id: "pending" } };
+    const input = userInputs(prompt);
+    if (spawned) {
+      input.push(
+        functionCall("sessions_spawn", {}, "spawn"),
+        toolResult("spawn", '{"status":"accepted"}'),
+      );
+    }
+    const call = findToolCall(await respond(server, input, options), "sessions_yield");
+    const result = toolResult(callIdOf(call, "yield"), '{"status":"nothing_pending"}');
+    expectNoTool(await respond(server, [...input, call, result], options));
+    expectNoTool(await respond(server, [...input, result], options));
+  });
+
+  it.each([
     {
       name: "historical direct-fallback completion",
       instructions:
