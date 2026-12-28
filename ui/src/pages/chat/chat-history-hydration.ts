@@ -583,6 +583,23 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
+    const retireInvalidTarget = (page: ChatHistoryResult | ChatHistoryDeltaResult) => {
+      const nextSessionId = historySessionId(page);
+      if (
+        page.inFlightRun ||
+        (page.sessionInfo && isSessionRunStateActive(page.sessionInfo)) ||
+        (nextSessionId !== state.currentSessionId &&
+          (nextSessionId !== null || !isHistoryCursor(page))) ||
+        (!state.chatDisplayedLeafEntryId &&
+          (page.sessionInfo?.activeLeafEntryId || page.messages?.length)) ||
+        page.pendingInputs?.total ||
+        page.pendingInputs?.queuedCount ||
+        (!isHistoryCursor(page) && page.windowReset)
+      ) {
+        delete requests.sendTarget;
+      }
+    };
+    retireInvalidTarget(response);
     let runResponse = response;
     const initialSessionId = historySessionId(response);
     const heldSession = state.currentSessionId;
@@ -607,12 +624,7 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
-    if (
-      !isHistoryCursor(response) &&
-      !requests.windowReset?.isCurrent() &&
-      heldSession &&
-      fillHeldHistoryGap
-    ) {
+    if (!isHistoryCursor(response) && heldSession && fillHeldHistoryGap) {
       const refill = await fillHeldHistoryGap(
         state,
         client,
@@ -621,11 +633,15 @@ export async function hydrateChatHistory(
         response,
         async () => {
           const newest = await request();
-          return isCurrent() && !isHistoryCursor(newest) ? newest : undefined;
+          if (!isCurrent() || isHistoryCursor(newest)) {
+            return undefined;
+          }
+          retireInvalidTarget(newest);
+          return newest;
         },
         isCurrent,
         read.signal,
-        Boolean(beforeReset),
+        Boolean(beforeReset && !localReset),
       );
       response = refill.response;
       runResponse = refill.runPage;
@@ -636,19 +652,6 @@ export async function hydrateChatHistory(
     }
     const run = runResponse.inFlightRun;
     const nextSessionId = historySessionId(runResponse);
-    if (
-      run ||
-      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
-      (nextSessionId !== state.currentSessionId &&
-        (nextSessionId !== null || !isHistoryCursor(runResponse))) ||
-      (!state.chatDisplayedLeafEntryId &&
-        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
-      runResponse.pendingInputs?.total ||
-      runResponse.pendingInputs?.queuedCount ||
-      (!isHistoryCursor(runResponse) && runResponse.windowReset)
-    ) {
-      delete requests.sendTarget;
-    }
     let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
     if (run) {
       const { prepareHistoryStream } =

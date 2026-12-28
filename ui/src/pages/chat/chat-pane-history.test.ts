@@ -1382,7 +1382,6 @@ it("anchors the first scroll up at the oldest displayed row after a refill", asy
         messages: [...rows(81, 84), late],
         hasMore: true,
         olderCursor: "older:more",
-        nextOffset: 129,
         totalMessages: 209,
         sessionId: "current",
       };
@@ -1402,13 +1401,13 @@ it("anchors the first scroll up at the oldest displayed row after a refill", asy
   state.chatHistoryPagination = {
     hasMore: true,
     olderCursor: "older:held",
-    nextOffset: 24,
     totalMessages: 108,
   };
 
-  await loadChatHistory(state);
+  request.mockResolvedValueOnce({ messages: [], windowReset: true });
+  await pane.loadOlderMessages();
 
-  expect(request.mock.calls[1]?.[1]).toMatchObject({ cursor: "older:tail", limit: 45 });
+  expect(request.mock.calls[2]?.[1]).toMatchObject({ cursor: "older:tail", limit: 45 });
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
     needsBoundary: true,
@@ -1421,13 +1420,13 @@ it("anchors the first scroll up at the oldest displayed row after a refill", asy
 
   await pane.loadOlderMessages();
 
-  expect(request.mock.calls[2]?.[1]).toMatchObject({
+  expect(request.mock.calls[3]?.[1]).toMatchObject({
     messageId: "row-85",
     limit: 1,
     sessionId: "current",
   });
-  expect(request.mock.calls[2]?.[1]).not.toHaveProperty("cursor");
-  expect(request.mock.calls[3]?.[1]).toMatchObject({ cursor: "older:anchor" });
+  expect(request.mock.calls[3]?.[1]).not.toHaveProperty("cursor");
+  expect(request.mock.calls[4]?.[1]).toMatchObject({ cursor: "older:anchor" });
   expect(request.mock.calls.some(([, params]) => params?.cursor === "older:gap")).toBe(false);
   expect(state.chatMessages.map(idOf)).toEqual([
     ...Array.from({ length: 4 }, (_, index) => `row-${81 + index}`),
@@ -1437,7 +1436,6 @@ it("anchors the first scroll up at the oldest displayed row after a refill", asy
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
     olderCursor: "older:more",
-    nextOffset: 129,
     totalMessages: 209,
   });
 });

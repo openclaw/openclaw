@@ -1274,12 +1274,23 @@ it.each([false, true])(
 );
 
 it("keeps the held window through consecutive native cursor resets with anchored pages", async () => {
-  const row = (seq: number) => message("assistant", `row ${seq}`, { id: `row-${seq}`, seq });
+  const row = (seq: number) =>
+    message("assistant", `row ${seq}`, historyPosition(`row-${seq}`, seq));
   const rows = Array.from({ length: 500 }, (_, index) => row(index + 1));
   const state = createState({ messages: [] });
   state.currentSessionId = "session";
   state.chatDisplayedLeafEntryId = "leaf";
-  state.chatMessages = rows.slice(176, 200);
+  const moved = historyPosition("row-200", 200);
+  state.chatMessages = [
+    message("assistant", "row 200", {
+      ...moved,
+      transcriptPosition: {
+        ...moved.transcriptPosition,
+        activity: { afterRawSeq: 176, scopeId: "tool", startOrder: 0 },
+      },
+    }),
+    ...rows.slice(176, 199),
+  ];
   state.chatHistoryPagination = {
     hasMore: true,
     olderCursor: "older:held",
@@ -1287,36 +1298,27 @@ it("keeps the held window through consecutive native cursor resets with anchored
     totalMessages: 200,
   };
   commitCurrentChatHistorySnapshot(state, "delta-0");
-  let tailCount = 0;
-  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
-    const page = params as { cursor?: string };
-    if (page.cursor === "delta-0" || page.cursor === "delta-1") {
-      return { kind: "reset" };
-    }
-    if (page.cursor === "older:tail1" || page.cursor === "older:tail2") {
-      const partial = page.cursor === "older:tail1";
-      return {
-        messages: partial ? rows.slice(176, 320) : rows.slice(40, 420),
-        hasMore: partial,
-        olderCursor: partial ? "older:a1" : undefined,
-        totalMessages: partial ? 400 : 500,
-        sessionInfo: historySession,
-      };
-    }
-    if (page.cursor) {
-      throw new Error(`unexpected cursor ${page.cursor}`);
-    }
-    const totalMessages = ++tailCount === 1 ? 400 : 500;
-    return {
-      messages: rows.slice(totalMessages - 80, totalMessages),
-      hasMore: true,
-      olderCursor: `older:tail${tailCount}`,
-      nextOffset: 80,
-      totalMessages,
-      deltaCursor: `delta-${tailCount}`,
-      sessionInfo: historySession,
-    };
+  const page = (start: number, end: number, totalMessages: number, olderCursor?: string) => ({
+    messages: rows.slice(start, end),
+    hasMore: Boolean(olderCursor),
+    olderCursor,
+    totalMessages,
+    sessionInfo: historySession,
   });
+  const tail = (end: number, n: number) => ({
+    ...page(end - 80, end, end, `older:tail${n}`),
+    nextOffset: 80,
+    deltaCursor: `delta-${n}`,
+  });
+  const request = vi
+    .spyOn(state.client!, "request")
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce(tail(400, 1))
+    .mockResolvedValueOnce(page(190, 320, 400, "older:partial"))
+    .mockResolvedValueOnce(page(176, 190, 400, "older:a1"))
+    .mockResolvedValueOnce({ kind: "reset" })
+    .mockResolvedValueOnce(tail(500, 2))
+    .mockResolvedValueOnce(page(40, 420, 500));
   await loadChatHistory(state);
   expect(state.chatMessages).toEqual(rows.slice(176, 400));
   expect(state.chatHistoryPagination).toEqual({
@@ -1328,7 +1330,7 @@ it("keeps the held window through consecutive native cursor resets with anchored
   await loadChatHistory(state);
   expect(
     request.mock.calls.map(([, params]) => (params as { cursor?: string }).cursor).filter(Boolean),
-  ).toEqual(["delta-0", "older:tail1", "delta-1", "older:tail2"]);
+  ).toEqual(["delta-0", "older:tail1", "older:partial", "delta-1", "older:tail2"]);
   expect(state.chatMessages).toEqual(rows.slice(176, 500));
   expect(state.chatHistoryPagination).toEqual({
     hasMore: true,
@@ -1339,19 +1341,14 @@ it("keeps the held window through consecutive native cursor resets with anchored
 });
 
 it("does not retain a rewind-removed reply across a leaf change with only an imported overlap", async () => {
-  const removed = message("assistant", "Removed branch reply", historyPosition("removed", 4));
+  const removed = message("assistant", "Removed branch reply", historyPosition("removed", 2));
   const imported = message("assistant", "Shared import", {
     id: "shared-import",
     importedFrom: "claude-cli",
     cliSessionId: "cli-session",
     externalId: "shared-import",
   });
-  const newer = message("assistant", "Newer import", {
-    id: "newer-import",
-    importedFrom: "claude-cli",
-    cliSessionId: "cli-session",
-    externalId: "newer-import",
-  });
+  const newer = historyMessage("assistant", "new", 3, "Replacement reply");
   const state = createState({ messages: [] });
   state.currentSessionId = "session";
   state.chatDisplayedLeafEntryId = "leaf-old";

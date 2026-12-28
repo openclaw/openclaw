@@ -22,6 +22,7 @@ import { isSessionRunStateActive } from "../../lib/session-run-state.ts";
 import { isCompletedAssistantReply } from "./chat-assistant-reply.ts";
 import { retainPersistedStreamPrefix } from "./chat-history-live-stream.ts";
 import {
+  chatHistoryTrimOrder,
   nativeHistoryMessagePosition,
   trimmedChatHistoryPagination,
   type ChatHistoryPagination,
@@ -166,7 +167,7 @@ export function prepareHeldHistory(
   } = options;
   const previousSessionId = state.currentSessionId ?? null;
   const retainsTranscriptIdentity =
-    !chatHistoryRequests(state).windowReset?.isCurrent() &&
+    (refilled || !chatHistoryRequests(state).windowReset?.isCurrent()) &&
     res.windowReset !== true &&
     (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId);
   const tail =
@@ -390,20 +391,26 @@ function retainedRawHistoryStart(pagination: ChatHistoryPagination): number | nu
   return asSafeIntegerInRange(start, { min: 1 }) ?? null;
 }
 
-/** Where a refill returned the oldest held row, or -1 when it does not reach it. */
 function heldHistoryStart(messages: unknown[], heldMessages: unknown[]): number {
-  const oldest = heldMessages.map(nativeHistoryMessageSourceIdentity).find(Boolean);
-  return oldest
-    ? messages.findIndex((message) => nativeHistoryMessageSourceIdentity(message) === oldest)
-    : -1;
+  const order = chatHistoryTrimOrder(heldMessages);
+  for (let i = 0; i < heldMessages.length; i++) {
+    const oldest = nativeHistoryMessageSourceIdentity(heldMessages[order?.[i] ?? i]);
+    if (oldest) {
+      return messages.findIndex(
+        (message) => nativeHistoryMessageSourceIdentity(message) === oldest,
+      );
+    }
+  }
+  return -1;
 }
 
 function findHistoryTailEdge(messages: unknown[], previousMessages: unknown[], sameLeaf: boolean) {
   const edge = oldestPositionedHistoryMessage(messages);
   const previousEdge = oldestPositionedHistoryMessage(previousMessages);
-  const firstImport = isImportedHistoryMessage(messages[0])
-    ? nativeHistoryMessageSourceIdentity(messages[0])
-    : null;
+  const firstImport =
+    sameLeaf && isImportedHistoryMessage(messages[0])
+      ? nativeHistoryMessageSourceIdentity(messages[0])
+      : null;
   const first = firstImport
     ? previousMessages.findIndex(
         (message) => nativeHistoryMessageSourceIdentity(message) === firstImport,
@@ -501,8 +508,10 @@ function reconcileHistoryTail(options: {
     const start = options.previousPagination.hasMore
       ? heldHistoryStart(messages, previousMessages)
       : 0;
+    const order = options.previousPagination.hasMore ? chatHistoryTrimOrder(messages) : undefined;
+    const cut = order ? order.indexOf(start) : start;
     const pagination =
-      start > 0 ? trimmedChatHistoryPagination(options.nextPagination) : options.nextPagination;
+      cut > 0 ? trimmedChatHistoryPagination(options.nextPagination) : options.nextPagination;
     if (!pagination.hasMore || start < 0) {
       return reconciled;
     }
@@ -514,14 +523,15 @@ function reconcileHistoryTail(options: {
       first && !first.isImported && !options.nextMessages.some(isImportedHistoryMessage)
         ? first.sequence
         : null;
-    const retained = messages.slice(start);
+    const excluded = order && cut > 0 ? new Set(order.subarray(0, cut)) : undefined;
+    const retained = excluded ? messages.filter((_, i) => !excluded.has(i)) : messages.slice(cut);
     const depth = options.nextPagination.hasMore ? options.nextPagination.nextOffset : total;
     const nextOffset =
       total !== undefined && nativeStart !== null && nativeStart <= total
         ? total - nativeStart + 1
         : depth === undefined
           ? retained.length
-          : depth - start;
+          : depth - cut;
     return { messages: retained, pagination: { ...pagination, nextOffset } };
   }
   if (!options.nextPagination.hasMore) {
