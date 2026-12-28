@@ -26,6 +26,10 @@ directory and prints the location. The plugin directory must allow executable
 files. If its filesystem is mounted with `noexec`, the installer stops before
 changing an existing installation.
 
+If the shell loses its reply while enabling the plugin, the installer checks
+the registry. If the registry is also unreachable, the worker stays installed.
+Check `omarchy plugin list --json` when the shell responds again.
+
 Other user plugins, including earlier private OpenClaw widgets, are left alone.
 If you previously installed one, disable its separate bar entry yourself to
 avoid showing both widgets.

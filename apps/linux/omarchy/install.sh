@@ -157,4 +157,23 @@ if $fresh; then
   fi
 fi
 # Enabling can change placement. Finish every fallible file operation first.
-omarchy plugin enable "$plugin_id"
+if ! omarchy plugin enable "$plugin_id"; then
+  # A lost IPC reply can follow a committed placement. Roll back only when
+  # the registry confirms the plugin is disabled, and never repeat the write.
+  state=$(omarchy plugin list --json | jq -er --arg id "$plugin_id" '
+    map(select(.id == $id) | .enabled) |
+    if . == [true] then "enabled" elif . == [false] then "disabled" else "unknown" end
+  ') || state=unknown
+  if [[ $state == disabled ]]; then
+    echo "Omarchy reports $plugin_id is disabled. Restoring the previous installation." >&2
+    exit 1
+  fi
+  installed=()
+  created=false
+  if [[ $state == enabled ]]; then
+    echo "Omarchy confirms $plugin_id is enabled."
+  else
+    echo "Installed $plugin_id, but enablement is unknown. Check 'omarchy plugin list --json' when the shell is responding. If disabled, run 'omarchy plugin enable $plugin_id'." >&2
+    exit 1
+  fi
+fi

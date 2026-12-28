@@ -21,18 +21,21 @@ case "$1 $2" in
     if test -e "$HOME/reject-live" && test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")"; then exit 5; fi
     if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi ;;
   'plugin list')
+    if test -s "$HOME/enable-called" && test -e "$HOME/reject-readback"; then exit 1; fi
     n=$(cat "$HOME/discovery-count")
     n=$((n+1))
     echo "$n" > "$HOME/discovery-count"
-    if test "$n" -lt 3 || test -e "$HOME/never-discover"; then echo '[]'; else echo '[{"id":"openclaw.desktop"}]'; fi ;;
+    if test "$n" -lt 3 || test -e "$HOME/never-discover"; then echo '[]';
+    else jq -c '[{id:"openclaw.desktop",enabled:.enabled}]' "$XDG_CONFIG_HOME/omarchy/shell.json"; fi ;;
   'plugin enable')
-    touch "$HOME/enable-called"
+    echo enable >> "$HOME/enable-called"
     test "$(cat "$HOME/discovery-count")" -ge 3 || exit 8
     test "$3" = openclaw.desktop && test ! -e "$HOME/reject-enable" || exit 1
     layout=$XDG_CONFIG_HOME/omarchy/shell.json
     if jq -e '.enabled == false' "$layout" >/dev/null; then
       jq -c '.enabled = true' "$layout" > "$layout.new" && mv -- "$layout.new" "$layout"
-    fi ;;
+    fi
+    test ! -e "$HOME/lose-reply" ;;
   *) exit 6 ;;
 esac
 SH
@@ -112,6 +115,29 @@ test "$(cat "$fixture_home/discovery-count")" = 40
 test ! -e "$fixture_home/enable-called"
 test ! -e "$scratch/undiscovered/omarchy/plugins/openclaw.desktop"
 rm -- "$fixture_home/never-discover"
+for readback in enabled unknown; do
+  attempt_config=$scratch/readback-$readback
+  mkdir -p "$attempt_config/omarchy"
+  printf '%s\n' '{"operatorPlacement":"right","enabled":false}' > "$attempt_config/omarchy/shell.json"
+  : > "$fixture_home/enable-called"
+  echo 0 > "$fixture_home/discovery-count"
+  touch "$fixture_home/lose-reply"
+  if [[ $readback == unknown ]]; then touch "$fixture_home/reject-readback"; fi
+  result=0
+  run_install "$attempt_config" > "$scratch/readback-log" 2>&1 || result=$?
+  if [[ $readback == enabled ]]; then
+    test "$result" = 0
+    grep -q 'Omarchy confirms openclaw.desktop is enabled' "$scratch/readback-log"
+  else
+    test "$result" = 1
+    grep -q "enablement is unknown. Check 'omarchy plugin list --json'" "$scratch/readback-log"
+    rm -- "$fixture_home/reject-readback"
+  fi
+  test "$(wc -l < "$fixture_home/enable-called")" -eq 1
+  jq -e '.operatorPlacement == "right" and .enabled' "$attempt_config/omarchy/shell.json" >/dev/null
+  test -x "$attempt_config/omarchy/plugins/openclaw.desktop/openclaw-panel"
+  rm -- "$fixture_home/lose-reply"
+done
 first_inode=$(stat -c %d:%i "$plugin_dir/openclaw-panel")
 run_install
 test "$(stat -c %d:%i "$plugin_dir/openclaw-panel")" = "$first_inode"
@@ -148,11 +174,14 @@ chmod 755 "$commands/mv"
 for enabled in false true; do
   printf '{"operatorPlacement":"left","enabled":%s}\n' "$enabled" > "$config_dir/shell.json"
   cp -- "$config_dir/shell.json" "$scratch/layout"
-  for step in retirement enable; do
-    touch "$fixture_home/reject-$step"
-    expect_failure "$step"
-    rm -- "$fixture_home/reject-$step"
-  done
+  touch "$fixture_home/reject-retirement"
+  expect_failure retirement
+  rm -- "$fixture_home/reject-retirement"
+  if [[ $enabled == false ]]; then
+    touch "$fixture_home/reject-enable"
+    expect_failure enable
+    rm -- "$fixture_home/reject-enable"
+  fi
 done
 
 # A script-based installation on a noexec mount must survive a refused upgrade.
@@ -178,7 +207,12 @@ fi
 # unrelated files and open handles must refer to the same entries afterwards.
 local_inode=$(stat -c %d:%i "$plugin_dir/local-note")
 touch "$fixture_home/change-during-build"
-run_install
+# A previous placement survives an unacknowledged enable on upgrade too.
+touch "$fixture_home/lose-reply"
+: > "$fixture_home/enable-called"
+run_install > "$scratch/upgrade-result"
+grep -q 'Omarchy confirms openclaw.desktop is enabled' "$scratch/upgrade-result"
+test "$(wc -l < "$fixture_home/enable-called")" -eq 1
 cmp "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
 test ! -e "$plugin_dir/bridge.py"
 test "$(stat -Lc %a "$plugin_dir")" = 700
