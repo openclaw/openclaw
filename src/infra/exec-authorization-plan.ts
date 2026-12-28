@@ -719,6 +719,14 @@ async function planFromExplanation(params: {
   context: PlanningContext;
 }): Promise<ExecAuthorizationPlan> {
   const blockingRisk = hasBlockingRisk(params.explanation);
+  if (params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator")) {
+    return unanalyzablePlan({
+      dialect: "posix-shell",
+      command: params.command,
+      reason: blockingRisk ?? "ambiguous-token-separator",
+      inspection: "incomplete",
+    });
+  }
   const [topLevelStep] = params.explanation.topLevelCommands;
   const canFallBackToExactWrapper =
     params.explanation.topLevelCommands.length === 1 &&
@@ -726,7 +734,6 @@ async function planFromExplanation(params: {
       topLevelStep &&
       shellWrapperRiskForStep(topLevelStep, params.explanation.risks) &&
       !params.explanation.shapes.includes("top-level-special-assignment") &&
-      !params.explanation.risks.some((risk) => risk.kind === "ambiguous-token-separator") &&
       !findUnanalyzableRisk(params.explanation, topLevelStep),
     );
   if (!params.explanation.ok || !topLevelStep || (blockingRisk && !canFallBackToExactWrapper)) {
