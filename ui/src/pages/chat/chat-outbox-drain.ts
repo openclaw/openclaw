@@ -31,7 +31,11 @@ import {
 import { readSessionChangedEvent } from "../../lib/sessions/session-row-reconcile.ts";
 import type { ChatCommandTarget } from "./chat-commands.ts";
 import { captureChatConnectionOwner } from "./chat-connection-owner.ts";
-import { type ChatRefreshSendTarget, getChatHistoryLoadState } from "./chat-history-state.ts";
+import {
+  type ChatRefreshSendTarget,
+  getAcceptedChatHistorySessionId,
+  getChatHistoryLoadState,
+} from "./chat-history-state.ts";
 import { projectedPrompts } from "./chat-history-stream.ts";
 import { chatOutboxOwner } from "./chat-outbox-owner.ts";
 import {
@@ -150,7 +154,7 @@ export function scheduleStoredChatOutboxRetry(
       const saved = onRoute && projectedPrompts.get(getChatHistoryLoadState(owner));
       if (
         saved &&
-        saved.item.sessionId === owner.currentSessionId &&
+        saved.item.sessionId === getAcceptedChatHistorySessionId(owner) &&
         saved.leaf === owner.chatDisplayedLeafEntryId &&
         saved.prompt === owner.chatMessages.at(-1)
       ) {
