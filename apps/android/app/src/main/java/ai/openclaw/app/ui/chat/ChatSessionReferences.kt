@@ -23,7 +23,10 @@ private val markdownPunctuation = Regex("""[!-/:-@\[-`{-~]""")
 
 internal fun sessionReferenceQuery(input: String): String? {
   if (input.trimStart().startsWith("/")) return null
-  return sessionReferenceToken.find(input)?.groupValues?.get(1)
+  val token = sessionReferenceToken.find(input) ?: return null
+  // An odd number of backticks before it: the "#" is inside code.
+  if (input.take(token.range.first).count { it == '`' } % 2 == 1) return null
+  return token.groupValues[1]
 }
 
 /** The `#` text that ends at the cursor; nothing while text is selected or for a `#` put in front of a number. */
