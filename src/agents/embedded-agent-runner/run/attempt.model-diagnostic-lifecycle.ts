@@ -260,15 +260,17 @@ export function createModelLifecycle(params: {
   };
   const trace = freezeDiagnosticTraceContext(createChildDiagnosticTraceContext(params.ctx.trace));
   const observeCompletion =
-    (areDiagnosticsEnabledForProcess() &&
-      (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
-        hasInternalDiagnosticEventInterest("model.call.error", true) ||
-        hasDiagnosticTracePropagationConsumer())) ||
+    areDiagnosticsEnabledForProcess() &&
+    (hasInternalDiagnosticEventInterest("model.call.completed", true) ||
+      hasInternalDiagnosticEventInterest("model.call.error", true) ||
+      hasDiagnosticTracePropagationConsumer());
+  const captureByteStats =
+    observeCompletion ||
     (params.ctx.suppressPluginHooks !== true &&
       getGlobalHookRunner()?.hasHooks("model_call_ended") === true);
   const observer = params.createObserver(
     areDiagnosticsEnabledForProcess() && hasModelCallPromptStatsInterest(),
-    observeCompletion,
+    captureByteStats,
   );
   const eventBase: ModelCallEventBase = {
     ...modelCallHookEventBase({ ...params.ctx, callId }),
@@ -609,7 +611,7 @@ export function createModelLifecycle(params: {
     startedAt,
     observeChunk(chunk: unknown) {
       const output = isModelOutputDelta(chunk);
-      observer.observeResponseChunk(startedAt, chunk, output);
+      observer.observeResponseChunk(startedAt, chunk, output, observeCompletion);
       firstEventObserved = true;
       clearWait();
       if (

@@ -56,6 +56,7 @@ import {
   waitForDiagnosticEventsDrained,
 } from "../src/infra/diagnostic-events.js";
 import { createDiagnosticTraceContext } from "../src/infra/diagnostic-trace-context.js";
+import { createOpenCodeResponsesStreamWrapper } from "../src/llm/providers/stream-wrappers/opencode-responses.js";
 
 const sdk = installRealOtelSdkTestHarness();
 let enabled: boolean;
@@ -4327,6 +4328,8 @@ it.each(
         "none",
         "before",
         "after",
+        "alias",
+        "alias collision",
         "snapshot",
         "error",
         "error text",
@@ -4362,7 +4365,9 @@ it.each(
     const undelivered = order === "error undelivered";
     const failedDelivery = order === "error delivery failed";
     const duplicate = order.endsWith("duplicate");
-    const text = ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
+    const alias = order.startsWith("alias");
+    const text =
+      alias || ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
     const incomplete = order.startsWith("error");
     const failed = incomplete || ending !== "limit";
     const eof = ending === "eof" || ending === "connection loss";
@@ -4550,22 +4555,45 @@ it.each(
       stopReason: "stop",
       errorMessage: undefined,
     });
+    const base: StreamFn = async (_model, _ctx, options) => {
+      if (alias) {
+        const payload = {
+          tools: [
+            { type: "function", name: "web_search" },
+            ...(order === "alias collision"
+              ? [{ type: "function", name: "openclaw_web_search" }]
+              : []),
+          ],
+        };
+        await options?.onPayload?.(payload, _model);
+        tool.name = payload.tools[0]!.name;
+        expect(tool.name).toBe(
+          order === "alias collision" ? "openclaw_web_search_2" : "openclaw_web_search",
+        );
+      }
+
+      if (!undelivered) {
+        source.push({ type: "start", partial: message });
+      }
+      try {
+        const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
+          requestObservation: providerRequestObservation.get(options),
+          asyncToolExecution: true,
+        });
+        finalizeTransportStream({ stream: source, output: message, terminalAt });
+      } catch (error) {
+        failTransportStream({ stream: source, output: message, error });
+      }
+      return source;
+    };
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-      async (_model, _ctx, options) => {
-        if (!undelivered) {
-          source.push({ type: "start", partial: message });
-        }
-        try {
-          const { terminalAt } = await processResponsesStream(wire(), message, source, model, {
-            requestObservation: providerRequestObservation.get(options),
-            asyncToolExecution: true,
-          });
-          finalizeTransportStream({ stream: source, output: message, terminalAt });
-        } catch (error) {
-          failTransportStream({ stream: source, output: message, error });
-        }
-        return source;
-      },
+      alias
+        ? createOpenCodeResponsesStreamWrapper({
+            provider: "opencode",
+            modelId: model.id,
+            streamFn: base,
+          })
+        : base,
       {
         runId: "limit",
         provider: model.provider,
@@ -4599,6 +4627,9 @@ it.each(
       [],
       async (fragment, calls) => {
         expect(committed).toContain(fragment);
+        if (alias) {
+          expect(calls.map((call) => call.name)).toEqual(["web_search"]);
+        }
         admitted.push(...calls.map((call) => call.id));
         return { messages: [], terminalToolCallIds: [], steeringMessages: [], terminate: false };
       },
@@ -4665,8 +4696,11 @@ it.each(
       ...(mixed ? [{ type: "toolCall", id: "sibling|sibling", arguments: { q: "ready" } }] : []),
     ]);
     expect(delivered[0]?.async === true).toBe(asyncTool);
+    if (alias) {
+      expect(delivered[0]?.name).toBe("web_search");
+    }
     expect(result.content).toMatchObject([
-      ...delivered,
+      ...(alias ? delivered.map((call) => ({ ...call, name: tool.name })) : delivered),
       ...(text ? [{ type: "text", text: "visible" }] : []),
       ...(incomplete ? [{ type: "toolCall", id: "cut|cut" }] : []),
     ]);

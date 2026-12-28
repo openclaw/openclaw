@@ -292,6 +292,7 @@ export function copyAssistantEventTimes(
   source: object,
   target: Record<string, unknown>,
   replayed = false,
+  restoreTool?: (tool: ToolCall) => void,
 ): void {
   const buffered = replayed && typeof target.delta === "string";
   if (
@@ -306,7 +307,13 @@ export function copyAssistantEventTimes(
   }
   const times = assistantEventTimes.get(source);
   if (times) {
-    assistantEventTimes.set(target, buffered ? replayTiming(times) : times);
+    if (restoreTool && times.toolPreview && !buffered) {
+      const toolPreview = { ...times.toolPreview };
+      restoreTool(toolPreview);
+      assistantEventTimes.set(target, { ...times, toolPreview });
+    } else {
+      assistantEventTimes.set(target, buffered ? replayTiming(times) : times);
+    }
   }
 }
 

@@ -64,6 +64,9 @@ function restoreStreamNames(
   fromWire: ReadonlyMap<string, string>,
 ): Awaited<ReturnType<StreamFn>> {
   const mapName = (name: string) => fromWire.get(name) ?? name;
+  const restoreTool = (tool: { name: string }) => {
+    tool.name = mapName(tool.name);
+  };
   const result = stream.result.bind(stream);
   stream.result = async () => mapAssistantNames(await result(), mapName);
   const iterate = stream[Symbol.asyncIterator].bind(stream);
@@ -86,7 +89,7 @@ function restoreStreamNames(
         yield event;
         continue;
       }
-      copyAssistantEventTimes(event, restored);
+      copyAssistantEventTimes(event, restored, false, restoreTool);
       yield restored;
     }
   };

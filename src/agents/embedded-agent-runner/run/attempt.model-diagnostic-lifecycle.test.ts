@@ -2060,6 +2060,67 @@ describe("model diagnostic lifecycle", () => {
     },
   );
 
+  it.each([false, true])(
+    "counts hook bytes without reading tool previews (diagnostics enabled: %s)",
+    async (enabled) => {
+      resetDiagnosticEventsForTest();
+      setDiagnosticsEnabledForProcess(enabled);
+      const { ended } = hooks();
+      const read = vi.fn(() => "ready");
+      const partial = makeAssistantMessageFixture({
+        content: [
+          {
+            type: "toolCall",
+            id: "call",
+            name: "read",
+            arguments: {
+              get q() {
+                return read();
+              },
+            },
+          },
+        ],
+      });
+      const inspect = vi.fn(() => partial.content);
+      const preview = {
+        ...partial,
+        get content() {
+          return inspect();
+        },
+      };
+      const result = makeAssistantMessageFixture({ stopReason: "stop", content: [] });
+      const terminal = { type: "done" as const, reason: "stop" as const, message: result };
+      const opening = { type: "toolcall_start" as const, contentIndex: 0 };
+      const payload = { request: "test" };
+      const delta = '{"q":"ready"}';
+      const stream = await wrap(async (model, _context, options) => {
+        await options?.onPayload?.(payload, model);
+        const source = createAssistantMessageEventStream();
+        source.push({ ...opening, partial: preview, buffered: true });
+        source.push({ type: "toolcall_delta", contentIndex: 0, delta, partial: preview });
+        source.push(terminal);
+        source.end(result);
+        return source;
+      })(responsesModel(), { messages: [] });
+      await drain(stream);
+      expect(await stream.result()).toBe(result);
+      await waitForDiagnosticEventsDrained();
+      expect(ended).toHaveBeenCalledOnce();
+      expect(ended.mock.calls[0]?.[0]).toMatchObject({
+        requestPayloadBytes: Buffer.byteLength(JSON.stringify(payload)),
+        responseStreamBytes:
+          Buffer.byteLength(JSON.stringify(opening)) +
+          Buffer.byteLength(delta) +
+          Buffer.byteLength(JSON.stringify(terminal)),
+        timeToFirstByteMs: expect.any(Number),
+      });
+      expect({
+        previewReads: inspect.mock.calls.length,
+        argumentReads: read.mock.calls.length,
+      }).toEqual({ previewReads: 0, argumentReads: 0 });
+    },
+  );
+
   it.each(["hook", "trace"] as const)(
     "preserves byte statistics for a %s consumer without diagnostic listeners",
     async (consumer) => {

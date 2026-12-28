@@ -340,6 +340,7 @@ function observeModelResponse(
   value: unknown,
   kind: "chunk" | "result",
   captureByteStats: boolean,
+  observeTiming = false,
 ): number {
   const now = Date.now();
   const timing = kind === "chunk" && isRecord(value) ? getAssistantEventTimes(value) : undefined;
@@ -358,7 +359,7 @@ function observeModelResponse(
       ? timing.snapshotAt
       : undefined;
   const decision =
-    captureByteStats && toolIndex !== undefined && isRecord(value)
+    observeTiming && toolIndex !== undefined && isRecord(value)
       ? typeof timing?.pendingOutput === "object"
         ? timing.pendingOutput
         : (state.previews ??= new ModelToolPreviews()).observe(
@@ -550,7 +551,12 @@ export function createModelObserver(params: {
         state.requestPayloadBytes = bytes;
       }
     },
-    observeResponseChunk(startedAt: number, chunk: unknown, output: boolean) {
+    observeResponseChunk(
+      startedAt: number,
+      chunk: unknown,
+      output: boolean,
+      observeTiming: boolean,
+    ) {
       const timing = isRecord(chunk) ? getAssistantEventTimes(chunk) : undefined;
       const elapsed = observeModelResponse(
         state,
@@ -558,6 +564,7 @@ export function createModelObserver(params: {
         chunk,
         "chunk",
         params.captureByteStats,
+        observeTiming,
       );
       if (
         !output ||
