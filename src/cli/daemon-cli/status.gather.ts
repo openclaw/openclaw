@@ -477,6 +477,7 @@ async function gatherDaemonStatusImpl(
               service,
               port: daemonPort,
               env: serviceEnv,
+              timeoutMs: opts.rpc.timeout === undefined ? undefined : timeoutMs,
               probeHosts: resolveGatewayRequiredListenHosts(gateway.bindHost),
             }),
           )

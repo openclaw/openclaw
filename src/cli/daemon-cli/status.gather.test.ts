@@ -1506,9 +1506,9 @@ describe("gatherDaemonStatus", () => {
       staleGatewayPids: [9000],
     });
 
-    const status = await gatherStatus();
+    const status = await gatherStatus({ rpc: { timeout: "750" } });
 
-    expect((callArg(inspectGatewayRestart) as { port?: number }).port).toBe(19001);
+    expect(callArg(inspectGatewayRestart)).toMatchObject({ port: 19001, timeoutMs: 750 });
     expect(status.health).toEqual({
       healthy: false,
       staleGatewayPids: [9000],
