@@ -118,9 +118,15 @@ export const STATE_RUNTIME_SCHEMA_COMPATIBILITY: SqliteSchemaCompatibility = {
   excludedIndexes: LAZY_ADDITIVE_STATE_INDEXES,
 };
 
-export function findMissingLazyStateStartupColumn(readTable: SqliteTableContractReader) {
+export function findMissingLazyStateStartupColumn(
+  readTable: SqliteTableContractReader,
+  addedByCaller: readonly { tableName: string; columnName: string }[] = [],
+) {
   for (const { tableName, columnName } of CLAW_STARTUP_ADDITIVE_STATE_COLUMN_DEFINITIONS) {
-    if (!STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedTables?.includes(tableName)) {
+    if (
+      !STATE_RUNTIME_SCHEMA_COMPATIBILITY.excludedTables?.includes(tableName) ||
+      addedByCaller.some((own) => own.tableName === tableName && own.columnName === columnName)
+    ) {
       continue;
     }
     const table = readTable(tableName);

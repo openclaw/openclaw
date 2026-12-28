@@ -91,6 +91,8 @@ it("upgrades v41 without rewriting approval, repository, or placement rows", asy
           "meeting_transcript_sessions",
           "schema_meta",
           "config_machine_state",
+          // Gains its injection column; no other lazy table may appear.
+          "secret_store_entries",
         ],
         () => openOpenClawStateDatabase(options),
       );

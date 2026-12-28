@@ -525,6 +525,12 @@ export const versionedStateMigrations = [
   stateIndexRetirementMigration,
 ] as const;
 
+// Added without a version change. The bounded path adds these itself: counting them as a gap
+// would replay the whole schema, lazy tables included, on every older store.
+const BOUNDED_MIGRATION_COLUMNS = [
+  { tableName: "secret_store_entries", columnName: "injection", sql: "injection TEXT" },
+];
+
 export function migrateBoundedStateSchema(
   db: DatabaseSync,
   previousVersion: number,
@@ -569,7 +575,10 @@ export function migrateBoundedStateSchema(
     !options.versionMigrationOnly &&
     (tableExists(db, "cron_run_logs") ||
       (!pending.includes(statePublicationDraftMigration) && needsPublicationDraftMigration(db)) ||
-      findMissingLazyStateStartupColumn(createSqliteTableContractReader(db)) !== undefined ||
+      findMissingLazyStateStartupColumn(
+        createSqliteTableContractReader(db),
+        BOUNDED_MIGRATION_COLUMNS,
+      ) !== undefined ||
       collectSqliteSchemaIssues(db, sourceSchema, {
         ...withLegacyTemplateStateCompatibility(STATE_RUNTIME_SCHEMA_COMPATIBILITY),
         allowedMissingColumns: [
@@ -596,6 +605,9 @@ export function migrateBoundedStateSchema(
   for (const migration of pending) {
     migration.migrate(db, previousVersion, options);
     changes.push(migration.applied);
+  }
+  for (const column of BOUNDED_MIGRATION_COLUMNS) {
+    ensureColumn(db, column.tableName, column.sql);
   }
   for (const index of indexes) {
     if (tableExists(db, index.tableName)) {

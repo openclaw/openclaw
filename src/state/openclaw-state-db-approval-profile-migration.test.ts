@@ -60,7 +60,13 @@ it.each(["runtime", "doctor"] as const)(
       using source = new DatabaseSync(pathname);
       const { db } = await assertSqliteMigrationScopePreserved(
         source,
-        [...scope, "worker_session_placements", "meeting_transcript_sessions"],
+        // secret_store_entries gains its injection column; no other lazy table may appear.
+        [
+          ...scope,
+          "worker_session_placements",
+          "meeting_transcript_sessions",
+          "secret_store_entries",
+        ],
         () => {
           if (owner === "doctor") {
             expect(repairOpenClawStateDatabaseSchema(options).warnings).toEqual([]);
@@ -71,6 +77,11 @@ it.each(["runtime", "doctor"] as const)(
       expect(db.prepare("SELECT * FROM operator_approvals").all()).toEqual(
         before.map((row) => Object.assign({}, row, { requested_by_profile_id: null })),
       );
+      expect(
+        db
+          .prepare("SELECT 1 FROM pragma_table_info('secret_store_entries') WHERE name = ?")
+          .all("injection"),
+      ).toHaveLength(1);
       expect(db.prepare("PRAGMA user_version").get()).toEqual({
         user_version: OPENCLAW_STATE_SCHEMA_VERSION,
       });
