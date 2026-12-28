@@ -744,10 +744,10 @@ assert.throws(() => ${create}, error => error === failure);`
       );
     return { path, release, publish };
   };
-  const miss = (role, remaining = []) => {
+  const miss = (role, remaining = [], target = requested) => {
     const result = run(
       role,
-      'if (api.collectAndHoldDependencyCache(cache, entry, anchor)) throw new Error("unexpected hit");',
+      `if (api.collectAndHoldDependencyCache(cache, ${JSON.stringify(target)}, anchor)) throw new Error("unexpected hit");`,
     );
     succeeded(result);
     assert.doesNotMatch(result.stderr, /Warning:/);
@@ -775,6 +775,59 @@ assert.throws(() => ${create}, error => error === failure);`
   };
   return { api, cache, db, requested, kinds, stage, run, miss, collect, interruptDetach };
 }
+
+for (const route of ["standalone", "related", "unrelated"]) {
+  test(
+    `interrupted replay recovers a publication in either filename order on ${route}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      for (const first of [true, false]) {
+        const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+        const stages = [stage("a"), stage("b")].toSorted((a, b) => a.path.localeCompare(b.path));
+        const [publisher, competitor] = first ? stages : stages.reverse();
+        api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+        publisher.release();
+        competitor.release();
+        if (route === "standalone") {
+          collect();
+        } else {
+          miss("caller", [], route === "related" ? requested : join(cache, key(1)));
+        }
+        assert.equal(existsSync(competitor.path), false);
+        assert.equal(existsSync(requested), false);
+        assert.deepEqual(kinds(), []);
+        assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+      }
+    },
+  );
+}
+
+test(
+  "interrupted replay protects live competitors and defers recovery beyond the four-slot limit",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, requested, kinds, stage, collect } = await replayFixture(t);
+    const [publisher, ...competitors] = ["a", "b", "c", "d"]
+      .map((suffix) => stage(suffix))
+      .toSorted((a, b) => a.path.localeCompare(b.path));
+    api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+    const before = identity(requested);
+    publisher.release();
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.ok(competitors.every((item) => existsSync(item.path)));
+    for (const competitor of competitors) {
+      competitor.release();
+    }
+    collect();
+    assert.deepEqual(identity(requested), before);
+    assert.equal(competitors.filter((item) => existsSync(item.path)).length, 2);
+    assert.deepEqual(kinds(), ["install", "install", "install"]);
+    collect();
+    assert.equal(existsSync(requested), false);
+    assert.deepEqual(kinds(), []);
+  },
+);
 
 test(
   "interrupted publication after a completed eviction replays before the stale retirement",

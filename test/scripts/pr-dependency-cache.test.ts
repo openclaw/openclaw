@@ -948,6 +948,7 @@ describePosix("frozen PR dependency identity", () => {
   it.each([
     "frozen installs",
     "interrupted publication",
+    "interrupted replay",
     "interrupted staging",
     "interrupted intent",
     "shared tooling",

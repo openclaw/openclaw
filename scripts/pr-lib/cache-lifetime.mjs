@@ -1492,7 +1492,8 @@ function collectDependencyRetirements(lock, current, retired) {
     const priority = (row) => blocking.get(row.path) ?? (unrecordedStage(row) ? 0 : -1);
     ordered.sort((a, b) => priority(b) - priority(a));
   }
-  for (const row of ordered) {
+  const originalTransitionCount = ordered.length;
+  for (const [index, row] of ordered.entries()) {
     if (budget <= 0) {
       break;
     }
@@ -1542,9 +1543,17 @@ function collectDependencyRetirements(lock, current, retired) {
         }
         if (
           replay.publication.path !== row.path ||
-          replay.stages.length ||
           replay.missing.some((stage) => stage.retired !== 1)
         ) {
+          continue;
+        }
+        if (replay.stages.length) {
+          if (
+            index < originalTransitionCount &&
+            replay.stages.every((stage) => stage.retired === 1 && !unrecordedStage(stage))
+          ) {
+            ordered.push(row);
+          }
           continue;
         }
         if (
