@@ -42,7 +42,7 @@ docs/cli/update/how-updates-run.md	33
 docs/cli/update/repair-and-recovery.md	62
 docs/concepts/context-engine.md	32
 docs/concepts/decision-models.md	40
-docs/concepts/experimental-features.md	39
+docs/concepts/experimental-features.md	38
 docs/concepts/managed-worktrees.md	51
 docs/concepts/mantis.md	39
 docs/concepts/memory-builtin.md	42
