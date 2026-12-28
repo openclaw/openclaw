@@ -86,7 +86,8 @@ describe("config cli integration", () => {
       try {
         const env = { vars: { [variable]: "other" } };
         const mcp = { servers: { docs: { command: "echo", disabled: true } } };
-        await withConfig(JSON.stringify({ env, mcp }), async () => {
+        await withConfig(JSON.stringify({ env, mcp }), async ({ tempDir }) => {
+          vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
           await reject(run("validate", "--json"));
           const failure = JSON.parse(logs[0] ?? "");
           expect(failure.issues[0].message).toContain(`"${cli} doctor --fix"`);
@@ -94,10 +95,14 @@ describe("config cli integration", () => {
           await reject(run("validate"));
           expect(errors.join("\n")).toContain(`then rerun ${cli} config validate`);
         });
-        await withConfig(JSON.stringify({ env, logging: { redactPatterns: ["["] } }), async () => {
-          await run("validate");
-          expect(logs.join("\n")).toContain(`run ${cli} config validate again`);
-        });
+        await withConfig(
+          JSON.stringify({ env, logging: { redactPatterns: ["["] } }),
+          async ({ tempDir }) => {
+            vi.stubEnv("OPENCLAW_STATE_DIR", tempDir);
+            await run("validate");
+            expect(logs.join("\n")).toContain(`run ${cli} config validate again`);
+          },
+        );
       } finally {
         vi.unstubAllEnvs();
       }
