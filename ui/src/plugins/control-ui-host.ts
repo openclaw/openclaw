@@ -420,6 +420,25 @@ export function createControlUiPluginHost(
           value.id + "@" + value.version,
         );
       },
+      registerFilePreviewRenderer({ id, extensions, mount }) {
+        if (
+          !Array.isArray(extensions) ||
+          !extensions.length ||
+          !extensions.every(
+            (ext) => typeof ext === "string" && /^[a-z0-9][a-z0-9_-]*$/i.test(ext),
+          ) ||
+          typeof mount !== "function"
+        ) {
+          throw new Error("File previews require a mount function and extensions without dots.");
+        }
+        return registerContribution(runtime, owner, "filePreviewRenderers", {
+          id,
+          extensions: extensions.map((extension) => extension.toLowerCase()),
+          mount: (container, { props, signal, reportError }) => ({
+            dispose: mount(container, { ...props, signal, reportError }),
+          }),
+        });
+      },
       registerReplacement: (value) => registerContribution(runtime, owner, "replacements", value),
       selectReplacement(surface, id) {
         current();
@@ -454,6 +473,7 @@ const UI_CAPABILITY_BY_CONTRIBUTION = {
   widgets: "widget",
   inlineViews: "inline",
   noticeViews: "inline",
+  filePreviewRenderers: "inline",
   replacements: "replacement",
 } as const satisfies Record<
   keyof ControlUiContributions,

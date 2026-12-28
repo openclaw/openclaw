@@ -485,6 +485,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
         widgets: new Map(),
         inlineViews: new Map(),
         noticeViews: new Map(),
+        filePreviewRenderers: new Map(),
       },
       selections: new Map<ControlUiSurface, string | null>(),
       activation: {},
