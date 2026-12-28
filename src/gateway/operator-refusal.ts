@@ -275,7 +275,10 @@ const automationEditMessages = {
     "This automation is paused until the new owner accepts it. Ask them to choose “Accept and use my account”.",
   changed:
     "This automation changed after it was approved. Create a new one with the instructions you want.",
-  owner: "Only the owner can change what this automation does. Ask them to make this change.",
+  owner: "Only this automation’s owner or an administrator can change it.",
+  takeOwnership:
+    "To change what this automation does, take ownership of it on the Automations page first.",
+  separately: "Change this automation’s owner and what it does in separate saves.",
   device:
     "You can’t save this automation on this device. Open it on a device signed in to the owner’s account.",
 };

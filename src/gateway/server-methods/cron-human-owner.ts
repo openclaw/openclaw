@@ -14,7 +14,10 @@ import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isOpenClawIdEnabled } from "../../shared/openclaw-id-policy.js";
 import { operatorScopeSatisfied } from "../../shared/operator-scope-compat.js";
 import { prepareUserProfileSelectionAuthority } from "../../state/user-channel-identity-operations.js";
-import { readResidentUserProfileId } from "../../state/user-profile-list.js";
+import {
+  isUserProfileCatalogReady,
+  readResidentUserProfileId,
+} from "../../state/user-profile-list.js";
 import { resolveOpenClawIdOwnerProfile } from "../openclaw-id/owner-account.js";
 import { sameScheduleLineage } from "../openclaw-id/schedule-lineage.js";
 import {
@@ -304,36 +307,24 @@ export function keepPromptName(job: CronStoredJob, patch: CronJobPatch): void {
   delete patch.name;
 }
 
-const managementFields = new Set([
-  "enabled",
-  "schedule",
-  "deleteAfterRun",
-  "pacing",
-  "activeHours",
-  "idleOnly",
-  "name",
-  "displayName",
-  "description",
-]);
-
-export function onlyManagesCronJob(patch: CronJobPatch): boolean {
-  return Object.keys(patch).every((key) => managementFields.has(key));
-}
-
-export function editsAnotherRequesterCronJob(
+export function isAnotherPersonsCronJob(
   job: CronStoredJob,
   editorProfileId: string | undefined,
 ): boolean {
-  const source = job.operatorSource?.source;
-  if (!source || source.kind === "gateway") {
+  const owner = job.ownerProfileId;
+  if (!owner || owner === GATEWAY_OWNER_PROFILE_ID) {
     return false;
   }
   if (!editorProfileId) {
     return true;
   }
-  const editor = readResidentUserProfileId(editorProfileId) ?? editorProfileId;
-  return [job.ownerProfileId, source.snapshot.profileId].every(
-    (id) => !id || (readResidentUserProfileId(id) ?? id) !== editor,
+  if (!isUserProfileCatalogReady()) {
+    return editorProfileId !== owner;
+  }
+  const resident = readResidentUserProfileId(owner);
+  return (
+    resident !== undefined &&
+    (readResidentUserProfileId(editorProfileId) ?? editorProfileId) !== resident
   );
 }
 
