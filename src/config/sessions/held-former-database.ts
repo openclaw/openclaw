@@ -2,6 +2,7 @@ import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../../agents/agent-roster.js";
 import { isTruthyEnvValue } from "../../infra/env.js";
+import { resolveIdentityPathViaExistingAncestorSync } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
@@ -14,6 +15,20 @@ import { resolveConfiguredAgentDatabaseCandidatePaths } from "./targets.js";
 function isSameReadableDatabase(left: string, right: string) {
   try {
     return isSameOpenClawAgentDatabasePath(left, right);
+  } catch {
+    return false;
+  }
+}
+
+function isInsideDirectory(directory: string, pathname: string) {
+  if (isPathInside(directory, pathname)) {
+    return true;
+  }
+  try {
+    return isPathInside(
+      resolveIdentityPathViaExistingAncestorSync(directory),
+      resolveIdentityPathViaExistingAncestorSync(pathname),
+    );
   } catch {
     return false;
   }
@@ -55,8 +70,8 @@ export function createHeldFormerDatabaseMatcher(
   });
   const held = former.filter(
     (row) =>
-      !configured.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, row.path)) &&
-      !overrides.some((directory) => isPathInside(directory, row.path)),
+      !configured.some((pathname) => isSameReadableDatabase(pathname, row.path)) &&
+      !overrides.some((directory) => isInsideDirectory(directory, row.path)),
   );
   return (databasePath: string) =>
     held.some((row) => isSameReadableDatabase(row.path, databasePath));

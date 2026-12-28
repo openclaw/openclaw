@@ -9,6 +9,7 @@ import { resolveAgentAvatar } from "../agents/identity-avatar.js";
 import { resolveMemorySearchSourceConfig } from "../agents/memory-search.js";
 import { resolveStateDir } from "../config/paths.js";
 import { isPrimarySessionTranscriptFileName } from "../config/sessions/artifacts.js";
+import { createHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -596,9 +597,15 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
     return { changes, warnings, notices };
   }
   if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
-    for (const candidate of candidates) {
+    const isHeld = createHeldFormerDatabaseMatcher(cfg, env);
+    for (const candidate of candidates.filter((entry) => isHeld(entry.path))) {
+      const holder = findHolder(cfg, env, candidate);
       warnings.push(
-        `Former agent database ${candidate.path} belongs to agent ${candidate.agentId}; its chats are not shown. Run "openclaw doctor --fix" to archive it.`,
+        `Former agent database ${candidate.path} belongs to agent ${candidate.agentId}; its chats are not shown. ${
+          holder
+            ? `It cannot be archived yet: ${holder}.`
+            : 'Run "openclaw doctor --fix" to archive it.'
+        }`,
       );
     }
     candidates.length = 0;

@@ -925,6 +925,22 @@ it("does not read a former database while the legacy-main owner is unresolved", 
   });
 });
 
+it.runIf(process.platform !== "win32")(
+  "keeps a database an agent directory variable reaches through a link",
+  async () => {
+    await withFormerStore(async ({ stateDir, former }) => {
+      const link = path.join(stateDir, "linked-agent");
+      fs.symlinkSync(path.dirname(former), link, "dir");
+      await closeOpenClawAgentDatabasesAsync();
+      const held = createHeldFormerDatabaseMatcher(config({ scribe: {} }), {
+        ...process.env,
+        OPENCLAW_AGENT_DIR: link,
+      });
+      expect(held(former)).toBe(false);
+    });
+  },
+);
+
 it("hides a former database from repairs only during an update", async () => {
   await withFormerStore(async ({ former }) => {
     const cfg = config({ scribe: {} });
