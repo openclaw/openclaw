@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { extractErrorCode, formatErrorMessage } from "../infra/errors.js";
 import { relativePluginPathInsideRootSync } from "./path-safety.js";
 import type { PluginSourceCaptureStorage } from "./plugin-instance-invocation.types.js";
 import {
@@ -52,7 +53,6 @@ function lacksServerCopy(directory: string): boolean {
   }
 }
 
-/** Leaves the file to the tree copy unless it could create it. */
 function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer): boolean {
   let created = false;
   try {
@@ -83,18 +83,17 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer)
     } finally {
       fs.closeSync(source);
     }
-  } catch {
-    // Node's copy tries again and reports the error with both paths.
-  }
-  if (created) {
-    try {
-      fs.chmodSync(to, 0o600);
-    } catch {
-      // The copy below reports what still stands in its way.
+  } catch (error) {
+    if (!created) {
+      return false;
     }
-    fs.copyFileSync(from, to);
+    throw Object.assign(
+      new Error(`${formatErrorMessage(error)}, copy '${from}' -> '${to}'`, { cause: error }),
+      {
+        code: extractErrorCode(error),
+      },
+    );
   }
-  return created;
 }
 
 export function* copyPluginRecoveryFiles(

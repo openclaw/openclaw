@@ -185,6 +185,43 @@ it.runIf(process.platform === "linux" && !process.versions.bun).each([
   },
 );
 
+it.runIf(process.platform === "linux" && !process.versions.bun)(
+  "keeps the code of a failed copy when its folder cannot be removed either",
+  async () => {
+    const { root, source, entry } = sourceFixture();
+    const preload = `import fs from "node:fs";
+      const { cpSync, rmSync } = fs;
+      const fail = (code) => { throw Object.assign(new Error(code), { code }); };
+      let copy;
+      fs.cpSync = (from, to, options) => {
+        if (copy || !options?.filter) return cpSync(from, to, options);
+        copy = to;
+        fail("ENOSPC");
+      };
+      fs.rmSync = (file, ...rest) => copy && \`\${copy}/\`.startsWith(\`\${file}/\`) ? fail("EACCES") : rmSync(file, ...rest);`;
+    await closeDefaultRetainedNativeWorkerSource();
+    vi.stubEnv(
+      "NODE_OPTIONS",
+      `${process.env.NODE_OPTIONS ?? ""} --import=data:text/javascript,${encodeURIComponent(preload)}`,
+    );
+    try {
+      await expect(
+        withStorage(root, () =>
+          withPluginGenerationSourceCustody(() =>
+            preparePluginGenerationArtifact({ rootDir: source, source: entry }),
+          ),
+        ),
+      ).rejects.toMatchObject({
+        code: "ENOSPC",
+        message: expect.stringMatching(/ENOSPC.*EACCES/),
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDefaultRetainedNativeWorkerSource();
+    }
+  },
+);
+
 it("retains optional malformed metadata through asynchronous preparation without reopening it", async () => {
   const { root, source, entry } = sourceFixture();
   writeTree(source, {

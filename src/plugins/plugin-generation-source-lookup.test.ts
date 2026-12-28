@@ -115,7 +115,13 @@ describe("plugin generation source lookup", () => {
     vi.spyOn(fs, "cpSync").mockImplementationOnce(failure("ENOSPC"));
     vi.spyOn(fs, "rmSync").mockImplementationOnce(failure("EACCES"));
 
-    expect(lookup.captureRecoverySource).toThrow(/ENOSPC.*EACCES/);
+    expect(lookup.captureRecoverySource).toThrow(
+      expect.objectContaining({
+        code: "ENOSPC",
+        message: expect.stringMatching(/ENOSPC.*EACCES/),
+        cause: expect.objectContaining({ code: "EACCES" }),
+      }),
+    );
   });
 
   it("reuses isolated recovery facts for transport", () => {

@@ -7,6 +7,7 @@ import {
   throwIfSettledRejected,
   throwSettledAggregate,
 } from "../infra/error-graph-internal.js";
+import { extractErrorCode } from "../infra/errors.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { isPathInside, relativePluginPathInsideRootSync } from "./path-safety.js";
@@ -302,10 +303,13 @@ function copyRecoverySource(input: RecoveryInput): PluginRecoverySource {
     try {
       recovery?.dispose();
     } catch (cleanupError) {
-      throw new AggregateError(
-        [error, cleanupError],
-        `Plugin recovery copy failed: ${String(error)}; cleanup failed: ${String(cleanupError)}`,
-        { cause: cleanupError },
+      throw Object.assign(
+        new AggregateError(
+          [error, cleanupError],
+          `Plugin recovery copy failed: ${String(error)}; cleanup failed: ${String(cleanupError)}`,
+          { cause: cleanupError },
+        ),
+        { code: extractErrorCode(error) },
       );
     } finally {
       input.native?.dispose();
