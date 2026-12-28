@@ -59,6 +59,7 @@ export async function prepareEmbeddedSkills(params: {
   }
   const {
     skillsEligibility,
+    skillsPending,
     skillUsagePaths,
     skillOverrides,
     skillsPromptWorkspaceDir,
@@ -139,7 +140,7 @@ export async function prepareEmbeddedSkills(params: {
     skillEnv,
     skillReadResources,
     skillUsagePaths,
-    skillsPrompt,
+    skillsPrompt: [skillsPrompt, skillsPending].filter(Boolean).join("\n\n"),
     skillsSnapshotForRun: skillsSnapshot,
     codeModeSkills,
     installedSkills,

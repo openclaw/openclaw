@@ -291,7 +291,7 @@ async function resolveSandboxContextWithAuthority(
             ),
           );
           const { agentWorkspaceDir, scopeKey, skillsWorkspaceDir, workspaceDir } = layout;
-          let { skillsEligibility, skillUsagePaths, skillsSelectionBound } = layout;
+          let { skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } = layout;
           localWorkspace?.assertCurrent();
           if (cfg.backend === "docker" || cfg.backend === "podman") {
             lifetime.defer(retainSandboxContainerUsage(scopeKey));
@@ -414,6 +414,7 @@ async function resolveSandboxContextWithAuthority(
               ...(skillsEligibility ? { skillsEligibility } : {}),
               ...(skillUsagePaths ? { skillUsagePaths } : {}),
               ...(skillsSelectionBound ? { skillsSelectionBound } : {}),
+              ...(skillsPending ? { skillsPending } : {}),
               ...(readOnlyResourceMounts ? { readOnlyResourceMounts } : {}),
               workspaceAccess: resolvedCfg.workspaceAccess,
               runtimeId: backend.runtimeId,
@@ -448,7 +449,7 @@ async function resolveSandboxContextWithAuthority(
             ownedParams.assertCurrent?.();
 
             if (layout.completeSkillRuntime) {
-              ({ skillsEligibility, skillUsagePaths, skillsSelectionBound } =
+              ({ skillsEligibility, skillUsagePaths, skillsSelectionBound, skillsPending } =
                 await layout.completeSkillRuntime(backend));
               ownedParams.assertCurrent?.();
             }

@@ -27,6 +27,7 @@ type SandboxSkillRuntimeContext = Pick<SandboxContext, "enabled"> &
       | "workspaceAccess"
       | "skillUsagePaths"
       | "skillsSelectionBound"
+      | "skillsPending"
       | "readOnlyResourceMounts"
     >
   >;
@@ -109,6 +110,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
   workspaceOnly: boolean;
   selectedSkillPaths?: string[];
   skillOverrides?: SkillSnapshot["skillOverrides"];
+  skillsPending?: string;
 } {
   if (params.sandbox?.enabled === true) {
     const skillsWorkspaceDir = params.sandbox.skillsWorkspaceDir ?? params.skillsAnchorWorkspace;
@@ -202,6 +204,7 @@ export function resolveSandboxSkillRuntimeInputs(params: {
         ? { skillsEligibility: params.sandbox.skillsEligibility }
         : {}),
       ...(skillUsagePaths ? { skillUsagePaths } : {}),
+      ...(params.sandbox.skillsPending ? { skillsPending: params.sandbox.skillsPending } : {}),
       skillsPromptWorkspaceDir,
       skillsSnapshot: selectedSnapshot,
       ...(params.sandbox.skillsSelectionBound

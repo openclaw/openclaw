@@ -165,6 +165,40 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
     }
   });
 
+  it("delivers ready paths and a pending recovery notice through both prompt builders", async () => {
+    const workspace = temps.make("sandbox-partial-selection-");
+    const selected = path.join(workspace, "skills", "ready", "SKILL.md");
+    await fs.mkdir(path.dirname(selected), { recursive: true });
+    await fs.writeFile(
+      selected,
+      "---\nname: ready\ndescription: Ready guest helper\n---\nReady body\n",
+    );
+    const sandbox = {
+      ...createAgentToolsSandboxContext({ workspaceDir: workspace, skillsWorkspaceDir: workspace }),
+      skillsSelectionBound: true,
+      skillsPending: 'Unavailable sandbox skills: "pending": Repair this OpenClaw installation.',
+      skillUsagePaths: [{ ...usagePath("ready"), readPath: selected }],
+    };
+    const config = { plugins: { enabled: false } };
+    const params = { ...runtimeParams(sandbox, snapshot), config, agentId: "main" };
+    const prepared = await prepareRuntimeSkillEntries(params);
+    expect(prepared.skillEntries.map((entry) => entry.skill.name)).toEqual(["ready"]);
+    const prompt = await resolveRuntimeSkillsPrompt(params);
+    const embedded = await prepareEmbeddedSkills({
+      attempt: { config, skillsSnapshot: snapshot },
+      effectiveWorkspace: workspace,
+      sandbox,
+      sessionAgentId: "main",
+      includeCodeModeSkills: false,
+      resolveSkillEnvironment: false,
+    });
+    for (const text of [prompt.prompt, embedded.skillsPrompt]) {
+      expect(text).toContain("Ready guest helper");
+      expect(text).toContain(sandbox.skillsPending);
+      expect(text).not.toContain(hostSkillPath);
+    }
+  });
+
   it.each([false, true])(
     "uses the anchor without materialized skills (sandbox: %s)",
     (sandboxed) => {

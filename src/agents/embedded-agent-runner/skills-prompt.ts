@@ -51,17 +51,22 @@ export async function resolveRuntimeSkillsPrompt(params: RuntimeSkillsPromptPara
   return {
     skillsSnapshot: prepared.skillsSnapshot,
     ...(params.sandbox ? { usagePaths: prepared.skillUsagePaths } : {}),
-    prompt: await resolveSkillsPrompt({
-      assertCurrent: params.assertCurrent,
-      skillsSnapshot: prepared.skillsSnapshot,
-      entries: promptSkillEntries,
-      ...(params.sandbox ? {} : { loadEntries: prepared.loadSkillEntries }),
-      workspaceDir: prepared.skillsPromptWorkspaceDir,
-      config: params.config,
-      agentId: params.agentId,
-      eligibility: prepared.skillsEligibility,
-      preserveEntryOrder: prepared.preserveEntryOrder,
-      skillOverrides: prepared.skillOverrides,
-    }),
+    prompt: [
+      await resolveSkillsPrompt({
+        assertCurrent: params.assertCurrent,
+        skillsSnapshot: prepared.skillsSnapshot,
+        entries: promptSkillEntries,
+        ...(params.sandbox ? {} : { loadEntries: prepared.loadSkillEntries }),
+        workspaceDir: prepared.skillsPromptWorkspaceDir,
+        config: params.config,
+        agentId: params.agentId,
+        eligibility: prepared.skillsEligibility,
+        preserveEntryOrder: prepared.preserveEntryOrder,
+        skillOverrides: prepared.skillOverrides,
+      }),
+      prepared.skillsPending,
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   };
 }

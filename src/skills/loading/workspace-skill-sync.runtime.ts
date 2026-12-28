@@ -38,12 +38,18 @@ import type {
   SkillSnapshot,
   SkillUsagePath,
 } from "../types.js";
+import { resolveBundledSkillsDir } from "./bundled-dir.js";
 import {
   prepareBundledSandboxSkillSources,
   type BundledSandboxSkillSource,
 } from "./bundled-sandbox-runtime.js";
+import { resolveBundledAllowlist, resolveSkillConfig } from "./config.js";
 import { resolveSkillTelemetrySource } from "./source.js";
-import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
+import {
+  prepareWorkspaceSkills,
+  prepareWorkspaceSkillEntries,
+  filterPreparedWorkspaceSkills,
+} from "./workspace-skill-loader.js";
 import {
   parseSyncedSkillRuntime,
   projectSandboxSkillFiles,
@@ -51,6 +57,7 @@ import {
   type SyncedSkillGeneration,
   type SyncedSkillRuntime,
 } from "./workspace-skill-runtime-generation.js";
+import { resolveCustodianSkillAgentId } from "./workspace-skill-sources.js";
 import { SKILLS_SYNC_BATCH_SIZE } from "./workspace-skill-sync-files.js";
 
 const skillsLogger = createSubsystemLogger("skills");
@@ -168,7 +175,7 @@ export async function syncWorkspaceSkills(params: {
     "stage" | "rootIdentity"
   > & {
     contextKey: string;
-    onPending: (reason: string) => void;
+    onPending: (reason: string, skillName: string) => void;
     onSelection: () => void;
   };
 }): Promise<SkillUsagePath[]> {
@@ -261,11 +268,67 @@ export async function syncWorkspaceSkills(params: {
       ...(skillsSnapshot?.skillOverrides ? { skillOverrides: skillsSnapshot.skillOverrides } : {}),
     };
     phases.mark("attempt.setup.sandbox.layout.skills_sync.discovery");
-    const entries = await prepareWorkspaceSkills(sourceWorkspace, {
+    const discoveryOptions = {
       ...loadOptions,
       executionWorkspaceDir: skillRoots?.executionWorkspaceDir,
       executionWorkspaceFileHost,
-    });
+    };
+    // Turn-local filters control advertisement, not another live context's files.
+    // Only explicit global policy revokes these previously committed bundled slots.
+    const allowlist = resolveBundledAllowlist(params.config);
+    const generations = params.sandboxRuntime
+      ? (manifest?.runtime?.generations ?? []).filter((generation) => {
+          let identity: unknown;
+          try {
+            identity = JSON.parse(generation.identity);
+          } catch {
+            return false;
+          }
+          if (!Array.isArray(identity) || identity.length !== 2) {
+            return false;
+          }
+          const [skillKey, name] = identity;
+          return (
+            typeof skillKey === "string" &&
+            name === generation.skillName &&
+            resolveSkillConfig(params.config, skillKey)?.enabled !== false &&
+            (!allowlist || allowlist.has(skillKey) || allowlist.has(generation.skillName))
+          );
+        })
+      : [];
+    if (manifest?.runtime) {
+      params.sandboxRuntime?.onSelection();
+    }
+    const discovery = params.sandboxRuntime
+      ? await prepareWorkspaceSkillEntries(sourceWorkspace, discoveryOptions, assertCurrent)
+      : undefined;
+    const preparedSources = discovery
+      ? await prepareBundledSandboxSkillSources(discovery.entries, {
+          directory: targetSkillsDir,
+          bundledRoot: params.bundledSkillsDir ?? resolveBundledSkillsDir(),
+          custodianAllowed: Boolean(resolveCustodianSkillAgentId(params.config, params.agentId)),
+          generations: generations.filter(
+            (generation) => generation.contextKey === params.sandboxRuntime!.contextKey,
+          ),
+        })
+      : new Map<SkillEntry, BundledSandboxSkillSource>();
+    const entries = discovery
+      ? (
+          await filterPreparedWorkspaceSkills(
+            sourceWorkspace,
+            {
+              ...discovery,
+              entries: [...new Set([...discovery.entries, ...preparedSources.keys()])],
+            },
+            discoveryOptions,
+            assertCurrent,
+            "prompt",
+          )
+        ).entries
+      : await prepareWorkspaceSkills(sourceWorkspace, discoveryOptions, assertCurrent);
+    const runtimeSources = new Map(
+      [...preparedSources].filter(([entry]) => entries.includes(entry)),
+    );
     assertCurrent?.();
     const sourceVersion = getSkillsResourceVersion(sourceWorkspace);
     const skillsVersion = getSkillsSnapshotVersion(sourceWorkspace);
@@ -322,29 +385,13 @@ export async function syncWorkspaceSkills(params: {
       plans.push({ destinationPath, entry, identity, pin });
     }
 
-    // A committed delivery must stay bound even if its package disappears.
-    // A new declaration alone cannot change ordinary copied-skill selection.
-    if (manifest?.runtime) {
-      params.sandboxRuntime?.onSelection();
-    }
-    const runtimeSources = params.sandboxRuntime
-      ? await prepareBundledSandboxSkillSources(entries)
-      : new Map<SkillEntry, BundledSandboxSkillSource>();
     const retainedRuntime = params.sandboxRuntime ? manifest?.runtime : undefined;
-    const generations =
-      retainedRuntime?.generations.filter((generation) =>
-        plans.some(
-          (plan) =>
-            plan.identity === generation.identity &&
-            runtimeSources.get(plan.entry)?.relativePath === generation.origin,
-        ),
-      ) ?? [];
     const preservedRuntime = new Set(generations.map((generation) => generation.destination));
     const committedGenerations = [...generations];
     const selectedRuntime = new Map<string, SyncedSkillGeneration>();
     const retainedUsage = new Map<string, SkillUsagePath>();
     const pendingRuntimePlans = new Set<string>();
-    let runtimePending: string | undefined;
+    const runtimePending = new Map<string, string>();
     const runtimeFiles = new Map<
       string,
       NonNullable<Extract<BundledSandboxSkillSource, { kind: "ready" }>>["files"]
@@ -413,11 +460,14 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
-          const previous = generations.findLast(
-            (generation) =>
-              generation.identity === plan.identity &&
-              generation.contextKey === params.sandboxRuntime!.contextKey,
-          );
+          const previous =
+            source.retained ??
+            generations.findLast(
+              (generation) =>
+                generation.identity === plan.identity &&
+                generation.origin === source.relativePath &&
+                generation.contextKey === params.sandboxRuntime!.contextKey,
+            );
           const usage = previous && (await readSyncedSkillGeneration(targetSkillsDir, previous));
           const retainedAdmission =
             previous && usage && params.sandboxRuntime.backend
@@ -442,12 +492,14 @@ export async function syncWorkspaceSkills(params: {
               preservedRuntime.add(previousDestination);
               plan.destinationPath = path.join(targetSkillsDir, previousDestination);
             }
-            runtimePending =
+            runtimePending.set(
+              plan.entry.skill.name,
               source.kind === "pending"
                 ? source.reason
                 : admission?.kind === "pending"
                   ? admission.reason
-                  : "Sandbox skill runtime is unavailable.";
+                  : "Sandbox skill runtime is unavailable.",
+            );
           }
           continue;
         }
@@ -823,8 +875,8 @@ export async function syncWorkspaceSkills(params: {
       });
       pruneMapToMaxSize(syncedSkillsUsageCache, 100);
     }
-    if (runtimePending) {
-      params.sandboxRuntime?.onPending(runtimePending);
+    for (const [skillName, reason] of runtimePending) {
+      params.sandboxRuntime?.onPending(reason, skillName);
     }
     return skillUsagePaths;
   });

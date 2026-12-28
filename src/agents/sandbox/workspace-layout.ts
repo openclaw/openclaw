@@ -26,6 +26,7 @@ type SandboxSkillDelivery = {
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
   skillsSelectionBound?: boolean;
+  skillsPending?: string;
 };
 
 const loadSyncWorkspaceSkills = createLazyRuntimeNamedExport(
@@ -55,6 +56,7 @@ export async function ensureSandboxWorkspaceLayout(
   skillsEligibility?: SkillEligibilityContext;
   skillUsagePaths?: SkillUsagePath[];
   skillsSelectionBound?: boolean;
+  skillsPending?: string;
   completeSkillRuntime?: (backend: SandboxBackendHandle) => Promise<SandboxSkillDelivery>;
   workspaceDir: string;
 }> {
@@ -114,13 +116,12 @@ export async function ensureSandboxWorkspaceLayout(
     ...(cfg.workspaceAccess === "rw" ? MATERIALIZED_SANDBOX_SKILLS_WORKSPACE_PARTS : []),
     "skills",
   );
-  let pending: string | undefined;
   async function syncSandboxSkillsToWorkspace(
     backend?: SandboxBackendHandle,
   ): Promise<SandboxSkillDelivery> {
     using syncPhases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.layout.skills");
     let skillsSelectionBound = false;
-    pending = undefined;
+    const pending = new Map<string, string>();
     try {
       syncPhases.mark("attempt.setup.sandbox.layout.skills_import");
       const [
@@ -168,8 +169,8 @@ export async function ensureSandboxWorkspaceLayout(
                 implicitDefault,
                 contextKey,
                 signal: params.abortSignal,
-                onPending: (reason: string) => {
-                  pending = reason;
+                onPending: (reason: string, skillName: string) => {
+                  pending.set(skillName, reason);
                 },
                 onSelection: () => {
                   skillsSelectionBound = true;
@@ -183,6 +184,24 @@ export async function ensureSandboxWorkspaceLayout(
         skillsEligibility: eligibility,
         skillUsagePaths,
         ...(skillsSelectionBound ? { skillsSelectionBound } : {}),
+        ...(pending.size
+          ? {
+              skillsPending: [
+                "Unavailable sandbox skills (other selected skills remain usable):",
+                ...[...pending]
+                  .slice(0, 8)
+                  .map(
+                    ([name, reason]) =>
+                      `${JSON.stringify(name).slice(0, 80)}: ${reason.slice(0, 180)}`,
+                  ),
+                ...(pending.size > 8
+                  ? [
+                      `${pending.size - 8} additional skills are pending; repair the sandbox runtime and retry.`,
+                    ]
+                  : []),
+              ].join("\n"),
+            }
+          : {}),
       };
     } catch (error) {
       assertCurrent?.();
@@ -212,9 +231,6 @@ export async function ensureSandboxWorkspaceLayout(
           },
     });
     assertCurrent?.();
-  }
-  if (pending && !params.deferRuntimeAdmission) {
-    throw new Error(pending);
   }
   phases.mark("attempt.setup.sandbox.layout.mount_sources");
   const createdSkillMountSources = await prepareSandboxMountSources(
@@ -247,9 +263,6 @@ export async function ensureSandboxWorkspaceLayout(
           completeSkillRuntime: async (backend: SandboxBackendHandle) => {
             const result = await syncSandboxSkillsToWorkspace(backend);
             assertCurrent?.();
-            if (pending) {
-              throw new Error(pending);
-            }
             return result;
           },
         }

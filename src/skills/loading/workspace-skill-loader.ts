@@ -413,10 +413,26 @@ async function prepareWorkspaceSkillSelection(
   assertCurrent?: () => void,
 ): Promise<{ entries: SkillEntry[]; skillFilter: string[] | undefined }> {
   const preparation = captureWorkspaceSkillPreparation(workspaceDir, opts, assertCurrent);
-  let skillFilter = mode === "prompt" ? resolveEffectiveWorkspaceSkillFilter(opts) : undefined;
   const sources = await prepareCapturedWorkspaceSkillEntries(workspaceDir, opts, preparation);
   preparation.assertCurrent();
+  return filterPreparedWorkspaceSkills(
+    workspaceDir,
+    sources,
+    opts,
+    preparation.assertCurrent,
+    mode,
+  );
+}
+
+export async function filterPreparedWorkspaceSkills(
+  workspaceDir: string,
+  sources: Awaited<ReturnType<typeof prepareWorkspaceSkillEntries>>,
+  opts: Parameters<typeof prepareWorkspaceSkillEntries>[1],
+  assertCurrent?: () => void,
+  mode: "prompt" | "runtime" = "runtime",
+): Promise<{ entries: SkillEntry[]; skillFilter: string[] | undefined }> {
   const entries = sources.entries;
+  let skillFilter = resolveEffectiveWorkspaceSkillFilter(opts);
   if (mode === "runtime") {
     const selection = resolveWorkspaceSkillLoad(workspaceDir, opts, entries);
     skillFilter = selection.effectiveSkillFilter;
@@ -436,7 +452,7 @@ async function prepareWorkspaceSkillSelection(
     hasBin: probe.hasBin,
     platform: sources.runtime?.platform,
   });
-  preparation.assertCurrent();
+  assertCurrent?.();
   return { entries: eligible, skillFilter };
 }
 
