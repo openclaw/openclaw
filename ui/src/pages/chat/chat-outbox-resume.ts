@@ -4,7 +4,6 @@ import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts"
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { visibleDeliverySessionMatches } from "../../lib/sessions/navigation.ts";
-import type { QueuedChatSendOptions } from "./chat-outbox-drain.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
 import { captureOfflineDelivery } from "./chat-outbox-scopes.ts";
 import { parkedChatQueueRows } from "./chat-queue-pause.ts";
@@ -16,7 +15,7 @@ export function isStaleExplicitSteer(
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
   durable: ChatQueueItem | undefined,
-  options?: QueuedChatSendOptions,
+  options?: { explicitSteer?: ChatQueueItem; routingSessionKey?: string },
 ): boolean {
   return Boolean(
     options?.explicitSteer &&
@@ -41,7 +40,9 @@ export function deferResumedChatQueueItem(
   explicitSteer?: ChatQueueItem,
 ): boolean {
   const steered =
-    item.queueMode === "steer" && !!explicitSteer && sameQueuedDeliveryVersion(item, explicitSteer);
+    item.queueMode === "steer" &&
+    explicitSteer !== undefined &&
+    sameQueuedDeliveryVersion(item, explicitSteer);
   const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, steered);
   if (!predecessor) {
     return false;
