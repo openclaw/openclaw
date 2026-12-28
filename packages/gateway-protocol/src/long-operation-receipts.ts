@@ -1,8 +1,16 @@
+import { GATEWAY_CLIENT_CAPS, LONG_OPERATION_RECEIPTS } from "./client-info.js";
 import { asProtocolRecord } from "./protocol-value-normalization.js";
 
 export const FIRST_REPLY_TIMEOUT_MS = 60_000;
 
-export function isLongOperationRequest(method: string, params: unknown): boolean {
+export function longOperationReceiptCapability(method: string, params: unknown) {
+  if (method === "tts.speak") {
+    return GATEWAY_CLIENT_CAPS.TTS_SPEAK_RECEIPT;
+  }
+  return usesLongOperationReceiptsV1(method, params) ? LONG_OPERATION_RECEIPTS : undefined;
+}
+
+function usesLongOperationReceiptsV1(method: string, params: unknown): boolean {
   switch (method) {
     case "agents.avatar.generate":
     case "device.scopes.waitUpgrade":

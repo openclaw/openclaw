@@ -122,6 +122,7 @@ export const GATEWAY_CLIENT_CAPS = {
   TERMINAL_UPLOAD_PATH_STYLE: "terminal-upload-path-style",
   TOOL_EVENTS: "tool-events",
   COMPACT_TOOL_EVENTS: "compact-tool-events",
+  TTS_SPEAK_RECEIPT: "tts-speak-receipt",
   UI_AGENT_GITHUB_SETTINGS: "ui-agent-github-settings",
   UI_COMMANDS: "ui-commands",
   UI_DESKTOP_COMMANDS: "ui-desktop-commands",
@@ -131,6 +132,11 @@ export const GATEWAY_CLIENT_CAPS = {
 } as const;
 
 export type GatewayClientCap = (typeof GATEWAY_CLIENT_CAPS)[keyof typeof GATEWAY_CLIENT_CAPS];
+
+export const LONG_OPERATION_RECEIPT_CAPS = [
+  LONG_OPERATION_RECEIPTS,
+  GATEWAY_CLIENT_CAPS.TTS_SPEAK_RECEIPT,
+] as const;
 
 const GATEWAY_CLIENT_ID_BY_VALUE = new Map<string, GatewayClientId>(
   Object.values(GATEWAY_CLIENT_IDS).map((value) => [value, value]),

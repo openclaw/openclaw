@@ -344,6 +344,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
     ["plugin.approval.waitDecision", { id: "demo" }, true],
     ["device.scopes.waitUpgrade", { requestId: "demo" }, true],
     ["terminal.upload", { sessionId: "demo", name: "example.txt", contentBase64: "YQ==" }, true],
+    ["tts.speak", { text: "Read this." }, true],
     ["update.report", { action: "submit", attemptId: "demo", previewDigest: "test" }, true],
     ["update.report", { action: "preview" }, false],
     ["agents.avatar.generate", { agentId: "main", prompt: "A lighthouse" }, true],
@@ -363,14 +364,14 @@ describe("authenticated WebSocket request trace dispatch", () => {
   ] as const)(
     "limits intermediate responses to opted-in long operations: %s %j",
     async (method, params, long) => {
-      for (const supports of [false, true]) {
+      const receipt = method === "tts.speak" ? "tts-speak-receipt" : "long-operation-receipts-v1";
+      for (const caps of [[], ["long-operation-receipts-v1"], ["tts-speak-receipt"]]) {
         const client = createOperatorWsClient({
           socket: new EventEmitter(),
           clientInfo: CLIENTS.ui,
         });
-        if (supports) {
-          client.connect.caps = ["long-operation-receipts-v1"];
-        }
+        client.connect.caps = caps;
+        const expectsReceipt = long && caps.includes(receipt);
         const gate = createRequestGate();
         const handler: Handler = async ({ respond }) => {
           await gate.wait();
@@ -381,7 +382,6 @@ describe("authenticated WebSocket request trace dispatch", () => {
         });
         const running = dispatcher.dispatch(requestFrame("job", method, params), client);
         await gate.during(running, () => {
-          const expectsReceipt = long && supports;
           expect(send).toHaveBeenCalledTimes(expectsReceipt ? 1 : 0);
           if (expectsReceipt) {
             expect(send).toHaveBeenCalledWith(
@@ -394,7 +394,7 @@ describe("authenticated WebSocket request trace dispatch", () => {
             );
           }
         });
-        expect(send).toHaveBeenCalledTimes(long && supports ? 2 : 1);
+        expect(send).toHaveBeenCalledTimes(expectsReceipt ? 2 : 1);
         expect(send).toHaveBeenLastCalledWith(
           expect.objectContaining({ id: "job", ok: true, payload: { done: true } }),
         );
