@@ -487,6 +487,26 @@ describe("latest turns", () => {
     );
   });
 
+  it("keeps a sent correction with the settled turn it answers", async () => {
+    const saved = turns(() => []);
+    const events = working(saved.with(2, { ...saved[2]!, idempotencyKey: "run-1:user" }));
+    const correction: NonNullable<BuildChatItemsProps["queue"]>[number] = {
+      id: "correction",
+      text: "Use the other file",
+      createdAt: 104,
+      sendRunId: "correction",
+      sendState: "sending",
+      sendAttempts: 1,
+      displayTargetRunId: "run-1",
+      waitingForInjection: true,
+    };
+    await expectFullBuilds([...events, events.at(-1)!], (step) => ({
+      runId: null,
+      runWorking: false,
+      queue: step < events.length ? [] : [correction],
+    }));
+  });
+
   it("resolves an automation declared in an older page while the agent works", async () => {
     const saved = turns((turn) => (turn === 7 ? [created(turn * 10 + 3)] : []));
     const events = working(saved);

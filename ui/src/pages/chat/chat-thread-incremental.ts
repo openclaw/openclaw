@@ -241,6 +241,11 @@ function staysRecent(
     ...(input.guardianNotices ?? []),
     ...(input.questionPrompts ?? []),
     ...(input.pendingInputs ?? []),
+    ...(input.queue ?? []).flatMap(({ sendRunId, displayTargetRunId }) => [
+      { runId: sendRunId },
+      { runId: displayTargetRunId },
+    ]),
+    { runId: input.soleActiveRunId },
   ].flatMap((owner) => (owner?.runId ? [`run:${owner.runId}`] : []));
   return !claimed(parts, new Set([...owners, ...live.flatMap(messageClaims)]));
 }
