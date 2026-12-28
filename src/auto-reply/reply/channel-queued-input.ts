@@ -145,7 +145,7 @@ export async function stageChannelQueueInput(
     await recorder.validateCommittedReplay?.();
     return false;
   }
-  if (deferred) {
+  if (deferred || (options.mailbox && staged === false)) {
     return "deferred";
   }
   if (staged === false) {
@@ -341,6 +341,7 @@ export async function stageMailboxChannelInput(
     !sessionKey ||
     !entry?.sessionId ||
     !storePath ||
+    !readChannelSourceTurnId(ctx) ||
     !isChannelQueueInput(ctx)
   ) {
     return true;

@@ -10,7 +10,10 @@ import { createCollectUserTurnTranscriptRecorder } from "../../auto-reply/reply/
 import { buildChannelSourceTurnId } from "../../auto-reply/reply/source-turn-id.js";
 import { stageSandboxMedia } from "../../auto-reply/reply/stage-sandbox-media.js";
 import type { MsgContext } from "../../auto-reply/templating.js";
+import { continueSessionQueuedInputs } from "../../gateway/queued-chat-inputs.js";
 import { readChatPendingInputs } from "../../gateway/server-methods/chat-pending-inputs.js";
+import { createGatewayRequestContext } from "../../gateway/server-request-context.js";
+import { makeContextParams } from "../../gateway/server-request-context.test-support.js";
 import { identifyInboundMedia } from "../../media/inbound-media-identity.js";
 import { readPersistedMediaFacts, type MediaFact } from "../../media/media-facts.js";
 import { resolveInboundMediaReference } from "../../media/media-reference.js";
@@ -144,38 +147,60 @@ const attempt = (
   });
   return { recorder, stage: () => recorder.stageApproved!({ runId, assertCurrent: () => {} }) };
 };
-it("loads and consumes a pre-PR channel receipt after the database reopens", async () => {
-  const db = openOpenClawAgentDatabase(toDatabaseOptions(resolveSqliteScope(scope()))).db;
-  ensureSessionPendingInputsSchema(db);
-  const idempotencyKey =
-    "channel-user:v1:608f3dcd1e316d2c0869e8f4f5d89d3a6ffcabc1340fbfb3ab99990b1f9949f1";
-  const message = { role: "user", content: "Pre-upgrade question", idempotencyKey, timestamp: 100 };
-  db.prepare(`INSERT INTO session_pending_inputs
+it.each(["queued", "cancelled"] as const)(
+  "loads and consumes a pre-PR %s channel receipt after the database reopens",
+  async (state) => {
+    const { db, path: storePath } = openOpenClawAgentDatabase(
+      toDatabaseOptions(resolveSqliteScope(scope())),
+    );
+    ensureSessionPendingInputsSchema(db);
+    const idempotencyKey =
+      "channel-user:v1:608f3dcd1e316d2c0869e8f4f5d89d3a6ffcabc1340fbfb3ab99990b1f9949f1";
+    const message = {
+      role: "user",
+      content: "Pre-upgrade question",
+      idempotencyKey,
+      timestamp: 100,
+    };
+    db.prepare(`INSERT INTO session_pending_inputs
     (input_id,session_key,session_id,idempotency_key,run_id,request_hash,message_json,lifecycle_generation,state,accepted_at,end_cause)
-    VALUES ('pre-upgrade',?,?,?,'old-run',?,?,'old-generation','cancelled',100,'failed')`).run(
-    scope().sessionKey,
-    sessionId,
-    idempotencyKey,
-    "38abe77dd08d8bbd8ad2efcf234f1bf6ba2f500a9d8047b050ac3dfbe8ccb452",
-    JSON.stringify(message),
-  );
-  await closeOpenClawAgentDatabasesAsync();
-  closeOpenClawAgentDatabasesForTest();
-  expect((await listSessionPendingInputs(scope())).items).toMatchObject([
-    { id: "pre-upgrade", state: "cancelled", message },
-  ]);
-  const retry = attempt("new-run", undefined, message.content);
-  expect(await retry.stage()).toBe(true);
-  expect(storedRow()).toMatchObject({ input_id: "pre-upgrade", state: "queued" });
-  await retry.recorder.persistApproved();
-  await settleUserTurnPendingInput(retry.recorder);
-  expect((await listSessionPendingInputs(scope())).items).toEqual([]);
-  expect(
-    (await loadTranscriptEvents(scope())).filter(
-      (event) => isRecord(event) && event.type === "message",
-    ),
-  ).toMatchObject([{ message }]);
-});
+    VALUES ('pre-upgrade',?,?,?,'old-run',?,?,'old-generation',?,100,?)`).run(
+      scope().sessionKey,
+      sessionId,
+      idempotencyKey,
+      "38abe77dd08d8bbd8ad2efcf234f1bf6ba2f500a9d8047b050ac3dfbe8ccb452",
+      JSON.stringify(message),
+      state,
+      state === "queued" ? null : "failed",
+    );
+    await closeOpenClawAgentDatabasesAsync();
+    closeOpenClawAgentDatabasesForTest();
+    expect((await listSessionPendingInputs(scope())).items).toMatchObject([
+      { id: "pre-upgrade", state, message },
+    ]);
+    if (state === "queued") {
+      await continueSessionQueuedInputs(
+        createGatewayRequestContext(makeContextParams()),
+        { ...scope(), storePath },
+        { signal: new AbortController().signal, assertCurrent() {} },
+      );
+      expect((await listSessionPendingInputs(scope())).items).toMatchObject([
+        { id: "pre-upgrade", state: "cancelled", endCause: "restart-unrecoverable", message },
+      ]);
+    }
+    const retry = attempt("new-run", undefined, message.content);
+    expect(await retry.stage()).toBe(true);
+    expect(storedRow()).toMatchObject({ input_id: "pre-upgrade", state: "queued" });
+    await retry.recorder.persistApproved();
+    await settleUserTurnPendingInput(retry.recorder);
+    expect((await listSessionPendingInputs(scope())).items).toEqual([]);
+    expect(
+      (await loadTranscriptEvents(scope())).filter(
+        (event) => isRecord(event) && event.type === "message",
+      ),
+    ).toMatchObject([{ message }]);
+  },
+);
 
 it("reclaims finalized mailbox media by content after a failed turn and a fresh download", async () => {
   const raw = attempt("busy", undefined, "/think high what is in this photo?");

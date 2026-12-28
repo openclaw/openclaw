@@ -20,7 +20,7 @@ import { createMockPluginRegistry } from "../../plugins/hooks.test-helpers.js";
 import { withSessionTurn } from "../../sessions/session-controller.admission.js";
 import { createReplyOperation } from "../../sessions/session-controller.js";
 import { captureSessionTarget } from "../../sessions/session-controller.lifecycle.js";
-import { detachSessionControllerSources } from "../../sessions/session-controller.mailbox.js";
+import * as mailbox from "../../sessions/session-controller.mailbox.js";
 import { captureSelfSnooze } from "../../sessions/session-self-snooze.js";
 import { settleUserTurnPendingInput } from "../../sessions/user-turn-transcript-processing.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
@@ -35,6 +35,7 @@ import {
   readMailboxChannelInput,
   finalizeMailboxChannelInput,
 } from "./channel-queued-input.js";
+import { dispatchReplyFromConfig } from "./dispatch-from-config.js";
 import { withFullRuntimeReplyConfig } from "./get-reply-fast-path.js";
 import { getReplyFromConfig } from "./get-reply.js";
 import { finalizeInboundContext } from "./inbound-context.js";
@@ -182,6 +183,107 @@ it("returns the direct SDK reply while a cost report is pending", async () => {
     retireUnadoptedReplySource(cost.input);
   }
 });
+
+it.each(["no transport ID", "declined audio placeholder"])(
+  "delivers a prepared message after a mailbox wait: %s",
+  async (mode) => {
+    const { cfg } = await setupReply("followup");
+    const sessionKey = "agent:main:telegram:direct:101";
+    const sessionId = "mailbox-preparation";
+    const storePath = resolveSessionStorePathCore(undefined, { agentId: "main" });
+    const target = { sessionKey, sessionId, storePath, agentId: "main" };
+    await replaceSessionEntry(target, { sessionId, updatedAt: Date.now() });
+    const audio = mode === "declined audio placeholder";
+    const text = audio ? "Spoken words" : "Hello";
+    const prepared = audio ? "Transcript:\nSpoken words" : text;
+    const writes: unknown[] = [];
+    if (audio) {
+      globalHooks.initializeGlobalHookRunner(
+        createMockPluginRegistry([
+          {
+            hookName: "before_message_write",
+            handler: (event) => {
+              const message = asOptionalRecord(asOptionalRecord(event)?.message);
+              if (message?.role === "user") {
+                writes.push(message.content);
+                return { block: message.content === "<media:audio>" };
+              }
+              return undefined;
+            },
+          },
+        ]),
+      );
+      onTestFinished(globalHooks.resetGlobalHookRunner);
+    }
+    const active = createReplyOperation({
+      sessionKey,
+      sessionId,
+      resetTriggered: false,
+      target: captureSessionTarget({ agentId: "main", sessionKey, storeScope: storePath }),
+    });
+    active.setPhase("running");
+    const claim = mailbox.claimSessionControllerTask;
+    using observed = vi
+      .spyOn(mailbox, "claimSessionControllerTask")
+      .mockImplementationOnce((...args) => {
+        const pendingClaim = claim(...args);
+        active.complete();
+        return pendingClaim;
+      });
+    const raw = audio ? "<media:audio>" : text;
+    const dispatcher = createReplyDispatcher({ deliver: async () => {} });
+    try {
+      await dispatchReplyFromConfig({
+        cfg,
+        dispatcher,
+        ctx: finalizeInboundContext({
+          Provider: "telegram",
+          Surface: "telegram",
+          ChatType: "direct",
+          SessionKey: sessionKey,
+          SenderId: "101",
+          From: "telegram:101",
+          To: "telegram:101",
+          OriginatingChannel: "telegram",
+          OriginatingTo: "telegram:101",
+          MessageSid: audio ? "voice-1" : undefined,
+          Body: raw,
+          RawBody: raw,
+          BodyForAgent: raw,
+        }),
+        replyResolver: (ctx, options) =>
+          getReplyFromConfig(
+            audio
+              ? {
+                  ...ctx,
+                  Body: text,
+                  BodyForAgent: text,
+                  Transcript: text,
+                  MediaUnderstandingTranscriptText: prepared,
+                }
+              : ctx,
+            options,
+            cfg,
+          ),
+      });
+      expect(observed).toHaveBeenCalledOnce();
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+      if (audio) {
+        expect(writes).toEqual([raw, "Transcript:\nSpoken words"]);
+      }
+      const users = (await loadTranscriptEvents(target)).flatMap((event) => {
+        const message = asOptionalRecord(asOptionalRecord(event)?.message);
+        return message?.role === "user" ? [message.content] : [];
+      });
+      expect(users).toEqual([prepared]);
+      expect((await listSessionPendingInputs(target)).items).toEqual([]);
+    } finally {
+      active.complete();
+      dispatcher.markComplete();
+      await dispatcher.waitForIdle();
+    }
+  },
+);
 
 it.each(["empty", "busy-first", "idle-first", "raw-restart", "raw-restart-changed", "snooze"])(
   "finalizes a waiting channel source: %s",
@@ -593,7 +695,7 @@ it.each([
             "Follow-up settled before adoption",
           );
           expect(source.input?.mailbox.inFlight.has(run)).toBe(true);
-          detachSessionControllerSources([run]);
+          mailbox.detachSessionControllerSources([run]);
           expect(source.input?.mailbox.items).not.toContain(run);
         }
         if (mode === "old") {
