@@ -383,7 +383,7 @@ export class StorageConversations extends StorageIngestion {
     if (
       !published &&
       access.allowConversationRetirement === false &&
-      lessons.some((lesson) => lesson.replaces?.length)
+      input.lessons.some((lesson) => lesson.replaces?.length)
     ) {
       throw new Error(
         "Claim retirement requires knowledge_supersede permission. Nothing was published by this attempt. Retry knowledge_finish_conversation for this same window without replaces to save supported new lessons and the checkpoint. Leave existing claims unchanged and report skipped retirement; this save-only path does not require a failed Scribe status.",
