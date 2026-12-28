@@ -1,11 +1,12 @@
 import "../agents/prepared-model-runtime.js";
 import "./server-start.js";
-import { expectDefined } from "@openclaw/normalization-core";
+import { expectDefined, isRecord } from "@openclaw/normalization-core";
 import { expect, it, vi } from "vitest";
 import { GATEWAY_CLIENT_CAPS } from "../../packages/gateway-protocol/src/client-info.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { runQaGatewayFixture } from "../../test/helpers/qa-gateway-cleanup.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
+import * as eventTarget from "../auto-reply/reply/session-event-target.js";
 import { getRuntimeConfig } from "../config/io.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import * as entryReads from "../config/sessions/session-entry-read-runtime.js";
@@ -13,9 +14,11 @@ import {
   listSessionPendingInputs,
   readSessionPendingInput,
 } from "../config/sessions/session-pending-input-history.js";
+import { interceptPendingInputWorker } from "../config/sessions/session-pending-input.test-support.js";
 import { findTranscriptEvent } from "../config/sessions/session-transcript-match.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
+import { wrapSqliteWorkerError } from "../infra/sqlite-worker-contract.js";
 import { SqliteWorkerError } from "../infra/sqlite-worker-error.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { deliveryContextFromSession } from "../utils/delivery-context.read.js";
@@ -24,13 +27,17 @@ import * as chatDispatch from "./server-methods/chat-send-agent-dispatch.js";
 import * as dashboardAuthority from "./server-methods/chat-send-dashboard-authority.js";
 import { kernelGatewayTestStateOptions } from "./test-helpers.env.js";
 
-it.for([false, true])(
-  "recovers the accepted script wake and queued chat message after an outage (human first: %s)",
+it.for(["script first", "human first", "unconfirmed Stop"] as const)(
+  "recovers the accepted script wake and queued chat message after an outage (%s)",
   { timeout: 165_000 },
-  async (humanFirst, { signal }) =>
+  async (scenario, { signal }) =>
     withOpenClawTestState(kernelGatewayTestStateOptions("queued-input-restart"), async () => {
       const { readSessionEntryReadOnlyInWorker } = entryReads;
-      const parent = "agent:main:dashboard:queued-restart";
+      const stopping = scenario === "unconfirmed Stop";
+      const humanFirst = scenario !== "script first";
+      const parent = stopping
+        ? "agent:main:dashboard:queued-stop"
+        : "agent:main:dashboard:queued-restart";
       const target = { agentId: "main", sessionKey: `${parent}:thread:42` };
       const deliveryContext = { channel: "discord", to: "channel:123" };
       const restartNotice = "The Gateway restarted while you were working.";
@@ -39,7 +46,8 @@ it.for([false, true])(
       const wake = "The tomatoes need watering.";
       const wakeAnswer = "The garden check is complete.";
       const human = "OWNER_QUEUED";
-      const caseSuffix = humanFirst ? "-human-first" : "";
+      const caseSuffix = stopping ? "-stop" : humanFirst ? "-human-first" : "";
+      const resume = createDeferred();
       const queuedRunId = `owner-restart-queued${caseSuffix}`;
       const reached = createDeferred();
       const fixture = createChatFixture("queued-input-restart", {
@@ -61,6 +69,9 @@ it.for([false, true])(
           if (body.includes(running) && !body.includes(restartNotice)) {
             reached.resolve();
             return undefined;
+          }
+          if (stopping && body.includes(restartNotice)) {
+            await resume.promise;
           }
           return "The interrupted turn resumed.";
         },
@@ -143,6 +154,81 @@ it.for([false, true])(
           const recorded = entry.clientCapabilities;
           expect(recorded).toContain(GATEWAY_CLIENT_CAPS.APPROVALS);
           const before = fixture.requests.length;
+          if (stopping) {
+            const preparing = createDeferred();
+            const release = createDeferred();
+            const previous = fixture.client;
+            const prepare = eventTarget.prepareSessionEventTargetForHost;
+            using destination = vi
+              .spyOn(eventTarget, "prepareSessionEventTargetForHost")
+              .mockImplementation(async (current, options) => {
+                if (options?.recoveringScriptWake) {
+                  preparing.resolve();
+                  await release.promise;
+                }
+                return prepare(current, options);
+              });
+            using events = vi.spyOn(sessionEvents, "enqueueSessionEventForHost");
+            const restarting = fixture.restart();
+            void restarting.catch(() => {});
+            try {
+              await withinTest(preparing.promise, signal);
+              await vi.waitFor(() => expect(fixture.client).not.toBe(previous), {
+                timeout: 10_000,
+              });
+              expect(destination).toHaveBeenCalled();
+              const index = events.mock.calls.findIndex(
+                ([, options]) => options.recoverScriptWake?.row.input_id === queuedWake.id,
+              );
+              const receipt = expectDefined(
+                events.mock.results[index]?.value,
+                "Missing recovered script event",
+              );
+              let finishes = 0;
+              using _ = interceptPendingInputWorker((worker) => ({
+                execute: async (command, options) => {
+                  if (
+                    command.type === "session.pendingInputs.mutate" &&
+                    isRecord(command.input) &&
+                    command.input.kind === "finish" &&
+                    command.input.runId === queuedRunId
+                  ) {
+                    finishes++;
+                    throw wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
+                  }
+                  return worker.execute(command, options);
+                },
+              }));
+              await expect(
+                fixture.client.request("chat.abort", {
+                  ...target,
+                  runId: queuedRunId,
+                  userInitiated: true,
+                }),
+              ).rejects.toThrow();
+              release.resolve();
+              await expect(withinTest(receipt.accepted, signal)).resolves.toMatchObject({
+                ok: false,
+              });
+              expect(finishes).toBe(1);
+              expect((await listSessionPendingInputs(session)).items).toEqual(
+                expect.arrayContaining([
+                  expect.objectContaining({ runId: queuedRunId, state: "queued" }),
+                  expect.objectContaining({ id: queuedWake.id, state: "queued" }),
+                ]),
+              );
+              expect(
+                fixture.requests
+                  .slice(before)
+                  .some((body) => body.includes(wake) || body.includes(human)),
+              ).toBe(false);
+            } finally {
+              resume.resolve();
+              release.resolve();
+              await restarting;
+            }
+            return;
+          }
           const routeRetry = createDeferred();
           let routeRefused = false;
           const readRoute = entryReads.readSessionEntriesFromStoreInWorker;

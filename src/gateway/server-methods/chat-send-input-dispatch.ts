@@ -24,6 +24,7 @@ import {
 import { GatewayDispatchUnavailableError } from "../../infra/restart-recovery-errors.js";
 import { parseAgentSessionKey } from "../../routing/session-key.js";
 import { isProgressCardRefreshInputProvenance } from "../../sessions/input-provenance.js";
+import { trackSessionControllerSourceWork } from "../../sessions/session-controller.mailbox.js";
 import { recordSessionCreated } from "../../sessions/session-created.js";
 import type { PersistedUserTurnMessage } from "../../sessions/user-turn-input.types.js";
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
@@ -367,7 +368,10 @@ export async function handleChatSendWithStorage(
     const cancelQueuedInput = () =>
       cancelUnclaimedChatInput(admission.sourceRef, () => {
         const settlement = finishInput(queuedInputAdmission ? "user-stop" : undefined);
-        queuedInputAdmission?.onCancellation?.(settlement);
+        const recovery = queuedInputAdmission?.onCancellation?.(settlement);
+        if (recovery) {
+          trackSessionControllerSourceWork(admission.sourceRef.input, recovery);
+        }
         return settlement;
       });
     admission.setPendingInputCleanup(async () => {

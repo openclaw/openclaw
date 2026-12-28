@@ -26,6 +26,7 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import { sleepWithAbort } from "../infra/backoff.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -39,6 +40,7 @@ import { MEDIA_ONLY_USER_TEXT } from "../sessions/user-turn-media.js";
 import { resolvePendingInputEndCause } from "../sessions/user-turn-transcript-processing.js";
 import { wakeForOwed, type OwedWake } from "../sessions/wake.js";
 import { extractTextFromChatContent } from "../shared/chat-content.js";
+import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentInputRecovery } from "../state/agent-database-preparation-context.js";
 import { getResidentUserProfileDisplay } from "../state/user-profile-list.js";
 import { isBrowserCopilotClient } from "../utils/message-channel.js";
@@ -337,7 +339,7 @@ async function recoverScriptWake(
     source: "cron",
     expectedTarget,
     deliveryContext,
-    recoverScriptWake: { row, origin },
+    recoverScriptWake: { row, origin, pendingStop },
     assertCurrent,
     abortSignal: signal,
   });
@@ -368,6 +370,7 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
+  let replayComplete = false;
   const cancellations = new Map<string, Promise<void>>();
   let stopped: { id: string; uncertain: boolean } | undefined;
   const cancelInput = async (row: SessionPendingInputRow) => {
@@ -406,15 +409,37 @@ export async function continueSessionQueuedInputs(
     cancellations.size > 0 && !(preparing && cancellations.has(preparing))
       ? settleCancellations(preparing)
       : undefined;
-  const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
+  const reconcileStop = async (stop: NonNullable<typeof stopped>) => {
+    const { id, uncertain } = stop;
     const row = uncertain ? undefined : (await readSessionQueuedInputPage(target, { id })).rows[0];
     assertCurrent();
     if (row && !options.ownsInput?.(row)) {
-      await settleStop(id, cancelInput(row));
+      try {
+        await cancelInput(row);
+      } catch (error) {
+        stop.uncertain = hasSqliteWorkerOutcomeUnknown(error);
+        throw error;
+      }
     } else if (!row && (await readSessionPendingInput(target, id))?.state === "queued") {
       throw new Error("Waiting for the earlier message cancellation to settle.");
     }
-    stopped = undefined;
+  };
+  const recoverLateStop = async (id: string, settlement: Promise<void>) => {
+    try {
+      await settlement;
+    } catch (error) {
+      const stop = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
+      let delay = 250;
+      while (!options.signal.aborted) {
+        try {
+          await sleepWithAbort(delay, options.signal, { ref: false });
+          await run(() => reconcileStop(stop));
+          return;
+        } catch {
+          delay = Math.min(delay * 2, 8_000);
+        }
+      }
+    }
   };
   const admit = async (row: SessionPendingInputRow) => {
     assertCurrent();
@@ -560,7 +585,11 @@ export async function continueSessionQueuedInputs(
             },
             pendingStop: () => pendingStop(row.input_id),
             onCancellation: (settlement) => {
+              if (replayComplete) {
+                return runInDetachedAsyncContext(() => recoverLateStop(row.input_id, settlement));
+              }
               cancellations.set(row.input_id, settlement);
+              return undefined;
             },
             onAdmitted: () => {
               awaitingAdmission = false;
@@ -732,9 +761,13 @@ export async function continueSessionQueuedInputs(
     try {
       if (stopped) {
         await reconcileStop(stopped);
+        stopped = undefined;
       }
       failure = await continuePage();
-      await settleCancellations();
+      while (cancellations.size > 0) {
+        await settleCancellations();
+      }
+      replayComplete = !failure;
     } catch (error) {
       assertCurrent();
       failure = { error, retryScriptWake: false };

@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { createAgentRunRestartAbortError } from "../agents/run-termination.js";
 import type { dispatchInboundMessage } from "../auto-reply/dispatch.js";
@@ -50,7 +50,12 @@ import {
 } from "../process/gateway-work-admission.js";
 import { createReplyOperation } from "../sessions/session-controller.js";
 import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
-import { bindSessionControllerSource } from "../sessions/session-controller.mailbox.js";
+import {
+  bindSessionControllerSource,
+  releaseSessionControllerClaim,
+  submitSessionControllerTask,
+  type SessionControllerMailboxClaim,
+} from "../sessions/session-controller.mailbox.js";
 import { isRpcSourceWaitingForTurn } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
@@ -1206,6 +1211,115 @@ it.for([
   },
 );
 
+function holdActiveReply(scope: Fixture["scope"]) {
+  const active = createReplyOperation({
+    ...scope,
+    target: captureSessionTarget({
+      storeScope: scope.storePath,
+      sessionKey: scope.sessionKey,
+      incarnation: scope.sessionId,
+      agentId: scope.agentId,
+    }),
+    resetTriggered: false,
+  });
+  active.attachBackend({
+    kind: "embedded",
+    supportsTranscriptCommitWait: true,
+    runId: "holding-replay",
+    cancel: vi.fn(),
+    messageInjection: { isAvailable: () => false, queueMessage: vi.fn() },
+  });
+
+  return active;
+}
+
+function prepareRecoveredDispatch(fixture: Fixture, preparingLater: boolean, delivered: string[]) {
+  const { scope } = fixture;
+  const runId = fixture.params.idempotencyKey;
+  const queued = createTestCheckpoint();
+  dispatchInboundMessageMock.mockImplementation(async (input) => {
+    const options = input.replyOptions;
+    if (preparingLater && options?.runId === runId) {
+      const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
+      const run = createQueueTestRun(
+        { prompt: fixture.params.message },
+        { sessionId: scope.sessionId, agentId: scope.agentId, sessionKey: scope.sessionKey },
+      );
+      run.abortSignal = source.input.abortSignal;
+      run.turnAdoptionLifecycle = options.turnAdoptionLifecycle;
+      bindSessionControllerSource(source.input, run);
+      expect(
+        enqueueFollowupRun(
+          scope.sessionKey,
+          run,
+          createQueueSettings({ mode: "followup" }),
+          "none",
+          async () => {},
+          false,
+        ),
+      ).toBe(true);
+      queued.resolve();
+      return {
+        deferredToActiveRun: "followup",
+        queuedFinal: false,
+        counts: { tool: 0, block: 0, final: 0 },
+      };
+    }
+    delivered.push(expectDefined(options?.runId, "Missing dispatched input"));
+    await options?.userTurnTranscriptRecorder?.persistApproved();
+    return {};
+  });
+
+  return queued;
+}
+
+function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
+  let finishes = 0;
+  let restore: (() => void) | undefined;
+  const hook = interceptPendingInputWorker((worker, context) => {
+    let finishing = false;
+    let observed: SqliteWorkerOperationAdmission | undefined;
+    context.onAdmission = (value) => {
+      if (finishing) {
+        observed = value;
+      }
+    };
+    return {
+      execute: async (command, options) => {
+        finishing =
+          command.type === "session.pendingInputs.mutate" &&
+          isRecord(command.input) &&
+          command.input.kind === "finish" &&
+          command.input.runId === runId;
+        if (!finishing) {
+          return worker.execute(command, options);
+        }
+        finishes++;
+        if (outcome === "committed") {
+          await worker.execute(command, options);
+          const receipt = expectDefined(observed, "Missing original worker admission");
+          expect(receipt.settlement?.kind).toBe("completed");
+          const spy = vi
+            .spyOn(receipt, "settlement", "get")
+            .mockReturnValue({ ...receipt.settlement, kind: "unknown" });
+          restore = () => spy.mockRestore();
+        }
+        throw wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
+      },
+    };
+  });
+
+  return {
+    get finishes() {
+      return finishes;
+    },
+    [Symbol.dispose]() {
+      restore?.();
+      hook.mockRestore();
+    },
+  };
+}
+
 it.for([
   { outcome: "queued", stage: "first" },
   { outcome: "committed", stage: "first" },
@@ -1263,25 +1377,7 @@ it.for([
     const entered = createTestCheckpoint();
     const release = createDeferred();
     const { scope } = fixture;
-    const active = started
-      ? createReplyOperation({
-          ...scope,
-          target: captureSessionTarget({
-            storeScope: scope.storePath,
-            sessionKey: scope.sessionKey,
-            incarnation: scope.sessionId,
-            agentId: scope.agentId,
-          }),
-          resetTriggered: false,
-        })
-      : undefined;
-    active?.attachBackend({
-      kind: "embedded",
-      supportsTranscriptCommitWait: true,
-      runId: "holding-replay",
-      cancel: vi.fn(),
-      messageInjection: { isAvailable: () => false, queueMessage: vi.fn() },
-    });
+    const active = started ? holdActiveReply(scope) : undefined;
     const hold = async () => {
       entered.resolve();
       await release.promise;
@@ -1349,73 +1445,8 @@ it.for([
     using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
-    const queued = createTestCheckpoint();
-    dispatchInboundMessageMock.mockImplementation(async (input) => {
-      const options = input.replyOptions;
-      if (preparingLater && options?.runId === runId) {
-        const source = expectDefined(rpcSourceTesting.get(runId), "Missing first source");
-        const run = createQueueTestRun(
-          { prompt: fixture.params.message },
-          { sessionId: scope.sessionId, agentId: scope.agentId, sessionKey: scope.sessionKey },
-        );
-        run.abortSignal = source.input.abortSignal;
-        run.turnAdoptionLifecycle = options.turnAdoptionLifecycle;
-        bindSessionControllerSource(source.input, run);
-        expect(
-          enqueueFollowupRun(
-            scope.sessionKey,
-            run,
-            createQueueSettings({ mode: "followup" }),
-            "none",
-            async () => {},
-            false,
-          ),
-        ).toBe(true);
-        queued.resolve();
-        return {
-          deferredToActiveRun: "followup",
-          queuedFinal: false,
-          counts: { tool: 0, block: 0, final: 0 },
-        };
-      }
-      delivered.push(expectDefined(options?.runId, "Missing dispatched input"));
-      await options?.userTurnTranscriptRecorder?.persistApproved();
-      return {};
-    });
-    let finishes = 0;
-    let restore: (() => void) | undefined;
-    const hook = interceptPendingInputWorker((worker, context) => {
-      let finishing = false;
-      let observed: SqliteWorkerOperationAdmission | undefined;
-      context.onAdmission = (value) => {
-        if (finishing) {
-          observed = value;
-        }
-      };
-      return {
-        execute: async (command, options) => {
-          finishing =
-            command.type === "session.pendingInputs.mutate" &&
-            isRecord(command.input) &&
-            command.input.kind === "finish" &&
-            command.input.runId === runId;
-          if (!finishing) {
-            return worker.execute(command, options);
-          }
-          finishes++;
-          if (outcome === "committed") {
-            await worker.execute(command, options);
-            const receipt = expectDefined(observed, "Missing original worker admission");
-            expect(receipt.settlement?.kind).toBe("completed");
-            const spy = vi
-              .spyOn(receipt, "settlement", "get")
-              .mockReturnValue({ ...receipt.settlement, kind: "unknown" });
-            restore = () => spy.mockRestore();
-          }
-          throw wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
-        },
-      };
-    });
+    const queued = prepareRecoveredDispatch(fixture, preparingLater, delivered);
+    using fault = loseStopReceipt(runId, outcome);
     const replay = continueSessionQueuedInputs(replayContext, retained.target, retained);
     try {
       await entered.waitBefore(replay, "Never reached recovery", signal);
@@ -1459,7 +1490,7 @@ it.for([
       ).toEqual([later]);
       const result = await Promise.allSettled([blocked.resume()]);
       await fixture.finishDispatch();
-      expect(finishes).toBe(1);
+      expect(fault.finishes).toBe(1);
       expect(sent()).toEqual(
         outcome === "committed" && !script ? [...attempted, later] : attempted,
       );
@@ -1472,9 +1503,119 @@ it.for([
       if (preparingLater) {
         clearFollowupQueue(scope.sessionKey, "reset");
       }
-      restore?.();
-      hook.mockRestore();
       await Promise.allSettled([replay]);
+      await fixture.finishDispatch();
+    }
+  },
+);
+
+it.for(["worker exit", "queued", "committed"] as const)(
+  "keeps the next turn behind a failed Stop after replay finishes: %s",
+  async (outcome, { signal }) => {
+    const created = await createFixture();
+    await using fixture = created.fixture;
+    const { scope, context } = fixture;
+    const runId = fixture.params.idempotencyKey;
+    expectStarted(await fixture.send());
+    const retained = await retireOriginalInputs(fixture);
+    await patchSessionEntryCore(retained.target, () => ({
+      resumeAfterRestart: undefined,
+      lifecycleRunId: undefined,
+      status: "done",
+    }));
+    setRuntimeConfigSnapshot({ ...getRuntimeConfig(), session: { store: scope.storePath } });
+    const lifetime = new AbortController();
+    context.agentDatabaseStartup = createAgentDatabaseStartupObservation(
+      new Map(),
+      lifetime.signal,
+    );
+    const active = holdActiveReply(scope);
+    const queued = prepareRecoveredDispatch(fixture, true, []);
+    const next = new AbortController();
+    const retry = createDeferred();
+    const checked = createDeferred();
+    const release = createDeferred();
+    const sleep = backoff.sleepWithAbort;
+    let waiting = false;
+    using clock = vi.spyOn(backoff, "sleepWithAbort").mockImplementation((ms, sig, ...args) => {
+      if (sig !== lifetime.signal) {
+        return sleep(ms, sig, ...args);
+      }
+      if (!waiting) {
+        waiting = true;
+        return retry.promise;
+      }
+      checked.resolve();
+      return release.promise;
+    });
+    let claim: SessionControllerMailboxClaim | undefined;
+    try {
+      await resumeMarkedSessions({ context, signal: lifetime.signal, log: context.logGateway });
+      await withinTest(queued.promise, signal);
+      const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
+      expect(isRpcSourceWaitingForTurn(source)).toBe(true);
+      const respond = vi.fn<RespondFn>();
+      using fault = outcome === "worker exit" ? undefined : loseStopReceipt(runId, outcome);
+      if (outcome === "worker exit") {
+        using terminate = captureCommandWorker("session.pendingInputs.mutate");
+        let stopped: Promise<number> | undefined;
+        using _ = refusePendingInputCommit({
+          operation: "finish",
+          runId,
+          sessionId: scope.sessionId,
+          message: "late refusal",
+          beforeRefusal: () => {
+            stopped = terminate();
+          },
+        });
+        await expect(stopRecoveringInput(fixture, respond, "late-exit")).rejects.toThrow();
+        await expectDefined(stopped, "Stop did not reach the worker commit");
+      } else {
+        await expect(stopRecoveringInput(fixture, respond, "late-unknown")).rejects.toSatisfy(
+          hasSqliteWorkerOutcomeUnknown,
+        );
+      }
+      expect(respond).not.toHaveBeenCalled();
+      const start = vi.fn((owned: SessionControllerMailboxClaim) => {
+        claim = owned;
+      });
+      const task = submitSessionControllerTask(scope.sessionKey, {
+        target: source.input.target,
+        signal: next.signal,
+        start,
+      });
+      void task.catch(() => {});
+      active.complete();
+      const read = async () => (await listSessionPendingInputs(scope)).items;
+      expect(await read()).toMatchObject([
+        { runId, state: outcome === "committed" ? "cancelled" : "queued" },
+      ]);
+      expect(start).not.toHaveBeenCalled();
+      expect(clock).toHaveBeenCalled();
+      retry.resolve();
+      if (outcome === "queued") {
+        await withinTest(checked.promise, signal);
+        expect(start).not.toHaveBeenCalled();
+        expect(await read()).toMatchObject([{ runId, state: "queued" }]);
+      } else {
+        await withinTest(task, signal);
+        expect(start).toHaveBeenCalledOnce();
+        expect(await read()).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
+      }
+      if (fault) {
+        expect(fault.finishes).toBe(1);
+      }
+    } finally {
+      next.abort();
+      if (claim) {
+        releaseSessionControllerClaim(claim);
+      }
+      lifetime.abort();
+      retry.resolve();
+      release.resolve();
+      active.complete();
+      clearFollowupQueue(scope.sessionKey, "reset");
+      context.agentDatabaseStartup = undefined;
       await fixture.finishDispatch();
     }
   },

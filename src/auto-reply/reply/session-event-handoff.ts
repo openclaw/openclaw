@@ -948,6 +948,13 @@ export function enqueueSessionEventForHost(
                     : undefined,
                 );
               }
+              for (
+                let pending = recovery?.pendingStop?.();
+                pending;
+                pending = recovery?.pendingStop?.()
+              ) {
+                await pending;
+              }
               await stageSessionEventInput(
                 recorder,
                 occurrenceId,
@@ -957,6 +964,19 @@ export function enqueueSessionEventForHost(
                   ? { recoverQueuedInput: recoveredInput }
                   : scriptOrigin && { scriptWakeOrigin: scriptOrigin },
               );
+              try {
+                for (
+                  let pending = recovery?.pendingStop?.();
+                  pending;
+                  pending = recovery?.pendingStop?.()
+                ) {
+                  await pending;
+                }
+              } catch (error) {
+                recorder.relinquishPendingInput?.();
+                await recorder.waitForPendingInputSettlement?.();
+                throw error;
+              }
               assertInputCurrent();
               inputRecorder = recorder;
             } catch (error) {
