@@ -507,6 +507,7 @@ internal class WearViewModel(
 
   // A definite rejection of an in-flight copy says nothing about its original.
   private val originalsOfPendingCopies = IdentityHashMap<WearSendAttempt, WearPendingReply>()
+  private val acknowledgedDrafts = HashMap<WearDraftTarget, Pair<String, String>>()
   private val controlBusyOwner = WearControlBusyOwner()
   private var pendingNotificationSession: NotificationOpen? = null
   private var loadJob: Job? = null
@@ -869,8 +870,10 @@ internal class WearViewModel(
     accepted: Boolean,
     terminal: WearReplyTerminal? = null,
   ) {
-    val draft = drafts.value[target] ?: return
     if (target == null || runId == null) return
+    val draft = drafts.value[target]
+    if (terminal != null && draft?.attempt?.idempotencyKey != runId) restoreAcknowledgedDraft(target, runId, terminal)
+    if (draft == null) return
     if (accepted) confirmOriginalOfCopy(draft.attempt, runId, terminal)
     if (draft.attempt?.idempotencyKey != runId) return
     if (
@@ -883,6 +886,19 @@ internal class WearViewModel(
     val keepCopy = editor?.target == target && editor.original === draft.attempt
     val keepText = !accepted || terminal?.outcome == WearReplyOutcome.Error || draft.editedAfterSend || keepCopy
     setDraft(target, if (keepText) WearComposerDraft(draft.text) else null)
+    if (!keepText && terminal == null) acknowledgedDrafts[target] = runId to draft.text
+  }
+
+  private fun restoreAcknowledgedDraft(
+    target: WearDraftTarget,
+    runId: String,
+    terminal: WearReplyTerminal,
+  ) {
+    val text = acknowledgedDrafts[target]?.takeIf { it.first == runId }?.second ?: return
+    val error = terminal.outcome == WearReplyOutcome.Error
+    if (error && state.value.replyAbort?.let { it.awaitingAck && it.rpcRunId == runId } == true) return
+    acknowledgedDrafts.remove(target)
+    if (error && drafts.value[target] == null) setDraft(target, WearComposerDraft(text))
   }
 
   private fun confirmOriginalOfCopy(
@@ -990,11 +1006,7 @@ internal class WearViewModel(
             if ((!err.cancelledInput && !err.failedInput) || !stopped) throw err
             WearReplyOutcome.Canceled
           }
-        if (outcome == null && ownsVisibleReply()) {
-          confirmOriginalOfCopy(drafts.value[target]?.attempt, attempt.idempotencyKey)
-        } else {
-          settleDraft(target, attempt.idempotencyKey, accepted = true)
-        }
+        settleDraft(target, attempt.idempotencyKey, accepted = true)
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
         tracker.markSucceeded(attempt)
@@ -1556,6 +1568,9 @@ internal class WearViewModel(
               settleDraft(target, attempt.idempotencyKey, accepted = true, terminal = terminal)
             }
           }
+          target?.let(acknowledgedDrafts::get)?.let { (runId, _) ->
+            transcript.terminalFor(runId)?.let { terminal -> settleDraft(target, runId, accepted = true, terminal = terminal) }
+          }
           if (transcript.sessionKey == session.key) {
             if (target != null && inputId != null && reply != null && drafts.value[target]?.attempt == null) {
               val text = combinedDraft(target, reply) ?: reply
@@ -1586,7 +1601,6 @@ internal class WearViewModel(
             )
           loadJob = null
           pendingNotificationSession = null
-          val pendingRunId = mutableState.value.pendingReply?.runId
           mutableState.update {
             it
               .copy(
@@ -1617,9 +1631,6 @@ internal class WearViewModel(
                   } ?: transcript.activeText,
                 activeRunId = liveStream?.runId ?: transcript.activeRunId,
               ).reconcileReplyHistory(transcript)
-          }
-          if (pendingRunId != null && mutableState.value.pendingReply?.runId != pendingRunId) {
-            settleDraft(target, pendingRunId, accepted = true)
           }
           pendingEvents.forEach(::handleEvent)
           restartAgentPulsePolling()

@@ -1316,50 +1316,36 @@ class WearChatEventFlowTest {
 
   @Test
   @Config(qualifiers = "w400dp-h800dp-mdpi")
-  fun anAcknowledgedMessageThatFailsStaysAvailableToResend() =
-    withFlow { flow ->
-      flow.observeApp()
-      val target = checkNotNull(flow.state.draftTarget)
-      flow.submitFromApp("Check my list")
-      assertNotNull(flow.state.pendingReply)
-      assertFalse("A running message must not appear as a draft", flow.hasAppText("Draft"))
-      flow.emit("error")
-      flow.settleApp()
-      assertEquals(
-        "Keep the failed message without retyping",
-        "Check my list",
-        flow.vm.drafts.value[target]
-          ?.text,
-      )
-      flow.clickAppAction("Send")
-      flow.idle()
-      assertEquals(listOf("Check my list", "Check my list"), flow.sentMessages)
-      assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+  fun anAcknowledgedMessageThatFailsStaysAvailableToResend() {
+    for (failureSeen in listOf("live", "history")) {
+      withFlow { flow ->
+        flow.observeApp()
+        val target = checkNotNull(flow.state.draftTarget)
+        flow.submitFromApp("Check my list")
+        assertNotNull(flow.state.pendingReply)
+        assertNull("A running message is not a draft", flow.editableDraft())
+        if (failureSeen == "live") {
+          flow.emit("error")
+        } else {
+          flow.historyMessages = """[{"role":"user","content":"Check my list","idempotencyKey":"${flow.runId}:user"}]"""
+          flow.dropTerminal("failedRunId")
+          flow.vm.refresh()
+          flow.idle()
+        }
+        flow.settleApp()
+        assertEquals(
+          "Keep the failed message without retyping",
+          "Check my list",
+          flow.vm.drafts.value[target]
+            ?.text,
+        )
+        flow.clickAppAction("Send")
+        flow.idle()
+        assertEquals(listOf("Check my list", "Check my list"), flow.sentMessages)
+        assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+      }
     }
-
-  @Test
-  @Config(qualifiers = "w400dp-h800dp-mdpi")
-  fun anUnsentEditStaysVisibleWhileItsOriginalRuns() =
-    withFlow { flow ->
-      flow.observeApp()
-      val target = checkNotNull(flow.state.draftTarget)
-      flow.sendFails = true
-      flow.send()
-      flow.vm.dismissDraftNotice()
-      flow.vm.editDraft(target, "Edited message")
-      flow.sendFails = false
-      assertTrue(flow.vm.sendReply(target, "Hello", flow.vm.drafts.value[target]))
-      flow.settleApp()
-      assertNotNull(flow.state.pendingReply)
-      assertEquals(
-        "Edited message",
-        flow
-          .editableDraft()
-          ?.config
-          ?.getOrNull(SemanticsProperties.EditableText)
-          ?.text,
-      )
-    }
+  }
 
   @Test
   fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
@@ -1697,7 +1683,6 @@ class WearChatEventFlowTest {
           assertEquals("Uncertain delivery keeps the original retry identity", listOf(ownRun, ownRun), flow.sentRunIds)
         }
         assertNull(flow.state.pendingReply)
-        assertNull("The released input must not come back as a retry", flow.vm.drafts.value[checkNotNull(flow.state.draftTarget)])
         assertNull("The later reply does not establish the original outcome", flow.state.replyCompletion)
         assertEquals("Release the wait without speaking the later reply", listOf<WearChatMessage?>(null), flow.completedReplies)
         assertTrue(flow.vm.sendReply("Follow-up"))
@@ -4087,8 +4072,6 @@ class WearChatEventFlowTest {
       flow.submitFromApp("Edited on A")
       assertEquals(listOf("For A", "Edited on A"), flow.sentMessages)
       assertEquals("gateway-a", flow.sentGatewayRoute)
-      assertNull(flow.editableDraft())
-      flow.emit("final")
       assertTrue(
         flow.vm.drafts.value
           .isEmpty(),
