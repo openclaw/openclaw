@@ -2,6 +2,8 @@
 
 import { GatewayProtocolRequestTimeoutError as Timeout } from "@openclaw/gateway-client/browser";
 import { expect, it, vi } from "vitest";
+import { listStoredChatOutboxes } from "../../lib/chat/outbox-store-projection.ts";
+import { sessionsResult } from "../../lib/sessions/session-capability.test-support.ts";
 import { useFakeClock } from "../../test-helpers/fake-clock.ts";
 import { getChatHistoryLoadState } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
@@ -13,6 +15,9 @@ import {
   sessionKey,
 } from "./chat-pending-inputs.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { holdProviderReviewQueuedInputs } from "./chat-provider-review.ts";
+import { updateQueuedMessage } from "./chat-queue.ts";
+import { retryQueuedChatMessage } from "./chat-send-actions.ts";
 import { handleSendChat } from "./chat-send-submit.ts";
 import { chatQueueCleanupError as cleanupError } from "./chat-send-support.ts";
 import { handlePageGatewayEvent } from "./chat-state-events.test-support.ts";
@@ -93,8 +98,20 @@ async function live(selectedKey = sessionKey, branch?: { activeLeafEntryId: stri
   return { host, deliver, change, settle, reads };
 }
 
-it.each("committed idle add idless cleanup read redirect".split(" "))("echo: %s", async (phase) => {
-  const storage = (phase === "cleanup" || phase === "read") && sessionStorage;
+const phases = [
+  "committed",
+  "idle",
+  "add",
+  "idless",
+  "cleanup",
+  "read",
+  "redirect",
+  "retry",
+  "edited",
+];
+it.each(phases)("echo: %s", async (phase) => {
+  const review = phase === "retry" || phase === "edited";
+  const storage = (review || phase === "cleanup" || phase === "read") && sessionStorage;
   const { host: ui, ...chat } = await live(sessionKey, { activeLeafEntryId: "prior" });
   vi.stubGlobal("crypto", { randomUUID: vi.fn(() => "next").mockReturnValueOnce(runId) });
   useFakeClock();
@@ -108,10 +125,50 @@ it.each("committed idle add idless cleanup read redirect".split(" "))("echo: %s"
   expect(ui.chatDisplayedLeafEntryId).toBe("input");
   if (storage) {
     vi.stubGlobal("sessionStorage", storage);
-    if (phase === "cleanup") {
+    if (phase === "cleanup" || review) {
       vi.spyOn(storage, "removeItem").mockThrowOnce(new Error("Storage blocked"));
       await vi.advanceTimersByTimeAsync(500);
       expect([ui.chatError, ui.chatQueue[0]?.sendRunId]).toEqual([cleanupError(), runId]);
+    }
+    if (review) {
+      const { id } = ui.chatQueue[0]!;
+      const row = {
+        key: sessionKey,
+        kind: "direct" as const,
+        agentId: "main",
+        sessionId,
+        updatedAt: 20,
+      };
+      const providerReview = {
+        id: "review",
+        runId,
+        explanation: "Confirm the next step.",
+        continuationMessage: "Continue.",
+        canContinue: true,
+      };
+      ui.sessionsResult = sessionsResult([{ ...row, providerReview }], 20);
+      expect(holdProviderReviewQueuedInputs(ui)).toBe(true);
+      await retryQueuedChatMessage(ui, id, { source: "user" });
+      expect(ui.chatQueue).toMatchObject([{ id, sendState: "held", sendRunId: runId }]);
+      ui.sessionsResult = sessionsResult([{ ...row, updatedAt: 21 }], 21);
+      if (phase === "edited") {
+        updateQueuedMessage(ui, id, (item) => ({ ...item, text: "Another train?" }));
+      }
+      await retryQueuedChatMessage(ui, id, { source: "user" });
+      const stored = listStoredChatOutboxes(ui).flatMap((outbox) => outbox.queue);
+      const expected = phase === "edited" ? [{ id, text: "Another train?" }] : [];
+      expect(requestCalls(ui.request, "chat.send")).toHaveLength(1);
+      expect([ui.chatQueue, stored]).toMatchObject([expected, expected]);
+      if (phase === "retry") {
+        ui.request.mockResolvedValueOnce({ status: "started", runId: "next", messageSeq: 4 });
+        await handleSendChat(ui, "From which platform?");
+        const sends = requestCalls(ui.request, "chat.send").map(([, params]) => params);
+        expect(sends).toMatchObject([
+          { message: user.content },
+          { message: "From which platform?" },
+        ]);
+      }
+      return;
     }
     chat.change("mailbox");
     await vi.dynamicImportSettled();

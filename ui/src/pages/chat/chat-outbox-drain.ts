@@ -428,12 +428,16 @@ async function drainStoredChatOutbox(
     const holds = chatOutboxOwner(host).savedInputs;
     const proof = holds.get(item.id);
     const saved = proof?.item.sendRunId === item.sendRunId && proof;
+    const savedAttempt =
+      saved && item.sendState === "waiting-idle"
+        ? { ...saved.item, sendState: item.sendState }
+        : saved && saved.item;
     if (item.sendState === "failed" && !freshItem) {
       blockRoute();
       continue;
     }
     if (
-      (saved && !sameQueuedDeliveryVersion(item, saved.item)) ||
+      (savedAttempt && !sameQueuedDeliveryVersion(item, savedAttempt)) ||
       (!freshItem && chatOutboxOwner(host).hasPendingSubmission(outbox, storedItem)) ||
       (item.sendState === "held" &&
         !(
