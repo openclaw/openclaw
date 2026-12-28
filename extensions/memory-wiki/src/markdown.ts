@@ -157,9 +157,8 @@ export function wikiLinkLookupKeys(
   const qualified = (hasQuery ? pathPart : filename).includes("/");
   const extension = /\.md$/i.test(filename);
   let alias = filename.includes("/") ? "" : normalizeWikiFilename(target);
-  if (extension && alias && !hasQuery) {
+  if (/\.md$/i.test(alias) && !alias.includes("/")) {
     const folded = normalizeLowercaseStringOrEmpty(alias);
-    // A differently cased file reference must not resolve through a title or slug.
     if (foldedFilenames.has(folded)) {
       return { path: filename, alias: "", slug: "" };
     }
