@@ -16,6 +16,7 @@ import {
   ADMIT_REMOTE_WORKSPACE_ROOT,
   PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
+  CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
 } from "./remote-shell-bootstrap-python.js";
 import {
@@ -29,6 +30,7 @@ import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
 const remoteSkillsRefreshTails = new Map<string, Promise<void>>();
+const REMOTE_SKILLS_CLEANUP_TIMEOUT_MS = 5_000;
 
 type PreprovisionedRemoteWorkdir = { runtimeId: string; remoteWorkspaceDir: string };
 type ResolvedRemoteRuntimePaths = {
@@ -353,7 +355,12 @@ class RemoteShellSandboxBackendImpl {
               signal,
             });
           } catch (error) {
-            await this.cleanupRemoteStage(session, stagingDir);
+            await this.cleanupRemoteStage(
+              session,
+              stagingDir,
+              CLEANUP_REMOTE_SKILLS_STAGE,
+              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
+            );
             throw error;
           }
         }
@@ -388,16 +395,14 @@ class RemoteShellSandboxBackendImpl {
   private async cleanupRemoteStage(
     session: RemoteShellSandboxSession,
     stagingRoot: string,
+    script = CLEANUP_REMOTE_WORKSPACE_STAGE,
+    signal?: AbortSignal,
   ): Promise<void> {
     await session
       .runCommand({
-        remoteCommand: buildRemoteCommand([
-          "python3",
-          "-c",
-          CLEANUP_REMOTE_WORKSPACE_STAGE,
-          stagingRoot,
-        ]),
+        remoteCommand: buildRemoteCommand(["python3", "-c", script, stagingRoot]),
         allowFailure: true,
+        signal,
       })
       .catch(() => undefined);
   }
