@@ -149,11 +149,11 @@ function insertEntryOnOwnLine(
   const indent = raw.slice(lineStart, anchor.offset);
   const anchorEnd = anchor.offset + anchor.length;
   const newline = raw.indexOf("\n", anchorEnd);
-  if (!/^[ \t]*$/.test(indent) || newline < 0) {
+  const eolAt = newline < 0 ? lineStart - 1 : newline;
+  if (!/^[ \t]*$/.test(indent) || eolAt < 0) {
     return undefined;
   }
-  const lineEnd = raw[newline - 1] === "\r" ? newline - 1 : newline;
-  const eol = raw.slice(lineEnd, newline + 1);
+  const eol = raw[eolAt - 1] === "\r" ? "\r\n" : "\n";
   const text = JSON.stringify(value, null, FORMATTING.tabSize).replaceAll("\n", eol + indent);
   const entry = typeof segment === "string" ? `${JSON.stringify(segment)}: ${text}` : text;
   if (!appending) {
@@ -180,14 +180,21 @@ function insertEntryOnOwnLine(
     }
     tailEnd = commentEnd;
   }
-  if (raw[tailEnd] === "\r" ? raw[tailEnd + 1] !== "\n" : raw[tailEnd] !== "\n") {
+  const closerOnLine = tailEnd === container.offset + container.length - 1;
+  if (
+    !closerOnLine &&
+    (raw[tailEnd] === "\r" ? raw[tailEnd + 1] !== "\n" : raw[tailEnd] !== "\n")
+  ) {
     return undefined;
   }
+  const containerLine = raw.lastIndexOf("\n", container.offset - 1) + 1;
+  const closerIndent = /^[ \t]*/.exec(raw.slice(containerLine, container.offset))?.[0] ?? "";
   return [
     raw.slice(0, anchorEnd),
     trailingComma ? "" : ",",
-    raw.slice(anchorEnd, tailEnd),
+    closerOnLine ? raw.slice(anchorEnd, tailEnd).trimEnd() : raw.slice(anchorEnd, tailEnd),
     `${eol}${indent}${entry}${trailingComma ? "," : ""}`,
+    closerOnLine ? `${eol}${closerIndent}` : "",
     raw.slice(tailEnd),
   ].join("");
 }

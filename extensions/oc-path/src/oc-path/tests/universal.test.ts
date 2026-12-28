@@ -360,6 +360,35 @@ describe("setOcPath", () => {
     expect(parseJsoncValue(result.raw).items).toEqual([0, 1, 2]);
   });
 
+  it.each([
+    [
+      "an array closed after a multi-line comment",
+      '{\n  "items": [\n    0,\n    1 /* describes 1\n       more */]\n}\n',
+      "items/+",
+      '{\n  "items": [\n    0,\n    1, /* describes 1\n       more */\n    2\n  ]\n}\n',
+    ],
+    [
+      "an array closed after a comment on the same line",
+      '{\n  "items": [\n    0,\n    1 /* describes 1 */ ]\n}\n',
+      "items/+",
+      '{\n  "items": [\n    0,\n    1, /* describes 1 */\n    2\n  ]\n}\n',
+    ],
+    [
+      "an object closed after a multi-line comment",
+      '{\n  "plugins": {\n    "a": 1 /* about a\n       more */}\n}\n',
+      "plugins/+b",
+      '{\n  "plugins": {\n    "a": 1, /* about a\n       more */\n    "b": 2\n  }\n}\n',
+    ],
+    [
+      "a file that ends at the closing brace",
+      '{\n  "items": [\n    1 /* describes 1 */]}',
+      "items/+",
+      '{\n  "items": [\n    1, /* describes 1 */\n    2\n  ]}',
+    ],
+  ])("keeps comments with the last entry in %s", (_case, raw, path, expected) => {
+    expect(edit(parseJsonc(raw), `oc://config.jsonc/${path}`, "2").raw).toBe(expected);
+  });
+
   it("appends a JSONC array item after a CRLF trailing comment", () => {
     const raw = '{\r\n  "items": [\r\n    1 // one\r\n  ]\r\n}\r\n';
     expect(edit(parseJsonc(raw), "oc://config.jsonc/items/+", "2").raw).toBe(
