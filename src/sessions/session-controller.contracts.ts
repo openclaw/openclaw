@@ -497,6 +497,7 @@ export type SessionControllerSourceCustody = {
   releaseAuthority?: () => void;
   releaseCallbacks?: () => void;
   failure?: unknown;
+  retryFailure?: unknown;
   accessCheckRetries?: number;
   disposeSource?: () => void;
   rpcAdopted?: boolean;
@@ -552,6 +553,7 @@ export type SessionControllerInput = {
   /** Queued behind an operation whose cleanup is exhausted; shown on its pending input. */
   queuedBehindStuckRun?: true;
   scheduledAtAdmission?: true;
+  progressCardRefresh?: true;
   steer?: {
     timing?: ReplyBackendQueueMessageOptions["steeringTiming"];
     requestedAtSequence?: number;
@@ -586,6 +588,18 @@ export type SessionControllerInput = {
   payload: "unbound" | "ready" | "summary";
 };
 
+export function isWaitingForegroundDirectTurn(input: SessionControllerInput): boolean {
+  return (
+    input.taskTurnKind === "direct" &&
+    input.phase === "waiting" &&
+    input.task !== undefined &&
+    !input.claim &&
+    !input.retirementRequested &&
+    !input.abortSignal.aborted &&
+    input.sourceAdapter?.projectSessionActive !== false
+  );
+}
+
 export function holdsSessionControllerTurnOrder(input: SessionControllerInput): boolean {
   return (
     (input.phase !== "replying" || input.retirementRequested === true) &&
@@ -604,16 +618,34 @@ export type SessionControllerMailboxClaim = {
   operation?: ReplyOperation;
   released: boolean;
   releaseRequested?: boolean;
+  pendingReplyTakeovers?: Set<(event: ReplyTakeover) => void>;
   retryBeforeExecution?: boolean;
+  failedBeforeExecution?: true;
   /** The mailbox's `personStreak` before this claim, restored when its turn is first put back. */
   personStreakBefore?: number;
 };
+
+export function isProgressCardRefreshOnlyClaim(
+  claim: SessionControllerMailboxClaim | undefined,
+): boolean {
+  return (
+    claim !== undefined &&
+    claim.inputs.length > 0 &&
+    claim.inputs.every((input) => input.progressCardRefresh === true)
+  );
+}
+
+export type ReplyTakeover =
+  | { replaced: SessionControllerInput; replacement: SessionControllerInput }
+  | readonly SessionControllerInput[]
+  | undefined;
 
 export type SessionControllerMailbox = {
   readonly key: string;
   readonly owner: SessionControllerEntry;
   clearing?: boolean;
   nextSequence: number;
+  replyTakeovers?: Set<(event: ReplyTakeover) => void>;
   entries: SessionControllerInput[];
   claim?: SessionControllerMailboxClaim;
   priority?: SessionControllerInput;

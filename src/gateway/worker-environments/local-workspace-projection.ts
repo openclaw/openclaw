@@ -1,3 +1,4 @@
+import path from "node:path";
 import type { LocalWorkspacePauseReason } from "../../agents/sandbox/local-workspace-quiescence.js";
 import type { SandboxStateOwnerPath } from "../../agents/sandbox/state-owner-path.js";
 import type { LocalWorkspacePausePhase, SandboxConfig } from "../../agents/sandbox/types.js";
@@ -28,12 +29,16 @@ import { captureSessionTranscriptTargetBinding } from "../../config/sessions/tra
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeline.js";
+import { readRegularFile } from "../../infra/fs-safe.js";
+import { lstatIfExists } from "../../infra/path-existence.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
-import { OpenClawStateLeaseError } from "../../state/openclaw-state-lease-error.js";
 import { createWorkerWorkspaceConflictTranscriptHandlers } from "../worker-workspace-conflict-transcript.js";
-import { localWorkspaceProjectionPath } from "./local-workspace-checkout.js";
+import {
+  assertLocalWorkspaceDirectory,
+  localWorkspaceProjectionPath,
+} from "./local-workspace-checkout.js";
 import {
   removeLocalWorkspaceCheckpointCapture,
   withLocalWorkspaceCheckpointStore,
@@ -43,10 +48,18 @@ import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
 import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-identity.js";
 import { runLocalWorkspaceProjection } from "./local-workspace-projection-operation.js";
 import { projectionOperations } from "./local-workspace-state.js";
-import { withLocalWorkspaceStore, type LocalWorkspaceStore } from "./local-workspace-store.js";
+import {
+  withLocalWorkspaceStore,
+  type LocalWorkspaceProjection,
+  type LocalWorkspaceStore,
+} from "./local-workspace-store.js";
 import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspace-types.js";
+import { gitFileMode } from "./workspace-manifest.js";
 
-type PendingWorkspaceOperation<T> = { result: Promise<T>; signal?: AbortSignal };
+type PendingWorkspaceOperation<T> = {
+  result: Promise<T>;
+  assertCurrent: () => void;
+};
 const pendingCheckpoints = new Map<string, PendingWorkspaceOperation<void>>();
 const pendingPreparations = new Map<string, PendingWorkspaceOperation<string>>();
 const pendingDurableNotices = new Set<string>();
@@ -115,13 +128,15 @@ async function joinLocalWorkspaceOperation<T>(
       );
     } catch (error) {
       assertCurrent();
-      if (
-        pending.signal?.aborted &&
-        (error === pending.signal.reason ||
-          (error instanceof OpenClawStateLeaseError &&
-            error.code === "OPENCLAW_STATE_LEASE_ABORTED" &&
-            error.cause === pending.signal.reason))
-      ) {
+      const ownerEnded = () => {
+        try {
+          pending.assertCurrent();
+          return false;
+        } catch {
+          return true;
+        }
+      };
+      if (ownerEnded()) {
         return joinLocalWorkspaceOperation(pendingOperations, params, session, run, options);
       }
       throw error;
@@ -133,7 +148,7 @@ async function joinLocalWorkspaceOperation<T>(
       }
     };
     const resultPromise = run(forget).finally(forget);
-    pendingOperations.set(key, { result: resultPromise, signal: options.signal });
+    pendingOperations.set(key, { result: resultPromise, assertCurrent });
     result = await resultPromise;
   }
   assertCurrent();
@@ -416,6 +431,93 @@ export async function withSettledLocalWorkspacePath<T>(
     : await operation();
 }
 
+const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceOwner) =>
+  row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision;
+
+async function hasSameSetupInputs(sourceDir: string, copyDir: string, cwd: string) {
+  const kind = async (directory: string, relative: string) => {
+    let current = directory;
+    let found: "file" | "directory" = "directory";
+    for (const part of relative.split(path.sep).filter(Boolean)) {
+      current = path.join(current, part);
+      const stat = await lstatIfExists(current);
+      if (!stat) {
+        return undefined;
+      }
+      if (!stat.isFile() && !stat.isDirectory()) {
+        throw new Error(`Workspace setup input is a link: ${relative}`);
+      }
+      found = stat.isFile() ? "file" : "directory";
+    }
+    return found;
+  };
+  const lockfile = async (directory: string) => {
+    const filePath = path.join(directory, "pnpm-lock.yaml");
+    if (!(await kind(directory, "pnpm-lock.yaml"))) {
+      return undefined;
+    }
+    const { buffer, stat } = await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 });
+    return { buffer, mode: gitFileMode(stat.mode) };
+  };
+  const createdBySetup = new Set(["skills", ".agents", path.join(".agents", "skills")]);
+  const docs = path.join("docs", "docs.json");
+  try {
+    await assertLocalWorkspaceDirectory(sourceDir);
+    await assertLocalWorkspaceDirectory(copyDir);
+    const same = await Promise.all([
+      ...[...createdBySetup, docs, cwd, path.join(cwd, docs)].map(async (relative) => {
+        const [source, copy] = await Promise.all([
+          kind(sourceDir, relative),
+          kind(copyDir, relative),
+        ]);
+        return (createdBySetup.has(relative) ? (source ?? "directory") : source) === copy;
+      }),
+      Promise.all([lockfile(sourceDir), lockfile(copyDir)]).then(([source, copy]) =>
+        source && copy
+          ? source.mode === copy.mode && source.buffer.equals(copy.buffer)
+          : source === copy,
+      ),
+    ]);
+    return same.every(Boolean);
+  } catch {
+    return false;
+  }
+}
+
+export async function readSettledLocalWorkspaceProjection(
+  owner: LocalWorkspaceOwner,
+  cwd = "",
+): Promise<string | undefined> {
+  const context = captureWorktreeRunEndContext(owner.env ?? process.env);
+  const reply = await executeExistingOpenClawStateRead(
+    { path: context.admission.databasePath, env: context.environment },
+    { type: "localWorkspace.get", input: { id: owner.worktree.id } },
+    { context, current: true, live: true },
+  );
+  context.admission.assertCurrent();
+  owner.assertCurrent();
+  if (reply && (!reply.ok || reply.type !== "localWorkspace.get")) {
+    throw new Error("Unexpected local workspace lookup");
+  }
+  const row = reply?.row;
+  if (
+    !row?.baseline_ref ||
+    !row.tree_root_digest ||
+    row.pending_ref ||
+    row.journal_json ||
+    row.paused_runtimes_json ||
+    row.rejectedResult ||
+    !ownsProjectionRow(row, owner)
+  ) {
+    return undefined;
+  }
+  const projectionPath = await localWorkspaceProjectionPath(owner);
+  assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
+  const settled = await hasSameSetupInputs(owner.worktree.path, projectionPath, cwd);
+  owner.assertCurrent();
+  return settled ? projectionPath : undefined;
+}
+
 export function reuseLocalWorkspaceProjection(
   owner: LocalWorkspaceOwner,
   signal?: AbortSignal,
@@ -463,11 +565,7 @@ export function reuseLocalWorkspaceProjection(
 
 async function liveProjectionOperations(owner: LocalWorkspaceOwner, store: LocalWorkspaceStore) {
   const row = store.get();
-  if (
-    !row ||
-    row.session_id !== owner.sessionId ||
-    row.lifecycle_revision !== owner.lifecycleRevision
-  ) {
+  if (!row || !ownsProjectionRow(row, owner)) {
     return undefined;
   }
   return projectionOperations(owner, store, row, await localWorkspaceProjectionPath(owner));

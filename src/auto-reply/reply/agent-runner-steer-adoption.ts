@@ -121,6 +121,7 @@ export function yieldPlanFollowupToQueuedInput(
 ): boolean {
   return (
     activeReplyOperation !== undefined &&
+    !followupRun.controllerInput?.withdrawalHolds &&
     followupRun.currentInboundEventKind !== "room_event" &&
     (!followupRun.run.inputProvenance ||
       followupRun.run.inputProvenance.kind === "external_user") &&

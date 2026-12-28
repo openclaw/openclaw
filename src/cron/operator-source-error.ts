@@ -5,6 +5,7 @@ import {
   operatorRefusalText,
 } from "../gateway/operator-refusal.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
+import { MissingCronCreatorChannelError } from "./scheduled-tool-policy.js";
 import type { CronStoredJob } from "./types.js";
 
 const CRON_OPERATOR_SOURCE_REFUSAL_PREFIX =
@@ -39,6 +40,22 @@ export function cronRefusalHashInput(error: string | undefined): string | undefi
   return legacyReason === undefined || legacyReason === reason
     ? text
     : CRON_OPERATOR_SOURCE_REFUSAL_PREFIX + legacyReason;
+}
+
+export function cronCreatorChannelRefusal(
+  error: unknown,
+  job: Pick<CronStoredJob, "operatorSource">,
+) {
+  if (!(error instanceof MissingCronCreatorChannelError)) {
+    return undefined;
+  }
+  const requiresGatewayAuthorization = job.operatorSource?.source.kind === "gateway";
+  return {
+    error: requiresGatewayAuthorization
+      ? operatorRefusalText("automation-channel-and-gateway", "run this automation")
+      : error.message,
+    errorClassification: { kind: "missing-creator-channel", requiresGatewayAuthorization } as const,
+  };
 }
 
 export function cronOperatorSourceRefusal(

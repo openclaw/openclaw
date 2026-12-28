@@ -25,7 +25,11 @@ import type { DeferredEmbeddedRunLifecycleOwner } from "./deferred-lifecycle-own
 import type { RunEmbeddedAgentParams } from "./params.js";
 import type { RunModelWorkState } from "./retry-budget.js";
 import type { EmbeddedRunCompletionCheck } from "./terminal-retry-state.js";
-import type { EmbeddedRunAttemptParams, NativeAwareEmbeddedRunAttemptParams } from "./types.js";
+import type {
+  EmbeddedRunAttemptParams,
+  EmbeddedRunAttemptResult,
+  NativeAwareEmbeddedRunAttemptParams,
+} from "./types.js";
 
 export type CompactionAccountingTarget = Readonly<
   SessionTranscriptRuntimeTarget &
@@ -116,6 +120,11 @@ export type SourceReplyRunParams = RunEmbeddedAgentInternalParams & {
 export type SummaryHandOff = { retrying: true } | { failed: FailoverError };
 export type SummaryFallback = { handOff?: SummaryHandOff };
 
+export type CompactedTurnRetry = {
+  contextTokenBudget: number;
+  toolMetas: EmbeddedRunAttemptResult["toolMetas"];
+};
+
 export type EmbeddedRunAttemptInternalParams<
   TAttempt extends NativeAwareEmbeddedRunAttemptParams = EmbeddedRunAttemptParams,
 > = TAttempt &
@@ -131,7 +140,7 @@ export type EmbeddedRunAttemptInternalParams<
   > & {
     preparedThinking?: ReturnType<typeof prepareEmbeddedThinking>;
     fullAccessConsentSessionId?: string;
-    preserveActiveTurn?: true;
+    preserveActiveTurn?: true | CompactedTurnRetry;
     summaryFallback?: SummaryFallback;
     toolUsageRankingSeed?: InternalSessionEntry["toolUsageRankingSeed"];
     toolUsageRecorder?: RunToolUsageRecorder;
