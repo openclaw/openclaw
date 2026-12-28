@@ -33,7 +33,11 @@ import {
   normalizeLowercaseStringOrEmpty,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
-import type { OpenShellFsBridgeContext, OpenShellSandboxBackend } from "./backend.types.js";
+import type {
+  OpenShellFsBridgeContext,
+  OpenShellSandboxBackend,
+  OpenShellSkillsWorkspacePublication,
+} from "./backend.types.js";
 import { createOpenShellSshSession, runOpenShellCli, type OpenShellExecContext } from "./cli.js";
 import { resolveOpenShellPluginConfig, type ResolvedOpenShellPluginConfig } from "./config.js";
 import {
@@ -78,6 +82,7 @@ type OpenShellWorkspaceLease = {
 type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
+const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
@@ -221,7 +226,35 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
-  private skillsWorkspacePublication: "uploaded" | "empty" | "absent" | undefined = undefined;
+
+  private skillsWorkspacePublicationKey(): string {
+    return [
+      this.params.execContext.sandboxName,
+      this.params.remoteWorkspaceDir,
+      this.params.remoteAgentWorkspaceDir,
+      path.resolve(this.params.createParams.workspaceDir),
+      path.resolve(this.params.createParams.agentWorkspaceDir),
+      this.params.createParams.skillsWorkspaceDir
+        ? path.resolve(this.params.createParams.skillsWorkspaceDir)
+        : "",
+      this.params.createParams.cfg.workspaceAccess,
+    ].join("\0");
+  }
+
+  private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
+    return openShellSkillsPublicationStates.get(this.skillsWorkspacePublicationKey());
+  }
+
+  private setSkillsWorkspacePublication(
+    value: OpenShellSkillsWorkspacePublication | undefined,
+  ): void {
+    const key = this.skillsWorkspacePublicationKey();
+    if (value === undefined) {
+      openShellSkillsPublicationStates.delete(key);
+    } else {
+      openShellSkillsPublicationStates.set(key, value);
+    }
+  }
 
   constructor(
     private readonly params: {
@@ -285,7 +318,7 @@ class OpenShellSandboxBackendImpl {
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
-      skillsWorkspacePublication: () => this.skillsWorkspacePublication,
+      skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -930,7 +963,7 @@ class OpenShellSandboxBackendImpl {
       this.params.createParams.skillsWorkspaceDir &&
       isOpenShellRemotePathInside(remote, remoteSkillsWorkspaceDir)
     ) {
-      this.skillsWorkspacePublication = "absent";
+      this.setSkillsWorkspacePublication("absent");
     }
   }
 
@@ -963,7 +996,7 @@ class OpenShellSandboxBackendImpl {
       await run({
         publish: async () => {
           await clear();
-          this.skillsWorkspacePublication = "empty";
+          this.setSkillsWorkspacePublication("empty");
         },
       });
       return;
@@ -976,9 +1009,9 @@ class OpenShellSandboxBackendImpl {
         run({
           publish: async () => {
             await clear();
-            this.skillsWorkspacePublication = "absent";
+            this.setSkillsWorkspacePublication("absent");
             await plan.publish();
-            this.skillsWorkspacePublication = "uploaded";
+            this.setSkillsWorkspacePublication("uploaded");
           },
         }),
     );

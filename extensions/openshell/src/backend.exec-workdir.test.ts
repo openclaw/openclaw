@@ -793,9 +793,38 @@ it("keeps the last settled skills publication through failed staging and upload"
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).rejects.toThrow("file not found");
+    const attachedBackend = await createBackend("agent:skills-state-publication", workspaceDir, {
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    });
+    const attachedSandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: attachedBackend.workdir,
+        backend: attachedBackend,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const attachedBridge = expectDefined(
+      attachedBackend.createFsBridge?.({ sandbox: attachedSandbox }),
+      "attached skills publication state bridge",
+    );
+    const attachedAdmission = expectDefined(
+      attachedBridge.copySourceAdmission,
+      "attached copy source admission",
+    );
+    await expect(
+      attachedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).rejects.toThrow("file not found");
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+    await expect(
+      attachedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
   } finally {
     cliMocks.runOpenShellCli.mockImplementation(

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { BigIntStats } from "node:fs";
+import type { BigIntStats, Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isHardlinkFallbackError, publishFileExclusive } from "@openclaw/fs-safe/durability";
@@ -24,6 +24,27 @@ async function isOwnedMirrorStage(directory: string): Promise<boolean> {
     return false;
   }
   const marker = await lstatIfExists(path.join(owner, ".git"), "ENOENT");
+  return marker?.isFile() === true && marker.size === 0;
+}
+
+async function lstatBufferIfExists(pathBuffer: Buffer): Promise<Stats | undefined> {
+  try {
+    return await fs.lstat(pathBuffer);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
+async function isOwnedMirrorStageBuffer(directoryPath: Buffer): Promise<boolean> {
+  const owner = Buffer.concat([directoryPath, Buffer.from(`${path.sep}${MIRROR_OWNER_DIR}`)]);
+  const ownerStats = await lstatBufferIfExists(owner);
+  if (!ownerStats?.isDirectory()) {
+    return false;
+  }
+  const marker = await lstatBufferIfExists(Buffer.concat([owner, Buffer.from(`${path.sep}.git`)]));
   return marker?.isFile() === true && marker.size === 0;
 }
 
@@ -133,9 +154,10 @@ async function mirrorReadDirectoryNamesStrict(
       names.push(name);
       continue;
     }
-    let stats: Awaited<ReturnType<typeof fs.lstat>>;
+    const entryPath = Buffer.concat([parentPrefix, nameBuffer]);
+    let stats: Stats;
     try {
-      stats = await fs.lstat(Buffer.concat([parentPrefix, nameBuffer]));
+      stats = await fs.lstat(entryPath);
     } catch (error) {
       if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
         continue;
@@ -143,6 +165,9 @@ async function mirrorReadDirectoryNamesStrict(
       throw error;
     }
     if (!stats.isFile() && !stats.isDirectory()) {
+      continue;
+    }
+    if (stats.isDirectory() && (await isOwnedMirrorStageBuffer(entryPath))) {
       continue;
     }
     throw new Error(

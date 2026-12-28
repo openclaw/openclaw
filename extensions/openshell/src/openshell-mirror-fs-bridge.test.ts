@@ -827,6 +827,34 @@ it.runIf(process.platform === "linux")(
   },
 );
 
+it.runIf(process.platform === "linux")(
+  "omits non-UTF-8 owned recovery stages in admitted mirror listings",
+  async () => {
+    await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
+    await fs.writeFile(path.join(agentDir(), "skills", "good.txt"), "ok");
+    const invalidDirName = Buffer.concat([Buffer.from("stage-"), Buffer.from([0xff])]);
+    const invalidDirPath = Buffer.concat([
+      Buffer.from(`${path.join(agentDir(), "skills")}/`),
+      invalidDirName,
+    ]);
+    await fs.mkdir(invalidDirPath, { recursive: true });
+    await fs.mkdir(Buffer.concat([invalidDirPath, Buffer.from("/.openclaw-mirror-owner")]), {
+      recursive: true,
+    });
+    await fs.writeFile(
+      Buffer.concat([invalidDirPath, Buffer.from("/.openclaw-mirror-owner/.git")]),
+      "",
+    );
+    bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+    await expect(
+      bridge.copySourceAdmission.readDirectory({
+        filePath: "/sandbox/skills",
+        expectedPolicyPath: "/sandbox/skills",
+      }),
+    ).resolves.toEqual([{ name: "good.txt", isDirectory: false, isFile: true }]);
+  },
+);
+
 it("includes published materialized skills in mirror copy listings over workspace shadows", async () => {
   const skillsWorkspaceDir = local("materialized");
   await seedLocal("materialized/skills/demo/SKILL.md", "# published skills");
