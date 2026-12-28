@@ -12,7 +12,7 @@ import { listen } from "../lib/reactive/listener.ts";
 import { controlUiPluginAssetUrls } from "./control-ui-assets.ts";
 import { createControlUiPluginHost } from "./control-ui-host.ts";
 import type { ControlUiPluginOwner, ControlUiPluginRuntime } from "./control-ui-runtime.ts";
-import "./control-ui-view.solid.tsx";
+import { loadViewScope } from "./control-ui-view.solid.tsx";
 import "./control-ui-contributions.solid.tsx";
 
 registerEnglishCatalog(registerPluginManagementEnglish);
@@ -32,13 +32,16 @@ export async function initializeControlUiPlugin(
   const complete: ControlUiPluginOwner = Object.assign(owner, {
     host: createControlUiPluginHost(getContext, runtime, owner),
   });
-  const module = await loadControlUiPluginAssets(
-    descriptor.pluginId,
-    urls,
-    abort.signal,
-    (stop) => complete.disposers.add(stop),
-    styles,
-  );
+  const [module] = await Promise.all([
+    loadControlUiPluginAssets(
+      descriptor.pluginId,
+      urls,
+      abort.signal,
+      (stop) => complete.disposers.add(stop),
+      styles,
+    ),
+    loadViewScope.preload(),
+  ]);
   if (!runtime.isCurrent(owner)) {
     dispose();
     return undefined;

@@ -75,6 +75,7 @@ import { registerMemoryWikiPanelEnglish } from "../../ui/src/i18n/locales/en-mem
 import { registerModelAccountsEnglish } from "../../ui/src/i18n/locales/en-model-accounts.ts";
 import { registerModelControlsEnglish } from "../../ui/src/i18n/locales/en-model-controls.ts";
 import { registerModelFavoritesEnglish } from "../../ui/src/i18n/locales/en-model-favorites.ts";
+import { registerModelPickerEnglish } from "../../ui/src/i18n/locales/en-model-picker.ts";
 import { registerModelProviderAuthEnglish } from "../../ui/src/i18n/locales/en-model-provider-auth.ts";
 import { registerModelRoutesEnglish } from "../../ui/src/i18n/locales/en-model-routes.ts";
 import { registerModelSetupEnglish } from "../../ui/src/i18n/locales/en-model-setup.ts";
@@ -227,6 +228,7 @@ const sourceFiles = [
   "en-native-runtime-recovery.ts",
   "en-permission-picker.ts",
   "en-model-favorites.ts",
+  "en-model-picker.ts",
   "en-model-provider-auth.ts",
   "en-model-routes.ts",
   "en-model-setup.ts",
@@ -537,14 +539,24 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     }
   }
   const modelControls: TranslationMap = {};
+  const picker = registerModelPickerEnglish.catalog.chat.modelControls;
+  const pickerAfter: Record<string, (keyof typeof picker)[]> = {
+    searchModels: ["noMatchingModels", "runsOn", "cooldown", "cooldownStatus", "configureModels"],
+    contextWindowAria: ["contextActiveAndMax"],
+    chatOnly: ["audioInput", "chatOnlyHelp"],
+    runtimeUnavailable: ["modelsRefreshFailed"],
+    noModelsAvailable: ["claudeCliNotReady"],
+    restrictedModelsHelp: ["emptyModelsAction", "providerModels", "allModels"],
+  };
   for (const [key, value] of Object.entries(
     registerModelControlsEnglish.catalog.chat.modelControls,
   )) {
     modelControls[key] = value;
+    for (const name of pickerAfter[key] ?? []) {
+      modelControls[name] = picker[name];
+    }
     if (key === "defaultModel") {
       Object.assign(modelControls, registerModelRoutesEnglish.catalog.chat.modelControls);
-    }
-    if (key === "decisionUnavailable") {
       Object.assign(modelControls, registerSettingsEnglish.catalog.chat.modelControls);
     }
   }

@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { formatErrorMessage as formatRawErrorMessage } from "@openclaw/normalization-core/error-coercion";
 import type {
   RuntimeConfigWriteApplicationClaim,
@@ -12,9 +13,11 @@ import {
   runOutsideGatewayRootWorkAdmission,
   runWithGatewayReloadWaitingRoot,
 } from "../process/gateway-work-admission.js";
+import { getVerifiedSshWrite, rememberVerifiedSshWrite } from "../secrets/runtime-state.js";
 import type {
   GatewayConfigReloadCandidate,
   GatewayConfigReloaderOptions,
+  VerifiedSshDestinations,
 } from "./config-reload.types.js";
 import { PluginAdmittedWorkDeferredError } from "./server-plugin-reload-cleanup.js";
 import { GatewayConfigReloadSupersededError } from "./server-reload-contracts.js";
@@ -153,6 +156,7 @@ export function settleCandidateApplications(
 export function transferCandidateApplications(
   candidate: GatewayConfigReloadCandidate | null,
   nextConfig: OpenClawConfig | undefined,
+  carriedSshWrites: VerifiedSshDestinations[],
 ): RuntimeConfigWriteApplicationClaim[] {
   const carried: RuntimeConfigWriteApplicationClaim[] = [];
   for (const application of candidateApplications(candidate)) {
@@ -160,6 +164,39 @@ export function transferCandidateApplications(
       carried.push(application);
     } else {
       application.settle("superseded");
+    }
+  }
+  if (candidate && nextConfig) {
+    const previous = candidate.compareConfig.gateway?.nodes?.ssh;
+    const next = nextConfig.gateway?.nodes?.ssh;
+    for (const write of [
+      candidate.runtimeRefresh?.verifiedSshDestinations,
+      ...(candidate.carriedSshWrites ?? []),
+    ]) {
+      if (!write || !next) {
+        continue;
+      }
+      if (carried.some((claim) => claim.verifiedSshDestinations === write)) {
+        carriedSshWrites.push(write);
+        continue;
+      }
+      const retained = new Map(
+        [...write].filter(
+          ([name]) => next[name] && isDeepStrictEqual(previous?.[name], next[name]),
+        ),
+      );
+      if (!retained.size) {
+        continue;
+      }
+      if (retained.size === write.size) {
+        carriedSshWrites.push(write);
+        continue;
+      }
+      const verified = getVerifiedSshWrite(write);
+      if (verified) {
+        rememberVerifiedSshWrite(retained, verified.snapshot, verified.expectedRevision);
+      }
+      carriedSshWrites.push(retained);
     }
   }
   if (candidate) {
@@ -174,10 +211,15 @@ export function createObservedCandidate(
   epoch: number,
   previous: (GatewayConfigReloadCandidate | null)[],
 ): GatewayConfigReloadCandidate | null {
+  const carriedSshWrites: VerifiedSshDestinations[] = [];
   const carriedApplications = [...new Set(previous)].flatMap((candidate) =>
-    transferCandidateApplications(candidate, snapshot.valid ? snapshot.sourceConfig : undefined),
+    transferCandidateApplications(
+      candidate,
+      snapshot.valid ? snapshot.sourceConfig : undefined,
+      carriedSshWrites,
+    ),
   );
-  return carriedApplications.length > 0
+  return carriedApplications.length > 0 || carriedSshWrites.length > 0
     ? {
         config: snapshot.config,
         compareConfig: snapshot.sourceConfig,
@@ -186,6 +228,7 @@ export function createObservedCandidate(
         epoch,
         origin: "file",
         carriedApplications,
+        carriedSshWrites,
       }
     : null;
 }

@@ -194,13 +194,16 @@ export type ManagedGatewayConfigReloaderParams = Omit<
   initialCompareConfig?: OpenClawConfig;
   initialSnapshotRawHash: string | null;
   initialAuthoredConfig: unknown;
+  initialSshSource?: import("../config/types.gateway.js").GatewayNodesConfig["ssh"];
   initialIncludedPaths?: readonly string[];
   initialSnapshotValid: boolean;
   initialSnapshotIssues: ConfigFileSnapshot["issues"];
   watchPath: string;
   readSnapshot: typeof import("../config/io.js").readConfigFileSnapshotForRuntimeTransaction;
   promoteSnapshot: typeof import("../config/config.js").promoteConfigSnapshotToLastKnownGood;
-  subscribeToWrites: typeof import("../config/config.js").registerConfigWriteListener;
+  subscribeToWrites: NonNullable<
+    import("./config-reload.types.js").GatewayConfigReloaderOptions["subscribeToWrites"]
+  >;
   logReload: GatewayReloadLog & { error: (msg: string) => void };
   channelManager: ChannelManager & {
     pruneInactiveChannelAccountState: GatewayReloadHandlerParams["pruneInactiveChannelAccountState"];

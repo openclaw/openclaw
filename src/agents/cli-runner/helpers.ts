@@ -57,6 +57,10 @@ export function isClaudeCliBackendId(providerId: string): boolean {
   return normalizeOptionalLowercaseString(providerId) === "claude-cli";
 }
 
+export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
+}
+
 export function resolveCliRunQueueKey(params: {
   backendId: string;
   liveSession?: CliBackendConfig["liveSession"];

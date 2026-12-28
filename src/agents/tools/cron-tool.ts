@@ -11,7 +11,7 @@ import {
   type CronStreamExecPolicy,
   type CronStreamExecApprovalReceipt,
 } from "../../cron/stream-exec-authority.js";
-import type { CronDelivery, CronJob } from "../../cron/types.js";
+import type { CronDelivery } from "../../cron/types.js";
 import { normalizeHttpWebhookUrl } from "../../cron/webhook-url.js";
 import { GatewayClientRequestError, isGatewayProtocolResponseError } from "../../gateway/client.js";
 import { operatorRefusalText } from "../../gateway/operator-refusal.js";
@@ -85,6 +85,7 @@ import {
 import type {
   CronCreatorToolAllowlistEntry,
   CronCreatorToolAuthoritySnapshot,
+  CronJobForUpdate,
   CronToolOptions,
 } from "./cron-tool.types.js";
 import {
@@ -614,28 +615,32 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               if (recoveredFlatPatch && isEmptyRecoveredCronPatch(patch)) {
                 throw new Error("job required");
               }
-              let creatorOptions = managementAuthority ? undefined : opts;
+              let creatorJob: CronJobForUpdate | undefined;
               if (
                 managementAuthority &&
                 opts?.resolveCreatorToolAuthority &&
                 isRecord(patch.payload) &&
                 Object.hasOwn(patch.payload, "toolsAllow")
               ) {
-                const current = await callGateway<CronJob>("cron.get", gatewayOpts, { id });
+                const current = await callGateway<CronJobForUpdate>("cron.get", gatewayOpts, {
+                  id,
+                });
                 if (
                   current.owner?.sessionKey === callerIdentity?.sessionKey &&
                   normalizeAccountId(current.owner?.accountId) ===
                     normalizeAccountId(opts?.agentAccountId)
                 ) {
-                  creatorOptions = { ...opts, creatorToolAllowlist: undefined };
+                  creatorJob = current;
                 }
               }
+              const creatorOptions = managementAuthority && !creatorJob ? undefined : opts;
               const update = async (expectedConfigRevision?: string) =>
                 await updateCronJobFromAgentTool({
                   id,
                   expectedConfigRevision,
                   patch,
                   assertCommandEdit,
+                  creatorJob,
                   creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
                   creatorToolAllowlistCaptureRef: creatorOptions?.creatorToolAllowlistCaptureRef,
                   resolveCreatorToolAuthority: creatorOptions?.resolveCreatorToolAuthority,

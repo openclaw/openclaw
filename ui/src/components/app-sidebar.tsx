@@ -157,7 +157,10 @@ function AppSidebarContent(
     owner.attentionQuestions,
     host,
     () => props.navigationVisible,
-    () => owner.sessionData.sidebarContinuation?.synchronize(true),
+    () => {
+      owner.sessionData.sidebarContinuation?.synchronize(true);
+      context.unreadBadge?.report(owner);
+    },
   );
   const scroll = (owner.scroll = createSidebarScroll(owner));
   const contextual = createMemo(() => {

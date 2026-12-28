@@ -101,6 +101,7 @@ struct AgentWorkspaceDirectoryList: View {
     @State private var loadingMore = false
     @State private var errorText: String?
     @State private var hasLoaded = false
+    @State private var lastReloadFailed = false
 
     var body: some View {
         OpenClawPageList {
@@ -135,9 +136,21 @@ struct AgentWorkspaceDirectoryList: View {
         .refreshable {
             await self.reload()
         }
-        .task(id: "\(self.agentId)|\(self.path)") {
-            await self.reload()
-        }
+        .loadOnce(
+            id: self.owner,
+            isLoaded: {
+                self.hasLoaded && !self.lastReloadFailed
+            },
+            reset: {
+                self.entries = []
+                self.totalEntries = 0
+                self.hasLoaded = false
+            },
+            load: { await self.reload() })
+    }
+
+    private var owner: [String?] {
+        [String(self.appModel.operatorAuthorityGeneration), self.agentId, self.path]
     }
 
     @ViewBuilder private var unavailable: some View {
@@ -239,7 +252,9 @@ struct AgentWorkspaceDirectoryList: View {
             self.loading = false
             self.hasLoaded = true
         }
-        if let result = await self.fetchPage(offset: 0) {
+        let result = await self.fetchPage(offset: 0)
+        self.lastReloadFailed = result == nil
+        if let result {
             self.entries = result.entries
             self.totalEntries = result.totalentries
             self.pagination.reset()

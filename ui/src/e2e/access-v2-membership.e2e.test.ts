@@ -241,9 +241,9 @@ suite.define(() => {
             expect(await surface.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
           }
           if (!member) {
-            const clearKit = surface.getByRole("button", { name: "Clear recovery kit" });
+            const clearKit = surface.getByRole("button", { name: "Turn off recovery kit" });
             await clearKit.click();
-            await surface.getByRole("button", { name: "Disable this recovery kit" }).waitFor();
+            await surface.getByRole("button", { name: "Turn off this recovery kit" }).waitFor();
             await surface.getByRole("button", { name: "Cancel", exact: true }).click();
             await clearKit.waitFor();
             await surface.getByRole("button", { name: "Review node", exact: true }).click();
