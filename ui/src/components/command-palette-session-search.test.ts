@@ -5,24 +5,43 @@ import {
   searchPaletteWords,
 } from "./command-palette-session-search.ts";
 
-it("prefers the message that explains every recovered word", async () => {
-  const hit = (messageId: string, snippet: string) => ({
+it.each([
+  [
+    "prefers the message that explains every recovered word",
+    "Rotation notes: telemetrized upload.",
+  ],
+  [
+    "prefers a message that explains every recovered word with a link address",
+    "Rotation [notes](https://example.com/telemetrized)",
+  ],
+  [
+    "keeps the visible clue when the other message hides its words in a link title",
+    '[Guide](https://example.com/docs "rotation telemetrized")',
+    "first",
+  ],
+  [
+    "keeps the visible clue when the other message hides its words in a cut link title",
+    '[Guide](https://example.com/docs "rotation telemetrized up…',
+    "first",
+  ],
+])("%s", async (_name, snippet, expected = "other") => {
+  const hit = (messageId: string, text: string) => ({
     sessionId: "current",
     sessionKey: "agent:main:rotation",
     messageId,
     role: "user" as const,
     score: 1,
-    snippet,
+    snippet: text,
     timestamp: 1,
   });
   const first = hit("first", "Rotation starts tomorrow.");
-  const whole = hit("whole", "Rotation notes: telemetrized upload.");
+  const other = hit("other", snippet);
   const found = await searchPaletteWords(
     "rotation telemetrizde",
     () => Promise.reject(new Error("unused")),
-    async (prefix) => ({ results: prefix === "rota" ? [first, whole] : [whole], sessions: [] }),
+    async (prefix) => ({ results: prefix === "rota" ? [first, other] : [other], sessions: [] }),
   );
-  expect(found?.transcriptResult.results).toEqual([whole]);
+  expect(found?.transcriptResult.results.map(({ messageId }) => messageId)).toEqual([expected]);
 });
 
 it("fills a missing title without replacing the listed session or borrowing an older title", () => {

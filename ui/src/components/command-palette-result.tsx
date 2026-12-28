@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import MarkdownIt, { type Token } from "markdown-it";
+import type { Token } from "markdown-it";
 import { createMemo, createSignal, Match, Show, Switch } from "solid-js";
 import type { AgentIdentityResult, GatewayAgentRow } from "../api/types.ts";
 import { normalizeAgentLabel, resolveAgentTextAvatar } from "../lib/agents/display.ts";
@@ -17,6 +17,7 @@ import {
   missingClauses,
   type TextRange,
 } from "./command-palette-excerpt.ts";
+import { closeCutLinks, parseSnippet, snippetAddress } from "./command-palette-snippet.ts";
 import { Icon } from "./solid/icon.tsx";
 import { AgentIdentityAvatar } from "./solid/identity-avatar.tsx";
 import { renderSessionOwnerAvatar } from "./solid/session-presentation.tsx";
@@ -37,56 +38,6 @@ function highlightMatch(text: string, query: string) {
 }
 
 const HIDDEN_WORD_BREAK = "\n";
-const snippetParser = new MarkdownIt({ html: false, linkify: false });
-snippetParser.normalizeLink = (url) => url;
-snippetParser.normalizeLinkText = (url) => url;
-
-function hasCutOpeningLink(tokens: readonly Token[]) {
-  for (const token of tokens) {
-    if (token.type === "code_inline") {
-      continue;
-    }
-    if (token.type === "text") {
-      if (token.content.includes("[")) {
-        return false;
-      }
-      const close = token.content.indexOf("](");
-      if (close >= 0) {
-        return !token.content.slice(0, close).includes("]");
-      }
-    }
-  }
-  return false;
-}
-
-function closeCutLinks(text: string) {
-  let result = text;
-  if (result.endsWith("…")) {
-    const tokens = snippetParser.parseInline(result, {})[0]?.children ?? [];
-    const last = tokens.at(-1);
-    if (last?.type === "text") {
-      const suffix = /\]\((<[^>\n]*?|(?:[^()\s]|\([^()\s]*\))*(?:\([^()\s]*)?)(?: …)?$/u.exec(
-        last.content,
-      );
-      if (suffix && result.endsWith(suffix[0])) {
-        const destination = suffix[1]!;
-        const closed = destination.startsWith("<") ? `](${destination}>)` : `](<${destination}>)`;
-        result = result.slice(0, result.length - suffix[0].length) + closed;
-      }
-    }
-  }
-  if (result.startsWith("…")) {
-    const tokens = snippetParser.parseInline(result, {})[0]?.children ?? [];
-    if (
-      tokens[0]?.type === "text" &&
-      /^… ?/u.test(tokens[0].content) &&
-      hasCutOpeningLink(tokens)
-    ) {
-      result = result.replace(/^(… ?)/u, "$1[");
-    }
-  }
-  return result;
-}
 
 function renderSnippet(
   text: string,
@@ -131,13 +82,9 @@ function renderSnippet(
             break;
           case "image":
           case "link_open": {
-            const destination = String(
-              token.attrGet(token.type === "image" ? "src" : "href") ?? "",
-            );
+            const destination = snippetAddress(token);
             const suffix =
-              destination &&
-              token.info !== "auto" &&
-              showsAddress(destination, content.matched, start, plain.length)
+              destination && showsAddress(destination, content.matched, start, plain.length)
                 ? ` (${destination})`
                 : "";
             parts.push(...content.parts, highlightMatch(suffix, query));
@@ -163,7 +110,7 @@ function renderSnippet(
     }
     return { parts, matched };
   }
-  const { parts } = renderTokens((snippetParser.parseInline(text, {})[0]?.children ?? []).values());
+  const { parts } = renderTokens(parseSnippet(text).values());
   return { parts, plain };
 }
 
@@ -175,46 +122,17 @@ function cutWordAfter(opening: string, snippet: string) {
 }
 
 type AddressPlacement = "beside" | "after";
+type ShownAddresses = ReadonlyMap<number, AddressPlacement>;
 
-function renderMessage(snippet: string, query: string, recovered?: boolean, cutWord?: string) {
-  const text = closeCutLinks(snippet);
-  const addresses: { start: number; end: number; suffix: string }[] = [];
-  const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
-    addresses.push({ start, end, suffix: ` (${address})` });
-    return false;
-  });
-  const cutAddress = addresses.at(-1)?.end === labels.plain.length ? addresses.length - 1 : -1;
-  const segmentsWith = (shown: ReadonlyMap<number, AddressPlacement>): ExcerptSegment[] => {
-    let body = "";
-    let previous = 0;
-    const after: ExcerptSegment[] = [];
-    for (const [address, { start, end, suffix }] of addresses.entries()) {
-      const placement = shown.get(address);
-      body += labels.plain.slice(previous, end) + (placement === "beside" ? suffix : "");
-      previous = end;
-      if (placement === "after") {
-        after.push({
-          text: ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
-          cutWord: address === cutAddress ? cutWord : undefined,
-        });
-      }
-    }
-    const holdsCut = cutAddress < 0 || shown.get(cutAddress) === "beside";
-    return [
-      { text: body + labels.plain.slice(previous), cutWord: holdsCut ? cutWord : undefined },
-      ...after,
-    ];
-  };
-  const missingWith = (shown: ReadonlyMap<number, AddressPlacement>) =>
-    missingClauses(segmentsWith(shown), query, recovered);
-  let shown: ReadonlyMap<number, AddressPlacement> = new Map();
+function placeAddresses(count: number, missingWith: (shown: ShownAddresses) => number[]) {
+  let shown: ShownAddresses = new Map();
   let missing = missingWith(shown);
   if (!missing.length) {
-    return { parts: labels.parts, segments: segmentsWith(shown) };
+    return shown;
   }
   const explained = (left: number[]) => left.every((clause) => missing.includes(clause));
   const options = (["beside", "after"] as const).flatMap((placement) =>
-    addresses.map((_, address) => ({
+    Array.from({ length: count }, (_, address) => ({
       address,
       placement,
       missing: missingWith(new Map([[address, placement]])),
@@ -245,6 +163,46 @@ function renderMessage(snippet: string, query: string, recovered?: boolean, cutW
       shown = rest;
     }
   }
+  return shown;
+}
+
+function renderMessage(snippet: string, query: string, recovered?: boolean, cutWord?: string) {
+  const text = closeCutLinks(snippet);
+  const addresses: { start: number; end: number; suffix: string }[] = [];
+  const labels = renderSnippet(text, query, (address, _labelMatched, start, end) => {
+    addresses.push({ start, end, suffix: ` (${address})` });
+    return false;
+  });
+  const cutAddress = addresses.at(-1)?.end === labels.plain.length ? addresses.length - 1 : -1;
+  const visibleCutWord =
+    addresses[cutAddress]?.suffix.includes("…") === false ? undefined : cutWord;
+  const segmentsWith = (shown: ShownAddresses): ExcerptSegment[] => {
+    let body = "";
+    let previous = 0;
+    const after: ExcerptSegment[] = [];
+    for (const [address, { start, end, suffix }] of addresses.entries()) {
+      const placement = shown.get(address);
+      body += labels.plain.slice(previous, end) + (placement === "beside" ? suffix : "");
+      previous = end;
+      if (placement === "after") {
+        after.push({
+          text: ` … ${labels.plain.slice(start, end).trim()}`.trimEnd() + suffix,
+          cutWord: address === cutAddress ? visibleCutWord : undefined,
+        });
+      }
+    }
+    const holdsCut = cutAddress < 0 || shown.get(cutAddress) === "beside";
+    return [
+      {
+        text: body + labels.plain.slice(previous),
+        cutWord: holdsCut ? visibleCutWord : undefined,
+      },
+      ...after,
+    ];
+  };
+  const shown = placeAddresses(addresses.length, (candidate) =>
+    missingClauses(segmentsWith(candidate), query, recovered),
+  );
   const segments = segmentsWith(shown);
   if (!shown.size) {
     return { parts: labels.parts, segments };
@@ -303,13 +261,13 @@ function FittingExcerpt(props: { excerpts: readonly ResultExcerpt[] }) {
   const next = () => (hidesMatch() ? props.excerpts.slice(1) : []);
   createLayoutMeasurement(
     () => props.excerpts,
-    () => {
-      const [excerpt, ...rest] = props.excerpts;
+    (excerpts = []) => {
+      const [excerpt, ...rest] = excerpts;
       const hides = Boolean(rest.length && element?.clientWidth && !showsMatch(element, excerpt!));
       return () => setHidesMatch(hides);
     },
     {
-      targets: () => (element && props.excerpts.length > 1 ? [element] : []),
+      targets: (excerpts = []) => (element && excerpts.length > 1 ? [element] : []),
       fonts: true,
       changeTiming: "sync",
     },

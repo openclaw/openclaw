@@ -11,6 +11,7 @@ import { clampText } from "../lib/format.ts";
 import { resolveSessionDisplayName } from "../lib/session-display.ts";
 import { SESSION_SEARCH_SCOPE } from "../lib/sessions/session-requests.ts";
 import type { CommandPaletteItem } from "./command-palette-catalog-search.ts";
+import { visibleSnippetText } from "./command-palette-snippet.ts";
 
 export const SESSION_ACTION_PREFIX = "session:";
 const SESSION_SEARCH_LIMIT = 10;
@@ -117,12 +118,17 @@ export async function searchPaletteWords(
     (hit) => JSON.stringify([hit.sessionKey, hit.sessionId]),
   );
   const results = [...hits.values()].flatMap((group) => {
-    const whole = group.find((hit) => terms.every((term) => matches(hit.snippet, term)));
-    if (whole) {
-      return [whole];
-    }
     const clues = terms.map((term) => group.find((hit) => matches(hit.snippet, term)));
-    return clues.every((hit) => hit !== undefined) ? [clues[0]!] : [];
+    if (clues.includes(undefined)) {
+      return [];
+    }
+    const explained = (hit: TranscriptPage["results"][number]) => {
+      const text = visibleSnippetText(hit.snippet);
+      return terms.filter((term) => matches(text, term)).length;
+    };
+    return [
+      group.reduce((best, hit) => (explained(hit) > explained(best) ? hit : best), clues[0]!),
+    ];
   });
   const keys = new Set(results.map((hit) => hit.sessionKey));
   return {

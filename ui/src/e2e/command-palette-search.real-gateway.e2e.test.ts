@@ -44,6 +44,7 @@ const targetMessage =
 const untitledKey = "agent:fifth:search-without-stored-title";
 const untitledFirstMessage = "Plan the observatory opening";
 const untitledMatch = "The starlamp arrives on Friday.";
+const visibleClue = "Gardening starts tomorrow.";
 const excerptFixtures = [
   {
     key: "agent:fifth:excerpt-a",
@@ -166,6 +167,22 @@ const excerptFixtures = [
     text: `[osprey](https://example.com/teal "osprey nest") nest ${"checklist ".repeat(20)}meadow-osprey stays open beside the meadow`,
   },
   {
+    key: "agent:fifth:excerpt-z",
+    label: "Wide word before more text",
+    text: `${"checklist ".repeat(20)}${"W".repeat(30)} followed by more text that wraps onto a third line`,
+  },
+  {
+    key: "agent:fifth:excerpt-link-cut",
+    label: "Link cut after its address",
+    text: `${"checklist ".repeat(11)}see [guide](<https://example.com/go/numbat-notes>) before the next step`,
+  },
+  {
+    key: "agent:fifth:excerpt-clue",
+    label: "Clue beside a hidden title",
+    text: visibleClue,
+    laterText: '[Guide](https://example.com/docs "gardening fertilized")',
+  },
+  {
     key: "agent:fifth:excerpt-h",
     label: "Archived backup note",
     text: `${"checklist ".repeat(25)}archivelate backup note`,
@@ -231,6 +248,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       label: undefined,
       updatedAt: now - 8 * 86_400_000,
       text: untitledFirstMessage,
+      laterText: untitledMatch,
     },
     ...excerptFixtures.map((fixture, index) => ({
       agentId: "fifth",
@@ -238,6 +256,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
       label: fixture.label,
       updatedAt: now - (9 + index) * 86_400_000,
       text: fixture.text,
+      laterText: "laterText" in fixture ? fixture.laterText : undefined,
       archived: "archived" in fixture,
     })),
   ];
@@ -278,15 +297,16 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
     );
     expect(created.ok, "canonical fixture session creation").toBe(true);
     if (fixture.text) {
+      const texts = [fixture.text];
+      if ("laterText" in fixture && fixture.laterText) {
+        texts.push(fixture.laterText);
+      }
       const appended = await appendTranscriptMessages(
         { ...target, sessionId },
         {
           config,
           cwd: owner.state.workspaceDir,
-          messages: (fixture.key === untitledKey
-            ? [fixture.text, untitledMatch]
-            : [fixture.text]
-          ).map((text, index) => ({
+          messages: texts.map((text, index) => ({
             message: {
               role: "user",
               content: [{ type: "text", text }],
@@ -296,7 +316,7 @@ async function seedSessions(owner: OpenClawTestInstance, config: OpenClawConfig)
           })),
         },
       );
-      expect(appended).toHaveLength(fixture.key === untitledKey ? 2 : 1);
+      expect(appended).toHaveLength(texts.length);
     }
   }
 }
@@ -1080,6 +1100,7 @@ suite.define(() => {
           await page.setViewportSize({ width, height: 844 });
           const shown = () => matchVisible("Wide word before the match", "W".repeat(30));
           await expect.poll(shown).toMatch(width === 320 ? /^W{30}$/u : /^… W{23} W{30}$/u);
+          await matchVisible("Wide word before more text", "W".repeat(30));
           await capture(`wide-word-${width}`);
         }
         await page.setViewportSize({ width: 1280, height: 844 });
@@ -1128,6 +1149,25 @@ suite.define(() => {
           /backups using mdlinkword$/u,
         );
         await capture("markdown-link");
+
+        await searchFor("numbat");
+        expect(await matchVisible("Link cut after its address", "numbat")).toMatch(
+          /checklist see guide \(https:\/\/example\.com\/go\/numbat-notes\)$/u,
+        );
+        await capture("cut-link");
+
+        await searchFor("gardening fertilizde");
+        expect(await matchVisible("Clue beside a hidden title", "gardening")).toBe(visibleClue);
+        await capture("typo-clue");
+        const { results: clueHits } = await client.request<SessionsSearchResult>(
+          "sessions.search",
+          { query: "gardening", limit: 5, scope },
+        );
+        const clue = clueHits.find((hit) => hit.snippet === visibleClue);
+        expect.assert(clue);
+        expect(
+          await results.getByRole("option").filter({ hasText: visibleClue }).getAttribute("href"),
+        ).toContain(clue.messageId);
 
         await page.evaluate(() => {
           document.documentElement.dir = "rtl";

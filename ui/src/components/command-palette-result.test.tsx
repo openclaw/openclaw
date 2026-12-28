@@ -18,6 +18,18 @@ function renderResult(overrides: Partial<CommandPaletteItem>, query: string, age
   return mountSolid(() => <CommandPaletteResult {...props} />).container;
 }
 
+function messageHit(snippet: string): NonNullable<CommandPaletteItem["messageHit"]> {
+  return {
+    sessionKey: "agent:main:fixture",
+    sessionId: "fixture",
+    messageId: "message",
+    role: "user",
+    timestamp: 1,
+    snippet,
+    score: 1,
+  };
+}
+
 it.each([
   ["İstanbul needle", "NEEDLE", "needle"],
   ["Literal [a+b] query", "[a+b]", "[a+b]"],
@@ -82,15 +94,7 @@ it.each([
   const container = renderResult(
     {
       description: snippet,
-      messageHit: {
-        sessionKey: "agent:main:fixture",
-        sessionId: "fixture",
-        messageId: "message",
-        role: "user",
-        timestamp: 1,
-        snippet,
-        score: 1,
-      },
+      messageHit: messageHit(snippet),
     },
     query,
   );
@@ -192,6 +196,19 @@ it.each([
     "… iOS (https://example.com/platforms) - Node runbook: Android",
   ],
   ["codex", "… see [Codex speed](https://example.com/codex/spe…", "… see Codex speed"],
+  ["restic", "See [guide](<https://example.com/restic>…", "See guide (https://example.com/restic)"],
+  ["restic", "See [guide](<docs/restic>…", "See guide (docs/restic)"],
+  [
+    "restic",
+    'See [guide](https://example.com/restic "Backup gu…',
+    "See guide (https://example.com/restic)",
+  ],
+  [
+    "restic",
+    "… our guide](<https://example.com/restic>…",
+    "… our guide (https://example.com/restic)",
+  ],
+  ["guide", "… our guide](https://example.com/res…", "… our guide"],
   [
     "photos backup",
     "[album](https://example.com/a)[photos](https://example.com/b)backup",
@@ -208,16 +225,7 @@ it.each([
     "xdocker compose … docker (https://example.com/red)",
   ],
 ])("shows only the addresses %s needs in %s", (query, snippet, expected) => {
-  const messageHit = {
-    sessionKey: "agent:main:fixture",
-    sessionId: "fixture",
-    messageId: "message",
-    role: "user",
-    timestamp: 1,
-    snippet,
-    score: 1,
-  } as const;
-  const container = renderResult({ description: snippet, messageHit }, query);
+  const container = renderResult({ description: snippet, messageHit: messageHit(snippet) }, query);
   expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toBe(expected);
 });
 
@@ -230,18 +238,9 @@ it.each([
   ],
 ])("adds the address when the same word is cut off %s", (_name, opening, rest) => {
   const snippet = opening.padEnd(152, "x") + rest;
-  const messageHit = {
-    sessionKey: "agent:main:fixture",
-    sessionId: "fixture",
-    messageId: "message",
-    role: "user",
-    timestamp: 1,
-    snippet,
-    score: 1,
-  } as const;
   const description = `${snippet.slice(0, 159)}…`;
   expect(description.endsWith("restic…")).toBe(true);
-  const container = renderResult({ description, messageHit }, "restic see");
+  const container = renderResult({ description, messageHit: messageHit(snippet) }, "restic see");
   const text = container.querySelector(".cmd-palette__item-desc")!.textContent;
   expect(text).toContain("See guide (https://example.com/restic)");
   expect(text).not.toContain("map (");
@@ -250,18 +249,9 @@ it.each([
 it.each(["`", "~~"])("keeps a complete match at the cut after closing %s", (mark) => {
   const opening = "See [guide](https://example.com/restic) ".padEnd(152 - 2 * mark.length, "x");
   const snippet = `${opening} ${mark}restic${mark}s are done`;
-  const messageHit = {
-    sessionKey: "agent:main:fixture",
-    sessionId: "fixture",
-    messageId: "message",
-    role: "user",
-    timestamp: 1,
-    snippet,
-    score: 1,
-  } as const;
   const description = `${snippet.slice(0, 159)}…`;
   expect(description.endsWith(`restic${mark}…`)).toBe(true);
-  const container = renderResult({ description, messageHit }, "restic see");
+  const container = renderResult({ description, messageHit: messageHit(snippet) }, "restic see");
   expect(container.querySelector(".cmd-palette__item-desc")!.textContent).toMatch(
     /^See guide x+ restic…$/u,
   );
@@ -272,15 +262,7 @@ it("renders a cut angle-bracket link without raw brackets or duplicate addresses
   const uncut = renderResult(
     {
       description: `${opening}…`,
-      messageHit: {
-        sessionKey: "agent:main:fixture",
-        sessionId: "fixture",
-        messageId: "message",
-        role: "user",
-        timestamp: 1,
-        snippet: `${opening}tools>) later restic`,
-        score: 1,
-      },
+      messageHit: messageHit(`${opening}tools>) later restic`),
     },
     "restic photos",
   );
@@ -291,15 +273,7 @@ it("renders a cut angle-bracket link without raw brackets or duplicate addresses
   const whole = renderResult(
     {
       description: `${opening}…`,
-      messageHit: {
-        sessionKey: "agent:main:fixture",
-        sessionId: "fixture",
-        messageId: "message",
-        role: "user",
-        timestamp: 1,
-        snippet: `${opening}>) later`,
-        score: 1,
-      },
+      messageHit: messageHit(`${opening}>) later`),
     },
     "restic photos",
   );
@@ -316,15 +290,7 @@ it.each([
   const container = renderResult(
     {
       description: snippet,
-      messageHit: {
-        sessionKey: "agent:main:fixture",
-        sessionId: "fixture",
-        messageId: "message",
-        role: "user",
-        timestamp: 1,
-        snippet,
-        score: 1,
-      },
+      messageHit: messageHit(snippet),
     },
     "delimiter",
   );
@@ -395,15 +361,7 @@ it("drops trailing context when it would push a match into the ellipsis", () => 
   const container = renderResult(
     {
       description: `${snippet.slice(0, 159)}…`,
-      messageHit: {
-        sessionKey: "agent:main:fixture",
-        sessionId: "fixture",
-        messageId: "message",
-        role: "user",
-        timestamp: 1,
-        snippet,
-        score: 1,
-      },
+      messageHit: messageHit(snippet),
     },
     wide,
   );
@@ -416,16 +374,10 @@ it("drops trailing context when it would push a match into the ellipsis", () => 
 
 it("keeps code formatting around a whole word that touches other text", () => {
   const snippet = "… Config sample: x:`restic`x is valid.";
-  const messageHit = {
-    sessionKey: "agent:main:fixture",
-    sessionId: "fixture",
-    messageId: "message",
-    role: "user",
-    timestamp: 1,
-    snippet,
-    score: 1,
-  } as const;
-  const container = renderResult({ description: snippet, messageHit }, "restic valid");
+  const container = renderResult(
+    { description: snippet, messageHit: messageHit(snippet) },
+    "restic valid",
+  );
   expect(container.querySelector(".cmd-palette__item-desc code")?.textContent).toBe("restic");
 });
 
