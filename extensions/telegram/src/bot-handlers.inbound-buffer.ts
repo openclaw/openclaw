@@ -117,8 +117,8 @@ export function createTelegramInboundBuffers({
       ? Math.max(debounceMs, fragmentGapMs)
       : debounceMs;
   };
-  const sentWithinTextWindow = (text: Message, forward: Message) =>
-    (forward.date - text.date) * 1_000 < resolveDebounceMs() + 1_000;
+  const sentWithinTextWindow = (text: Message, forwardDate: number) =>
+    (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
@@ -159,17 +159,18 @@ export function createTelegramInboundBuffers({
     debounceMs: resolveDebounceMs(),
     maxWaitMs: (entry) =>
       entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
-    resolveAppendMaxWaitMs: (entry, pending) =>
-      entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default"
-        ? FORWARD_BURST_MAX_WAIT_MS
-        : undefined,
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
     shouldDebounce: shouldDebounceTelegramEntry,
     shouldHoldFlush: async (entries) => {
       const first = entries[0];
-      if (!first || entries.at(-1)?.debounceLane !== "forward") {
+      const last = entries.at(-1);
+      if (!first || !last) {
+        return false;
+      }
+      const forwardPending = last.debounceLane === "forward";
+      if (!forwardPending && entries.some(isNearLimit)) {
         return false;
       }
       const participant = entries.findLast(
@@ -184,7 +185,9 @@ export function createTelegramInboundBuffers({
           isRecord(msg.chat) &&
           msg.chat.id === first.msg.chat.id &&
           isRecord(msg.from) &&
-          msg.from.id === first.msg.from?.id
+          msg.from.id === first.msg.from?.id &&
+          (forwardPending ||
+            (typeof msg.date === "number" && sentWithinTextWindow(last.msg, msg.date)))
         );
       });
     },
@@ -196,7 +199,7 @@ export function createTelegramInboundBuffers({
           followsForward ||
           (!pending.some(isNearLimit) &&
             previous !== undefined &&
-            sentWithinTextWindow(previous.msg, entry.msg))
+            sentWithinTextWindow(previous.msg, entry.msg.date))
         );
       }
       return (

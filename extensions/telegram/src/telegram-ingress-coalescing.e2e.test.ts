@@ -1035,6 +1035,90 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("holds typed text while its first forward is durably pending", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_501, messageId: 1, text: "Typed question" }),
+        second: forwardedPhotoUpdate({ updateId: 1_502, messageId: 2 }),
+      });
+      const held = createDeferred<void>();
+      const scheduleHeldTimer = quietTimers.getMockImplementation();
+      if (!scheduleHeldTimer) {
+        throw new Error("Expected the held quiet-timer implementation");
+      }
+      quietTimers.mockImplementation((callback, delay, ...args) => {
+        const timer = scheduleHeldTimer(callback, delay, ...args);
+        if (delay === 1_000) {
+          held.resolve();
+        }
+        return timer;
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      expect(
+        await Promise.race([held.promise.then(() => "held"), dispatched.then(() => "dispatched")]),
+      ).toBe("held");
+      quietTimers.mockImplementation(scheduleHeldTimer);
+      expect(downstreamTurns).not.toHaveBeenCalled();
+
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(turn.Body).toContain("Typed question");
+      expect(turn).toMatchObject({ media: [{ path: "/tmp/photo-1.jpg", kind: "image" }] });
+      await tombstones(1_501, 1_502);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
+  it("does not hold typed text for unrelated plain text pending on the lane", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_601, messageId: 1, text: "Typed question" }),
+        second: textUpdate({ updateId: 1_602, messageId: 2, text: "Later text" }),
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      expect(turn.RawBody).toBe("Typed question");
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      await monitor.waitForDeferredClaims();
+      await tombstones(1_601, 1_602);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
   it.each([
     {
       buffer: "album",
