@@ -1059,6 +1059,40 @@ it.each([
   expect(abort?.signal.aborted).toBe(true);
 });
 
+it("keeps the mounted plugin when its update is still loading as the connection drops", async () => {
+  let plugins = [pluginDescriptor("one")];
+  const request = async (method: string) =>
+    method === "plugins.controlUi.list" ? catalog(plugins) : { ok: true };
+  const context = connectedContext(clientFor(request));
+  let onConnection: Parameters<ApplicationContext["gateway"]["subscribe"]>[0] = () => {};
+  context.gateway.subscribe = (listener) => {
+    onConnection = listener;
+    return () => {};
+  };
+  const aborts: AbortController[] = [];
+  const update = createDeferred();
+  initializeWith(async (host, owner) => {
+    aborts.push(owner.abort);
+    if (owner.descriptor.revision === "two") {
+      await update.promise;
+    }
+    host.ui.registerNavigation(navigation(owner.descriptor.revision));
+  });
+  const runtime = runtimeFor(context);
+  runtime.start();
+  await vi.waitFor(() => expect(runtime.registrations("navigation")).toHaveLength(1));
+  const [page] = runtime.registrations("navigation");
+  plugins = [pluginDescriptor("two")];
+  void runtime.refresh();
+  await vi.waitFor(() => expect(aborts).toHaveLength(2));
+  Object.assign(context.gateway.snapshot, { phase: "reconnecting" });
+  onConnection(context.gateway.snapshot);
+  update.resolve();
+  await vi.waitFor(() => expect(aborts[1]?.signal.aborted).toBe(true));
+  expect(aborts[0]?.signal.aborted).toBe(false);
+  expect(runtime.registrations("navigation")).toEqual([page]);
+});
+
 it("keeps an explicit Built-in workspace until the client is replaced", async () => {
   let revision = "one";
   const request = async (method: string) =>

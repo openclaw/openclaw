@@ -230,7 +230,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
       snapshot.hello &&
       !snapshot.accessLost
     ) {
-      this.connectionId = null;
+      if (this.connectionId !== null) {
+        this.connectionId = null;
+        this.refreshGeneration += 1;
+        this.cancelLoadingOwners();
+      }
       return;
     }
     const client =
@@ -342,10 +346,7 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
     const context = this.getContext();
     const generation = ++this.refreshGeneration;
-    for (const owner of this.loadingOwners) {
-      this.disposeOwner(owner);
-    }
-    this.loadingOwners.clear();
+    this.cancelLoadingOwners();
     this.catalogStatus = "pending";
     this.loadingCatalog = "pending";
     this.publish();
@@ -366,7 +367,16 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
             for (const view of listed.inlineViews ?? []) {
               this.inlineLabels.set(view.pluginId + "/" + view.id + "@" + view.version, view.label);
             }
-            this.retireReplacedOwners(modules);
+            for (const [id, owner] of this.owners) {
+              const next = modules.get(id);
+              if (
+                !next ||
+                (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
+              ) {
+                this.owners.delete(id);
+                this.disposeOwner(owner);
+              }
+            }
             this.publish();
           }
           return { catalog: listed, installed: modules };
@@ -474,17 +484,11 @@ export class ControlUiPluginRuntime implements ControlUiPluginCapability {
     }
   }
 
-  private retireReplacedOwners(installed: ReadonlyMap<string, PluginControlUiModule>): void {
-    for (const [id, owner] of this.owners) {
-      const next = installed.get(id);
-      if (
-        !next ||
-        (owner.deliveryIdentity ?? "gateway") !== controlUiPluginDeliveryIdentity(next)
-      ) {
-        this.owners.delete(id);
-        this.disposeOwner(owner);
-      }
+  private cancelLoadingOwners(): void {
+    for (const owner of this.loadingOwners) {
+      this.disposeOwner(owner);
     }
+    this.loadingOwners.clear();
   }
 
   private startGrantRenewal(): void {
