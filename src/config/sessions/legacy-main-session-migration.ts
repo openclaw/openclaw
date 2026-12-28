@@ -460,7 +460,8 @@ async function migrateLegacyMainSessionKeysInternal(
     params.mode === "doctor-fix"
       ? createUpdateHeldFormerDatabaseMatcher(cfg, env)
       : createHeldFormerDatabaseMatcher(cfg, env);
-  for (const store of resolved.stores.filter((entry) => isHeldFormer(entry.path))) {
+  const heldStores = resolved.stores.filter((entry) => isHeldFormer(entry.path));
+  for (const store of heldStores) {
     outcomes.push({
       kind: "store-unreadable",
       detail: "former agent database",
@@ -579,6 +580,20 @@ async function migrateLegacyMainSessionKeysInternal(
       armed: true,
       complete,
       ledgerComplete: complete && matchingCompletedLedger && legacy.length === 0,
+      outcomes,
+      ownerAgentId,
+      warnings,
+    };
+  }
+  if (heldStores.length > 0) {
+    warnings.push(
+      `session: deferred legacy-main session migration while a former agent database is in place; run openclaw doctor --fix`,
+    );
+    return {
+      ...base,
+      armed: true,
+      complete: false,
+      ledgerComplete: false,
       outcomes,
       ownerAgentId,
       warnings,

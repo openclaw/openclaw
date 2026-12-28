@@ -465,6 +465,7 @@ function readSchema(pathname: string) {
 }
 
 const UPGRADE_STAGING_PREFIX = ".openclaw-upgrade-";
+const UPGRADE_STAGING_MARKER = "openclaw-doctor-staging";
 
 function removeAbandonedUpgradeCopies(versionDirectory: string) {
   for (const entry of fs.readdirSync(versionDirectory, { withFileTypes: true })) {
@@ -472,7 +473,7 @@ function removeAbandonedUpgradeCopies(versionDirectory: string) {
     if (
       entry.isDirectory() &&
       entry.name.startsWith(UPGRADE_STAGING_PREFIX) &&
-      fs.readdirSync(staging).every((name) => name.startsWith(DATABASE_NAME))
+      fs.existsSync(path.join(staging, UPGRADE_STAGING_MARKER))
     ) {
       fs.rmSync(staging, { recursive: true, force: true });
     }
@@ -499,6 +500,7 @@ async function upgradeArchivedDatabase(
   const staging = fs.mkdtempSync(path.join(versionDirectory, UPGRADE_STAGING_PREFIX));
   const copy = path.join(staging, DATABASE_NAME);
   try {
+    fs.writeFileSync(path.join(staging, UPGRADE_STAGING_MARKER), "", { mode: 0o600 });
     fs.copyFileSync(pathname, copy);
     await withAgentDatabaseMaintenanceLease({ env }, async () => {
       const database = openNodeSqliteDatabase(copy);

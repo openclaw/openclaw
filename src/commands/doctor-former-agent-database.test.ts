@@ -8,6 +8,7 @@ import {
   createHeldFormerDatabaseMatcher,
   createUpdateHeldFormerDatabaseMatcher,
 } from "../config/sessions/held-former-database.js";
+import { migrateLegacyMainSessionKeys } from "../config/sessions/legacy-main-session-migration.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -853,12 +854,14 @@ it("removes the copy an interrupted upgrade left, and nothing else", async () =>
     const version = archiveOf(stateDir, 1);
     const abandoned = path.join(version, ".openclaw-upgrade-old");
     const kept = path.join(version, ".openclaw-upgrade-notes");
-    for (const [directory, name] of [
-      [abandoned, "openclaw-agent.sqlite"],
-      [kept, "note"],
+    for (const [directory, names] of [
+      [abandoned, ["openclaw-doctor-staging", "openclaw-agent.sqlite"]],
+      [kept, ["openclaw-agent.sqlite.backup"]],
     ] as const) {
       fs.mkdirSync(directory);
-      fs.writeFileSync(path.join(directory, name), "x");
+      for (const name of names) {
+        fs.writeFileSync(path.join(directory, name), "x");
+      }
     }
     setSchemaVersion(
       path.join(version, "agent", "openclaw-agent.sqlite"),
@@ -867,6 +870,24 @@ it("removes the copy an interrupted upgrade left, and nothing else", async () =>
     await archive(config({ scribe: {} }));
     expect(fs.existsSync(abandoned)).toBe(false);
     expect(fs.existsSync(kept)).toBe(true);
+  });
+});
+
+it("leaves legacy main keys alone while a former database is in place during an update", async () => {
+  await withFormerStore(async ({ current }) => {
+    seedClaim({ databaseAgentId: "scribe", databasePath: current, key: "agent:main:notes" });
+    await closeOpenClawAgentDatabasesAsync();
+    const result = await migrateLegacyMainSessionKeys({
+      cfg: config({ scribe: {} }),
+      env: { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" },
+      mode: "doctor-fix",
+    });
+    expect(result.complete).toBe(false);
+    expect(result.warnings.join("\n")).toContain("deferred legacy-main session migration");
+    const database = new DatabaseSync(current, { readOnly: true });
+    const keys = database.prepare("SELECT session_key AS key FROM session_nodes").all();
+    database.close();
+    expect(keys.map((row) => row.key)).toContain("agent:main:notes");
   });
 });
 
