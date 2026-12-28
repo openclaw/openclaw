@@ -2317,15 +2317,15 @@ function fixedTimeouts(
     }
   }
   function observesWait(
-    site: ts.Expression,
     promise: ts.CallExpression | ts.NewExpression,
+    site: ts.Expression = promise,
     block = blockOf(site),
   ) {
     return controlPoints.get(functionOwner(site))?.some((point) => {
       const read = ts.isReturnStatement(point)
         ? point.expression
-        : ts.isCallExpression(promise) && ts.isAwaitExpression(point) && point;
-      if (!read || read.pos < site.end || !inSequence(read, block, site.end)) {
+        : ts.isAwaitExpression(point) && point;
+      if (!read || read.end < site.end || !inSequence(read, block, site.end)) {
         return false;
       }
       const wait = boundValue(ts.isAwaitExpression(read) ? read.expression : read);
@@ -2343,7 +2343,7 @@ function fixedTimeouts(
   ) {
     const part = resolverPart(value);
     if (part) {
-      if (request && !observesWait(request.site, part.group, blockOf(request.receiver))) {
+      if (request && !observesWait(part.group, request.site, blockOf(request.receiver))) {
         return undefined;
       }
       return part.name === "reject" ||
@@ -2356,14 +2356,8 @@ function fixedTimeouts(
     if (!parameter || !ts.isParameterDeclaration(parameter)) {
       return undefined;
     }
-    const executor = parameter.parent;
-    const promise = inlinePromise(executor);
-    if (
-      promise &&
-      (!request ||
-        functionOwner(request.receiver) === executor ||
-        observesWait(request.receiver, promise.call))
-    ) {
+    const promise = inlinePromise(parameter.parent);
+    if (promise && (!request || observesWait(promise.call))) {
       return parameter === promise.executor.parameters[1] ||
         (parameter === promise.executor.parameters[0] && (onIdle || raced.has(promise.call)))
         ? "deadline"

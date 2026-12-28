@@ -3850,3 +3850,57 @@ it("blocks request timeouts only when every handler path ends the request or its
   expect.soft(findings).toEqual(expected(true));
   expect(warnings).toEqual(expected(false));
 });
+
+it("distinguishes an observed request promise from a discarded timeout notification", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["return WAIT;", "reject", true],
+    ["const response = await WAIT; return transform(response);", "reject", true],
+    ["const pending = WAIT; return pending;", "reject", true],
+    ["WAIT.catch(log);", "reject", false],
+    ["WAIT.catch(log); return other;", "reject", false],
+    ["const pending = WAIT; if (enabled) await pending;", "reject", false],
+    ["const pending = WAIT; if (done) return; await pending;", "reject", false],
+    ["WAIT.catch(log);", "() => req.destroy()", true],
+    ["WAIT.catch(log);", "() => req.abort()", true],
+  ] as const;
+  const rows = ["before", "inside", "withResolvers"].flatMap((owner) =>
+    ["timeout", "req.setTimeout"].flatMap((key) =>
+      cases.map(([observe, handler, blocks]) => {
+        const option = key === "timeout";
+        const open = option
+          ? "const req = http.get(url, { timeout: 5000 });"
+          : "const req = http.get(url);";
+        const listen =
+          'req.once("response", resolve); ' +
+          (option ? `req.once("timeout", ${handler});` : `req.setTimeout(5000, ${handler});`);
+        const inside = owner === "inside";
+        const promise = `new Promise((resolve, reject) => { ${inside ? open : ""} ${listen} })`;
+        const body =
+          owner === "withResolvers"
+            ? `const {promise, resolve, reject} = Promise.withResolvers(); ${open} ${listen} ${observe.replace("WAIT", "promise")}`
+            : `${inside ? "" : open} ${observe.replace("WAIT", promise)}`;
+        return { body, key, blocks };
+      }),
+    ),
+  );
+  const file = "src/waits.ts";
+  write(
+    file,
+    [
+      'import http from "node:http";',
+      ...rows.map(({ body }, i) => `async function run${i}() { ${body} }`),
+    ].join("\n"),
+  );
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocking: boolean) =>
+    rows.flatMap(({ key, blocks }, i) =>
+      blocks === blocking ? [`${file}:${i + 2} fixed ${key}: 5000`] : [],
+    );
+  expect.soft(findings).toEqual(expected(true));
+  expect(warnings).toEqual(expected(false));
+});
