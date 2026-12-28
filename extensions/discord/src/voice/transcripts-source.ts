@@ -504,7 +504,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
       started: false,
       onStatus: request.onStatus,
       sessionId: request.session.sessionId,
-      replyDrains: new Set(),
+      recordingDrains: new Set(),
       onAcceptedReply: request.onUtterance,
       isCurrent: () => captures.get(key) === capture,
       onBatchUnavailable: () => {
@@ -582,7 +582,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     }
     captures.delete(key);
     publishCaptureEpoch(key);
-    await Promise.all([...capture.replyDrains].map((drain) => drain()));
+    await Promise.all([...capture.recordingDrains].map((drain) => drain()));
     notifyCaptureRetired(capture);
     if (!captures.has(key)) {
       await managersByAccountId.get(accountId)?.stopTranscriptsCapture(source);

@@ -380,10 +380,7 @@ export class DiscordRealtimeSpeakerSession {
         this.bridge = null;
         this.realtimeProviderId = undefined;
       };
-      const recordingCompletion = this.recording.finish(disposition !== "detach");
-      if (recordingCompletion) {
-        return recordingCompletion.finally(dispose);
-      }
+      this.recording.finish();
       dispose();
       return undefined;
     };
@@ -485,7 +482,7 @@ export class DiscordRealtimeSpeakerSession {
   }
 
   transferPendingSpeechTo(replacement: DiscordRealtimeSpeakerSession): void {
-    replacement.recording.carryUnansweredFrom(this.recording);
+    replacement.recording.carryRepliesFrom(this.recording);
     this.playback.transferPendingSpeechTo(replacement.playback);
   }
 
@@ -644,7 +641,7 @@ export class DiscordRealtimeSpeakerSession {
       this.lifecycle.status = "starting";
     }
     this.providerContinuityEpoch += 1;
-    this.recording.close();
+    this.recording.resetContinuity();
     this.consults.resetProviderContinuity();
     this.turns.resetProviderContinuity();
     this.playback.resetProviderContinuity(reason);

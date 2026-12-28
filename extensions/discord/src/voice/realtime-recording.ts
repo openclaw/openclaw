@@ -16,8 +16,9 @@ export class DiscordRealtimeRecordingInput {
   startedAt: number | undefined;
   hasAudio = false;
   eligible = true;
-  unavailable: boolean;
+  replyCapture: Capture;
   readonly settled = createDeferred<void>();
+  unavailable: boolean;
   private readonly sealed = { audio: false, batch: false };
   private pending = 0;
   onChange: (() => void) | undefined;
@@ -34,10 +35,12 @@ export class DiscordRealtimeRecordingInput {
     if (!this.hasAudio) {
       this.hasAudio = true;
       this.capture = receipt?.capture;
+      this.replyCapture = receipt?.capture;
       this.startedAt = receipt?.startedAt;
     }
     if (!receipt?.capture || receipt.capture !== this.capture) {
       this.eligible = false;
+      this.replyCapture = undefined;
     }
     this.onChange?.();
   }
@@ -66,6 +69,7 @@ export class DiscordRealtimeRecordingInput {
 
   exclude(): void {
     this.eligible = false;
+    this.replyCapture = undefined;
     this.onChange?.();
   }
 
@@ -86,6 +90,13 @@ export class DiscordRealtimeRecordingInput {
   }
 }
 
+type QueuedRow = {
+  text: string;
+  bytes: number;
+  startedAt?: number;
+  reply?: { capture: DiscordVoiceTranscriptCapture; ready: boolean };
+};
+
 export class DiscordRealtimeRecording {
   private readonly inputs = new Set<DiscordRealtimeRecordingInput>();
   private capture: Capture;
@@ -94,22 +105,16 @@ export class DiscordRealtimeRecording {
   private inputCount = 0;
   private unavailable = false;
   private stopped = false;
-  private publishing = false;
-  private finishCompletion: ReturnType<typeof createDeferred<void>> | undefined;
-  private bytes = 0;
+  private publishing: QueuedRow | undefined;
   private readonly unsettled = new Set<Promise<void>>();
-  private readonly released = createDeferred<void>();
-  private replies: Promise<void> | undefined;
-  private pendingReplies = 0;
-  private answered = false;
-  private lastParticipantRow: Promise<void> | undefined;
+  private draining = false;
+  private readonly captures = new Set<DiscordVoiceTranscriptCapture>();
+  private drained: ReturnType<typeof createDeferred<void>> | undefined;
+  private latestInputs: DiscordRealtimeRecordingInput[] = [];
   private carriedCapture: Capture;
-  private finals: Array<{
-    text: string;
-    bytes: number;
-    stored: ReturnType<typeof createDeferred<void>>;
-    startedAt?: number;
-  }> = [];
+  private carriedReply: string | undefined;
+  private lastReply: string | undefined;
+  private rows: QueuedRow[] = [];
 
   constructor(
     private readonly params: {
@@ -123,6 +128,10 @@ export class DiscordRealtimeRecording {
     const settled = input.settled.promise;
     this.unsettled.add(settled);
     void settled.then(() => this.unsettled.delete(settled));
+    this.latestInputs = [
+      input,
+      ...this.latestInputs.filter((latest) => latest.hasAudio).slice(0, 1),
+    ];
     if (this.stopped) {
       return;
     }
@@ -141,7 +150,6 @@ export class DiscordRealtimeRecording {
         this.capture = input.capture;
         this.speaker ??= speaker;
         this.inputCount += 1;
-        this.answered = false;
         this.firstStartedAt ??= input.startedAt;
       }
       if (input.complete) {
@@ -165,18 +173,14 @@ export class DiscordRealtimeRecording {
       return;
     }
     const bytes = Buffer.byteLength(text);
-    if (this.isOverBudget(bytes)) {
+    if (this.isFull(bytes, (row) => !row.reply)) {
       this.params.warn(
         "discord voice: realtime recording backlog exceeded; configure batch audio transcription for independent recording.",
       );
       this.close();
       return;
     }
-    this.bytes += bytes;
-    const stored = createDeferred<void>();
-    this.lastParticipantRow = stored.promise;
-    this.finals.push({
-      stored,
+    this.rows.push({
       text,
       bytes,
       ...(this.inputCount < 2 ? { startedAt: this.firstStartedAt } : {}),
@@ -184,88 +188,82 @@ export class DiscordRealtimeRecording {
     void this.publish();
   }
 
-  private isOverBudget(bytes: number): boolean {
-    return (
-      this.finals.length + Number(this.publishing) + this.pendingReplies >=
-        MAX_REALTIME_RECORDING_FINALS || bytes > MAX_REALTIME_RECORDING_BYTES - this.bytes
-    );
-  }
-
-  carryUnansweredFrom(previous: DiscordRealtimeRecording): void {
-    if (!previous.answered) {
-      this.carriedCapture = previous.capture ?? previous.carriedCapture;
-    }
-  }
-
   reply(text: string): void {
-    const capture = this.capture ?? this.carriedCapture;
-    if (!capture?.isCurrent()) {
+    const replayed = text === this.carriedReply;
+    this.carriedReply = undefined;
+    const capture = this.replyCapture;
+    if (replayed || !capture?.isCurrent()) {
       return;
     }
-    this.answered = true;
+    this.lastReply = text;
     const bytes = Buffer.byteLength(text);
-    if (this.isOverBudget(bytes)) {
+    if (this.isFull(bytes, () => true)) {
       this.params.warn(
         "discord voice: assistant reply backlog exceeded; check transcript storage.",
       );
       return;
     }
-    this.bytes += bytes;
-    this.pendingReplies += 1;
-    const utterance = { text, startedAt: Date.now() };
-    const participants = Promise.race([
-      Promise.all([...this.unsettled, this.lastParticipantRow]),
-      this.released.promise,
-    ]);
-    const replies = Promise.all([this.replies, participants])
-      .then(() =>
-        publishRecordingUtterance(
-          { sessionId: capture.sessionId, onUtterance: capture.onAcceptedReply },
-          this.params.entry,
-          { id: "assistant", label: "Assistant" },
-          utterance,
-        ),
-      )
-      .catch(() =>
-        this.params.warn(
-          "discord voice: assistant reply recording failed; check transcript storage.",
-        ),
-      )
-      .finally(() => {
-        this.bytes -= bytes;
-        this.pendingReplies -= 1;
-        if (this.replies === replies) {
-          this.replies = undefined;
-          capture.replyDrains.delete(this.drainReplies);
-        }
-      });
-    this.replies = replies;
-    capture.replyDrains.add(this.drainReplies);
+    const reply = { capture, ready: this.draining };
+    this.rows.push({ text, bytes, startedAt: Date.now(), reply });
+    this.awaitedBy(capture);
+    void Promise.all(this.unsettled).then(() => {
+      reply.ready = true;
+      void this.publish();
+    });
+    void this.publish();
   }
 
-  private readonly drainReplies = (): Promise<void> | undefined => {
-    this.released.resolve();
-    return this.replies;
+  private get replyCapture(): Capture {
+    const heard = this.latestInputs.find((input) => input.hasAudio);
+    return heard ? heard.replyCapture : this.carriedCapture;
+  }
+
+  carryRepliesFrom(previous: DiscordRealtimeRecording): void {
+    this.carriedCapture = previous.replyCapture;
+    this.carriedReply = previous.lastReply;
+  }
+
+  private isFull(bytes: number, counts: (row: QueuedRow) => boolean): boolean {
+    const rows = [...this.rows, ...(this.publishing ? [this.publishing] : [])].filter(counts);
+    return (
+      rows.length >= MAX_REALTIME_RECORDING_FINALS ||
+      rows.reduce((total, row) => total + row.bytes, bytes) > MAX_REALTIME_RECORDING_BYTES
+    );
+  }
+
+  private readonly drain = (): Promise<void> | undefined => {
+    this.draining = true;
+    for (const { reply } of this.rows) {
+      if (reply) {
+        reply.ready = true;
+      }
+    }
+    if (this.inputs.size > 0 || !this.unavailable) {
+      this.close();
+    }
+    void this.publish();
+    if (!this.rows.length && !this.publishing) {
+      return undefined;
+    }
+    this.drained ??= createDeferred<void>();
+    return this.drained.promise;
   };
 
-  finish(awaitReplies: boolean): void | Promise<void> {
-    const replies = this.drainReplies();
-    const participants = this.finishParticipants();
-    return replies && awaitReplies
-      ? Promise.all([participants, replies]).then(() => undefined)
-      : participants;
+  finish(): void {
+    if (this.drain() && this.capture) {
+      this.awaitedBy(this.capture);
+    }
   }
 
-  private finishParticipants(): void | Promise<void> {
-    if (this.finishCompletion) {
-      return this.finishCompletion.promise;
-    }
-    if (!this.publishing) {
-      this.close();
-      return;
-    }
-    this.finishCompletion = createDeferred<void>();
-    return this.finishCompletion.promise;
+  private awaitedBy(capture: DiscordVoiceTranscriptCapture): void {
+    this.captures.add(capture);
+    capture.recordingDrains.add(this.drain);
+  }
+
+  resetContinuity(): void {
+    this.close();
+    this.latestInputs = [];
+    this.carriedCapture = undefined;
   }
 
   close(): void {
@@ -274,46 +272,50 @@ export class DiscordRealtimeRecording {
       input.onChange = undefined;
     }
     this.inputs.clear();
-    this.bytes -= this.finals.reduce((total, final) => total + final.bytes, 0);
-    for (const final of this.finals) {
-      final.stored.resolve();
-    }
-    this.finals = [];
-    if (!this.publishing) {
-      this.finishCompletion?.resolve();
-    }
+    this.rows = this.rows.filter((row) => row.reply);
+    void this.publish();
   }
 
   private async publish(): Promise<void> {
-    if (this.publishing || this.stopped || this.inputs.size > 0 || !this.unavailable) {
+    if (this.publishing) {
       return;
     }
-    this.publishing = true;
-    try {
-      while (this.finals.length > 0 && !this.stopped && this.inputs.size === 0) {
-        const capture = this.capture;
-        const speaker = this.speaker;
-        if (!capture?.isCurrent() || !speaker || !this.params.isCurrent()) {
-          this.close();
-          break;
-        }
-        const final = this.finals.shift()!;
-        try {
-          await publishRecordingUtterance(capture, this.params.entry, speaker, final);
-        } catch {
-          this.params.warn(
-            "discord voice: realtime recording publication failed; check transcript storage.",
-          );
-        } finally {
-          this.bytes -= final.bytes;
-          final.stored.resolve();
-        }
+    for (let row = this.rows[0]; row; row = this.rows[0]) {
+      const participantReady = !this.stopped && this.inputs.size === 0 && this.unavailable;
+      if (!(row.reply ? row.reply.ready : participantReady)) {
+        return;
       }
-    } finally {
-      this.publishing = false;
-      if (this.finishCompletion) {
+      const capture = row.reply?.capture ?? this.capture;
+      const speaker = row.reply ? { id: "assistant", label: "Assistant" } : this.speaker;
+      if (
+        !capture ||
+        !speaker ||
+        (!row.reply && !(capture.isCurrent() && (this.draining || this.params.isCurrent())))
+      ) {
         this.close();
+        return;
+      }
+      this.publishing = this.rows.shift()!;
+      try {
+        await publishRecordingUtterance(
+          row.reply ? { ...capture, onUtterance: capture.onAcceptedReply } : capture,
+          this.params.entry,
+          speaker,
+          row,
+        );
+      } catch {
+        this.params.warn(
+          "discord voice: realtime recording publication failed; check transcript storage.",
+        );
+      } finally {
+        this.publishing = undefined;
       }
     }
+    for (const capture of this.captures) {
+      capture.recordingDrains.delete(this.drain);
+    }
+    this.captures.clear();
+    this.drained?.resolve();
+    this.drained = undefined;
   }
 }

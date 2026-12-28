@@ -72,7 +72,7 @@ defineDiscordVoiceTests((harness) => {
     );
   });
 
-  it.each(["stop", "leave"] as const)(
+  it.each(["stop", "leave", "vc leave"] as const)(
     "saves a received reply on %s without waiting for batch transcription",
     async (action) => {
       const { f, batch, provider, rows } = await askWithPendingBatch();
@@ -81,9 +81,13 @@ defineDiscordVoiceTests((harness) => {
       try {
         provider.onTranscript?.("assistant", "Thursday at two.", true);
         const finished = vi.fn();
-        const ending = Promise.resolve(action === "stop" ? stopTranscripts() : f.entry.stop()).then(
-          finished,
-        );
+        const ending = Promise.resolve(
+          action === "stop"
+            ? stopTranscripts()
+            : action === "leave"
+              ? f.entry.stop()
+              : f.manager.leave({ guildId: "g1" }, { disposition: "text-fallback" }),
+        ).then(finished);
         await vi.waitFor(() => expect(rows()).toEqual([["Assistant", "Thursday at two."]]));
         expect(finished).not.toHaveBeenCalled();
         stored.resolve();
@@ -277,7 +281,7 @@ defineDiscordVoiceTests((harness) => {
     }
   });
 
-  it("applies one limit to questions and replies waiting on blocked storage", async () => {
+  it("does not drop waiting questions when replies fill the backlog", async () => {
     const f = await fixture();
     transcribeAudioFileMock.mockResolvedValue(unavailable);
     await startTranscripts(f.manager, f.sink);
@@ -291,10 +295,38 @@ defineDiscordVoiceTests((harness) => {
     for (let index = 0; index < 600; index += 1) {
       provider.onTranscript?.("assistant", `Reply ${index}.`, true);
     }
+    provider.onTranscript?.("user", "Last question?", true);
     stored.resolve();
-    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(1_000));
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(1_001));
+    expect(f.sink.mock.calls.at(-1)![0].text).toBe("Last question?");
+  });
+
+  it("keeps a later question behind an accepted reply", async () => {
+    const f = await fixture();
+    transcribeAudioFileMock.mockResolvedValue(unavailable);
+    await startTranscripts(f.manager, f.sink);
+    await f.audio(OWNER, 1);
+    const stored = createDeferred<void>();
+    f.sink.mockImplementationOnce(() => stored.promise);
+    const provider = lastRealtimeBridgeParams();
+    const spoken = ["First question?", "First answer.", "Second question?", "Second answer."];
+    for (const [index, text] of spoken.entries()) {
+      provider.onTranscript?.(index % 2 ? "assistant" : "user", text, true);
+    }
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalled());
+    stored.resolve();
+    await vi.waitFor(() => expect(f.sink).toHaveBeenCalledTimes(4));
+    expect(f.sink.mock.calls.map(([utterance]) => utterance.text)).toEqual(spoken);
+  });
+
+  it("drops a reply to speech that a provider reset interrupted", async () => {
+    const { f, batch, provider, rows } = await askWithPendingBatch();
+    provider.onEvent?.({ direction: "client", type: "session.continuity.reset" });
+    provider.onTranscript?.("assistant", "Unproven answer.", true);
+    batch.resolve();
+    await f.entry.processingQueue;
     await stopTranscripts();
-    expect(f.sink).toHaveBeenCalledTimes(1_000);
+    expect(rows()).toEqual([["Owner", "When is the review?"]]);
   });
 
   it("keeps a reply out of a recording that replaced its own", async () => {

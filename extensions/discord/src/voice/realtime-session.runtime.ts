@@ -125,8 +125,11 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     this.candidates.clear();
     this.speakers.clear();
     this.sessions.clear();
-    if (this.closingSpeakers.size > 0) {
-      this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(() => undefined);
+    const replies = this.params.entry.transcripts?.recordingDrains;
+    if (this.closingSpeakers.size > 0 || replies?.size) {
+      this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(async () => {
+        await Promise.all([...(replies ?? [])].map((drain) => drain()));
+      });
     }
     return this.closeCompletion;
   }
