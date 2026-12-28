@@ -62,9 +62,6 @@ describe("probeGatewayStatus", () => {
   async function probeFailedJsonStatus() {
     const result = await probeGatewayStatus({ url, timeoutMs, json: true });
     assert(!result.ok);
-    if (result.ok) {
-      throw new Error("expected failed gateway probe");
-    }
     return result;
   }
 
