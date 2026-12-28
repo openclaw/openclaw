@@ -57,7 +57,7 @@ export type SessionTranscriptMaintenanceFacts = {
   previous?: TranscriptEvent;
   seq?: number;
   version?: SessionTranscriptContextVersion;
-  /** Last rewrite, including metadata edits that keep the generation. Appends don't move it. */
+  /** Last rewrite, metadata edits included; appends don't move it. Absent for in-memory sessions. */
   rewrittenAt?: number;
   appendParentId?: string | null;
   lifecycleRevision?: SessionTranscriptWriteScope["expectedLifecycleRevision"];

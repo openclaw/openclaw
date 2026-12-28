@@ -77,7 +77,7 @@ it.each(["yield", "compaction"] as const)(
   },
 );
 
-it("keeps a notice recorded before compaction recovery trims the failed reply", async () => {
+it("refuses compaction recovery when a notice was recorded after the failed reply", async () => {
   await withOpenClawTestState({ label: "recovery-notice" }, async (state) => {
     const target = {
       agentId: "main",
@@ -100,13 +100,15 @@ it("keeps a notice recorded before compaction recovery trims the failed reply", 
     await sessionManager.appendMessageAsync(user);
     await sessionManager.appendMessageAsync(error);
     await (await reopen()).appendMessageAsync(notice);
-    const activeSession = { agent: { state: { messages: [user, error] } } };
+    const messages = [user, error];
+    const activeSession = { agent: { state: { messages } } };
+    const before = (await reopen()).getBranch();
 
-    expect(await normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager })).toBe(
-      1,
-    );
+    await expect(
+      normalizeCompactionRecoveryTranscriptTail({ activeSession, sessionManager }),
+    ).rejects.toThrow("SQLite transcript changed while preparing suffix removal");
 
-    expect(activeSession.agent.state.messages).toMatchObject([user, notice]);
-    expect((await reopen()).buildSessionContext()).toEqual(sessionManager.buildSessionContext());
+    expect(activeSession.agent.state.messages).toBe(messages);
+    expect((await reopen()).getBranch()).toEqual(before);
   });
 });

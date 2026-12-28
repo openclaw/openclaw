@@ -1,4 +1,4 @@
-import { asOptionalRecord, isRecord } from "@openclaw/normalization-core/record-coerce";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
   isPendingBackgroundResultMessage,
@@ -70,11 +70,6 @@ function readLateNoticeIds(stored: readonly unknown[], leafId: string | null): s
     parentId = entry.id;
   }
   return ids;
-}
-
-function readSteerTarget(entry: SessionEntry | undefined): unknown {
-  const message = entry?.type === "message" ? asOptionalRecord(entry.message) : undefined;
-  return asOptionalRecord(message?.["__openclaw"])?.steerTargetRunId;
 }
 
 export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
@@ -350,19 +345,14 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         worker ? () => worker.read({ operation: "version" }) : undefined,
       );
       const loaded = this.transcriptVersion;
-      // Metadata edits keep the generation, so also refuse when any row, removed or kept, was
-      // rewritten after this view loaded.
+      // Metadata edits keep the generation, so also refuse when any row was rewritten after this
+      // view loaded. In-memory sessions have no rewrite time and always refuse.
       if (
         loaded &&
         facts?.version &&
-        (facts.rewrittenAt ?? 0) <= (loaded.updatedAt ?? 0) &&
-        countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length &&
-        expectedPersistedEntries.every(
-          (entry) =>
-            !isIndexedSessionEntry(entry) ||
-            !removableEntryIds.has(entry.id) ||
-            readSteerTarget(entry) === readSteerTarget(this.byId.get(entry.id)),
-        )
+        facts.rewrittenAt !== undefined &&
+        facts.rewrittenAt <= (loaded.updatedAt ?? 0) &&
+        countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length
       ) {
         expectedMutationAt = facts.version.updatedAt;
         lateLeafId = lateNoticeIds.at(-1);

@@ -148,14 +148,12 @@ it("persists deduplicated messages, metadata, suffixes, rewrites, branches, and 
   expect((await SessionManager.openAsync(currentTarget)).getBranch()).toEqual(manager.getBranch());
 });
 
-it("trims around a late notice and refuses a late user message on the memory owner", async () => {
+it("refuses a trim after a late notice even when asked to keep it", async () => {
   const { target } = await create("late-notice");
   const manager = await SessionManager.openAsync(target);
-  const kept = await manager.appendMessageAsync(makeUserMessage("keep", 1));
+  await manager.appendMessageAsync(makeUserMessage("keep", 1));
   const removed = await manager.appendMessageAsync(makeUserMessage("temporary", 2));
-  const trim = (id: string | undefined) =>
-    manager.removeTrailingEntriesAsync((entry) => entry.id === id, keepLateNotices({}));
-  const notice = await (
+  await (
     await SessionManager.openAsync(target)
   ).appendMessageAsync({
     role: "custom",
@@ -164,19 +162,15 @@ it("trims around a late notice and refuses a late user message on the memory own
     display: false,
     timestamp: 3,
   });
-  expect(await trim(removed)).toBe(1);
   const stored = async () => (await SessionManager.openAsync(target)).getBranch();
-  expect((await stored()).map((entry) => entry.id)).toEqual([kept, notice]);
-  expect(manager.getBranch()).toEqual(await stored());
-
-  const next = await manager.appendMessageAsync(makeUserMessage("temporary", 4));
-  await (await SessionManager.openAsync(target)).appendMessageAsync(makeUserMessage("later", 5));
   const before = await stored();
-  await expect(trim(next)).rejects.toThrow(
-    "SQLite transcript changed while preparing suffix removal",
-  );
+
+  await expect(
+    manager.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({})),
+  ).rejects.toThrow("SQLite transcript changed while preparing suffix removal");
+
   expect(await stored()).toEqual(before);
-  expect(manager.getLeafId()).toBe(next);
+  expect(manager.getLeafId()).toBe(removed);
 });
 
 it("rolls back fresh-message refusal and checks queued caller authority before mutation", async () => {
