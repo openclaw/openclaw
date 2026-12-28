@@ -61,7 +61,7 @@ export async function captureMcpOAuthAuthorization(params: {
         (lease) =>
           mutateMcpOAuthStore(
             { storeKey, lease, context },
-            { kind: "ensureAuthorization", scopeLimit },
+            { kind: "ensureAuthorization" },
             { assertCurrent: assertSource },
           ),
       );

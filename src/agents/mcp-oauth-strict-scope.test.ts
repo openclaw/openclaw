@@ -71,6 +71,13 @@ const permissionsSent = () => fixture.bearers.map((bearer) => fixture.permission
 const accessToken = (oauth: ScopedMcpOAuthConfig, identity = operator()) =>
   resolveMcpOAuthAccessToken({ identity, config: oauth });
 
+const projectBearer = (oauth: ScopedMcpOAuthConfig) =>
+  resolveMcpBearerBundleConfig({
+    config: { mcpServers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } },
+    tokenProjection: "literal",
+    omitUnavailableOAuthServers: true,
+  });
+
 async function startSignIn(oauth: ScopedMcpOAuthConfig, identity = operator()) {
   const started = await startMcpOAuthAuthorization(identity, configFor(oauth), { redirectUrl });
   if (started.status !== "redirect") {
@@ -525,26 +532,41 @@ it.each([
   expect((await readStore()).tokens).toEqual(saved.tokens);
 });
 
-it("ignores a wider challenge that was stored before strictScope was enabled", async () => {
-  seedGrant("docs.read", {
-    pendingAuthorizationChallenge: {
-      scope: "docs.read docs.write",
-      requiresAuthorization: true,
-    },
-  });
-  expect(await statusOf({ scope: "docs.read" })).toBe("requires-authorization");
-  expect(await statusOf(READ_ONLY)).toBe("authorized");
-  expect(await accessToken(READ_ONLY)).toBe("fixture-saved");
-  const authority = await captureMcpOAuthAuthorization({
-    identity: operator(),
-    config: READ_ONLY,
-    assertCurrent() {},
-  });
-  expect(authority.assertCurrent).not.toThrow();
-  authority.dispose();
-  seedGrant(undefined, {
-    pendingAuthorizationChallenge: { scope: "docs.write", requiresAuthorization: true },
-  });
+it("keeps a refusal that was stored before strictScope was enabled", async () => {
+  const refusal = { scope: "docs.read docs.write", requiresAuthorization: true as const };
+  seedGrant("docs.read", { pendingAuthorizationChallenge: refusal });
+  const saved = await readStore();
+  for (const oauth of [{ scope: "docs.read" }, READ_ONLY]) {
+    expect(await statusOf(oauth)).toBe("requires-authorization");
+    expect(await readMcpOAuthCredentialsStatuses([{ ...operator(), oauth }])).toEqual([
+      { state: "requires-authorization" },
+    ]);
+    await expect(accessToken(oauth)).rejects.toThrow("requires additional OAuth authorization");
+    await expect(
+      captureMcpOAuthAuthorization({ identity: operator(), config: oauth, assertCurrent() {} }),
+    ).rejects.toThrow(new McpConnectionAuthorityError("retired"));
+    expect((await projectBearer(oauth)).config.mcpServers).toEqual({});
+  }
+  await using session = openSession(READ_ONLY);
+  await expect(session.call("read_page")).rejects.toThrow("not connected");
+  expect(fixture.bearers).toEqual([]);
+  expect(fixture.refreshRequests).toEqual([]);
+  expect(await readStore()).toEqual(saved);
+
+  fixture.control.codeScope = "docs.read";
+  expect((await startSignIn(READ_ONLY)).get("scope")).toBe("docs.read");
+  expect((await readStore()).tokens).toEqual(saved.tokens);
+  await finishSignIn(READ_ONLY);
+  expect(await accessToken(READ_ONLY)).toBe("fixture-access-1");
+  expect((await readStore()).pendingAuthorizationChallenge).toBeUndefined();
+});
+
+it("does not widen a refresh or a sign-in because of an older challenge", async () => {
+  const pendingAuthorizationChallenge = { scope: "docs.read docs.write" };
+  seedGrant("docs.read", { pendingAuthorizationChallenge, tokenExpiresAt: Date.now() - 1 });
+  expect(await accessToken(READ_ONLY)).toBe("fixture-access-1");
+  expect(refreshScopesRequested()).toEqual(["docs.read"]);
+  seedMcpOAuthStoreForTest(operator().storeKey, { pendingAuthorizationChallenge });
   expect((await startSignIn(READ_ONLY)).get("scope")).toBe("docs.read");
 });
 
@@ -574,16 +596,10 @@ it("checks each requester's grant separately", async () => {
 });
 
 it("projects a bearer to external runners only for a grant inside the limit", async () => {
-  const project = () =>
-    resolveMcpBearerBundleConfig({
-      config: { mcpServers: { docs: scopedMcpServerConfig(fixture.url, READ_ONLY).server } },
-      tokenProjection: "literal",
-      omitUnavailableOAuthServers: true,
-    });
   seedGrant("docs.read docs.write");
-  expect((await project()).config.mcpServers).toEqual({});
+  expect((await projectBearer(READ_ONLY)).config.mcpServers).toEqual({});
   seedGrant("docs.read");
-  expect((await project()).config.mcpServers.docs?.headers).toEqual({
+  expect((await projectBearer(READ_ONLY)).config.mcpServers.docs?.headers).toEqual({
     Authorization: "Bearer fixture-saved",
   });
 });

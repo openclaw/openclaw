@@ -206,6 +206,8 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
   already has. If the provider or OpenClaw refuses the renewal, sign in again.
 - An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
   its scopes were never recorded. The same happens when you remove a scope from the list.
+- If a sign-in already needed a new sign-in before you set `strictScope`, it still does.
+  The new sign-in asks only for the listed scopes.
 
 `strictScope` relies on the scopes that the provider reports. It does not revoke access
 that you already granted at the provider; do that in the provider's account settings.

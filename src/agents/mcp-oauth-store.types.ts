@@ -36,7 +36,7 @@ export type McpOAuthMutation =
     }
   | { kind: "beginRefresh"; claim: string; refreshToken: string }
   | { kind: "restoreRefresh"; claim: string }
-  | { kind: "ensureAuthorization"; scopeLimit?: McpOAuthScopeLimit }
+  | { kind: "ensureAuthorization" }
   | {
       kind: "authorizationRedirect";
       authorizationUrl: string;
@@ -56,6 +56,5 @@ export type McpOAuthMutation =
       scope?: string;
       requiresAuthorization?: true;
       rejectedAccessToken?: string;
-      scopeLimit?: McpOAuthScopeLimit;
     }
   | { kind: "completeAuthorization" };

@@ -53,35 +53,16 @@ export function isWithinMcpOAuthScopeLimit(
   return names.length > 0 && names.every((name) => limit.includes(name));
 }
 
-export function dropRefusedMcpOAuthChallenge(
-  store: McpOAuthStore,
-  limit: McpOAuthScopeLimit | undefined,
-): McpOAuthStore {
-  const challenge = store.pendingAuthorizationChallenge;
-  if (challenge?.scope === undefined || isWithinMcpOAuthScopeLimit(limit, challenge.scope)) {
-    return store;
-  }
-  const { resourceMetadataUrl } = challenge;
-  return {
-    ...store,
-    pendingAuthorizationChallenge: resourceMetadataUrl ? { resourceMetadataUrl } : undefined,
-  };
-}
-
 export function applyMcpOAuthScopeLimit(
   store: McpOAuthStore,
   limit: McpOAuthScopeLimit | undefined,
 ): McpOAuthStore {
-  if (!limit) {
-    return store;
-  }
-  const current = dropRefusedMcpOAuthChallenge(store, limit);
-  return !current.tokens || isWithinMcpOAuthScopeLimit(limit, current.tokens.scope)
-    ? current
+  return !store.tokens || isWithinMcpOAuthScopeLimit(limit, store.tokens.scope)
+    ? store
     : {
-        ...current,
+        ...store,
         pendingAuthorizationChallenge: {
-          ...current.pendingAuthorizationChallenge,
+          ...store.pendingAuthorizationChallenge,
           requiresAuthorization: true,
         },
       };
