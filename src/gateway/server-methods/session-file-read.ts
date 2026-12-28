@@ -1,6 +1,6 @@
 import path from "node:path";
 import { resolveSandboxPathMapping } from "../../agents/path-policy.js";
-import { resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
+import { expandFileToolPath, resolveToCwd } from "../../agents/sessions/tools/path-utils.js";
 import { getAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { resolveAbsolutePathForRead, root as fsSafeRoot } from "../../infra/fs-safe.js";
 import { isPathInside } from "../../infra/path-guards.js";
@@ -74,7 +74,17 @@ export async function prepareSessionFileReadPath(
     assertCurrent();
   }
   if (!mapped || !sandbox || !absolute) {
-    return { path: params.filePath, readRoot, readFileConflict, assertCurrent };
+    const previous = sandbox?.previousHostRoot;
+    const filePath =
+      previous &&
+      absolute &&
+      params.filePath &&
+      path.isAbsolute(expandFileToolPath(params.filePath)) &&
+      !isPathInside(sandbox.hostRoot, absolute) &&
+      isPathInside(previous, absolute)
+        ? path.join(sandbox.hostRoot, path.relative(previous, absolute))
+        : params.filePath;
+    return { path: filePath, readRoot, readFileConflict, assertCurrent };
   }
   if (
     !params.root ||

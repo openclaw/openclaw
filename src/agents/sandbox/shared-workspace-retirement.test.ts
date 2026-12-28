@@ -358,10 +358,15 @@ it("checks its own stream orphans on the selected Docker daemon", async () => {
 });
 
 it("retains a stream of a registered parent after the database identity changes", async () => {
+  config.agents!.defaults!.sandbox!.prune = { idleHours: 1, maxAgeDays: 0 };
   await updateRegistry(legacy());
   const original = vi.mocked(execContainer).getMockImplementation()!;
   let stream = true;
   vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "rm" && args.at(-1) === name) {
+      listed = false;
+      return result();
+    }
     const response = await original(engine, args, options);
     if (stream && args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
       expect(args.join(" ")).toContain("openclaw.persistentExecParentId");
@@ -371,8 +376,13 @@ it("retains a stream of a registered parent after the database identity changes"
   });
   await expect(prepare()).rejects.toThrow(/restored-stream.*no matching registry owner/u);
   expect(running).toBe(false);
+  await prune.runSandboxPrune(() => {}, {});
+  expect(await readRegistryEntry(name)).toMatchObject(legacy());
+  await expect(prepare()).rejects.toThrow(/restored-stream.*no matching registry owner/u);
   stream = false;
   await expect(prepare()).resolves.toBeDefined();
+  await prune.runSandboxPrune(() => {}, {});
+  expect(await readRegistryEntry(name)).toBeNull();
 });
 
 it("requires recovery when the original registered shared Podman runtime is missing", async () => {

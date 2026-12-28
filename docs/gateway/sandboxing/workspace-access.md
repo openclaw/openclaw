@@ -29,9 +29,10 @@ If shared chats previously used the sandbox root itself, they open `shared-a4d26
 the upgrade. OpenClaw creates the directory if needed. Any files already there remain visible.
 The old files stay on the computer running OpenClaw. To restore them, copy the shared files
 you need into `shared-a4d26868`. Leave the `workspace-*` directories in place.
-They hold private workspaces. Update scripts that use the old path. Older chat links may
-stop working. With `workspaceAccess: "none"`, open restored files from **Files**. With `ro`,
-**Files** continues to show the agent workspace.
+They hold private workspaces. Update scripts that use the old path. Restore shared files at
+their original relative paths so older chat links can open them. Links tied to an unavailable
+container may still fail. With `workspaceAccess: "none"`, open restored files from **Files**.
+With `ro`, **Files** continues to show the agent workspace.
 
 Docker and Podman normally derive the container user from the workspace owner and group.
 If the new directory would change that account, shared sandbox turns wait. With `none`,
@@ -53,9 +54,11 @@ upgrading.
 
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
 wait for recovery. An administrator can see the runtime name and recovery instructions in the
-Gateway log or in **Files** or **Changes** when the view needs the affected workspace. Other
-sandboxes remain eligible for ordinary pruning. If several Gateways share an engine, give each
-one distinct Docker and browser container prefixes and nonoverlapping workspace roots. Before
+Gateway log or in **Files** or **Changes** when the view needs the affected workspace. OpenClaw
+retains previous shared runtimes until recovery finishes. Their registrations can identify
+other runtimes that still use the old workspace. Other sandboxes remain eligible for ordinary
+pruning. If several Gateways share an engine, give each one distinct Docker and browser
+container prefixes and nonoverlapping workspace roots. Before
 changing engines or prefixes, retire any unregistered shared sandboxes through the original
 engine. A previous shared Docker runtime with no recorded daemon also requires its original Docker
 connection. Retire it before switching daemons, including when it has already stopped. Stop

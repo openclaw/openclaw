@@ -25,6 +25,7 @@ export type SessionFileSandboxWorkspace = {
   hostRoot: string;
   containerRoot: string;
   runtimeWorkspaceDir: string;
+  previousHostRoot?: string;
 };
 
 export async function prepareSessionFileWorkspace(
@@ -138,6 +139,7 @@ export async function prepareSessionFileWorkspace(
         workspaceDir: roots.diffCwd,
       })
     : undefined;
+  let previousHostRoot: string | undefined;
   if (
     roots.root &&
     !selectedEntry.worktree?.id &&
@@ -150,8 +152,11 @@ export async function prepareSessionFileWorkspace(
   ) {
     const root = layout?.workspaceDir;
     roots = { ...roots, root, spawnedCwd: undefined, diffCwd: undefined, readScope: "root" };
+    if (historical && layout?.scopeKey === "shared" && prior?.fileRoot === layout.workspaceRoot) {
+      previousHostRoot = layout.workspaceRoot;
+    }
   }
-  if (historical && roots.root !== prior?.fileRoot) {
+  if (historical && roots.root !== prior?.fileRoot && !previousHostRoot) {
     throw sessionMutationForbiddenError(
       "The original file source is no longer admitted by this conversation's policy.",
     );
@@ -170,6 +175,7 @@ export async function prepareSessionFileWorkspace(
         hostRoot: readOnlyAgent ? layout.agentWorkspaceDir : layout.workspaceDir,
         containerRoot: readOnlyAgent ? SANDBOX_AGENT_WORKSPACE_MOUNT : sandbox.cfg.docker.workdir,
         runtimeWorkspaceDir: layout.workspaceDir,
+        previousHostRoot,
       };
     }
   }
