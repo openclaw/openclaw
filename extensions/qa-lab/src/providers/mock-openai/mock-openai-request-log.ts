@@ -58,7 +58,7 @@ export function createMockOpenAiRequestLog() {
       const matches = (plan: MockToolPlan) => matchesCall(plan, callId);
       const wait = task?.waits.findLast(matches);
       if (wait) {
-        return wait.root;
+        return { ...wait.root, matchedWait: wait };
       }
       if (task?.write && matches(task.write)) {
         return task.write;
@@ -68,6 +68,7 @@ export function createMockOpenAiRequestLog() {
         return pendingYield;
       }
       let pendingCallId = callId;
+      let matchedWait: MockToolPlan | undefined;
       const plans = plansBySession.get(sessionId) ?? [];
       for (let index = plans.length - 1; index >= 0; index--) {
         const request = plans[index];
@@ -75,8 +76,10 @@ export function createMockOpenAiRequestLog() {
           continue;
         }
         if (request.plannedToolName !== "wait" || !request.toolOutputCallId) {
-          return request;
+          return matchedWait ? { ...request, matchedWait } : request;
         }
+        // Follow the chain to its original tool, keeping the particular wait being answered.
+        matchedWait ??= request;
         pendingCallId = request.toolOutputCallId;
       }
       return undefined;

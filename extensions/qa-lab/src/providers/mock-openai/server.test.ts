@@ -1331,6 +1331,15 @@ describe("qa mock openai server", () => {
         resumed,
       );
       expect(await openAiReply(server, otherRoot, options("waiting"))).toBe("");
+      const otherWait = { ...wait, id: "other-wait" };
+      expect(await openAiReply(server, [...running, otherWait, resumed], options("waiting"))).toBe(
+        "",
+      );
+      const wrongTarget = {
+        ...wait,
+        arguments: JSON.stringify(native ? { cell_id: "other" } : { runId: "other" }),
+      };
+      expect(await openAiReply(server, [wrongTarget, resumed], options("waiting"))).toBe("");
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [...running, wait, resumed], options("resumed"))).toBe(
         marker,
@@ -1346,6 +1355,7 @@ describe("qa mock openai server", () => {
       ).not.toBe(marker);
       expect(wait.id).toEqual(expect.any(String));
       const withItem = { ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` };
+      expect(await openAiReply(server, [otherWait, withItem], options("resumed"))).toBe("");
       expect(await openAiReply(server, [withItem], options("resumed"))).toBe(marker);
       expect(await openAiReply(server, [...running, wait, withItem], options("combined"))).toBe(
         marker,

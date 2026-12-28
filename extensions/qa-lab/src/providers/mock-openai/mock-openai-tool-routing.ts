@@ -185,6 +185,14 @@ function parseNativeCodeModeOutput(
   return null;
 }
 
+function readWaitArguments(call: ResponsesInputItem) {
+  const args = parseToolCallArguments(call);
+  if (typeof args?.cell_id === "string") {
+    return { cell_id: args.cell_id };
+  }
+  return typeof args?.runId === "string" ? { runId: args.runId } : undefined;
+}
+
 function findGeneratedCodeModeWaitTarget(
   input: ResponsesInputItem[],
   toolCall: ResponsesInputItem,
@@ -192,13 +200,8 @@ function findGeneratedCodeModeWaitTarget(
   if (toolCall.name !== "wait") {
     return undefined;
   }
-  const args = parseToolCallArguments(toolCall);
-  const waitId =
-    typeof args?.cell_id === "string"
-      ? args.cell_id
-      : typeof args?.runId === "string"
-        ? args.runId
-        : undefined;
+  const args = readWaitArguments(toolCall);
+  const waitId = args?.cell_id ?? args?.runId;
   if (!waitId) {
     return undefined;
   }
@@ -366,14 +369,18 @@ export function readScenarioToolCompletion(
   const rawToolOutput = extractToolOutput(input);
   const codeModeSurface = resolveCodeModeExecSurface(toolDeclarationBody);
   const toolOutputCallId = extractToolOutputCallId(input);
-  const completedToolCall = findToolCallByCallId(input, toolOutputCallId);
+  // Match the complete result ID against the session before looking up echoes.
+  // Otherwise a mismatched item can make a replay look like a result-only turn.
+  const plan = toolOutputCallId ? findPlan?.(toolOutputCallId) : undefined;
+  const wire = plan?.matchedWait ?? plan;
+  const completedToolCall = findToolCallByCallId(
+    input,
+    wire?.plannedToolCallId ?? toolOutputCallId,
+  );
   const waitTarget = completedToolCall && findGeneratedCodeModeWaitTarget(input, completedToolCall);
   const rootCall = waitTarget ?? completedToolCall;
   const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
   const completedTool = readScenarioCompletedTool(rootCall);
-  // The returned ID can include the response item ID. A matching echo
-  // describes the tool but cannot replace the session's own call identity.
-  const plan = toolOutputCallId ? findPlan?.(toolOutputCallId) : undefined;
   const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
   const hasCodeModeControlOutput =
     codeModeSurface !== null &&
@@ -425,6 +432,17 @@ export function readScenarioToolCompletion(
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
         }
       : undefined;
+  // A result can omit both echoes. If supplied, the wait and the original
+  // call must each match their own identity, even for a bare result ID.
+  const wait = plan?.matchedWait;
+  const conflictingWait =
+    completedToolCall &&
+    wait &&
+    (completedToolCall.name !== "wait" ||
+      (wait.plannedToolItemId &&
+        completedToolCall.id &&
+        completedToolCall.id !== wait.plannedToolItemId) ||
+      !isDeepStrictEqual(readWaitArguments(completedToolCall), wait.plannedToolArgs));
   return {
     rawToolOutput,
     hasCodeModeControlOutput,
@@ -436,23 +454,24 @@ export function readScenarioToolCompletion(
       waitTarget && typeof completedToolCall?.call_id === "string"
         ? {
             plannedToolCallId: completedToolCall.call_id,
+            plannedToolName: "wait",
+            plannedToolArgs: readWaitArguments(completedToolCall),
             ...(typeof completedToolCall.id === "string"
               ? { plannedToolItemId: completedToolCall.id }
               : {}),
           }
         : undefined,
     completedToolCallId: plan?.plannedToolCallId,
-    // A replay may omit the root entirely. When present it must describe the
-    // same cell and write, even if the original task has been superseded.
     conflictingEcho: Boolean(
-      plan &&
-      rootCall &&
-      rootCall.name !== "wait" &&
-      (rootCallId !== plan.plannedToolCallId ||
-        (plan.plannedToolItemId && rootCall.id && rootCall.id !== plan.plannedToolItemId) ||
-        (plan.plannedToolName === "write" &&
-          (completedTool?.name !== "write" ||
-            !isDeepStrictEqual(completedTool.args, plan.plannedToolArgs)))),
+      conflictingWait ||
+      (plan &&
+        rootCall &&
+        rootCall.name !== "wait" &&
+        (rootCallId !== plan.plannedToolCallId ||
+          (plan.plannedToolItemId && rootCall.id && rootCall.id !== plan.plannedToolItemId) ||
+          (plan.plannedToolName === "write" &&
+            (completedTool?.name !== "write" ||
+              !isDeepStrictEqual(completedTool.args, plan.plannedToolArgs))))),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,

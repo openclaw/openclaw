@@ -193,7 +193,9 @@ export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
   );
 }
 
-export type FindMockToolPlan = (callId: string) => MockToolPlan | undefined;
+export type FindMockToolPlan = (
+  callId: string,
+) => (MockToolPlan & { matchedWait?: MockToolPlan }) | undefined;
 
 export type MockOpenAiRequestSnapshotInput = Omit<MockOpenAiRequestSnapshot, "cursor">;
 
@@ -404,7 +406,7 @@ export type MockScenarioState = {
     compactionRetryActive: boolean;
     write?: MockToolPlan;
     yields: MockToolPlan[];
-    waits: (MockCallIdentity & { root: MockToolPlan })[];
+    waits: (MockToolPlan & { root: MockToolPlan })[];
   };
   subagentFanoutCompletedWorkers: Set<"alpha" | "beta">;
   subagentFanoutPhase: number;
