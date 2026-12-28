@@ -29,7 +29,6 @@ import {
   extractLatestToolOutput,
   extractToolOutputCallId,
   extractToolOutputStructuredError,
-  findCurrentToolOutput,
   hasReceiptError,
   isCallInCurrentToolTurn,
   isResponsesToolCallOutput,
@@ -369,8 +368,8 @@ function conflictsWithToolPlan(
 ) {
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
-  const current = plan.matchedWait && findCurrentToolOutput(input);
-  const unseen = recovering && current ? new Set(calls.keys()) : undefined;
+  const unseen = recovering ? new Set(calls.keys()) : undefined;
+  const receipts = new Map<string, ResponsesInputItem>();
   // Repeated delivery of one pending receipt can start independent polls.
   // Only ancestors of the answered poll must themselves still be pending.
   const ancestors = new Set([plan.plannedToolCallId]);
@@ -384,24 +383,33 @@ function conflictsWithToolPlan(
     wait = calls.get(id);
   }
   return input.some((call) => {
-    // A partial replay can omit any call. Every supplied earlier receipt for
-    // this poll must still point at its recorded run, even without a chain.
-    if (current && call !== current && isResponsesToolCallOutput(call)) {
+    if (isResponsesToolCallOutput(call)) {
       const id = readToolOutputCallId(call);
       const prior = calls.get(id) ?? calls.get(id.split("|", 1)[0]);
-      if (!prior) {
+      if (!prior?.plannedToolCallId) {
         return false;
       }
-      if (
-        unseen?.has(prior.plannedToolCallId) ||
-        !matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId)
-      ) {
+      const key = prior.plannedToolCallId;
+      if (unseen?.has(key) || !matchesMockCall(id, key, prior.plannedToolItemId)) {
         return true;
+      }
+      // Both ID spellings refer to one answer. Check the current result too,
+      // so a second receipt cannot turn a completed exec back into a pending one.
+      const previous = receipts.get(key);
+      if (previous) {
+        return (
+          hasReceiptError(previous) !== hasReceiptError(call) ||
+          !isDeepStrictEqual(previous.output, call.output)
+        );
+      }
+      receipts.set(key, call);
+      if (!plan.matchedWait) {
+        return false;
       }
       const target = readPendingTarget(call);
       return (
-        (ancestors.has(prior.plannedToolCallId) || target !== undefined) &&
-        !isDeepStrictEqual(target, plan.matchedWait?.plannedToolArgs)
+        (ancestors.has(key) || target !== undefined) &&
+        !isDeepStrictEqual(target, plan.matchedWait.plannedToolArgs)
       );
     }
     if (
@@ -444,7 +452,7 @@ function readEchoedWaits(
   // Other tools can be polled in this turn. A pending receipt and its call
   // must agree on the target before either can link the next wait.
   const calls = new Map<string, ResponsesInputItem>();
-  const waits: MockToolPlan[] = [];
+  const polls = new Map<string, MockToolPlan>();
   // Replayed calls and receipts cannot move the start past a contradictory poll.
   const first = input.findIndex(
     (item) => item.name === "exec" && item.call_id === chain.root.call_id,
@@ -483,12 +491,17 @@ function readEchoedWaits(
     if (item.type !== "function_call" || item.name !== "wait" || typeof item.call_id !== "string") {
       continue;
     }
+    // A repeated parent receipt may start a new poll. An echo of an existing
+    // poll keeps the parent that authorized its first occurrence.
+    if (polls.has(item.call_id)) {
+      continue;
+    }
     calls.set(item.call_id, item);
     if (isDeepStrictEqual(readWaitArguments(item), chain.args)) {
       if (!toolOutputCallId) {
         return null;
       }
-      waits.push({
+      polls.set(item.call_id, {
         plannedToolCallId: item.call_id,
         plannedToolName: "wait",
         plannedToolArgs: chain.args,
@@ -497,7 +510,9 @@ function readEchoedWaits(
       });
     }
   }
-  return waits.slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
+  const waits = [...polls.values()].slice(-MOCK_OPENAI_DEBUG_REQUEST_LIMIT);
+  const matchedWait = waits.find((poll) => poll.plannedToolCallId === input[chain.last]?.call_id);
+  return matchedWait ? { matchedWait, waits } : null;
 }
 
 export function readScenarioToolCompletion(
@@ -573,19 +588,10 @@ export function readScenarioToolCompletion(
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
         }
       : undefined;
-  const echoedWaits = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : [];
-  // A restart can supply several receipts for the same exec. Check the whole
-  // replay against the recovered chain before the server remembers any IDs.
+  const recovered = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : undefined;
+  // Use the same validation for an in-memory plan and one rebuilt from a replay.
   const validationPlan =
-    plan ??
-    (echoedPlan && echoedWaits
-      ? {
-          ...echoedPlan,
-          plannedToolArgs: completedTool?.args,
-          matchedWait: echoedWaits.at(-1),
-          waits: echoedWaits,
-        }
-      : undefined);
+    plan ?? (echoedPlan && { ...echoedPlan, plannedToolArgs: completedTool?.args, ...recovered });
   // A result-only poll has no call in this request. Its recorded target
   // still owns every subsequent wait, including after a partial replay.
   const expectedTarget =
@@ -601,11 +607,11 @@ export function readScenarioToolCompletion(
     toolOutput,
     completedToolName,
     echoedPlan,
-    echoedWaits: echoedWaits ?? [],
+    echoedWaits: recovered?.waits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
       changedTarget ||
-      echoedWaits === null ||
+      recovered === null ||
       (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
       (validationPlan && conflictsWithToolPlan(input, validationPlan, !plan)),
     ),

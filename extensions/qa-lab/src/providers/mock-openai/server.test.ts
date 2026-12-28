@@ -1319,6 +1319,16 @@ describe("qa mock openai server", () => {
       expectCheckpointHeadings(
         await openAiReply(server, checkpointInput(compactionPrompt), afterSummary),
       );
+      const rootAgain = { ...pending, call_id: `${call_id}|${String(exec.id)}` };
+      for (const [input, session] of [
+        [[result, rootAgain], options("original")],
+        [[...full, rootAgain], afterSummary],
+      ] as const) {
+        const conflict = await respondOpenAi(server, [...input], session);
+        expectNoTool(conflict);
+        expect(outputText(conflict)).toBe("");
+      }
+      expect(await openAiReply(server, [result], afterSummary)).not.toBe(marker);
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
@@ -1330,7 +1340,6 @@ describe("qa mock openai server", () => {
       const [firstPoll, firstResult] = await poll(running);
       const [secondPoll, otherResult] = await poll([pending]);
       expect(await openAiReply(server, [firstResult, otherResult], concurrent)).toBe(marker);
-      const rootAgain = { ...pending, call_id: `${call_id}|${String(exec.id)}` };
       for (const [index, siblings] of [
         [firstPoll, secondPoll, firstResult, otherResult],
         [firstPoll, firstResult, rootAgain, secondPoll, otherResult],
@@ -1415,6 +1424,7 @@ describe("qa mock openai server", () => {
         [wrongTarget, stillPending],
         [wrongTarget, stillPending, pending],
         [wait, redirected, exec, rootAgain],
+        [wait, stillPending, second, resumed, rootAgain],
         [resumed, wait],
         [{ ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` }, wait],
         [wait, resumed],
@@ -1431,6 +1441,11 @@ describe("qa mock openai server", () => {
         expect(outputText(invalid)).toBe("");
         expect(await openAiReply(server, [done], restored)).not.toBe(marker);
       }
+      const echoed = options("echoed-second");
+      expect(await openAiReply(server, [...chain, second, rootAgain, second, done], echoed)).toBe(
+        marker,
+      );
+      expect(await openAiReply(server, [resumed, done], echoed)).toBe("");
       const composite = { ...stillPending, call_id: `${stillPending.call_id}|${String(wait.id)}` };
       const priorWait = [...running, wait, composite, second, done];
       expect(await openAiReply(server, priorWait, restored)).toBe(marker);
