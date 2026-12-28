@@ -18,6 +18,8 @@ export type RuntimeConfigWriteApplicationStatus =
   | "applied"
   | "applied-restart-required"
   | "restart-pending"
+  | "plugin-update-required"
+  | "gateway-update-required"
   | "superseded"
   | "failed"
   | "stopped"

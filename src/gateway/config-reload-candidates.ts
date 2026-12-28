@@ -70,6 +70,14 @@ export async function promoteAcceptedConfigSnapshot(
   }
 }
 
+export class GatewayConfigImmediateUpdateError extends Error {
+  constructor(readonly requirement: "plugin-update-required" | "gateway-update-required") {
+    super(
+      "The plugin or restart requirement changed before activation. Complete that update separately, then retry the saved sign-in.",
+    );
+  }
+}
+
 export function reportConfigReloadFailure(params: {
   error: unknown;
   candidate: GatewayConfigReloadCandidate | null;
@@ -81,7 +89,13 @@ export function reportConfigReloadFailure(params: {
   const { error, candidate, retry, signal, onIdle, log } = params;
   const deferred = isDeferredPluginApplication(error) ? error.cause : undefined;
   if (!deferred) {
-    settleCandidateApplications(candidate, "failed");
+    settleCandidateApplications(
+      candidate,
+      error instanceof GatewayConfigImmediateUpdateError &&
+        candidate?.application?.verifiedSshDestinations
+        ? error.requirement
+        : "failed",
+    );
     log.error(formatConfigReloadFailure(error));
     return retry;
   }

@@ -40,6 +40,7 @@ import { OpenClawStateLeaseAcquisitionError } from "../state/openclaw-state-leas
 import { createConfigAppliedRevisionTracker } from "./config-applied-revision.js";
 import { diffConfigPaths } from "./config-diff.js";
 import {
+  GatewayConfigImmediateUpdateError,
   candidateApplications,
   createObservedCandidate,
   formatConfigReloadFailure,
@@ -657,8 +658,8 @@ export function startGatewayConfigReloader(
       plan.restartReasons.push(followUp.reason);
     }
     if (application?.requireImmediateApplication && (plan.restartGateway || plan.reloadPlugins)) {
-      throw new Error(
-        "The plugin or restart requirement changed before activation. Complete that update separately, then retry the saved sign-in.",
+      throw new GatewayConfigImmediateUpdateError(
+        plan.reloadPlugins ? "plugin-update-required" : "gateway-update-required",
       );
     }
     if (plan.restartGateway) {

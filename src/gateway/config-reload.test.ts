@@ -2336,6 +2336,55 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it.each(["plugin", "gateway"] as const)(
+    "reports the final %s update blocking immediate SSH reapplication",
+    async (kind) => {
+      const destination = { host: "lab.example", user: "dev", port: 22 };
+      const config: OpenClawConfig = {
+        gateway: {
+          nodes: { ssh: { Lab: destination } },
+          ...(kind === "gateway" ? { port: 19001 } : {}),
+        },
+      };
+      const installs = (version: string): Record<string, PluginInstallRecord> => ({
+        notes: {
+          source: "npm",
+          version,
+          spec: "notes",
+          installPath: "/tmp/openclaw/plugins/notes",
+        },
+      });
+      const harness = createReloaderHarness(async () => snapshotOf(config, "reapply"), {
+        initialConfig: {},
+        initialPluginInstallRecords: installs("1.0.0"),
+        readPluginInstallRecords: async () => installs(kind === "plugin" ? "2.0.0" : "1.0.0"),
+      });
+      try {
+        await harness.reloader.ready;
+        const application = createRuntimeConfigWriteApplication(undefined, {
+          requireImmediateApplication: true,
+        });
+        harness.emitWrite(
+          attachRuntimeConfigWriteApplication(
+            makeWrite(config, "reapply", {
+              runtimeRefresh: {
+                requireImmediateApplication: true,
+                verifiedSshDestinations: new Map([["Lab", destination]]),
+              },
+            }),
+            application,
+          ),
+        );
+        await flushReload(harness.reloader);
+        expect(await application.result).toBe(`${kind}-update-required`);
+        expect(harness.onHotReload).not.toHaveBeenCalled();
+        expect(harness.onRestart).not.toHaveBeenCalled();
+      } finally {
+        await harness.reloader.stop();
+      }
+    },
+  );
+
   it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
     const cfg = (host: string, password: string): OpenClawConfig => ({
       gateway: {

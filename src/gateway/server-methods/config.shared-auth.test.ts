@@ -10,7 +10,10 @@ import {
   registerManagedRuntimeConfigWriteOwner,
   preflightManagedRuntimeConfigWrite,
 } from "../../config/runtime-snapshot.js";
-import { getRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
+import {
+  getRuntimeConfigWriteApplication,
+  type RuntimeConfigWriteApplicationStatus,
+} from "../../config/runtime-write-application.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { RestartSentinelPayload } from "../../infra/restart-sentinel.js";
 import * as sshClient from "../../infra/ssh-client.js";
@@ -29,7 +32,11 @@ const precommit =
   vi.fn<
     (params: { sourceConfig: OpenClawConfig; writeOptions?: ConfigWriteOptions }) => Promise<void>
   >();
-const runtimeApplication = { claimed: true, onClaim: vi.fn() };
+const runtimeApplication = {
+  claimed: true,
+  onClaim: vi.fn(),
+  outcome: vi.fn<() => RuntimeConfigWriteApplicationStatus>(),
+};
 const validateConfigObjectWithPluginsMock = vi.fn();
 const prepareSecretsRuntimeSnapshotMock = vi.fn();
 const scheduleGatewayRestartMock = vi.fn(() => ({
@@ -54,7 +61,7 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
     if (params.writeOptions && runtimeApplication.claimed) {
       const claim = getRuntimeConfigWriteApplication(params.writeOptions)?.claim();
       runtimeApplication.onClaim(claim);
-      claim?.settle("applied");
+      claim?.settle(runtimeApplication.outcome() ?? "applied");
     }
     return {
       path: "/tmp/openclaw.json",
@@ -330,6 +337,18 @@ describe.each(["config.patch", "config.set", "config.apply"])(
         expect(verify).toHaveBeenCalledOnce();
         expect(verify.mock.calls[0]?.[0].machine.settings.host).toBe(saved.host);
         expect(writeConfigFileMock).toHaveBeenCalledOnce();
+        if (method === "config.patch") {
+          runtimeApplication.outcome.mockReturnValueOnce("plugin-update-required");
+          const refused = await runWrite(method, config(saved));
+          expectRpcError(refused.respond, {
+            code: "UNAVAILABLE",
+            message: expect.stringMatching(/plugin update.*retry the saved SSH sign-in/i),
+          });
+          expect(refused.respond.mock.calls[0]?.[2]).not.toHaveProperty("details.persistedConfig");
+          runtimeApplication.outcome.mockReturnValueOnce("failed");
+          const written = await runWrite(method, { ...config(saved), logging: { level: "debug" } });
+          expect(written.respond.mock.calls[0]?.[2]).toHaveProperty("details.persistedConfig");
+        }
       } finally {
         precommit.mockReset();
         unregister();

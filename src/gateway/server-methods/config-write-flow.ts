@@ -178,11 +178,23 @@ export function respondConfigWriteApplicationOutcome(params: {
   client: Parameters<typeof resolveControlPlaneActor>[0];
   respond: RespondFn;
   success: Record<string, unknown>;
-  persistedConfig: Record<string, unknown>;
+  persistedConfig: Record<string, unknown> | undefined;
 }): boolean {
   const { outcome, mode } = params;
   if (outcome === "applied") {
     return false;
+  }
+  if (!params.persistedConfig) {
+    const message =
+      outcome === "plugin-update-required"
+        ? "Complete the plugin update separately, then retry the saved SSH sign-in."
+        : outcome === "gateway-update-required"
+          ? "Complete the Gateway settings update separately, then retry the saved SSH sign-in."
+          : outcome === "applied-restart-required"
+            ? "The saved SSH sign-in is active. The Gateway needs a recovery restart."
+            : "The saved SSH sign-in could not be activated. Check the Gateway status and retry.";
+    params.respond(false, undefined, errorShape(ErrorCodes.UNAVAILABLE, message));
+    return true;
   }
   if (outcome === "restart-pending" && isCliRoutedConfigPatch(mode, params.client)) {
     params.respond(true, { ...params.success, restartPending: true }, undefined);
