@@ -28,6 +28,22 @@ vi.mock("./rpc.js", async (importOriginal) => ({
   })),
 }));
 
+describe.each(["snap", "clip"])("nodes camera %s", (action) => {
+  it.each(["", "  "])("rejects blank --device-id %j before node lookup", async (id) => {
+    vi.clearAllMocks();
+    const program = new Command();
+    const argv = ["node", "openclaw", "nodes", "camera", action, "--node", "n1", "--device-id", id];
+    await registerNodesCli(program, argv);
+    await program.exitOverride().parseAsync(argv);
+    expect(defaultRuntime.error).toHaveBeenCalledWith(
+      `nodes camera ${action} failed: --device-id cannot be blank. Pass a camera ID or omit the flag.`,
+    );
+    expect(defaultRuntime.exit).toHaveBeenCalledWith(1);
+    expect(rpc.resolveCliNode).not.toHaveBeenCalled();
+    expect(rpc.callNodesGatewayCli).not.toHaveBeenCalled();
+  });
+});
+
 describe.each([
   { group: "camera", action: "clip", defaultDurationMs: 3000 },
   { group: "screen", action: "record", defaultDurationMs: 10_000 },

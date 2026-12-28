@@ -50,6 +50,14 @@ import type { NodesRpcOpts } from "./types.js";
 
 const BLOCKED_NODE_INVOKE_COMMANDS = new Set(["system.run", "system.run.prepare"]);
 
+function parseCameraDeviceId(raw?: string): string | undefined {
+  const deviceId = raw?.trim();
+  if (deviceId === "") {
+    throw new Error("--device-id cannot be blank. Pass a camera ID or omit the flag.");
+  }
+  return deviceId;
+}
+
 function parseNodeInvokeParams(value = "{}"): unknown {
   try {
     return JSON.parse(value);
@@ -322,7 +330,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
             maxInclusive: 1,
           });
           const delayMs = parseOptionalNodeInteger(opts.delayMs, "--delay-ms", "non-negative");
-          const deviceId = normalizeOptionalString(opts.deviceId);
+          const deviceId = parseCameraDeviceId(opts.deviceId);
           const timeoutMs = parseOptionalNodeInteger(opts.invokeTimeout, "--invoke-timeout");
           const node = await resolveCliNode(opts, opts.node ?? "");
           const nodeId = node.nodeId;
@@ -428,7 +436,7 @@ export async function registerNodesCli(program: Command, argv: readonly string[]
           const durationMs = parseNodeDurationMs(opts.duration ?? "3000");
           const includeAudio = opts.audio !== false;
           const timeoutMs = parseOptionalNodeInteger(opts.invokeTimeout, "--invoke-timeout");
-          const deviceId = normalizeOptionalString(opts.deviceId);
+          const deviceId = parseCameraDeviceId(opts.deviceId);
           const node = await resolveCliNode(opts, opts.node ?? "");
           const nodeId = node.nodeId;
           const target = resolveCameraClipTarget({ facing, platform: node.platform });
