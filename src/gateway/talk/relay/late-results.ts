@@ -120,7 +120,6 @@ export class RelayLateResults {
       return { result };
     }
     const failed = error !== undefined;
-    // A steered follow-up was answered on the running call, so only that call still owes a result.
     const answered =
       reason === "steered_follow_up" ||
       (readSpeakableRealtimeVoiceToolResult(result) ?? REALTIME_VOICE_AGENT_CONSULT_EMPTY_TEXT) !==
