@@ -2065,7 +2065,7 @@ function createAgenticGatewayCoreSplitShards(): NodeTestSplitShard[] {
   ];
 }
 
-const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
+export const TUI_PTY_NODE_TEST_SHARD: NodeTestSplitShard = {
   shardName: "core-runtime-tui-pty",
   configs: ["test/vitest/vitest.tui-pty.config.ts"],
   env: {
