@@ -445,7 +445,7 @@ it("rechecks Talk with only paused follow-ups and leaves them paused", async () 
   await focus();
   await expectEventually(() => v.waveform(), 1);
   expect(request).toHaveBeenCalledTimes(2);
-  expect(v.props.pausedQueueIds.size).toBe(2);
+  expect(v.props.pausedQueueIds?.size).toBe(2);
 });
 
 it.each(["settled", "pending", "unavailable", "menu"])("mixed metadata: %s", async (reply) => {
