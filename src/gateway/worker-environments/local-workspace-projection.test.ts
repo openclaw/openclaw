@@ -45,7 +45,7 @@ import {
   prepareLocalWorkspaceArchiveFixture,
   prepareSandboxCheckpointFixture,
   proveBackgroundReuseCheck,
-  proveLockfileChangeIsCheckedFirst,
+  provePromptFactsAreCheckedFirst,
   proveHostAdmittedBuildInputs,
   proveIncrementalWorkspaceEdits,
   proveReuseCheckSurvivesEndedTurn,
@@ -189,8 +189,8 @@ it.each(["canonical", "projection"] as const)(
 it("opens a reused workspace before its check and shows host edits to the first command", () =>
   proveBackgroundReuseCheck(owner));
 
-it("checks a reused workspace before the prompt when its lockfile differs", () =>
-  proveLockfileChangeIsCheckedFirst(owner));
+it("checks a reused workspace before the prompt when its lockfile or docs differ", () =>
+  provePromptFactsAreCheckedFirst(owner));
 
 it("runs a new turn's own workspace check when the turn it joined has ended", () =>
   proveReuseCheckSurvivesEndedTurn(owner));

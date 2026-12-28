@@ -620,7 +620,7 @@ export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWo
   await expectMissing(owner.worktree.path, "");
 }
 
-export async function proveLockfileChangeIsCheckedFirst(owner: LocalWorkspaceOwner) {
+export async function provePromptFactsAreCheckedFirst(owner: LocalWorkspaceOwner) {
   using sandbox = await prepareSandboxCheckpointFixture(owner);
   const lockfile = path.join(owner.worktree.path, "pnpm-lock.yaml");
   const copy = path.join(sandbox.workspaceDir, "pnpm-lock.yaml");
@@ -632,4 +632,7 @@ export async function proveLockfileChangeIsCheckedFirst(owner: LocalWorkspaceOwn
   await fs.rm(copy);
   await fs.copyFile(lockfile, copy);
   expect(await readSettledLocalWorkspaceProjection(owner)).toBe(sandbox.workspaceDir);
+  await fs.mkdir(path.join(owner.worktree.path, "docs"));
+  await fs.writeFile(path.join(owner.worktree.path, "docs", "docs.json"), "{}\n");
+  expect(await readSettledLocalWorkspaceProjection(owner)).toBeUndefined();
 }

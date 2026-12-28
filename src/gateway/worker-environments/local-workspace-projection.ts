@@ -440,17 +440,24 @@ export async function withSettledLocalWorkspacePath<T>(
 const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceOwner) =>
   row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision;
 
-async function hasSameLockfile(sourceDir: string, projectionPath: string): Promise<boolean> {
+// The prompt names the copy's documentation and the state of its dependencies.
+async function hasSamePromptFacts(sourceDir: string, projectionPath: string): Promise<boolean> {
+  const readFacts = async (directory: string) => {
+    const docs = await lstatIfExists(path.join(directory, "docs", "docs.json"));
+    const filePath = path.join(directory, "pnpm-lock.yaml");
+    const lockfile = (await lstatIfExists(filePath))
+      ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
+      : undefined;
+    return { docs: docs?.isFile(), lockfile };
+  };
   try {
-    const [source, projected] = await Promise.all(
-      [sourceDir, projectionPath].map(async (directory) => {
-        const filePath = path.join(directory, "pnpm-lock.yaml");
-        return (await lstatIfExists(filePath))
-          ? (await readRegularFile({ filePath, maxBytes: 16 * 1024 ** 2 })).buffer
-          : undefined;
-      }),
+    const [source, copy] = await Promise.all([readFacts(sourceDir), readFacts(projectionPath)]);
+    return (
+      source.docs === copy.docs &&
+      (source.lockfile && copy.lockfile
+        ? source.lockfile.equals(copy.lockfile)
+        : source.lockfile === copy.lockfile)
     );
-    return source && projected ? source.equals(projected) : source === projected;
   } catch {
     return false;
   }
@@ -486,10 +493,9 @@ export async function readSettledLocalWorkspaceProjection(
   const projectionPath = await localWorkspaceProjectionPath(owner);
   assertLocalWorkspaceProjectionOwner(row, owner, projectionPath);
   const directory = await fs.lstat(projectionPath).catch(() => undefined);
-  // The prompt describes the copy's dependencies, so a lockfile change is synchronized first.
   const settled =
     directory?.isDirectory() === true &&
-    (await hasSameLockfile(owner.worktree.path, projectionPath));
+    (await hasSamePromptFacts(owner.worktree.path, projectionPath));
   owner.assertCurrent();
   return settled ? projectionPath : undefined;
 }
