@@ -117,7 +117,9 @@ their existing selection.
 
 For ordinary current-checkout PRs, known Python skill changes select that skill's
 complete Ruff and pytest suite. Shared, missing, unknown or mixed inputs retain
-all skill suites. Scheduled and release runs retain full coverage.
+all skill suites. CI skips the Python job when the target commit has no tracked
+`test_*.py` under `skills/`. Scheduled and release runs, including historical
+targets, run the complete suite when it is present.
 
 Android phone source changes can skip Wear unit tests. Wear test/debug-only
 changes can skip phone unit tests. Both phone lint variants remain selected,
