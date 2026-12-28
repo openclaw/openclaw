@@ -103,10 +103,12 @@ export function buildSignalReactionSystemEventText(params: {
 
 export async function finalizeSignalStatusReaction(params: {
   controller: StatusReactionController;
-  outcome: "done" | "error";
+  outcome: "done" | "error" | "joined";
 }): Promise<void> {
   if (params.outcome === "done") {
     await params.controller.setDone();
+  } else if (params.outcome === "joined") {
+    await params.controller.clear();
   } else {
     await params.controller.setError();
   }
