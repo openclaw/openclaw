@@ -1,6 +1,5 @@
-import { createMemo, Errored, Loading, Show, type Element } from "solid-js";
+import { createMemo, Errored, Loading, type Element } from "solid-js";
 import type { ModelCatalogResult } from "../../api/types.ts";
-import { t } from "../../lib/reactive/i18n.ts";
 import { projectSource } from "../../lib/reactive/projection.ts";
 import { ChatModelControls } from "../chat/components/chat-model-controls.tsx";
 import type { NewSessionModelControl, NewSessionModelRenderOptions } from "./model-control.ts";
@@ -101,24 +100,7 @@ export function NewSessionModelControlView(props: {
       initialDefaultsPending={Boolean(initialDefaultsPending())}
       renderModelCatalogStatus={(render) => (
         <ModelCatalogStatus read={metadata} identity={read()}>
-          {() => (
-            <>
-              {render()}
-              <Show when={controls().recoverAccount}>
-                <button
-                  type="button"
-                  class="chat-controls__model-catalog-action"
-                  data-chat-account-option="automatic"
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    controls().recoverAccount?.();
-                  }}
-                >
-                  {t("chat.modelAccounts.automatic")}
-                </button>
-              </Show>
-            </>
-          )}
+          {render}
         </ModelCatalogStatus>
       )}
     />

@@ -687,7 +687,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
 
   renderProps(
     options: NewSessionModelRenderOptions,
-  ): ChatModelControlsProps & { recoverAccount?: () => void } {
+  ): ChatModelControlsProps & { accountRecovery?: { recover?: () => boolean } } {
     const snapshot = options.context?.gateway.snapshot;
     const sessionKey = `new-session:${normalizeAgentId(options.agentId)}`;
     const sourceResult = options.context?.sessions.state.result ?? null;
@@ -713,28 +713,23 @@ export class NewSessionModelControl extends NewSessionModelSelection {
       snapshot?.selfUser &&
       !options.sending &&
       hasOperatorWriteAccess(snapshot.hello?.auth ?? null);
-    const onAutomatic = draft
-      ? () => {
-          if (canReset()) {
-            this.selectionGeneration += 1;
-            this.clearDraftAccount();
-            this.load(options.context, options.agentId, true, { agent: options.agent });
-          }
-        }
-      : undefined;
+    const onAutomatic = () => {
+      if (!canReset()) {
+        return false;
+      }
+      this.selectionGeneration += 1;
+      this.clearDraftAccount();
+      this.load(options.context, options.agentId, true, { agent: options.agent });
+      return true;
+    };
     const needsRecovery = () =>
-      this.metadataState.retired ||
-      (this.metadataState.status === "error" && !this.metadataState.hasSnapshot);
+      this.metadataState.retired || (!this.metadataReader.pending && !this.accountSelectionReady());
+    const recoverAccount = canReset() && needsRecovery();
     return {
       ...modelControls,
-      recoverAccount:
-        needsRecovery() && canReset()
-          ? () => {
-              if (needsRecovery()) {
-                onAutomatic?.();
-              }
-            }
-          : undefined,
+      accountRecovery: draft
+        ? { recover: recoverAccount ? () => needsRecovery() && onAutomatic() : undefined }
+        : undefined,
       accountSelection: ownsSelection() && snapshot?.selfUser ? accountSelection : undefined,
       renderAccountSection: (model) =>
         renderChatModelAccountControl({
@@ -748,7 +743,7 @@ export class NewSessionModelControl extends NewSessionModelSelection {
           ownsSelection,
           onSelect: (account) =>
             ownsSelection() ? this.selectDraftAccount(account, model) : Promise.resolve(false),
-          onAutomatic,
+          onAutomatic: draft && !recoverAccount ? onAutomatic : undefined,
           navigate: options.context?.navigate,
         }),
       activeRunId: null,

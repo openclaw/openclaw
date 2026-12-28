@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show, useContext } from "solid-js";
+import { findOverlayParent } from "../../../components/overlay-lifecycle.ts";
 import { providerDisplayLabel as defaultProviderLabel } from "../../../components/provider-icon-data.ts";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
@@ -712,6 +713,24 @@ export function ChatModelPickerPanel(panel: ChatModelPickerPanelProps) {
               </div>
             </>
           ) : undefined}
+          <Show when={panel.params.accountRecovery?.recover}>
+            {(recover) => (
+              <button
+                type="button"
+                class="chat-controls__model-catalog-action"
+                data-chat-account-option="automatic"
+                onClick={(event) => {
+                  event.stopPropagation();
+                  const button = event.currentTarget;
+                  if (recover()() && button === button.ownerDocument.activeElement) {
+                    findOverlayParent(button)?.trigger?.focus({ preventScroll: true });
+                  }
+                }}
+              >
+                {t("chat.modelAccounts.automatic")}
+              </button>
+            )}
+          </Show>
         </>
       )}
       {modelSelectionLocked() && panel.params.accountSection ? (
