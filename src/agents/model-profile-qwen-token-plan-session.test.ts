@@ -314,6 +314,10 @@ const selectedLanguageTemplate = (enabled: boolean) => ({
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
+const disabledWithEffort = {
+  ...clearEffort,
+  chat_template_kwargs: { enable_thinking: false, reasoning_effort: "high" },
+};
 const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
@@ -323,6 +327,8 @@ it.each([
   ["high", clearEffort, true],
   ["off", templateWithClear, false],
   ["high", templateWithClear, true],
+  ["off", disabledWithEffort, false],
+  ["high", disabledWithEffort, false],
   ["high", { ...templateOff, ...clearEffort }, false],
 ] as const)(
   "keeps an in-place Qwen switch deletion at %s with %j",
@@ -347,6 +353,20 @@ it.each([
     assert(wrapped);
     const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
     const completion = captureCompletion(model, level);
+    if (body === disabledWithEffort) {
+      const payload = await completion.send(stream);
+      expect(payload).toHaveProperty("reasoning_effort", null);
+      expect(payload).toHaveProperty("chat_template_kwargs", templateOff.chat_template_kwargs);
+      await completion.checkCopiedClear(stream, payload);
+      const enabled = await completion.send(stream, (input) => {
+        assert(input && typeof input === "object" && "chat_template_kwargs" in input);
+        const template = input.chat_template_kwargs;
+        assert(template && typeof template === "object");
+        Object.assign(template, { enable_thinking: true });
+        return input;
+      });
+      expect(enabled).toHaveProperty("chat_template_kwargs.reasoning_effort", "high");
+    }
     const removed = await completion.send(stream, (input) => {
       assert(input && typeof input === "object" && "chat_template_kwargs" in input);
       const template = input.chat_template_kwargs;

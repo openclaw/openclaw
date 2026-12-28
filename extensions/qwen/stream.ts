@@ -436,6 +436,14 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore) => {
+        if (selection.format === "qwen-chat-template" && payload.reasoning_effort === null) {
+          const template = asPayloadRecord(payload.chat_template_kwargs);
+          if (template?.enable_thinking === false && template.reasoning_effort != null) {
+            const disabled = { ...template };
+            delete disabled.reasoning_effort;
+            payload.chat_template_kwargs = disabled;
+          }
+        }
         omitBudgetedClear(payload);
         const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
@@ -458,8 +466,6 @@ export function createQwenThinkingWrapper(
           }
           const template = asPayloadRecord(payload.chat_template_kwargs);
           if (template && template.enable_thinking === undefined) {
-            // Only prepare the template here. The normal wire cleanup would
-            // also remove a separate top-level switch supplied by the operator.
             const nested = { chat_template_kwargs: template };
             setThinkingEnabled(nested, selection, selection.enabled);
             payload.chat_template_kwargs = nested.chat_template_kwargs;
