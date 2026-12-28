@@ -25,7 +25,7 @@ openclaw message send --channel slack --target user:U012ABCDEF --message "hello"
 | `--limit <n>`      | Maximum number of peers, groups, or members.                                                                                          |
 | `--json`           | Output JSON.                                                                                                                          |
 
-An empty value for `--channel` or `--account` is an error. In scripts, leave the flag out if you have no value.
+An empty or whitespace-only value for `--channel`, `--account`, or `--query` is an error. In scripts, leave the flag out if you have no value (omit `--query` for an unfiltered list).
 
 Many channels list only the contacts and groups in your config, not everyone on the service. Live WhatsApp groups need the running Gateway, or no other process using that account.
 
