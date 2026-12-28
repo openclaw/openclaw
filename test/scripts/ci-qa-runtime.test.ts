@@ -371,7 +371,16 @@ it("shares the planner's build only after the selected revision admits it", () =
   expect(evaluateWorkflow(planner.outputs.runtime_attempt, { runAttempt: 2 })).toBe(2);
   const pack = requiredWorkflowStep(planner.steps, "Pack shared private QA runtime");
   expect(pack["working-directory"]).toBe("selected");
-  expect(evaluateWorkflow(`\${{ ${pack.if} }}`)).toBe(false);
+  const packCondition = `\${{ ${pack.if} }}`;
+  expect(evaluateWorkflow(packCondition)).toBe(false);
+  expect(
+    evaluateWorkflow(packCondition, { fileHashes: { "scripts/ci-qa-runtime.mts": "present" } }),
+  ).toBe(false);
+  expect(
+    evaluateWorkflow(packCondition, {
+      fileHashes: { "selected/scripts/ci-qa-runtime.mts": "present" },
+    }),
+  ).toBe(true);
   const upload = requiredWorkflowStep(planner.steps, "Upload shared private QA runtime");
   const directory = "selected/.artifacts/ci-qa-runtime";
   expect(String(upload.with?.path).trim().split("\n")).toEqual([
