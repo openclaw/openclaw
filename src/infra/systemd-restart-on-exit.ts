@@ -23,6 +23,8 @@ const UNIT_PROPERTIES = [
   "ExecStop",
   "ExecStopPost",
   "BoundBy",
+  "StartLimitBurst",
+  "StartLimitIntervalUSec",
 ].join(",");
 
 function systemctlUser(args: string[]) {
@@ -32,6 +34,14 @@ function systemctlUser(args: string[]) {
     timeout: SYSTEMCTL_TIMEOUT_MS,
     killSignal: "SIGKILL",
   });
+}
+
+function canStartWithoutRateLimit(unit: Record<string, string>): boolean {
+  const intervalMs = parseSystemdTimeSpanMs(unit.startlimitintervalusec ?? "");
+  return (
+    unit.startlimitburst === "0" ||
+    (intervalMs !== undefined && process.uptime() * 1_000 >= intervalMs)
+  );
 }
 
 function restartOwnSystemdUserUnit(): void {
@@ -58,7 +68,8 @@ function restartOwnSystemdUserUnit(): void {
     (unit.exittype ?? "main") !== "main" ||
     Boolean(unit.execstop) ||
     Boolean(unit.execstoppost) ||
-    Boolean(unit.boundby)
+    Boolean(unit.boundby) ||
+    !canStartWithoutRateLimit(unit)
   ) {
     return;
   }

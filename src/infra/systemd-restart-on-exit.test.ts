@@ -29,6 +29,8 @@ const generated = {
   SendSIGHUP: "no",
   RemainAfterExit: "no",
   ExitType: "main",
+  StartLimitBurst: "10",
+  StartLimitIntervalUSec: "5min",
 };
 const reply = (properties: Record<string, string>) => ({
   status: 0,
@@ -55,11 +57,13 @@ const sigterm = () => process.listeners("SIGTERM");
 describe("restartSystemdUserUnitOnCleanExit", () => {
   let sigtermListeners: ReturnType<typeof sigterm>;
   beforeEach(() => {
+    vi.spyOn(process, "uptime").mockReturnValue(300);
     sigtermListeners = sigterm();
     readFileSync.mockReset().mockReturnValue(userCgroup(`${UNIT}/gateway`));
     spawnSync.mockReset().mockReturnValue(reply(generated));
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     for (const listener of sigterm()) {
       if (!sigtermListeners.includes(listener)) {
         process.removeListener("SIGTERM", listener);
@@ -76,7 +80,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
           "--user",
           "--no-ask-password",
           "show",
-          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop,ExecStopPost,BoundBy",
+          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType,ExecStop,ExecStopPost,BoundBy,StartLimitBurst,StartLimitIntervalUSec",
           "--",
           UNIT,
         ],
@@ -109,6 +113,15 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
   });
 
   it.each([
+    ["has no burst limit", { StartLimitBurst: "0", StartLimitIntervalUSec: "1h" }],
+    ["has no limit window", { StartLimitIntervalUSec: "0" }],
+  ])("restarts right away when the unit %s", (_name, override) => {
+    spawnSync.mockReturnValue(reply({ ...generated, ...override }));
+    exit(0);
+    expect(restartCalls()).toHaveLength(1);
+  });
+
+  it.each([
     ["a system unit", `0::/system.slice/${UNIT}\n`],
     ["a scope", userCgroup("session.scope")],
     ["no service", "0::/\n"],
@@ -135,6 +148,9 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     ["runs a hook after it stops", { ExecStopPost: "{ path=/bin/true ; argv[]=/bin/true }" }],
     ["runs a stop hook", { ExecStop: "{ path=/bin/true ; argv[]=/bin/true ; ignore_errors=no }" }],
     ["has a unit bound to it", { BoundBy: "openclaw-companion.service" }],
+    ["may still be inside its start limit window", { StartLimitIntervalUSec: "5min 1s" }],
+    ["never closes its start limit window", { StartLimitIntervalUSec: "infinity" }],
+    ["does not report its start limit", { StartLimitIntervalUSec: "" }],
   ])("leaves the unit alone when it %s", (_name, override) => {
     spawnSync.mockReturnValue(reply({ ...generated, ...override }));
     exit(0);
