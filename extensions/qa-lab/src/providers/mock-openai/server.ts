@@ -2046,7 +2046,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
             !toolOutputStructuredError &&
             (currentCompactionWrite
               ? task.compactionRetryActive && isCompactionRetryWrite(completion)
-              : !isCompactionRetryWrite(completion)) &&
+              : !task.compactionRetryActive && !isCompactionRetryWrite(completion)) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }

@@ -1375,6 +1375,16 @@ describe("qa mock openai server", () => {
       ]) {
         expect(await openAiReply(server, replay, options("waiting"))).toBe("");
       }
+      const fresh = options("fresh-write");
+      for (const prior of [
+        [pending, changedRoot],
+        [changedRoot, pending],
+      ]) {
+        const conflict = userInputs(compactionPrompt, exec, ...prior, wait, resumed);
+        expect(await openAiReply(server, conflict, fresh)).toBe("");
+        expect(await openAiReply(server, [resumed], fresh)).not.toBe(marker);
+      }
+      expect(await openAiReply(server, [...running, wait, resumed], fresh)).toBe(marker);
       const unrelated = { ...changedRoot, call_id: "unrelated" };
       expect(await openAiReply(server, [unrelated, pending, resumed], options("waiting"))).toBe(
         marker,
@@ -1663,6 +1673,15 @@ describe("qa mock openai server", () => {
     expect(callArgs(wait)).toEqual({ cell_id: "read-cell" });
     const resumed = { ...read, call_id: callIdOf(wait, "native-wait") };
     expect(await openAiReply(server, [resumed], options)).not.toBe(marker);
+
+    const next = outputItem(await respondOpenAi(server, compactionPrompt, options));
+    const active = { ...pending, call_id: callIdOf(next, "native-write") };
+    for (const stale of [[pending], [exec, pending], [{ ...pending, call_id: resumed.call_id }]]) {
+      const late = await respondOpenAi(server, stale, options);
+      expectNoTool(late);
+      expect(outputText(late)).toBe("");
+    }
+    findToolCall(await respondOpenAi(server, [active], options), "wait");
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {

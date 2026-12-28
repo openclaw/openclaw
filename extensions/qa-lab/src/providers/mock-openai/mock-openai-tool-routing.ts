@@ -555,6 +555,18 @@ export function readScenarioToolCompletion(
         }
       : undefined;
   const echoedWaits = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : [];
+  // A restart can supply several receipts for the same exec. Check the whole
+  // replay against the recovered chain before the server remembers any IDs.
+  const validationPlan =
+    plan ??
+    (echoedPlan && echoedWaits
+      ? {
+          ...echoedPlan,
+          plannedToolArgs: completedTool?.args,
+          matchedWait: echoedWaits.at(-1),
+          waits: echoedWaits,
+        }
+      : undefined);
   // A result-only poll has no call in this request. Its recorded target
   // still owns every subsequent wait, including after a partial replay.
   const expectedTarget =
@@ -575,9 +587,8 @@ export function readScenarioToolCompletion(
     conflictingEcho: Boolean(
       changedTarget ||
       echoedWaits === null ||
-      (plan &&
-        ((waitTarget && rootCallId !== plan.plannedToolCallId) ||
-          conflictsWithToolPlan(input, plan))),
+      (waitTarget && plan && rootCallId !== plan.plannedToolCallId) ||
+      (validationPlan && conflictsWithToolPlan(input, validationPlan)),
     ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
