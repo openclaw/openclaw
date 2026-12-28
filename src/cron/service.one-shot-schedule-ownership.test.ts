@@ -753,14 +753,24 @@ it("keeps the full retry schedule for a one-shot after failed Run Now previews",
     for (let preview = 0; preview < 3; preview += 1) {
       await cron.run(job.id, "force");
     }
-    const retryDelays: Array<number | undefined> = [];
-    while (cron.getJob(job.id)?.enabled) {
+    const attempts: Array<{ errors?: number; retryAfterMs?: number }> = [];
+    for (let attempt = 0; attempt < 4; attempt += 1) {
       clock.setTime(expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot"));
       await cron.run(job.id, "due");
-      const nextRunAtMs = cron.getJob(job.id)?.state.nextRunAtMs;
-      retryDelays.push(nextRunAtMs === undefined ? undefined : nextRunAtMs - clock.clock.now());
+      const state = cron.getJob(job.id)?.state;
+      attempts.push({
+        errors: state?.consecutiveErrors,
+        retryAfterMs:
+          state?.nextRunAtMs === undefined ? undefined : state.nextRunAtMs - clock.clock.now(),
+      });
     }
-    expect(retryDelays).toEqual([30_000, 60_000, 300_000, undefined]);
+    expect(attempts).toEqual([
+      { errors: 4, retryAfterMs: 30_000 },
+      { errors: 5, retryAfterMs: 60_000 },
+      { errors: 6, retryAfterMs: 300_000 },
+      { errors: 7, retryAfterMs: undefined },
+    ]);
+    expect(cron.getJob(job.id)?.enabled).toBe(false);
   } finally {
     cron.stop();
   }

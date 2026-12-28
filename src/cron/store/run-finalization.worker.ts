@@ -5,6 +5,7 @@ import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.
 import { firstCronActiveTimeInRange } from "../active-hours.js";
 import { captureCronJobConfigRevision, resolveCronJobConfigRevision } from "../config-revision.js";
 import { resolveCronDeliveryMode } from "../delivery-defaults.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import {
   CRON_ADMISSION_DEFERRED_RECEIPT_ERROR,
@@ -23,7 +24,12 @@ import type { CronJobPolicyContext } from "../service/state.js";
 import { resolveCronJobTimeoutMs } from "../service/timeout-policy.js";
 import { applyOutcomeToAuthoritativeJob } from "../service/timer-outcomes.js";
 import { isDetachedCronSessionTarget } from "../session-target.js";
-import { recordCronRunInDatabase, recordSettledCronUsageInDatabase } from "./run-history.kernel.js";
+import type { CronJob } from "../types.js";
+import {
+  countFailedCronRunsStartedSinceInDatabase,
+  recordCronRunInDatabase,
+  recordSettledCronUsageInDatabase,
+} from "./run-history.kernel.js";
 import {
   hasCronRunDeliveryStartedInDatabase,
   resolveCompletedCronDeliveryInDatabase,
@@ -38,6 +44,19 @@ import type {
   CronRuntimeWorkerOperations,
 } from "./runtime-worker.types.js";
 import { settleCronStartupBatchInWorker } from "./scheduler-actor.worker.js";
+
+function countOneShotFailedAttempts(
+  db: Parameters<typeof countFailedCronRunsStartedSinceInDatabase>[0],
+  job: CronJob,
+): number | undefined {
+  if (job.schedule.kind !== "at") {
+    return undefined;
+  }
+  const scheduledAtMs = parseAbsoluteTimeMs(job.schedule.at);
+  return scheduledAtMs === null
+    ? undefined
+    : countFailedCronRunsStartedSinceInDatabase(db, job.id, scheduledAtMs);
+}
 
 export function finalizeCronRunsInWorker(
   database: OpenClawStateDatabase,
@@ -318,6 +337,7 @@ export function finalizeCronRunsInWorker(
                 deferredNotifications: currentJob && ownsRunningMarker ? outcome.notifications : [],
                 triggerStateRetired,
                 primaryDelivery,
+                oneShotFailedAttempts: countOneShotFailedAttempts(db, job),
               },
             );
             const resume = job.state.restartResume;

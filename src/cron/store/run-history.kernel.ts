@@ -103,6 +103,24 @@ export function decodeCronRunHistoryRow(row: CronRunHistoryRow): CronRunRecord {
 
 const CRON_RUN_PLANNING_DETAIL_KEYS = ["storeKey", "kind"];
 
+export function countFailedCronRunsStartedSinceInDatabase(
+  db: EngineConnection,
+  jobId: string,
+  sinceMs: number,
+): number {
+  const row = executeSqliteQueryTakeFirstSync(
+    db,
+    query(db)
+      .selectFrom("task_runs")
+      .select((eb) => eb.fn.countAll<number>().as("count"))
+      .where("runtime", "=", "cron")
+      .where("source_id", "=", jobId)
+      .where("status", "in", ["failed", "timed_out"])
+      .where("started_at", ">=", sinceMs),
+  );
+  return normalizeSqliteNumber(row?.count ?? 0) ?? 0;
+}
+
 export function readCronRunRecordsInDatabase(
   db: EngineConnection,
   jobId?: string,
