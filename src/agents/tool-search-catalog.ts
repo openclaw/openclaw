@@ -725,7 +725,11 @@ export function applyToolCatalogCompaction(
     const unique = collectUniqueCatalogToolNames(tools);
     const isDirect = (tool: AnyAgentTool) =>
       !catalogsTool(tool) || isDirectVisible(tool) || pinnedMcpToolNames.has(tool.name);
-    const eligible = tools.filter((tool) => unique.has(tool.name) || isDirect(tool));
+    const eligible = tools.filter(
+      (tool) =>
+        !catalogRef.directClientToolNames?.has(tool.name) &&
+        (unique.has(tool.name) || isDirect(tool)),
+    );
     promoted = new Set(params.selectDirectTools(eligible, isDirect));
   }
   for (const tool of tools) {

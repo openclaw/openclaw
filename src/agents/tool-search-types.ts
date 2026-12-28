@@ -100,6 +100,7 @@ export type ToolSearchCatalogRef = {
   promotedToolNames?: ReadonlySet<string>;
   sessionPinnedToolNames?: ReadonlySet<string>;
   hasSessionToolListing?: boolean;
+  directClientToolNames?: ReadonlySet<string>;
   loadOnDemandTool?: (name: string) => void;
   directOnlyToolNames?: ReadonlySet<string>;
   baselineDirectOnlyToolNames?: ReadonlySet<string>;

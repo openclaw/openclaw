@@ -183,6 +183,26 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
         )
       : uncompactedEffectiveTools;
     const catalogToolHookContext = preparedToolBase.toolHookContext;
+    const selectedClientTool = createToolSearchSelectionMatcher(
+      codeModeControlsEnabledForRun ? undefined : toolSearchConfig,
+    );
+    const catalogedClientToolNames = new Set(
+      codeModeControlsEnabledForRun ||
+        (toolSearchConfig.enabled && toolSearchConfig.mode !== "directory")
+        ? (clientTools ?? [])
+            .map((tool) => tool.function.name)
+            .filter((name) => selectedClientTool({ source: "client", name }))
+        : [],
+    );
+    if (catalogRef) {
+      catalogRef.directClientToolNames = clientTools?.length
+        ? new Set(
+            clientTools
+              .map((tool) => tool.function.name)
+              .filter((name) => !catalogedClientToolNames.has(name)),
+          )
+        : undefined;
+    }
     const compacted = preparedToolBase.toolSurfaceRuntime.compactTools(effectiveTools, {
       hookContext: catalogToolHookContext,
       prepared: {
@@ -194,6 +214,9 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       },
     });
     const toolSearch = compacted.catalog;
+    if (!toolSearch.catalogRegistered) {
+      catalogedClientToolNames.clear();
+    }
     recordQuarantine({
       diagnostics: compacted.diagnostics,
       tools: compacted.projectedTools,
@@ -266,18 +289,6 @@ export async function prepareEmbeddedAttemptToolCatalog(input: {
       const entries = normalizeStringEntries(allow);
       return entries.length === 0 ? [] : [{ label, entries, enforceWhenToolsDisabled }];
     });
-    const selectedClientTool = createToolSearchSelectionMatcher(
-      codeModeControlsEnabledForRun ? undefined : toolSearchConfig,
-    );
-    const catalogedClientToolNames = new Set(
-      toolSearch.catalogRegistered &&
-        (codeModeControlsEnabledForRun ||
-          (toolSearchConfig.enabled && toolSearchConfig.mode !== "directory"))
-        ? (clientTools ?? [])
-            .map((tool) => tool.function.name)
-            .filter((name) => selectedClientTool({ source: "client", name }))
-        : [],
-    );
     const controlsEnabled = toolSearchControlsEnabledForRun || codeModeControlsEnabledForRun;
     const controlNames = codeModeControlsEnabledForRun
       ? [CODE_MODE_EXEC_TOOL_NAME, CODE_MODE_WAIT_TOOL_NAME]

@@ -710,18 +710,22 @@ describe("applyAgentToolSurfaceCatalog", () => {
   it.each([
     { exclude: "unrelated", expected: ["routine"] },
     { exclude: "ordinary", expected: ["ordinary"] },
+    { exclude: "unrelated", client: true, expected: ["large"] },
     { exclude: "unrelated", directOnly: true, expected: ["ordinary"] },
     { exclude: "unrelated", pinned: true, expected: [] },
     { exclude: "unrelated", pinned: false, expected: ["routine"] },
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])(
     "budgets routine tools with selectors %j",
-    ({ exclude, include, pinned, directOnly, expected }) => {
+    ({ exclude, include, pinned, directOnly, client, expected }) => {
       const config: OpenClawConfig = {
         tools: { toolSearch: { include, exclude: [{ name: exclude }] } },
       };
       const catalogRef = createToolSearchCatalogRef();
       onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+      if (client) {
+        catalogRef.directClientToolNames = new Set(["routine"]);
+      }
       if (pinned !== undefined) {
         catalogRef.hasSessionToolListing = pinned;
         catalogRef.sessionPinnedToolNames = new Set(["unrelated"]);
