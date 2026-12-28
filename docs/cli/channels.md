@@ -147,7 +147,7 @@ If the CLI cannot save to the store while the Gateway runs, use an existing secr
 
 ### Second accounts
 
-When you add a second account, OpenClaw moves the channel's existing settings into `channels.<channel>.accounts`, usually as `default`. If your config has both named accounts and top-level account settings, run `openclaw doctor --fix`.
+When you add a second account, OpenClaw moves the channel's existing settings into `channels.<channel>.accounts`, usually as `default`. If Discord already has named accounts, its top-level settings stay in place. If your config has both named accounts and top-level account settings, run `openclaw doctor --fix`.
 
 Bindings without an account ID still match the default account. Setup with flags does not add bindings.
 

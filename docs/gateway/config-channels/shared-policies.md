@@ -146,4 +146,4 @@ Every channel that supports accounts shares these keys:
 - WhatsApp accounts read `accounts.default` before the channel's own settings. Google Chat reads it after them.
 - Each Microsoft Teams account has its own bot identity and webhook path.
 - Use `bindings[].match.accountId` to route an account to an agent. Bindings without an `accountId` match the default account.
-- When you add a second account with `openclaw channels add`, OpenClaw first moves the existing one into `accounts.default` so it keeps working. Matrix can keep an existing named account instead. `openclaw doctor --fix` repairs configs that mix both forms.
+- When you add a second account with `openclaw channels add`, OpenClaw first moves the existing one into `accounts.default` so it keeps working. If Discord already has named accounts, its top-level settings stay in place. Matrix can keep an existing named account instead. `openclaw doctor --fix` repairs configs that mix both forms.
