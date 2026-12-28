@@ -41,7 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
-import { presentToolError } from "./tool-error-text.js";
+import { presentToolError, presentToolErrorResult } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -53,8 +53,15 @@ const MAX_RESULT_CHARS = 800_000;
 
 type McpTaskResult = Awaited<ReturnType<McpTaskFollower>>;
 
-async function renderResult(result: McpTaskResult, session: ProcessSession): Promise<string> {
-  const { content } = projectMcpCallToolResult(result, {});
+async function renderResult(
+  result: McpTaskResult,
+  session: ProcessSession,
+  call: { serverName: string; toolName: string },
+): Promise<string> {
+  const { content } = presentToolErrorResult(
+    projectMcpCallToolResult(result, { mcpServer: call.serverName }),
+    { toolName: `${call.serverName}/${call.toolName}` },
+  );
   const rendered = await Promise.all(
     content.map(async (block) => {
       if (block.type === "text") {
@@ -179,11 +186,7 @@ export async function followMcpTask(
         }),
     });
   };
-  const failure = (reason: string, exitReason?: "manual-cancel"): ExecProcessOutcome => {
-    const message = presentToolError({
-      toolName: `${call.serverName}/${call.toolName}`,
-      text: reason,
-    });
+  const failure = (message: string, exitReason?: "manual-cancel"): ExecProcessOutcome => {
     appendOutput(session, "stderr", `${message}\n`);
     return {
       ...buildExecRuntimeErrorOutcome({
@@ -203,7 +206,7 @@ export async function followMcpTask(
     defaults.sessionKey,
   );
   const complete = async (result: McpTaskResult) => {
-    const text = session.backgrounded ? await renderResult(result, session) : "";
+    const text = session.backgrounded ? await renderResult(result, session, call) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
     if (result.isError) {
       await finish(failure(text));
@@ -257,7 +260,14 @@ export async function followMcpTask(
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
       } else {
-        await finish(failure(redactMcpDiagnosticError(error)));
+        await finish(
+          failure(
+            presentToolError({
+              toolName: `${call.serverName}/${call.toolName}`,
+              text: redactMcpDiagnosticError(error),
+            }),
+          ),
+        );
       }
     } finally {
       requestSignal?.removeEventListener("abort", onRequestAbort);

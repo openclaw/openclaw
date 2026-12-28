@@ -16,6 +16,7 @@ import { monotonicNow } from "../shared/monotonic-time.js";
 import type { McpFollowedTask } from "./agent-bundle-mcp-types.js";
 import { McpSessionInputRefusalError, redactMcpDiagnosticError } from "./mcp-error.js";
 import { mcpCallToolResultSchema } from "./mcp-sdk-compatibility.js";
+import { presentToolError } from "./tool-error-text.js";
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000;
 const MIN_POLL_INTERVAL_MS = 500;
@@ -50,8 +51,9 @@ export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
 }
 
 function taskFailure(task: McpTask): Error {
-  const reasons = new Set([task.statusMessage, task.error?.message].filter(Boolean));
-  return new Error(`The MCP task failed: ${[...reasons].join("\n") || "no reason given"}`);
+  return new Error(
+    `The MCP task failed: ${task.error?.message ?? task.statusMessage ?? "no reason given"}`,
+  );
 }
 
 async function readCompletedTask(
@@ -151,9 +153,13 @@ export function createFollowedMcpTask(params: {
           if (lost) {
             return await stopAndFail(lost.error);
           }
-          if (task.status !== "failed" && task.statusMessage && task.statusMessage !== reported) {
+          if (task.statusMessage && task.statusMessage !== reported) {
             reported = task.statusMessage;
-            onStatus?.(reported);
+            onStatus?.(
+              task.status === "failed"
+                ? presentToolError({ toolName: "mcp", text: reported })
+                : reported,
+            );
           }
           switch (task.status) {
             case "completed":
