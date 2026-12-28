@@ -456,13 +456,6 @@ export async function syncWorkspaceSkills(params: {
     entries.push(...libraryEntries);
 
     phases.mark("attempt.setup.sandbox.layout.skills_sync.plan");
-    // Retention owns the destination through cutover. Ordinary reconciliation
-    // must not take it and erase files still used by an admitted older command.
-    const usedDirNames = new Set<string>([
-      SANDBOX_NODE_DIRECTORY,
-      ...knownRuntimeDestinations,
-      ...preservedLegacyDestinations.values(),
-    ]);
     const plans: Array<{
       destinationPath?: string;
       entry: SkillEntry;
@@ -484,13 +477,8 @@ export async function syncWorkspaceSkills(params: {
         if (!base || base === "." || base === "..") {
           throw new Error("invalid source directory name");
         }
-        let name = base;
-        for (let index = 2; usedDirNames.has(name); index += 1) {
-          name = `${base}-${index}`;
-        }
-        usedDirNames.add(name);
         destinationPath = resolveSandboxPath({
-          filePath: name,
+          filePath: base,
           cwd: targetSkillsDir,
           root: targetSkillsDir,
         }).resolved;
@@ -610,6 +598,9 @@ export async function syncWorkspaceSkills(params: {
             retainedUsage.set(plan.identity, usage);
             selectedRuntime.set(plan.identity, previous);
           } else {
+            // A pending first use has no destination. Do not checkpoint its source
+            // basename as an owned copy that could belong to an ordinary sibling.
+            plan.destinationPath = undefined;
             const previousDestination = manifest?.destinations[plan.identity];
             if (
               typeof previousDestination === "string" &&
@@ -695,6 +686,54 @@ export async function syncWorkspaceSkills(params: {
       }
     }
 
+    // Allocate ordinary copies only after runtime plans have their real paths.
+    // Provisional basenames must not take a suffix from an established ordinary
+    // helper or let the stale sweep remove that helper during a live cutover.
+    const usedDirNames = new Set([
+      SANDBOX_NODE_DIRECTORY,
+      ...preservedRuntime,
+      ...plans.flatMap((plan) =>
+        runtimeSources.has(plan.entry) && plan.destinationPath
+          ? [path.basename(plan.destinationPath)]
+          : [],
+      ),
+    ]);
+    const ordinaryPlans = plans.filter(
+      (plan) => plan.destinationPath && !runtimeSources.has(plan.entry),
+    );
+    const priorOrdinaryPlans = new Set<(typeof plans)[number]>();
+    // Reuse only this source basename or its numeric allocator suffix. A prior
+    // binding must not redirect an ordinary copy into a runtime generation.
+    if (params.sandboxRuntime) {
+      for (const plan of ordinaryPlans) {
+        const base = path.basename(plan.destinationPath!);
+        const previous = manifest?.destinations[plan.identity];
+        if (
+          typeof previous === "string" &&
+          !usedDirNames.has(previous) &&
+          (previous === base ||
+            (previous.startsWith(`${base}-`) &&
+              /^(?:[2-9]|[1-9]\d+)$/u.test(previous.slice(base.length + 1))))
+        ) {
+          plan.destinationPath = path.join(targetSkillsDir, previous);
+          usedDirNames.add(previous);
+          priorOrdinaryPlans.add(plan);
+        }
+      }
+    }
+    for (const plan of ordinaryPlans) {
+      if (priorOrdinaryPlans.has(plan)) {
+        continue;
+      }
+      const base = path.basename(plan.destinationPath!);
+      let name = base;
+      for (let index = 2; usedDirNames.has(name); index += 1) {
+        name = `${base}-${index}`;
+      }
+      usedDirNames.add(name);
+      plan.destinationPath = path.join(targetSkillsDir, name);
+    }
+
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.layout.skills_sync.manifest_remove");
     if (!params.sandboxRuntime) {
@@ -757,7 +796,7 @@ export async function syncWorkspaceSkills(params: {
           destinations: Object.fromEntries([
             ...preservedLegacyDestinations,
             ...plans
-              .filter((plan) => pendingRuntimePlans.has(plan.identity))
+              .filter((plan) => pendingRuntimePlans.has(plan.identity) && plan.destinationPath)
               .map((plan) => [plan.identity, path.basename(plan.destinationPath!)]),
           ]),
           skillRootsFingerprint,
@@ -1053,7 +1092,7 @@ export async function syncWorkspaceSkills(params: {
     // Node-hosted entries are already selected, but remain at their node URI.
     // Carry that selection so bound prompts do not mistake no copy for no access.
     for (const { destinationPath, entry } of plans) {
-      if (!destinationPath) {
+      if (!destinationPath && entry.skill.filePath.startsWith("node://")) {
         skillUsagePaths.push({
           readPath: entry.skill.filePath,
           skillFile: entry.skill.filePath,
