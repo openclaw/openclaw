@@ -296,7 +296,7 @@ export async function maybeCompactCodexAppServerSession(
             let releaseThreadSubscription: (() => Promise<void>) | undefined;
             let retainedThreadOwnership: CodexAppServerLiveThreadOwnership | undefined;
             let canRetainThreadOwnership = false;
-            let compactionSucceeded = false;
+            let committed: EmbeddedAgentCompactResult | undefined;
             let temporaryClientExited = true;
             let compactionRequestDefinitelyRejected = false;
             let nativeRequestNeedsSettlement = false;
@@ -305,7 +305,6 @@ export async function maybeCompactCodexAppServerSession(
                 assertAdmissionCurrent();
               }
             });
-            let tokensAfter: number | undefined;
             let modelOwner:
               | Awaited<ReturnType<typeof codexNativeSubagentMonitorRuntime.register>>
               | undefined;
@@ -582,12 +581,30 @@ export async function maybeCompactCodexAppServerSession(
               });
               const completion = await completionWatch.completion;
               nativeRequestNeedsSettlement = false;
-              await settlementAuthority.withCurrent(assertSettlementCurrent);
               if (!completion.completed) {
                 throw new Error(completion.reason);
               }
-              compactionSucceeded = true;
-              tokensAfter = completion.tokensAfter;
+              const { tokensAfter } = completion;
+              const details: JsonObject = {
+                backend: "codex-app-server",
+                threadId: binding.threadId,
+                signal: "thread/compact/start",
+                pending: false,
+                completed: true,
+                ...(options.allowNonManualNativeRequest
+                  ? {
+                      request: options.nativeCompactionRequest ?? "after_context_engine",
+                      trigger: attempt.trigger ?? "unknown",
+                    }
+                  : {}),
+              };
+              committed = codexNativeCompactionResult(attempt, {
+                compacted: true,
+                tokensAfter,
+                details,
+              });
+              attempt.onCompactionCommitted?.(committed);
+              await settlementAuthority.withCurrent(assertSettlementCurrent);
               if (completion.turnId && completion.itemId) {
                 await persistCodexContextCompactionActivity({
                   sessionTarget: attempt.sessionTarget,
@@ -644,7 +661,7 @@ export async function maybeCompactCodexAppServerSession(
                   binding,
                   authority: settlementAuthority,
                   ownership: canRetainThreadOwnership ? retainedThreadOwnership : undefined,
-                  compacted: compactionSucceeded,
+                  compacted: committed !== undefined,
                   release: releaseThreadSubscription,
                 });
               } finally {
@@ -669,20 +686,7 @@ export async function maybeCompactCodexAppServerSession(
                 `Codex compaction client did not exit: ${binding.threadId}`,
               );
             }
-            const details: JsonObject = {
-              backend: "codex-app-server",
-              threadId: binding.threadId,
-              signal: "thread/compact/start",
-              pending: false,
-              completed: true,
-              ...(options.allowNonManualNativeRequest
-                ? {
-                    request: options.nativeCompactionRequest ?? "after_context_engine",
-                    trigger: attempt.trigger ?? "unknown",
-                  }
-                : {}),
-            };
-            return codexNativeCompactionResult(attempt, { compacted: true, tokensAfter, details });
+            return committed;
           },
           attempt.abortSignal,
         );

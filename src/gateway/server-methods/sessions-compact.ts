@@ -34,6 +34,7 @@ import {
 } from "../../sessions/session-controller.lifecycle.js";
 import { isAcpSessionKey, resolveSessionDispatchKind } from "../../sessions/session-key-utils.js";
 import { recordSessionCompacted } from "../../sessions/session-state-events.js";
+import { createDeferredCore } from "../../shared/deferred.js";
 import { scheduleAbsoluteDeadline } from "../../utils/absolute-deadline.js";
 import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 import { prepareGatewayOperatorRunAuthority } from "../operator-run-authority.js";
@@ -85,6 +86,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
     const stoppedReason = "Stopped before compaction finished.";
     let stoppedKey = key;
     let committed = false;
+    let trimSettlement: Promise<unknown> | undefined;
     const assertRequestCurrent = () => requestAuthority.assertCurrent();
     try {
       const target = await resolveGatewaySessionStoreTargetInWorker({
@@ -208,7 +210,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
           requester,
           initiatingPersonalOperator: capturedOperator?.authority,
           resolveGatewayContext: context.resolveGatewayContext,
-          isAbortFrozen: () => committed,
+          isAbortFrozen: () => committed || trimSettlement !== undefined,
         },
         diagnosticLabel: "compact",
         target: captureSessionTarget({
@@ -349,6 +351,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               compacted,
             });
           if (maxLines !== undefined) {
+            const receipt = createDeferredCore();
             let committedTrim:
               | Awaited<ReturnType<typeof trimSessionTranscriptForManualCompact>>
               | undefined;
@@ -360,16 +363,23 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                     options.sessionMutationAuthorization?.assertCurrent ??
                     requestAuthority.assertCurrent,
                   assertHostCurrent: () => stage?.throwIfAborted(),
+                  onCommitGranted: (settled) => {
+                    trimSettlement = Promise.race([settled, receipt.promise]);
+                  },
                   onCommitted: (result) => {
                     committedTrim = result;
                     freezeAbort();
+                    receipt.resolve();
                     reset();
                   },
                   expectedLifecycleRevision: lifecycleRevision,
                   expectedSource: target.capturedReadSource,
                 },
               }),
-            ).catch((error: unknown) => {
+            ).catch(async (error: unknown) => {
+              if (!committedTrim && trimSettlement) {
+                await trimSettlement;
+              }
               if (!committedTrim) {
                 throw error;
               }

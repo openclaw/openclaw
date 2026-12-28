@@ -25,6 +25,7 @@ export function trimSessionTranscriptInWorker(
     databaseIdentity?: string;
     assertCurrent: () => void;
     source?: PreparedSessionSourceAuthority;
+    onCommitGranted?: (settled: Promise<unknown>) => void;
     onCommitted?: (result: Extract<SessionTranscriptManualTrimResult, { compacted: true }>) => void;
   },
 ): Promise<SessionTranscriptManualTrimResult> {
@@ -73,10 +74,17 @@ export function trimSessionTranscriptInWorker(
           },
         }),
       ),
-    onAgentCommitReceipt: ({ result }) => {
-      if (result.compacted) {
-        authority.onCommitted?.(result);
-      }
+    commitObserver: {
+      granted({ result }, settled) {
+        if (result.compacted) {
+          authority.onCommitGranted?.(settled);
+        }
+      },
+      committed({ result }) {
+        if (result.compacted) {
+          authority.onCommitted?.(result);
+        }
+      },
     },
     onCommitted: createSessionIdentityResultPublisher(scope),
   });

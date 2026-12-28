@@ -351,7 +351,7 @@ export function prepareChatSessionAbort(
       listRpcSourceEntries().map(([, entry]) => [entry.input, entry]),
     );
     params.onControllerTargets?.([...capturedTargets]);
-    if (!hasAuthorizedGatewayRuns) {
+    if (!hasAuthorizedGatewayRuns && stopCapture.mutations.length === 0) {
       if (hasUnauthorizedOwner || hasUnauthorizedLifecycleOwner) {
         result.unauthorized = true;
         return result;

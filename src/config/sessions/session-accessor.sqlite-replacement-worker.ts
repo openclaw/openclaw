@@ -6,6 +6,7 @@ import { retainSqliteWorkerErrorCode } from "../../infra/sqlite-worker-contract.
 import type { DatabasePathIdentity } from "../../infra/sqlite-worker-identity.js";
 import {
   createSqliteWorkerOperationAdmission,
+  observeSqliteWorkerCommittedFacts,
   type SqliteWorkerOperationAdmission,
   type SqliteWorkerAdmissionRequest,
 } from "../../infra/sqlite-worker-operation-admission.js";
@@ -87,6 +88,10 @@ export async function withSessionEntryWorker<T>(
   concurrentBoardReads?: "transcript-only",
   workspaceEvidence?: AgentDatabaseRequestExecutionSource["workspaceEvidence"],
   readCustody?: AgentDatabaseRequestExecutionSource["readCustody"],
+  commitObserver?: {
+    granted: (admission: SqliteWorkerOperationAdmission) => void;
+    committed: (admission: SqliteWorkerOperationAdmission, facts: unknown) => void;
+  },
 ): Promise<T> {
   let execution: OpenClawAgentDatabaseExecution;
   let captured: Promise<Result<OpenClawAgentDatabaseExecution, unknown>>;
@@ -177,7 +182,15 @@ export async function withSessionEntryWorker<T>(
           if (!grant()) {
             throw new Error("Session replacement authority expired");
           }
+          if (request.stage === "commit") {
+            commitObserver?.granted(admission);
+          }
         }, binding.attachment);
+        if (commitObserver) {
+          observeSqliteWorkerCommittedFacts(admission, ({ facts }) =>
+            commitObserver.committed(admission, facts),
+          );
+        }
         return { nativeLocations: binding.nativeLocations, admission };
       };
     },

@@ -329,6 +329,7 @@ type LegacyAgentHarnessCompactParams = Omit<
 > & { toolsAllow?: string[] };
 export type AgentHarnessCompactParams<Version extends 1 | 2 = 1> = Version extends 2
   ? LegacyAgentHarnessCompactParams & {
+      onCompactionCommitted?: (result: AgentHarnessCompactResult) => void;
       hostCapabilities: Readonly<
         Pick<AgentHarnessHostCapabilities, "kind" | "version" | "assertActive"> &
           Required<Pick<AgentHarnessHostCapabilities, "retainSourceAuthority">>

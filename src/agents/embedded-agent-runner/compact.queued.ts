@@ -614,7 +614,11 @@ async function compactEmbeddedAgentSessionImpl(
                     contextTokenBudget,
                     contextEngineRuntimeContext,
                   },
-                  { preparedModelRuntime, sourceAuthority: host.sourceAuthority },
+                  {
+                    preparedModelRuntime,
+                    sourceAuthority: host.sourceAuthority,
+                    onTranscriptCommitted: host.onTranscriptCommitted,
+                  },
                 );
               },
             )

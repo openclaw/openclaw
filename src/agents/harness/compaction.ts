@@ -69,6 +69,7 @@ type InternalAgentHarnessCompactionOptions = {
   sourceAuthority: AgentHarnessCompactionSourceAuthority;
   nativeCompactionRequest?: AgentHarnessNativeCompactionRequest;
   onNativeCompactionCapabilityUsed?: () => void;
+  onTranscriptCommitted?: () => void;
 };
 type HarnessCompactionResolvedAuth = { apiKey?: string };
 
@@ -392,16 +393,36 @@ export async function maybeCompactAgentHarnessSession(
   params: CompactEmbeddedAgentSessionParams,
   options: InternalAgentHarnessCompactionOptions,
 ): Promise<EmbeddedAgentCompactResult | undefined> {
-  return await runCompactionStage(params, (abortSignal) =>
-    withPluginRuntimeGenerationScope(options.preparedModelRuntime, () =>
-      maybeCompactAgentHarnessSessionInGeneration({ ...params, abortSignal }, options),
-    ),
-  );
+  let committed: EmbeddedAgentCompactResult | undefined;
+  try {
+    const result = await runCompactionStage(params, (abortSignal) =>
+      withPluginRuntimeGenerationScope(options.preparedModelRuntime, () =>
+        maybeCompactAgentHarnessSessionInGeneration(
+          { ...params, abortSignal },
+          options,
+          (receipt) => {
+            if (!committed && receipt.ok && receipt.compacted) {
+              committed = receipt;
+              options.onTranscriptCommitted?.();
+            }
+          },
+        ),
+      ),
+    );
+    return committed ?? result;
+  } catch (error) {
+    if (!committed) {
+      throw error;
+    }
+    log.warn("Native compaction committed but cleanup did not finish");
+    return committed;
+  }
 }
 
 async function maybeCompactAgentHarnessSessionInGeneration(
   params: CompactEmbeddedAgentSessionParams,
   options: InternalAgentHarnessCompactionOptions,
+  onCommitted: (receipt: EmbeddedAgentCompactResult) => void,
 ): Promise<EmbeddedAgentCompactResult | undefined> {
   const selectedRuntime = normalizeOptionalAgentRuntimeId(params.agentHarnessId);
   const pinnedHarnessId =
@@ -636,6 +657,13 @@ async function maybeCompactAgentHarnessSessionInGeneration(
     resources.releaseUnqualifiedModelSource = unqualifiedModelSource?.release;
     const dispatchParams: AgentHarnessCompactParamsV2 = {
       ...resolvedCompactParams,
+      onCompactionCommitted:
+        !options.nativeCompactionRequest && params.trigger === "manual"
+          ? (receipt) => {
+              host.capabilities.assertActive();
+              onCommitted(receipt);
+            }
+          : undefined,
       toolsAllow: grant.toolsAllow,
       ...(unqualifiedModelSource?.signal
         ? {

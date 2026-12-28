@@ -39,6 +39,7 @@ import {
   writeCompactionTestBinding,
   writeSupervisedTestBinding,
 } from "./compact.test-support.js";
+import * as activity from "./context-compaction-activity.js";
 import { CODEX_RESPONSES_OAUTH_PROVIDER } from "./responses-oauth.js";
 import { resolveCodexSessionBinding } from "./session-binding.js";
 import {
@@ -740,10 +741,28 @@ describe("maybeCompactCodexAppServerSession", () => {
     const { fake, sessionFile } = await setupCompaction({ autoCompleteCompaction: false });
 
     let settled = false;
-    const pendingResult = startCompaction(sessionFile, { currentTokenCount: 123 }).finally(() => {
+    const committed = vi.fn();
+    const started = createDeferred<void>();
+    fake.request.mockImplementationOnce(async () => {
+      started.resolve();
+      return {};
+    });
+    const release = createDeferred<void>();
+    const entered = createDeferred<void>();
+    const persist = vi
+      .spyOn(activity, "persistCodexContextCompactionActivity")
+      .mockImplementation(async () => {
+        entered.resolve();
+        await release.promise;
+      });
+    const pendingResult = startCompaction(sessionFile, {
+      currentTokenCount: 123,
+      onCompactionCommitted: committed,
+    }).finally(() => {
       settled = true;
     });
-    await waitForStart(fake);
+    await Promise.race([started.promise, pendingResult]);
+    expectCompactStartRequest(fake.request, "thread-1", compactUnboundedRequestOptions);
     await flushAsyncTasks();
     expect(settled).toBe(false);
 
@@ -757,7 +776,23 @@ describe("maybeCompactCodexAppServerSession", () => {
     fake.emit(compactionItemEvent("item/completed", "turn-1"));
     await flushAsyncTasks();
     expect(settled).toBe(false);
+    expect(committed).not.toHaveBeenCalled();
     emitTurn(fake, "turn-1", "completed");
+    try {
+      await Promise.race([entered.promise, pendingResult]);
+      expect(settled).toBe(false);
+      expect(committed).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          ok: true,
+          compacted: true,
+          result: expect.objectContaining({ tokensAfter: 321 }),
+        }),
+      );
+    } finally {
+      release.resolve();
+      persist.mockRestore();
+      await pendingResult;
+    }
     const result = requireCompactResult(await pendingResult);
 
     expect(result).toMatchObject({ ok: true, compacted: true });

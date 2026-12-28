@@ -27,7 +27,7 @@ import { makeProviderModelFixture } from "../test-helpers/provider-model-fixture
 import { maybeCompactAgentHarnessSession } from "./compaction.js";
 import type { AgentHarnessHostCapabilities } from "./host-capability-types.js";
 import { clearAgentHarnesses, registerAgentHarness } from "./registry.js";
-import type { AgentHarness } from "./types.js";
+import type { AgentHarness, AgentHarnessCompactParamsV2 } from "./types.js";
 
 const compactAuthMocks = vi.hoisted(() => ({
   ensureAuthProfileStore: vi.fn(),
@@ -168,6 +168,39 @@ function compactSession(
 }
 
 describe("harness compaction cancellation", () => {
+  it("keeps the confirmed primary outcome when native cleanup stalls", async () => {
+    const controller = new AbortController();
+    const entered = createDeferredCore();
+    const release = createDeferredCore();
+    const receipt = { ...compacted, result: { tokensBefore: 500, tokensAfter: 123 } };
+    const committed = vi.fn();
+    registerCompactor(async (params: CompactParams & Partial<AgentHarnessCompactParamsV2>) => {
+      params.onCompactionCommitted?.(receipt);
+      entered.resolve();
+      await release.promise;
+      return receipt;
+    }, "native");
+    const pending = compactSession(
+      {
+        agentHarnessId: "codex",
+        trigger: "manual",
+        abortSignal: controller.signal,
+        compactionDeadlineAt: Date.now() + 60_000,
+      },
+      {},
+      { onTranscriptCommitted: committed },
+    );
+    try {
+      await awaitGateBeforeSettlement(entered.promise, pending, "Native cleanup not reached");
+      expect(committed).toHaveBeenCalledOnce();
+      controller.abort(new Error("cleanup expired"));
+      await expect(pending).resolves.toEqual(receipt);
+    } finally {
+      release.resolve();
+      await pending;
+    }
+  });
+
   it.each(["primary", "after_context_engine"] as const)(
     "fences an unresponsive %s native dispatch",
     async (position) => {

@@ -15,7 +15,10 @@ import {
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
 import * as transcript from "../../config/sessions/session-accessor.transcript.js";
+import * as rewrite from "../../config/sessions/session-message-rewrite-domain.js";
 import * as sourceAuthority from "../../config/sessions/session-source-authority.js";
+import * as admission from "../../infra/sqlite-worker-operation-admission.js";
+import { sqliteWorkerOwnerProbe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import {
   beginSessionEffect,
   runSessionMutation,
@@ -28,14 +31,17 @@ import {
   registerRpcSource,
   retireRpcSource,
 } from "../../sessions/session-controller.rpc-sources.js";
-import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
+import {
+  captureSessionControllerStop,
+  stopSession,
+} from "../../sessions/session-controller.stop.js";
 import * as stateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
-import { registerChatAbortController } from "../chat-abort.js";
+import { createChatAbortSignalReason, registerChatAbortController } from "../chat-abort.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
@@ -86,11 +92,13 @@ function mutate(
   context: GatewayRequestContext,
   admitted = false,
   full = false,
+  signal?: AbortSignal,
 ) {
   const respond = vi.fn();
   const method = `sessions.${action}`;
   const options: GatewayRequestHandlerOptions = {
     req: { type: "req", id: action, method },
+    signal,
     params:
       action === "compact"
         ? { key, maxLines: full ? undefined : 2 }
@@ -149,7 +157,7 @@ it.each(["queued", "prepare"] as const)(
         .mockImplementation(() => new Promise(() => {}));
       const capture = () => captureSessionControllerStop({ targets: [target] }).mutations;
       try {
-        for (const route of ["session", "exact", "channel", "keep-input"]) {
+        for (const route of ["session", "exact", "channel", "keep-input", "foreign-input"]) {
           const { respond, pending } = mutate("compact", scope.sessionKey, context, true, true);
           const mutation = await vi.waitFor(() => {
             const current = capture()[0];
@@ -160,24 +168,34 @@ it.each(["queued", "prepare"] as const)(
           });
           const { runId } = mutation;
           expect(mutation.phase).toBe(holding ? "queued" : "active");
-          if (route === "keep-input") {
+          if (route === "keep-input" || route === "foreign-input") {
+            const foreign = route === "foreign-input";
             const queued = createActiveRun(scope.sessionKey, {
               ...scope,
               queued: true,
               runId: "queued-chat",
-              owner: { connId: "starter" },
+              owner: { connId: foreign ? "other-writer" : "starter" },
             });
             registerRpcSource("queued-chat", queued);
             setRuntimeConfigSnapshot(context.getRuntimeConfig());
             try {
+              if (foreign) {
+                const denied = await abort(context, scope.sessionKey, undefined, "invited");
+                expect(denied?.[2]).toMatchObject({ message: "unauthorized" });
+                expect(mutation.cancel.signal.aborted).toBe(false);
+              }
               const reply = await abort(
                 context,
                 scope.sessionKey,
                 undefined,
                 "starter",
-                "sessions.abort",
+                foreign ? "chat.abort" : "sessions.abort",
               );
-              expect(reply?.[1]).toEqual({ ok: true, status: "aborted", abortedRunId: runId });
+              expect(reply?.[1]).toEqual(
+                foreign
+                  ? { ok: true, aborted: true, runIds: [runId] }
+                  : { ok: true, status: "aborted", abortedRunId: runId },
+              );
               expect(getRpcSource("queued-chat")).toBe(queued);
               expect(queued.input.abortSignal.aborted).toBe(false);
             } finally {
@@ -245,58 +263,129 @@ it.each(["queued", "prepare"] as const)(
     }),
 );
 
-it("preserves the durable trim and freezes Stop even if source cleanup stalls", () =>
+it.each(["before", "after", "deadline"])("settles the trim across its final grant: %s", (when) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const { scope, context, target } = await prepareTranscript(state, "committed-trim");
-    const cfg = context.getRuntimeConfig();
-    context.getRuntimeConfig = () => ({
-      ...cfg,
-      agents: { ...cfg.agents, defaults: { compaction: { timeoutSeconds: 1 } } },
-    });
-    const changed = vi.spyOn(sessionChanges, "emitSessionsChanged");
+    const { scope, context, target } = await prepareTranscript(state, "trim-grant");
     const before = await loadTranscriptEvents(scope);
-    const entered = createDeferredCore();
-    const resume = createDeferredCore();
-    const release = sourceAuthority.releaseSessionSourceAuthorities;
-    vi.spyOn(sourceAuthority, "releaseSessionSourceAuthorities").mockImplementation(
-      async (...args) => {
-        await release(...args);
-        if (captureSessionControllerStop({ targets: [target] }).mutations.length) {
-          entered.resolve();
-          await resume.promise;
-        }
-      },
+    let stop: ReturnType<typeof stopSession> | undefined;
+    const deadline = new AbortController();
+    sqliteWorkerOwnerProbe.admission(admission, (request, grant, admit) => {
+      if (request.stage !== "commit" || stop) {
+        admit(request, grant);
+        return;
+      }
+      const cancel = () =>
+        stopSession({
+          source: "client-session",
+          reason: createChatAbortSignalReason("rpc", "user-stop"),
+          capture: captureSessionControllerStop({ targets: [target] }),
+          hookContext: { sessionKey: scope.sessionKey },
+        });
+      if (when === "before") {
+        stop = cancel();
+      }
+      admit(request, grant);
+      if (when === "after") {
+        stop = cancel();
+      } else if (when === "deadline") {
+        deadline.abort(new Error("Compaction timed out"));
+      }
+    });
+    const { pending, respond } = mutate(
+      "compact",
+      scope.sessionKey,
+      context,
+      true,
+      false,
+      deadline.signal,
     );
-    const { pending, respond } = mutate("compact", scope.sessionKey, context, true);
-    try {
-      await awaitGateBeforeSettlement(
-        entered.promise,
-        Promise.resolve(pending),
-        "Trim skipped release",
-      );
-      expect(await loadTranscriptEvents(scope)).not.toEqual(before);
-      expect(respond).not.toHaveBeenCalled();
-      expect((await abort(context, scope.sessionKey, undefined, "admin"))?.[1]).toEqual({
-        ok: true,
-        aborted: false,
-        runIds: [],
-      });
-      await pending;
+    await pending;
+    const outcome = await stop?.completed;
+    if (when === "before") {
+      expect(outcome).toMatchObject({ aborted: true });
+      expect(await loadTranscriptEvents(scope)).toEqual(before);
+      expectRpcResult(respond, expect.objectContaining({ compacted: false }));
+    } else {
+      expect(await loadTranscriptEvents(scope)).toHaveLength(2);
+      if (when === "deadline") {
+        expect(deadline.signal.aborted).toBe(true);
+      } else {
+        expect(outcome).toMatchObject({ aborted: false, alreadyFinalizing: true });
+      }
       expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
-      expect(changed).toHaveBeenCalledWith(
-        context,
-        expect.objectContaining({ reason: "compact", compacted: true }),
-      );
-      expect(context.logGateway.warn).toHaveBeenCalledWith(
-        expect.any(String),
-        expect.objectContaining({ stage: "trim cleanup" }),
-      );
-    } finally {
-      resume.resolve();
-      await pending;
     }
-    expect(respond).toHaveBeenCalledOnce();
-  }));
+  }),
+);
+
+it.each(["worker", "source"])(
+  "preserves the durable trim and freezes Stop even if %s cleanup stalls",
+  (stage) =>
+    withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const { scope, context, target } = await prepareTranscript(state, "committed-trim");
+      const cfg = context.getRuntimeConfig();
+      context.getRuntimeConfig = () => ({
+        ...cfg,
+        agents: { ...cfg.agents, defaults: { compaction: { timeoutSeconds: 1 } } },
+      });
+      const changed = vi.spyOn(sessionChanges, "emitSessionsChanged");
+      expect((await loadTranscriptEvents(scope)).length).toBeGreaterThan(2);
+      const entered = createDeferredCore();
+      const resume = createDeferredCore();
+      if (stage === "worker") {
+        const execute = rewrite.executeSessionMessageRewriteOperation;
+        vi.spyOn(rewrite, "executeSessionMessageRewriteOperation").mockImplementation(
+          async (...args) => {
+            const result = await execute(...args);
+            if (args[2].type === "session.transcript.manualCompact") {
+              entered.resolve();
+              await resume.promise;
+            }
+            return result;
+          },
+        );
+      } else {
+        const release = sourceAuthority.releaseSessionSourceAuthorities;
+        vi.spyOn(sourceAuthority, "releaseSessionSourceAuthorities").mockImplementation(
+          async (...args) => {
+            await release(...args);
+            if (captureSessionControllerStop({ targets: [target] }).mutations.length) {
+              entered.resolve();
+              await resume.promise;
+            }
+          },
+        );
+      }
+      const { pending, respond } = mutate("compact", scope.sessionKey, context, true);
+      try {
+        await awaitGateBeforeSettlement(
+          entered.promise,
+          Promise.resolve(pending),
+          "Trim skipped release",
+        );
+        expect(await loadTranscriptEvents(scope)).toHaveLength(2);
+        expect(respond).not.toHaveBeenCalled();
+        expect((await abort(context, scope.sessionKey, undefined, "admin"))?.[1]).toEqual({
+          ok: true,
+          aborted: false,
+          runIds: [],
+        });
+        await pending;
+        expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
+        expect(changed).toHaveBeenCalledWith(
+          context,
+          expect.objectContaining({ reason: "compact", compacted: true }),
+        );
+        expect(context.logGateway.warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({ stage: "trim cleanup" }),
+        );
+      } finally {
+        resume.resolve();
+        await pending;
+      }
+      expect(respond).toHaveBeenCalledOnce();
+    }),
+);
 
 it("fences a trim that resumes after Stop acknowledged cancellation", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {

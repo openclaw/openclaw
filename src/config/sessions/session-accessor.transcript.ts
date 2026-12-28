@@ -72,6 +72,7 @@ export async function preflightSessionTranscriptForManualCompact(
 }
 
 type ManualCompactAuthority = {
+  onCommitGranted?: (settled: Promise<unknown>) => void;
   onCommitted?: (result: Extract<SessionTranscriptManualTrimResult, { compacted: true }>) => void;
   source: SessionSourceAssertion;
   assertHostCurrent: () => void;
@@ -326,6 +327,7 @@ export async function trimSessionTranscriptForManualCompact(
           { maxLines: params.maxLines, nowMs: params.nowMs, entries: read.entries },
           {
             assertCurrent: assertOwnerCurrent,
+            onCommitGranted: authority.onCommitGranted,
             onCommitted: authority.onCommitted,
             source,
             databaseIdentity: expectedIdentity?.key.slice("file:".length),

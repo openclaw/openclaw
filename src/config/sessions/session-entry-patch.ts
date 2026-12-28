@@ -421,6 +421,10 @@ export async function runSessionEntryWorkerOperation<
     identity: AgentDatabaseExecutionFileIdentity,
   ): Promise<Result>;
   onAgentCommitReceipt?: (candidate: Candidate) => void;
+  commitObserver?: {
+    granted: (candidate: Candidate, settled: Promise<unknown>) => void;
+    committed: (candidate: Candidate) => void;
+  };
   onAcknowledged?: (candidate: Candidate, fileIdentity: AgentDatabaseExecutionFileIdentity) => void;
   onTransactionFacts?: (facts: unknown) => boolean;
   onCommitted(
@@ -649,5 +653,26 @@ export async function runSessionEntryWorkerOperation<
     undefined,
     params.workspaceEvidence,
     params.readCustody,
+    params.commitObserver
+      ? {
+          granted(admission) {
+            if (admission === settlement.admitted?.admission && settlement.candidate) {
+              params.commitObserver?.granted(
+                settlement.candidate,
+                settlement.admitted.retained.settled,
+              );
+            }
+          },
+          committed(admission, facts) {
+            if (
+              admission === settlement.admitted?.admission &&
+              settlement.candidate &&
+              matchesReceipt(facts)
+            ) {
+              params.commitObserver?.committed(settlement.candidate);
+            }
+          },
+        }
+      : undefined,
   );
 }
