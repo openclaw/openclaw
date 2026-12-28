@@ -194,6 +194,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     "user",
     "auto",
     "current",
+    "current configured",
     "removed",
     "replaced",
     "other subscription",
@@ -256,7 +257,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       return { payloads: [{ text: "pinned account" }], meta: { agentMeta: {} } };
     });
 
-    const cfg = config(kind === "user" ? `openai/gpt-4.1@${subscriptionId}` : undefined);
+    const current = kind === "current" || kind === "current configured";
+    const configured = kind === "user" || kind === "current configured";
+    const cfg = config(configured ? `openai/gpt-4.1@${subscriptionId}` : undefined);
     const onFallbackStep = vi.fn();
     if (sharing || (replaced && kind !== "replaced")) {
       await saveProfiles({
@@ -348,7 +351,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
         }),
       );
     }
-    if (kind === "current") {
+    if (current) {
       const sessionEntry = h.makeCronSessionEntry({
         authProfileOverride: platformId,
         authProfileOverrideSource: "user",
@@ -359,7 +362,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       cfg,
       makeAuthJob({
         ...(conversationPin ? { sessionTarget: "session:main" } : {}),
-        ...(kind === "current" ? { sessionTarget: "current", sessionKey: "agent:main:work" } : {}),
+        ...(current ? { sessionTarget: "current", sessionKey: "agent:main:work" } : {}),
         inferenceBinding: {
           source,
           provider: "openai",
@@ -564,10 +567,14 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["backup busy", [backupId], "error"],
     ["backup limited", [backupId], "error"],
     ["provider timeout", [backupId], "error"],
+    ["oversized input", [backupId], "error"],
   ] as const)("selects the renewal fallback (%s)", async (kind, ids, status) => {
     const cfg = config();
-    const transient =
-      kind === "backup busy" || kind === "backup limited" || kind === "provider timeout";
+    const providerFailure =
+      kind === "backup busy" ||
+      kind === "backup limited" ||
+      kind === "provider timeout" ||
+      kind === "oversized input";
     const resetAt = Date.now() + 120_000;
     const missingKey = kind === "missing key" || kind === "missing key after rate limit";
     const limited = kind === "backup limited" || kind === "missing key after rate limit";
@@ -582,7 +589,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     cfg.agents!.defaults!.model = {
       primary: "openai/gpt-4.1",
       fallbacks:
-        kind === "pinned" || kind === "both refused" || transient
+        kind === "pinned" || kind === "both refused" || providerFailure
           ? ["openai/gpt-4o"]
           : [`openai/gpt-4o@${platformId}`],
     };
@@ -609,7 +616,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       [subscriptionId]:
         kind === "already refused" ||
         kind === "promoted refused" ||
-        transient ||
+        providerFailure ||
         kind === "backup timeout"
           ? failedRenewal(subscriptionId)
           : kind === "expired grant" || kind === "promoted expired" || expiredBusy
@@ -621,6 +628,12 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       request.userTurnTranscriptRecorder?.markBlocked();
       if (kind === "backup timeout" && request.authProfileId === backupId) {
         throw refreshTimeout(backupId);
+      }
+      if (kind === "oversized input" && request.authProfileId === backupId) {
+        return {
+          payloads: [],
+          meta: { error: { kind: "context_overflow", message: "Context length exceeded" } },
+        };
       }
       if (kind === "provider timeout" && request.authProfileId === backupId) {
         throw new FailoverError("Request timed out", { reason: "timeout", profileId: backupId });
@@ -662,8 +675,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(result.rateLimitResetAt).toBe(resetAt);
     }
-    if (kind === "provider timeout") {
-      expect(result.errorClassification).toEqual({ kind: "reason", reason: "timeout" });
+    if (kind === "provider timeout" || kind === "oversized input") {
+      expect(result.errorClassification, result.error).toEqual({
+        kind: "reason",
+        reason: kind === "provider timeout" ? "timeout" : "context_overflow",
+      });
     }
     if (kind === "backup busy" || kind === "missing key") {
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });

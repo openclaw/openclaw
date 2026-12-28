@@ -1011,6 +1011,7 @@ function maybeEmitFailureAlert(
     savedSubscription &&
     (signInFailure ||
       missingSubscription ||
+      params.errorReason === "context_overflow" ||
       resolveCronExecutionRetryHint({ classifiedReason: params.errorReason, error: undefined })
         .retryable ||
       params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE) ||

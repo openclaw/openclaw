@@ -280,7 +280,7 @@ export function resolveCronFallbackPolicy(
         if (namedKeyRemaining) {
           return finishRecovery();
         }
-        if (retryable) {
+        if (retryable || attempt.reason === "context_overflow") {
           if (error instanceof Error) {
             throw error;
           }
