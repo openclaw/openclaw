@@ -100,6 +100,7 @@ type PromptImageEntry = {
   image: ImageContent;
   factIndex: ImageFactIndex;
   derivative?: true;
+  fromPrompt?: true;
   managedId?: string;
 };
 
@@ -330,7 +331,7 @@ export async function detectAndLoadPromptImages(
     media?: readonly MediaFact[];
     existingImages?: ImageContent[];
     previouslyIncluded?: (image: ImageContent, part: number | null) => boolean;
-    onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void;
+    onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void;
     existingImageFactIndexes?: readonly ImageFactIndex[];
     imageOrder?: PromptImageOrderEntry[];
     mediaImageLayout?: MediaImageLayout;
@@ -343,6 +344,7 @@ export async function detectAndLoadPromptImages(
   failedMediaCount: number;
   failedMediaReasons?: PromptImageFailureReason[];
   failedHeicParts?: ImageFactIndex[];
+  incompletePromptHeicCount?: number;
   loadedCount: number;
   skippedCount: number;
 }> {
@@ -509,27 +511,46 @@ export async function detectAndLoadPromptImages(
     const existing = needsOriginalForReplay ? undefined : supplied;
     const requireVerified =
       convertHeic && (heicSource || !contentType || /\.hei[cf]$/i.test(managedId ?? ""));
-    const resized =
-      managedId && !requireVerified
-        ? await readInboundImageDerivative(managedId, derivativeVariant).catch(() => undefined)
-        : undefined;
-    const derivative =
-      resized ??
-      (managedId && (convertHeic || heicSource)
-        ? await readInboundImageDerivative(managedId, heicVariant).catch(() => undefined)
-        : undefined);
     let original: ImageContent | null | undefined;
-    if (derivative && ref) {
-      const image: ImageContent = {
-        type: "image",
-        data: derivative.toString("base64"),
-        mimeType: "image/jpeg",
+    if (managedId && ref) {
+      const readCandidate = async (variant: string): Promise<ImageContent | undefined> => {
+        const derivative = await readInboundImageDerivative(managedId, variant).catch(
+          () => undefined,
+        );
+        if (!derivative) {
+          return undefined;
+        }
+        const image: ImageContent = {
+          type: "image",
+          data: derivative.toString("base64"),
+          mimeType: "image/jpeg",
+        };
+        if (!params.previouslyIncluded || params.previouslyIncluded(image, ref.factIndex)) {
+          return image;
+        }
+        if (variant === heicVariant && convertHeic && params.onHeicConversion) {
+          original = isHeic(existing?.image.mimeType) ? existing?.image : await loadRef(ref, true);
+          if (
+            original &&
+            isHeic(original.mimeType) &&
+            params.previouslyIncluded(original, ref.factIndex)
+          ) {
+            params.onHeicConversion(original, image);
+            return image;
+          }
+        }
+        return undefined;
       };
-      if (!params.previouslyIncluded || params.previouslyIncluded(image, ref.factIndex)) {
-        if (!resized && (!convertHeic || (params.onHeicConversion && !params.previouslyIncluded))) {
-          original = existing?.image ?? (await loadRef(ref, true));
+      const resized = requireVerified ? undefined : await readCandidate(derivativeVariant);
+      const image =
+        resized ?? (convertHeic || heicSource ? await readCandidate(heicVariant) : undefined);
+      if (image) {
+        const recordSource =
+          params.onHeicConversion && !params.previouslyIncluded && (heicSource || !resized);
+        if ((!resized && !convertHeic) || recordSource) {
+          original = isHeic(existing?.image.mimeType) ? existing?.image : await loadRef(ref, true);
           if (original && isHeic(original.mimeType)) {
-            params.onHeicConversion?.(original, image);
+            params.onHeicConversion?.(original, image, resized ? "legacy" : undefined);
           }
         }
         const buffer = original && !convertHeic ? Buffer.from(original.data, "base64") : undefined;
@@ -542,7 +563,7 @@ export async function detectAndLoadPromptImages(
               (params.maxDimensionPx ?? DEFAULT_IMAGE_MAX_DIMENSION_PX));
         if (resized || convertHeic || requiresResize) {
           promptImages.push({ image, factIndex: ref.factIndex, derivative: true });
-          if (!original || existing) {
+          if (original === undefined || original === existing?.image) {
             counts.loadedCount++;
           }
           continue;
@@ -566,7 +587,7 @@ export async function detectAndLoadPromptImages(
   for (const ref of promptRefs) {
     const image = await loadRef(ref);
     if (image) {
-      promptImages.push({ image, factIndex: null });
+      promptImages.push({ image, factIndex: null, fromPrompt: true });
     }
   }
   const imageSanitization = {
@@ -580,6 +601,7 @@ export async function detectAndLoadPromptImages(
   };
   const sanitized: PromptImageEntry[] = [];
   const failedHeicParts: ImageFactIndex[] = [];
+  let incompletePromptHeicCount = 0;
   let dropped = 0;
   for (const entry of promptImages) {
     signal?.throwIfAborted();
@@ -589,6 +611,16 @@ export async function detectAndLoadPromptImages(
     }
     const result = await sanitizeImageBlocks([entry.image], "prompt:images", {
       ...(entry.factIndex === null ? imageSanitization : structuredImageSanitization),
+      ...(entry.fromPrompt && convertHeic && isHeic(entry.image.mimeType)
+        ? {
+            onOmission: (reason: ImageOmissionReason) => {
+              if (reason === "incomplete HEIC image") {
+                incompletePromptHeicCount++;
+                failedMediaReasons.add(reason);
+              }
+            },
+          }
+        : {}),
       convertHeic,
     });
     const image = result.images[0];
@@ -627,10 +659,12 @@ export async function detectAndLoadPromptImages(
 
   return {
     ...finalizeRuntimePromptImages(sanitized),
+    ...(incompletePromptHeicCount ? { incompletePromptHeicCount } : {}),
     ...(failedHeicParts.length ? { failedHeicParts } : {}),
     ...(failedMediaReasons.size ? { failedMediaReasons: [...failedMediaReasons] } : {}),
     detectedRefs,
     ...counts,
+    failedMediaCount: counts.failedMediaCount + incompletePromptHeicCount,
   };
 }
 
@@ -827,7 +861,7 @@ async function materializePromptMediaMessages(
       media: readonly MediaFact[],
       inlineImages: ImageContent[],
       previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
-      onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void,
+      onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void,
     ) =>
       detectAndLoadPromptImages(
         {

@@ -53,7 +53,7 @@ export async function resolvePromptImageDecisions(params: {
     media: readonly MediaFact[],
     existingImages: ImageContent[],
     previouslyIncluded?: (image: ImageContent, part: number | null) => boolean,
-    onHeicConversion?: (source: ImageContent, jpeg: ImageContent) => void,
+    onHeicConversion?: (source: ImageContent, jpeg: ImageContent, variant?: "legacy") => void,
   ) => Promise<ImageResolution>;
 }): Promise<ImageResolution> {
   const key = JSON.stringify([
@@ -72,7 +72,7 @@ export async function resolvePromptImageDecisions(params: {
     }
   }
   const previous = decisions.get(key);
-  const sources = new Map<ImageContent, string>();
+  const sources = new Map<ImageContent, { hash: string; verified: boolean }>();
   const result = await params.load(
     previous
       ? params.media.map((fact, index) =>
@@ -89,7 +89,8 @@ export async function resolvePromptImageDecisions(params: {
     previous
       ? (image, part) => previous.hashes.get(part)?.has(imageHash(image)) === true
       : undefined,
-    (source, jpeg) => sources.set(jpeg, imageHash(source)),
+    (source, jpeg, variant) =>
+      sources.set(jpeg, { hash: imageHash(source), verified: variant !== "legacy" }),
   );
   if (!previous) {
     const hashes = new Map<number | null, Set<string>>();
@@ -100,8 +101,10 @@ export async function resolvePromptImageDecisions(params: {
       values.add(imageHash(image));
       const source = sources.get(image);
       if (source) {
-        values.add(source);
-        converted.add(`${part}:${source}`);
+        values.add(source.hash);
+        if (source.verified) {
+          converted.add(`${part}:${source.hash}`);
+        }
       }
       hashes.set(part, values);
     });
@@ -127,9 +130,13 @@ export async function resolvePromptImageDecisions(params: {
     const allowed = previous.hashes.get(part);
     const hash = imageHash(image);
     const source = sources.get(image);
-    if (source && allowed?.has(source) && !previous.converted.has(`${part}:${source}`)) {
+    if (
+      source?.verified &&
+      allowed?.has(source.hash) &&
+      !previous.converted.has(`${part}:${source.hash}`)
+    ) {
       allowed.add(hash);
-      previous.converted.add(`${part}:${source}`);
+      previous.converted.add(`${part}:${source.hash}`);
     }
     if (allowed?.has(hash)) {
       images.push(image);
