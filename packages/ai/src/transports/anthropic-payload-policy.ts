@@ -117,13 +117,6 @@ export function isAnthropicServerToolClearingEnabled(
   );
 }
 
-function isLongTtlEligibleEndpoint(baseUrl: string | undefined): boolean {
-  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
-  return Boolean(
-    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
-  );
-}
-
 export function resolveAnthropicEphemeralCacheControl(
   baseUrl: string | undefined,
   cacheRetention: AnthropicPayloadPolicyInput["cacheRetention"],
@@ -132,10 +125,12 @@ export function resolveAnthropicEphemeralCacheControl(
   if (retention === "none") {
     return undefined;
   }
+  const url = typeof baseUrl === "string" && URL.parse(baseUrl);
+  const supportsLongTtl = Boolean(
+    url && (url.hostname === ANTHROPIC_PUBLIC.hostname || matchesGoogleVertexHost(url.hostname)),
+  );
   const ttl =
-    retention === "long" && (cacheRetention === "long" || isLongTtlEligibleEndpoint(baseUrl))
-      ? "1h"
-      : undefined;
+    retention === "long" && (cacheRetention === "long" || supportsLongTtl) ? "1h" : undefined;
   return { type: "ephemeral", ...(ttl ? { ttl } : {}) };
 }
 
