@@ -383,7 +383,10 @@ it("reports a running command that couldn't be stopped, and stops it on the next
   addSession(session);
   const exit = Promise.withResolvers<void>();
   retainExecRequestProcess([owner], exit.promise);
-  const withhold = vi.fn(async () => {});
+  const withhold = vi.fn(async () => {
+    // Another stop of the same command clears this while it retries.
+    session.cleanupUncertain = false;
+  });
   const releaseResult = holdExecRequestOwners([owner], withhold);
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {

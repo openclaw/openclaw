@@ -506,6 +506,7 @@ export function captureExecRequestCancellation(
         throwIfSettledRejected(await wakeSettlement, "Could not retire service notifications");
       }
       if (
+        refused ||
         [...stoppedOwners].some((owner) => owner.cleanupUncertain) ||
         sessions.some((session) => session.finalizationFailed || session.cleanupUncertain) ||
         listExecSessionsForCancellation().some(
