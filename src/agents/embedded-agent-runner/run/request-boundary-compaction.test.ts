@@ -410,7 +410,7 @@ async function fixture(
     replayCurrentTranscript?: true | "with_tool_failure_instruction";
     beforeBoundaryCompaction?: () => Promise<string>;
     projectedHistory?: true;
-    windowedHistory?: true;
+    shortenedHistory?: true;
     onFallbackRequested?: Parameters<
       typeof createRequestBoundaryCompaction
     >[0]["onFallbackRequested"];
@@ -494,7 +494,7 @@ async function fixture(
           reserveTokens: settingsManager.getCompactionReserveTokens(),
           isToolBoundarySafe: options.isToolBoundarySafe ?? (() => options.toolSafe ?? true),
           projectedHistory: options.projectedHistory,
-          windowedHistory: options.windowedHistory,
+          shortenedHistory: options.shortenedHistory,
           runId: "warm-run",
           timeoutMs: options.timeoutMs ?? 30_000,
           assertActive: () => {},
@@ -863,7 +863,7 @@ describe("history guard compaction at the request boundary", () => {
   });
 
   it.each([
-    { cause: "a history limit shortened", windowedHistory: true as const },
+    { cause: "a history limit shortened", shortenedHistory: true as const },
     { cause: "a reload shortened" },
   ])("rebuilds a guard summary from saved history when $cause the live chat", async (options) => {
     const { scope, writer } = await stored();
@@ -874,13 +874,13 @@ describe("history guard compaction at the request boundary", () => {
     const f = await fixture({
       history,
       initialHistoryGuard: true,
-      windowedHistory: options.windowedHistory,
+      shortenedHistory: options.shortenedHistory,
       model: guardModel,
       contextTokenBudget: 128_000,
       settingsManager: settings(),
     });
     f.session.agent.state.messages = f.session.messages.slice(-4);
-    if (!options.windowedHistory) {
+    if (!options.shortenedHistory) {
       vi.spyOn(history, "getHistoryGuardPressure").mockReturnValueOnce({
         shouldCompact: true,
         historyDropped: true,
@@ -1253,6 +1253,23 @@ describe("history guard compaction at the request boundary", () => {
       }
     },
   );
+
+  it("tries a required summary once more when the chat outgrows the window in the same run", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await run(await open(scope));
+    replies = ["length", "length"];
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    await expect(f.prepareRequest(100)).resolves.toBeUndefined();
+    expect(requests).toHaveLength(2);
+
+    replies = ["summary"];
+    await expect(f.prepareRequest(130_000)).rejects.toBeInstanceOf(RequestBoundaryCompactedSignal);
+    expect(requests).toHaveLength(3);
+    expect(completedCompactions(f.events)).toHaveLength(1);
+  });
 
   it("replies when every guard summary fails and tries again after the chat is reopened", async () => {
     const limits = { maxBytes: 65_536, maxEvents: 60 };

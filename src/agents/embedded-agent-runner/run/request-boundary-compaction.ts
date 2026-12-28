@@ -140,7 +140,7 @@ export function createRequestBoundaryCompaction(params: {
    * cut would replace, so only the full-source cold summary may commit.
    */
   projectedHistory?: boolean;
-  windowedHistory?: boolean;
+  shortenedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
@@ -178,6 +178,7 @@ export function createRequestBoundaryCompaction(params: {
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
   let guardSummaryFailed = failed;
+  let overWindowSummaryFailed = failed;
   const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
@@ -666,7 +667,8 @@ export function createRequestBoundaryCompaction(params: {
     if (priorFailure) {
       return continueWithoutCompaction(priorFailure);
     }
-    if (failed && (guardSummaryFailed || !historyGuard.shouldCompact || !boundarySafe)) {
+    const requiredSummaryFailed = overWindow ? overWindowSummaryFailed : guardSummaryFailed;
+    if (failed && (requiredSummaryFailed || !historyGuard.shouldCompact || !boundarySafe)) {
       return continueWithoutCompaction();
     }
     if (!overWindow && !boundarySafe) {
@@ -680,7 +682,7 @@ export function createRequestBoundaryCompaction(params: {
     const liveHistoryIncomplete =
       params.projectedHistory ||
       historyGuard.historyDropped ||
-      (historyGuard.shouldCompact && params.windowedHistory);
+      (historyGuard.shouldCompact && params.shortenedHistory);
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     await runBoundaryMemoryCheckpoint();
@@ -752,6 +754,7 @@ export function createRequestBoundaryCompaction(params: {
     const alreadyFailed = failed;
     failed = true;
     guardSummaryFailed ||= historyGuard.shouldCompact;
+    overWindowSummaryFailed ||= overWindow;
     log.warn(
       overWindow
         ? "Request-boundary compaction committed nothing; the request exceeds the context window"

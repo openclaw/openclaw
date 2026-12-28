@@ -590,7 +590,10 @@ export async function runEmbeddedAttemptPromptPhase(
                 runId: attempt.runId,
                 isToolBoundarySafe: () => preparedStreamRuntime.isToolBoundarySafe?.() ?? false,
                 projectedHistory: preparedStreamRuntime.history.projectedHistory === true,
-                windowedHistory: preparedStreamRuntime.history.windowedHistory === true,
+                shortenedHistory:
+                  forkHistoryBounded ||
+                  preparedStreamRuntime.history.windowedHistory === true ||
+                  (activeContextEngine !== undefined && activeContextEngine.info.id !== "legacy"),
                 timeoutMs: input.sessionLock.compactionTimeoutMs,
                 authProfileId: attempt.runtimePlan?.auth.forwardedAuthProfileId,
                 ...(beforeBoundaryCompaction ? { beforeBoundaryCompaction } : {}),
