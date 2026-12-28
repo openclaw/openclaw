@@ -34,6 +34,7 @@ import {
 import { resolveWindowsServiceCommandProfile } from "./service-env-merge.js";
 import { ServiceInspectionError } from "./service-inspection-error.js";
 import type {
+  GatewayService,
   GatewayServiceCommandConfig,
   GatewayServiceCommandSnapshot,
   GatewayServiceEnv,
@@ -242,16 +243,40 @@ async function readTaskLaunchers(
   return launchers;
 }
 
-export async function readScheduledTaskCommand(
+type TaskCommandOptions = GatewayServiceReadOptions & {
+  onLauncherContent?: LauncherContentObserver;
+  profileScope?: "registered";
+  deadline?: number;
+};
+
+export function readScheduledTaskCommand(env: GatewayServiceEnv, options?: TaskCommandOptions) {
+  return readSelectedTaskCommand(env, options);
+}
+
+export async function inspectWindowsInvokingTaskDefinition(
   env: GatewayServiceEnv,
-  options?: GatewayServiceReadOptions & {
-    onLauncherContent?: LauncherContentObserver;
-    profileScope?: "registered";
-    deadline?: number;
-  },
+  deadline: number,
+) {
+  let readObservedCommand: GatewayService["readCommand"] | undefined;
+  const absent = await isScheduledTaskDefinitionAbsent({
+    taskName: resolveTaskName(env),
+    resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),
+    deadline,
+    onFound: (task) => {
+      readObservedCommand = (current, options) =>
+        readSelectedTaskCommand(current, { ...options, deadline }, task);
+    },
+  });
+  return { absent, readObservedCommand };
+}
+
+async function readSelectedTaskCommand(
+  env: GatewayServiceEnv,
+  options?: TaskCommandOptions,
+  task?: ScheduledTaskSnapshot,
 ): Promise<GatewayServiceCommandConfig | null> {
   try {
-    const command = await readWindowsTaskCommand({ kind: "scheduled-task", env }, options);
+    const command = await readWindowsTaskCommand({ kind: "scheduled-task", env, task }, options);
     options?.onCommandInspection?.(command ? { kind: "present", command } : { kind: "absent" });
     return command;
   } catch (error) {
@@ -298,7 +323,7 @@ export function readInventoriedScheduledTaskCommand(
 
 async function readWindowsTaskCommand(
   target:
-    | { kind: "scheduled-task"; env: GatewayServiceEnv }
+    | { kind: "scheduled-task"; env: GatewayServiceEnv; task?: ScheduledTaskSnapshot }
     | {
         kind: "inventory-task";
         env: GatewayServiceEnv;
@@ -348,7 +373,7 @@ async function readWindowsTaskCommand(
     assertInspectionDeadline();
     const taskName = resolveTaskName(env);
     const registered =
-      target.kind === "inventory-task"
+      target.kind !== "startup-entry" && target.task
         ? { ...target.task, status: "found" as const }
         : target.kind === "scheduled-task" && options?.requireLoaded
           ? probeScheduledTaskState(taskName, remainingTimeout(), deadline)

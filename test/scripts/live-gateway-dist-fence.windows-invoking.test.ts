@@ -179,6 +179,61 @@ it.each([
   });
 });
 
+it.each(["selected", "different"] as const)(
+  "uses the first named Scheduler observation for a %s installed command",
+  async (registration) => {
+    await withMockedPlatform("win32", async () => {
+      const name = "Primary Gateway";
+      const exe = "C:\\Other\\openclaw.exe";
+      const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
+      const query = vi.mocked(spawnSync);
+      query.mockReset();
+      query.mockReturnValueOnce(
+        nativeResult(
+          0,
+          JSON.stringify({
+            taskPath: registration === "selected" ? name : "Another Task",
+            state: 3,
+            actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
+          }),
+        ),
+      );
+      query.mockImplementation(() => {
+        throw new Error("Duplicate selected task lookup");
+      });
+      vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+      const installed = vi.fn(async () => true);
+      const loaded = vi.fn(async () => true);
+      const runtime = vi.fn(async () => ({ status: "stopped" as const }));
+      vi.spyOn(service, "resolveGatewayService").mockReturnValue({
+        ...service.resolveGatewayService(),
+        hasInstalledDefinition: installed,
+        isLoaded: loaded,
+        readRuntime: runtime,
+      });
+      const state = readManagedGatewayBindingState({ env }, { verifyWindowsInvokingAbsence: true });
+      if (registration === "selected") {
+        await expect(state).resolves.toMatchObject({
+          command: { programArguments: [exe, "gateway", "run"] },
+          installed: true,
+          loadState: { status: "loaded" },
+          runtime: { status: "stopped" },
+        });
+        expect(installed).not.toHaveBeenCalled();
+        for (const operation of [loaded, runtime]) {
+          expect(operation).toHaveBeenCalledOnce();
+        }
+      } else {
+        await expect(state).rejects.toThrow();
+        for (const operation of [installed, loaded, runtime]) {
+          expect(operation).not.toHaveBeenCalled();
+        }
+      }
+      expect(query).toHaveBeenCalledOnce();
+    });
+  },
+);
+
 it("keeps an expired invoking proof closed before starting Task Scheduler", async () => {
   vi.mocked(spawnSync).mockClear();
   await withMockedPlatform("win32", async () => {

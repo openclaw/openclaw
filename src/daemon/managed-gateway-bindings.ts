@@ -4,9 +4,12 @@ import { resolveGatewayProfileSuffix } from "./constants.js";
 import { listManagedOpenClawGatewayServices } from "./inspect.js";
 import type { LoadedLaunchAgentState } from "./launchd-runtime.js";
 import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
-import { resolveLiteralScheduledTaskDefinitionPaths, resolveTaskName } from "./schtasks-layout.js";
-import { isScheduledTaskDefinitionAbsent } from "./schtasks-state-probe.js";
-import type { GatewayServiceEnv, SystemdServiceReadTarget } from "./service-types.js";
+import { inspectWindowsInvokingTaskDefinition, resolveTaskName } from "./schtasks-layout.js";
+import type {
+  GatewayService,
+  GatewayServiceEnv,
+  SystemdServiceReadTarget,
+} from "./service-types.js";
 import { resolveSystemdTemplateInstanceName } from "./systemd-scope.js";
 import { resolveSystemdServiceName } from "./systemd-service-files.js";
 
@@ -31,6 +34,7 @@ export async function readManagedGatewayBindingState(
   }
   const { readGatewayServiceState, resolveGatewayService } = await import("./service.js");
   let timeoutMs = options.timeoutMs;
+  let readObservedWindowsCommand: GatewayService["readCommand"] | undefined;
   const verifyInvoking =
     options.verifyWindowsInvokingAbsence &&
     process.platform === "win32" &&
@@ -47,13 +51,9 @@ export async function readManagedGatewayBindingState(
   if (verifyInvoking && timeoutMs !== undefined) {
     const deadline = performance.now() + timeoutMs;
     const { env } = binding;
-    const absent = await isScheduledTaskDefinitionAbsent({
-      taskName: resolveTaskName(env),
-      resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),
-      deadline,
-    });
+    const observed = await inspectWindowsInvokingTaskDefinition(env, deadline);
     assertTaskInspectionDeadline(deadline);
-    if (absent) {
+    if (observed.absent) {
       const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
       assertTaskInspectionDeadline(deadline);
       const remaining = Math.ceil(deadline - performance.now());
@@ -77,12 +77,14 @@ export async function readManagedGatewayBindingState(
         runtime: { status: "stopped", missingUnit: true },
       };
     }
+    readObservedWindowsCommand = observed.readObservedCommand;
     timeoutMs = deadline - performance.now();
   }
   const state = await readGatewayServiceState(resolveGatewayService(), {
     env: binding.env,
     requireEffective: true,
     requireLoadedCommand: true,
+    ...(readObservedWindowsCommand ? { readObservedWindowsCommand } : {}),
     ...(binding.systemdReadTarget ? { systemdReadTarget: binding.systemdReadTarget } : {}),
     ...(binding.windowsStartupEntry ? { windowsStartupEntry: binding.windowsStartupEntry } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),

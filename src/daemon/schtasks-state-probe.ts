@@ -268,10 +268,12 @@ export async function isScheduledTaskDefinitionAbsent({
   taskName,
   resolveDefinitionPaths,
   deadline,
+  onFound,
 }: {
   taskName: string;
   resolveDefinitionPaths: () => readonly string[];
   deadline?: number;
+  onFound?: (task: ScheduledTaskSnapshot) => void;
 }): Promise<boolean> {
   const remainingTimeout = () =>
     deadline === undefined ? undefined : deadline - performance.now();
@@ -282,6 +284,9 @@ export async function isScheduledTaskDefinitionAbsent({
   const probe = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
   if (probe.status === "unknown") {
     throw new ScheduledTaskInspectionError(probe);
+  }
+  if (probe.status === "found") {
+    onFound?.(probe);
   }
   if (probe.status !== "missing" || expired()) {
     return false;
@@ -315,6 +320,9 @@ export async function isScheduledTaskDefinitionAbsent({
   const current = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
   if (current.status === "unknown") {
     throw new ScheduledTaskInspectionError(current);
+  }
+  if (current.status === "found") {
+    onFound?.(current);
   }
   return current.status === "missing" && !expired();
 }
