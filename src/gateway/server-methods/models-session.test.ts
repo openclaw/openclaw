@@ -260,17 +260,30 @@ function expectPersonal(respond: Reply, authProfileId: string) {
 }
 
 it.each([
-  ["retained session", true, false, "connect"],
-  ["prepared default", false, false, "connect"],
-  ["explicit refresh", false, true, "connect"],
-  ["incoming profile merge", false, false, "merge"],
-  ["admitted role", false, false, "role"],
-  ["explicit refresh after a role change", false, true, "role"],
+  ["retained saved session", "session", "connect", true],
+  ["retained default", "retained", "connect", false],
+  ["prepared default", "prepared", "connect", false],
+  ["explicit refresh", "refresh", "connect", false],
+  ["incoming profile merge", "prepared", "merge", false],
+  ["retained default on transfer", "retained", "merge", false],
+  ["retained default after an empty merge", "retained", "empty", true],
+  ["retained disconnected default after a merge", "retained", "disconnected", true],
+  ["admitted role", "prepared", "role", true],
+  ["explicit refresh after a role change", "refresh", "role", true],
 ] as const)(
   "guards the %s catalog until the reply is published",
-  async ([, retained, refresh, change], f) => {
-    const target = change === "merge" ? ensureProfileForEmail("recipient@example.test") : undefined;
+  async ([, kind, change, unchanged], f) => {
+    const saved = kind === "session";
+    const retained = saved || kind === "retained";
+    const target =
+      change !== "role" && change !== "connect"
+        ? ensureProfileForEmail("recipient@example.test")
+        : undefined;
     if (target) {
+      if (change === "disconnected") {
+        connectChatMetadataAccount(target.id);
+        clearUserProfileAuthLink({ profileId: target.id, provider: "openai" });
+      }
       f.client.authenticatedUserProfile = gatewayProfile(
         target.id,
         target.displayName,
@@ -280,13 +293,13 @@ it.each([
       clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
     }
     const sessionKey = "agent:main:link-during-reply";
-    if (retained) {
+    if (saved) {
       await f.saveSession(sessionKey);
     }
     const params = {
       view: "configured",
-      ...(retained ? { sessionKey } : { agentId: "main" }),
-      ...(refresh ? { refresh } : {}),
+      ...(saved ? { sessionKey } : { agentId: "main" }),
+      ...(kind === "refresh" ? { refresh: true } : {}),
     };
     const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
     let current = true;
@@ -311,10 +324,12 @@ it.each([
           if (change === "role") {
             await setCanonicalUserProfileRole(f.person.id, "reader");
           } else if (target) {
-            await mergeCanonicalUserProfiles(f.person.id, target.id);
-            expect(listUserProfileAuthLinks(target.id)).toMatchObject([
-              { authProfileId: f.authProfileId },
-            ]);
+            const source =
+              change === "empty" ? ensureProfileForEmail("empty@example.test") : f.person;
+            await mergeCanonicalUserProfiles(source.id, target.id);
+            expect(listUserProfileAuthLinks(target.id)).toMatchObject(
+              change === "merge" ? [{ authProfileId: f.authProfileId }] : [],
+            );
           } else {
             connectChatMetadataAccount(f.person.id);
           }
@@ -322,8 +337,11 @@ it.each([
         });
       const response = await f.request(params);
       expect(preparation).toHaveBeenCalledOnce();
-      if (change === "role") {
+      if (unchanged) {
         expectReply(response, shared);
+        if (saved) {
+          expectReply(await f.request(params), shared);
+        }
       } else {
         expectError(response, { code: "UNAVAILABLE", retryable: true });
       }

@@ -59,9 +59,10 @@ import type {
   ChatStartupProjectionReadParams,
   ChatStartupProjectionResult,
 } from "./chat-startup-projection-contract.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 
 type PreparedAgentMetadata = PreparedChatMetadataProjection["agent"];
@@ -427,7 +428,7 @@ export function createGatewayChatMetadataRuntime(params: {
       return undefined;
     }
     const { requesterProfileId } = request;
-    if (requesterProfileId && request.params.view !== "provider-config") {
+    if (requesterProfileId && usesRequesterModelDefaults(request)) {
       const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
       if (!isCurrent() || links.length > 0) {
         return undefined;

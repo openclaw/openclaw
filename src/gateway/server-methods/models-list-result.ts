@@ -81,6 +81,7 @@ import { readModelsListCatalog } from "./models-list-catalog.js";
 import {
   preparedRecordingCatalog,
   type BuildModelsListResultParams,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
@@ -133,7 +134,6 @@ export async function prepareModelsListResult({
           },
         }
       : publicationScope);
-  const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
@@ -273,10 +273,9 @@ export async function prepareModelsListResult({
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
         : ownerSnapshot?.catalogComplete === true,
-      requesterProfileId:
-        view === "provider-config" || !useRequesterDefaults
-          ? undefined
-          : (draft?.owner ?? params.requesterProfileId),
+      requesterProfileId: usesRequesterModelDefaults(params)
+        ? (draft?.owner ?? params.requesterProfileId)
+        : undefined,
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };

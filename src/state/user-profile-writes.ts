@@ -73,14 +73,13 @@ function unwrap<T>(result: UserProfileWriteResult<T>): T {
 
 function fenceProfilePublication(
   admission: OpenClawStateDatabaseReadAdmission,
-  { changes, after }: UserProfileMutationPublication,
+  { changes, modelAccountLinks }: UserProfileMutationPublication,
 ) {
   const profile = fenceUserProfileMutationAuthority(admission, changes);
-  if (!changes.identities.length) {
+  if (!modelAccountLinks?.length) {
     return profile;
   }
-  const targets = new Set(after.flatMap(([, row]) => (row?.merged_into ? [row.merged_into] : [])));
-  const links = Array.from(targets, (id) => fenceUserProfileModelAccountLinks(admission, id));
+  const links = modelAccountLinks.map((id) => fenceUserProfileModelAccountLinks(admission, id));
   return {
     settle(known: boolean) {
       profile.settle(known);

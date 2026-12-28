@@ -16,6 +16,7 @@ import {
   preparedRecordingCatalog,
   type GatewayModelCatalogContext,
   type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import type { prepareModelsListResult } from "./models-list-result.js";
 
@@ -232,7 +233,7 @@ export function createChatMetadataModelList(params: {
           readScope,
         );
       }
-      if (requesterProfileId && request.params.view !== "provider-config") {
+      if (requesterProfileId && usesRequesterModelDefaults(request)) {
         const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
         if (!isCurrent()) {
           return { isCurrent: () => false, read: () => ({ models: [] }) };

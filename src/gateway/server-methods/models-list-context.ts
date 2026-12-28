@@ -65,6 +65,13 @@ export type PreparedModelsListRequest = {
   bindAccountLinks?: (isCurrent: () => boolean) => void;
 };
 
+export function usesRequesterModelDefaults({
+  params,
+  readScope,
+}: Pick<PreparedModelsListRequest, "params" | "readScope">) {
+  return params.view !== "provider-config" && !readScope?.sessionKey && !readScope?.sessionEntry;
+}
+
 export const preparedRecordingCatalog = new WeakMap<
   ModelsListResult["models"],
   { projector: ReturnType<typeof createModelCatalogDecisions>; params: ModelCatalogDecisionParams }
