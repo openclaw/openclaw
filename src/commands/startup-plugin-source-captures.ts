@@ -29,14 +29,14 @@ export async function cleanupStartupPluginSourceCaptures(env = process.env): Pro
   const stateDir = resolveStateDir(env);
   try {
     const directories: string[] = [];
-    const directory = resolvePluginSourceCapturesDirectory(stateDir);
+    const stateCaptureDir = resolvePluginSourceCapturesDirectory(stateDir);
     try {
-      await (await fs.opendir(directory)).close();
-      directories.push(directory);
+      await (await fs.opendir(stateCaptureDir)).close();
+      directories.push(stateCaptureDir);
     } catch (error) {
       if (!hasErrnoCode(error, "ENOENT")) {
         process.emitWarning(
-          `Plugin source capture startup cleanup deferred for ${directory}: ${String(error)}`,
+          `Plugin source capture startup cleanup deferred for ${stateCaptureDir}: ${String(error)}`,
         );
       }
     }
