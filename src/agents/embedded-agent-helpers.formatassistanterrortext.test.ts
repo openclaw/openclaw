@@ -963,6 +963,67 @@ describe("formatAssistantErrorText", () => {
     [{}, { detail: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, {}, "server_error"],
     [
       {},
+      { detail: "HTTP 503: Dependency failed while processing an invalid request" },
+      {},
+      "server_error",
+    ],
+    [
+      {},
+      {
+        body: 'HTTP 504: {"error":{"message":"Dependency failed while processing an invalid request"}}',
+      },
+      {},
+      "server_error",
+    ],
+    [{}, { detail: 'HTTP 503: Provider: Invalid value for mode: "Bad gateway"' }, {}, "format"],
+    [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
+    [
+      {},
+      {},
+      { body: { error: { statusCode: 503, message: "Dependency incident." } } },
+      "server_error",
+    ],
+    [
+      {},
+      {
+        details: [
+          {
+            response: { status: 503 },
+            message: "Dependency failed while processing an invalid request",
+          },
+        ],
+      },
+      {},
+      "server_error",
+    ],
+    [
+      {},
+      { detail: { status: 503, code: "unknown_parameter", message: "Dependency incident." } },
+      {},
+      "format",
+    ],
+    [
+      {},
+      { detail: { status: 503, message: 'Invalid value for mode: "Bad gateway"' } },
+      {},
+      "format",
+    ],
+    [{}, { detail: { status: 503, code: "***", message: "Dependency incident." } }, {}, "format"],
+    [{}, { detail: { status: 503, code: "***", message: "Bad gateway" } }, {}, "server_error"],
+    [{}, {}, { detail: { status: 400, message: "Dependency incident." } }, "format"],
+    [
+      {},
+      {
+        detail: {
+          message: "Validation failed",
+          received: { status: 503, message: "Dependency incident." },
+        },
+      },
+      {},
+      "format",
+    ],
+    [
+      {},
       { detail: 'HTTP 503: {"error":{"message":"Authentication service maintenance"}}' },
       {},
       "server_error",

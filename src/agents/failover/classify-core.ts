@@ -10,6 +10,7 @@ import {
   apiErrorInfo,
   readDiagnostic,
   readProviderFailure,
+  type ProxyDiagnostic,
   REJECTED_LABEL,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
@@ -269,11 +270,20 @@ function isServerFailure(reason: FailoverReason | null) {
   return reason === "server_error" || reason === "timeout" || reason === "overloaded";
 }
 
-function proxyProseReason(raw: string, provider: string | undefined) {
-  const text = stripRetryTiming(raw);
-  const status = extractErrorHttpStatus(text, "rejection");
+// A masked code may have identified a parameter rejection. Keep independent
+// outage prose, but do not promote its HTTP status alone into a retry.
+function hasUnreadableLabel(label: string | undefined): boolean {
+  return label !== undefined && readTransportDiagnosticLabel(label) === undefined;
+}
+
+function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string | undefined) {
+  const text = typeof raw === "string" ? stripRetryTiming(raw) : "";
+  const status =
+    typeof raw === "string"
+      ? extractErrorHttpStatus(text, "rejection")
+      : { code: raw.status, rest: raw.message ?? "" };
   const body = status?.rest ?? text;
-  const wrapper = readDiagnostic(body);
+  const wrapper = typeof raw === "string" ? readDiagnostic(body) : raw;
   // A clipped JSON envelope can still contain a superseded attempt.
   if (!wrapper && (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))) {
     return null;
@@ -282,7 +292,15 @@ function proxyProseReason(raw: string, provider: string | undefined) {
   const serverStatus = status && status.code >= 500 && status.code < 600 ? status : undefined;
   const prose = info ? (info.proxy ?? info).message : (serverStatus?.rest ?? text);
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
-  if (!status || info?.proxy || (match && !serverStatus) || (prose && REJECTED_LABEL.test(prose))) {
+  const rejection = prose ? REJECTED_LABEL.exec(prose.trimStart()) : null;
+  if (
+    !status ||
+    info?.proxy ||
+    (match && !serverStatus) ||
+    (typeof raw !== "string" && (hasUnreadableLabel(raw.code) || hasUnreadableLabel(raw.type))) ||
+    rejection?.index === 0 ||
+    rejection?.[0].trimEnd().endsWith(":")
+  ) {
     return failoverReasonFromClassification(match);
   }
   const label =
@@ -333,14 +351,15 @@ function classifySelectedProxyFailure(
   if (currentReason === "overloaded" && !echoedValue) {
     return null;
   }
-  const proseReason = (raw: string) => proxyProseReason(raw, signal.provider);
+  const diagnosticReason = (raw: string | ProxyDiagnostic) =>
+    proxyDiagnosticReason(raw, signal.provider);
   // The transport prefixes the display message with its own status.
   // An HTTP status in another diagnostic belongs to that diagnostic.
   const message =
     signal.message && (extractErrorHttpStatus(signal.message)?.rest ?? signal.message);
   const wrapperReason =
-    (message && proseReason(message)) ??
-    (selected.proxy.message && proseReason(selected.proxy.message));
+    (message && diagnosticReason(message)) ??
+    (selected.proxy.message && diagnosticReason(selected.proxy.message));
   if (wrapperReason === "format" || failoverReasonFromClassification(classification) === "format") {
     return toReasonClassification("format");
   }
@@ -361,7 +380,7 @@ function classifySelectedProxyFailure(
       wrapperReason && isServerFailure(wrapperReason)
         ? wrapperReason
         : ([...(selected.proxy.details ?? []), ...(signal.details ?? [])]
-            .map(proseReason)
+            .map(diagnosticReason)
             .find(isServerFailure) ??
           labels
             .map(
@@ -378,9 +397,7 @@ function classifySelectedProxyFailure(
   if (labels.some((label) => classifyFailoverReasonFromCode(label) === "format")) {
     return toReasonClassification("format");
   }
-  if (
-    labels.some((label) => label !== undefined && readTransportDiagnosticLabel(label) === undefined)
-  ) {
+  if (labels.some(hasUnreadableLabel)) {
     return null;
   }
   return classifyFailoverClassificationFromHttpStatus(

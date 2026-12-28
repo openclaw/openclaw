@@ -247,16 +247,31 @@ function boundedDetail(text: string, filter: boolean) {
   return truncateUtf16Safe(filter ? withoutRejectedInput(text) : text, MAX_DETAIL_CHARS);
 }
 
+export type ProxyDiagnostic = {
+  status: number;
+  message?: string;
+  code?: string;
+  type?: string;
+};
+
 // Only apiErrorInfo selects attempts. Following attempt lists here would
 // let a superseded failure turn a rejection into a retry.
+export function extractProviderFailureDetails(
+  values: unknown[],
+  scope: "signal",
+): string[] | undefined;
+export function extractProviderFailureDetails(
+  values: unknown[],
+  scope: "proxy",
+): (string | ProxyDiagnostic)[] | undefined;
 export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
   const proxy = scope === "proxy";
   const fields = proxy
     ? ["message", "error", "detail", "body", "details"]
     : ["message", "param", "code", "type", "error", "detail", "body"];
-  const candidates = new Set<string>();
+  const candidates = new Set<string | ProxyDiagnostic>();
   const seen = new Set<object>();
-  function collect(value: unknown): void {
+  function collect(value: unknown, independent = false): void {
     if (candidates.size >= MAX_DETAIL_CANDIDATES) {
       return;
     }
@@ -272,7 +287,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
         }
       }
       if (nested) {
-        collect(nested);
+        collect(nested, independent);
       }
       return;
     }
@@ -281,14 +296,35 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       return;
     }
     seen.add(record);
+    if (proxy && independent && !values.includes(record)) {
+      const error = asOptionalRecord(record.error);
+      const status = rejectionStatus(record) ?? rejectionStatus(error);
+      if (status && status >= 500 && !record.attempts && !error?.attempts) {
+        const message =
+          readStringField(error, "message") ??
+          readStringField(record, "message") ??
+          readStringField(record, "error");
+        const code = readStringField(error, "code") ?? readStringField(record, "code");
+        const type = readStringField(error, "type") ?? readStringField(record, "type");
+        candidates.add(
+          Object.freeze({
+            status,
+            message: message && boundedDetail(message, true),
+            code: code && truncateUtf16Safe(code, 256),
+            type: type && truncateUtf16Safe(type, 256),
+          }),
+        );
+        return;
+      }
+    }
     for (const field of fields) {
       const detail = record[field];
       if (proxy && field === "details" && Array.isArray(detail)) {
         for (const item of detail.slice(0, MAX_DETAIL_CANDIDATES)) {
-          collect(item);
+          collect(item, true);
         }
       } else {
-        collect(detail);
+        collect(detail, field === "detail" || field === "details" || field === "body");
       }
       if (candidates.size >= MAX_DETAIL_CANDIDATES) {
         break;
@@ -454,12 +490,8 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
-  proxy?: {
-    status: number;
-    code?: string;
-    type?: string;
-    message?: string;
-    details?: readonly string[];
+  proxy?: ProxyDiagnostic & {
+    details?: readonly (string | ProxyDiagnostic)[];
   };
   rejection?: {
     message: string;
