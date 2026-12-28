@@ -625,6 +625,15 @@ export function createProcessSupervisor(): ProcessSupervisor & {
           get lastOutputAtMs() {
             return lastOutputAtMs;
           },
+          escalateCancellation() {
+            if (external || !forceKillTimer || cleanupSettled) {
+              return false;
+            }
+            adapter.kill("SIGKILL");
+            clearTimeout(forceKillTimer);
+            forceKillTimer = null;
+            return true;
+          },
         }),
         runId,
         pid: adapter.pid,

@@ -13,6 +13,7 @@ import {
   readMcpOAuthCredentialsStatus,
   type McpOAuthPrincipalStatus,
 } from "../agents/mcp-oauth.js";
+import { resolveStdioTraceTarget } from "../agents/mcp-trace-target.js";
 import { resolveMcpTransportConfig } from "../agents/mcp-transport-config.js";
 import { parseConfigValue } from "../auto-reply/reply/config-value.js";
 import { renderEnvTemplateToken, scanEnvTemplateTokens } from "../config/env-substitution.js";
@@ -58,6 +59,29 @@ const disposeAllSessionMcpRuntimes = createLazyRuntimeMethod(
   () => import("../agents/agent-bundle-mcp-manager-api.js"),
   (runtime) => runtime.disposeAllSessionMcpRuntimes,
 );
+
+const traceTargetHints = {
+  launcher:
+    "Launchers such as env can select another program. Set the trusted executable's absolute path as command and pass its arguments in args. Local MCP spans are still available.",
+  "non-native":
+    "OpenClaw cannot verify this command as a native executable. For scripts, set the interpreter's absolute path as command and pass the script in args, then run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  unreadable:
+    "Cannot inspect the executable for trace sharing. Check its file permissions. Local MCP spans are still available.",
+  "empty-path":
+    "Bun can use a different search path when PATH is empty. Set command to the absolute path of the executable you trust. Local MCP spans are still available.",
+  ambiguous:
+    "The command resolves to multiple executables on PATH. Set command to the absolute path of the executable you trust, then run openclaw mcp show <name> --trace-target again.",
+  docker:
+    "Docker MCP launches cannot share trace context automatically. Local MCP spans are still available.",
+  shell:
+    "OpenClaw cannot verify the program started by this shell command. Automatic trace sharing is off. Local MCP spans are still available.",
+  "windows-cwd":
+    "Windows trace sharing needs an absolute working directory. Set cwd to the full directory path and run openclaw mcp show <name> --trace-target again. Local MCP spans are still available.",
+  "windows-suffix":
+    "Windows launchers can resolve this command differently. Set command to the absolute path of the trusted executable, including its .exe or .com extension. Local MCP spans are still available.",
+  "windows-wrapper":
+    "Windows command wrappers and script entrypoints cannot share trace context automatically. Local MCP spans are still available.",
+};
 
 const PROBE_ONLINE_ALTERNATIVE =
   "Probing a server needs the Gateway stopped. Save without probing (mcp add --no-probe, or mcp configure without --probe) to use the running Gateway.";
@@ -489,8 +513,39 @@ export function registerMcpCli(program: Command) {
     .description("Show one OpenClaw-managed MCP server or the full mcp.servers config")
     .argument("[name]", "MCP server name")
     .option("--json", "Print JSON")
-    .action(async (name: string | undefined, opts: { json?: boolean }) => {
+    .option("--trace-target", "Print the trace-sharing target for one configured MCP server")
+    .action(async (name: string | undefined, opts: { json?: boolean; traceTarget?: boolean }) => {
       const loaded = await loadMcpConfig(opts);
+      if (opts.traceTarget) {
+        if (!name) {
+          fail("Supply a server name: openclaw mcp show <name> --trace-target", opts.json);
+        }
+        if (!Object.hasOwn(loaded.mcpServers, name)) {
+          failUnknownMcpServer(name, loaded.path, opts);
+        }
+        const server = requireMcpServer(loaded, name, opts);
+        const launch = resolveMcpTransportConfig(name, server, { logWarnings: false });
+        const resolved =
+          launch?.kind === "http"
+            ? { target: new URL(launch.url).origin }
+            : resolveStdioTraceTarget(name, server);
+        if (resolved && "reason" in resolved) {
+          fail(traceTargetHints[resolved.reason], opts.json);
+        }
+        const target = resolved?.target;
+        if (!target) {
+          fail(
+            "Cannot determine a trace target. Check the command or URL with openclaw mcp doctor <name>.",
+            opts.json,
+          );
+        }
+        if (opts.json) {
+          defaultRuntime.writeJson(target);
+        } else {
+          defaultRuntime.log(target);
+        }
+        return;
+      }
       const value = redactMcpServersForDisplay(selectMcpServers(loaded, name, opts));
       if (!opts.json) {
         defaultRuntime.log(

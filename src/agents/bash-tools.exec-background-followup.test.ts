@@ -18,8 +18,12 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
+import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
+import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
 import {
@@ -33,8 +37,12 @@ import { listSessionPendingInputs } from "../config/sessions/session-pending-inp
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { removeCronRunContinuationSessionIfIdle } from "../cron/run-continuation-cleanup.js";
 import { createContext } from "../gateway/server-plugin-in-process-dispatch.test-support.js";
+import { emitAgentEvent } from "../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../infra/agent-run-registry.js";
-import { withExecRequestTurn } from "../infra/exec-request-context.js";
+import {
+  setCurrentExecRequestUnansweredUserReply,
+  withExecRequestTurn,
+} from "../infra/exec-request-context.js";
 import { GatewayOperatorAccessUnavailableError } from "../infra/operator-authority-error.js";
 import {
   consumeSelectedSystemEventEntries,
@@ -49,7 +57,9 @@ import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gate
 import type { OpenClawPluginToolFactory } from "../plugins/tool-types.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import * as owedResults from "../sessions/owed.js";
+import { noteReplyOperationSteeredUserInput } from "../sessions/reply-operation-steered-input.js";
 import { withSessionTurn } from "../sessions/session-controller.admission.js";
+import { createReplyOperation } from "../sessions/session-controller.operation.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import * as wakeOwner from "../sessions/wake.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -68,6 +78,7 @@ import {
   getFinishedSession,
   getSession,
   openExecYieldResume,
+  retireExecYieldWake,
   waitForExecScope,
 } from "./bash-process-registry.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
@@ -85,6 +96,7 @@ import {
 import { createProcessTool } from "./bash-tools.process.js";
 import type { RunEmbeddedAgentParams } from "./embedded-agent-runner/run/params.js";
 import { runEmbeddedAgent } from "./embedded-agent.js";
+import { adoptExecProgressDraft, joinExecWakeProgress } from "./exec-progress-draft.js";
 import { createRequesterYieldCallback } from "./openclaw-tools.requester-yield.js";
 import {
   preparePluginToolExecutionCapabilities,
@@ -98,6 +110,14 @@ import { runWithAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 // mock-isolation: Keep model inference outside the real process and session-event ownership fixture.
 vi.mock("./embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
+const childOwner = vi.hoisted(() => ({
+  adopt: vi.fn((_spawns: readonly unknown[], _draft: ProgressContinuationDraft) => true),
+}));
+// mock-isolation: The child side of a shared card is a second holder here; its registry has its own tests.
+vi.mock("./subagents/registry/subagent-progress-draft.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./subagents/registry/subagent-progress-draft.js")>()),
+  adoptSubagentProgressDraft: childOwner.adopt,
+}));
 const model = vi.mocked(runEmbeddedAgent);
 await Promise.all([
   import("../auto-reply/dispatch.js"),
@@ -171,7 +191,7 @@ afterEach(async () => {
 
 afterAll(() => state?.cleanup());
 
-async function seedOrigin(sessionKey: string, spawnedBy?: string) {
+async function seedOrigin(sessionKey: string, spawnedBy?: string, verboseLevel?: "on") {
   await replaceSessionEntry(
     { agentId: "main", sessionKey },
     {
@@ -181,6 +201,7 @@ async function seedOrigin(sessionKey: string, spawnedBy?: string) {
       sessionStartedAt: Date.now(),
       permissionMode: "full",
       ...(spawnedBy ? { spawnedBy, spawnDepth: 1 } : {}),
+      ...(verboseLevel ? { verboseLevel } : {}),
     },
   );
 }
@@ -1084,6 +1105,7 @@ test("notices a quiet background command once, and its exit still wakes the chat
     expect(wakes.mock.calls.length).toBe(calls);
     session.backgrounded = true;
     rescheduled.mockRestore();
+    await awaitExecsForYield([session], "quiet-run");
     check();
     check();
   } finally {
@@ -1361,6 +1383,403 @@ test.for(["before settlement", "after a later wait"])(
   },
 );
 
+async function startYieldedWait(name: string, commands: string[], signal: AbortSignal) {
+  const key = `agent:main:telegram:direct:${name}`;
+  await seedOrigin(key, undefined, "on");
+  const runId = `${name}-asker`;
+  const identity = { agentId: "main", sessionKey: key, sessionId: key.replaceAll(":", "-"), runId };
+  const release = (command: string) => path.join(state.workspaceDir, `release-${name}-${command}`);
+  await withExecRequestTurn({ identity }, async () => {
+    const exec = createExecTool({
+      config,
+      ...fullGatewayExec,
+      ...identity,
+      scopeKey: key,
+      notifyOnExit: true,
+      allowBackground: true,
+      sessionsYieldAvailabilityRef: { value: true },
+      messageProvider: "telegram",
+      currentChannelId: "telegram:1001",
+    });
+    for (const command of commands) {
+      const result = await exec.execute(command, {
+        command: nodeCommand(waitForRelease(release(command))),
+        yieldMs: 10,
+      });
+      const details = runningSession(result.details);
+      expect(details.followUp).toContain(
+        "If only waiting remains, call sessions_yield with a short acknowledgment now",
+      );
+    }
+    setCurrentExecRequestUnansweredUserReply(true);
+  });
+  const yieldAs = (requesterTurnRunId: string) =>
+    createRequesterYieldCallback({
+      requesterSessionKey: key,
+      requesterAgentId: "main",
+      requesterTurnRunId,
+    })?.();
+  expect(await yieldAs(runId)).toEqual({ execWakeArmed: true });
+  const draft = { push: vi.fn(), retire: vi.fn(), fail: vi.fn() };
+  const sent: Array<string | undefined> = [];
+  const record = (text: string | undefined) => {
+    sent.push(text);
+    return { ok: true, delivered: true };
+  };
+  vi.spyOn(replyRoutes, "routeReply").mockImplementation(async ({ payload }) =>
+    record(payload.text),
+  );
+  const finalRoute = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockImplementation(async ({ plan }) => record(JSON.stringify(plan)));
+  return {
+    key,
+    runId,
+    draft,
+    sent,
+    finalRoute,
+    yieldAs,
+    rows: () => draft.push.mock.calls.map(([item]) => `${item.title ?? item.name}: ${item.status}`),
+    exit: (command: string) => fs.writeFile(release(command), "release"),
+    settled: () => withinTest(waitForExecScope(key), signal),
+  };
+}
+
+test("one card spans a yielded wait, its siblings and a repeated wait", async ({ signal }) => {
+  const wait = await startYieldedWait("card", ["first", "second"], signal);
+  expect(adoptExecProgressDraft("someone-else", wait.draft)).toBe(false);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);
+  expect(wait.rows()).toHaveLength(2);
+  expect(wait.rows().every((row) => row.endsWith(": running"))).toBe(true);
+
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    emitAgentEvent({
+      runId: params.runId,
+      stream: "item",
+      data: { itemId: "read-1", kind: "tool", name: "read", phase: "start", status: "running" },
+    });
+    expect(await wait.yieldAs(params.runId)).toEqual({ execWakeArmed: true });
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Still checking the second one." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.rows()).toContain("read: running");
+  expect(wait.rows().some((row) => row.endsWith(": completed"))).toBe(true);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  expect(wait.sent).toEqual([]);
+
+  const answering = createDeferredCore();
+  const answer = createDeferredCore();
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    answering.resolve();
+    await answer.promise;
+    return { payloads: [{ text: "Both finished." }], meta: { durationMs: 1 } };
+  });
+  await wait.exit("second");
+  await withinTest(answering.promise, signal);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  answer.resolve();
+  await completion(signal);
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.retire).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.sent).toEqual([expect.stringContaining("Both finished.")]);
+});
+
+test("a yielded wait without a live card still sends its acknowledgment", async ({ signal }) => {
+  const wait = await startYieldedWait("no-card", ["first", "second"], signal);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    await wait.yieldAs(params.runId);
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Still checking the second one." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.sent).toEqual([expect.stringContaining("Still checking the second one.")]);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    return { payloads: [{ text: "Both finished." }], meta: { durationMs: 1 } };
+  });
+  await wait.exit("second");
+  await completion(signal);
+  expect(wait.sent.at(-1)).toContain("Both finished.");
+  await wait.settled();
+});
+
+test.for([
+  { reason: "rejected", route: { ok: false, delivered: false, error: "chat unavailable" } },
+  { reason: "withheld", route: { ok: true, delivered: false } },
+  { reason: "unconfirmed", route: { ok: true, delivered: false, ambiguous: true } },
+  { reason: "partly withheld", route: { ok: true, delivered: false }, firstDelivered: true },
+])("a live card reports a $reason answer", async (testCase, { signal }) => {
+  const { reason, route, firstDelivered } = testCase;
+  const wait = await startYieldedWait(reason, ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  wait.finalRoute.mockResolvedValue(route);
+  if (firstDelivered) {
+    wait.finalRoute.mockResolvedValueOnce({ ok: true, delivered: true });
+  }
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    await params.onToolResult?.({ text: "Read the log." });
+    return {
+      payloads: [{ text: "Finished." }, { text: "Full report." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(
+    () =>
+      expect(wait.draft.fail.mock.calls).toEqual([
+        [expect.stringContaining("may not have reached you")],
+      ]),
+    WAKE_WAIT,
+  );
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  expect(wait.sent).toContainEqual(expect.stringContaining("Read the log."));
+});
+
+test.for([
+  { child: "settled", expectsCompletionMessage: false },
+  { child: "running", expectsCompletionMessage: true },
+])("a $child child does not end a command's card", async (params, { signal }) => {
+  const { child, expectsCompletionMessage } = params;
+  const wait = await startYieldedWait(`child-${child}`, ["only"], signal);
+  childOwner.adopt.mockClear();
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: `session-child-${child}`,
+    resetTriggered: false,
+  });
+  onTestFinished(() => operation.complete());
+  const payload = { text: "Still checking." };
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      { runId: "child", childSessionKey: "agent:main:subagent:child", expectsCompletionMessage },
+    ],
+    operation,
+  });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation?.adopt(wait.draft)).toBe(true);
+  expect(childOwner.adopt).toHaveBeenCalledTimes(expectsCompletionMessage ? 1 : 0);
+  expect(wait.draft.push).toHaveBeenCalled();
+  expect(wait.draft.push.mock.contexts.every((receiver) => receiver === wait.draft)).toBe(true);
+  childOwner.adopt.mock.calls[0]?.[1].retire();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("only");
+  await wait.settled();
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
+});
+
+test("a message steered into a waiting turn keeps its own acknowledgment", async ({ signal }) => {
+  const wait = await startYieldedWait("steered", ["first", "second"], signal);
+  const operation = createReplyOperation({
+    sessionKey: wait.key,
+    sessionId: "session-steered",
+    resetTriggered: false,
+  });
+  noteReplyOperationSteeredUserInput(operation);
+  const payload = { text: "Got your message." };
+  await attachWaitingStatusProgressContinuation({
+    payload,
+    runId: wait.runId,
+    acceptedSessionSpawns: [
+      {
+        runId: "child",
+        childSessionKey: "agent:main:subagent:child",
+        expectsCompletionMessage: true,
+      },
+    ],
+    operation,
+  });
+  expect(getReplyPayloadMetadata(payload)?.progressContinuation).toBeUndefined();
+  operation.complete();
+
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  model.mockImplementationOnce(async (params) => {
+    await admitModelTurn(params);
+    noteReplyOperationSteeredUserInput(expectDefined(params.replyOperation, "wake operation"));
+    await wait.yieldAs(params.runId);
+    return {
+      payloads: [],
+      meta: { durationMs: 1, yielded: true, yieldAcknowledgment: "Got your message." },
+    };
+  });
+  await wait.exit("first");
+  await completion(signal);
+  expect(wait.sent).toEqual([expect.stringContaining("Got your message.")]);
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  await wait.exit("second");
+  await wait.settled();
+});
+
+test.for([
+  { first: "partly withheld", second: "delivered", expects: "result-required", ending: "retire" },
+  { first: "partly withheld", second: "missing", expects: "result-required", ending: "fail" },
+  { first: "delivered", second: "pending", expects: "optional", ending: "fail" },
+] as const)(
+  "a $first answer, then a $second message-tool answer, ends the card with $ending",
+  async ({ first, second, expects, ending }, { signal }) => {
+    const wait = await startYieldedWait(`tool-${second}`, ["first", "second"], signal);
+    expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+    wait.finalRoute
+      .mockResolvedValueOnce({ ok: true, delivered: true })
+      .mockResolvedValueOnce({ ok: true, delivered: first === "delivered" });
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      return {
+        payloads: [{ text: "First finished." }, { text: "First report." }],
+        meta: {
+          durationMs: 1,
+          terminalReply: { disposition: "visible", text: "First finished." },
+        },
+      };
+    });
+    await wait.exit("first");
+    await completion(signal);
+    let expectation: string | undefined;
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expectation = params.terminalReplyExpectation;
+      return {
+        payloads: [],
+        meta: { durationMs: 1 },
+        didSendViaMessagingTool: second !== "missing",
+        sourceReplyDeliveryState: second,
+      };
+    });
+    await wait.exit("second");
+    await wait.settled();
+    await vi.waitFor(() => expect(wait.draft[ending]).toHaveBeenCalledOnce(), WAKE_WAIT);
+    expect(wait.draft[ending === "fail" ? "retire" : "fail"]).not.toHaveBeenCalled();
+    expect(expectation).toBe(expects);
+  },
+);
+
+test("an undelivered update does not reopen an answered request", async ({ signal }) => {
+  const wait = await startYieldedWait("answered", ["first", "second", "third"], signal);
+  wait.finalRoute
+    .mockResolvedValueOnce({ ok: true, delivered: true })
+    .mockResolvedValueOnce({ ok: true, delivered: false });
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    expectations.push(params.terminalReplyExpectation);
+    return {
+      payloads: [{ text: "Finished." }],
+      meta: { durationMs: 1, terminalReply: { disposition: "visible", text: "Finished." } },
+    };
+  });
+  for (const command of ["first", "second", "third"]) {
+    await wait.exit(command);
+    await completion(signal);
+  }
+  await wait.settled();
+  expect(expectations).toEqual(["result-required", "optional", "optional"]);
+});
+
+test.for([
+  { queued: "while the answer is owed", commands: ["only"], expects: "result-required" },
+  { queued: "behind the answer", commands: ["first", "only"], expects: "optional" },
+])("a quiet notice queued $queued leaves the exit $expects", async (testCase, { signal }) => {
+  const { commands, expects } = testCase;
+  const timers = vi.spyOn(globalThis, "setTimeout");
+  const wait = await startYieldedWait(`quiet-${expects}`, commands, signal);
+  const [check] = expectDefined(
+    timers.mock.calls.findLast(([, delay]) => delay === 15 * 60_000),
+    "quiet-output deadline",
+  );
+  timers.mockRestore();
+  const notice = () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+    (check as () => void)();
+    clock.mockRestore();
+  };
+  const reply = (text: string) => ({
+    payloads: [{ text }],
+    meta: { durationMs: 1, terminalReply: { disposition: "visible" as const, text } },
+  });
+  if (commands.length > 1) {
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      notice();
+      return reply("All passed.");
+    });
+    await wait.exit("first");
+  } else {
+    notice();
+  }
+  const prompts: string[] = [];
+  const expectations: Array<string | undefined> = [];
+  model.mockImplementation(async (params) => {
+    await admitModelTurn(params);
+    prompts.push(params.prompt);
+    expectations.push(params.terminalReplyExpectation);
+    return reply("Still running.");
+  });
+  await vi.waitFor(() => expect(prompts).toHaveLength(1), WAKE_WAIT);
+  await completion(signal);
+  expect(prompts[0]).toContain("Exec still running with no output");
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(expectations).toHaveLength(2), WAKE_WAIT);
+  expect(expectations[1]).toBe(expects);
+});
+
+test("a later silent wake keeps an earlier undelivered result visible", async ({ signal }) => {
+  const wait = await startYieldedWait("sibling", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  joinExecWakeProgress(wait.runId, "first-wake")?.leave("failed");
+  joinExecWakeProgress(wait.runId, "second-wake")?.leave();
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.draft.fail).toHaveBeenCalledOnce();
+  expect(wait.draft.retire).not.toHaveBeenCalled();
+  await wait.exit("only");
+  await wait.settled();
+});
+
+test("a yielded wait in an archived chat ends its card with the finished command", async ({
+  signal,
+}) => {
+  const wait = await startYieldedWait("archived", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  const chat = { agentId: "main", sessionKey: wait.key };
+  await replaceSessionEntry(chat, {
+    ...expectDefined(loadSessionEntry(chat), "waiting chat"),
+    archivedAt: Date.now(),
+  });
+  await wait.exit("only");
+  await wait.settled();
+  await vi.waitFor(() => expect(wait.draft.fail).toHaveBeenCalledOnce(), WAKE_WAIT);
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "completed"]);
+  expect(model).not.toHaveBeenCalled();
+});
+
+test("stopping a yielded wait clears its card without reporting a failure", async ({ signal }) => {
+  const wait = await startYieldedWait("stopped", ["only"], signal);
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
+  await Promise.all(retireExecYieldWake(wait.runId, wait.key, "main"));
+  expect(wait.rows().map((row) => row.split(": ").at(-1))).toEqual(["running", "wait ended"]);
+  expect(wait.draft.retire).toHaveBeenCalledOnce();
+  expect(wait.draft.fail).not.toHaveBeenCalled();
+  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(false);
+  await wait.exit("only");
+  await wait.settled();
+  expect(model).not.toHaveBeenCalled();
+});
+
 test("tells a visible child whose parent awaits its result to yield instead of ending the turn", async ({
   signal,
 }) => {
@@ -1422,10 +1841,14 @@ test("tells a visible child whose parent awaits its result to yield instead of e
         );
         setRun(false);
         const laterPoll = await pollText(started.sessionId);
-        expect(laterPoll).toContain("If only waiting remains, end this turn now");
+        expect(laterPoll).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment",
+        );
         expect(laterPoll).not.toContain("Your parent receives");
       } else {
-        expect(started.followUp).toContain("If only waiting remains, end this turn now");
+        expect(started.followUp).toContain(
+          "If only waiting remains, call sessions_yield with a short acknowledgment now",
+        );
       }
     } finally {
       await fs.writeFile(release, "release");
