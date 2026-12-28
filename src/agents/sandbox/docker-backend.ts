@@ -146,7 +146,7 @@ async function createContainerSandboxBackend(
         (dockerTarget ? dockerPersistentTargetToEngineTarget(dockerTarget) : undefined);
       const markLaunchFailure = (error: unknown) => {
         if (
-          boundEngine.id !== "docker" ||
+          (boundEngine.id !== "docker" && boundEngine.id !== "podman") ||
           !(error instanceof Error) ||
           error.name === "AbortError" ||
           !Object.isExtensible(error) ||
@@ -154,6 +154,13 @@ async function createContainerSandboxBackend(
           (error.code !== "EACCES" && error.code !== "EPERM")
         ) {
           return false;
+        }
+        if (boundEngine.id === "podman") {
+          registerSandboxPublicGuidance(
+            error,
+            "Podman could not start. Ask the operator to check the Gateway service account’s execute permissions for the Podman CLI.",
+          );
+          return true;
         }
         Object.assign(error, { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
         return true;

@@ -536,6 +536,22 @@ it.each([
     );
   }
 });
+it.each(["EACCES", "EPERM"])("preserves Podman launch error %s", async (code) => {
+  provision("sandbox-podman", localTarget);
+  const backend = await createPodmanSandboxBackend(
+    backendParams({
+      scopeKey,
+      readOnlyResourceMounts,
+      cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
+    }),
+  );
+  const error = Object.assign(new Error("spawn /private/podman"), { code });
+  mocks.execContainerRaw.mockRejectedValueOnce(error);
+  await expect(backend.runShellCommand({ script: "true", allowFailure: true })).rejects.toBe(error);
+  expect(readSandboxPublicGuidance(error)).toBe(
+    "Podman could not start. Ask the operator to check the Gateway service account’s execute permissions for the Podman CLI.",
+  );
+});
 it("binds Podman provisioning and later execs to the resolved target", async () => {
   const podmanTarget = {
     key: `machine:${"a".repeat(32)}`,

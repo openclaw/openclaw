@@ -1033,6 +1033,59 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(runShellCommand).toHaveBeenCalledTimes(2);
   });
 
+  it("requires a grant for a distinct exposed single-mount physical path before enumeration", async () => {
+    const runShellCommand = vi.fn();
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async () => ({
+        policyPath: "/workspace/real",
+        pinnedPath: "/workspace/host-alias",
+        additionalPolicyPaths: ["/workspace/host-alias"],
+      }),
+    });
+    const sandbox = codexFsSandboxContext({
+      entries: ["requested", "real"].map((name) => ({
+        path: { type: "path" as const, path: uri(name) },
+        access: "read" as const,
+      })),
+    });
+    await expect(fileRpc(socket, "readDirectory", "requested", { sandbox })).rejects.toThrow(
+      "denied read access",
+    );
+    expect(runShellCommand).not.toHaveBeenCalled();
+    socket.close();
+  });
+  it("does not publish a recursive copy after disconnect during listing disposal", async () => {
+    const disposal = Promise.withResolvers<void>();
+    let signal: AbortSignal | undefined;
+    const mkdirp = vi.fn();
+    const socket = await connect({
+      mkdirp,
+      stat: async () => ({ type: "directory" as const, size: 0, mtimeMs: 0 }),
+      runShellCommand: async (params) => {
+        signal = params.signal;
+        await disposal.promise;
+        return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+      },
+    });
+    socket.send(
+      JSON.stringify({
+        id: 1,
+        method: "fs/copy",
+        params: { sourcePath: uri("reports"), destinationPath: uri("dest"), recursive: true },
+      }),
+    );
+    await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+    const closed = waitForSocketClose(socket);
+    socket.close();
+    await closed;
+    await vi.waitFor(() => expect(signal?.aborted).toBe(true));
+    disposal.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(mkdirp).not.toHaveBeenCalled();
+  });
   it("requires the exposed physical spelling rather than a nested alias", async () => {
     const socket = await connect({
       runShellCommand: async () => ({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),

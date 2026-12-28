@@ -1014,6 +1014,7 @@ export class CodexSandboxExecSession {
         throw new Error("Cannot recursively copy a directory into itself.");
       }
       const entries = await this.listDirectoryEntries(params.sourcePath, params.fsSandboxPolicy);
+      this.closeController.signal.throwIfAborted();
       if (!entries) {
         throw new Error(
           "Copy source is unavailable as a directory in the sandbox. Choose a directory, not a file or symbolic link.",
@@ -1038,6 +1039,7 @@ export class CodexSandboxExecSession {
     }
 
     if (sourceStat.type === "file" && fsBridge.copyFile) {
+      this.closeController.signal.throwIfAborted();
       await fsBridge.copyFile({
         sourcePath: params.sourcePath,
         destinationPath: params.destinationPath,
@@ -1052,6 +1054,7 @@ export class CodexSandboxExecSession {
       filePath: params.sourcePath,
       maxBytes: CODEX_SANDBOX_EXEC_SERVER_MAX_READ_FILE_BYTES,
     });
+    this.closeController.signal.throwIfAborted();
     await fsBridge.writeFile({
       filePath: params.destinationPath,
       data,

@@ -282,7 +282,7 @@ export class SandboxFsPathGuard {
             candidate,
           ) === "y"
         ) {
-          return { policyPath: candidate, pinnedPath: physical };
+          return { policyPath: candidate, pinnedPath: physical, additionalPolicyPaths: [physical] };
         }
       }
       return physical;

@@ -626,6 +626,7 @@ describe("sandbox effective filesystem mounts", () => {
         await expect(resolve()).resolves.toEqual({
           policyPath: "/workspace/real",
           pinnedPath: "/workspace/host-alias",
+          additionalPolicyPaths: ["/workspace/host-alias"],
         });
         // The replacement host symlink is not present in a retained workspace.
         mockedExecDockerRaw.mockResolvedValueOnce(dockerExecResult("/workspace/host-alias\n"));
