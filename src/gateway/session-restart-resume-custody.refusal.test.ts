@@ -278,18 +278,18 @@ it.for([
     withState(async () => {
       const read = openChat("read-only");
       const mixed = openChat("mixed");
-      // Old enough to count as settled without a notice, if it were still refused.
       const old = owedChild(read, "read-old", Date.now() - 30 * DAY_MS);
+      const fresh = owedChild(read, "read-fresh", Date.now() - DAY_MS);
       const recent = owedChild(mixed, "read-recent", Date.now() - DAY_MS);
       const unread = owedChild(mixed, "unread", Date.now() - DAY_MS);
-      for (const child of [old, recent, unread]) {
+      for (const child of [old, fresh, recent, unread]) {
         recordRequesterHandoff(child);
       }
-      for (const child of [old, recent]) {
+      for (const child of [old, fresh, recent]) {
         const runId = `announce:v1:${child.childSessionKey}:${child.runId}`;
         recordRequesterDelivery(child, { state: "consumed", runId, at: Date.now() });
       }
-      const runIds = [old.runId, recent.runId, unread.runId];
+      const runIds = [old.runId, fresh.runId, recent.runId, unread.runId];
       saveSubagentRegistryChangesToSqlite(subagentRuns, runIds);
       for (const runId of runIds) {
         subagentRuns.delete(runId);
@@ -301,7 +301,7 @@ it.for([
       const warnings = await restartRecovery();
       await restartRecovery();
 
-      for (const child of [old, recent]) {
+      for (const child of [old, fresh, recent]) {
         const settled = subagentRuns.get(child.runId);
         expect(settled?.delivery).toMatchObject({
           status: "delivered",
@@ -399,6 +399,14 @@ it("keeps a refused child pending when its notice cannot be written, without fai
   withState(async () => {
     const chat = openChat("notice-failure");
     const child = owedChild(chat, "notice-failure-child", Date.now() - DAY_MS);
+    const read = owedChild(chat, "notice-failure-read", Date.now() - DAY_MS);
+    recordRequesterHandoff(read);
+    recordRequesterDelivery(read, {
+      state: "consumed",
+      runId: `announce:v1:${read.childSessionKey}:${read.runId}`,
+      at: Date.now(),
+    });
+    saveSubagentRegistryChangesToSqlite(subagentRuns, [read.runId]);
     restore.mockRejectedValue(refusal("grant-revoked"));
     const append = vi
       .spyOn(sessionAccessor, "appendSessionTranscriptReport")
@@ -415,6 +423,7 @@ it("keeps a refused child pending when its notice cannot be written, without fai
       const warnings = await restartRecovery();
 
       expect(subagentRuns.get(child.runId)?.delivery?.status).toBe("pending");
+      expect(subagentRuns.get(read.runId)?.delivery?.status).toBe("delivered");
       expect(warnings).toContainEqual(
         expect.stringContaining("Restart completion refusal settlement failed in"),
       );
