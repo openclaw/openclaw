@@ -198,6 +198,21 @@ it("retires promise-only source work while preserving its persistence rejection"
   expect(onRemoved).toHaveBeenCalledOnce();
 });
 
+it("keeps the disk-full diagnosis without inviting a repeat queued Stop", async () => {
+  const { entry } = registeredRun();
+  entry.adapter.pendingInputCancellation = Promise.reject(
+    Object.assign(new Error("storage failed"), { code: "SQLITE_FULL" }),
+  );
+  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+    expect(errorShapeFromError("UNAVAILABLE", error)).toMatchObject({
+      message: expect.stringMatching(/disk is full.*may still run.*check.*before resending/i),
+      details: { code: "SQLITE_FULL" },
+      retryable: false,
+    });
+    return true;
+  });
+});
+
 it("warns before resending when a queued Stop rolls back with a cleanup failure", async () => {
   const { entry } = registeredRun();
   const rollback = new SqliteWorkerError("worker stopped", "unavailable");

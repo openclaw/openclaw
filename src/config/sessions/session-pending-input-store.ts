@@ -43,15 +43,16 @@ import {
 } from "./session-worker-receipt.js";
 import { captureSessionTranscriptStorageEnvironment } from "./transcript-target-binding.js";
 
-export class RetiredPendingStopError extends SqliteWorkerError {
+export class PendingStopReconciliationError extends SqliteWorkerError {
   constructor(
     cause: unknown,
+    readonly canRetryAfterVerification: boolean,
     readonly reconcile: (
       assertCurrent: () => void,
       ownsInput?: (row: SessionPendingInputRow) => boolean,
     ) => Promise<void>,
   ) {
-    super("Stopped worker did not confirm the queued cancellation", "outcome-unknown");
+    super("The database did not confirm the queued cancellation", "outcome-unknown");
     this.cause = cause;
   }
 }
@@ -470,19 +471,15 @@ export async function preparePendingInputStore(
             }
             const { admission, retained } = cancellation;
             const settlement = await retained.settled;
-            if (
-              settlement.kind !== "unknown" ||
-              !settlement.nativeStopped ||
-              admission.committed ||
-              admission.cleanupFailures.length ||
-              admission.failureSource === "protocol"
-            ) {
-              throw error;
-            }
+            const retired =
+              settlement.kind === "unknown" &&
+              settlement.nativeStopped &&
+              !admission.committed &&
+              !admission.cleanupFailures.length &&
+              admission.failureSource !== "protocol";
             if (admitted) {
               if (
                 admitted.admission !== admission ||
-                getDatabaseEngineInput("agent") ||
                 input.kind !== "finish" ||
                 input.legacyOwedOutput ||
                 committedFacts?.receipt.withdrawnInputId !== input.inputId
@@ -493,76 +490,85 @@ export async function preparePendingInputStore(
               if (!original || original.state !== "queued" || original.consumed_event_id !== null) {
                 throw error;
               }
-              let unresolved = false;
-              throw new RetiredPendingStopError(error, async (assertRecoveryCurrent, ownsInput) => {
-                assertRecoveryCurrent();
-                if (getDatabaseEngineInput("agent")) {
-                  throw error;
-                }
-                const refreshed = await readTarget.preparePendingSettlement(prepareExistingWorker);
-                const verify = () => {
+              const canRetry = Boolean(retired) && !getDatabaseEngineInput("agent");
+              let unresolved = !canRetry;
+              throw new PendingStopReconciliationError(
+                error,
+                canRetry,
+                async (assertRecoveryCurrent, ownsInput) => {
                   assertRecoveryCurrent();
-                  assertLifetimeCurrent();
-                  (refreshed ?? assertMutationOpen)();
-                };
-                const snapshot = await readInput(
-                  {
-                    kind: "source",
-                    pendingOnly: true,
-                    sessionKey: input.sessionKey,
-                    sessionId: input.sessionId,
-                    idempotencyKey: input.idempotencyKey,
-                  },
-                  verify,
-                );
-                verify();
-                const row =
-                  snapshot?.kind === "source" && snapshot.current ? snapshot.pending : undefined;
-                if (
-                  !row ||
-                  row.seq !== original.seq ||
-                  row.input_id !== input.inputId ||
-                  row.run_id !== input.runId ||
-                  row.request_hash !== input.requestHash ||
-                  row.lifecycle_generation !== input.lifecycleGeneration ||
-                  row.consumed_event_id !== null ||
-                  (row.state !== "queued" &&
-                    !(row.state === "cancelled" && row.end_cause === "user-stop"))
-                ) {
-                  throw error;
-                }
-                if (row.state === "queued") {
-                  if (unresolved || ownsInput?.(row)) {
+                  const refreshed =
+                    await readTarget.preparePendingSettlement(prepareExistingWorker);
+                  const verify = () => {
+                    assertRecoveryCurrent();
+                    assertLifetimeCurrent();
+                    (refreshed ?? assertMutationOpen)();
+                  };
+                  const snapshot = await readInput(
+                    {
+                      kind: "source",
+                      pendingOnly: true,
+                      sessionKey: input.sessionKey,
+                      sessionId: input.sessionId,
+                      idempotencyKey: input.idempotencyKey,
+                    },
+                    verify,
+                  );
+                  verify();
+                  const row =
+                    snapshot?.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+                  if (
+                    !row ||
+                    row.seq !== original.seq ||
+                    row.input_id !== input.inputId ||
+                    row.run_id !== input.runId ||
+                    row.request_hash !== input.requestHash ||
+                    row.lifecycle_generation !== input.lifecycleGeneration ||
+                    row.consumed_event_id !== null ||
+                    (row.state !== "queued" &&
+                      !(row.state === "cancelled" && row.end_cause === "user-stop"))
+                  ) {
                     throw error;
                   }
-                  const retry = await store
-                    .mutate(input, (stage, facts, current) => {
-                      assertRecoveryCurrent();
-                      current();
-                      if (
-                        facts.candidate?.seq !== original.seq ||
-                        facts.candidate.state !== "queued" ||
-                        facts.candidate.consumed_event_id !== null
-                      ) {
-                        throw error;
-                      }
-                      guard(stage, facts, current);
-                    })
-                    .catch((failure: unknown) => {
-                      unresolved =
-                        hasSqliteWorkerOutcomeUnknown(failure) &&
-                        !(failure instanceof RetiredPendingStopError);
-                      throw failure;
-                    });
-                  if (retry.withdrawnInputId !== input.inputId) {
-                    throw error;
+                  if (row.state === "queued") {
+                    if (unresolved || getDatabaseEngineInput("agent") || ownsInput?.(row)) {
+                      throw error;
+                    }
+                    const retry = await store
+                      .mutate(input, (stage, facts, current) => {
+                        assertRecoveryCurrent();
+                        current();
+                        if (
+                          facts.candidate?.seq !== original.seq ||
+                          facts.candidate.state !== "queued" ||
+                          facts.candidate.consumed_event_id !== null
+                        ) {
+                          throw error;
+                        }
+                        guard(stage, facts, current);
+                      })
+                      .catch((failure: unknown) => {
+                        unresolved =
+                          hasSqliteWorkerOutcomeUnknown(failure) &&
+                          !(
+                            failure instanceof PendingStopReconciliationError &&
+                            failure.canRetryAfterVerification
+                          );
+                        throw failure;
+                      });
+                    if (retry.withdrawnInputId !== input.inputId) {
+                      throw error;
+                    }
                   }
-                }
-                if (retiring) {
-                  revokeCustody();
-                  unregister();
-                }
-              });
+                  if (retiring) {
+                    revokeCustody();
+                    unregister();
+                  }
+                },
+              );
+            }
+            if (!retired) {
+              throw error;
             }
             throw new SqliteWorkerError(
               "Database worker stopped without saving the cancellation",

@@ -15,7 +15,7 @@ import {
 import { retireLegacyOwedOutput } from "../config/sessions/session-pending-input-legacy-output.js";
 import {
   preparePendingInputStore,
-  RetiredPendingStopError,
+  PendingStopReconciliationError,
 } from "../config/sessions/session-pending-input-store.js";
 import {
   isOwedExecOutputForRetirement,
@@ -428,7 +428,7 @@ export async function continueSessionQueuedInputs(
       : undefined;
   const reconcileStop = async (stop: Stop) => {
     const { id } = stop;
-    if (stop.error instanceof RetiredPendingStopError) {
+    if (stop.error instanceof PendingStopReconciliationError) {
       return stop.error.reconcile(assertCurrent, options.ownsInput);
     }
     const row = hasSqliteWorkerOutcomeUnknown(stop.error)

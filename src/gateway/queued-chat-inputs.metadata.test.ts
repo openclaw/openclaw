@@ -1510,6 +1510,13 @@ it.for([
       expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
+      expect(
+        owners.hasRegisteredSessionPendingInputOwner(retained.target.storePath, {
+          input_id: id,
+          session_key: fixture.scope.sessionKey,
+          session_id: fixture.scope.sessionId,
+        }),
+      ).toBe(outcome !== "committed");
     } finally {
       lifetime.abort();
       release.resolve();

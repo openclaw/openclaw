@@ -115,7 +115,10 @@ export function errorShapeFromError(
     (candidate) => candidate instanceof UnconfirmedQueuedStopError,
   );
   if (queuedStop) {
-    shape.message = queuedStop.message;
+    shape.message =
+      storageFailure === "SQLITE_FULL"
+        ? [storageMessage, queuedStop.message].join(" ")
+        : queuedStop.message;
   }
   if (outcomeUnknown || queuedStop) {
     shape.retryable = false;

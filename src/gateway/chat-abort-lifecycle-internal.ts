@@ -126,7 +126,11 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
       await entry.adapter.pendingInputCancellation;
     } catch (cause) {
       const failure = classifyGatewayStorageFailure(cause);
-      if (failure === "session_actor_reconciliation" || failure === "unavailable") {
+      if (
+        failure === "session_actor_reconciliation" ||
+        failure === "unavailable" ||
+        failure === "SQLITE_FULL"
+      ) {
         throw new UnconfirmedQueuedStopError(cause);
       }
       throw cause;
