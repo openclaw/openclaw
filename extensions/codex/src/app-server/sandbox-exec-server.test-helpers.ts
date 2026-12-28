@@ -19,6 +19,7 @@ type ProcessRead = Partial<
 export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
+  withDirectoryListing?: Backend["withDirectoryListing"];
   runShellCommand?: Backend["runShellCommand"];
   copyFile?: FsBridge["copyFile"];
   mkdirp?: FsBridge["mkdirp"];
@@ -57,6 +58,7 @@ export function createSandboxContext(overrides: {
           stdinMode: "pipe-closed",
         })),
       finalizeExec: overrides.finalizeExec,
+      withDirectoryListing: overrides.withDirectoryListing,
       runShellCommand:
         overrides.runShellCommand ??
         (async () => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 })),

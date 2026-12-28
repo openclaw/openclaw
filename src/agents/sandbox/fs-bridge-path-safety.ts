@@ -263,7 +263,7 @@ export class SandboxFsPathGuard {
       ) {
         throw Object.assign(refusal, { code: "SANDBOX_CONTAINER_ONLY" });
       }
-      throw refusal;
+      throw Object.assign(refusal, { code: "SANDBOX_OUTSIDE_ROOT" });
     }
     assertNotOpenClawIdKey(resolved.canonicalHostPath);
     // The guest path is authoritative even if a host bind has been replaced.
@@ -304,7 +304,10 @@ export class SandboxFsPathGuard {
     }
     const policyPath = paths.has(physical) ? physical : paths.values().next().value;
     if (!policyPath) {
-      throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+      throw Object.assign(
+        new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads"),
+        { code: "SANDBOX_OUTSIDE_ROOT" },
+      );
     }
     paths.delete(policyPath);
     if (paths.size) {

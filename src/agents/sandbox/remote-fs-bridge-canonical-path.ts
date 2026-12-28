@@ -234,7 +234,10 @@ export async function resolveRemoteDirectoryReadTarget(params: {
   }
   policyPath ??= verifiedBind;
   if (!policyPath) {
-    throw new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads");
+    throw Object.assign(
+      new Error("Sandbox path escapes allowed mounts; cannot authorize directory reads"),
+      { code: "SANDBOX_OUTSIDE_ROOT" },
+    );
   }
   matches.delete(policyPath);
   return {

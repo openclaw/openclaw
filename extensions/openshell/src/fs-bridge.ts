@@ -115,8 +115,11 @@ fi`,
       throw new Error(`Cannot resolve sandbox directory for reading: ${params.filePath}`);
     }
     if (!resolveOpenShellWorkspaceRoot(this.containerMounts(), canonical)) {
-      throw new Error(
-        `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
+      throw Object.assign(
+        new Error(
+          `Sandbox path escapes allowed mounts; cannot authorize directory reads: ${params.filePath}`,
+        ),
+        { code: "SANDBOX_OUTSIDE_ROOT" },
       );
     }
     return canonical;

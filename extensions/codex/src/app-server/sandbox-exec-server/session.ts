@@ -840,7 +840,26 @@ export class CodexSandboxExecSession {
   ): Promise<DirectoryEntry[] | null> {
     const list = () => this.resolveAndListDirectory(filePath, fsSandboxPolicy);
     const backend = this.execServer.backend;
-    return backend.withDirectoryListing ? backend.withDirectoryListing(list) : list();
+    if (!backend.withDirectoryListing) {
+      return list();
+    }
+    let listingError: unknown;
+    try {
+      return await backend.withDirectoryListing(async () => {
+        try {
+          return await list();
+        } catch (error) {
+          listingError = error;
+          throw error;
+        }
+      });
+    } catch (error) {
+      // Do not remap policy denials or already sanitized listing failures.
+      if (error === listingError && error !== undefined) {
+        throw error;
+      }
+      throw directoryCommandFailure(error, filePath);
+    }
   }
 
   private async resolveAndListDirectory(

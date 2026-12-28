@@ -232,9 +232,9 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
           "\0",
         ),
       );
-    await expect(bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" })).rejects.toThrow(
-      "escapes allowed mounts",
-    );
+    const refusal = bridge.resolveDirectoryReadPolicyPath!({ filePath: "docs" });
+    await expect(refusal).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
+    await expect(refusal).rejects.toThrow("escapes allowed mounts");
   });
 
   it("requires a verified root and endpoint for a bind-only policy target", async () => {

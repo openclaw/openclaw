@@ -601,7 +601,9 @@ describe("sandbox effective filesystem mounts", () => {
         await expect(resolve("/outside-sandbox/reports")).rejects.toMatchObject({
           code: "SANDBOX_OUTSIDE_ROOT",
         });
-        await expect(resolve("outside/private")).rejects.toThrow(
+        const refusal = resolve("outside/private");
+        await expect(refusal).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
+        await expect(refusal).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
         );
       });

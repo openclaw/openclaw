@@ -421,6 +421,30 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       socket.close();
     },
   );
+  it.each([true, false])(
+    "uses public guidance for listing preparation (restricted: %s)",
+    async (restricted) => {
+      const runShellCommand = vi.fn();
+      const socket = await connect({
+        runShellCommand,
+        withDirectoryListing: async () => {
+          throw registerSandboxPublicGuidance(
+            new Error("provider private.example /secret"),
+            "Retry after restoring the sandbox.",
+          );
+        },
+      });
+      const options = restricted
+        ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
+        : {};
+      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
+        code: -32603,
+        message: "Retry after restoring the sandbox.",
+      });
+      expect(runShellCommand).not.toHaveBeenCalled();
+      socket.close();
+    },
+  );
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {

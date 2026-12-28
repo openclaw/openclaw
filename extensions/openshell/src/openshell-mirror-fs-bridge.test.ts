@@ -416,7 +416,9 @@ it("reports a missing guest directory separately from mount escapes", async () =
 it("rejects a guest path matching the host workspace without disclosing it", async () => {
   const hostRoot = "/host/workspace";
   bridge = createBridge({ workspaceDir: hostRoot, agentWorkspaceDir: hostRoot });
-  await expect(resolveGuestPolicyPath("/host/workspace/private")).rejects.toThrow(
+  const refusal = resolveGuestPolicyPath("/host/workspace/private");
+  await expect(refusal).rejects.toMatchObject({ code: "SANDBOX_OUTSIDE_ROOT" });
+  await expect(refusal).rejects.toThrow(
     /^Sandbox path escapes allowed mounts; cannot authorize directory reads: subdir$/,
   );
 });
