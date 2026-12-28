@@ -452,7 +452,7 @@ With `OPENCLAW_SERVICE_REPAIR_POLICY=external`, the external owner still stops a
 
 ## `update cleanup`
 
-Remove recovery originals and old captures after you verify the upgrade. Preview while the Gateway runs:
+Remove recovery originals and old captures after verifying the upgrade. Preview while the Gateway runs:
 
 ```bash
 openclaw update cleanup --dry-run
@@ -462,10 +462,10 @@ openclaw --profile work update cleanup --dry-run --json
 Cleanup uses the selected profile and `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`, not the managed service's. Confirm the state directory it prints.
 
 <Warning>
-Cleanup permanently removes rollback originals. Doctor cannot recreate them. Keep an independent backup if you may still need to go back.
+Cleanup permanently removes rollback originals. Doctor cannot recreate them. Keep a [verified backup](#before-updating-create-a-verified-backup) if you might go back.
 </Warning>
 
-Before applying, stop the Gateway for that state directory and any database readers, including watchers that run `openclaw sessions --all-agents --json`.
+Before applying, stop the Gateway for that state directory and any database readers, including watchers running `openclaw sessions --all-agents --json`.
 
 ```bash
 openclaw update cleanup
@@ -490,7 +490,7 @@ Sizes are logical bytes, not guaranteed reclaimed space.
 
 ### Automatic cleanup
 
-Run `openclaw update cleanup` to remove recovery copies; `openclaw update` usually leaves them. Package installs on the older updater can remove unneeded copies, even from the same update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
+`openclaw update` usually leaves recovery copies for `openclaw update cleanup`. Cleanup does not list `*.sqlite.pre-<version>-…` copies; a later update removes them. Deleting them manually can cost you the way back. The older package updater can remove unneeded copies, even from the same update.
 
 Automatic removal covers only files that the updater recorded. It keeps:
 
@@ -519,7 +519,7 @@ Automatic removal covers only files that the updater recorded. It keeps:
 
 ### Explicitly retire an unmanifested original
 
-To remove a `.pre-startup-migration-*.bak` file or capture that has no matching update, name its exact path. Preview, stop the Gateway, then replace `--dry-run` with `--yes`:
+To remove a `.pre-startup-migration-*.bak` file or capture without a matching update, name its exact path. Preview, stop the Gateway, then replace `--dry-run` with `--yes`:
 
 ```bash
 openclaw update cleanup --dry-run --include-unmanifested /path/to/state/state/openclaw.sqlite.pre-startup-migration-old.bak
