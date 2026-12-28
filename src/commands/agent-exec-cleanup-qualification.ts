@@ -25,7 +25,7 @@ const eventNames = [
   "cleanup-end",
 ] as const;
 type Event = (typeof eventNames)[number];
-const codes = [
+const codes = new Set([
   "EBUSY",
   "EPERM",
   "EACCES",
@@ -35,8 +35,16 @@ const codes = [
   "SQLITE_BUSY",
   "other",
   "none",
-];
-const targets = ["root", "ordinary", "compact", "state-db", "agent-db", "other", "unknown"];
+]);
+const targets = new Set([
+  "root",
+  "ordinary",
+  "compact",
+  "state-db",
+  "agent-db",
+  "other",
+  "unknown",
+]);
 const ordinary =
   /^tmp\/plugin-captures\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/owner\.sqlite(?:-journal|-wal|-shm)?$/u;
 const compact = /^tmp\/pg\/[a-z0-9]{25}\/owner\.sqlite(?:-journal|-wal|-shm)?$/u;
@@ -76,7 +84,7 @@ export function markExecCleanup(event: Event, error?: unknown, root?: string) {
   const code =
     error === undefined
       ? "none"
-      : typeof record?.code === "string" && codes.includes(record.code)
+      : typeof record?.code === "string" && codes.has(record.code)
         ? record.code
         : "other";
   process.stderr.write(
@@ -109,9 +117,9 @@ export function observeExecCleanup(nonce: string) {
           values.length === 3 &&
           eventNames.some((name) => name === event) &&
           code &&
-          codes.includes(code) &&
+          codes.has(code) &&
           target &&
-          targets.includes(target)
+          targets.has(target)
         ) {
           if (events.length < 32) {
             events.push(fields);
