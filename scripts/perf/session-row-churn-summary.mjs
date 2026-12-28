@@ -4,12 +4,12 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
-const { values, positionals } = parseArgs({
+const { values: options, positionals } = parseArgs({
   allowPositionals: true,
   options: { help: { type: "boolean", short: "h" } },
 });
 const usage = "Usage: session-row-churn-summary.mjs <results-directory>";
-if (values.help) {
+if (options.help) {
   console.log(usage);
   process.exit(0);
 }
@@ -144,9 +144,11 @@ const numbered = runs
     assert(/^\d+$/.test(suffix), `Invalid pair number: ${pair}`);
     return { pair, number: Number(suffix) };
   });
-for (const { pair } of numbered.sort((a, b) => a.number - b.number)) {
+for (const { pair } of numbered.toSorted((a, b) => a.number - b.number)) {
   const dir = join(root, pair);
-  if (!read(join(dir, "pair.json")).valid) continue;
+  if (!read(join(dir, "pair.json")).valid) {
+    continue;
+  }
   const base = sample(join(dir, "base/output"));
   const fix = sample(join(dir, "fix/output"));
   assert.equal(
@@ -173,7 +175,9 @@ const counts = new Set([
 ]);
 for (const key of Object.keys(pairs[0]?.base ?? {})) {
   // Older pairs may have no counters, or no repeated rows from which to compute a percentage.
-  if (!pairs.every(({ delta }) => Object.hasOwn(delta, key))) continue;
+  if (!pairs.every(({ delta }) => Object.hasOwn(delta, key))) {
+    continue;
+  }
   const base = pairs.map((pair) => pair.base[key]);
   const fix = pairs.map((pair) => pair.fix[key]);
   const deltas = pairs.map((pair) => pair.delta[key]);
@@ -198,12 +202,12 @@ for (const key of Object.keys(pairs[0]?.base ?? {})) {
 }
 
 const retention = [];
-for (const run of runs.filter((name) => name.startsWith("retention")).sort()) {
+for (const run of runs.filter((name) => name.startsWith("retention")).toSorted()) {
   for (const side of ["base", "fix"]) {
     const dir = join(root, run, side, "output");
     for (const name of names(dir)
-      .filter((name) => /^wave-.*-settled-retention\.json$/.test(name))
-      .sort()) {
+      .filter((file) => /^wave-.*-settled-retention\.json$/.test(file))
+      .toSorted()) {
       const data = read(join(dir, name));
       retention.push({
         run,
