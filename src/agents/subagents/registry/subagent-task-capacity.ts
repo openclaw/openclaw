@@ -1,5 +1,8 @@
 import { execRequestMatches, type ExecRequestOwner } from "../../../infra/exec-request-context.js";
-import { isSubagentWaitBlockedBy } from "../../../process/command-queue.state.js";
+import {
+  isSubagentWaitBlockedBy,
+  onHeldSubagentSlotChange,
+} from "../../../process/command-queue.state.js";
 import type {
   CommandQueueWait,
   SubagentTaskCapacity,
@@ -203,8 +206,15 @@ export function watchSubagentTaskMailbox(
   const changes = waitChanges.get(mailbox) ?? createChangeListeners();
   waitChanges.set(mailbox, changes);
   const unsubscribe = changes.subscribe(check);
+  const stopSlots = onHeldSubagentSlotChange(instance, check);
   check();
-  return { signal: blocked.signal, [Symbol.dispose]: unsubscribe };
+  return {
+    signal: blocked.signal,
+    [Symbol.dispose]() {
+      unsubscribe();
+      stopSlots?.();
+    },
+  };
 }
 
 export function trackSubagentLaneWait(

@@ -34,6 +34,7 @@ import {
   getQueueState,
   type LaneState,
   normalizeLane,
+  notifySubagentSlotObservers,
   peekLaneQueue,
   removeLaneQueueEntry,
   type QueueEntry,
@@ -200,6 +201,12 @@ function drainSubagentTask(task: NonNullable<QueueEntry["subagentTask"]>): void 
   }
 }
 
+function notifyFullLane(state: LaneState) {
+  if (state.queue.length && state.activeTasks.size >= state.maxConcurrent) {
+    notifySubagentSlotObservers(state);
+  }
+}
+
 function drainLane(
   lane: string,
   maxStarts = Number.POSITIVE_INFINITY,
@@ -239,6 +246,11 @@ function drainLane(
       const owner = entry.subagentTaskOwner;
       if (owner) {
         getQueueState().subagentHolders.set(owner, { taskId, entry });
+      }
+      notifyFullLane(state);
+      const capacity = entry.subagentTask;
+      if (capacity && capacity.waiting.size && capacity.active === capacity.maxConcurrent) {
+        notifySubagentSlotObservers(capacity);
       }
       started += 1;
       void (async () => {
@@ -353,6 +365,9 @@ function updateLaneConcurrency(lane: string, maxConcurrent: number): LaneState[]
       }
     }
   }
+  for (const laneState of updated) {
+    notifyFullLane(laneState);
+  }
   return updated;
 }
 
@@ -436,6 +451,7 @@ export function enqueueCommandInLane<T>(
   const state = getLaneState(cleaned);
   if (opts?.maxConcurrent !== undefined) {
     state.maxConcurrent = Math.max(0, Math.floor(opts.maxConcurrent));
+    notifyFullLane(state);
   }
   return new Promise<T>((resolve, reject) => {
     const subagentTask = cleaned.startsWith(SWARM_LANE_PREFIX) ? undefined : opts?.subagentTask;

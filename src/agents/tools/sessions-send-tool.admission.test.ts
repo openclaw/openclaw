@@ -440,6 +440,11 @@ describe("sessions_send dispatch admission", () => {
       title: "ends a sender-blocked lane wait for a turn without task membership",
     },
     {
+      relation: "transition",
+      title: "stops an existing lane wait when the task fills after dispatch",
+    },
+    { relation: "fill-lane", title: "stops an existing task wait when the sender lane fills" },
+    {
       relation: "other-lane",
       title: "keeps the reply observation when a different turn holds the spawner slot",
     },
@@ -451,9 +456,11 @@ describe("sessions_send dispatch admission", () => {
   ] as const)("$title", async ({ relation }) => {
     const late = relation === "late" || relation === "late-lane";
     const sameLane = relation === "lane" || relation === "late-lane" || relation === "unbound";
+    const fillLane = relation === "fill-lane";
+    const transition = relation === "transition" || fillLane;
     const other = relation === "other-lane";
     const cap = relation === "blocked" || relation === "late" ? 1 : 2;
-    const blocked = cap === 1 || sameLane;
+    const blocked = cap === 1 || sameLane || transition;
     const { root, caller, cfg } = prepareTaskSender(cap);
     const sibling = relation === "sibling" || blocked || other;
     const parent = sibling ? root.sessionKey : requesterSessionKey;
@@ -494,6 +501,8 @@ describe("sessions_send dispatch admission", () => {
     const maintenance = createDeferredCore(),
       waiting = createDeferredCore();
     let stopped = false;
+    const releaseLane = createDeferredCore();
+    let occupying: Promise<unknown> | undefined, additional: Promise<unknown> | undefined;
     const starts: string[] = [];
     let response: Promise<string> | undefined;
     let queued = false;
@@ -506,6 +515,18 @@ describe("sessions_send dispatch admission", () => {
         return { runId, status: "accepted" };
       }
       if (request.method === "agent.wait") {
+        if (transition) {
+          expect(request.signal?.aborted).toBe(false);
+          additional = enqueueCommandInLane(
+            fillLane ? sender.lane : "subagent:another",
+            () => release.promise,
+            fillLane ? undefined : { subagentTask: sender.capacity },
+          );
+          releaseLane.resolve();
+          await occupying;
+          expect(sender.capacity.active).toBe(fillLane ? 1 : 2);
+          stopped = request.signal?.aborted === true;
+        }
         if (late) {
           maintenance.resolve();
           await waiting.promise;
@@ -530,8 +551,17 @@ describe("sessions_send dispatch admission", () => {
         execute(tool, "pinned", { mode: undefined, timeoutSeconds: 4 }),
       );
     if (sibling) {
+      const sponsor = fillLane
+        ? {
+            ...root,
+            operationalRunInstance:
+              createTestPreparedRunAdmission("separate").operationalRunInstance,
+          }
+        : root;
       using incumbent =
-        relation === "unbound" ? undefined : prepareSubagentTaskLaunch(cap, root.sessionKey, root);
+        relation === "unbound"
+          ? undefined
+          : prepareSubagentTaskLaunch(fillLane ? 1 : cap, root.sessionKey, sponsor);
       incumbent?.bind("earlier-run", targetSessionKey, target.sessionId);
       let earlier: Promise<unknown> | undefined;
       const unlisten = onSessionLifecycleEvent((event) => {
@@ -539,17 +569,36 @@ describe("sessions_send dispatch admission", () => {
           queued = true;
         }
       });
-      const occupying = other
-        ? enqueueCommandInLane(sender.lane, () => release.promise, { maxConcurrent: 1 })
-        : undefined;
+      const preparedRunAdmission = createTestPreparedRunAdmission("earlier-run");
+      const targetLane =
+        sameLane || other || fillLane ? sender.lane : transition ? "subagent:contended" : "main";
+      if (fillLane) {
+        const targetTask = resolveSubagentTaskExecution(
+          preparedRunAdmission.operationalRunInstance,
+          targetSessionKey,
+          target.sessionId,
+        );
+        if (!targetTask) {
+          throw new Error("missing incumbent task");
+        }
+        occupying = enqueueCommandInLane("subagent:contended", () => releaseLane.promise, {
+          subagentTask: targetTask.capacity,
+        });
+      } else if (other || transition) {
+        occupying = enqueueCommandInLane(
+          targetLane,
+          () => (transition ? releaseLane.promise : release.promise),
+          { maxConcurrent: 1 },
+        );
+      }
       const ticket = {
         subagentTask: sender.capacity,
         subagentTaskOwner: caller.operationalRunInstance,
-        maxConcurrent: 1,
+        maxConcurrent: fillLane ? 2 : 1,
       };
       try {
         const result = await enqueueCommandInLane(
-          sameLane ? sender.lane : "subagent:test-sender",
+          sameLane || fillLane ? sender.lane : "subagent:test-sender",
           async () => {
             earlier = withSessionTurn(target, async (replyOperation) => {
               if (late) {
@@ -564,14 +613,14 @@ describe("sessions_send dispatch admission", () => {
                   sessionPersistence: "detached",
                   replyOperation,
                   runId: "earlier-run",
-                  preparedRunAdmission: createTestPreparedRunAdmission("earlier-run"),
+                  preparedRunAdmission,
                   sessionFile: target.sessionId,
                   workspaceDir: ".",
                   prompt: "previous",
                   timeoutMs: 15000,
                   config: cfg,
                 },
-                { globalLane: sameLane || other ? sender.lane : "main", configureRuntime: false },
+                { globalLane: targetLane, configureRuntime: false },
               );
               return controller.enqueueGlobal(
                 async () => {
@@ -617,17 +666,18 @@ describe("sessions_send dispatch admission", () => {
           { idempotencyKey: runId, expectedExistingSessionId: target.sessionId },
         ]);
         expect(requestParams(callGateway, "agent.wait")).toMatchObject(
-          blocked && !late ? [] : [{ runId }],
+          blocked && !late && !transition ? [] : [{ runId }],
         );
-        expect(stopped).toBe(late);
-        await Promise.all([earlier, response]);
+        expect(stopped).toBe(late || transition);
+        await Promise.all([earlier, response, additional]);
         expect(starts).toEqual(["earlier", "new"]);
         expect(sender.capacity).toMatchObject({ active: 0, waiting: new Map() });
       } finally {
         maintenance.resolve();
         release.resolve();
         unlisten();
-        await Promise.allSettled([earlier, response, occupying]);
+        releaseLane.resolve();
+        await Promise.allSettled([earlier, response, occupying, additional]);
       }
     } else {
       const result = await send();

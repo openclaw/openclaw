@@ -1,5 +1,10 @@
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
-import type { CommandQueueAdmissionOptions, CommandQueueWait } from "./command-queue.types.js";
+import { notifyListeners } from "../shared/listeners.js";
+import type {
+  CommandQueueAdmissionOptions,
+  CommandQueueWait,
+  SubagentTaskCapacity,
+} from "./command-queue.types.js";
 import { CommandLane, SUBAGENT_LANE_PREFIX, SWARM_LANE_PREFIX } from "./lanes.js";
 
 export function getDefaultLaneConcurrency(lane: string): number {
@@ -195,6 +200,7 @@ const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),
   subagentHolders: new WeakMap<object, { taskId: number; entry: QueueEntry }>(),
+  slotChanges: new WeakMap<LaneState | SubagentTaskCapacity, Set<() => void>>(),
   nextTaskId: 1,
   nextQueueSequence: 1,
   laneGroups: new Map<string, LaneGroupState>(),
@@ -203,6 +209,32 @@ const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
 
 export function getQueueState() {
   return queueState;
+}
+
+export function onHeldSubagentSlotChange(owner: object, listener: () => void) {
+  const entry = queueState.subagentHolders.get(owner)?.entry;
+  const lane = entry && queueState.lanes.get(entry.lane);
+  if (!entry?.subagentTask || !lane) {
+    return undefined;
+  }
+  const resources = [lane, entry.subagentTask];
+  for (const resource of resources) {
+    const listeners = queueState.slotChanges.get(resource) ?? new Set<() => void>();
+    listeners.add(listener);
+    queueState.slotChanges.set(resource, listeners);
+  }
+  return () => {
+    for (const resource of resources) {
+      queueState.slotChanges.get(resource)?.delete(listener);
+    }
+  };
+}
+
+export function notifySubagentSlotObservers(resource: LaneState | SubagentTaskCapacity) {
+  const listeners = queueState.slotChanges.get(resource);
+  if (listeners?.size) {
+    notifyListeners(listeners, undefined);
+  }
 }
 
 export function isSubagentWaitBlockedBy(
