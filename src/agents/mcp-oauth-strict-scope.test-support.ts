@@ -28,12 +28,16 @@ export async function startScopedMcpServer() {
     rotatesOnlyForOfflineAccess?: boolean;
     expiresIn: number;
     rejectsBearers?: boolean;
+    unauthorizedError: string;
     unauthorizedScope?: string;
+    writeStatus: number;
     writeChallenge: string;
     duringCall?: () => void;
     readFailure?: "error result" | "rejection";
   } = {
     expiresIn: 3600,
+    unauthorizedError: "invalid_token",
+    writeStatus: 403,
     writeChallenge: 'error="insufficient_scope", scope="docs.write"',
   };
   const refuse = (response: ServerResponse, status: number, challenge: string) =>
@@ -114,7 +118,11 @@ export async function startScopedMcpServer() {
     const permissions = control.rejectsBearers ? undefined : accessScopes.get(bearer);
     if (permissions === undefined) {
       const scope = control.unauthorizedScope;
-      return refuse(response, 401, `error="invalid_token"${scope ? `, scope="${scope}"` : ""}`);
+      return refuse(
+        response,
+        401,
+        `error="${control.unauthorizedError}"${scope ? `, scope="${scope}"` : ""}`,
+      );
     }
     if (message.id === undefined) {
       return response.writeHead(202).end();
@@ -149,7 +157,7 @@ export async function startScopedMcpServer() {
       }
       return message.params?.name === "write_page" &&
         !scopeNames(permissions).includes("docs.write")
-        ? refuse(response, 403, control.writeChallenge)
+        ? refuse(response, control.writeStatus, control.writeChallenge)
         : reply({ content: [{ type: "text", text: "page text" }] });
     }
     return respondJson(response, {

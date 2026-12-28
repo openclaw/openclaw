@@ -170,31 +170,62 @@ it.each([
   ]);
 });
 
-it("refuses a wider scope challenge while reads keep working across sessions and restarts", async () => {
-  fixture.control.codeScope = "docs.read";
-  await signIn(READ_ONLY);
-  const saved = await readStore();
-  await using session = openSession(READ_ONLY);
-  const refusal =
-    /MCP server "docs" asked for OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/;
-  await expect(session.call("read_page")).resolves.toMatchObject({
-    content: [{ text: "page text" }],
-  });
-  for (let attempt = 0; attempt < 4; attempt++) {
-    await expect(session.call("write_page")).rejects.toThrow(refusal);
-  }
-  await expect(session.call("read_page")).resolves.toMatchObject({
-    content: [{ text: "page text" }],
-  });
-  expect(await readStore()).toEqual(saved);
+it.each([403, 401])(
+  "refuses a wider scope named by a %i while reads keep working across sessions and restarts",
+  async (writeStatus) => {
+    Object.assign(fixture.control, { codeScope: "docs.read", writeStatus });
+    await signIn(READ_ONLY);
+    const saved = await readStore();
+    await using session = openSession(READ_ONLY);
+    const refusal =
+      /MCP server "docs" asked for OAuth scope "docs\.write", which `oauth\.strictScope` does not allow/;
+    await expect(session.call("read_page")).resolves.toMatchObject({
+      content: [{ text: "page text" }],
+    });
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await expect(session.call("write_page")).rejects.toThrow(refusal);
+    }
+    await expect(session.call("read_page")).resolves.toMatchObject({
+      content: [{ text: "page text" }],
+    });
+    expect(await readStore()).toEqual(saved);
+    expect(fixture.refreshRequests).toEqual([]);
 
-  await closeOpenClawStateDatabaseAsync();
-  closeOpenClawStateDatabaseForTest();
-  await using restarted = openSession(READ_ONLY);
-  await expect(restarted.call("read_page")).resolves.toMatchObject({
-    content: [{ text: "page text" }],
+    await closeOpenClawStateDatabaseAsync();
+    closeOpenClawStateDatabaseForTest();
+    await using restarted = openSession(READ_ONLY);
+    await expect(restarted.call("read_page")).resolves.toMatchObject({
+      content: [{ text: "page text" }],
+    });
+    expect(await statusOf(READ_ONLY)).toBe("authorized");
+  },
+);
+
+it("treats a 401 scope refusal as a rejected token without strictScope", async () => {
+  seedGrant("docs.read");
+  Object.assign(fixture.control, { writeStatus: 401, refreshScope: "docs.read" });
+  await using session = openSession({ scope: "docs.read" });
+  await expect(session.call("write_page")).rejects.toThrow();
+  expect(fixture.refreshRequests).toHaveLength(1);
+  expect(await statusOf({ scope: "docs.read" })).toBe("requires-authorization");
+});
+
+it("asks for a sign-in when a 401 names a scope before any token was sent", async () => {
+  Object.assign(fixture.control, {
+    unauthorizedError: "insufficient_scope",
+    unauthorizedScope: "docs.write",
   });
-  expect(await statusOf(READ_ONLY)).toBe("authorized");
+  seedMcpOAuthStoreForTest(operator().storeKey, {});
+  const fetchFn = withMcpOAuthBearer({
+    fetchFn: fetch,
+    authFetchFn: fetch,
+    identity: operator(),
+    config: READ_ONLY,
+  });
+  await expect(
+    fetchFn(fixture.url, { method: "POST", body: JSON.stringify({ method: "tools/list" }) }),
+  ).rejects.toThrow("requires OAuth authorization");
+  expect(fixture.bearers).toEqual([""]);
 });
 
 it("does not ask for a sign-in that would grant the same scopes again", async () => {
@@ -206,18 +237,22 @@ it("does not ask for a sign-in that would grant the same scopes again", async ()
   expect(await statusOf(READ_ONLY)).toBe("authorized");
 });
 
-it("offers a new sign-in when a narrower grant lacks an allowed scope", async () => {
-  const oauth = { scope: "docs.read docs.write", strictScope: true };
-  fixture.control.codeScope = "docs.read";
-  await signIn(oauth);
-  expect(await statusOf(oauth)).toBe("authorized");
-  await using session = openSession(oauth);
-  await expect(session.call("write_page")).rejects.toThrow(
-    "requires additional OAuth authorization",
-  );
-  expect(await statusOf(oauth)).toBe("requires-authorization");
-  expect((await startSignIn(oauth)).get("scope")).toBe("docs.read docs.write");
-});
+it.each([403, 401])(
+  "offers a new sign-in when a %i names an allowed scope that the grant lacks",
+  async (writeStatus) => {
+    const oauth = { scope: "docs.read docs.write", strictScope: true };
+    Object.assign(fixture.control, { codeScope: "docs.read", writeStatus });
+    await signIn(oauth);
+    expect(await statusOf(oauth)).toBe("authorized");
+    await using session = openSession(oauth);
+    await expect(session.call("write_page")).rejects.toThrow(
+      "requires additional OAuth authorization",
+    );
+    expect(fixture.refreshRequests).toEqual([]);
+    expect(await statusOf(oauth)).toBe("requires-authorization");
+    expect((await startSignIn(oauth)).get("scope")).toBe("docs.read docs.write");
+  },
+);
 
 it("does not count a missing offline_access as a reason to sign in again", async () => {
   const oauth = { scope: "docs.read offline_access", strictScope: true };
@@ -256,6 +291,15 @@ it.each([
     stored: undefined,
   },
   {
+    name: "keeps the sign-in when the refusal is a second 401",
+    oauth: READ_ONLY,
+    unauthorizedScope: "docs.read",
+    writeStatus: 401,
+    error: /signing in again would not/i,
+    status: "authorized",
+    stored: undefined,
+  },
+  {
     name: "remembers the first response's scope without strictScope",
     oauth: { scope: "docs.read docs.write" },
     unauthorizedScope: "docs.read",
@@ -264,13 +308,14 @@ it.each([
     stored: "docs.read",
   },
 ])(
-  "after a 401 and a 403 without a scope: $name",
-  async ({ oauth, unauthorizedScope, error, status, stored }) => {
+  "after a 401 and a scope refusal that names no scope: $name",
+  async ({ oauth, unauthorizedScope, writeStatus = 403, error, status, stored }) => {
     seedGrant("docs.read");
     fixture.revoke("fixture-saved");
     Object.assign(fixture.control, {
       unauthorizedScope,
       refreshScope: "docs.read",
+      writeStatus,
       writeChallenge: 'error="insufficient_scope"',
     });
     const fetchFn = withMcpOAuthBearer({
