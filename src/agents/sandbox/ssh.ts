@@ -172,7 +172,16 @@ function commandSession(session: SshSandboxSession): RemoteShellSandboxSession {
   });
 }
 
-function classifySshFailure(stderr: Buffer): SandboxBackendCommandResult["sshFailure"] {
+type SshDiagnosis = {
+  /** SSH transport diagnosis, when available. Do not infer it from a guest exit code. */
+  sshConnectionReason?: "dns" | "refused" | "timeout" | "routing";
+  sshFailure?:
+    | "SANDBOX_SSH_IDENTITY"
+    | "SANDBOX_SSH_AUTH"
+    | "SANDBOX_SSH_HOST_KEY"
+    | "SANDBOX_SSH_CONNECTION";
+};
+function classifySshFailure(stderr: Buffer): SshDiagnosis["sshFailure"] {
   const diagnostic = stderr.toString("utf8");
   if (
     /host key verification failed|remote host identification has changed|no .*host key is known/i.test(
@@ -194,7 +203,7 @@ function classifySshFailure(stderr: Buffer): SandboxBackendCommandResult["sshFai
   return sshConnectionReason(stderr) ? "SANDBOX_SSH_CONNECTION" : undefined;
 }
 
-function sshConnectionReason(stderr: Buffer): SandboxBackendCommandResult["sshConnectionReason"] {
+function sshConnectionReason(stderr: Buffer): SshDiagnosis["sshConnectionReason"] {
   const diagnostic = stderr.toString("utf8");
   if (/^ssh: could not resolve hostname /im.test(diagnostic)) {
     return "dns";
@@ -261,7 +270,7 @@ function sshFailureGuidance(code: unknown, reason: unknown): string | undefined 
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
 ): Promise<SandboxBackendCommandResult> {
-  if (!params.diagnoseTransport) {
+  if (!("diagnoseTransport" in params && params.diagnoseTransport)) {
     return commandSession(params.session).runCommand(params);
   }
   const result = await commandSession(params.session)

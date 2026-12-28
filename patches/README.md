@@ -89,14 +89,17 @@ direct inputs and file chooser triggers.
 
 Track [the upstream clipboard fix](https://github.com/novnc/noVNC/pull/2090). Remove the patch, its registration, and the exact-version guard exception when an unpatched release passes the Desktop panel and document browser suites (`test/vitest/vitest.ui-e2e.config.ts`) and the live view-only selection/type stress check. In `ui/src/e2e/desktop-document-mode.e2e.test.ts`, the real noVNC parser must render a new frame after both coalesced and fragmented clipboard messages without reconnecting. Only supported text in control mode should offer a copy action.
 
-`matrix-js-sdk@44.0.0` has an approved temporary patch for saved-sync verification replay. Classic sync propagates its existing cache provenance through ordinary client events, and the crypto listener ignores restored events. This preserves room history, sync cursors, ordinary event listeners, fresh verification events, and to-device processing while preventing cached verification requests from restarting after a clean client shutdown. Version 44.0.0 still routes restored events into crypto, so the patch remains necessary.
+`matrix-js-sdk@45.4.0` has two temporary verification fixes. Classic sync passes
+the cache flag through client events so restoring room history does not
+[reopen completed verifications](https://github.com/matrix-org/matrix-js-sdk/issues/5769).
+The patch preserves sync cursors and fresh verification events. It also logs
+late in-room verification failures after shutdown.
 
-The same patch lets CLI commands exit with pending request timers and catches
-late in-room verification failures after shutdown. Matrix
-[fixed the timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697).
-That change covers only the first of these two cases.
+Matrix [fixed HTTP request timers upstream](https://github.com/matrix-org/matrix-js-sdk/pull/5697)
+in 45.3.0. The CLI exit check now exercises the published timer code.
 
-The published integrity is `sha512-5wjcYMIX1aqhJC9hSUGjfSW+7SWEaLC8NUaek0xH5KGXqAO11M4Z5Mk7Voodsk+16Jm9PYB8/wMtyqIKFm0VAQ==`; the patch SHA-256 is `823022214a1466879aba6c60460809768e76f747411fd95c8a99d56096100f48`.
+The published integrity is `sha512-gwOHtDC8jMfxj/aHxYXwMhEO8mY7gDsOYrQwf+z7872W6/rMwgHgvsNygA+oFqTkhrKe/8aJWJ49hshScht59w==`. The patch SHA-256 is
+`7b30810df74019ad08e43c914ce3afb8bb721a1a0854194e6b80e9d1e4d6bcaa`.
 
 Remove the Matrix patch, its registration and its exact-version guard only when
 the same unpatched release passes all three checks.
@@ -253,8 +256,8 @@ dependency files manually. A clean `pnpm install --frozen-lockfile` must apply
 the recorded patch hash to the published integrity and reproduce every patched
 target hash above.
 
-`baileys@7.0.0-rc14` contains four independent repairs. Remove the patch and its
-registration only after all four work in the same release on supported runtimes.
+`baileys@7.0.1` still needs three media repairs. Remove the patch and its
+registration when one release passes all three checks on supported runtimes.
 
 The adapter for `audio-decode@3.12.0` must
 read the first decoded channel from `channelData[0]` and require the matching
@@ -264,7 +267,7 @@ omits voice-note waveforms. The existing Baileys owner retains waveform
 normalization, media preparation, and best-effort decoding errors.
 
 The patch SHA-256 is
-`4155c0202f3493d1653bef22f12740032f232636dbc79d74e200a442821c4069`.
+`76e91bca0dbf0f33758976821a437bd3b70f212f1ff6c7a367585d4493fadbbd`.
 The regression in `extensions/whatsapp/src/baileys-audio.test.ts` prepares a
 real Baileys voice-note payload from deterministic PCM and checks its complete
 64-byte waveform. Isolated dependency proof also covered Buffer, file, and
@@ -276,7 +279,8 @@ passes the same voice-note regression.
 
 The [Bun upload change](https://github.com/WhiskeySockets/Baileys/pull/3256)
 selects the existing Node HTTP uploader to preserve proxy agents and replayable
-redirect bodies. Also check diagnostics for upload errors without a stack.
+redirect bodies. [Baileys 7.3.1](https://github.com/WhiskeySockets/Baileys/blob/0a8550e56691ac99b1ca35d4f06cf5bd87c38132/packages/baileys/src/Utils/messages-media.ts#L1410)
+still omits the error message from upload warnings when the stack is missing.
 Retire the upload repair when unpatched Baileys passes
 `extensions/whatsapp/src/session.media-upload.test.ts` on Node and supported Bun.
 
@@ -285,8 +289,8 @@ stream. A truncated body must fail the download and leave the Gateway running.
 Retire it when the unpatched release passes the cut-short body case in
 `extensions/whatsapp/src/inbound/message-enrichment.test.ts`.
 
-The [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
-ships in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
+Baileys now supplies the [status handler](https://github.com/WhiskeySockets/Baileys/pull/2958)
+in [7.0.1](https://github.com/WhiskeySockets/Baileys/blob/v7.0.1/src/Socket/messages-recv.ts#L2014).
 Run `extensions/whatsapp/src/baileys-status.test.ts` to check that a receiving
 socket acknowledges an empty status and delivers the next message, both live
 and after reconnecting. The directory-only check in
@@ -367,8 +371,13 @@ replacing process-wide console functions. The published JavaScript, declarations
 and source maps were regenerated from the upstream v1.3.12 TypeScript source.
 
 Track the [proposal for a separate Ciao entry point and per-responder logging](https://github.com/homebridge/ciao/issues/87).
-Remove the patch and its registration when an upstream release supports both
-and passes `extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
+[Ciao 1.4.1](https://github.com/homebridge/ciao/releases/tag/v1.4.1) enforces the
+255-byte TXT entry limit when creating a service. Version 1.3.12 checks it
+when encoding the probe. Test entries at and above the limit on upgrades.
+
+Remove the patch and its registration when an upstream release provides both
+the native entry point and per-responder logging and passes
+`extensions/bonjour/src/ciao-runtime.test.ts` and `advertiser.test.ts`
 without the patch. The root and Bonjour packages bundle the patched dependency
 so npm installs and installed plugin artifacts retain the same entry and logger
 behavior as source installs.

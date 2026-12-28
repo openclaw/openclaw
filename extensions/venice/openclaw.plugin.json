@@ -12,6 +12,7 @@
   "providerNames": {
     "venice": "Venice"
   },
+  "providerUsageProfileTypes": { "venice": ["api_key"] },
   "contracts": {
     "usageProviders": ["venice"]
   },

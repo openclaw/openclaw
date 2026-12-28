@@ -60,7 +60,7 @@ it.skipIf(process.platform === "win32").each([
     });
     const session = await createSession({ command });
     const result = await runSshSandboxCommand({
-      diagnoseTransport: true,
+      ...managedProbe,
       session,
       remoteCommand: "true",
       allowFailure: true,
@@ -68,7 +68,7 @@ it.skipIf(process.platform === "win32").each([
     expect(result).toMatchObject({ code: 255, sshFailure });
     expect(result.stderr.toString()).toBe(stderr);
     const bootstrap = runSshSandboxCommand({
-      diagnoseTransport: true,
+      ...managedProbe,
       session,
       remoteCommand: "true",
     });
@@ -121,7 +121,7 @@ it.each([
   const stderr = "ssh: connect to host private.example port 22: " + reason;
   useFailingSshCommand(stderr);
   const session = await createSession({});
-  const params = { diagnoseTransport: true, session, remoteCommand: "true" };
+  const params = { ...managedProbe, session, remoteCommand: "true" };
   await expect(runSshSandboxCommand(params)).rejects.toMatchObject({
     message,
     code: 255,
@@ -177,7 +177,7 @@ it("tags a missing SSH client only on managed probes", async () => {
   const session = await createSession({ command: "nonexistent-openclaw-ssh-probe-1342" });
   const params = { session, remoteCommand: "true", allowFailure: true };
   await expect(runSshSandboxCommand(params)).rejects.not.toHaveProperty("sshFailure");
-  await expect(runSshSandboxCommand({ ...params, diagnoseTransport: true })).rejects.toMatchObject({
+  await expect(runSshSandboxCommand({ ...params, ...managedProbe })).rejects.toMatchObject({
     code: "ENOENT",
     sshFailure: "SANDBOX_SSH_LAUNCH",
   });
@@ -404,3 +404,5 @@ describe("sandbox ssh helpers", () => {
     });
   });
 });
+
+const managedProbe = { diagnoseTransport: true } as const;

@@ -304,7 +304,7 @@ describe("ssh sandbox backend", () => {
     await expect(
       sshSandboxBackendManager.describeRuntime({ entry: runtimeEntry(), config: createConfig() }),
     ).rejects.toBe(failure);
-    expect(commandAt()).not.toMatchObject({ diagnoseTransport: true });
+    expect(commandAt()).not.toMatchObject({ ...managedProbe });
   });
   it("rejects a cold agent owner before opening an SSH management session", async () => {
     markCold("worker", "agents.defaults.sandbox.ssh.identityData", "MISSING_SSH_IDENTITY");
@@ -490,7 +490,7 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
     expectUpload(0, "/tmp/workspace", "/workspace");
     expectUpload(1, "/tmp/agent", "/agent");
-    expectUpload(2, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills");
+    expectUpload(2, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
 
     await finalize(backend, execSpec);
     expect(sshMocks.createSshSandboxSessionFromSettings).toHaveBeenCalledTimes(2);
@@ -556,11 +556,11 @@ describe("ssh sandbox backend", () => {
       backend.runShellCommand({ script: "ssh nested", allowFailure: true }),
     ).resolves.toEqual(raw);
     expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).not.toMatchObject({
-      diagnoseTransport: true,
+      ...managedProbe,
     });
-    await backend.runShellCommand({ script: "pwd", diagnoseTransport: true });
+    await backend.runShellCommand({ script: "pwd", ...managedProbe });
     expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).toMatchObject({
-      diagnoseTransport: true,
+      ...managedProbe,
     });
   });
   it("adopts a preprovisioned workdir without clearing or uploading placement files", async () => {
@@ -581,7 +581,7 @@ describe("ssh sandbox backend", () => {
     expect(sshMocks.runSshSandboxCommand).not.toHaveBeenCalled();
     await backend.runShellCommand({ script: "pwd" });
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
-    expect(String(commandAt().remoteCommand)).not.toContain("openclaw-sandbox-clear");
+    expect(String(commandAt().remoteCommand)).not.toContain("openclaw-sandbox-skills-publish");
 
     await finalize(backend, execSpec);
   });
@@ -632,7 +632,11 @@ describe("ssh sandbox backend", () => {
       "skills upload params",
     );
     expect(skillsUploadParams.localDir).toBe(skillsWorkspaceDir);
-    expect(skillsUploadParams.remoteDir).toBe(runtimePaths.remoteSkillsWorkspaceDir);
+    expect(
+      String(skillsUploadParams.remoteDir).startsWith(
+        `${runtimePaths.remoteSkillsWorkspaceDir}/.staging/upload-`,
+      ),
+    ).toBe(true);
     expect(requirePreparedSshInvocation().stdin).toContain(skillsWorkdir);
     await finalize(backend, execSpec);
   });
@@ -670,7 +674,7 @@ describe("ssh sandbox backend", () => {
     });
 
     expect(sshMocks.uploadDirectoryToSshTarget).toHaveBeenCalledTimes(3);
-    expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills");
+    expectUpload(0, skillsWorkspaceDir, "/workspace/.openclaw/sandbox-skills/.staging/upload-");
     await finalize(backend, firstExec);
     await finalize(backend, secondExec);
   });
@@ -684,7 +688,7 @@ describe("ssh sandbox backend", () => {
 
     expect(sshMocks.uploadDirectoryToSshTarget).not.toHaveBeenCalled();
     const commandParams = commandAt(1);
-    expect(commandParams.remoteCommand).toContain("openclaw-sandbox-clear");
+    expect(commandParams.remoteCommand).toContain("openclaw-sandbox-skills-publish");
     expect(commandParams.remoteCommand).toContain("/workspace/.openclaw/sandbox-skills");
     await finalize(backend, execSpec);
   });
@@ -723,3 +727,5 @@ describe("ssh sandbox backend", () => {
     });
   });
 });
+
+const managedProbe = { diagnoseTransport: true } as const;

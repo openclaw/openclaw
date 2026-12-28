@@ -4,6 +4,8 @@ import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
+import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
+import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import { mutateSkillLibrary, saveSkillLibrary } from "../../skills/library/service.js";
 import * as discovery from "../../skills/runtime/refresh.js";
 import { writeSkill } from "../../skills/test-support/e2e-test-helpers.js";
@@ -311,4 +313,164 @@ test("project previews keep the registry's file host", async () => {
     expect(await names(registered.id)).toEqual(["node_only", "registered_skill"]);
     expect(node.executionRoots).not.toContain(project);
   });
+});
+
+async function listNamedMapBundle(
+  root: string,
+  commands: Record<string, { source: string; description?: string }>,
+  files: Record<string, string>,
+  main: Record<string, unknown> = {},
+) {
+  const bundle = path.join(root, "bundle");
+  await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+  await fs.writeFile(
+    path.join(bundle, ".claude-plugin", "plugin.json"),
+    JSON.stringify({ name: "review-bundle", commands }),
+  );
+  for (const [file, content] of Object.entries(files)) {
+    await fs.mkdir(path.dirname(path.join(bundle, file)), { recursive: true });
+    await fs.writeFile(path.join(bundle, file), content);
+  }
+  const cfg = agentConfig(path.join(root, "workspace"), main);
+  cfg.plugins = {
+    allow: ["review-bundle"],
+    load: { paths: [bundle] },
+    entries: { "review-bundle": { enabled: true } },
+  };
+  return listCommands(cfg, {});
+}
+
+const namedMapCommands = {
+  triage: { source: "./actions/triage.md", description: "Triage an issue" },
+  classify: { source: "./actions/triage.md" },
+  "check-in": { source: "./commands/report.md" },
+};
+const namedMapFiles = {
+  "actions/triage.md": "Triage $ARGUMENTS",
+  "commands/report.md": "---\ndescription: Report status\n---\nReport status.",
+  "commands/unlisted.md": "Not in the map.",
+};
+
+test("claude bundle named command maps add each key and keep existing commands", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const result = await listNamedMapBundle(root, namedMapCommands, namedMapFiles);
+      expect(skillCommands(result)).toEqual([
+        { name: "check_in", description: "Report status" },
+        { name: "classify", description: "Triage $ARGUMENTS" },
+        { name: "report", description: "Report status" },
+        { name: "triage", description: "Triage an issue" },
+        { name: "unlisted", description: "Not in the map." },
+      ]);
+      const commands = (result.payload as CommandsListResult).commands;
+      expect(commands.find((command) => command.name === "triage")).toMatchObject({
+        skillModelVisible: false,
+        skillReferenceable: false,
+      });
+    }),
+  );
+});
+
+test("claude bundle named command maps keep agent allowlists bound to existing commands", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const result = await listNamedMapBundle(root, namedMapCommands, namedMapFiles, {
+        skills: ["report"],
+      });
+      expect(skillCommands(result)).toEqual([{ name: "report", description: "Report status" }]);
+    }),
+  );
+});
+
+test("claude bundle named command maps load without a default commands folder", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const result = await listNamedMapBundle(
+        root,
+        { triage: { source: "./actions/triage.md" } },
+        { "actions/triage.md": "Triage $ARGUMENTS" },
+      );
+      expect(skillCommands(result)).toEqual([{ name: "triage", description: "Triage $ARGUMENTS" }]);
+    }),
+  );
+});
+
+test("claude bundle named command maps leave other bundles' shortcuts in place", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const bundles = {
+        "alias-bundle": {
+          manifest: { name: "alias-bundle", commands: { "qa-report": { source: "./qa.md" } } },
+          files: { "qa.md": "Alias prompt." },
+        },
+        "legacy-bundle": {
+          manifest: { name: "legacy-bundle" },
+          files: { "commands/qa_report.md": "Legacy prompt." },
+        },
+      };
+      for (const [id, bundle] of Object.entries(bundles)) {
+        const dir = path.join(root, id);
+        await fs.mkdir(path.join(dir, ".claude-plugin"), { recursive: true });
+        await fs.writeFile(
+          path.join(dir, ".claude-plugin", "plugin.json"),
+          JSON.stringify(bundle.manifest),
+        );
+        for (const [file, content] of Object.entries(bundle.files)) {
+          await fs.mkdir(path.dirname(path.join(dir, file)), { recursive: true });
+          await fs.writeFile(path.join(dir, file), content);
+        }
+      }
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: Object.keys(bundles),
+        load: { paths: Object.keys(bundles).map((id) => path.join(root, id)) },
+        entries: { "alias-bundle": { enabled: true }, "legacy-bundle": { enabled: true } },
+      };
+      const specs = await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] });
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill qa-report weekly",
+          skillCommands: specs,
+        })?.command.promptTemplate,
+      ).toBe("Legacy prompt.");
+      expect(
+        resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill qa_report_2 weekly",
+          skillCommands: specs,
+        })?.command.promptTemplate,
+      ).toBe("Alias prompt.");
+      const commands = skillCommands(await listCommands(cfg, {}));
+      expect(commands).toHaveLength(2);
+      expect(commands).toEqual(
+        expect.arrayContaining([
+          { name: "qa_report", description: "Legacy prompt." },
+          { name: "qa_report_2", description: "Alias prompt." },
+        ]),
+      );
+    }),
+  );
+});
+
+test("claude bundle command directories that overlap list each file once", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "commands", "team"), { recursive: true });
+      await fs.writeFile(
+        path.join(bundle, ".claude-plugin", "plugin.json"),
+        JSON.stringify({ name: "review-bundle", commands: "./commands/team" }),
+      );
+      await fs.writeFile(path.join(bundle, "commands", "team", "roundup.md"), "Round up.");
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: ["review-bundle"],
+        load: { paths: [bundle] },
+        entries: { "review-bundle": { enabled: true } },
+      };
+      expect(skillCommands(await listCommands(cfg, {}))).toEqual([
+        { name: "team_roundup", description: "Round up." },
+      ]);
+    }),
+  );
 });

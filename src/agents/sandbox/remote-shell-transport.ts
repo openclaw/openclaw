@@ -27,8 +27,6 @@ export type RemoteShellCommandSpec = {
   cwd?: string;
 };
 type RemoteShellRunParams = {
-  /** Only for managed probes, never for arbitrary guest scripts. */
-  diagnoseTransport?: boolean;
   remoteCommand: string;
   stdin?: Buffer | string;
   allowFailure?: boolean;

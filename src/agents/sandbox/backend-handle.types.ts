@@ -20,8 +20,6 @@ export type SandboxBackendWorkdirValidator = (workdir: string) => Promise<string
 export type SandboxBackendPreparedWorkdirDiscarder = (workdir: string) => void;
 
 export type SandboxBackendCommandParams = {
-  /** Only for managed probes, never for arbitrary guest scripts. */
-  diagnoseTransport?: boolean;
   script: string;
   args?: string[];
   stdin?: Buffer | string;
@@ -30,13 +28,6 @@ export type SandboxBackendCommandParams = {
 };
 
 export type SandboxBackendCommandResult = {
-  /** SSH transport diagnosis, when available. Do not infer it from a guest exit code. */
-  sshConnectionReason?: "dns" | "refused" | "timeout" | "routing";
-  sshFailure?:
-    | "SANDBOX_SSH_IDENTITY"
-    | "SANDBOX_SSH_AUTH"
-    | "SANDBOX_SSH_HOST_KEY"
-    | "SANDBOX_SSH_CONNECTION";
   stdout: Buffer;
   stderr: Buffer;
   code: number;

@@ -25,7 +25,7 @@ import {
   requireObject,
   requireString,
 } from "./json-rpc.js";
-import { listingScopes, readSandboxPublicGuidance, legacySshGuidance } from "./listing-internal.js";
+import { listingScopes, readSandboxPublicGuidance, managedProbe } from "./listing-internal.js";
 import { resolveExecServerPath } from "./path-uri.js";
 import {
   readProcess,
@@ -199,13 +199,6 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       );
     }
     const failureCode = "sshFailure" in error ? error.sshFailure : error.code;
-    const legacyRemedy = legacySshGuidance(
-      failureCode,
-      "sshConnectionReason" in error ? error.sshConnectionReason : undefined,
-    );
-    if (legacyRemedy) {
-      return new Error(legacyRemedy, { cause: error });
-    }
     switch (failureCode) {
       case "SANDBOX_RUNTIME_REMOVING":
         return new Error(
@@ -869,7 +862,7 @@ export class CodexSandboxExecSession {
     const result = await this.execServer.backend
       .runShellCommand({
         signal,
-        diagnoseTransport: true,
+        ...managedProbe,
         script:
           pinnedPath === undefined
             ? SANDBOX_FIND_DIRECTORY_SCRIPT
@@ -883,15 +876,6 @@ export class CodexSandboxExecSession {
     const remedy = readSandboxPublicGuidance(result);
     if (remedy) {
       throw new Error(remedy);
-    }
-    if (result.sshFailure) {
-      throw directoryCommandFailure(
-        Object.assign(new Error("Sandbox connection failed"), {
-          code: result.sshFailure,
-          sshConnectionReason: result.sshConnectionReason,
-        }),
-        filePath,
-      );
     }
     if (
       result.code !== 0 ||

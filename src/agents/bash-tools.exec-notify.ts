@@ -1,4 +1,5 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
+import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -31,7 +32,9 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
   execRequestAbortSignal,
+  hasUnansweredUserReplyExecRequestOwner,
   readExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
@@ -96,6 +99,7 @@ export function prepareExecExitNotification(
   subagentSession: boolean,
   sessionsYieldAvailable: boolean,
   runtimePolicySessionKey?: string,
+  replyOnExit = false,
 ): Promise<void> | undefined {
   if (!session.notifyOnExit || !session.sessionKey) {
     return undefined;
@@ -133,6 +137,12 @@ export function prepareExecExitNotification(
       }
       bindGatewayContextResolver(target, gatewayContextResolver);
       session.notifySessionTarget = target;
+      session.execDelivery = captureExecExitDelivery(
+        target,
+        session.notifyDeliveryContext,
+        replyOnExit,
+        hiddenSubagent || session.mcpTask === true,
+      );
     },
     (error: unknown) => {
       if (!hiddenSubagent) {
@@ -197,7 +207,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun !== undefined ||
+      session.resumesYieldedRun === false ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -231,6 +241,8 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
+  const owners = notificationOwners(session);
+  let answerOwed = false;
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     runOutsideAsyncWorkScope(() =>
@@ -243,17 +255,24 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               sessionKey: eventSessionKey,
               source: "exec" as const,
               contextKey: id,
+              deliver: session.execDelivery ? false : undefined,
               sourceTurnId: id,
               sourceRunId: session.startedByRunId,
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            notificationOwners(session),
+            owners,
           ),
         );
         session.stallNotice = notice;
+        void notice.accepted.then(() => {
+          answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+        });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
+          if (answerOwed && session.resumesYieldedRun) {
+            setExecRequestOwnersUnansweredUserReply(owners, true);
+          }
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -386,9 +405,12 @@ function prepareExecExitWake(
   return appendExecTimeoutRetryGuidance(summary, session.exitReason);
 }
 
+/** Who asked for a command: from its completion target, or from the tool call when it has none. */
 export function captureExecRequesterSource(target: SessionEventTarget | undefined) {
   return captureOrdinaryOperatorRecoverySource(
-    target && readSessionEventTargetOperatorAuthority(target),
+    target
+      ? readSessionEventTargetOperatorAuthority(target)
+      : getGatewayToolCallerIdentity()?.operatorAuthority,
   );
 }
 
@@ -503,6 +525,7 @@ async function deliverOnce({ owed, admit, options }: OwedWake, stored: boolean) 
         source: "exec",
         sourceRunId: owed.originFacts?.sourceRunId,
         mcpTask: owed.originFacts?.mcpTask,
+        execDelivery: owed.originFacts?.execDelivery,
         execResultStored: stored,
         contextKey: owed.id,
         sourceTurnId: owed.id,
@@ -605,6 +628,9 @@ async function notifyOnExit(
           kind: "unavailable",
           reason: "no-source",
         } as const);
+      const launch = session.execDelivery;
+      const execDelivery =
+        launch && session.exitReason === "spawn-error" ? { visibility: launch.visibility } : launch;
       const owed: Owed = {
         id: `exec:${processSessionInstanceId(session)}`,
         to: chatRef({ agentId, storePath: target.storePath, sessionKey: eventSessionKey }),
@@ -613,6 +639,7 @@ async function notifyOnExit(
         originFacts: {
           operatorSource,
           sourceRunId: session.startedByRunId,
+          execDelivery,
           mcpTask: session.mcpTask,
         },
       };

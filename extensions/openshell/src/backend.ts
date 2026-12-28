@@ -8,7 +8,7 @@ import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type {
   CreateSandboxBackendParams,
   OpenClawConfig,
-  SandboxBackendCommandParams,
+  SandboxBackendCommandParams as PublicCommandParams,
   SandboxBackendCommandResult,
   SandboxBackendFactory,
   SandboxBackendManager,
@@ -491,7 +491,7 @@ class OpenShellSandboxBackendImpl {
       try {
         root = this.resolveRemoteTarget(workdir).root;
       } catch {}
-      const result = await runSshSandboxCommand({
+      const validationCommand = {
         diagnoseTransport: true,
         session: sshSession,
         remoteCommand: buildRemoteWorkdirValidationCommand({
@@ -499,7 +499,8 @@ class OpenShellSandboxBackendImpl {
           root,
         }),
         allowFailure: true,
-      });
+      };
+      const result = await runSshSandboxCommand(validationCommand);
       return result.code === 0 ? result.stdout.toString("utf8").trim() || null : null;
     } finally {
       await disposeSshSandboxSession(sshSession);
@@ -691,7 +692,7 @@ class OpenShellSandboxBackendImpl {
     });
     try {
       return await runSshSandboxCommand({
-        diagnoseTransport: params.diagnoseTransport,
+        ...(params.diagnoseTransport ? { diagnoseTransport: true } : {}),
         session,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
@@ -1359,3 +1360,5 @@ function normalizeRemotePath(remotePath: string): string {
   }
   return normalized;
 }
+
+type SandboxBackendCommandParams = PublicCommandParams & { diagnoseTransport?: boolean };

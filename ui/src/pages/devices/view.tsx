@@ -13,7 +13,11 @@ import {
   type Accessor,
 } from "solid-js";
 import { resolveNodeIdFromCandidates } from "../../../../src/shared/node-match.js";
-import { sshNodeId } from "../../../../src/shared/ssh-nodes.js";
+import {
+  ALL_SSH_MACHINES,
+  matchesDeniedSshNode,
+  sshNodeId,
+} from "../../../../src/shared/ssh-nodes.js";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { SettingsSelect } from "../../components/solid/settings-select.tsx";
 import {
@@ -34,6 +38,7 @@ import {
   agentDisplayName,
   PolicyActionRow,
   PolicyFailure,
+  readAllowedSshMachines,
   resolveConfigAgents,
   resolveNodeTargets,
 } from "./view-shared.tsx";
@@ -234,6 +239,13 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
         )
       : props.inventory;
   });
+  const denied = createMemo(() => props.inventory.filter((node) => !inventory().includes(node)));
+  const defaultUnavailable = () => {
+    const binding = props.defaultBinding;
+    return binding?.startsWith("ssh:")
+      ? !targets().some((node) => node.id === binding)
+      : Boolean(binding && matchesDeniedSshNode(inventory(), denied(), binding));
+  };
   const targets = createMemo(() =>
     props.agent?.allowedSsh ? resolveNodeTargets(inventory(), ["system.run"]) : props.nodes,
   );
@@ -242,7 +254,9 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
     let resolvedId: string | undefined;
     if (value !== sentinel()) {
       try {
-        resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+        if (!matchesDeniedSshNode(inventory(), denied(), value)) {
+          resolvedId = resolveNodeIdFromCandidates(inventory(), value);
+        }
       } catch {}
     }
     const result = targets().map((node) => ({
@@ -279,11 +293,9 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
           label: isDefault()
             ? t("devices.binding.anyNode")
             : t("devices.binding.useDefaultValue", {
-                node:
-                  props.defaultBinding?.startsWith("ssh:") &&
-                  !targets().some((node) => node.id === props.defaultBinding)
-                    ? t("devices.binding.unavailable")
-                    : (props.defaultBinding ?? t("devices.binding.anyNode")),
+                node: defaultUnavailable()
+                  ? t("devices.binding.unavailable")
+                  : (props.defaultBinding ?? t("devices.binding.anyNode")),
               }),
         },
         ...options().map((node) => ({
@@ -297,12 +309,16 @@ function BindingSelect(props: BindingState & { agent: BindingAgent | null }) {
 }
 
 function resolveAgentBindings(config: Record<string, unknown> | null) {
+  const allowedSsh = (agent?: Record<string, unknown>) => {
+    const allowed = readAllowedSshMachines(config, agent);
+    return allowed.includes(ALL_SSH_MACHINES) ? undefined : new Set(allowed.map(sshNodeId));
+  };
   const fallbackAgent = {
     id: "main",
     name: undefined,
     isDefault: true,
     binding: null,
-    allowedSsh: undefined,
+    allowedSsh: allowedSsh(),
   };
   if (!config) {
     return { defaultBinding: null, agents: [fallbackAgent] };
@@ -319,13 +335,7 @@ function resolveAgentBindings(config: Record<string, unknown> | null) {
       name: entry.name,
       isDefault: entry.isDefault,
       binding: normalizeNullableString(execEntry.node),
-      allowedSsh: Array.isArray(execEntry.allowMachines)
-        ? new Set(
-            execEntry.allowMachines
-              .filter((name): name is string => typeof name === "string")
-              .map(sshNodeId),
-          )
-        : undefined,
+      allowedSsh: allowedSsh(entry.record),
     };
   });
 

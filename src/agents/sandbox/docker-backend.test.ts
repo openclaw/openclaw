@@ -95,6 +95,23 @@ async function createDockerExecBackend() {
   return createDockerSandboxBackend(backendParams({ scopeKey, readOnlyResourceMounts }));
 }
 
+it("forwards caller cancellation to Docker validation before guest execution", async () => {
+  const backend = await createDockerExecBackend();
+  const caller = new AbortController();
+  const error = createAbortError("Aborted");
+  const previous = mocks.execContainerRaw.mock.calls.length;
+  mocks.validateSandboxContainerEngineTarget.mockImplementationOnce(async (_, __, signal) => {
+    expect(signal).toBe(caller.signal);
+    caller.abort();
+    throw error;
+  });
+  await expect(backend.runShellCommand({ script: "true", signal: caller.signal })).rejects.toBe(
+    error,
+  );
+  expect(error).not.toHaveProperty("sandboxDaemonFailure");
+  expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
+});
+
 it.each(["unavailable", "changed"])(
   "preserves the original %s daemon refusal before guest execution",
   async (reason) => {
@@ -935,7 +952,7 @@ it.each([
     expect(mocks.execContainer).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),
       ["rm", "-f", "sandbox-podman"],
-      { allowFailure: true },
+      { allowFailure: true, signal: expect.any(AbortSignal) },
     );
     expect(mocks.validateSandboxContainerEngineTarget).toHaveBeenCalledWith(
       expect.objectContaining({ id: "podman", command: "podman" }),

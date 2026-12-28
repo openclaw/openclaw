@@ -8,6 +8,7 @@ import { runNodeDaemonInstall } from "../cli/node-cli/daemon.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { stageLaunchAgent } from "../daemon/launchd-install.js";
 import { readLaunchAgentProgramArgumentsFromFile } from "../daemon/launchd-plist.js";
+import { readGatewayServiceCommandLocation } from "../daemon/service-command.js";
 import type { GatewayServiceInstallArgs } from "../daemon/service-types.js";
 import { buildSystemdUnit, parseSystemdExecStart } from "../daemon/systemd-unit.js";
 import { withEnvAsync } from "../test-utils/env.js";
@@ -15,7 +16,11 @@ import { resolveTestNodeExecPath } from "../test-utils/node-process.js";
 
 const { serviceInstall, writeJson } = vi.hoisted(() => ({
   serviceInstall: vi.fn<(args: GatewayServiceInstallArgs) => Promise<void>>(),
-  writeJson: vi.fn(),
+  writeJson: vi.fn<(response: { message?: string }) => void>(),
+}));
+vi.mock("../daemon/service-command.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../daemon/service-command.js")>()),
+  readGatewayServiceCommandLocation: vi.fn(async () => null),
 }));
 vi.mock("../daemon/node-service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/node-service.js")>()),
@@ -81,7 +86,7 @@ it.skipIf(process.platform === "win32")(
     process.argv = [nodePath, path.join(sourceRoot, "dist", "index.js")];
     const durableRoot = path.join(state, "npm", "lib", "node_modules", "openclaw");
     await fs.cp(sourceRoot, durableRoot, { recursive: true });
-    await withEnvAsync(env, () =>
+    const install = () =>
       runNodeDaemonInstall({
         host: "127.0.0.1",
         port: 19872,
@@ -89,29 +94,33 @@ it.skipIf(process.platform === "win32")(
         runtimePath: nodePath,
         force: true,
         json: true,
-      }),
-    );
+      });
+    await withEnvAsync(env, install);
     const plan = serviceInstall.mock.calls[0]?.[0];
     if (!plan) {
       throw new Error("Node service was not installed");
     }
-    const expectedEntrypoint = path.join(
-      state,
-      "npm",
-      "lib",
-      "node_modules",
-      "openclaw",
-      "openclaw.mjs",
-    );
-    expect(plan.programArguments[1]).toBe(expectedEntrypoint);
+    expect(plan.programArguments[1]).toBe(path.join(durableRoot, "openclaw.mjs"));
     expect(writeJson).toHaveBeenCalledWith(
       expect.objectContaining({
         ok: true,
         result: "installed",
         message: expect.stringContaining(
-          `Update this node: env OPENCLAW_HOME=${quoteCliArg(home)} OPENCLAW_STATE_DIR=${quoteCliArg(state)} npx -y openclaw@latest --profile npx-test node install --force`,
+          `Update this node: env OPENCLAW_HOME=${quoteCliArg(home)} OPENCLAW_STATE_DIR=${quoteCliArg(state)} OPENCLAW_CONFIG_PATH=${quoteCliArg(path.join(home, "openclaw.json"))} npx -y openclaw@latest --profile npx-test node install --force`,
         ),
       }),
+    );
+    vi.mocked(readGatewayServiceCommandLocation).mockResolvedValueOnce({
+      programArguments: [nodePath, path.join(durableRoot, "dist", "index.js"), "gateway"],
+    });
+    await withEnvAsync(env, install);
+    const message = writeJson.mock.lastCall?.[0].message;
+    expect(message).toContain("update the Gateway first");
+    expect(message).not.toContain("node install --force");
+    vi.mocked(readGatewayServiceCommandLocation).mockRejectedValueOnce(new Error("unavailable"));
+    await withEnvAsync(env, install);
+    expect(writeJson).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ok: true, result: "installed" }),
     );
     const unit = buildSystemdUnit(plan);
     const systemdCommand = parseSystemdExecStart(

@@ -397,12 +397,13 @@ function resolveGuestPolicyPath(
   code = 0,
   sshFailure?: "SANDBOX_SSH_CONNECTION",
 ) {
-  backend.runRemoteShellScript.mockResolvedValueOnce({
+  const probeResult = {
     stdout: Buffer.from(stdout),
     stderr: Buffer.alloc(0),
     code,
     sshFailure,
-  });
+  };
+  backend.runRemoteShellScript.mockResolvedValueOnce(probeResult);
   return bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" });
 }
 

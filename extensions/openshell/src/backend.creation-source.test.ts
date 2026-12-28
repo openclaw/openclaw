@@ -69,7 +69,7 @@ describe("OpenShell creation-source admission", () => {
       });
       try {
         await expect(
-          backend.runShellCommand!({ script: "true", diagnoseTransport: true }),
+          backend.runShellCommand!({ script: "true", ...managedProbe }),
         ).rejects.toMatchObject({
           code,
           publicCreationGuidance: remedy,
@@ -407,3 +407,5 @@ describe("OpenShell creation-source admission", () => {
     expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
   });
 });
+
+const managedProbe = { diagnoseTransport: true } as const;

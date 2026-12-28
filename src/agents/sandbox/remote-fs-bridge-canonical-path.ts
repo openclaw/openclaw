@@ -128,7 +128,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     ].join("\n"),
     args: [params.containerPath.replace(/\/+$/u, "") || "/", ...params.roots],
     signal: params.signal,
-    diagnoseTransport: true,
+    ...managedProbe,
     allowFailure: true,
   });
   const remedy = readSandboxPublicGuidance(result);
@@ -144,10 +144,9 @@ export async function resolveRemoteDirectoryReadTarget(params: {
       "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
     );
   }
-  if (result.sshFailure) {
+  if ("sshFailure" in result && result.sshFailure) {
     throw Object.assign(new Error("Sandbox connection failed"), {
       code: result.sshFailure,
-      sshConnectionReason: result.sshConnectionReason,
     });
   }
   if (result.code !== 0) {
@@ -261,3 +260,5 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     ...(matches.size ? { additionalPolicyPaths: [...matches] } : {}),
   };
 }
+
+const managedProbe = { diagnoseTransport: true } as const;

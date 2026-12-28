@@ -1,7 +1,8 @@
 import { access, constants, stat } from "node:fs/promises";
+import { formatErrorMessage } from "openclaw/plugin-sdk/error-runtime";
+import { runCommandWithTimeout } from "openclaw/plugin-sdk/process-runtime";
 import {
   createSshSandboxSessionFromConfigText,
-  runPluginCommandWithTimeout,
   shellEscape,
   type SshSandboxSession,
 } from "openclaw/plugin-sdk/sandbox";
@@ -64,35 +65,49 @@ export async function runOpenShellCli(params: {
     | "SANDBOX_OPENSHELL_CLI_MISSING"
     | "SANDBOX_OPENSHELL_LAUNCH";
 }> {
-  const result = await runPluginCommandWithTimeout({
-    argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
-    cwd: params.cwd,
-    signal: params.signal,
-    timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
-    env: params.env ?? process.env,
-  });
-  if (result.timedOut) {
-    return { ...result, code: result.code || 1, launchFailure: "SANDBOX_OPENSHELL_TIMEOUT" };
+  const timeoutMs = params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs;
+  const argv = [...buildOpenShellBaseArgv(params.context.config), ...params.args];
+  params.signal?.throwIfAborted();
+  try {
+    const { code, stdout, stderr, termination } = await runCommandWithTimeout(argv, {
+      cwd: params.cwd,
+      signal: params.signal,
+      timeoutMs,
+      env: params.env ?? process.env,
+    });
+    params.signal?.throwIfAborted();
+    if (termination === "timeout" || termination === "no-output-timeout") {
+      return {
+        code: code || 1,
+        stdout,
+        stderr: stderr || `command timed out after ${timeoutMs}ms`,
+        launchFailure: "SANDBOX_OPENSHELL_TIMEOUT",
+      };
+    }
+    return { code: code ?? 1, stdout, stderr };
+  } catch (error) {
+    params.signal?.throwIfAborted();
+    const result = { code: 1, stdout: "", stderr: formatErrorMessage(error) };
+    if (!(error instanceof Error && "code" in error && typeof error.code === "string")) {
+      return result;
+    }
+    const launchErrorCode = error.code;
+    if (
+      params.cwd &&
+      !(await Promise.all([stat(params.cwd), access(params.cwd, constants.X_OK)]).then(
+        ([info]) => info.isDirectory(),
+        () => false,
+      ))
+    ) {
+      return { ...result, launchErrorCode, launchFailure: "SANDBOX_OPENSHELL_WORKDIR" };
+    }
+    return {
+      ...result,
+      launchErrorCode,
+      launchFailure:
+        launchErrorCode === "ENOENT" ? "SANDBOX_OPENSHELL_CLI_MISSING" : "SANDBOX_OPENSHELL_LAUNCH",
+    };
   }
-  if (!result.launchErrorCode) {
-    return result;
-  }
-  if (
-    params.cwd &&
-    !(await Promise.all([stat(params.cwd), access(params.cwd, constants.X_OK)]).then(
-      ([info]) => info.isDirectory(),
-      () => false,
-    ))
-  ) {
-    return { ...result, launchFailure: "SANDBOX_OPENSHELL_WORKDIR" };
-  }
-  return {
-    ...result,
-    launchFailure:
-      result.launchErrorCode === "ENOENT"
-        ? "SANDBOX_OPENSHELL_CLI_MISSING"
-        : "SANDBOX_OPENSHELL_LAUNCH",
-  };
 }
 
 export async function createOpenShellSshSession(params: {

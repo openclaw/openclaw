@@ -76,7 +76,7 @@ else
 fi`,
       args: [path.posix.resolve(target.containerPath)],
       signal: params.signal,
-      diagnoseTransport: true,
+      ...managedProbe,
       allowFailure: true,
     });
     const remedy = readSandboxPublicGuidance(result);
@@ -92,10 +92,9 @@ fi`,
         "Directory resolution utility unavailable. Ask the operator to restore readlink in the sandbox image.",
       );
     }
-    if (result.sshFailure) {
+    if ("sshFailure" in result && result.sshFailure) {
       throw Object.assign(new Error("Sandbox connection failed"), {
         code: result.sshFailure,
-        sshConnectionReason: result.sshConnectionReason,
       });
     }
     if (result.code === 49) {
@@ -553,3 +552,5 @@ async function assertLocalPathSafety(params: {
     messagePrefix: `Sandbox boundary checks failed: ${params.target.containerPath}`,
   });
 }
+
+const managedProbe = { diagnoseTransport: true } as const;

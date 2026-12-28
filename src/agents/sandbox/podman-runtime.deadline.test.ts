@@ -44,3 +44,38 @@ it.each([true, false])(
     }
   },
 );
+
+it.each(["caller", "deadline"])(
+  "preserves the first Docker probe cancellation when %s aborts first",
+  async (first) => {
+    const caller = new AbortController();
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+    const error = Object.assign(new Error("Aborted"), { name: "AbortError" });
+    try {
+      vi.mocked(assertDockerPersistentTargetCurrent).mockImplementationOnce(async (_, signal) => {
+        const winner = first === "caller" ? caller : deadline;
+        const loser = first === "caller" ? deadline : caller;
+        expect(signal?.aborted).toBe(false);
+        winner.abort();
+        expect(signal?.aborted).toBe(true);
+        loser.abort();
+        throw error;
+      });
+      await expect(
+        validateSandboxContainerEngineTarget(
+          DOCKER_SANDBOX_ENGINE,
+          { key: "docker:test", globalArgs: ["--host", "unix:///fixture/docker.sock"] },
+          caller.signal,
+        ),
+      ).rejects.toBe(error);
+      if (first === "deadline") {
+        expect(error).toMatchObject({ sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+      } else {
+        expect(error).not.toHaveProperty("sandboxDaemonFailure");
+      }
+    } finally {
+      timeout.mockRestore();
+    }
+  },
+);

@@ -355,7 +355,7 @@ describe("openshell backend manager", () => {
       };
     });
     await expect(
-      backend.runShellCommand!({ script: "true", diagnoseTransport: true }),
+      backend.runShellCommand!({ script: "true", ...managedProbe }),
     ).rejects.toMatchObject({ code: "SANDBOX_OPENSHELL_CLI_MISSING" });
     expect(cliMocks.runOpenShellCli.mock.calls.at(-1)?.[0].args.includes("--help")).toBe(
       phase === "capability",
@@ -544,7 +544,7 @@ describe("openshell backend manager", () => {
         throw new Error("Expected OpenShell remote script boundary");
       }
 
-      const result = backend.runRemoteShellScript({ script: "true", diagnoseTransport: true });
+      const result = backend.runRemoteShellScript({ script: "true", ...managedProbe });
       await expect(result).rejects.toMatchObject({ code: "SANDBOX_WORKSPACE_SYMLINK" });
       await expect(result).rejects.toThrow("unsafe remote directory symlink");
       await expect(fs.readdir(outsideDir)).resolves.toEqual([]);
@@ -575,7 +575,7 @@ describe("openshell backend manager", () => {
         mode: "remote",
       });
       await expect(
-        backend.runRemoteShellScript!({ script: "true", diagnoseTransport: true }),
+        backend.runRemoteShellScript!({ script: "true", ...managedProbe }),
       ).rejects.toMatchObject({
         code: "SANDBOX_WORKSPACE_COMPONENT",
         message:
@@ -607,7 +607,7 @@ describe("openshell backend manager", () => {
         mode: "remote",
       });
       await expect(
-        backend.runRemoteShellScript!({ script: "true", diagnoseTransport: true }),
+        backend.runRemoteShellScript!({ script: "true", ...managedProbe }),
       ).rejects.toMatchObject({
         code: "SANDBOX_WORKSPACE_ROOT_SYMLINK",
         message: "Sandbox workspace root is a symlink. Check the workspace mount.",
@@ -783,7 +783,7 @@ describe("openshell backend manager", () => {
       return await copy(source, target, flags);
     });
     try {
-      const result = backend.runShellCommand({ script: "true", diagnoseTransport: true });
+      const result = backend.runShellCommand({ script: "true", ...managedProbe });
       await expect(result).rejects.toBe(cause);
       await expect(result).rejects.toMatchObject({ sandboxSetupFailure: "SANDBOX_UPLOAD_STORAGE" });
     } finally {
@@ -826,11 +826,8 @@ describe("openshell backend manager", () => {
       }
       const cause = Object.assign(new Error("spawn /private/ssh ENOENT"), { code: "ENOENT" });
       sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause);
-      const result = backend.runShellCommand({
-        script: "true",
-        allowFailure: true,
-        diagnoseTransport: managed,
-      });
+      const command = { script: "true", allowFailure: true, diagnoseTransport: managed };
+      const result = backend.runShellCommand(command);
       if (!managed) {
         await expect(result).rejects.toBe(cause);
         continue;
@@ -859,7 +856,7 @@ describe("openshell backend manager", () => {
     sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause).mockRejectedValueOnce(cause);
     const params = { script: "true", allowFailure: true };
     await expect(backend.runShellCommand(params)).rejects.toBe(cause);
-    const managed = backend.runShellCommand({ ...params, diagnoseTransport: true });
+    const managed = backend.runShellCommand({ ...params, ...managedProbe });
     await expect(managed).rejects.toMatchObject({
       code: "SANDBOX_SSH_LAUNCH",
       message:
@@ -880,9 +877,9 @@ describe("openshell backend manager", () => {
       workspaceDir: workspace.dir,
       mode: "remote",
     });
-    await backend.runShellCommand({ script: "true", diagnoseTransport: true });
+    await backend.runShellCommand({ script: "true", ...managedProbe });
     expect(sandboxMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).toMatchObject({
-      diagnoseTransport: true,
+      ...managedProbe,
     });
     const raw = {
       code: 255,
@@ -894,7 +891,7 @@ describe("openshell backend manager", () => {
       backend.runShellCommand({ script: "ssh nested", allowFailure: true }),
     ).resolves.toEqual(raw);
     expect(sandboxMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).not.toMatchObject({
-      diagnoseTransport: true,
+      ...managedProbe,
     });
   });
   it("retains provider SSH config diagnostics for the operator", async () => {
@@ -929,7 +926,7 @@ describe("openshell backend manager", () => {
     const cause = Object.assign(new Error("ENOSPC /private/config"), { code: "ENOSPC" });
     cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
     await expect(
-      backend.runRemoteShellScript!({ script: "true", diagnoseTransport: true }),
+      backend.runRemoteShellScript!({ script: "true", ...managedProbe }),
     ).rejects.toMatchObject({
       code: "SANDBOX_SETUP_STORAGE",
       message:
@@ -1030,7 +1027,7 @@ describe("openshell backend manager", () => {
         backend.runRemoteShellScript!({
           script: "true",
           allowFailure: true,
-          diagnoseTransport: true,
+          ...managedProbe,
         }),
       ).rejects.toMatchObject({ code: "SANDBOX_OPENSHELL_TIMEOUT" });
     },
@@ -1048,7 +1045,7 @@ describe("openshell backend manager", () => {
         workspaceDir: workspace.dir,
         mode: "mirror",
       });
-      const params = { script: "true", diagnoseTransport: true, allowFailure: true };
+      const params = { script: "true", ...managedProbe, allowFailure: true };
       await backend.runRemoteShellScript(params);
       const marker = path.join(workspace.dir, "pid");
       const command = path.join(workspace.dir, "fake-openshell");
@@ -1109,7 +1106,7 @@ describe("openshell backend manager", () => {
       backend.runRemoteShellScript!({
         script: "true",
         allowFailure: true,
-        diagnoseTransport: true,
+        ...managedProbe,
       }),
     ).rejects.toMatchObject({
       code: "SANDBOX_WORKSPACE_PREPARATION",
@@ -1150,7 +1147,7 @@ describe("openshell backend manager", () => {
       const result = backend.runRemoteShellScript!({
         script: "true",
         allowFailure: true,
-        diagnoseTransport: true,
+        ...managedProbe,
       });
       const expected = {
         config: [
@@ -1188,7 +1185,7 @@ describe("openshell backend manager", () => {
       backend.runRemoteShellScript!({
         script: "true",
         allowFailure: true,
-        diagnoseTransport: true,
+        ...managedProbe,
       }),
     ).rejects.toMatchObject({
       code: "SANDBOX_BACKEND_SETUP",
@@ -1919,3 +1916,5 @@ describe("openshell fs bridges", () => {
     },
   );
 });
+
+const managedProbe = { diagnoseTransport: true } as const;

@@ -72,6 +72,20 @@ function makeWorkspacePolicy(path: unknown, access: "read" | "deny" = "deny") {
 
 describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   it("keeps listing internals off the sandbox SDK while allowing legacy bridges", () => {
+    type SDK = typeof import("openclaw/plugin-sdk/sandbox");
+    type CommandKeys =
+      | keyof import("openclaw/plugin-sdk/sandbox").SandboxBackendCommandParams
+      | keyof import("openclaw/plugin-sdk/sandbox").SandboxBackendCommandResult
+      | keyof Parameters<SDK["runSshSandboxCommand"]>[0];
+    expectTypeOf<
+      Extract<CommandKeys, "diagnoseTransport" | "sshFailure" | "sshConnectionReason">
+    >().toEqualTypeOf<never>();
+    type RunnerKeys =
+      | keyof import("openclaw/plugin-sdk/run-command").PluginCommandRunOptions
+      | keyof import("openclaw/plugin-sdk/run-command").PluginCommandRunResult;
+    expectTypeOf<
+      Extract<RunnerKeys, "signal" | "launchErrorCode" | "timedOut">
+    >().toEqualTypeOf<never>();
     type Exports = keyof typeof import("openclaw/plugin-sdk/sandbox");
     expectTypeOf<
       Extract<
@@ -691,7 +705,7 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         const failure = Object.assign(new Error("Permission denied: private.example /secret"), {
           code,
         });
-        const remedy = fixtureCreationGuidance(code);
+        const remedy = fixtureCreationGuidance(code) ?? fixtureSshGuidance(code, undefined);
         if (remedy) {
           throw registerSandboxPublicGuidance(failure, remedy);
         }
@@ -1325,11 +1339,18 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
         const socket = await connect({
           resolveDirectoryReadPolicyPath: async () => {
             if (bootstrap) {
-              throw Object.assign(new Error("private.example /secret"), failure);
+              throw registerSandboxPublicGuidance(
+                Object.assign(new Error("private.example /secret"), failure),
+                fixtureSshGuidance(failure.sshFailure, sshConnectionReason)!,
+              );
             }
             return "/workspace/reports";
           },
-          runShellCommand: async () => failure,
+          runShellCommand: async () =>
+            registerSandboxPublicGuidance(
+              failure,
+              fixtureSshGuidance(failure.sshFailure, sshConnectionReason)!,
+            ),
         });
         const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
         await expect(
@@ -1376,12 +1397,16 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     async (diagnostic, sshFailure, message) => {
       const socket = await connect({
         resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
-        runShellCommand: async () => ({
-          code: 255,
-          sshFailure,
-          stdout: Buffer.alloc(0),
-          stderr: Buffer.from("private.example: " + diagnostic),
-        }),
+        runShellCommand: async () => {
+          const failure = {
+            code: 255,
+            sshFailure,
+            stdout: Buffer.alloc(0),
+            stderr: Buffer.from("private.example: " + diagnostic),
+          };
+          const remedy = fixtureSshGuidance(sshFailure, undefined);
+          return remedy ? registerSandboxPublicGuidance(failure, remedy) : failure;
+        },
       });
       const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
       await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
@@ -1871,6 +1896,37 @@ function fixtureCreationGuidance(code: unknown): string | undefined {
       return "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.";
     case "SANDBOX_POLICY_STORAGE":
       return "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.";
+    default:
+      return undefined;
+  }
+}
+
+const connectionGuidance = {
+  dns: "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
+  refused: "Sandbox SSH connection refused. Check the SSH service and configured port.",
+  timeout: "Sandbox SSH connection timed out. Check host availability and firewall rules.",
+  routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
+};
+
+/** Static public remedies for diagnosed SSH failures, including legacy code-only results. */
+function fixtureSshGuidance(code: unknown, reason: unknown): string | undefined {
+  switch (code) {
+    case "SANDBOX_SSH_HOST_KEY":
+      return "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.";
+    case "SANDBOX_SSH_AUTH":
+      return "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.";
+    case "SANDBOX_SSH_IDENTITY":
+      return "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.";
+    case "SANDBOX_SSH_CONNECTION":
+      switch (reason) {
+        case "dns":
+        case "refused":
+        case "timeout":
+        case "routing":
+          return connectionGuidance[reason];
+        default:
+          return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
+      }
     default:
       return undefined;
   }
