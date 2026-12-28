@@ -422,8 +422,9 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
               );
             }
             if (
-              instance.retainedWorkCount &&
-              !(turnHandover && plan.drainedPluginInstances?.has(instance))
+              turnHandover && plan.drainedPluginInstances?.has(instance)
+                ? instance.pinnedWorkCount
+                : instance.retainedWorkCount
             ) {
               throw new PluginRuntimeApplicationError(
                 "admitted work did not settle",
@@ -449,7 +450,8 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
             config = next;
           },
           releaseTurn,
-          startTurn: () => instance.retainWork("prepared-generation-lease"),
+          startTurn: (canHandOver = turnHandover) =>
+            instance.retainWork("prepared-generation-lease", () => canHandOver),
           close: async () => {
             releaseTurn();
             await harness.reloader.stop();
@@ -523,6 +525,36 @@ export function registerPluginDrainReloadTests(enableRealSkillsRefresh: () => vo
           }
         },
       );
+
+      it("applies an installed update after a second deferral while newer turns keep running", async () => {
+        const test = await createDrainBudgetHarness("hybrid", true);
+        const { harness } = test;
+        const releases: Array<() => void> = [];
+        try {
+          await expect(
+            applyPluginChange(harness, test.config, { pluginIds: ["codex"], reason: "install" }),
+          ).rejects.toMatchObject({ retryAfterDrain: true });
+          const attempts = harness.onHotReload.mock.calls.length;
+          const releaseSideChat = test.startTurn(false);
+          releases.push(releaseSideChat, test.startTurn());
+          test.releaseTurn();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 1);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).rejects.toMatchObject({
+            retryAfterDrain: true,
+          });
+          releases.push(test.startTurn());
+          releaseSideChat();
+          await flushReload(harness.reloader, 1_000);
+          expect(harness.onHotReload).toHaveBeenCalledTimes(attempts + 2);
+          await expect(harness.onHotReload.mock.results.at(-1)?.value).resolves.toMatchObject({
+            status: "applied",
+          });
+        } finally {
+          releases.forEach((release) => release());
+          await test.close();
+        }
+      });
 
       it("keeps a queued installed update after a later explicit wait is cancelled", async () => {
         const test = await createDrainBudgetHarness("hybrid", true);
