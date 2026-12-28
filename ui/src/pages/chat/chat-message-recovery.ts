@@ -7,6 +7,7 @@ import type { ChatDisplayFacts } from "../../lib/chat/row-display-facts.ts";
 export type AssistantMessageExpansionState =
   | { status: "loading"; revision: number }
   | { status: "error"; revision: number }
+  | { status: "incomplete"; revision: number }
   | { status: "loaded"; markdown: string; message?: unknown; revision: number };
 
 export type ChatMessageRecovery = {
@@ -61,14 +62,19 @@ export function resolveSourceMessageId(message: unknown): string | undefined {
       : undefined;
 }
 
+export function isTruncatedChatMessage(message: unknown): boolean {
+  return asNullableRecord(asNullableRecord(message)?.["__openclaw"])?.truncated === true;
+}
+
 export function resolveCappedMessageId(message: unknown, role: string): string | undefined {
   const record = asNullableRecord(message);
-  const metadata = asNullableRecord(record?.["__openclaw"]);
   const messageId = resolveSourceMessageId(message);
-  return (normalizeRoleForGrouping(role) === "assistant" ||
+  const sender = normalizeRoleForGrouping(role);
+  return (sender === "assistant" ||
+    sender === "user" ||
     messageId?.startsWith(CHAT_PENDING_INPUT_MESSAGE_PREFIX)) &&
     !record?.openclawMessageToolMirror &&
-    metadata?.truncated === true
+    isTruncatedChatMessage(message)
     ? messageId
     : undefined;
 }

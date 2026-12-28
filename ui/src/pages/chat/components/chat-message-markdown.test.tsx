@@ -90,6 +90,25 @@ describe("message action projections", () => {
     expect(preview).toHaveBeenCalledWith("First line\nSecond line");
   });
 
+  it("never offers a partial user message for copying", () => {
+    const message = { role: "user", content: "Short preview", __openclaw: cappedMeta };
+    const prepared = prepareChatMessageRender(message);
+    const options = { messageId: "msg-1", canFetchFullMessage: true, senderLabel: "user" };
+    for (const state of [
+      undefined,
+      { status: "loading", revision: 1 },
+      { status: "error", revision: 2 },
+      { status: "loaded", revision: 2, markdown: "Still a preview", message },
+    ] as const) {
+      const details = resolveMessageActionDetails(prepared, {
+        ...options,
+        getAssistantMessageExpansion: () => state,
+      });
+      expect(details?.markdown).toBe(state?.status === "loaded" ? state.markdown : message.content);
+      expect(details?.copyMarkdown).toBeUndefined();
+    }
+  });
+
   const indented = "    *literal*";
   const oversized = "This message is too large to display here.";
   it.each<
@@ -114,7 +133,13 @@ describe("message action projections", () => {
       cappedMeta,
       { fullId: "msg-1", markdown: indented, expanded: indented },
     ],
-    ["capped user", "user", "Preview\n...(truncated)...", cappedMeta, { onReply: true }],
+    [
+      "capped user",
+      "user",
+      "Preview\n...(truncated)...",
+      cappedMeta,
+      { fullId: "msg-1", expanded: "<think>literal user input</think>", onReply: true },
+    ],
     [
       "accepted input",
       "user",
@@ -182,7 +207,8 @@ describe("message action projections", () => {
         });
         expect(loaded?.fullMessage?.messageId).toBe(entry.fullId);
         expect(loaded?.markdown).toBe(markdown);
-        if (entry.role === "user") {
+        expect(loaded?.copyMarkdown).toBe(markdown);
+        if (entry.role === "user" && entry.metadata.id.startsWith("pending:")) {
           expect(loaded?.replyTarget).toBeUndefined();
           expect(persistedMessageEntryId(message)).toBeNull();
         } else if (entry.onReply) {
@@ -368,6 +394,32 @@ describe("user message disclosure", () => {
 });
 
 describe("message Markdown source preservation", () => {
+  it.each(["user", "assistant"] as const)(
+    "preserves external image policy in full recovered %s Markdown",
+    (role) => {
+      const url = "https://example.invalid/cover.png";
+      const markdown = `![Cover](${url})\n\n${"a".repeat(140_000)}\n\n## End of saved message`;
+      const { container, dispose } = mountSolid(MessageMarkdown, {
+        markdown: "Short preview",
+        messageKey: "saved-message",
+        options: {
+          role,
+          isStreaming: false,
+          assistantMessageDisclosure: { expanded: true, markdown },
+        },
+        markdownOptions: {},
+      });
+      onTestFinished(dispose);
+      expect(container.querySelector("h2")?.textContent).toBe("End of saved message");
+      if (role === "user") {
+        expect(container.querySelector("img")).toBeNull();
+        expect(container.querySelector("a")?.getAttribute("href")).toBe(url);
+      } else {
+        expect(container.querySelector("img")?.getAttribute("src")).toBe(url);
+      }
+    },
+  );
+
   it.each(["user", "assistant"])("preserves initial code for %s messages", (role) => {
     for (const source of ["    *literal*", "\t*literal*", "\n\n    *literal*"]) {
       const message = { role, content: [{ type: "text", text: source }] };
