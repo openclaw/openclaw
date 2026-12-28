@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { movePathWithCopyFallback, replaceFileAtomic } from "@openclaw/fs-safe/atomic";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../agents/agent-roster.js";
 import { resolveAgentRunCwd, resolveAgentWorkspaceDir } from "../agents/agent-scope-config.js";
@@ -10,12 +10,19 @@ import { resolveStateDir } from "../config/paths.js";
 import { isPrimarySessionTranscriptFileName } from "../config/sessions/artifacts.js";
 import { resolveConfiguredAgentDatabaseCandidatePaths } from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { requireDirectorySync, syncDirectoryIfSupported } from "../infra/directory-durability.js";
+import { sha256FileSync } from "../infra/crypto-digest.js";
+import {
+  requireDirectorySync,
+  syncDirectoryIfSupported,
+  syncDirectorySync,
+} from "../infra/directory-durability.js";
+import { listDirectoryTreeStrictSync } from "../infra/directory-walk.js";
 import { isTruthyEnvValue } from "../infra/env.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { openNodeSqliteDatabase } from "../infra/node-sqlite.js";
 import { resolveIdentityPathViaExistingAncestorSync } from "../infra/path-existence.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { readJournalModeResult } from "../infra/sqlite-wal.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import { AGENT_MEDIA_SCHEMA_VERSION } from "../state/openclaw-agent-db-contract.js";
 import { closeOpenClawAgentDatabaseByPathAsync } from "../state/openclaw-agent-db-lifecycle.js";
@@ -295,7 +302,7 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
     }
     const moved = movedDatabase(candidate.interrupted);
     if (fs.existsSync(moved)) {
-      return hashFile(moved) === candidate.sha256
+      return sha256FileSync(moved) === candidate.sha256
         ? undefined
         : "the archived database is not the one recorded for this move";
     }
@@ -350,7 +357,9 @@ export function hasFormerAgentDatabaseWork(cfg: OpenClawConfig, env: NodeJS.Proc
 function checkpoint(databasePath: string): void {
   const database = openNodeSqliteDatabase(databasePath);
   try {
-    if (database.prepare("PRAGMA journal_mode = DELETE").get()?.journal_mode !== "delete") {
+    if (
+      readJournalModeResult(database.prepare("PRAGMA journal_mode = DELETE").get()) !== "delete"
+    ) {
       throw new Error("the database is still in use");
     }
   } finally {
@@ -362,34 +371,19 @@ function fileIdentity(pathname: string): string {
   return String(fs.statSync(pathname, { bigint: true }).ino);
 }
 
-function hashFile(pathname: string): string {
-  const hash = createHash("sha256");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  const file = fs.openSync(pathname, "r");
-  try {
-    for (let read = fs.readSync(file, buffer); read > 0; read = fs.readSync(file, buffer)) {
-      hash.update(buffer.subarray(0, read));
-    }
-  } finally {
-    fs.closeSync(file);
-  }
-  return hash.digest("hex");
-}
-
-function fingerprint(root: string, relative = ""): string[] {
-  return fs
-    .readdirSync(path.join(root, relative))
-    .toSorted()
-    .flatMap((entry) => {
-      const name = path.join(relative, entry);
-      const pathname = path.join(root, name);
-      const stat = fs.lstatSync(pathname);
-      if (stat.isDirectory()) {
-        return [`${name}\0`].concat(fingerprint(root, name));
+function fingerprint(root: string): string[] {
+  return listDirectoryTreeStrictSync(root, { maxEntries: Number.MAX_SAFE_INTEGER }).map(
+    ({ relativePath, dirent }) => {
+      if (dirent.isDirectory()) {
+        return `${relativePath}\0`;
       }
-      const content = stat.isSymbolicLink() ? fs.readlinkSync(pathname) : hashFile(pathname);
-      return [`${name}\0${content}`];
-    });
+      const pathname = path.join(root, relativePath);
+      const content = dirent.isSymbolicLink()
+        ? fs.readlinkSync(pathname)
+        : sha256FileSync(pathname);
+      return `${relativePath}\0${content}`;
+    },
+  );
 }
 
 function syncFile(pathname: string): void {
@@ -404,61 +398,54 @@ function syncFile(pathname: string): void {
   }
 }
 
-async function syncTree(root: string): Promise<void> {
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    const pathname = path.join(root, entry.name);
-    if (entry.isDirectory()) {
-      await syncTree(pathname);
-    } else if (entry.isFile()) {
+function syncDirectoryNow(directory: string): void {
+  requireDirectorySync(syncDirectorySync(directory), directory);
+}
+
+function syncTree(root: string): void {
+  const entries = listDirectoryTreeStrictSync(root, { maxEntries: Number.MAX_SAFE_INTEGER });
+  for (const { relativePath, dirent } of entries.toReversed()) {
+    const pathname = path.join(root, relativePath);
+    if (dirent.isDirectory()) {
+      syncDirectoryNow(pathname);
+    } else if (dirent.isFile()) {
       syncFile(pathname);
     }
   }
-  requireDirectorySync(await syncDirectoryIfSupported(root), root);
+  syncDirectoryNow(root);
 }
 
 async function moveDirectory(source: string, destination: string): Promise<void> {
-  const settle = async () => {
-    for (const parent of [path.dirname(destination), path.dirname(source)]) {
-      requireDirectorySync(await syncDirectoryIfSupported(parent), parent);
-    }
+  const settle = () => {
+    syncDirectoryNow(path.dirname(destination));
+    syncDirectoryNow(path.dirname(source));
   };
   if (!fs.existsSync(source)) {
     if (fs.existsSync(destination)) {
-      await settle();
+      settle();
     }
     return;
   }
   if (!fs.existsSync(destination)) {
-    try {
-      fs.renameSync(source, destination);
-      await settle();
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "EXDEV") {
-        throw error;
-      }
-    }
-    const partial = `${destination}.partial`;
-    fs.rmSync(partial, { recursive: true, force: true });
-    fs.cpSync(source, partial, {
-      recursive: true,
-      preserveTimestamps: true,
-      verbatimSymlinks: true,
+    await movePathWithCopyFallback({
+      from: source,
+      to: destination,
+      onDestinationPublished: () => {
+        syncTree(destination);
+        syncDirectoryNow(path.dirname(destination));
+      },
     });
-    if (fingerprint(source).join("\n") !== fingerprint(partial).join("\n")) {
-      throw new Error(`the copy of ${source} does not match the original`);
-    }
-    await syncTree(partial);
-    fs.renameSync(partial, destination);
+    settle();
+    return;
   }
-  await syncTree(destination);
-  const published = await syncDirectoryIfSupported(path.dirname(destination));
+  syncTree(destination);
+  syncDirectoryNow(path.dirname(destination));
   const archived = new Set(fingerprint(destination));
   if (fingerprint(source).some((entry) => !archived.has(entry))) {
     throw new Error(`${source} changed after it was copied to ${destination}`);
   }
-  requireDirectorySync(published, path.dirname(destination));
   fs.rmSync(source, { recursive: true });
+  settle();
 }
 
 function createArchiveVersion(env: NodeJS.ProcessEnv, candidate: FormerDatabase): string {
@@ -471,11 +458,13 @@ function createArchiveVersion(env: NodeJS.ProcessEnv, candidate: FormerDatabase)
 }
 
 async function writeManifest(target: string, manifest: Manifest): Promise<void> {
-  const pathname = path.join(target, MANIFEST_NAME);
-  fs.writeFileSync(`${pathname}.tmp`, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
-  syncFile(`${pathname}.tmp`);
-  fs.renameSync(`${pathname}.tmp`, pathname);
-  await syncDirectoryIfSupported(target);
+  await replaceFileAtomic({
+    filePath: path.join(target, MANIFEST_NAME),
+    content: `${JSON.stringify(manifest, null, 2)}\n`,
+    mode: 0o600,
+    syncTempFile: true,
+    syncParentDir: true,
+  });
 }
 
 function findArchivedDatabases(env: NodeJS.ProcessEnv, warnings: string[]): string[] {
@@ -657,7 +646,7 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
       const manifest = {
         agentId: candidate.agentId,
         from: candidate.path,
-        sha256: resumed ? candidate.sha256 : hashFile(candidate.path),
+        sha256: resumed ? candidate.sha256 : sha256FileSync(candidate.path),
         file: resumed ? candidate.file : fileIdentity(candidate.path),
       };
       const target = candidate.interrupted ?? createArchiveVersion(env, candidate);

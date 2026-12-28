@@ -218,7 +218,7 @@ export function configureSqlitePreSchemaPragmas(
   enableIncrementalAutoVacuumForFreshDatabase(db);
 }
 
-function readJournalModeResult(row: unknown): string | null {
+export function readJournalModeResult(row: unknown): string | null {
   if (!row || typeof row !== "object") {
     return null;
   }
