@@ -414,7 +414,8 @@ describe("AgentSession small-context compaction", () => {
 
     expect(requests).toHaveLength(2);
     expect(requests[0]).toContain("Ask 0. detail");
-    expect(requests[1]?.includes("Ask 0. detail")).toBe(!overflow);
+    expect(requests[1]).toContain("Ask 0. detail");
+    expect(requests[1]!.length < requests[0]!.length).toBe(overflow);
     expect(requests[1]).toContain(latest);
     expect(sessionManager.getBranch().filter((entry) => entry.type === "compaction")).toHaveLength(
       1,

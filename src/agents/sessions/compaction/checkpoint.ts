@@ -22,6 +22,7 @@ import type {
   StreamFn,
   Tool,
 } from "@openclaw/llm-core";
+import { hasRuntimeContextMarker } from "@openclaw/llm-core";
 import { isProviderRefusalAssistantError } from "@openclaw/llm-core/diagnostics";
 import { estimateStringTokenPressure } from "@openclaw/normalization-core/cjk-chars";
 import { sliceUtf16Safe, truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
@@ -53,7 +54,10 @@ import { consumeAgentCoreStream } from "../../../../packages/agent-core/src/runt
 import type { AgentMessage } from "../../../../packages/agent-core/src/types.js";
 import { formatErrorMessage } from "../../../infra/errors.js";
 import { type ApiRejection, captureApiRejection } from "../../../shared/assistant-error-format.js";
-import { extractObservedOverflowTokenCount } from "../../embedded-agent-helpers/context-overflow-observation.js";
+import {
+  extractObservedOverflowInputLimit,
+  extractObservedOverflowTokenCount,
+} from "../../embedded-agent-helpers/context-overflow-observation.js";
 import { dropOpenAIReasoning } from "../../embedded-agent-helpers/openai.js";
 import { stripThinkingBlocksFromMessage } from "../../embedded-agent-runner/thinking-replay.js";
 import { isContextOverflowErrorFromTables } from "../../failover/context-overflow-tables.js";
@@ -476,7 +480,7 @@ const EARLIER_OMITTED = "[Earlier messages omitted.]";
 
 const SHORTENED_TOOL_RESULT_CHARS = 2_000;
 const SHORTENED_REPLY_CHARS = 1_200;
-const SHORTENED_USER_CHARS = 8_000;
+const SHORTENED_USER_CHARS = [8_000, 4_000, 2_000];
 
 function shortenText(text: string, maxChars: number): string {
   if (text.length <= maxChars * 1.2) {
@@ -523,7 +527,7 @@ function withoutReasoning(message: AgentMessage): AgentMessage {
 export function fitColdHistory(
   history: readonly { id?: string; message: AgentMessage }[],
   maxTokens: number,
-  keepWhole?: AgentMessage,
+  keepWhole: ReadonlySet<AgentMessage> = new Set(),
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
@@ -539,7 +543,7 @@ export function fitColdHistory(
   const shortenRole = (role: AgentMessage["role"], maxChars: number, budget: number) => {
     for (let index = 0; index < messages.length && tokens > budget; index += 1) {
       const message = messages[index]!;
-      if (message.role === role && message !== keepWhole) {
+      if (message.role === role && !keepWhole.has(message)) {
         const shortened = shortenMessage(message, maxChars);
         if (shortened !== message) {
           tokens += replaceMessage(index, shortened);
@@ -548,9 +552,15 @@ export function fitColdHistory(
     }
   };
   if (tokens > maxTokens) {
-    // Anthropic needs the reasoning of a reply whose tool results end the history.
-    const lastReply = messages.findLastIndex((message) => message.role !== "toolResult");
-    const openToolCall = lastReply < messages.length - 1 ? lastReply : -1;
+    // Anthropic needs the reasoning of a tool call whose results are still being answered.
+    const lastReply = messages.findLastIndex(
+      (message) =>
+        message.role !== "toolResult" &&
+        !(message.role === "user" && (message.operatorMessage || hasRuntimeContextMarker(message))),
+    );
+    const openToolCall = messages.slice(lastReply + 1).some(({ role }) => role === "toolResult")
+      ? lastReply
+      : -1;
     for (const [index, message] of messages.entries()) {
       if (
         index !== openToolCall &&
@@ -561,6 +571,15 @@ export function fitColdHistory(
         if (stripped !== message) {
           tokens += replaceMessage(index, stripped);
         }
+      }
+    }
+  }
+  for (let index = 0; index < messages.length && tokens > maxTokens; index += 1) {
+    const message = messages[index]!;
+    if (!keepWhole.has(message)) {
+      const stripped = withoutImages(message, history[index]!.id);
+      if (stripped !== message) {
+        tokens += replaceMessage(index, stripped);
       }
     }
   }
@@ -605,7 +624,9 @@ export function fitColdHistory(
     }
   }
   shortenRole("assistant", SHORTENED_REPLY_CHARS, historyBudget);
-  shortenRole("user", SHORTENED_USER_CHARS, historyBudget);
+  for (const maxChars of SHORTENED_USER_CHARS) {
+    shortenRole("user", maxChars, historyBudget);
+  }
   const needsCut = (index: number) =>
     index < messages.length &&
     (messages[index]!.role === "toolResult" ||
@@ -651,7 +672,7 @@ export function fitColdHistory(
   return { messages: fitted, dropped };
 }
 
-function withoutImages(message: AgentMessage, id: string): AgentMessage {
+function withoutImages(message: AgentMessage, id?: string): AgentMessage {
   if (
     (message.role !== "user" && message.role !== "toolResult") ||
     typeof message.content === "string" ||
@@ -663,7 +684,7 @@ function withoutImages(message: AgentMessage, id: string): AgentMessage {
     ...message,
     content: message.content.map((block) =>
       block.type === "image"
-        ? { type: "text" as const, text: `[image omitted, message ${id}]` }
+        ? { type: "text" as const, text: `[image omitted${id ? `, message ${id}` : ""}]` }
         : block,
     ),
   };
@@ -804,6 +825,9 @@ function nativeToolNames(
 
 const SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35];
 
+const estimateHistory = (messages: readonly AgentMessage[]) =>
+  messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
+
 function isRequestTooLong(message: string): boolean {
   return (
     !isRateLimitErrorMessage(message) &&
@@ -839,6 +863,7 @@ export function createColdCheckpointRequest(params: {
   let { largerReply } = params;
   let retryHistoryLimit = Number.POSITIVE_INFINITY;
   let firstRejectedTokens = 0;
+  let lastRejection: { tokens: number; errorMessage?: string } | undefined;
   let rejections = 0;
   const shrinkAfterRejection = (
     sent: readonly AgentMessage[],
@@ -851,23 +876,26 @@ export function createColdCheckpointRequest(params: {
       return "exhausted";
     }
     rejections += 1;
-    const sentTokens = sent.reduce(
-      (sum, message) => sum + estimateMessageTokenPressure(message),
-      0,
-    );
+    const sentTokens = estimateHistory(sent);
     firstRejectedTokens ||= sentTokens;
+    lastRejection = { tokens: sentTokens, errorMessage };
     const observed = extractObservedOverflowTokenCount(errorMessage);
     const fixedTokens = (params.fixedTokens ?? 0) + requestTokens;
+    const inputTokenLimit = Math.min(
+      params.inputTokenLimit ?? Number.POSITIVE_INFINITY,
+      extractObservedOverflowInputLimit(errorMessage) ?? Number.POSITIVE_INFINITY,
+    );
     const measured =
-      observed && params.inputTokenLimit
+      observed && Number.isFinite(inputTokenLimit)
         ? Math.floor(
-            ((params.inputTokenLimit / observed) * (sentTokens + fixedTokens)) / SAFETY_MARGIN -
+            ((inputTokenLimit / observed) * (sentTokens + fixedTokens)) / SAFETY_MARGIN -
               fixedTokens,
           )
         : 0;
     retryHistoryLimit = Math.min(
       retryHistoryLimit,
       Math.floor(firstRejectedTokens * step),
+      Math.floor(sentTokens * SHRINK_STEPS[0]!),
       measured > 0 ? measured : Number.POSITIVE_INFINITY,
     );
     return "retry";
@@ -900,6 +928,14 @@ export function createColdCheckpointRequest(params: {
       throw new Error(
         "the system prompt, tools and checkpoint instruction leave no room for history in the context window",
       );
+    }
+    if (lastRejection && estimateHistory(messages) >= lastRejection.tokens) {
+      return {
+        content: [],
+        stopReason: "error",
+        errorMessage: lastRejection.errorMessage,
+        tooLong: "exhausted",
+      };
     }
     const options = {
       ...params.options,

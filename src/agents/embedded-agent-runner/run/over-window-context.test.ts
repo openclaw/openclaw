@@ -77,6 +77,65 @@ describe("fitOverWindowContext", () => {
     expect(fitted?.messages.filter(({ role }) => role === "toolResult")).toHaveLength(1);
   });
 
+  it("keeps every request still waiting for an answer, even before an operator update", () => {
+    const steers = [1, 2].map((id) => user(`steer ${id} ${"word ".repeat(3_000)}`));
+    const update: Message = {
+      ...user("Tools changed."),
+      operatorMessage: { turnScoped: true },
+    } as Message;
+    const older = Array.from({ length: 12 }, (_, turn) =>
+      user(`old ${turn} ${"past ".repeat(4_000)}`),
+    );
+    const answered = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Answered." }],
+      timestamp: 1,
+    }) as Message;
+    const messages = [...older, answered, ...steers, update];
+
+    const fitted = fit(messages, 16_000);
+
+    expect(fitted?.messages).toEqual(expect.arrayContaining(steers));
+    expect(fitted?.messages).toContain(update);
+
+    const tight = fit(messages, 6_000);
+    expect(tight?.messages).toContain(steers[1]);
+    expect(JSON.stringify(tight?.messages)).toContain("steer 1 word");
+  });
+
+  it("keeps the active tool call's reasoning when an operator update follows its result", () => {
+    const update: Message = {
+      ...user("Tools changed."),
+      operatorMessage: { turnScoped: true },
+    } as Message;
+
+    const text = JSON.stringify(
+      fit([user("ask"), ...["a", "b", "c", "d"].flatMap(round), update], 8_000)?.messages,
+    );
+
+    expect(text).not.toContain("sealed-c");
+    expect(text).toContain("sealed-d");
+  });
+
+  it("drops an old message's images before its words and keeps current images", () => {
+    const image = { type: "image" as const, data: "aW1n", mimeType: "image/png" };
+    const withImages = (text: string, count: number): Message => ({
+      role: "user",
+      content: [{ type: "text", text }, ...Array.from({ length: count }, () => image)],
+      timestamp: 1,
+    });
+    const current = withImages("current", 1);
+    const answered = makeAgentAssistantMessage({
+      content: [{ type: "text", text: "Answered." }],
+      timestamp: 1,
+    }) as Message;
+
+    const fitted = fit([withImages("use the blue one", 30), answered, current], 6_000);
+
+    expect(JSON.stringify(fitted?.messages[0])).toContain("use the blue one");
+    expect(JSON.stringify(fitted?.messages[0])).not.toContain('"type":"image"');
+    expect(fitted?.messages).toContain(current);
+  });
+
   it("returns nothing when the current request is too large on its own", () => {
     expect(fit([user("old"), user("word ".repeat(40_000))], 1_000)).toBeUndefined();
     expect(fit([user("old"), user("word ".repeat(40_000))], 8_000)).toBeUndefined();

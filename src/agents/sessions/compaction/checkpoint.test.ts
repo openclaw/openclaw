@@ -1156,8 +1156,8 @@ describe("checkpoint compaction", () => {
     { name: "it leaves no history", room: -1, largerRoom: -5_000, expected: 16_000, kept: 1 },
   ])("sets a $expected-token reply when $name", async ({ room, largerRoom, expected, kept }) => {
     const history: AgentMessage[] = [
-      { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
-      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+      { role: "user", content: "OLD ".repeat(600), timestamp: 1 },
+      { role: "user", content: "NEW ".repeat(600), timestamp: 2 },
     ];
     const cost = (messages: AgentMessage[]) =>
       messages.reduce((sum, message) => sum + estimateMessageTokenPressure(message), 0);
@@ -1179,7 +1179,7 @@ describe("checkpoint compaction", () => {
     const limits: Array<number | undefined> = [];
     const history: AgentMessage[] = [
       { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
-      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+      { role: "user", content: "NEW ".repeat(600), timestamp: 2 },
     ];
     await sendCold(history, {
       largerReply: { maxTokens: 24_000, promptTokens: 90_000 },
@@ -1195,7 +1195,7 @@ describe("checkpoint compaction", () => {
         content: [{ type: "text", text: "OLD ".repeat(1_000) }],
         timestamp: 1,
       }),
-      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+      { role: "user", content: "NEW ".repeat(600), timestamp: 2 },
     ];
     const full = (await sendCold(history)).reduce(
       (sum, message) => sum + estimateMessageTokenPressure(message),
@@ -1214,7 +1214,7 @@ describe("checkpoint compaction", () => {
   it("keeps all history when retry guidance no longer fits beside the larger reply", async () => {
     const history: AgentMessage[] = [
       { role: "user", content: "OLD ".repeat(1_000), timestamp: 1 },
-      { role: "user", content: "NEW ".repeat(1_000), timestamp: 2 },
+      { role: "user", content: "NEW ".repeat(600), timestamp: 2 },
     ];
     const full = (await sendCold(history)).reduce(
       (sum, message) => sum + estimateMessageTokenPressure(message),
@@ -1441,21 +1441,30 @@ describe("checkpoint compaction", () => {
 
   function rejectingCold(
     limit: number,
-    options: { density?: number; states?: boolean; inputTokenLimit?: number } = {},
+    options: {
+      density?: number;
+      states?: boolean;
+      inputTokenLimit?: number;
+      messages?: AgentMessage[];
+    } = {},
   ) {
     const { density = 1, states = false } = options;
-    const pathEntries = Array.from({ length: 40 }, (_, index) => ({
-      type: "message",
-      id: `e${index}`,
-      parentId: index > 0 ? `e${index - 1}` : null,
-      timestamp: "2026-01-01T00:00:00.000Z",
-      message:
+    const history =
+      options.messages ??
+      Array.from({ length: 40 }, (_, index): AgentMessage =>
         index % 2 === 0
           ? { role: "user", content: `Ask ${index}`, timestamp: 1 }
           : makeAgentAssistantMessage({
               content: [{ type: "text", text: `Reply ${index}: ${"detail ".repeat(3_000)}` }],
               timestamp: 1,
             }),
+      );
+    const pathEntries = history.map((message, index) => ({
+      type: "message",
+      id: `e${index}`,
+      parentId: index > 0 ? `e${index - 1}` : null,
+      timestamp: "2026-01-01T00:00:00.000Z",
+      message,
     })) as SessionEntry[];
     const billed: number[] = [];
     const sent: AgentMessage[][] = [];
@@ -1522,14 +1531,25 @@ describe("checkpoint compaction", () => {
     expect(result.details).not.toHaveProperty("qualityDegraded");
   });
 
-  it("still sends less when the reported count fits the window it assumed", async () => {
+  it("uses the maximum a provider reports when it is smaller than the configured window", async () => {
     const { cold, billed } = rejectingCold(40_000, { states: true, inputTokenLimit: 1_000_000 });
 
     await run({ cold });
 
-    expect(billed.length).toBeGreaterThan(2);
-    expect(billed).toEqual(billed.toSorted((a, b) => b - a));
-    expect(billed.at(-1)).toBeLessThanOrEqual(40_000);
+    expect(billed).toHaveLength(2);
+    expect(billed[1]).toBeLessThanOrEqual(40_000);
+  });
+
+  it("never sends the same refused request twice", async () => {
+    const { cold, billed, sent } = rejectingCold(0, {
+      messages: [{ role: "user", content: "x".repeat(32_000), timestamp: 1 }],
+    });
+
+    await expect(run({ cold })).rejects.toThrow(CheckpointSummaryError);
+
+    expect(billed.length).toBeGreaterThan(1);
+    expect(new Set(sent.map((messages) => JSON.stringify(messages))).size).toBe(sent.length);
+    expect(billed).toEqual([...new Set(billed)].toSorted((a, b) => b - a));
   });
 
   it("steps down four times and then gives up when a provider keeps refusing", async () => {
@@ -1813,7 +1833,11 @@ describe("checkpoint inputs", () => {
     );
     expect(mixed.messages).toEqual([ask, legacy, ...fit.messages.slice(1)]);
 
-    const older: AgentMessage = { role: "user", content: "old ".repeat(2_000), timestamp: 0 };
+    const older: AgentMessage = {
+      role: "user",
+      content: Array.from({ length: 5 }, () => ({ type: "text", text: "old ".repeat(500) })),
+      timestamp: 0,
+    };
     const tail = fitColdHistory([{ id: "old", message: older }, ...history], 1_000);
     expect(tail.dropped).toBe(true);
     expect(tail.messages).toEqual(fit.messages);
