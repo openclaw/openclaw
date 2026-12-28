@@ -34,7 +34,7 @@ export const enUpdateToast = {
       homebrew: "Homebrew manages this installation. Run brew upgrade openclaw.",
       nix: "Nix manages this installation. Update OpenClaw through Nix.",
       confirmDowngrade:
-        "This may be a downgrade to an older version, so nothing was changed. To do it on purpose, run the update in a terminal and confirm it. If a command was recorded, Step details in Settings → Updates shows it.",
+        "This may be a downgrade to an older version, so nothing was changed. To do it on purpose, run the update in a terminal with the same target and profile, then confirm it. If a command was recorded, it is under Step details in the update window.",
       pinnedService:
         "Restore the absolute path to openclaw-launcher.mjs in the service command, keeping the runtime and Gateway arguments. Reload the systemd manager and retry.",
       packageOwner: "Run the update as the user who owns the installation.",
