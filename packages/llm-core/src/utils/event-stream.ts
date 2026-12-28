@@ -119,7 +119,7 @@ export function updateAssistantTextPrefix(
       if (!part || start === undefined || start !== latestStart || end === undefined) {
         break;
       }
-      if (!live && independentEnd && latestEnd !== undefined && latestEnd > start) {
+      if (independentEnd && latestEnd !== undefined && latestEnd > start) {
         end = Math.min(
           latestEnd,
           independentEnd(part.end, start, part.previous?.end ?? times.firstTextLength),
@@ -136,11 +136,12 @@ export function updateAssistantTextPrefix(
           snapshotsSeen: part.snapshotsSeen,
           end,
           possibleEnd: latestEnd,
-          previous: live,
         };
+        break;
       }
     }
     if (length === 0 && !live) {
+      markBuffered(event);
       assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
     } else {
       if (length === 0 && live) {

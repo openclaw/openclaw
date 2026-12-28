@@ -1272,6 +1272,18 @@ const liveRewrites = [
     ],
   },
   {
+    prefix: "live stacked split",
+    from: /x$/,
+    to: "",
+    expected: "xy",
+    exact: false,
+    chunks: ["A", "B"],
+    outer: [
+      { from: "A", to: "" },
+      { from: "xB", to: "xy" },
+    ],
+  },
+  {
     prefix: "live stacked common",
     from: /x$/,
     to: "",
@@ -1304,6 +1316,15 @@ const liveRewrites = [
     exact: false,
     chunks: [":1", "2"],
     cleanup: { from: "DRAFTx:", to: "" },
+  },
+  {
+    prefix: "live pending capture cleaned",
+    from: /(?<=(x):)\d+/,
+    to: "$1$&",
+    expected: "12",
+    exact: true,
+    chunks: [":1", "2"],
+    cleanup: { from: "DRAFTx:x", to: "" },
   },
   {
     prefix: "live later lookahead capture",
@@ -1399,7 +1420,7 @@ const replaySchedules = (["immediate", "queued"] as const).flatMap((schedule) =>
     )
     .flatMap((prefix) =>
       (["item", "terminal"] as const).flatMap((boundary) =>
-        (prefix.startsWith("live ") && prefix !== "live pending capture"
+        (prefix.startsWith("live ") && !prefix.startsWith("live pending capture")
           ? [true, false]
           : [true]
         ).map((replay) => ({
@@ -1531,7 +1552,7 @@ it.each(replaySchedules)(
     const final = item(
       "next",
       context || live
-        ? (replay ? "DRAFTx" : "") + early + late
+        ? (replay ? "DRAFTx" : "") + early + (prefix === "live stacked split" ? "x" : "") + late
         : prefix === "replaced" || hiddenLive
           ? "Ready"
           : "DRAFTxReady",
@@ -1554,6 +1575,7 @@ it.each(replaySchedules)(
         ...(context || live
           ? ([
               [60, early],
+              ...(prefix === "live stacked split" ? [[65, "x"] as const] : []),
               [70, late],
             ] as const)
           : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),

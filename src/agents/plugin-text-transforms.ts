@@ -75,6 +75,7 @@ function replacementWidth(
     retained += literal.length;
   };
   let prefixEnd = 0;
+  let pendingEnd = 0;
   let suffixStart: number | undefined;
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
@@ -120,7 +121,7 @@ function replacementWidth(
         return { retained, partial: true };
       }
       if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
-        return { retained, partial: true };
+        pendingEnd = retained + Math.min(sourceStart, span[1]) - span[0];
       }
       if (span[0] < start && prefixEnd === retained) {
         prefixEnd = retained + Math.min(start, span[1]) - span[0];
@@ -139,16 +140,10 @@ function replacementWidth(
   }
   appendLiteral(to.slice(offset));
 
-  return { retained, partial: false, prefixEnd, suffixStart, copied };
+  return { retained, partial: false, prefixEnd, suffixStart, copied, pendingEnd };
 }
 
-function rewrittenPrefixLength(
-  text: string,
-  length: number,
-  from: string | RegExp,
-  to: string,
-  sourceStart = 0,
-) {
+function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
   const initial =
     typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
   let cursor = 0;
@@ -170,7 +165,7 @@ function rewrittenPrefixLength(
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
-    const width = replacementWidth(spans, prefixSpans, text, length, to, sourceStart);
+    const width = replacementWidth(spans, prefixSpans, text, length, to);
     retained += width.retained;
     if (width.partial) {
       return retained;
@@ -197,16 +192,10 @@ export function applyPluginTextReplacements(
       mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
       queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
     } else if (queuedPrefix?.length) {
-      queuedPrefix.length = rewrittenPrefixLength(
-        next,
-        queuedPrefix.length,
-        from,
-        to,
-        queuedPrefix.sourceStart,
-      );
+      queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
       if (queuedPrefix.sourceStart) {
         const bounds = [queuedPrefix.sourceStart, queuedPrefix.sourceStart, next.length];
-        mapSnapshotRanges(next, bounds, from, to);
+        mapSnapshotRanges(next, bounds, from, to, queuedPrefix.sourceStart);
         queuedPrefix.sourceStart = bounds[1];
       }
     }
@@ -349,6 +338,9 @@ function transformAssistantEventText(
                   undefined,
                   proven,
                 );
+                if (proven.sourceStart > outputStart) {
+                  return 0;
+                }
               }
               const early =
                 sourceEnd === source.length
@@ -423,10 +415,17 @@ function wrapStreamTextTransforms(
   return stream;
 }
 
-function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
+function mapSnapshotRanges(
+  text: string,
+  ends: number[],
+  from: string | RegExp,
+  to: string,
+  sourceStart = 0,
+) {
   const lengthIndex = ends.length - 1;
   const cursors = [0, 1];
   const substitution = to.includes("$");
+  let pendingEnd = 0;
   let shift = 0;
   for (const spans of replacementOffsets(text, from)) {
     const match = spans[0];
@@ -435,8 +434,11 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
     }
     const [start, end] = match;
     const replacement = substitution
-      ? replacementWidth(spans, spans, text, text.length, to)
+      ? replacementWidth(spans, spans, text, text.length, to, sourceStart)
       : undefined;
+    if (replacement?.pendingEnd) {
+      pendingEnd = start + shift + replacement.pendingEnd;
+    }
     const width = replacement?.retained ?? to.length;
     for (const side of [0, 1]) {
       let index = cursors[side]!;
@@ -476,6 +478,9 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
     }
   }
   ends[lengthIndex] = text.length + shift;
+  if (pendingEnd) {
+    ends[1] = Math.max(ends[1] ?? 0, pendingEnd);
+  }
 }
 
 function projectSnapshotText(
