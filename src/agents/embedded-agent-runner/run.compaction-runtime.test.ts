@@ -114,7 +114,11 @@ describe("embedded compaction recovery authority", () => {
       fixture.runParams.userTurnTranscriptRecorder = recorder;
 
       const successorId = randomUUID();
-      fixture.compact.mockResolvedValueOnce(recoveryCompaction({ sessionId: successorId }));
+      fixture.compact.mockImplementationOnce(async ({ runtimeContext }) => {
+        expect(runtimeContext?.requestFromEntryId).toBe(admission.entryId);
+        Object.freeze(runtimeContext);
+        return recoveryCompaction({ sessionId: successorId });
+      });
       await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
       const successorTarget = expectDefined(
         fixture.getSessionTarget(),

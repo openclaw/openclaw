@@ -6,7 +6,10 @@ import {
 import { captureSessionEntrySourceAssertion } from "../../../config/sessions/session-entry-source-authority.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import { withSessionTranscriptHydrationCaller } from "../../../config/sessions/session-transcript-hydration-caller.js";
-import { sameSessionTranscriptStorePath } from "../../../config/sessions/transcript-store-identity.js";
+import {
+  matchesSessionTranscriptAddress,
+  sameSessionTranscriptStorePath,
+} from "../../../config/sessions/transcript-store-identity.js";
 import {
   withOwnedSessionTranscriptWrites,
   SessionTranscriptWriterClaimReboundError,
@@ -169,10 +172,16 @@ async function executeRecoveryCompaction(
     sameSessionTranscriptStorePath(requestAdmission.storePath, activeSession.target?.storePath)
       ? requestAdmission.entryId
       : undefined;
+  const storePath = activeSession.target?.storePath;
   const publicRequestFromEntryId =
-    requestAdmission?.sessionId === activeSession.id &&
-    activeSession.target?.storePath?.trim() &&
-    requestFromEntryId?.trim()
+    storePath?.trim() &&
+    requestFromEntryId?.trim() &&
+    matchesSessionTranscriptAddress(requestAdmission, {
+      agentId: input.sessionAgentId,
+      sessionKey: input.resolvedSessionKey,
+      sessionId: activeSession.id,
+      storePath,
+    })
       ? requestFromEntryId
       : undefined;
   const promptCacheIdentity = {
@@ -330,9 +339,6 @@ async function executeRecoveryCompaction(
     (!target?.sessionKey || target.sessionKey === activeSession.target?.sessionKey) &&
     (!target?.storePath ||
       sameSessionTranscriptStorePath(target.storePath, activeSession.target?.storePath));
-  if (!sameTarget) {
-    delete runtimeContext.requestFromEntryId;
-  }
   const reportedTokens = result.result?.tokensAfter;
   const tokensAfter =
     typeof reportedTokens === "number" && Number.isFinite(reportedTokens) && reportedTokens >= 0
