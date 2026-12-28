@@ -16,6 +16,7 @@ import {
   writeFakeSystemdScope,
 } from "./container-engine.scope.test-support.js";
 import { bindPodmanSandboxEngine } from "./podman-runtime.js";
+import { readSandboxPublicGuidance } from "./public-guidance.js";
 import { acquireSandboxGatewayOwner } from "./registry.test-support.js";
 import { runSshSandboxCommand } from "./ssh.js";
 import { captureSandboxStateOwner } from "./state-owner.js";
@@ -160,3 +161,27 @@ process.exitCode = 7;
   expect(process.env.MALLOC_CONF).toBe("background_thread:true");
   expect(baseEnv?.LD_PRELOAD).toBe("captured" in entry ? "/synthetic/libjemalloc.so.2" : undefined);
 });
+
+it.skipIf(process.platform !== "linux")(
+  "identifies a non-executable systemd-run before Podman starts",
+  async () => {
+    vi.spyOn(process, "getuid").mockReturnValue(1000);
+    vi.mocked(resolveGatewayServiceCgroupDirectory).mockReturnValue(
+      "/sys/fs/cgroup/system.slice/openclaw.service",
+    );
+    const directory = tempDirs.make("openclaw-scope-permission-");
+    await fs.writeFile(path.join(directory, "systemd-run"), "", { mode: 0o600 });
+    const engine = {
+      ...PODMAN_SANDBOX_ENGINE,
+      globalArgs: ["--remote=false"],
+      baseEnv: { PATH: directory },
+    };
+    const failure = await execContainerRaw(engine, ["exec", "sandbox", "true"], {
+      allowFailure: true,
+    }).catch((error: unknown) => error);
+    expect(failure).toMatchObject({ code: "EACCES" });
+    expect(readSandboxPublicGuidance(failure)).toBe(
+      "Podman scope could not start. Ask the operator to check the Gateway service account’s execute permissions for systemd-run.",
+    );
+  },
+);

@@ -7,6 +7,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
 import { SANDBOX_COMMAND_MAX_BUFFER_BYTES } from "./constants.js";
 import { isSandboxKeyringQuotaError, sandboxKeyringQuotaError } from "./container-keyring.js";
+import { registerSandboxPublicGuidance } from "./public-guidance.js";
 
 export type ExecContainerRawOptions = {
   allowFailure?: boolean;
@@ -102,9 +103,23 @@ export async function execContainerRaw(
     await (opts.prepareCurrent ?? engine.stateGuard?.prepareHost)?.();
     opts.assertCurrent();
   }
+  const argv = buildSandboxContainerEngineArgv(engine, args);
+  const markScopeFailure = (error: unknown) => {
+    if (
+      argv[0] === "systemd-run" &&
+      error instanceof Error &&
+      "code" in error &&
+      (error.code === "EACCES" || error.code === "EPERM")
+    ) {
+      registerSandboxPublicGuidance(
+        error,
+        "Podman scope could not start. Ask the operator to check the Gateway service account’s execute permissions for systemd-run.",
+      );
+    }
+  };
   let result;
   try {
-    result = await spawnCommand(buildSandboxContainerEngineArgv(engine, args), {
+    result = await spawnCommand(argv, {
       baseEnv,
       cancelSignal: opts?.signal,
       encoding: "buffer",
@@ -120,6 +135,7 @@ export async function execContainerRaw(
     if ((error as NodeJS.ErrnoException).code === "ENOENT") {
       throw new SandboxContainerEngineNotFoundError(engine, error);
     }
+    markScopeFailure(error);
     throw error;
   }
   if (opts?.signal?.aborted || result.isCanceled) {
@@ -129,7 +145,9 @@ export async function execContainerRaw(
     if (result.code === "ENOENT") {
       throw new SandboxContainerEngineNotFoundError(engine, result);
     }
-    throw toErrorObject(result, `${engine.displayName} command execution failed`);
+    const error = toErrorObject(result, `${engine.displayName} command execution failed`);
+    markScopeFailure(error);
+    throw error;
   }
   const stdout = Buffer.from(result.stdout);
   const stderr = Buffer.from(result.stderr);

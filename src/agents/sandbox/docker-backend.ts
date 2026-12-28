@@ -52,7 +52,7 @@ import {
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
-import { registerSandboxPublicGuidance } from "./public-guidance.js";
+import { registerSandboxPublicGuidance, readSandboxPublicGuidance } from "./public-guidance.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
@@ -145,6 +145,9 @@ async function createContainerSandboxBackend(
         podmanTarget ??
         (dockerTarget ? dockerPersistentTargetToEngineTarget(dockerTarget) : undefined);
       const markLaunchFailure = (error: unknown) => {
+        if (readSandboxPublicGuidance(error)) {
+          return true;
+        }
         if (
           (boundEngine.id !== "docker" && boundEngine.id !== "podman") ||
           !(error instanceof Error) ||
