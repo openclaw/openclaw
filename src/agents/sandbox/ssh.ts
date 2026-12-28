@@ -40,13 +40,20 @@ function normalizeInlineSshMaterial(contents: string, filename: string): string 
   return expanded.endsWith("\n") ? expanded : `${expanded}\n`;
 }
 
+const SSH_IDENTITY_REMEDY =
+  "SSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.";
+
+function isSshIdentityLoadFailure(diagnostic: string): boolean {
+  return (
+    diagnostic.includes("error in libcrypto") &&
+    (diagnostic.includes('Load key "') || diagnostic.includes("Permission denied (publickey)"))
+  );
+}
+
 function buildSshFailureMessage(stderr: string, exitCode: number): string {
   const trimmed = stderr.trim();
-  if (
-    trimmed.includes("error in libcrypto") &&
-    (trimmed.includes('Load key "') || trimmed.includes("Permission denied (publickey)"))
-  ) {
-    return `${trimmed}\nSSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.`;
+  if (isSshIdentityLoadFailure(trimmed)) {
+    return `${trimmed}\n${SSH_IDENTITY_REMEDY}`;
   }
   return trimmed || `ssh exited with code ${exitCode}`;
 }
@@ -163,6 +170,9 @@ function classifySshFailure(
   ) {
     return "SANDBOX_SSH_HOST_KEY";
   }
+  if (isSshIdentityLoadFailure(diagnostic)) {
+    return "SANDBOX_SSH_IDENTITY";
+  }
   if (
     /permission denied \(|authentication failed|too many authentication failures|no supported authentication methods/i.test(
       diagnostic,
@@ -190,6 +200,7 @@ export async function runSshSandboxCommand(
         const messages = {
           SANDBOX_SSH_HOST_KEY:
             "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
+          SANDBOX_SSH_IDENTITY: SSH_IDENTITY_REMEDY,
           SANDBOX_SSH_AUTH:
             "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
           SANDBOX_SSH_CONNECTION:

@@ -173,6 +173,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
           { cause: error },
         );
+      case "SANDBOX_SSH_IDENTITY":
+        return new Error(
+          "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
+          { cause: error },
+        );
       case "SANDBOX_SSH_AUTH":
         return new Error(
           "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",

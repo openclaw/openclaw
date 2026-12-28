@@ -82,6 +82,7 @@ function isSshFailure(error: unknown): boolean {
     (error.code === "SANDBOX_BACKEND_SETUP" ||
       error.code === "SANDBOX_SSH_CONFIG" ||
       error.code === "SANDBOX_SSH_HOST_KEY" ||
+      error.code === "SANDBOX_SSH_IDENTITY" ||
       error.code === "SANDBOX_SSH_AUTH" ||
       error.code === "SANDBOX_SSH_CONNECTION")
   );

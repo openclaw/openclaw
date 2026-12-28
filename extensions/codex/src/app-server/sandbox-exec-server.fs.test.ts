@@ -322,6 +322,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
     ],
     [
+      "SANDBOX_SSH_IDENTITY",
+      "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
+    ],
+    [
       "SANDBOX_SSH_AUTH",
       "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
     ],
@@ -891,6 +895,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Connection refused",
       "SANDBOX_SSH_CONNECTION",
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
+    [
+      'Load key "/private/identity": error in libcrypto\nPermission denied (publickey)',
+      "SANDBOX_SSH_IDENTITY",
+      "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
     ],
     [
       "Permission denied (publickey)",

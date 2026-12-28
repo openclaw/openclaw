@@ -31,6 +31,10 @@ afterEach(async () => {
 });
 
 it.skipIf(process.platform === "win32").each([
+  [
+    'Load key "/private/identity": error in libcrypto\nPermission denied (publickey).',
+    "SANDBOX_SSH_IDENTITY",
+  ],
   ["Permission denied (publickey).", "SANDBOX_SSH_AUTH"],
   ["Host key verification failed.", "SANDBOX_SSH_HOST_KEY"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "SANDBOX_SSH_HOST_KEY"],
@@ -58,6 +62,12 @@ it.skipIf(process.platform === "win32").each([
       cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
     });
     await expect(bootstrap).rejects.not.toThrow("private.example");
+    if (sshFailure === "SANDBOX_SSH_IDENTITY") {
+      await expect(bootstrap).rejects.toMatchObject({
+        message:
+          "SSH sandbox failed to load the configured identity. The private key contents may be malformed (for example CRLF or escaped newlines). Prefer identityFile when possible.",
+      });
+    }
     if (sshFailure === "SANDBOX_SSH_HOST_KEY") {
       await expect(bootstrap).rejects.toThrow("verify the host fingerprint and trusted host keys");
     }
