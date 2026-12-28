@@ -51,9 +51,21 @@ export function defineRetiredPluginStateMigration(params: {
     `${params.label} uses a retired pre-July 2026 format: ${sources.join(", ")}. ` +
     `Install OpenClaw ${params.intermediateVersion}. ${params.recoveryInstructions ?? "Run openclaw doctor --fix before upgrading to latest."} ` +
     "Retired files were left untouched. If the intermediate Doctor retains a listed file, verify its migration or recovery needs, back it up, and move it out of the active state directory before retrying.";
-  const warnings = async (input: StateLocation, candidates?: readonly StateSource[]) => {
-    const sources = await inspect(input, candidates);
-    return sources.length ? [describe(sources)] : [];
+  const warnings = async (
+    input: Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0],
+  ) => {
+    const sources = await inspect(input);
+    const next =
+      input.invocationPurpose === "startup"
+        ? "To stop this message, move them out of the state folder."
+        : "Move them out of the state folder, then run openclaw doctor --fix again. " +
+          `To import them instead, restore a backup from before the update and install OpenClaw ${params.intermediateVersion}. ` +
+          (params.recoveryInstructions ?? "Run openclaw doctor --fix there, then update again.");
+    return sources.length
+      ? [
+          `${params.label}: these files are from before July 2026 and are no longer used: ${sources.join(", ")}. Nothing was changed. ${next}`,
+        ]
+      : [];
   };
   return {
     id: params.id,
@@ -65,12 +77,16 @@ export function defineRetiredPluginStateMigration(params: {
       return preview.length ? { preview } : null;
     },
     async migrateLegacyState(input) {
-      return { changes: [], warnings: await warnings(input) };
+      return {
+        changes: [],
+        warnings: await warnings(input),
+        warningDisposition: input.invocationPurpose === "startup" ? "recoverable" : undefined,
+      };
     },
     async assertSupportedState(input, candidates) {
-      const found = await warnings(input, candidates);
-      if (found.length) {
-        throw new Error(found.join("\n"));
+      const sources = await inspect(input, candidates);
+      if (sources.length) {
+        throw new Error(describe(sources));
       }
     },
   };

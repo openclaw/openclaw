@@ -29,6 +29,20 @@ afterEach(async () => {
   await fs.rm(root, { recursive: true, force: true });
 });
 
+it("refuses a retired Voice Call log before the update changes anything", async () => {
+  const log = path.join(root, "voice-calls", "calls.jsonl");
+  await fs.mkdir(path.dirname(log), { recursive: true });
+  await fs.writeFile(log, "{}\n");
+  const before = listDirectoryTreeStrictSync(root);
+  expect(await checkRelease()).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining(
+      `Voice Call JSONL call log uses a retired pre-July 2026 format: ${log}`,
+    ),
+  });
+  expect(listDirectoryTreeStrictSync(root)).toEqual(before);
+});
+
 it.each([
   ["DELETE", false],
   ["WAL", false],
