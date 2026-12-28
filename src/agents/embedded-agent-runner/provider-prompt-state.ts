@@ -375,18 +375,12 @@ async function recordProviderPrompt(params: {
     params.signal?.throwIfAborted();
     payload = prepareProviderPrompt(task);
   } else {
-    // One deadline covers both capacity waiting and a recovered task's queued
-    // execution, so overload recovery cannot extend preparation by another
-    // full window. Ordinary first admission is still attempted regardless of
-    // the remaining optional wait budget.
     const preparationDeadline = performance.now() + Math.max(0, preparationBudgetMs());
     let submission = 0;
     payload = await runSessionReadWithCapacityWait(
       () => {
         const attempt = submission++;
         if (attempt === 0) {
-          // Ordinary admission keeps the caller's deadline: promptly admitted
-          // work must stay off-thread for as long as the turn allows.
           return promptHashPool.run(() => task, {
             inputBytes,
             signal: params.signal,

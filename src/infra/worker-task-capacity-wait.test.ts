@@ -69,6 +69,63 @@ describe("runSessionReadWithCapacityWait", () => {
     capacity.resolve();
   });
 
+  it("shares one capacity notification reaction and detaches settled waiters", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const capacity = Promise.withResolvers<void>();
+    const thenSpy = vi.spyOn(capacity.promise, "then");
+    const attachments = () => thenSpy.mock.calls.length;
+    const refusal = new WorkerTaskError(
+      "worker task capacity reached [shared compute]",
+      "overloaded",
+      { capacityAvailable: capacity.promise },
+    );
+    const controller = new AbortController();
+    const abortReason = new Error("waiter aborted");
+    let firstRuns = 0;
+    let secondRuns = 0;
+    let cancelledRuns = 0;
+
+    try {
+      const first = runSessionReadWithCapacityWait(() => {
+        firstRuns += 1;
+        return Promise.reject(refusal);
+      }, 20);
+      const second = runSessionReadWithCapacityWait(() => {
+        secondRuns += 1;
+        return secondRuns === 1 ? Promise.reject(refusal) : Promise.resolve("second-ok");
+      }, 500);
+      const cancelled = runSessionReadWithCapacityWait(
+        () => {
+          cancelledRuns += 1;
+          return Promise.reject(refusal);
+        },
+        500,
+        controller.signal,
+      );
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(attachments()).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(25);
+      await expect(first).rejects.toBe(refusal);
+      expect(firstRuns).toBe(1);
+
+      controller.abort(abortReason);
+      await expect(cancelled).rejects.toBe(abortReason);
+      expect(cancelledRuns).toBe(1);
+      expect(attachments()).toBe(1);
+
+      capacity.resolve();
+      await expect(second).resolves.toBe("second-ok");
+      expect(secondRuns).toBe(2);
+      expect(attachments()).toBe(1);
+    } finally {
+      capacity.resolve();
+      thenSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("submits normally when the capacity wait budget is positive", async () => {
     const run = vi.fn().mockResolvedValue("prepared");
 

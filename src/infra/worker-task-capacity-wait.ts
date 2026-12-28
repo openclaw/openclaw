@@ -51,15 +51,55 @@ export async function runSessionReadWithCapacityWait<T>(
   }
 }
 
+type CapacityWaitWaiter = {
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
+
+const capacityNotifications = new WeakMap<Promise<void>, Set<CapacityWaitWaiter>>();
+
+function subscribeToCapacityNotification(
+  available: Promise<void>,
+  waiter: CapacityWaitWaiter,
+): () => void {
+  const existing = capacityNotifications.get(available);
+  const waiters = existing ?? new Set<CapacityWaitWaiter>();
+  if (!existing) {
+    capacityNotifications.set(available, waiters);
+    const settle = (failed: boolean, error?: unknown) => {
+      capacityNotifications.delete(available);
+      const pending = [...waiters];
+      waiters.clear();
+      for (const entry of pending) {
+        if (failed) {
+          entry.reject(error);
+        } else {
+          entry.resolve();
+        }
+      }
+    };
+    void available.then(
+      () => settle(false),
+      (error: unknown) => settle(true, error),
+    );
+  }
+  waiters.add(waiter);
+  return () => {
+    waiters.delete(waiter);
+  };
+}
+
 function waitForCapacityOrDeadline(
   available: Promise<void>,
   timeoutMs: number,
   signal?: AbortSignal,
 ): Promise<void> {
   const { promise, resolve, reject } = Promise.withResolvers<void>();
+  let unsubscribe = () => {};
   const finish = () => {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
+    unsubscribe();
   };
   const abort = () => {
     finish();
@@ -78,15 +118,15 @@ function waitForCapacityOrDeadline(
     return promise;
   }
   signal?.addEventListener("abort", abort, { once: true });
-  void available.then(
-    () => {
+  unsubscribe = subscribeToCapacityNotification(available, {
+    resolve: () => {
       finish();
       resolve();
     },
-    (error: unknown) => {
+    reject: (error) => {
       finish();
       reject(error);
     },
-  );
+  });
   return promise;
 }
