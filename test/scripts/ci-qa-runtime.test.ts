@@ -373,13 +373,22 @@ it("shares the planner's build only after the selected revision admits it", () =
   expect(pack["working-directory"]).toBe("selected");
   expect(evaluateWorkflow(`\${{ ${pack.if} }}`)).toBe(false);
   const upload = requiredWorkflowStep(planner.steps, "Upload shared private QA runtime");
+  const directory = "selected/.artifacts/ci-qa-runtime";
+  expect(String(upload.with?.path).trim().split("\n")).toEqual([
+    `${directory}/manifest.json`,
+    `${directory}/runtime.tgz`,
+  ]);
   expect(upload.with?.name).toContain(
     "${{ needs.validate_selected_ref.outputs.selected_revision }}",
   );
 
   for (const { steps } of [jobs.run_qa_profile_shard, jobs.aggregate_qa_profile]) {
     const download = requiredWorkflowStep(steps, "Download shared private QA runtime");
-    expect(download.with?.["artifact-ids"]).toBe("${{ needs.plan_qa_profile.outputs.runtime_id }}");
+    expect(download.with).toMatchObject({
+      "artifact-ids": "${{ needs.plan_qa_profile.outputs.runtime_id }}",
+      path: directory,
+      "merge-multiple": true,
+    });
     for (const [id, runAttempt, enabled] of [
       ["", 1, false],
       ["42", 2, false],
