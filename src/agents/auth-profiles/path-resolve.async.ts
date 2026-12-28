@@ -53,6 +53,10 @@ export async function reloadSharedAuthStoreOwnership(
   );
   context.admission.assertCurrent();
   const ownership = parseSharedAuthStoreOwnership(value);
+  const current = getSharedAuthStoreOwnershipAtPath(context.admission.databasePath);
+  if (current?.location === "state-db" && ownership.location === "legacy-main") {
+    return current;
+  }
   noteCommittedSharedAuthStoreOwnershipAtPath(ownership, context.admission.databasePath);
   return ownership;
 }

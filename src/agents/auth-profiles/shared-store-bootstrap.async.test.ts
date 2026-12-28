@@ -9,6 +9,7 @@ import * as admission from "../../infra/sqlite-worker-operation-admission.js";
 import { sqliteWorkerOwnerProbe as probe } from "../../infra/sqlite-worker-owner-probe.test-support.js";
 import { readConfigMachineState } from "../../state/config-machine-state.js";
 import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
+import { withOpenClawStateDatabaseReadSnapshot } from "../../state/openclaw-state-db-readonly.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import * as workerStore from "../../state/openclaw-state-worker-store.js";
@@ -85,6 +86,17 @@ it.each(["missing", "credentials"] as const)(
     expect(ownership()).toEqual(source === "credentials" ? undefined : { location: "state-db" });
   },
 );
+
+it("keeps committed shared ownership when account refresh inherits an older snapshot", async () => {
+  const { reloadSharedAuthStoreOwnership } = await import("./path-resolve.async.js");
+  await prepareActor();
+  await withOpenClawStateDatabaseReadSnapshot(async () => {
+    expect(await reloadSharedAuthStoreOwnership(env)).toEqual({ location: "legacy-main" });
+    expect((await prepare()).sharedOwner.location).toBe("state-db");
+    expect(await reloadSharedAuthStoreOwnership(env)).toEqual(committedOwner);
+    expect(paths.resolveSharedAuthStoreOwnership(env)).toEqual(committedOwner);
+  });
+});
 
 it("holds an empty legacy source against a foreign writer through shared commit admission", async () => {
   openOpenClawAgentDatabase({ agentId: "main", path: sourcePath, env });

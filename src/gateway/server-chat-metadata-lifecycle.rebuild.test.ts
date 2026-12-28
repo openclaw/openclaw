@@ -4,6 +4,7 @@ import {
   getPreparedModelRuntimeMocks,
   resetPreparedModelRuntimeHarness,
 } from "../agents/prepared-model-runtime.test-harness.js";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { refreshPreparedModelRuntimeSnapshots } from "../agents/prepared-model-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -13,7 +14,8 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createMetadataConfig, model } from "./server-chat-metadata-lifecycle.auth.test-support.js";
 import { createGatewayChatMetadataLifecycle } from "./server-chat-metadata-lifecycle.js";
-import type { GatewayRequestContext } from "./server-methods/types.js";
+import { createDirectChatContext } from "./server-chat.agent-events.test-helpers.js";
+import * as modelRoutes from "./server-methods/models-list-result.openai-routes.test-support.js";
 import { createGatewaySidecarStopOwner } from "./server-sidecar-owners.js";
 
 const mocks = getPreparedModelRuntimeMocks();
@@ -59,42 +61,57 @@ const publishOwner = () =>
 it("retains unchanged providers during discovery and immediately applies auth and config removals", async () => {
   let activeConfig = config;
   await publishOwner();
+  const getConfig = () => activeConfig;
+  const context = createDirectChatContext({ getRuntimeConfig: getConfig });
   const lifecycle = await createGatewayChatMetadataLifecycle({
-    getConfig: () => activeConfig,
-    log: { warn: vi.fn() } as never,
+    getConfig,
+    log: context.logGateway,
   });
-  await lifecycle.attachContext(
-    {
-      broadcast: vi.fn(),
-      getRuntimeConfig: () => activeConfig,
-      logGateway: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-    } as unknown as GatewayRequestContext,
-    sidecars.publish,
-  );
-  const read = async () => {
+  context.readPreparedModelsList = lifecycle.readModelsList;
+  await lifecycle.attachContext(context, sidecars.publish);
+  const request = {
+    agentId: "main",
+    params: { view: "configured" as const },
+    includeManualSelection: false,
+  };
+  const withinBudget = async <T>(operation: Promise<T>) => {
     let timer: NodeJS.Timeout | undefined;
     const budget = new Promise<never>((_, reject) => {
       timer = setTimeout(() => reject(new Error("models.list waited for the rebuild")), 1_000);
     });
     try {
-      const result = await Promise.race([
-        lifecycle.readModelsList({
-          agentId: "main",
-          params: { view: "configured" },
-          includeManualSelection: false,
-        }),
-        budget,
-      ]);
-      return result?.models.map(({ provider, id }) => `${provider}/${id}`);
+      return await Promise.race([operation, budget]);
     } finally {
       clearTimeout(timer);
     }
   };
+  const read = async () => {
+    const result = await withinBudget(lifecycle.readModelsList(request));
+    return result?.models.map(({ provider, id }) => `${provider}/${id}`);
+  };
+  const rpc = () => modelRoutes.requestModelsList(context, request.params);
+  const retry = async () => {
+    const response = await withinBudget(rpc());
+    const [ok, result, error] = expectDefined(response.mock.calls[0], "models.list reply");
+    expect({ ok, result, error }).toMatchObject({
+      ok: false,
+      result: undefined,
+      error: { code: "UNAVAILABLE", retryable: true, retryAfterMs: 0 },
+    });
+  };
+  const initial = await rpc();
+  expect(initial.mock.calls[0]?.[1]).toMatchObject({
+    models: expect.arrayContaining([expect.objectContaining({ id: model.id })]),
+  });
   expect(await read()).toContain("openai/gpt-5.4");
   const discovery = createDeferredCore<{ entries: (typeof model)[]; routeVariants: [] }>();
   mocks.buildPreparedModelCatalogSnapshot.mockImplementationOnce(() => discovery.promise);
   const rebuild = publishOwner().catch((error: unknown) => error);
   try {
+    expect(await read()).toContain("openai/gpt-5.4");
+    mocks.preparedAuthStore = undefined;
+    await retry();
+    mocks.preparedAuthStore = structuredClone(signedIn);
     expect(await read()).toContain("openai/gpt-5.4");
     activeConfig = { ...config, plugins: { allow: ["other-plugin"] } };
     expect(await read()).not.toContain("openai/gpt-5.4");

@@ -239,20 +239,22 @@ export function createRuntimeAuthProfileSnapshotSelection(
   ): () => RuntimeAuthProfileStore | undefined {
     const stateKey = resolveOpenClawStateSqlitePath(env);
     const ownershipKey = path.resolve(stateKey);
-    let requestedKey: string | undefined;
-    let agentId: string | undefined;
-    let inheritedKey: string | undefined;
+    const requestedKey = resolveRuntimeStoreKey(agentDir, env);
+    const agentId = resolveAuthProfileDatabaseOwnerId(agentDir);
+    const legacyKey = () => resolveRuntimeStoreKey(resolveInheritedAuthDir(), env);
+    let inheritedKey =
+      getSharedAuthStoreOwnershipAtPath(ownershipKey)?.location === "legacy-main"
+        ? legacyKey()
+        : undefined;
     return () => {
       const ownership = getSharedAuthStoreOwnershipAtPath(ownershipKey);
       if (!ownership) {
         return undefined;
       }
       return readPreparedSnapshot(
-        ownership.location === "legacy-main"
-          ? (inheritedKey ??= resolveRuntimeStoreKey(resolveInheritedAuthDir(), env))
-          : stateKey,
-        (requestedKey ??= resolveRuntimeStoreKey(agentDir, env)),
-        (agentId ??= resolveAuthProfileDatabaseOwnerId(agentDir)),
+        ownership.location === "legacy-main" ? (inheritedKey ??= legacyKey()) : stateKey,
+        requestedKey,
+        agentId,
         env,
       );
     };
