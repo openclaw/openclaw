@@ -138,6 +138,22 @@ it.each(["uninitialized", "missing"])("refuses a %s root", async (root) => {
   await expect(fs.readdir(parent)).resolves.toEqual([]);
 });
 
+it.each([
+  [{}, "openclaw storage init archive"],
+  [{ OPENCLAW_PROFILE: "work" }, "openclaw --profile work storage init archive"],
+  [{ OPENCLAW_PROFILE: "default" }, "openclaw --profile default storage init archive"],
+  [{ OPENCLAW_CONTAINER_HINT: "demo" }, "openclaw --container demo storage init archive"],
+])(
+  "keeps the selected CLI context in the uninitialized storage hint for %j",
+  async (env, command) => {
+    const parent = tempDirs.make("openclaw-storage-location-");
+    const params = { ...filesystemParams(parent), env };
+    await expect(openStorageLocation(params)).rejects.toMatchObject({
+      message: expect.stringContaining(`run \`${command}\``),
+    });
+  },
+);
+
 it.each([openStorageLocation, initStorageLocation])("sanitizes %s failures", async (open) => {
   for (const failure of ["open", "marker-read", "marker-stream"] as const) {
     const fixture = memoryFixture();
