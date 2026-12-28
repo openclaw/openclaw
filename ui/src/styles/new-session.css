@@ -1131,7 +1131,11 @@ span.new-session-page__select {
 @media (min-width: 769px) {
   .new-session-page__composer .chat-controls__effort-trigger {
     min-inline-size: 5.75rem;
-    justify-content: center;
+  }
+
+  .new-session-page__composer .chat-controls__effort-trigger .chat-controls__inline-select-label {
+    flex: 1;
+    text-align: start;
   }
 
   .new-session-page__composer .chat-controls__effort-picker--reserved {
