@@ -508,7 +508,7 @@ function expectNpmUpdateCall(params: {
 }
 
 const QQBOT_EXPECTED_INTEGRITY =
-  "sha512-yngu/2cPeZjJfIfHWCXWB2/6KlDHrb9vpOUjKLdQxePLSp6wCn3CFOALcBIVq/9o6jlYz9WTU9idW6nfX1xpFA==";
+  "sha512-5+86FN7ddFIGgKSxJj5M9nqmvupUDQm3FgAU0atDLFpWEh8f/BWL3/BiSpXLxpfxYp40dtiyTiM+lQm9dANFJw==";
 
 function createBundledSource(pluginId = "feishu", localPath = appBundledPluginRoot(pluginId)) {
   return { pluginId, localPath, npmSpec: `@openclaw/${pluginId}` };
@@ -2591,7 +2591,7 @@ describe("updateNpmInstalledPlugins", () => {
     const installPath = createInstalledPackageDir("@openclaw/qqbot", "1.9.0");
     mockNpmViewMetadata({
       name: "@tencent-connect/openclaw-qqbot",
-      version: "2.0.3",
+      version: "2.0.5",
       integrity: "sha512-republished",
     });
     installPluginFromNpmSpecMock.mockImplementation(
@@ -2606,15 +2606,15 @@ describe("updateNpmInstalledPlugins", () => {
           actualIntegrity: "sha512-republished",
           resolution: {
             integrity: "sha512-republished",
-            resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.3",
-            version: "2.0.3",
+            resolvedSpec: "@tencent-connect/openclaw-qqbot@2.0.5",
+            version: "2.0.5",
           },
         });
         return proceed === false
           ? {
               ok: false as const,
               error:
-                "aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.3",
+                "aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.5",
             }
           : createSuccessfulNpmUpdateResult();
       },
@@ -2629,13 +2629,13 @@ describe("updateNpmInstalledPlugins", () => {
     const result = await updatePlugin(config, "qqbot", { logger: { warn } });
 
     expectNpmUpdateCall({
-      spec: "@tencent-connect/openclaw-qqbot@2.0.3",
+      spec: "@tencent-connect/openclaw-qqbot@2.0.5",
       expectedIntegrity: QQBOT_EXPECTED_INTEGRITY,
       expectedPluginId: "qqbot",
     });
     expect(npmInstallCall()?.expectedReplacementPluginId).toBe("openclaw-qqbot");
     expect(warn).toHaveBeenCalledWith(
-      `Integrity drift for "qqbot" (@tencent-connect/openclaw-qqbot@2.0.3): expected ${QQBOT_EXPECTED_INTEGRITY}, got sha512-republished`,
+      `Integrity drift for "qqbot" (@tencent-connect/openclaw-qqbot@2.0.5): expected ${QQBOT_EXPECTED_INTEGRITY}, got sha512-republished`,
     );
     expect(result.changed).toBe(false);
     expect(result.config).toBe(config);
@@ -2643,7 +2643,7 @@ describe("updateNpmInstalledPlugins", () => {
       pluginId: "qqbot",
       status: "error",
       message:
-        "Failed to update qqbot: aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.3",
+        "Failed to update qqbot: aborted: npm package integrity drift detected for @tencent-connect/openclaw-qqbot@2.0.5",
     });
   });
 

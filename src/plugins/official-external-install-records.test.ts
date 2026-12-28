@@ -11,7 +11,7 @@ import {
 } from "./official-external-install-records.js";
 
 const QQBOT_EXPECTED_INTEGRITY =
-  "sha512-yngu/2cPeZjJfIfHWCXWB2/6KlDHrb9vpOUjKLdQxePLSp6wCn3CFOALcBIVq/9o6jlYz9WTU9idW6nfX1xpFA==";
+  "sha512-5+86FN7ddFIGgKSxJj5M9nqmvupUDQm3FgAU0atDLFpWEh8f/BWL3/BiSpXLxpfxYp40dtiyTiM+lQm9dANFJw==";
 
 function npmInstall(
   packageName: string,
@@ -162,7 +162,7 @@ describe("trusted official npm install records", () => {
     const record = npmInstall("@openclaw/qqbot", "1.9.0");
     const expected = {
       expectedIntegrity: QQBOT_EXPECTED_INTEGRITY,
-      npmSpec: "@tencent-connect/openclaw-qqbot@2.0.3",
+      npmSpec: "@tencent-connect/openclaw-qqbot@2.0.5",
       pluginId: "openclaw-qqbot",
       replaceNpmPackage: true,
     };
