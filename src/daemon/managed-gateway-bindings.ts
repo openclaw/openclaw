@@ -4,8 +4,13 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveGatewayProfileSuffix } from "./constants.js";
 import { listManagedOpenClawGatewayServices } from "./inspect.js";
 import type { LoadedLaunchAgentState } from "./launchd-runtime.js";
-import { resolveTaskName } from "./schtasks-layout.js";
-import type { GatewayServiceEnv, SystemdServiceReadTarget } from "./service-types.js";
+import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
+import { inspectWindowsInvokingTaskDefinition, resolveTaskName } from "./schtasks-layout.js";
+import type {
+  GatewayService,
+  GatewayServiceEnv,
+  SystemdServiceReadTarget,
+} from "./service-types.js";
 import { resolveSystemdTemplateInstanceName } from "./systemd-scope.js";
 import { resolveSystemdServiceName } from "./systemd-service-files.js";
 
@@ -20,7 +25,7 @@ export type ManagedGatewayBinding = {
 /** Inspect the exact discovered owner; Startup definitions must never borrow Task state. */
 export async function readManagedGatewayBindingState(
   binding: ManagedGatewayBinding,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; verifyWindowsInvokingAbsence?: boolean } = {},
 ): Promise<LoadedLaunchAgentState> {
   if (process.platform === "darwin") {
     const { readLoadedLaunchAgentState } = await import("./launchd-runtime.js");
@@ -31,7 +36,13 @@ export async function readManagedGatewayBindingState(
   }
   const { readGatewayServiceState, resolveGatewayService } = await import("./service.js");
   let timeoutMs = options.timeoutMs;
-  if (binding.windowsStartupEntry) {
+  let readObservedWindowsCommand: GatewayService["readCommand"] | undefined;
+  const verifyInvoking =
+    options.verifyWindowsInvokingAbsence &&
+    process.platform === "win32" &&
+    !binding.scope &&
+    !binding.windowsStartupEntry;
+  if (binding.windowsStartupEntry || verifyInvoking) {
     const { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } =
       await import("../infra/windows-powershell-spawn.js");
     timeoutMs = Math.min(
@@ -39,14 +50,57 @@ export async function readManagedGatewayBindingState(
       WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
     );
   }
-  return readGatewayServiceState(resolveGatewayService(), {
+  if (verifyInvoking && timeoutMs !== undefined) {
+    const started = performance.now();
+    const deadline = started + timeoutMs;
+    const { env } = binding;
+    const observed = await inspectWindowsInvokingTaskDefinition(env, deadline);
+    assertTaskInspectionDeadline(deadline);
+    if (observed.absent) {
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      assertTaskInspectionDeadline(deadline);
+      const remaining = Math.ceil(deadline - performance.now());
+      const owner = await readActiveGatewayLockIdentity({
+        env,
+        includeEmbedded: true,
+        requireInspection: true,
+        timeoutMs: remaining,
+        signal: AbortSignal.timeout(remaining),
+      });
+      assertTaskInspectionDeadline(deadline);
+      if (owner) {
+        throw new Error("Windows Gateway owner is active without a service definition.");
+      }
+      return {
+        installed: false,
+        running: false,
+        env,
+        command: null,
+        loadState: { status: "not-loaded" },
+        runtime: { status: "stopped", missingUnit: true },
+      };
+    }
+    readObservedWindowsCommand = observed.readObservedCommand;
+    // The finite proof budget brackets the named definition. Installed load and
+    // runtime reads retain their native budgets unless the caller bounded the whole read.
+    timeoutMs =
+      options.timeoutMs === undefined ? undefined : started + options.timeoutMs - performance.now();
+  }
+  const state = await readGatewayServiceState(resolveGatewayService(), {
     env: binding.env,
     requireEffective: true,
     requireLoadedCommand: true,
+    ...(readObservedWindowsCommand ? { readObservedWindowsCommand } : {}),
     ...(binding.systemdReadTarget ? { systemdReadTarget: binding.systemdReadTarget } : {}),
     ...(binding.windowsStartupEntry ? { windowsStartupEntry: binding.windowsStartupEntry } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
+  if (verifyInvoking && !state.command) {
+    throw new Error(
+      "Windows Gateway definition was observed but its command could not be verified.",
+    );
+  }
+  return state;
 }
 
 function bindingSelectorKey(binding: ManagedGatewayBinding): string {
@@ -121,7 +175,9 @@ export async function discoverManagedGatewayBindings(
     }
   }
   try {
-    const { services, errors } = await listManagedOpenClawGatewayServices(env);
+    const { services, errors } = await listManagedOpenClawGatewayServices(env, {
+      verifyRegistrations: options.requireComplete === true,
+    });
     if (options.requireComplete && errors.length > 0) {
       throw new Error("Managed Gateway inventory could not be completely inspected.");
     }

@@ -241,7 +241,9 @@ export async function resolveLiveManagedGatewayDistFence(
         }
       }
       // A discovered sibling keeps its own selectors, rather than ambient profile overrides.
-      const state = await runtime.readManagedGatewayBindingState(binding);
+      const state = await runtime.readManagedGatewayBindingState(binding, {
+        verifyWindowsInvokingAbsence: options.requireVerified && binding.env === env,
+      });
       const matches = await gatewayServiceCommandOverlapsPhysicalCheckout(
         root,
         state.command,
