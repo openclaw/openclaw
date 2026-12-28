@@ -370,7 +370,8 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
-  let replayComplete = false;
+  let replayActive = false;
+  let settlingStops = 0;
   const cancellations = new Map<string, Promise<void>>();
   let stopped: { id: string; uncertain: boolean } | undefined;
   const cancelInput = async (row: SessionPendingInputRow) => {
@@ -585,8 +586,13 @@ export async function continueSessionQueuedInputs(
             },
             pendingStop: () => pendingStop(row.input_id),
             onCancellation: (settlement) => {
-              if (replayComplete) {
-                return runInDetachedAsyncContext(() => recoverLateStop(row.input_id, settlement));
+              if (!replayActive) {
+                settlingStops++;
+                return runInDetachedAsyncContext(() =>
+                  recoverLateStop(row.input_id, settlement),
+                ).finally(() => {
+                  settlingStops--;
+                });
               }
               cancellations.set(row.input_id, settlement);
               return undefined;
@@ -757,6 +763,7 @@ export async function continueSessionQueuedInputs(
       options.signal,
     );
   const advance = async () => {
+    replayActive = true;
     let failure: QueuedInputReplayFailure | undefined;
     try {
       if (stopped) {
@@ -767,10 +774,11 @@ export async function continueSessionQueuedInputs(
       while (cancellations.size > 0) {
         await settleCancellations();
       }
-      replayComplete = !failure;
     } catch (error) {
       assertCurrent();
       failure = { error, retryScriptWake: false };
+    } finally {
+      replayActive = false;
     }
     for (const result of owedResults.splice(0)) {
       wakeForOwed(result);
@@ -792,6 +800,9 @@ export async function continueSessionQueuedInputs(
         (stopped !== undefined || failure.retryScriptWake) && failure.error === error,
       resume() {
         flight ??= run(async () => {
+          if (settlingStops > 0) {
+            throw failure.error;
+          }
           const remaining = await advance();
           if (remaining) {
             failure = remaining;

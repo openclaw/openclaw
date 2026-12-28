@@ -1509,15 +1509,34 @@ it.for([
   },
 );
 
-it.for(["worker exit", "queued", "committed"] as const)(
-  "keeps the next turn behind a failed Stop after replay finishes: %s",
+it.for(["worker exit", "deferred worker exit", "queued", "committed"] as const)(
+  "keeps the next turn behind a failed Stop while replay is idle: %s",
   async (outcome, { signal }) => {
     const created = await createFixture();
     await using fixture = created.fixture;
     const { scope, context } = fixture;
     const runId = fixture.params.idempotencyKey;
     expectStarted(await fixture.send());
+    const deferred = outcome === "deferred worker exit";
+    const later = "access-waiting";
+    if (deferred) {
+      expectStarted(
+        await fixture.send(
+          undefined,
+          {},
+          { ...fixture.params, idempotencyKey: later, message: "Later" },
+        ),
+      );
+    }
     const retained = await retireOriginalInputs(fixture);
+    const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
+    const unavailable = new GatewayOperatorAccessUnavailableError();
+    using admission = deferred
+      ? vi
+          .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+          .mockImplementationOnce(recover)
+          .mockRejectedValue(unavailable)
+      : undefined;
     await patchSessionEntryCore(retained.target, () => ({
       resumeAfterRestart: undefined,
       lifecycleRunId: undefined,
@@ -1530,7 +1549,8 @@ it.for(["worker exit", "queued", "committed"] as const)(
       lifetime.signal,
     );
     const active = holdActiveReply(scope);
-    const queued = prepareRecoveredDispatch(fixture, true, []);
+    const delivered: string[] = [];
+    const queued = prepareRecoveredDispatch(fixture, true, delivered);
     const next = new AbortController();
     const retry = createDeferred();
     const checked = createDeferred();
@@ -1552,11 +1572,17 @@ it.for(["worker exit", "queued", "committed"] as const)(
     try {
       await resumeMarkedSessions({ context, signal: lifetime.signal, log: context.logGateway });
       await withinTest(queued.promise, signal);
+      if (admission) {
+        expect(admission).toHaveBeenCalledTimes(2);
+      }
       const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
       expect(isRpcSourceWaitingForTurn(source)).toBe(true);
       const respond = vi.fn<RespondFn>();
-      using fault = outcome === "worker exit" ? undefined : loseStopReceipt(runId, outcome);
-      if (outcome === "worker exit") {
+      using fault =
+        outcome === "queued" || outcome === "committed"
+          ? loseStopReceipt(runId, outcome)
+          : undefined;
+      if (!fault) {
         using terminate = captureCommandWorker("session.pendingInputs.mutate");
         let stopped: Promise<number> | undefined;
         using _ = refusePendingInputCommit({
@@ -1586,12 +1612,23 @@ it.for(["worker exit", "queued", "committed"] as const)(
       });
       void task.catch(() => {});
       active.complete();
-      const read = async () => (await listSessionPendingInputs(scope)).items;
+      const read = async () =>
+        (await listSessionPendingInputs(scope)).items.filter((row) => row.runId === runId);
       expect(await read()).toMatchObject([
         { runId, state: outcome === "committed" ? "cancelled" : "queued" },
       ]);
       expect(start).not.toHaveBeenCalled();
       expect(clock).toHaveBeenCalled();
+      if (admission) {
+        await expect(
+          context.agentDatabaseStartup.waitForAgentPreparation(scope.agentId, {
+            forInput: true,
+            sessionKey: scope.sessionKey,
+            signal,
+          }),
+        ).rejects.toBe(unavailable);
+        expect(admission).toHaveBeenCalledTimes(2);
+      }
       retry.resolve();
       if (outcome === "queued") {
         await withinTest(checked.promise, signal);
@@ -1601,6 +1638,26 @@ it.for(["worker exit", "queued", "committed"] as const)(
         await withinTest(task, signal);
         expect(start).toHaveBeenCalledOnce();
         expect(await read()).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
+      }
+      if (admission) {
+        expect(admission).toHaveBeenCalledTimes(2);
+        expect(
+          (await listSessionPendingInputs(scope)).items.find((row) => row.runId === later)?.state,
+        ).toBe("queued");
+        releaseSessionControllerClaim(expectDefined(claim, "Missing successor claim"));
+        claim = undefined;
+        admission.mockImplementation(recover);
+        const resume = () =>
+          context.agentDatabaseStartup?.waitForAgentPreparation(scope.agentId, {
+            forInput: true,
+            sessionKey: scope.sessionKey,
+            signal,
+          });
+        await resume();
+        await fixture.finishDispatch();
+        await resume();
+        expect(admission).toHaveBeenCalledTimes(3);
+        expect(delivered).toEqual([later]);
       }
       if (fault) {
         expect(fault.finishes).toBe(1);
