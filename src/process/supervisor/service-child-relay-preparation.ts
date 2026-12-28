@@ -1,6 +1,7 @@
 import type { ChildProcess } from "node:child_process";
 import type { Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
+import { isSupported as isNativeChildReapingSupported } from "@openclaw/proc-safe/reaper";
 import { prepareChildRuntimeFailure } from "../../infra/child-runtime-viability.js";
 import { resolveRuntimeProcessEntrypointUrl } from "../../infra/runtime-process-url.js";
 import { runtimeNeedsTypeScriptLoader } from "../../infra/runtime-worker-url.js";
@@ -203,7 +204,9 @@ export function prepareServiceChildRelay(params: ServiceChildRelayParams) {
     !(
       params.allowProcessGroupFallback &&
       !inheritedNativeProcessOwner &&
-      runtimeNeedsTypeScriptLoader(fileURLToPath(nativeProcessOwner))
+      (runtimeNeedsTypeScriptLoader(fileURLToPath(nativeProcessOwner)) ||
+        // Installs without optional dependencies have no Linux reaper binding.
+        (process.platform === "linux" && !isNativeChildReapingSupported()))
     ) &&
     (!params.ownedWorker || params.nativeProcessOwnerSupported === true);
   const useLinuxSubreaper = process.platform === "linux" && useNativeProcessOwner;

@@ -120,9 +120,12 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
     expect(pids.map(alive)).toEqual([false, false]);
   }, 15_000);
 
-  it.runIf(process.platform === "linux")(
-    "removes gog and its helper when the Gateway is killed",
-    async ({ signal }) => {
+  it.runIf(process.platform === "linux").for([
+    { name: "with the native reaper", env: {} },
+    { name: "without the optional native reaper", env: { PROC_SAFE_NATIVE: "off" } },
+  ])(
+    "removes gog and its helper when the Gateway is killed $name",
+    async ({ env }, { signal }) => {
       const { config, pids, ready, tmpDir } = await openGogFixture();
       const prelude = await serviceChildHostTransportPrelude(tmpDir);
       const watcher = new URL("./gmail-watcher.ts", import.meta.url);
@@ -141,7 +144,7 @@ describePosix("gmail-watcher process-tree shutdown (integration)", () => {
            });
            if (!result.started) throw new Error(result.reason);`,
         ],
-        { stdio: ["ignore", "ignore", "inherit"] },
+        { env: { ...process.env, ...env }, stdio: ["ignore", "ignore", "inherit"] },
       );
       const exited = once(gateway, "exit");
       try {
