@@ -511,6 +511,31 @@ it("rejects an unreadable filesystem snapshot", async () => {
   await expect(createDockerExecBackend()).rejects.toThrow("inspect failed");
 });
 
+it.each([
+  "can only create exec sessions on running containers",
+  "can only start exec sessions when their container is running",
+])("preserves Podman lifecycle remedy: %s", async (reason) => {
+  provision("sandbox-podman", localTarget);
+  const backend = await createPodmanSandboxBackend(
+    backendParams({
+      scopeKey,
+      readOnlyResourceMounts,
+      cfg: resolveSandboxConfigForAgent(createConfig("podman", false)),
+    }),
+  );
+  const result = rawResult(125, "Error: " + reason + ": container state improper");
+  const error = Object.assign(new Error(reason), result);
+  mocks.execContainerRaw.mockResolvedValueOnce(result).mockRejectedValueOnce(error);
+  await expect(backend.runShellCommand({ script: "true", allowFailure: true })).resolves.toBe(
+    result,
+  );
+  await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
+  for (const failure of [result, error]) {
+    expect(readSandboxPublicGuidance(failure)).toBe(
+      "Podman sandbox is not running. Ask the operator to start or unpause the sandbox and retry.",
+    );
+  }
+});
 it("binds Podman provisioning and later execs to the resolved target", async () => {
   const podmanTarget = {
     key: `machine:${"a".repeat(32)}`,

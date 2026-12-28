@@ -840,7 +840,15 @@ export class CodexSandboxExecSession {
     } else {
       assertResolvedFsSandboxAccess(fsSandboxPolicy, [{ path: filePath, access: "read" }]);
     }
-    const readPolicy = await authorizeDirectoryReadPath(fsBridge, fsSandboxPolicy, filePath);
+    const signal = this.closeController.signal;
+    signal.throwIfAborted();
+    const readPolicy = await authorizeDirectoryReadPath(
+      fsBridge,
+      fsSandboxPolicy,
+      filePath,
+      signal,
+    );
+    signal.throwIfAborted();
     if (!readPolicy) {
       return null;
     }
@@ -855,8 +863,10 @@ export class CodexSandboxExecSession {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
     const guestPath = resolved.containerPath.replace(/\/+$/u, "") || "/";
+    signal.throwIfAborted();
     const result = await this.execServer.backend
       .runShellCommand({
+        signal,
         diagnoseTransport: true,
         script:
           pinnedPath === undefined

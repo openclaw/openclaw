@@ -1696,6 +1696,43 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     await expect(recovered).resolves.toEqual({ handleId: "first" });
   });
 
+  it.each(["admission", "enumeration"])("aborts directory %s on disconnect", async (phase) => {
+    const pending = Promise.withResolvers<void>();
+    let active: AbortSignal | undefined;
+    const runShellCommand = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+      active = signal;
+      await pending.promise;
+      return { code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    });
+    const socket = await connect({
+      runShellCommand,
+      resolveDirectoryReadPolicyPath: async ({ signal }) => {
+        if (phase === "admission") {
+          active = signal;
+          await pending.promise;
+        }
+        return "/workspace/reports";
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    socket.send(
+      JSON.stringify({
+        id: 1,
+        method: "fs/readDirectory",
+        params: { path: uri("reports"), sandbox },
+      }),
+    );
+    await vi.waitFor(() => expect(active?.aborted).toBe(false));
+    const closed = waitForSocketClose(socket);
+    socket.close();
+    await closed;
+    await vi.waitFor(() => expect(active?.aborted).toBe(true));
+    pending.resolve();
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    expect(runShellCommand).toHaveBeenCalledTimes(phase === "admission" ? 0 : 1);
+  });
   it("aborts pending reads and never starts new sandbox reads after socket disconnect", async () => {
     const { run: readFile, releases: reads } = pendingIo<Buffer>();
     const { run: pendingStat, releases: stats } = pendingIo<ReturnType<typeof fileStat>>();

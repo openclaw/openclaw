@@ -187,7 +187,7 @@ async function createContainerSandboxBackend(
         assertCommandCurrent?.();
         const classify = (failure: unknown) => {
           if (
-            boundEngine.id !== "docker" ||
+            (boundEngine.id !== "docker" && boundEngine.id !== "podman") ||
             !failure ||
             typeof failure !== "object" ||
             !("code" in failure) ||
@@ -195,6 +195,24 @@ async function createContainerSandboxBackend(
             !("stderr" in failure) ||
             !Buffer.isBuffer(failure.stderr)
           ) {
+            return;
+          }
+          if (boundEngine.id === "podman") {
+            const reason = failure.stderr
+              .toString("utf8")
+              .trim()
+              .replace(/^Error: /u, "");
+            if (
+              reason ===
+                "can only create exec sessions on running containers: container state improper" ||
+              reason ===
+                "can only start exec sessions when their container is running: container state improper"
+            ) {
+              registerSandboxPublicGuidance(
+                failure,
+                "Podman sandbox is not running. Ask the operator to start or unpause the sandbox and retry.",
+              );
+            }
             return;
           }
           const diagnostic = failure.stderr

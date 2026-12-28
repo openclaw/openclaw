@@ -98,7 +98,10 @@ For restricted directory listings, including recursive copy, Codex calls the
 optional `resolveDirectoryReadPolicyPath()` after checking the requested path.
 Return a string when one path identifies both the policy target and the physical
 guest directory. Otherwise return `policyPath` and `pinnedPath`, with any other
-visible mappings of the same directory in `additionalPolicyPaths`. Codex requires read
+visible mappings of the same directory in `additionalPolicyPaths`. If a distinct
+`pinnedPath` is exposed in the policy namespace, also include it in
+`additionalPolicyPaths` so Codex requires a grant for that physical path.
+Keep a guest-only physical path out of that array. Codex requires read
 access to the requested path and the resolved target. The resolved target is
 `pinnedPath` when exposed as a policy path, otherwise `policyPath`. Explicit
 denials (including deny globs) on any verified name, including the physical
