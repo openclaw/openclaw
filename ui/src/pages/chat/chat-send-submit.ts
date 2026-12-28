@@ -681,6 +681,9 @@ async function submitChat(
       return false;
     }
     const owner = chatOutboxOwner(host);
+    if (!connectionBound && activeRunQueueMode === "steer") {
+      guard.reservation ??= owner.admissions.track(submitGuardOptions.scope, sendRunId);
+    }
     const { reservation } = guard;
     const admission = captureChatOutboxAdmission(host, host.sessionKey, undefined, inlineFailures);
     const sender = resolveCurrentUserIdentity(host.hello, host.client?.instanceId, host.selfUser);
@@ -761,7 +764,7 @@ async function submitChat(
     const isParked = () =>
       readParkedChatQueueRows(owner.ownerGatewayKey, admission.scope)?.has(queued.id);
     const releaseAdmittedInput = () => {
-      guard.releaseAdmission();
+      guard.releaseAttachments();
       if (!fromComposer || rawParsedCommand || intent || !foreground()) {
         return;
       }
@@ -1121,6 +1124,11 @@ async function submitChat(
       if (settling) {
         await settling;
       }
+      if (reservation && queued.queueMode === "steer" && !isParked()) {
+        reservation.parkable = false;
+      } else {
+        reservation?.release();
+      }
       releaseAdmittedInput();
     }
     if (
@@ -1162,6 +1170,7 @@ async function submitChat(
       return admittedDurably;
     }
     if (!foreground() || reservation?.cancelled) {
+      reservation?.release();
       if (admittedDurably && reservation?.ordered && !reservation.cancelled && accountIsCurrent()) {
         const next = captureOfflineDelivery(
           host,
@@ -1188,6 +1197,7 @@ async function submitChat(
             admittedDurably &&
             Boolean(submissionAction) &&
             (!queued.offlineTarget || !host.connected),
+          onHandoff: reservation?.release,
           isCurrent: () => foreground() && submittedConnectionIsCurrent(),
           allowActiveRunSend,
           pendingSettings,

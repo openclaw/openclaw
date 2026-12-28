@@ -146,7 +146,7 @@ export class ChatOutboxAdmissions {
       if (repeat) {
         return false;
       }
-      if (result !== "admitted" && !entry.isParked?.()) {
+      if (!entry.isParked?.() && (result !== "admitted" || entry.row?.queueMode === "steer")) {
         earlier.push(entry);
       }
     }

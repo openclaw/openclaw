@@ -328,8 +328,8 @@ class ChatOutboxGatewayOwner {
       return;
     }
     readOfflineStorageScope(host);
-    this.admissions.verifyPending(host);
     this.syncSending(host);
+    this.admissions.verifyPending(host);
     const previousQueue = host.chatQueue;
     const scope = resolveStoredUiConversationIdentity(host, host.sessionKey);
     const replacementId =
@@ -875,10 +875,10 @@ class ChatOutboxGatewayOwner {
       }
     }
     if (located) {
+      forgetParkedChatQueueItem(this.ownerGatewayKey, located.scope, id);
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
-      forgetParkedChatQueueItem(this.ownerGatewayKey, located.scope, id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
       this.change(host, id);

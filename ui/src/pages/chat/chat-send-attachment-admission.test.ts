@@ -1129,6 +1129,130 @@ it.each([
   },
 );
 
+it.for(["PDF then Ask", "PDF then composer", "text then Ask", "PDF verified by Ask"] as const)(
+  "hands off a rendered Steer before the next Steer without waiting for an ack: %s",
+  async (scenario, { signal }) => {
+    const file = scenario.startsWith("PDF");
+    const firstText = file ? "Review the PDF" : "Use the revised totals";
+    const answer = "Use the short version";
+    const ack = createDeferred();
+    const dispatched = createDeferred();
+    const admitted = createDeferred<string>();
+    const onOutboxAdmitted = ({ runId }: { runId: string }) => admitted.resolve(runId);
+    const send = vi.fn(async (params: unknown) => {
+      const row = requireRecord(params, "Steer");
+      dispatched.resolve();
+      await ack.promise;
+      return { runId: row.idempotencyKey, status: "started", messageSeq: 1 };
+    });
+    const { host, attachments, dataUrls } = admissionFixture(firstText, {
+      connected: true,
+      chatRunId: "live-reply",
+      chatFollowUpMode: "queue",
+      requestHandlers: { "chat.send": send },
+    });
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    host.chatAttachments = file ? [attachments[1]!] : [];
+    const gate = file ? holdPayloadWrite() : undefined;
+    const submitted: ReturnType<typeof handleSendChat>[] = [];
+    onTestFinished(async () => {
+      gate?.release.resolve();
+      ack.resolve();
+      await Promise.all(submitted);
+    });
+    const steer = (second = false) => {
+      const { container } = renderComposerFixture({
+        canAbort: true,
+        onAbort: vi.fn(),
+        sendShortcut: "enter",
+        followUpMode: "queue",
+        draft: host.chatMessage,
+        getDraft: () => host.chatMessage,
+        getAttachments: () => host.chatAttachments,
+        onSend: (followUpMode, event) => {
+          expect(followUpMode).toBe("steer");
+          expect(event).toBeInstanceOf(KeyboardEvent);
+          const pending = handleSendChat(
+            host,
+            undefined,
+            { followUpMode, onOutboxAdmitted: second ? onOutboxAdmitted : undefined },
+            event,
+          );
+          submitted.push(pending);
+          return pending;
+        },
+      });
+      document.body.append(container);
+      onTestFinished(() => container.remove());
+      const input = expectDefined(container.querySelector("textarea"), "composer");
+      const enter = new KeyboardEvent("keydown", {
+        key: "Enter",
+        ctrlKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      expect(input.dispatchEvent(enter)).toBe(false);
+    };
+    steer();
+    const first = expectDefined(submitted[0], "first Steer");
+    if (gate) {
+      await enteredBeforeSettling(gate.entered.promise, first);
+      if (scenario === "PDF verified by Ask") {
+        const recover = interruptQueueReadback(host, firstText);
+        gate.release.resolve();
+        expect(await first).toBe(false);
+        expect(host.chatError).toContain("Keep this tab open");
+        recover();
+      }
+    }
+    host.chatAttachments = [];
+    if (scenario === "PDF then composer") {
+      handleChatDraftChange(host, answer);
+      steer(true);
+    } else {
+      submitted.push(
+        handleSendChat(host, answer, {
+          followUpMode: "steer",
+          asyncQuestionItemId: "format",
+          onOutboxAdmitted,
+        }),
+      );
+    }
+    expect(submitted).toHaveLength(2);
+    handleChatDraftChange(host, "Newer draft");
+    expect(send).not.toHaveBeenCalled();
+    gate?.release.resolve();
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    await withinTest(dispatched.promise, signal);
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ message: firstText, queueMode: "steer" });
+    const answerId = await withinTest(admitted.promise, signal);
+    const rows = stored();
+    expect(rows.map((item) => item.text)).toEqual([firstText, answer]);
+    expect(rows[1]?.sendRunId).toBe(answerId);
+    expect(rows[0]?.sendRunId).not.toBe(answerId);
+    expect(send).toHaveBeenCalledOnce();
+    expect(host.chatRunId).toBe("live-reply");
+    ack.resolve();
+    expect(await Promise.all(submitted)).toEqual([scenario !== "PDF verified by Ask", true]);
+    await resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    const sent = send.mock.calls.map(([params]) => requireRecord(params, "Steer"));
+    expect(sent).toMatchObject([
+      { message: firstText, queueMode: "steer", idempotencyKey: rows[0]?.sendRunId },
+      { message: answer, queueMode: "steer", idempotencyKey: answerId },
+    ]);
+    if (file) {
+      expect(sent[0]?.attachments).toMatchObject([
+        { fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] },
+      ]);
+    }
+    expect(sent[1]?.attachments).toBeUndefined();
+    expect(stored()).toEqual([]);
+    expect(host.chatRunId).toBe("live-reply");
+    expect(host.chatMessage).toBe("Newer draft");
+  },
+);
+
 it("keeps a Steer recoverable when its own save is unconfirmed ahead of a PDF", async () => {
   const { host, attachments, wire } = stopFileFixture("First PDF");
   const owner = chatOutboxOwner(host);

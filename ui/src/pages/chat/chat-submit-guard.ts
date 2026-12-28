@@ -32,7 +32,7 @@ type SubmitReservation = Reservation & {
 
 export type ChatSubmitGuard = {
   reservation?: Exclude<Admission, false> & SubmitReservation;
-  releaseAdmission(): void;
+  releaseAttachments(): void;
   preserveComposerAttachments(target: ChatHost): void;
   canRetireAttachment(attachment: ChatAttachment): boolean;
 };
@@ -59,6 +59,7 @@ export async function withChatSubmitHandoff(
     isCurrent: () => boolean;
     allowActiveRunSend: boolean;
     pendingSettings?: Promise<boolean>;
+    onHandoff?: () => void;
   },
   deliver: (item: ChatQueueItem) => Promise<QueuedChatSendResult>,
 ): Promise<QueuedChatSendResult> {
@@ -104,7 +105,9 @@ export async function withChatSubmitHandoff(
       }
       current = pending;
     }
-    return await deliver(current);
+    const delivery = deliver(current);
+    options.onHandoff?.();
+    return await delivery;
   } finally {
     submission?.release();
   }
@@ -170,10 +173,7 @@ export async function withChatSubmitGuard<T>(
     pending.add(admission);
     pendingAdmissions.set(host, pending);
   }
-  const releaseAdmission = () => {
-    if (!reservation?.verify) {
-      reservation?.release();
-    }
+  const releaseAttachments = () => {
     if (!pending?.delete(admission)) {
       return;
     }
@@ -181,32 +181,36 @@ export async function withChatSubmitGuard<T>(
       pendingAdmissions.delete(host);
     }
   };
-  try {
-    return await run({
-      reservation,
-      releaseAdmission,
-      preserveComposerAttachments: (target) => {
-        for (const claim of pendingAdmissions.get(target) ?? []) {
-          if (claim !== admission && claim.isCurrent()) {
-            for (const signature of admission.signatures) {
-              claim.signatures.delete(signature);
-            }
+  const guard: ChatSubmitGuard = {
+    reservation,
+    releaseAttachments,
+    preserveComposerAttachments: (target) => {
+      for (const claim of pendingAdmissions.get(target) ?? []) {
+        if (claim !== admission && claim.isCurrent()) {
+          for (const signature of admission.signatures) {
+            claim.signatures.delete(signature);
           }
         }
-      },
-      canRetireAttachment: (attachment) => {
-        const signature = chatAttachmentDraftSignature("", [attachment]);
-        return (
-          admission.isCurrent() &&
-          admission.signatures.has(signature) &&
-          ![...(pendingAdmissions.get(host) ?? [])].some(
-            (claim) => claim.isCurrent() && claim.signatures.has(signature),
-          )
-        );
-      },
-    });
+      }
+    },
+    canRetireAttachment: (attachment) => {
+      const signature = chatAttachmentDraftSignature("", [attachment]);
+      return (
+        admission.isCurrent() &&
+        admission.signatures.has(signature) &&
+        ![...(pendingAdmissions.get(host) ?? [])].some(
+          (claim) => claim.isCurrent() && claim.signatures.has(signature),
+        )
+      );
+    },
+  };
+  try {
+    return await run(guard);
   } finally {
-    releaseAdmission();
+    if (!guard.reservation?.verify) {
+      guard.reservation?.release();
+    }
+    releaseAttachments();
     guards.delete(guardKey);
   }
 }
