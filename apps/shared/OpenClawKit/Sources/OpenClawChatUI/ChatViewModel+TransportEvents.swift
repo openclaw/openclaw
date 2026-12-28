@@ -40,6 +40,7 @@ extension OpenClawChatViewModel {
             }
             self.refreshSourceContext()
             self.refreshAgentsIfRequested()
+            self.knownSwarmSupport = nil
             let session = self.currentSessionSnapshot()
             let models = evt.refreshesModelCatalog(forAgentID: session.deliveryAgentID)
                 ? Task { [weak self] in await self?.fetchModels(sessionSnapshot: session) } : nil
@@ -102,6 +103,7 @@ extension OpenClawChatViewModel {
         #endif
         self.sourcePreviewState.invalidate()
         self.invalidateAgentCatalog(clear: true)
+        self.knownSwarmSupport = nil
         switch evt {
         case .routeChanged, .reconnected:
             #if os(iOS)

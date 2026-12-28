@@ -7,6 +7,7 @@ import type { ExecToolDetails } from "./bash-tools.exec-result.types.js";
 import type { runSshMachineCommand } from "./bash-tools.exec-ssh.js";
 import { readNodePermissionError } from "./node-permission-error.js";
 import type { AgentToolResult } from "./runtime/index.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 type NodeInvokeFailure =
@@ -247,6 +248,17 @@ export async function invokeNodeSystemRun(params: {
         : undefined;
     return { ok: true, raw, ptyWarning };
   } catch (error) {
+    if (error instanceof SshMachineCredentialError) {
+      return {
+        ok: false,
+        failure: {
+          reason: "policy-denied",
+          retrySafe: false,
+          code: "SYSTEM_RUN_DENIED",
+          message: error.message,
+        },
+      };
+    }
     if (params.signal?.aborted) {
       throw error;
     }

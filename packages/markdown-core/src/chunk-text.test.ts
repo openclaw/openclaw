@@ -54,14 +54,17 @@ it("keeps later whole flags and joins aligned to the source after a partial cut"
 });
 
 it("bounds the whitespace search without losing later breaks or source offsets", () => {
-  const suffix = " " + "b".repeat(12) + "\t\nx";
-  const text = "zz" + "a".repeat(1024) + suffix + " ";
-  const end = text.length - 1;
+  const suffix = " " + "b".repeat(12) + "\tx";
+  const text = "zz" + "a".repeat(1024) + suffix;
   const search = vi.spyOn(RegExp.prototype, Symbol.search);
   try {
-    const breaks = scanParenAwareBreakpoints(text, 2, end);
+    const multiline = text + "\nmore words";
+    expect(scanParenAwareBreakpoints(multiline, 2, multiline.length).lastNewline).toBe(text.length);
+    expect(search).not.toHaveBeenCalled();
+    expect(scanParenAwareBreakpoints(text + " ", 2, text.length).lastWhitespace).toBe(
+      text.length - 2,
+    );
     expect(search.mock.calls).toEqual([[suffix]]);
-    expect(breaks).toEqual({ lastNewline: end - 2, lastWhitespace: end - 3 });
   } finally {
     search.mockRestore();
   }
@@ -70,5 +73,9 @@ it("bounds the whitespace search without losing later breaks or source offsets",
   expect(scanParenAwareBreakpoints(gap, 2, gap.length)).toEqual({
     lastNewline: -1,
     lastWhitespace: 2,
+  });
+  expect(scanParenAwareBreakpoints("zz\none\ttwo", 2, 10)).toEqual({
+    lastNewline: 2,
+    lastWhitespace: 6,
   });
 });

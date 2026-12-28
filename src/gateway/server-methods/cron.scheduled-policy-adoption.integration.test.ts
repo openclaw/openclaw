@@ -1,13 +1,16 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
 import { persistAuthProfileBatch } from "../../agents/auth-profiles/upsert-with-lock.js";
 import {
+  bindActiveCronCreatorAuthorityResolver,
   bindCronManagementGrant,
   createCronCreatorAuthorityCapability,
   runWithCronCreatorAuthorityCapability,
+  runWithCronCreatorAuthorityCapabilityResolver,
 } from "../../agents/cron-creator-authority-context.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import {
@@ -191,6 +194,29 @@ function createFixture() {
   return { storePath, service, context, makeJob };
 }
 
+function routeCronCallsToGateway(
+  context: ReturnType<typeof createFixture>["context"],
+  identity: AgentRuntimeIdentity,
+) {
+  return vi
+    .spyOn(gatewayModule, "callGatewayTool")
+    .mockImplementation(async <T>(method: string, _options: unknown, params: unknown) => {
+      const client = createSyntheticPluginRuntimeClient();
+      client.internal = {
+        ...client.internal,
+        agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
+      };
+      const respond = await callCron(context, method, requireRecord(params, "Cron request"), {
+        client,
+      });
+      const [ok, result, error] = expectDefined(respond.mock.calls[0], "response");
+      if (!ok) {
+        throw new GatewayClientRequestError(error ?? { message: "request failed" });
+      }
+      return result as T;
+    });
+}
+
 it.each([
   "owner",
   "known tool",
@@ -343,23 +369,7 @@ it.each(["telegram", "discord", "slack"] as const)(
     );
     await withAgentManagement(
       async (identity) => {
-        vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
-          async <T>(method: string, _options: unknown, params: unknown) => {
-            const client = createSyntheticPluginRuntimeClient();
-            client.internal = {
-              ...client.internal,
-              agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
-            };
-            const respond = await callCron(context, method, requireRecord(params, "Cron request"), {
-              client,
-            });
-            const [ok, result, error] = expectDefined(respond.mock.calls[0], "response");
-            if (!ok) {
-              throw new Error(error?.message);
-            }
-            return result as T;
-          },
-        );
+        routeCronCallsToGateway(context, identity);
         const tool = createCronTool({
           runId: identity.operationalRunInstance.runId,
           agentSessionKey: parentSessionKey,
@@ -497,78 +507,154 @@ it.each(["telegram", "discord", "slack"] as const)(
   },
 );
 
-it("reauthorizes a Telegram owner's unchanged tool cap without widening its account policy", async () => {
-  const parentSessionKey = "agent:main:main:thread:policy-recovery";
-  replaceSessionEntrySync(
-    { sessionKey: parentSessionKey },
-    { sessionId, updatedAt: 1, lifecycleRevision: "policy-recovery" },
-  );
-  const { storePath, service, context, makeJob } = createFixture();
-  const owner = { agentId: "main", sessionKey: parentSessionKey, accountId };
-  const policy = cronAccountPolicy(parentSessionKey, accountId);
-  const toolsAllow = ["read"];
-  const created = await service.add(
-    makeJob({
-      owner,
-      sessionKey: parentSessionKey,
-      sessionTarget: `session:${parentSessionKey}`,
-      payload: { kind: "agentTurn", message: "Read the saved checkpoint", toolsAllow },
-    }),
-    { scheduledToolPolicy: policy },
-  );
-  expect((await loadCronStore(storePath)).jobs[0]?.toolsAllowProvenance).toBeUndefined();
+it.each(["unchanged", "visible alias", "revision conflict", "empty", "no resolver"] as const)(
+  "reauthorizes a Telegram owner's tools without an unrelated MCP sign-in (%s)",
+  async (scenario) => {
+    const conflict = scenario === "revision conflict" || scenario === "empty";
+    const parentSessionKey = "agent:main:main:thread:policy-recovery";
+    replaceSessionEntrySync(
+      { sessionKey: parentSessionKey },
+      { sessionId, updatedAt: 1, lifecycleRevision: "policy-recovery" },
+    );
+    const { storePath, service, context, makeJob } = createFixture();
+    const owner = { agentId: "main", sessionKey: parentSessionKey, accountId };
+    const policy = cronAccountPolicy(parentSessionKey, accountId);
+    const toolsAllow = ["read", "exec", "message"];
+    const visible = [
+      "read",
+      {
+        name: "exec",
+        aliasName: "gateway_exec",
+        execOrigin: "openclaw" as const,
+        execTarget: { host: "gateway" as const, ask: "always" as const },
+      },
+      "message",
+    ];
+    const created = await service.add(
+      makeJob({
+        owner,
+        sessionKey: parentSessionKey,
+        sessionTarget: `session:${parentSessionKey}`,
+        payload: { kind: "agentTurn", message: "Read the saved checkpoint", toolsAllow },
+      }),
+      { scheduledToolPolicy: policy },
+    );
+    expect((await loadCronStore(storePath)).jobs[0]?.toolsAllowProvenance).toBeUndefined();
 
-  await withAgentManagement(
-    async (identity) => {
-      vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
-        async <T>(method: string, _options: unknown, params: unknown) => {
-          const client = createSyntheticPluginRuntimeClient();
-          client.internal = {
-            ...client.internal,
-            agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
-          };
-          const respond = await callCron(context, method, requireRecord(params, "Cron request"), {
-            client,
+    await withAgentManagement(
+      async (identity, _management, capability) => {
+        const update = service.updateWithPrecondition.bind(service);
+        const writes = vi.spyOn(service, "updateWithPrecondition");
+        if (conflict) {
+          writes.mockImplementationOnce(async (...args) => {
+            await service.update(created.id, { name: "Renamed during renewal" });
+            return await update(...args);
           });
-          const [ok, result, error] = expectDefined(respond.mock.calls[0], "response");
-          if (!ok) {
-            throw new Error(error?.message);
-          }
-          return result as T;
-        },
-      );
-      const tool = createCronTool({
-        runId: identity.operationalRunInstance.runId,
-        agentSessionKey: parentSessionKey,
-        agentAccountId: accountId,
-        creatorToolAllowlist: toolsAllow,
-      });
-      await expect(
-        tool.execute("reauthorize", {
-          action: "update",
-          jobId: created.id,
-          job: { payload: { toolsAllow } },
-        }),
-      ).resolves.toMatchObject({ details: { id: created.id } });
-    },
-    {
-      origin: { kind: "external", channel: "telegram" },
-      channel: "telegram",
-      sessionKey: parentSessionKey,
-    },
-  );
+        }
+        const calls = routeCronCallsToGateway(context, identity);
+        const runId = identity.operationalRunInstance.runId;
+        const resolveCreatorToolAuthority =
+          scenario === "no resolver"
+            ? undefined
+            : runWithCronCreatorAuthorityCapabilityResolver({
+                capability,
+                runId,
+                resolve: async (options) => {
+                  if (options?.toolScope !== "visible") {
+                    throw new Error("Configured MCP requires sign-in");
+                  }
+                  return {
+                    tools: visible,
+                    provenance: { version: 1, source: "final-executable-surface" },
+                  };
+                },
+                run: () => bindActiveCronCreatorAuthorityResolver(runId),
+              });
+        const tool = createCronTool({
+          runId,
+          agentSessionKey: parentSessionKey,
+          agentAccountId: accountId,
+          creatorToolAllowlist: visible,
+          creatorToolAllowlistCaptureRef: {},
+          resolveCreatorToolAuthority,
+        });
+        if (resolveCreatorToolAuthority) {
+          await expect(
+            tool.execute("needs-mcp", {
+              action: "update",
+              jobId: created.id,
+              job: { payload: { toolsAllow: ["calendar__search"] } },
+            }),
+          ).rejects.toThrow("Configured MCP requires sign-in");
+          expect((await loadCronStore(storePath)).jobs[0]?.toolsAllowProvenance).toBeUndefined();
+        }
+        calls.mockClear();
+        await expect(
+          tool.execute("reauthorize", {
+            action: "update",
+            jobId: created.id,
+            toolsAllowMode: "exact",
+            job: {
+              payload:
+                scenario === "visible alias"
+                  ? { kind: "agentTurn", toolsAllow: ["gateway_exec", "message"] }
+                  : scenario === "empty"
+                    ? { kind: "agentTurn", message: "Read the checkpoint", toolsAllow: [] }
+                    : { toolsAllow },
+            },
+          }),
+        ).resolves.toMatchObject({ details: { id: created.id, reauthorizationRequired: false } });
+        const attempts = conflict ? 2 : 1;
+        const revisions = calls.mock.calls
+          .filter(([method]) => method === "cron.update")
+          .map((call) => requireRecord(call[2], "update").expectedConfigRevision);
+        expect(revisions).toEqual(Array.from({ length: attempts }, () => expect.any(String)));
+        expect(new Set(revisions).size).toBe(attempts);
+        expect(writes).toHaveBeenCalledTimes(attempts);
+        expect(calls.mock.calls.filter(([method]) => method === "cron.get")).toHaveLength(attempts);
+      },
+      {
+        origin: { kind: "external", channel: "telegram" },
+        channel: "telegram",
+        sessionKey: parentSessionKey,
+      },
+    );
 
-  expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
-    owner,
-    scheduledToolPolicy: policy,
-    payload: { toolsAllow },
-    toolsAllowProvenance: {
-      version: 1,
-      source: "authenticated-requester",
-      callerOrigin: { kind: "external", channel: "telegram" },
-    },
-  });
-});
+    const stored = (await loadCronStore(storePath)).jobs[0];
+    if (conflict) {
+      expect(stored?.name).toBe("Renamed during renewal");
+    }
+    if (scenario === "empty") {
+      expect(stored).toMatchObject({
+        owner,
+        schedule: created.schedule,
+        payload: { kind: "agentTurn", message: "Read the checkpoint", toolsAllow: [] },
+      });
+      return;
+    }
+    expect(stored).toMatchObject({
+      id: created.id,
+      enabled: true,
+      owner,
+      schedule: created.schedule,
+      sessionTarget: created.sessionTarget,
+      scheduledToolPolicy: policy,
+      payload: {
+        message: "Read the saved checkpoint",
+        toolsAllow:
+          scenario === "visible alias" ? ["exec", "message"] : ["read", "exec", "message"],
+      },
+      toolsAllowProvenance: {
+        version: 1,
+        source: scenario === "no resolver" ? "authenticated-requester" : "final-executable-surface",
+        callerOrigin: { kind: "external", channel: "telegram" },
+      },
+    });
+    if (scenario !== "no resolver") {
+      expect(stored?.toolsAllowExecTarget).toEqual({ version: 1, host: "gateway", ask: "always" });
+    }
+  },
+);
 it.each([
   { caller: "agent management", definition: "known account", expected: accountPolicy },
   { caller: "operator", definition: "known account", expected: accountPolicy },
