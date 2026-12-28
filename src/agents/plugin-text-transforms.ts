@@ -122,6 +122,19 @@ function replacementWidth(
   return { retained, partial: false, prefixEnd, suffixStart };
 }
 
+function retainedMatchPrefix(from: string | RegExp, to: string, width: number) {
+  if (to.startsWith("$&")) {
+    return width;
+  }
+  let length = 0;
+  if (typeof from === "string") {
+    while (length < width && to[length] !== "$" && from[length] === to[length]) {
+      length++;
+    }
+  }
+  return length;
+}
+
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
   const initial =
     typeof from === "string" ? undefined : replacementOffsets(text.slice(0, length), from);
@@ -139,7 +152,7 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     retained += start - cursor;
     const standalone = initial?.next();
     if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
-      return to.startsWith("$&") ? retained + Math.min(end, length) - start : retained;
+      return retained + retainedMatchPrefix(from, to, Math.min(end, length) - start);
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
@@ -381,6 +394,7 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
       ? replacementWidth(spans, spans, text.length, text.length, to)
       : undefined;
     const width = replacement?.retained ?? to.length;
+    const preserved = retainedMatchPrefix(from, to, end - start);
     for (const side of [0, 1]) {
       let index = cursors[side]!;
       while (index < lengthIndex) {
@@ -402,10 +416,10 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
           ends[index] = start + shift + replacement.suffixStart;
         } else if (position === start) {
           ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
-        } else if (to.startsWith("$&")) {
+        } else if (position <= start + preserved) {
           ends[index] = position + shift;
         } else {
-          ends[index] = start + shift + side * width;
+          ends[index] = start + shift + (side === 0 ? preserved : width);
         }
         index += 2;
       }

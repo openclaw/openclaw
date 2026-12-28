@@ -43,7 +43,7 @@ type ModelCallObservationState = {
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
   pendingTool?: {
-    acceptance: { confirmed: boolean };
+    acceptance: { confirmed?: boolean };
     timeToFirstTokenMs?: number;
     timeToFirstTokenUpperBoundMs?: number;
   };
@@ -548,7 +548,10 @@ export function createModelObserver(params: {
           : settled || !request.snapshot?.projected
             ? request.snapshot
             : undefined;
-      const interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
+      const interruptedOutput =
+        settled || state.pendingTool?.acceptance.confirmed === false
+          ? undefined
+          : state.pendingOutputBoundMs;
       const snapshotBeforeLive =
         request.snapshotOrdinal !== undefined && state.snapshotsAtFirstLive !== undefined
           ? request.snapshotOrdinal <= state.snapshotsAtFirstLive

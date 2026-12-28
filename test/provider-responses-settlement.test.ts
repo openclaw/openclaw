@@ -1102,6 +1102,8 @@ it.each([
   { order: "native truncated", stop: "length" },
   { order: "native replay", buffered: true, bound: 60 },
   { order: "native replay truncated", buffered: true, stop: "length" },
+  { order: "native invalid set", finish: "tool_calls", stop: "error" },
+  { order: "native invalid replay", finish: "tool_calls", stop: "error", buffered: true },
   { order: "native after text", stop: "length", first: 40 },
   { order: "native before text", stop: "stop", bound: 100 },
   { order: "native with text", first: 60 },
@@ -1130,6 +1132,14 @@ it.each([
         now = start + 80;
         yield makeCompletionsChunk(order === "after" ? native : text);
       }
+      if (stop === "error") {
+        now = start + 80;
+        yield makeCompletionsChunk({
+          tool_calls: [
+            { index: 1, id: "second", type: "function", function: { name: "", arguments: "{}" } },
+          ],
+        });
+      }
       now = start + 100;
       yield makeCompletionsChunk({}, finish);
     }
@@ -1141,7 +1151,12 @@ it.each([
           mode: "managed",
           bufferedChunkCount: "buffered" in row ? 1 : 0,
         });
-        source.push({ type: "done", reason: stop, message }, at);
+        source.push(
+          stop === "error"
+            ? { type: "error", reason: "error", error: message }
+            : { type: "done", reason: stop, message },
+          at,
+        );
         source.end(message);
         return source;
       },
@@ -1182,6 +1197,9 @@ it.each([
       ...(order.endsWith(" text") ? [{ type: "text", text: text.content }] : []),
     ]);
     expect(result.stopReason).toBe(stop);
+    if (stop === "error") {
+      expect(result.errorMessage).toContain("incomplete or malformed tool call");
+    }
     if (nativeOnly) {
       expect(previews).toEqual("buffered" in row ? ['{"path":"native.md"}'] : []);
     }
@@ -1198,6 +1216,8 @@ it.each([
 );
 
 const liveRewrites = [
+  { prefix: "live retained literal", from: "colour", to: "color", expected: "color", exact: true },
+  { prefix: "live replaced literal", from: "colour", to: "paint", expected: "paint", exact: false },
   { prefix: "live negative lookahead", from: /A(?!B)/, to: "", expected: "AB", exact: false },
   { prefix: "live end anchor", from: /A$/, to: "", expected: "AB", exact: false },
   { prefix: "live positive lookahead", from: /A(?=B)/, to: "X", expected: "XB", exact: false },
@@ -1257,6 +1277,10 @@ it.each(replaySchedules)(
     const hiddenLive =
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const live = liveRewrites.find((rule) => rule.prefix === prefix);
+    const [early, late] =
+      typeof live?.from === "string"
+        ? ["col", "our"]
+        : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
     const context = prefix.startsWith("context");
     const leading = prefix.endsWith("leading character");
     const output = [
@@ -1333,7 +1357,7 @@ it.each(replaySchedules)(
     const final = item(
       "next",
       context || live
-        ? (live ? "" : "DRAFTx") + (leading ? "hAB" : "AB")
+        ? (live ? "" : "DRAFTx") + early + late
         : prefix === "replaced" || hiddenLive
           ? "Ready"
           : "DRAFTxReady",
@@ -1355,8 +1379,8 @@ it.each(replaySchedules)(
         ...Array.from(hiddenLive, (char, offset) => [60 + offset * 5, char] as const),
         ...(context || live
           ? ([
-              [60, leading ? "hA" : "A"],
-              [70, "B"],
+              [60, early],
+              [70, late],
             ] as const)
           : ([[hiddenLive ? 70 : 60, "Ready"]] as const)),
       ] as const) {

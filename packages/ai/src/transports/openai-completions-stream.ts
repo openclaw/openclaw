@@ -221,7 +221,7 @@ export async function processCompletionsStream(
   let finishReason: string | undefined;
   let terminalAt: number | undefined;
   let sawNativeToolCallDelta = false;
-  const nativeToolAcceptance = { confirmed: false };
+  const nativeToolAcceptance: { confirmed?: boolean } = {};
   let chunkPushedEvent = false;
   let bufferedOutput = false;
   const replayBufferedOutput = (emit: () => void) => {
@@ -751,6 +751,7 @@ export async function processCompletionsStream(
       );
     },
   });
+  nativeToolAcceptance.confirmed ??= false;
   if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {
     const holder = output.content.find((block) => block.type === "thinking");
     const thinkingSignature = JSON.stringify({

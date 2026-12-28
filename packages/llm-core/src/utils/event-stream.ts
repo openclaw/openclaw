@@ -41,7 +41,7 @@ type AssistantEventTiming = {
   snapshotsSeen?: number;
   trailingSnapshotAt?: number;
   provisional?: true;
-  pendingOutput?: "text" | "tool" | { confirmed: boolean };
+  pendingOutput?: "text" | "tool" | { confirmed?: boolean };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
 
