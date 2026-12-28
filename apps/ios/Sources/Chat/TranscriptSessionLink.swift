@@ -24,6 +24,10 @@ extension NodeAppModel {
         AuthenticatedControlUI.pageURL(config: self.activeGatewayConnectConfig, path: "", queryItems: [])
     }
 
+    var savedGatewayPath: String {
+        self.savedControlUIPage?.path(percentEncoded: true) ?? ""
+    }
+
     func transcriptSessionLink(_ url: URL) -> OpenClawChatSessionLink? {
         let context = self.chatPresentation.viewModel?.sourceLinkContext ?? self.savedControlUIPage.map {
             OpenClawChatSourceContext(gatewayURL: $0, basePath: $0.path(percentEncoded: true))

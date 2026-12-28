@@ -167,8 +167,9 @@ extension OpenClawChatViewModel {
         else { return }
         if let key = candidate.sessionKey {
             guard let before = self.inputBeforeCursor else { return }
+            let basePath = self.sourceLinkContext?.basePath ?? self.savedGatewayPath()
             let linked = String(before.dropLast(query.count + 1)) + OpenClawChatSessionLink.markdown(
-                title: candidate.displayName, key: key, basePath: self.sourceLinkContext?.basePath ?? self.savedGatewayPath()) + " "
+                title: candidate.displayName, key: key, basePath: basePath) + " "
             let cursor = before.utf16.count
             let picks = self.composerMentionPicks.map {
                 $0.start < cursor ? $0 : $0.shifted(by: linked.utf16.count - cursor)

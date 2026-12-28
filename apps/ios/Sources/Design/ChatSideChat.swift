@@ -75,6 +75,7 @@ struct ChatSideChatVisit: Identifiable {
             outbox: store)
         self.model.statusStrip.toasts = appModel.toasts
         self.model.sessionTitle = { SessionPresentation.title($0) }
+        self.model.savedGatewayPath = { [weak appModel] in appModel?.savedGatewayPath ?? "" }
     }
 }
 
