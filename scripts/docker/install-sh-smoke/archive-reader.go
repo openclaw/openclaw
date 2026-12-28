@@ -37,10 +37,11 @@ func regular(h *tar.Header) bool {
 func checkFormat(h *tar.Header) error {
 	// Git archives carry a global commit comment. archive/tar exposes global
 	// records but doesn't apply inherited names or sizes to subsequent files.
+	// charset describes file contents. hdrcharset can affect name decoding.
 	if h.Typeflag == tar.TypeXGlobalHeader {
 		for key := range h.PAXRecords {
 			switch key {
-			case "comment", "uid", "gid", "uname", "gname", "mtime", "atime", "ctime":
+			case "charset", "comment", "uid", "gid", "uname", "gname", "mtime", "atime", "ctime":
 			default:
 				return fmt.Errorf("unsupported global PAX key %q", key)
 			}

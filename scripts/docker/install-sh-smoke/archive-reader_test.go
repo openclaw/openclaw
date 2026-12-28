@@ -81,7 +81,7 @@ func TestExactLastMember(t *testing.T) {
 			var raw bytes.Buffer
 			w := tar.NewWriter(&raw)
 			for i, h := range []*tar.Header{
-				{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "commit"}},
+				{Typeflag: tar.TypeXGlobalHeader, PAXRecords: map[string]string{"comment": "commit", "charset": "ISO-IR 8859 1 1998"}},
 				{Name: "._metadata", Typeflag: tar.TypeReg},
 				{Name: "root/install", Typeflag: tar.TypeReg},
 				{Name: "root/install", Typeflag: final},
@@ -91,13 +91,13 @@ func TestExactLastMember(t *testing.T) {
 					h.Name += "/"
 				}
 				if h.Typeflag == tar.TypeReg {
-					h.Size = 1
+					h.Size = 2
 				}
 				if err := w.WriteHeader(h); err != nil {
 					t.Fatal(err)
 				}
 				if h.Size > 0 {
-					if _, err := w.Write([]byte{byte('a' + i)}); err != nil {
+					if _, err := w.Write([]byte{byte('a' + i), 0xe9}); err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -109,7 +109,11 @@ func TestExactLastMember(t *testing.T) {
 			var got bytes.Buffer
 			err := readArchive("repo-file", file, "install", &got)
 			if final == tar.TypeReg {
-				if err != nil || got.String() != "d" {
+				if err != nil || got.String() != "d\xe9" {
+					t.Fatalf("got %q, %v", &got, err)
+				}
+				got.Reset()
+				if err := readArchive("package-metadata", file, "", &got); err != nil || got.String() != "{\"entryCount\":4,\"unpackedSize\":8}\n" {
 					t.Fatalf("got %q, %v", &got, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), "must be a regular file") || got.Len() != 0 {
