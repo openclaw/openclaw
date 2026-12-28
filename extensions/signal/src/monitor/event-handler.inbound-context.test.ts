@@ -930,8 +930,9 @@ describe("signal createSignalEventHandler inbound context", () => {
         );
         await settleReactions();
         expect(sendReactionSignalMock.mock.calls).toEqual([
-          ["+15550002222", 1700000000001, "👍", expect.not.objectContaining({ groupId: "g1" })],
+          ["+15550002222", 1700000000001, "👍", expect.any(Object)],
         ]);
+        expect(sendReactionSignalMock.mock.calls[0]?.[3]).not.toHaveProperty("groupId");
       },
     );
 
@@ -1021,15 +1022,46 @@ describe("signal createSignalEventHandler inbound context", () => {
       expect(emojis).not.toContain("👍");
     });
 
-    it("finishes the turn when the 👍 cannot be sent", async () => {
-      deferNext("steer");
-      sendReactionSignalMock.mockRejectedValueOnce(new Error("reaction rejected"));
-      await receiveDirectMessage(createTestHandler({ cfg: createDirectConfig() }));
-      await settleReactions();
-      expect(sendReactionSignalMock).toHaveBeenCalledOnce();
-      expect(logVerboseMock).toHaveBeenCalledWith(
-        expect.stringContaining("joined reaction failed"),
-      );
+    it.each([
+      [new Error("Signal RPC -32602: private daemon text +15550001111 g1"), "Signal RPC -32602"],
+      [new Error("Signal REST 400: private daemon text +15550001111 g1"), "Signal REST 400"],
+      [
+        new Error("Signal HTTP exceeded deadline after 10000ms"),
+        "Signal HTTP exceeded deadline after 10000ms",
+      ],
+      [Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }), "ECONNREFUSED"],
+      [new Error("Signal REST request timed out"), "Signal REST request timed out"],
+      [
+        new Error("Signal RPC returned malformed JSON (status 502)"),
+        "Signal RPC returned malformed JSON (status 502)",
+      ],
+      [new Error("Signal RPC private text +15550001111: g1"), "unknown error"],
+      [
+        new TypeError("fetch failed", {
+          cause: Object.assign(new Error("connect private-host"), { code: "ECONNREFUSED" }),
+        }),
+        "ECONNREFUSED",
+      ],
+      [new Error("private daemon text +15550001111 g1"), "unknown error"],
+    ])("logs a failed 👍 without private details: %s", async (error, reason) => {
+      const handler = createTestHandler({ cfg: createDirectConfig() });
+      for (const [kind, receive] of [
+        ["direct", () => receiveMessage(handler, { message: "also this" })],
+        ["group", () => receiveGroupMessage(handler, "also this")],
+      ] as const) {
+        logVerboseMock.mockClear();
+        deferNext("steer");
+        sendReactionSignalMock.mockRejectedValueOnce(error);
+        await receive();
+        await settleReactions();
+        expect(
+          logVerboseMock.mock.calls
+            .map(([line]) => String(line))
+            .filter((line) => line.includes("joined reaction")),
+        ).toEqual([`signal: ${kind} joined reaction failed: ${reason}`]);
+      }
+      expect(sendReactionSignalMock).toHaveBeenCalledTimes(2);
+      expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(2);
     });
   });
 

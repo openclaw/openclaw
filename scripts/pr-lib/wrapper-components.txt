@@ -1334,6 +1334,7 @@ src/infra/process-clock.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
+src/infra/realpath-or-undefined.ts
 src/infra/request-header-secrets.ts
 src/infra/resolve-system-bin.ts
 src/infra/restart-stale-pids.ts
