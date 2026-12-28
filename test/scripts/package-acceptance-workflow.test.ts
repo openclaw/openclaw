@@ -7988,21 +7988,22 @@ await import("./scripts/compare-release-evidence-zip.mjs");
 
   it("compares dependency evidence zip names using their stored encoding", async () => {
     const tempDir = tempDirs.make("release-evidence-encoding-");
-    const paths = [join(tempDir, "utf8.zip"), join(tempDir, "cp437.zip")];
+    const utf8Zip = join(tempDir, "utf8.zip");
+    const cp437Zip = join(tempDir, "cp437.zip");
     const zip = new JSZip();
     zip.file("dependency-evidence/café.txt", "same evidence\n", { createFolders: false });
-    writeFileSync(paths[0], await zip.generateAsync({ type: "nodebuffer" }));
+    writeFileSync(utf8Zip, await zip.generateAsync({ type: "nodebuffer" }));
     writeFileSync(
-      paths[1],
+      cp437Zip,
       await zip.generateAsync({
         type: "nodebuffer",
         compression: "DEFLATE",
-        encodeFileName: (name) => iconv.encode(name, "cp437"),
+        encodeFileName: (name) => iconv.encode(name, "cp437").toString("latin1"),
       }),
     );
     const result = spawnSync(
       testNodeExecPath,
-      ["scripts/compare-release-evidence-zip.mjs", ...paths],
+      ["scripts/compare-release-evidence-zip.mjs", utf8Zip, cp437Zip],
       {
         encoding: "utf8",
         env: { ...process.env, PATH: tempDir },

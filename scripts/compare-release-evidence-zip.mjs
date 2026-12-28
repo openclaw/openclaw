@@ -102,7 +102,9 @@ async function archiveTree(path) {
       // Balanced parsing can finish with unenumerated directory data; equality
       // must cover the whole archive, not just the entries already returned.
       if (
-        reader.warnings.some((warning) => warning.reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA)
+        reader.warnings.some(
+          (warning) => warning.reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA,
+        )
       ) {
         throw new Error("incomplete dependency evidence archive enumeration");
       }
