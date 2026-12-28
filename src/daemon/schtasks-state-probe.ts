@@ -52,6 +52,19 @@ const READ_TASK_RUNTIME = [
   "try { $result.lastRunTime=$task.LastRunTime.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) } catch {}",
 ];
 
+export const READ_SCHEDULER_FOLDER =
+  "function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }";
+
+export function readSchedulerTaskScript(definitionsOnly = false): string {
+  return [
+    "function Read-Task($task) {",
+    "$result=@{taskPath=[string]$task.Path;state=$null}",
+    ...(definitionsOnly ? [] : READ_TASK_RUNTIME),
+    "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
+    "$result }",
+  ].join("; ");
+}
+
 function queryTaskScheduler(
   taskName: string | undefined,
   timeoutMs?: number,
@@ -108,15 +121,11 @@ function queryTaskScheduler(
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$taskName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTaskName}'))`,
     "$lookup=$false",
-    "function Read-Task($task) {",
-    "$result=@{taskPath=[string]$task.Path;state=$null}",
-    ...(definitionsOnly ? [] : READ_TASK_RUNTIME),
-    "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
-    "$result }",
+    readSchedulerTaskScript(definitionsOnly),
     "try { $service=New-Object -ComObject 'Schedule.Service'; $service.Connect() } catch { Write-Output $_.Exception.HResult; exit 2 }",
     ...(observed ? ["Mark-Inventory connected 0"] : []),
     taskName === undefined
-      ? `function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ${emitList}; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }`
+      ? `${READ_SCHEDULER_FOLDER}; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ${emitList}; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }`
       : `try { $lookup=$true; $task=$service.GetFolder('\\').GetTask($taskName); $lookup=$false; ${readTask}; exit 0 } catch { $exception=$_.Exception; while($null -ne $exception.InnerException){$exception=$exception.InnerException}; Write-Output $exception.HResult; if($lookup){exit 1}; exit 2 }`,
   ].join("; ");
   let probe: SpawnSyncReturns<string>;
@@ -383,10 +392,9 @@ export function listScheduledTasks(
   const observation = options?.observation;
   const finish = observation?.timeline.start(observation.pass);
   const result = queryTaskScheduler(undefined, timeoutMs, options);
-  if (result.status === "ok" && Array.isArray(result.value)) {
-    const tasks = result.value.map(readTaskSnapshot);
-    if (tasks.every((task) => task?.taskPath)) {
-      const batch = tasks.filter((task): task is ScheduledTaskSnapshot => task !== undefined);
+  if (result.status === "ok") {
+    const batch = decodeScheduledTaskList(result.value);
+    if (batch) {
       observation?.timeline.batch(observation.pass, batch);
       finish?.();
       return batch;
@@ -400,6 +408,16 @@ export function listScheduledTasks(
     throw new ScheduledTaskInspectionError(result);
   }
   throw new Error("Scheduled Task inventory could not be inspected.");
+}
+
+export function decodeScheduledTaskList(value: unknown): ScheduledTaskSnapshot[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const rows = value.map(readTaskSnapshot);
+  return rows.every((row): row is ScheduledTaskSnapshot => Boolean(row?.taskPath))
+    ? rows
+    : undefined;
 }
 
 export function probeScheduledTaskExists(taskName: string, timeoutMs?: number): boolean | null {

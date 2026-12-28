@@ -6,6 +6,7 @@ import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gatew
 import * as inventory from "../../src/daemon/inspect.js";
 import * as launchdExec from "../../src/daemon/launchd-exec.js";
 import * as bindings from "../../src/daemon/managed-gateway-bindings.js";
+import * as sessions from "../../src/daemon/schtasks-definition-session.js";
 import * as tasks from "../../src/daemon/schtasks-state-probe.js";
 import type { ServiceInspectionDiagnostic } from "../../src/daemon/service-inspection-error.js";
 import { withMockedPlatform } from "../../src/test-utils/vitest-spies.js";
@@ -27,7 +28,7 @@ it.each([
 ] satisfies Array<[ServiceInspectionDiagnostic, string]>)(
   "classifies the native Scheduler failure without querying again: %s",
   async (diagnostic, expected) => {
-    const list = vi.spyOn(tasks, "listScheduledTasks").mockImplementation(() => {
+    const list = vi.spyOn(sessions, "openScheduledTaskDefinitionSession").mockImplementation(() => {
       throw new tasks.ScheduledTaskInspectionError({
         status: "unknown",
         detail: "synthetic-private-query-output",

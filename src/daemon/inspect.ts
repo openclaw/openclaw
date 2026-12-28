@@ -505,10 +505,12 @@ async function scanGatewayServices(
       { readScheduledTaskCommand, resolveTaskName },
       { listScheduledTasks },
       { observeScheduledTaskInventory },
+      { openScheduledTaskDefinitionSession },
     ] = await Promise.all([
       import("./schtasks-layout.js"),
       import("./schtasks-state-probe.js"),
       import("./schtasks-inventory.js"),
+      import("./schtasks-definition-session.js"),
     ]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
     timeline?.admit(deadline, WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS);
@@ -524,25 +526,29 @@ async function scanGatewayServices(
       }
     };
     let tasks: ReturnType<typeof listScheduledTasks>;
+    let opened: Awaited<ReturnType<typeof openScheduledTaskDefinitionSession>> | undefined;
     try {
-      tasks = listScheduledTasks(deadline - performance.now(), {
-        deadline,
-        definitionsOnly: requireComplete,
-        ...(timeline ? { observation: { pass: "opening", timeline } as const } : {}),
-      });
+      opened = requireComplete
+        ? await openScheduledTaskDefinitionSession(deadline, timeline)
+        : undefined;
+      tasks = opened?.tasks ?? listScheduledTasks(deadline - performance.now(), { deadline });
     } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
       observeWindowsFailure?.("scheduler-list", error);
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
       tasks = [];
     }
+    await using session = opened;
     if (expired()) {
       recordDeadline();
       return inventory;
     }
     // A complete inventory checks all observed registrations together. Doctor's
     // best-effort scan can report each completed named look-up on a partial read.
-    const registrations = requireComplete
-      ? observeScheduledTaskInventory(tasks, deadline, timeline)
+    const registrations = session
+      ? observeScheduledTaskInventory(tasks, session.readClosing, deadline, timeline)
       : undefined;
     const finishClassification = timeline?.start("classify");
     for (const task of tasks) {
@@ -574,7 +580,7 @@ async function scanGatewayServices(
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg) && detectLauncherGatewayMarker(arg)),
       );
       if (!task.actions?.length) {
-        if (knownTask) {
+        if (knownTask || (requireComplete && !task.actions)) {
           errors.push({ source: name, message: "Scheduled Task action could not be inspected." });
         }
         continue;
@@ -713,6 +719,9 @@ async function scanGatewayServices(
     try {
       await registrations?.verify();
     } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
       observeWindowsFailure?.("scheduler-list", error);
       if (expired()) {
         recordDeadline();

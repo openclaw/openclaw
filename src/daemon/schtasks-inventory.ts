@@ -6,7 +6,7 @@ import { normalizeWindowsTaskIdentity } from "./constants.js";
 import { assertTaskInspectionDeadline, readTaskFileBytes } from "./schtasks-inspection-deadline.js";
 import type { WindowsGatewayInventoryTimeline } from "./schtasks-inventory-timeline.js";
 import { readInventoriedScheduledTaskCommand, resolveTaskName } from "./schtasks-layout.js";
-import { listScheduledTasks, type ScheduledTaskSnapshot } from "./schtasks-state-probe.js";
+import type { ScheduledTaskSnapshot } from "./schtasks-state-probe.js";
 import type { GatewayServiceEnv } from "./service-types.js";
 
 function taskDefinitions(tasks: readonly ScheduledTaskSnapshot[]) {
@@ -31,12 +31,12 @@ function taskDefinitions(tasks: readonly ScheduledTaskSnapshot[]) {
 
 export function observeScheduledTaskInventory(
   tasks: readonly ScheduledTaskSnapshot[],
+  readClosing: () => Promise<ScheduledTaskSnapshot[]>,
   deadline: number,
   timeline?: WindowsGatewayInventoryTimeline,
 ) {
   const definitions = taskDefinitions(tasks);
   const files = new Map<string, string>();
-  let readRegistration = false;
   let changed = false;
   const checkDeadline = (
     phase: "beforeClosing" | "afterClosing" | "afterFiles" | "recheckFile",
@@ -69,7 +69,6 @@ export function observeScheduledTaskInventory(
   };
   return {
     readCommand(env: GatewayServiceEnv, onContent: (content: string) => void) {
-      readRegistration = true;
       const taskPath = resolveTaskName(env);
       const actions = definitions?.get(normalizeWindowsTaskIdentity(taskPath));
       if (!actions) {
@@ -90,17 +89,10 @@ export function observeScheduledTaskInventory(
       if (!definitions) {
         throw new Error("Scheduled Task inventory identity is missing or duplicated.");
       }
-      if (!readRegistration) {
-        return;
-      }
       // Classification depends on the ordered actions and the actual wrapper/script
       // bytes. State and last-run time may advance while those definitions stay fixed.
       checkDeadline("beforeClosing");
-      const current = listScheduledTasks(deadline - performance.now(), {
-        deadline,
-        definitionsOnly: true,
-        ...(timeline ? { observation: { pass: "closing", timeline } as const } : {}),
-      });
+      const current = await readClosing();
       checkDeadline("afterClosing");
       const finishComparison = timeline?.start("compare");
       const match = isDeepStrictEqual(definitions, taskDefinitions(current));

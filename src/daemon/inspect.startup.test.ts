@@ -22,6 +22,7 @@ import {
   renderGatewayServiceCleanupHints,
 } from "./inspect.js";
 import { discoverManagedGatewayBindings } from "./managed-gateway-bindings.js";
+import * as definitionSession from "./schtasks-definition-session.js";
 import { WindowsGatewayInventoryTimeline } from "./schtasks-inventory-timeline.js";
 import * as taskLayout from "./schtasks-layout.js";
 import {
@@ -49,6 +50,23 @@ beforeEach(async () => {
       : "\\\\openclaw-startup-",
   );
   vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+  // Keep these classification/Startup cases in control of both observations.
+  // The separate session suite drives real child pipes and the closing ACK.
+  vi.spyOn(definitionSession, "openScheduledTaskDefinitionSession").mockImplementation(
+    async (deadline, timeline) => {
+      const snapshot = (pass: "opening" | "closing") =>
+        taskProbe.listScheduledTasks(deadline - performance.now(), {
+          deadline,
+          definitionsOnly: true,
+          ...(timeline ? { observation: { pass, timeline } } : {}),
+        });
+      return {
+        tasks: snapshot("opening"),
+        readClosing: async () => snapshot("closing"),
+        [Symbol.asyncDispose]: async () => {},
+      };
+    },
+  );
 });
 
 afterEach(async () => {
@@ -336,7 +354,7 @@ describe("Startup entries", () => {
       const { startupPath } = await startup("9.4", "Recovery");
       let now = 10_000;
       vi.spyOn(performance, "now").mockImplementation(() => now);
-      vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {
+      vi.mocked(taskProbe.listScheduledTasks).mockImplementationOnce(() => {
         now += 59_990;
         return [];
       });
@@ -997,6 +1015,27 @@ describe("inventory projections", () => {
     if (selected) {
       expect(await listManagedOpenClawGatewayServices(env)).toEqual(result);
     }
+  });
+
+  it("requires inspected actions for an unbranded registered task in a complete inventory", async () => {
+    const name = "\\Group\\Unrelated Name";
+    vi.mocked(taskProbe.listScheduledTasks).mockReturnValue([{ taskPath: name, state: null }]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [{ source: name, message: "Scheduled Task action could not be inspected." }],
+    });
+  });
+
+  it("rejects a late direct Gateway after an empty opening snapshot", async () => {
+    vi.mocked(taskProbe.listScheduledTasks)
+      .mockReturnValueOnce([])
+      .mockReturnValueOnce([task("\\OpenClaw Gateway")]);
+    expect(await listManagedOpenClawGatewayServices(nativeEnv)).toEqual({
+      services: [],
+      errors: [
+        { source: "schtasks", message: "Scheduled Task inventory could not be revalidated." },
+      ],
+    });
   });
 
   it("reports a recovery task only when its launcher file is gone", async () => {
