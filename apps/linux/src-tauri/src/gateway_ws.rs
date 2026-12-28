@@ -98,6 +98,7 @@ pub struct GatewayWsConfig {
     pub(crate) password: Option<String>,
     pub(crate) tls_fingerprint: Option<String>,
     pub(crate) node_identity_scope: String,
+    endpoint: String,
     ownership: GatewayOwnership,
 }
 
@@ -111,6 +112,7 @@ impl GatewayWsConfig {
     ) -> Self {
         Self {
             node_identity_scope: ws_url.clone(),
+            endpoint: ws_url.clone(),
             ws_url,
             token,
             password,
@@ -124,9 +126,14 @@ impl GatewayWsConfig {
         self
     }
 
+    pub(crate) fn with_endpoint(mut self, endpoint: String) -> Self {
+        self.endpoint = endpoint;
+        self
+    }
+
     pub(crate) fn identity(&self) -> GatewayIdentity {
         GatewayIdentity {
-            endpoint: self.node_identity_scope.clone(),
+            endpoint: self.endpoint.clone(),
             ownership: self.ownership,
         }
     }
