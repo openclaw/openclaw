@@ -39,8 +39,12 @@ cat > "$root/bin/pnpm" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "$1" == install && "$QUALIFICATION_MODE" == settlement ]]; then
+  "$QUALIFICATION_PNPM" "$@"
   sleep 2 </dev/null >/dev/null 2>&1 &
-  echo "$!" > "$QUALIFICATION_RESULT.child"
+  child=$!
+  echo "$child" > "$QUALIFICATION_RESULT.child"
+  kill -0 "$child"
+  exit 0
 fi
 exec "$QUALIFICATION_PNPM" "$@"
 SH
