@@ -209,6 +209,10 @@ process.exit(result.status ?? 1);
     },
     timeout: 30_000,
   });
+  expect(result.error, result.stderr).toBeUndefined();
+  expect(existsSync(path.join(rootDir, "prepack-result.json")), result.stdout + result.stderr).toBe(
+    true,
+  );
   const lifecycle = JSON.parse(read(rootDir, "prepack-result.json")) as {
     status: number | null;
     signal: NodeJS.Signals | null;
@@ -329,8 +333,7 @@ it.each([false, true])(
 );
 
 it("packs prepared packages without rebuilding or consulting live npm updater coverage", () => {
-  const { rootDir, result, lifecycle } = runPreparedPrepack();
-  expect(result.error).toBeUndefined();
+  const { rootDir, lifecycle } = runPreparedPrepack();
   expect(lifecycle).toMatchObject({ status: 0, signal: null });
   expectAbsent(rootDir, "compat-check-invoked", "build-invoked");
 });

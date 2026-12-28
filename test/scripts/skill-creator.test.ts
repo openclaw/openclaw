@@ -41,6 +41,15 @@ function fixture() {
 }
 
 describe("detached skill-creator CLI", () => {
+  it("explains the installed helper invocation for invalid arguments", () => {
+    const { run } = fixture();
+    const result = run("unknown");
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('node "<skill-base>/scripts/skill-creator.mjs" validate');
+    expect(result.stderr).toContain('node "<skill-base>/scripts/skill-creator.mjs" package');
+    expect(result.stderr).toContain("With Bun, replace node with bun.");
+  });
+
   const cases: [string, boolean, string][] = [
     ["name: y\ndescription: 1e3\nmetadata: {group: [yes, no]}", true, "valid"],
     ["name: yes\ndescription: useful", false, "Name must be a string"],

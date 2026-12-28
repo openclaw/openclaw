@@ -305,7 +305,9 @@ try {
     await packageSkill(directory, destination ?? process.cwd());
   } else {
     throw new Error(
-      "Usage: skill-creator validate <skill-directory> | package <skill-directory> [output-directory]",
+      'Usage: node "<skill-base>/scripts/skill-creator.mjs" validate <skill-directory>\n' +
+        '       node "<skill-base>/scripts/skill-creator.mjs" package <skill-directory> [output-directory]\n' +
+        "Use the skill's base directory. With Bun, replace node with bun.",
     );
   }
 } catch (error) {
