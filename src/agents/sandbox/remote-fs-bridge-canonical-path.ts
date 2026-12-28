@@ -6,6 +6,7 @@ import type {
 } from "./backend-handle.types.js";
 import type { AdmittedDirectory } from "./fs-bridge.types.js";
 import { isPathInsideContainerRoot, relativePathEscapesContainerRoot } from "./path-utils.js";
+import { readSandboxPublicGuidance, registerSandboxPublicGuidance } from "./public-guidance.js";
 import { normalizeContainerPath } from "./remote-fs-bridge-paths.js";
 
 export type RemoteCanonicalPath = {
@@ -129,6 +130,13 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     diagnoseTransport: true,
     allowFailure: true,
   });
+  const remedy = readSandboxPublicGuidance(result);
+  if (result.code !== 0 && remedy) {
+    throw registerSandboxPublicGuidance(
+      new Error("Sandbox directory probe failed", { cause: result }),
+      remedy,
+    );
+  }
   if (result.sshFailure) {
     throw Object.assign(new Error("Sandbox connection failed"), {
       code: result.sshFailure,

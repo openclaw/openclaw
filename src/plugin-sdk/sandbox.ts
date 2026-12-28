@@ -46,6 +46,7 @@ export {
   createSshSandboxSessionFromConfigText,
   disposeSshSandboxSession,
   prepareSshSandboxExec,
+  sshFailureGuidance,
   runSshSandboxCommand,
   shellEscape,
 } from "../agents/sandbox/ssh.js";

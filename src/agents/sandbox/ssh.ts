@@ -4,6 +4,7 @@ import { parseSshTarget } from "../../infra/ssh-tunnel.js";
 import { resolvePreferredOpenClawTmpDir } from "../../infra/tmp-openclaw-dir.js";
 import { resolveUserPath } from "../../utils.js";
 import type { SandboxBackendCommandResult } from "./backend-handle.types.js";
+import { registerSandboxPublicGuidance } from "./public-guidance.js";
 import {
   createRemoteShellSandboxSession,
   type RemoteShellSandboxSession,
@@ -233,6 +234,36 @@ const connectionGuidance = {
   routing: "Sandbox SSH destination unreachable. Check network connectivity and routing.",
 };
 
+/** Static public remedies for diagnosed SSH failures, including legacy code-only results. */
+export function sshFailureGuidance(
+  code: unknown,
+  reason: unknown,
+  legacy = false,
+): string | undefined {
+  switch (code) {
+    case "SANDBOX_SSH_HOST_KEY":
+      return "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.";
+    case "SANDBOX_SSH_AUTH":
+      return "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.";
+    case "SANDBOX_SSH_IDENTITY":
+      return legacy
+        ? "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format."
+        : SSH_IDENTITY_REMEDY;
+    case "SANDBOX_SSH_CONNECTION":
+      switch (reason) {
+        case "dns":
+        case "refused":
+        case "timeout":
+        case "routing":
+          return connectionGuidance[reason];
+        default:
+          return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
+      }
+    default:
+      return undefined;
+  }
+}
+
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
 ): Promise<SandboxBackendCommandResult> {
@@ -262,28 +293,28 @@ export async function runSshSandboxCommand(
           throw cause;
         }
         const reason = sshConnectionReason(cause.stderr);
-        const messages = {
-          SANDBOX_SSH_HOST_KEY:
-            "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
-          SANDBOX_SSH_IDENTITY: SSH_IDENTITY_REMEDY,
-          SANDBOX_SSH_AUTH:
-            "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-          // Exit 255 may come from the guest application, not SSH itself.
-          SANDBOX_SSH_CONNECTION: reason ? connectionGuidance[reason] : cause.message,
-        };
-        throw Object.assign(new Error(messages[code], { cause }), {
-          code: cause.code,
-          stdout: "stdout" in cause ? cause.stdout : undefined,
-          stderr: cause.stderr,
-          sshFailure: code,
-          sshConnectionReason: reason,
-        });
+        const remedy = sshFailureGuidance(code, reason);
+        if (!remedy) {
+          throw cause;
+        }
+        throw registerSandboxPublicGuidance(
+          Object.assign(new Error(remedy, { cause }), {
+            code: cause.code,
+            stdout: "stdout" in cause ? cause.stdout : undefined,
+            stderr: cause.stderr,
+            sshFailure: code,
+            sshConnectionReason: reason,
+          }),
+          remedy,
+        );
       }
       throw cause;
     });
   const sshFailure = result.code === 255 ? classifySshFailure(result.stderr) : undefined;
-  return sshFailure
-    ? { ...result, sshFailure, sshConnectionReason: sshConnectionReason(result.stderr) }
+  const reason = sshFailure ? sshConnectionReason(result.stderr) : undefined;
+  const remedy = sshFailureGuidance(sshFailure, reason);
+  return remedy
+    ? registerSandboxPublicGuidance({ ...result, sshFailure, sshConnectionReason: reason }, remedy)
     : result;
 }
 

@@ -1,7 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { posix as pathPosix } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readSandboxPublicGuidance, type SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
+import {
+  sshFailureGuidance,
+  readSandboxPublicGuidance,
+  type SandboxFsStat,
+} from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
@@ -197,7 +201,16 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
         { cause: error },
       );
     }
-    switch ("sshFailure" in error ? error.sshFailure : error.code) {
+    const failureCode = "sshFailure" in error ? error.sshFailure : error.code;
+    const legacyRemedy = sshFailureGuidance(
+      failureCode,
+      "sshConnectionReason" in error ? error.sshConnectionReason : undefined,
+      true,
+    );
+    if (legacyRemedy) {
+      return new Error(legacyRemedy, { cause: error });
+    }
+    switch (failureCode) {
       case "SANDBOX_RUNTIME_REMOVING":
         return new Error(
           "Sandbox runtime was removed or is being removed. Retry after sandbox recreation completes.",
@@ -243,51 +256,6 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       case "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE":
         return new Error(
           "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_IDENTITY":
-        return new Error(
-          "Sandbox SSH identity could not be loaded. Ask the operator to check the configured key format.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_AUTH":
-        return new Error(
-          "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_HOST_KEY":
-        return new Error(
-          "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
-          { cause: error },
-        );
-      case "SANDBOX_SSH_CONNECTION":
-        if ("sshConnectionReason" in error) {
-          switch (error.sshConnectionReason) {
-            case "dns":
-              return new Error(
-                "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
-                { cause: error },
-              );
-            case "refused":
-              return new Error(
-                "Sandbox SSH connection refused. Check the SSH service and configured port.",
-                { cause: error },
-              );
-            case "timeout":
-              return new Error(
-                "Sandbox SSH connection timed out. Check host availability and firewall rules.",
-                { cause: error },
-              );
-            case "routing":
-              return new Error(
-                "Sandbox SSH destination unreachable. Check network connectivity and routing.",
-                { cause: error },
-              );
-          }
-        }
-
-        return new Error(
-          "Sandbox connection failed. Retry or ask the operator to check connectivity.",
           { cause: error },
         );
       case "SANDBOX_OPENSHELL_WORKDIR":

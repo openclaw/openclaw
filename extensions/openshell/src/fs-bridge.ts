@@ -15,6 +15,8 @@ import type {
 } from "openclaw/plugin-sdk/sandbox";
 import {
   createWritableRenameTargetResolver,
+  readSandboxPublicGuidance,
+  registerSandboxPublicGuidance,
   resolveReadOnlyWorkspaceSkillMounts,
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
@@ -77,6 +79,13 @@ fi`,
       diagnoseTransport: true,
       allowFailure: true,
     });
+    const remedy = readSandboxPublicGuidance(result);
+    if (result.code !== 0 && remedy) {
+      throw registerSandboxPublicGuidance(
+        new Error("Sandbox directory probe failed", { cause: result }),
+        remedy,
+      );
+    }
     if (result.sshFailure) {
       throw Object.assign(new Error("Sandbox connection failed"), {
         code: result.sshFailure,

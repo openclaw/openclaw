@@ -1,5 +1,9 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import {
+  readSandboxPublicGuidance,
+  registerSandboxPublicGuidance,
+} from "openclaw/plugin-sdk/sandbox";
 import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { beforeEach, expect, it } from "vitest";
 import { OpenShellFsBridge } from "./fs-bridge.js";
@@ -353,6 +357,21 @@ it("does not infer an SSH phase from an untyped diagnostic", async () => {
   await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toBe(failure);
 });
 
+it("carries registered probe guidance without exposing raw diagnostics", async () => {
+  const result = registerSandboxPublicGuidance(
+    { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("/private/location") },
+    "Restore the sandbox connection.",
+  );
+  backend.runRemoteShellScript.mockResolvedValueOnce(result);
+  let failure: unknown;
+  try {
+    await bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" });
+  } catch (error) {
+    failure = error;
+  }
+  expect(readSandboxPublicGuidance(failure)).toBe("Restore the sandbox connection.");
+  expect(failure).toMatchObject({ cause: result, message: "Sandbox directory probe failed" });
+});
 function resolveGuestPolicyPath(
   stdout: string | Buffer,
   code = 0,

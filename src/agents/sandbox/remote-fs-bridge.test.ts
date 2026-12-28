@@ -7,6 +7,7 @@ import { createSandboxedReadTool, createSandboxedWriteTool } from "../agent-tool
 import { createCoreCodingTools } from "../core-coding-tools.js";
 import { resolveSandboxFileMutationQueueKey } from "./file-mutation-identity.js";
 import { createSandbox } from "./fs-bridge.test-helpers.js";
+import { readSandboxPublicGuidance, registerSandboxPublicGuidance } from "./public-guidance.js";
 import {
   createRemoteShellSandboxFsBridge,
   type RemoteShellSandboxHandle,
@@ -297,6 +298,22 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     );
   });
 
+  it("carries registered probe guidance without exposing raw diagnostics", async () => {
+    const result = registerSandboxPublicGuidance(
+      { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("/private/location") },
+      "Restore the sandbox connection.",
+    );
+    const { runtime, bridge } = await createFixture(true);
+    runtime.runRemoteShellScript = async () => result;
+    let failure: unknown;
+    try {
+      await bridge.resolveDirectoryReadPolicyPath!({ filePath: "subdir" });
+    } catch (error) {
+      failure = error;
+    }
+    expect(readSandboxPublicGuidance(failure)).toBe("Restore the sandbox connection.");
+    expect(failure).toMatchObject({ cause: result, message: "Sandbox directory probe failed" });
+  });
   it("distinguishes SSH failure without forwarding diagnostics", async () => {
     const { runtime, bridge } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({

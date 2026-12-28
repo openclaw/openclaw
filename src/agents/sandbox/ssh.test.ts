@@ -4,6 +4,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { makeTempDir } from "../../../test/helpers/temp-dir.js";
+import { readSandboxPublicGuidance } from "./public-guidance.js";
 import { ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT } from "./remote-shell-command.js";
 import * as transport from "./remote-shell-transport.js";
 import {
@@ -79,6 +80,10 @@ it.skipIf(process.platform === "win32").each([
       cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
     });
     await expect(bootstrap).rejects.not.toThrow("private.example");
+    const rejection = await bootstrap.catch((error: unknown) => error);
+    expect(readSandboxPublicGuidance(result)).toBeTruthy();
+    expect(readSandboxPublicGuidance(rejection)).toBe(readSandboxPublicGuidance(result));
+    expect(rejection).toMatchObject({ message: readSandboxPublicGuidance(result) });
     if (sshFailure === "SANDBOX_SSH_CONNECTION") {
       await expect(bootstrap).rejects.toMatchObject({
         message:
