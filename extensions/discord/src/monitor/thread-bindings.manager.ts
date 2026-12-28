@@ -312,12 +312,15 @@ function createLoadedThreadBindingManager(
     isStopping: () => stopping,
     acquireLease: (provider) => {
       if (provider && leases > 0) {
+        // Each provider needs a new registration. Reusing the adapter would let work
+        // paused before a restart pass the authority check on the replacement.
+        const previous = sessionBindingAdapter;
+        sessionBindingAdapter = registerAdapter();
         unregisterSessionBindingAdapter({
           channel: "discord",
           accountId,
-          adapter: sessionBindingAdapter,
+          adapter: previous,
         });
-        registerSessionBindingAdapterV2(sessionBindingAdapter);
       }
       leases++;
       let released: Promise<void> | undefined;
@@ -666,16 +669,24 @@ function createLoadedThreadBindingManager(
     }
   }
 
-  const sessionBindingAdapter = createThreadBindingSessionAdapter({
-    accountId,
-    manager,
-    defaults: { idleTimeoutMs, maxAgeMs },
-    resolveCurrentCfg,
-    resolveCurrentToken,
-    assertCurrent: assertManagerCurrent,
-  });
-
-  registerSessionBindingAdapterV2(sessionBindingAdapter);
+  function registerAdapter() {
+    const adapter = createThreadBindingSessionAdapter({
+      accountId,
+      manager,
+      defaults: { idleTimeoutMs, maxAgeMs },
+      resolveCurrentCfg,
+      resolveCurrentToken,
+      assertCurrent: () => {
+        assertManagerCurrent();
+        if (adapter !== sessionBindingAdapter) {
+          throw new Error("Discord thread binding adapter was replaced");
+        }
+      },
+    });
+    registerSessionBindingAdapterV2(adapter);
+    return adapter;
+  }
+  let sessionBindingAdapter = registerAdapter();
 
   MANAGERS_BY_ACCOUNT_ID.set(accountId, manager);
   return manager;

@@ -3,10 +3,12 @@ import {
   getSessionBindingService,
   testing as sessionBindingTesting,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import {
   createTestThreadBindingManager,
+  hoisted,
   installThreadBindingLifecycleTestHooks,
 } from "./thread-bindings.lifecycle.test-support.js";
 import { createThreadBindingManager, getThreadBindingManager } from "./thread-bindings.manager.js";
@@ -64,7 +66,6 @@ it.each([false, true])(
     const disabled = createNoopThreadBindingManager(scope.accountId);
     const auxiliary = await createTestThreadBindingManager();
     expect(service.getCapabilities(scope).bindSupported).toBe(false);
-    await auxiliary.stop();
 
     const replacement = await createThreadBindingManager(
       { accountId: scope.accountId, cfg: EMPTY_DISCORD_TEST_CONFIG },
@@ -78,9 +79,36 @@ it.each([false, true])(
     await other.stop();
     expect(service.getCapabilities(scope).bindSupported).toBe(true);
     await replacement.stop();
+    expect(auxiliary.isStopping()).toBe(false);
+    expect(service.getCapabilities(scope).adapterAvailable).toBe(true);
+    await auxiliary.stop();
     expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
   },
 );
+
+it("rejects a bind paused before the provider was disabled and re-enabled", async () => {
+  const first = await createTestThreadBindingManager();
+  const classification = createDeferred<"session">();
+  hoisted.resolveThreadBindingTargetKind.mockReturnValueOnce(classification.promise);
+  const pending = bind();
+  expect(hoisted.resolveThreadBindingTargetKind).toHaveBeenCalledOnce();
+
+  const disabled = createNoopThreadBindingManager(scope.accountId);
+  const replacement = await createThreadBindingManager(
+    { accountId: scope.accountId, cfg: EMPTY_DISCORD_TEST_CONFIG },
+    {},
+  );
+  assert(replacement);
+  await first.stop();
+  classification.resolve("session");
+  await expect(pending).rejects.toThrow("Discord thread binding adapter was replaced");
+  expect(replacement.getByThreadId("user:123")).toBeUndefined();
+  expect(hoisted.restPost).not.toHaveBeenCalled();
+  await expectLiveAdapter();
+  await disabled.stop();
+  await replacement.stop();
+  expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
+});
 
 it("starts a fresh manager once every overlapping lifetime has stopped", async () => {
   const first = await createTestThreadBindingManager();
