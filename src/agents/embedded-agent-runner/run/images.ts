@@ -496,9 +496,17 @@ export async function detectAndLoadPromptImages(
     const ref = slot.factIndex === undefined ? undefined : refsByFact.get(slot.factIndex);
     const managedId =
       ref?.hydrate && ref.type === "media-uri" ? managedInboundMediaId(ref.resolved) : undefined;
-    const existing = takeExisting(slot.factIndex, slot.kind === "inline");
+    const supplied = takeExisting(slot.factIndex, slot.kind === "inline");
     const contentType = ref && media[ref.factIndex]?.contentType;
-    const heicSource = isHeic(contentType) || isHeic(existing?.image.mimeType);
+    const heicSource = isHeic(contentType) || isHeic(supplied?.image.mimeType);
+    const needsOriginalForReplay =
+      managedId &&
+      convertHeic &&
+      heicSource &&
+      supplied?.image.mimeType === "image/jpeg" &&
+      params.onHeicConversion &&
+      !params.previouslyIncluded;
+    const existing = needsOriginalForReplay ? undefined : supplied;
     const requireVerified =
       convertHeic && (heicSource || !contentType || /\.hei[cf]$/i.test(managedId ?? ""));
     const resized =

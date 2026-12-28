@@ -893,7 +893,7 @@ describe("persisted image replay", () => {
   beforeEach(() => {
     workspaceDir = tempDirs.make("openclaw-replay-");
   });
-  it.each(["inline", "managed"])(
+  it.each(["inline", "managed", "prepared"])(
     "keeps %s HEIC through the provider handoff without reviving omitted siblings",
     async (kind) => {
       const jpeg = await imageOps.resizeToJpeg({
@@ -926,8 +926,15 @@ describe("persisted image replay", () => {
             : { url: "media://inbound/" + id, contentType: "image/heic" },
           ...mediaAt(late),
         ]);
-        const send = async (api: string, imageSessionKey: string) => {
-          const hydrated = await hydratePromptMediaMessages([structuredClone(message)], {
+        const send = async (api: string, imageSessionKey: string, prepared = false) => {
+          const input = structuredClone(message);
+          if (prepared) {
+            Reflect.set(input, "content", [
+              { type: "image", mimeType: "image/jpeg", data: jpeg.toString("base64") },
+            ]);
+            Reflect.set(Reflect.get(input, "__openclaw"), "mediaImageBlockFactIndexes", [0]);
+          }
+          const hydrated = await hydratePromptMediaMessages([input], {
             ...session,
             imageSessionKey,
             model: { ...session.model, api },
@@ -941,7 +948,7 @@ describe("persisted image replay", () => {
           const content = request.messages[0]?.content;
           return Array.isArray(content) ? content.filter((part) => part.type === "image") : [];
         };
-        const initial = await send(first, key);
+        const initial = await send(first, key, kind === "prepared" && first === responses);
         await writeImage(workspaceDir, first + ".png");
         expect(await send("google-generative-ai", key)).toEqual([block]);
         expect(await send(responses, key)).toEqual([
