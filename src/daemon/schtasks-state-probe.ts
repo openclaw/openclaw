@@ -44,7 +44,6 @@ export class ScheduledTaskInspectionError extends ServiceInspectionError {
   }
 }
 
-// Only a failed named lookup can report these file/path-not-found HRESULTs as absence.
 export const MISSING_TASK_HRESULTS = Object.freeze([-2147024894, -2147024893]);
 
 const READ_TASK_RUNTIME = [

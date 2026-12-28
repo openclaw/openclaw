@@ -302,8 +302,9 @@ async function scanWindowsStartupEntries(
 async function scanGatewayServices(
   env: Record<string, string | undefined>,
   opts: FindExtraGatewayServicesOptions,
-  requireComplete = false,
+  mode: "extra" | "managed" | "verified-managed" = "extra",
 ): Promise<{ services: InspectedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
+  const requireComplete = mode !== "extra";
   const results: InspectedGatewayService[] = [];
   const errors: GatewayServiceInventory["errors"] = [];
   const inventory = { services: results, errors };
@@ -509,7 +510,12 @@ async function scanGatewayServices(
     let tasks: ReturnType<typeof listScheduledTasks>;
     let opened: Awaited<ReturnType<typeof openScheduledTaskDefinitionSession>> | undefined;
     try {
-      opened = requireComplete ? await openScheduledTaskDefinitionSession(deadline) : undefined;
+      // A best-effort build consumes partial results. Preserve its time for independent
+      // Startup owners; only strict consumers can refuse when closing verification expires.
+      opened =
+        mode === "verified-managed"
+          ? await openScheduledTaskDefinitionSession(deadline)
+          : undefined;
       tasks = opened?.tasks ?? listScheduledTasks(deadline - performance.now(), { deadline });
     } catch (error) {
       if (hasCommandProcessCleanupError(error)) {
@@ -729,8 +735,13 @@ export async function findExtraGatewayServices(
 
 export async function listManagedOpenClawGatewayServices(
   env: Record<string, string | undefined>,
+  { verifyRegistrations = true }: { verifyRegistrations?: boolean } = {},
 ): Promise<{ services: ManagedGatewayService[]; errors: GatewayServiceInventory["errors"] }> {
-  const inventory = await scanGatewayServices(env, { deep: true }, true);
+  const inventory = await scanGatewayServices(
+    env,
+    { deep: true },
+    verifyRegistrations ? "verified-managed" : "managed",
+  );
   return {
     services: inventory.services
       .filter((service) => service.managedGateway)

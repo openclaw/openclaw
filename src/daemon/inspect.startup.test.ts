@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as terminalNote from "../../packages/terminal-core/src/note.js";
+import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gateway-dist-fence.mts";
 import { createDeferred } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { maybeScanExtraGatewayServices } from "../commands/doctor-gateway-services.js";
@@ -191,6 +192,47 @@ describe("Startup entries", () => {
       expect(binding).toMatchObject({ env: { OPENCLAW_PROFILE: "actual" }, scope: "user" });
       expect(binding.env.OPENCLAW_WINDOWS_TASK_NAME).toBeUndefined();
     }
+  });
+
+  it("protects a running Startup sibling in an ordinary build when a closing scan would expire", async () => {
+    const checkout = await fs.realpath(tempDirs.make("startup-build-"));
+    const entry = path.join(checkout, "dist", "index.js");
+    await fs.mkdir(path.dirname(entry));
+    await fs.writeFile(entry, "");
+    await fs.writeFile(
+      path.join(checkout, "package.json"),
+      JSON.stringify({ name: "openclaw", version: "1.0.0" }),
+    );
+    const { startupPath, scriptPath } = await startup("9.4");
+    const oldEntry = "C:/Applications/openclaw/dist/index.js";
+    const recorded = await fs.readFile(scriptPath, "utf8");
+    await fs.writeFile(scriptPath, recorded.replace(oldEntry, entry));
+    vi.spyOn(taskProcesses, "readWindowsProcessSnapshot").mockReturnValue([
+      processSnapshot(gatewayCommand.replace(oldEntry, entry)),
+    ]);
+    let now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {
+      now += 31_000;
+      return [];
+    });
+    const result = await resolveLiveManagedGatewayDistFence(checkout, { env: environment() });
+    expect(result).toMatchObject({
+      refuse: true,
+      message: expect.stringContaining(JSON.stringify(startupPath)),
+    });
+    expect(taskProbe.listScheduledTasks).toHaveBeenCalledTimes(1);
+    expect(definitionSession.openScheduledTaskDefinitionSession).not.toHaveBeenCalled();
+
+    const verified = await resolveLiveManagedGatewayDistFence(checkout, {
+      env: environment(),
+      requireVerified: true,
+    });
+    expect(verified).toMatchObject({
+      refuse: true,
+      message: expect.stringContaining("Cannot verify"),
+    });
+    expect(definitionSession.openScheduledTaskDefinitionSession).toHaveBeenCalledTimes(1);
   });
 
   it.each(["matching", "foreign"] as const)(

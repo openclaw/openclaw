@@ -168,7 +168,9 @@ export async function discoverManagedGatewayBindings(
     }
   }
   try {
-    const { services, errors } = await listManagedOpenClawGatewayServices(env);
+    const { services, errors } = await listManagedOpenClawGatewayServices(env, {
+      verifyRegistrations: options.requireComplete === true,
+    });
     if (options.requireComplete && errors.length > 0) {
       throw new Error("Managed Gateway inventory could not be completely inspected.");
     }
