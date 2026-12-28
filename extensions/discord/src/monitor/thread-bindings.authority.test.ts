@@ -20,6 +20,7 @@ import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
 import { unbindThreadBindingsBySessionKeyAsync } from "./thread-bindings.lifecycle.js";
 import { createThreadBindingManager } from "./thread-bindings.manager.js";
+import { createNoopThreadBindingManager } from "./thread-bindings.session-adapter.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 import type { ThreadBindingRecord } from "./thread-bindings.types.js";
 
@@ -286,6 +287,34 @@ it.each(["touch", "unbind thread", "unbind session"] as const)(
     }
   },
 );
+
+it("keeps a binding when a disabled provider replaces the account before a queued unbind", async () => {
+  const original = await manager.bindTarget({
+    threadId: THREAD,
+    channelId: PARENT,
+    targetSessionKey: sessionKey,
+    targetKind: "session",
+    agentId: "main",
+    webhookId: webhook.id,
+    webhookToken: webhook.token,
+  });
+  assert(original);
+  const scope = { channel: "discord", accountId: "default" };
+  const service = getSessionBindingService();
+  // The account is still registered between provider shutdown and replacement.
+  // The service selects it synchronously, but the manager queues the write.
+  expect(service.getCapabilities(scope).unbindSupported).toBe(true);
+  const pending = service.unbind({ scope, bindingId: `default:${THREAD}`, reason: "manual" });
+  const disabled = createNoopThreadBindingManager(scope.accountId);
+  try {
+    await expect(pending).rejects.toThrow("adapter was replaced");
+    expect(service.getCapabilities(scope).unbindSupported).toBe(false);
+    expect(manager.getByThreadId(THREAD)).toBe(original);
+    expect(fixture.bot).not.toHaveBeenCalled();
+  } finally {
+    await disabled.stop();
+  }
+});
 
 it("drains native create without blocking another account's mutations or shutdown", async () => {
   const independent = await createManager({ accountId: "independent", token: undefined });

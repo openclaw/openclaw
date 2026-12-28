@@ -15,7 +15,10 @@ import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
-import { registerSessionBindingAdapterV2 } from "openclaw/plugin-sdk/thread-bindings-runtime";
+import {
+  isSessionBindingAdapterCurrent,
+  registerSessionBindingAdapterV2,
+} from "openclaw/plugin-sdk/thread-bindings-runtime";
 import { warnPluginSdkDeprecation } from "openclaw/plugin-sdk/thread-bindings-session-runtime";
 import { createDiscordRestClient } from "../client.js";
 import { getChannel } from "../internal/discord.js";
@@ -691,7 +694,8 @@ function createLoadedThreadBindingManager(
       resolveCurrentToken,
       assertCurrent: () => {
         assertManagerCurrent();
-        if (abortSignal?.aborted || adapter !== (providerAdapter ?? accountAdapter)) {
+        // A disabled provider stacks its own adapter without acquiring a manager lease.
+        if (abortSignal?.aborted || !isSessionBindingAdapterCurrent(adapter)) {
           throw new Error("Discord thread binding adapter was replaced");
         }
       },
