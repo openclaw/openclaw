@@ -201,7 +201,13 @@ export async function resolveGatewayScopedTools(
       nodeExecSurface || (surface === "loopback" && params.nodeExecAllowed === true),
     accountId: gatewayCaller.accountId,
   });
-  const { groupPolicy, senderPolicy, subagentPolicy, inheritedToolPolicy } = requesterPolicies;
+  const {
+    groupPolicy,
+    senderPolicy,
+    subagentPolicy,
+    inheritedToolPolicy,
+    sessionInheritedToolPolicy,
+  } = requesterPolicies;
   const completionHandoff =
     stableSessionSurface && requesterPolicies.requesterPolicySource === "completion-handoff";
   const sessionPermissionPolicy = params.sessionPermissionPolicy;
@@ -307,7 +313,10 @@ export async function resolveGatewayScopedTools(
   } = configuredToolPolicies;
   const sessionPolicies = [profilePolicy, providerProfilePolicy, ...overridePolicies];
   const basePolicies = [...sessionPolicies, inheritedToolPolicy];
-  const catalogPolicies = [...sessionPolicies, completionHandoff ? undefined : inheritedToolPolicy];
+  const catalogPolicies = [
+    ...sessionPolicies,
+    completionHandoff ? sessionInheritedToolPolicy : inheritedToolPolicy,
+  ];
   const gatewayDenyPolicies = [
     defaultGatewayDeny.length > 0 ? { deny: defaultGatewayDeny } : undefined,
     Array.isArray(gatewayToolsCfg?.deny) ? { deny: gatewayToolsCfg.deny } : undefined,
@@ -778,7 +787,10 @@ export async function resolveGatewayScopedTools(
         { policy: sandboxPolicy, label: "sandbox tools.allow" },
         { policy: subagentPolicy, label: "subagent tools.allow" },
         {
-          policy: scope === "session" && completionHandoff ? undefined : inheritedToolPolicy,
+          policy:
+            scope === "session" && completionHandoff
+              ? sessionInheritedToolPolicy
+              : inheritedToolPolicy,
           label: "inherited tools",
         },
       ],

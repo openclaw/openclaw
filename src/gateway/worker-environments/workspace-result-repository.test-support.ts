@@ -219,6 +219,7 @@ export function useRepositoryWorkspaceResultFixture() {
         (transcriptTarget) =>
           reconcileWorkspaceAfterTurn({
             ...owned,
+            environments,
             placements,
             workspaceOperations,
             workspace,

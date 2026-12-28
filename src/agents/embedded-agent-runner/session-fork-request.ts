@@ -185,6 +185,7 @@ type ForkModelTarget = { id: string; api?: string; baseUrl?: string | null };
 export type SessionForkPin = {
   target?: ForkModelTarget;
   modelToolsEnabled?: boolean;
+  sharedAudience?: boolean;
   prefix: string;
   tools: SessionToolDefinition[];
   unresolvedToolNames?: string[];
@@ -200,6 +201,7 @@ export type SessionForkRequest = {
   liveTarget?: ForkModelTarget;
   livePromptCacheKey?: string;
   pin?: SessionForkPin;
+  sharedAudience?: true;
   ownOutputLimit: boolean;
   onContextLimit?: (recentContextWindow?: number) => void;
   recentHistory?: true;

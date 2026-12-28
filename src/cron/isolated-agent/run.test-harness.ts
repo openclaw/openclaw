@@ -105,7 +105,7 @@ export const hasUsableWebSearchProviderMock = vi.fn();
 const resolveBootstrapWarningSignaturesSeenMock = vi.fn<() => string[]>();
 const resolveCronStyleNowMock = vi.fn();
 export const resolveCronAgentLaneMock = vi.fn();
-const resolveAgentTimeoutMsMock = vi.fn();
+export const resolveAgentTimeoutMsMock = vi.fn();
 export const deriveSessionTotalTokensMock = vi.fn();
 export const ensureAgentWorkspaceMock = vi.fn();
 const normalizeThinkLevelMock = vi.fn();

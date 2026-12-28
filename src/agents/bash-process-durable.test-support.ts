@@ -34,6 +34,8 @@ import {
   clearSecretEgressProxy,
   publishSecretEgressProxy,
 } from "../secrets/egress-proxy/registry.js";
+import { chatRef } from "../sessions/chat-ref.js";
+import { readPendingOwed } from "../sessions/owed.js";
 import { beginSessionEffect } from "../sessions/session-controller.lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
@@ -48,10 +50,13 @@ import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
+import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
   captureExecRequestCancellation,
   stopSessionExecProcesses,
+  listServicesWithoutRequester,
+  stopRestoredExecServices,
 } from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import {
@@ -87,6 +92,7 @@ import { resolveOwnSpillFile } from "./sessions/tools/private-temp-file.js";
 import { readChildCompletionFindings } from "./subagents/announce/subagent-announce-output.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 import { seedSubagentRunForReadTest } from "./subagents/registry/subagent-registry.test-helpers.js";
+import { withGatewayToolCallerIdentity } from "./tools/gateway-caller-context.js";
 
 assert.equal(isMainThread, true, "Durable exec requires the host SQLite writer broker");
 after(shutdownProcessSupervisor);
@@ -292,6 +298,8 @@ for (const [exitTick, expectedReads] of [
       await initializeDurableProcesses();
       const { id } = await launch(state, true);
       const session = getSession(id)!;
+      const storePath = session.notifySessionTarget?.storePath;
+      assert.ok(storePath);
       let exited = false;
       const read = t.mock.method(systemdDurableSupervisor, "read", async () =>
         exited
@@ -315,11 +323,14 @@ for (const [exitTick, expectedReads] of [
         assert.equal(read.mock.callCount(), expectedReads);
         await waitForExecSession(session);
         assert.equal(session.exitCode, 0);
-        const wakes = peekSystemEventEntries(sessionKey).filter(
-          (event) => event.contextKey === `exec:${processSessionInstanceId(session)}`,
-        );
-        assert.equal(wakes.length, 1);
-        consumeSelectedSystemEventEntries(sessionKey, wakes);
+        // The wake itself waits for results that finish close together; the saved row is the promise.
+        const owed = await readPendingOwed({
+          id: `exec:${processSessionInstanceId(session)}`,
+          to: chatRef({ agentId: "main", sessionKey, storePath }),
+          kind: "exec",
+          text: "",
+        });
+        assert.match(owed?.text ?? "", /Exec completed/);
       } finally {
         t.mock.timers.reset();
         t.mock.restoreAll();
@@ -512,6 +523,177 @@ for (const variant of ["titled", "untitled", "sensitive", "indirect", "legacy"] 
     });
   });
 }
+
+void it("stops a service after a restart only for the person who started it", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    const store = createDurableProcessStore();
+    const [record] = await store.list();
+    assert.ok(record);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await store.upsert({
+      ...record,
+      operatorSource: {
+        kind: "gateway",
+        snapshot: {
+          profileId: "removed-person",
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey: `iroh:${"aa".repeat(32)}`,
+            authority: {
+              v: 2,
+              clawId: "synthetic-claw",
+              generation: "synthetic-generation",
+              grantId: "synthetic-grant",
+            },
+          },
+          scopes: ["operator.admin"],
+          assignedRole: null,
+          githubLogin: null,
+          grant: null,
+          aliasBindingIds: [],
+          authPolicy: {
+            generation: "",
+            grantGeneration: "synthetic",
+            role: "operator",
+            authMethod: "trusted-proxy",
+          },
+          controlUiAdmin: true,
+          localOperator: false,
+          sourceIngress: "control-ui",
+        },
+      },
+    });
+    await initializeDurableProcesses();
+    const stop = (profileId: string) =>
+      stopRestoredExecServices(
+        (source) => source.kind === "gateway" && source.snapshot.profileId === profileId,
+      );
+    await stop("someone-else");
+    assert.equal(getSession(id)?.exited, false);
+    await stop("removed-person");
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
+
+void it("names a running service only when its record doesn't say who started it", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    await launch(state, false);
+    const store = createDurableProcessStore();
+    const restart = async () => {
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+    };
+    await restart();
+    await initializeDurableProcesses();
+    assert.deepEqual(await listServicesWithoutRequester(), []);
+    const [record] = await store.list();
+    assert.ok(record);
+    await restart();
+    // As saved before every launch recorded its requester.
+    await store.upsert({ ...record, operatorSource: undefined });
+    await initializeDurableProcesses();
+    assert.deepEqual(await listServicesWithoutRequester(), [record.unitName]);
+    assert.equal(getSession(record.id)?.exited, false);
+    await getSession(record.id)!.durable!.cancel();
+    await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
+    assert.deepEqual(await listServicesWithoutRequester(), []);
+  });
+});
+
+void it("knows who started a service that reports nothing when it ends", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const operatorAuthority = createTestOperatorAuthority({
+      profileId: "removed-person",
+      scopes: ["operator.write"],
+      recoverySnapshot: {
+        profileId: "removed-person",
+        scopes: ["operator.write"],
+        assignedRole: null,
+        githubLogin: null,
+        grant: null,
+        aliasBindingIds: [],
+        authPolicy: {
+          generation: "",
+          grantGeneration: "synthetic",
+          role: "operator",
+          authMethod: "trusted-proxy",
+        },
+        controlUiAdmin: false,
+        localOperator: false,
+        sourceIngress: "control-ui",
+      },
+    });
+    const { id } = await withGatewayToolCallerIdentity(
+      { agentId: "main", sessionKey, operatorAuthority },
+      () => launch(state, false),
+    );
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await initializeDurableProcesses();
+    assert.equal(getSession(id)?.exited, false);
+    await stopRestoredExecServices(
+      (source) => source.kind === "gateway" && source.snapshot.profileId === "removed-person",
+    );
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
+
+void it("stops a service that is restored after its person was removed", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    const store = createDurableProcessStore();
+    const [record] = await store.list();
+    assert.ok(record);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await store.upsert({
+      ...record,
+      operatorSource: {
+        kind: "gateway",
+        snapshot: {
+          profileId: "removed-person",
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey: `iroh:${"aa".repeat(32)}`,
+            authority: {
+              v: 2,
+              clawId: "synthetic-claw",
+              generation: "synthetic-generation",
+              grantId: "synthetic-grant",
+            },
+          },
+          scopes: ["operator.admin"],
+          assignedRole: null,
+          githubLogin: null,
+          grant: null,
+          aliasBindingIds: [],
+          authPolicy: {
+            generation: "",
+            grantGeneration: "synthetic",
+            role: "operator",
+            authMethod: "trusted-proxy",
+          },
+          controlUiAdmin: true,
+          localOperator: false,
+          sourceIngress: "control-ui",
+        },
+      },
+    });
+    // The Gateway accepts changes to members before it has restored every service.
+    const stopping = stopRestoredExecServices(
+      (source) => source.kind === "gateway" && source.snapshot.profileId === "removed-person",
+    );
+    await initializeDurableProcesses();
+    await stopping;
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
 
 void it("re-adopts persisted work with scoped list/log/poll/kill and restart admission", async () => {
   await scenario(async (state, managerFile) => {
@@ -1081,6 +1263,7 @@ void it("runs a service ordinarily where a durable unit cannot keep its contract
       const proxy: SecretEgressProxyHandle = {
         caCertPath: "unused",
         proxyOrigin: "http://127.0.0.1:19090",
+        restrictsTraffic: false,
         getCertificateStatus: () => assert.fail("unused"),
         registerProcess: () => assert.fail("unused"),
         stop: async () => {},

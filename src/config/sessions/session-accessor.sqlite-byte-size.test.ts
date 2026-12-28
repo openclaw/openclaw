@@ -206,41 +206,54 @@ it.each(readers)("sizes %s without reading transcript overflow payloads", async 
   });
 });
 
-it("advances Files over compressed tool results without fetching their bodies", async () => {
+it("advances Files over non-assistant and non-file-tool rows without counting them against maxBytes", async () => {
   await withByteSizeScope(async (scope) => {
     const result = messageEvent("result", null, "x".repeat(16384), "toolResult");
-    const move = messageEvent("move", "result", "move", "assistant");
-    const raw = messageEvent("raw", "move", "small", "toolResult");
-    await replaceTranscriptEvents(scope, [result, move, raw]);
+    const user = messageEvent("user", "result", "read this file ".repeat(200), "user");
+    const custom = messageEvent("custom", "user", "write something ".repeat(200), "custom");
+    const plainAssistant = messageEvent("plain", "custom", "just thinking", "assistant");
+    const readTool = {
+      type: "message",
+      id: "read-tool",
+      parentId: "plain",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "read", arguments: { path: "a.ts" } }],
+      },
+    };
+    const raw = messageEvent("raw", "read-tool", "small", "toolResult");
+    await replaceTranscriptEvents(scope, [result, user, custom, plainAssistant, readTool, raw]);
     const normal = readVisible(scope, { maxMessages: 1 });
     assert(normal.kind === "page");
     expect(normal.events.map(({ event }) => event)).toEqual([result]);
     const files = { projection: "touched-files" } as const;
-    const size = eventBytes(result);
-    expect(readVisible(scope, { ...files, maxBytes: size - 1 })).toMatchObject(
-      page([], true, { requiredBytes: size, serializedBytes: 0 }),
-    );
     const reads = trackSqliteStatementExecutions(
       requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
       ["payload"],
-      (sql) => (sql.includes("event_zstd") && sql.includes("message_position") ? "payload" : null),
+      (sql) =>
+        !sql.includes("skip_payload") &&
+        sql.includes("event_zstd") &&
+        sql.includes("message_position")
+          ? "payload"
+          : null,
     );
     using _ = { [Symbol.dispose]: reads.restore };
-    const projected = readVisible(scope, { ...files, maxBytes: size });
-    expect(reads.rowCounts.payload).toBe(0);
-    expect(projected).toEqual({ ...normal, events: [] });
-    assert(projected.kind === "page");
-    const next = readVisible(scope, { ...files, cursor: projected.cursor });
-    expect(next).toMatchObject(
-      page(
-        [
-          { event: move, parentId: "result", seq: 2 },
-          { event: raw, parentId: "move", seq: 3 },
-        ],
-        false,
-      ),
-    );
-    expect(reads.rowCounts.payload).toBe(2);
+    const firstPage = readVisible(scope, { ...files, maxMessages: 3, maxBytes: 64 });
+    assert(firstPage.kind === "page");
+    expect(firstPage).toEqual({
+      ...page([], true, { serializedBytes: 0 }),
+      cursor: firstPage.cursor,
+    });
+    expect(reads.blobBytes.payload).toBe(0);
+    const secondPage = readVisible(scope, {
+      ...files,
+      cursor: firstPage.cursor,
+      maxMessages: 3,
+      maxBytes: 4_096,
+    });
+    assert(secondPage.kind === "page");
+    expect(secondPage).toMatchObject(page([{ event: readTool, parentId: "plain", seq: 5 }], false));
+    // Unprojected reads still return the exact same full pages as before.
     expect(readVisible(scope, { maxMessages: 1 })).toEqual(normal);
     expect(reads.blobBytes.payload).toBeGreaterThan(0);
   });
@@ -283,6 +296,168 @@ it("keeps assistant file moves when the first stored role says tool result", asy
       expect(files).toEqual(readVisible(scope));
       expect(files).toMatchObject(page([{ event: move }], false));
     }
+  });
+});
+
+it("keeps unicode-escaped tool names, long compressed assistant tool calls, concurrent appends, and rewinds", async () => {
+  await withByteSizeScope(async (scope) => {
+    const escapedRead = {
+      type: "message",
+      id: "escaped-read",
+      parentId: null,
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "read", arguments: { path: "escaped.ts" } }],
+      },
+    };
+    const formFeedRead = {
+      type: "message",
+      id: "form-feed-read",
+      parentId: "escaped-read",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "\fread", arguments: { path: "ff.ts" } }],
+      },
+    };
+    const longWrite = {
+      type: "message",
+      id: "long-write",
+      parentId: "form-feed-read",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "a".repeat(20_000) },
+          { type: "toolCall", name: "write", arguments: { path: "middle.ts" } },
+          { type: "text", text: "b".repeat(20_000) },
+        ],
+      },
+    };
+    const secondLongWrite = {
+      type: "message",
+      id: "long-write-2",
+      parentId: "long-write",
+      message: {
+        role: "assistant",
+        content: [
+          { type: "text", text: "c".repeat(20_000) },
+          { type: "toolCall", name: "write", arguments: { path: "second.ts" } },
+          { type: "text", text: "d".repeat(20_000) },
+        ],
+      },
+    };
+    const filler = messageEvent("filler", "long-write-2", "x".repeat(16_384), "toolResult");
+    await replaceTranscriptEvents(scope, [
+      escapedRead,
+      formFeedRead,
+      longWrite,
+      secondLongWrite,
+      filler,
+    ]);
+    const original = readVisible(scope);
+    assert(original.kind === "page");
+    const escapedSeq = expectDefined(original.events[0], "escaped event").eventSeq;
+    runOpenClawAgentWriteTransaction(
+      (database) =>
+        updateSqliteTranscriptEventJsonInTransaction(database, scope.sessionId, [
+          {
+            seq: escapedSeq,
+            eventJson: JSON.stringify(escapedRead).replace('"read"', '"\\u0072ead"'),
+          },
+        ]),
+      scope,
+    );
+    const files = { projection: "touched-files" } as const;
+    // Page 1 returns escapedRead and formFeedRead, then stops before longWrite because of maxBytes.
+    const p1 = readVisible(scope, { ...files, maxMessages: 10, maxBytes: 1_000 });
+    assert(p1.kind === "page");
+    expect(p1).toMatchObject(
+      page(
+        [
+          { event: escapedRead, parentId: null, seq: 1 },
+          { event: formFeedRead, parentId: "escaped-read", seq: 2 },
+        ],
+        true,
+      ),
+    );
+    // Page 2 reports requiredBytes for oversized longWrite without reading secondLongWrite's payload.
+    const payloadReads = trackSqliteStatementExecutions(
+      requireNativeSqliteDatabase(openOpenClawAgentDatabase(scope).db),
+      ["payload"],
+      (sql) =>
+        !sql.includes("skip_payload") &&
+        sql.includes("event_zstd") &&
+        sql.includes("message_position")
+          ? "payload"
+          : null,
+    );
+    using payloadReadsGuard = { [Symbol.dispose]: payloadReads.restore };
+    void payloadReadsGuard;
+    const p2Oversized = readVisible(scope, {
+      ...files,
+      cursor: p1.cursor,
+      maxMessages: 10,
+      maxBytes: 1_000,
+    });
+    assert(p2Oversized.kind === "page");
+    expect(p2Oversized.events).toEqual([]);
+    expect(p2Oversized.hasMore).toBe(true);
+    expect(p2Oversized.requiredBytes).toBeGreaterThan(40_000);
+    expect(payloadReads.rowCounts.payload).toBe(0);
+    // Page 2 retry with exact budget for longWrite fetches only longWrite, not secondLongWrite.
+    const p2Fit = readVisible(scope, {
+      ...files,
+      cursor: p1.cursor,
+      maxMessages: 10,
+      maxBytes: p2Oversized.requiredBytes!,
+    });
+    assert(p2Fit.kind === "page");
+    expect(p2Fit.events.map(({ event }) => event)).toEqual([longWrite]);
+    expect(p2Fit.hasMore).toBe(true);
+    expect(payloadReads.rowCounts.payload).toBe(1);
+    // Append a new edit message in place while paging is in progress (same generation).
+    const appendedEditMessage = {
+      role: "assistant" as const,
+      content: [{ type: "toolCall" as const, name: "Edit", arguments: { path: "late.ts" } }],
+    };
+    await persistTurn(scope, {
+      touchSessionEntry: false,
+      messages: [
+        {
+          eventId: "appended-edit",
+          parentId: "filler",
+          message: appendedEditMessage,
+        },
+      ],
+    });
+    const p3Continued = readVisible(scope, {
+      ...files,
+      cursor: p2Fit.cursor,
+      maxMessages: 10,
+      maxBytes: p2Oversized.requiredBytes! + 4_096,
+    });
+    assert(p3Continued.kind === "page");
+    expect(p3Continued.events.map(({ event }) => event)).toMatchObject([
+      secondLongWrite,
+      { type: "message", id: "appended-edit", message: appendedEditMessage },
+    ]);
+    expect(p3Continued.hasMore).toBe(false);
+    // Rewind to escapedRead with a new side branch -> old cursor resets, new scan drops later writes.
+    const rewoundEdit = {
+      type: "message",
+      id: "rewound-edit",
+      parentId: "escaped-read",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", name: "edit", arguments: { path: "rewound.ts" } }],
+      },
+    };
+    await replaceTranscriptEvents(scope, [escapedRead, longWrite, filler, rewoundEdit]);
+    const afterRewind = readVisible(scope, { ...files, cursor: p3Continued.cursor });
+    assert(afterRewind.kind === "reset");
+    const rewoundFull = readVisible(scope, { ...files, cursor: afterRewind.cursor });
+    assert(rewoundFull.kind === "page");
+    expect(rewoundFull.events.map(({ event }) => event)).toEqual([escapedRead, rewoundEdit]);
+    expect(rewoundFull.hasMore).toBe(false);
   });
 });
 

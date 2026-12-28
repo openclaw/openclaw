@@ -1082,6 +1082,13 @@ it("grafts live auth stores onto one-shot config-write snapshots", async () => {
   );
 });
 
+it("retains the config writer for managed provider preparation", async () => {
+  const activate = makeActivator();
+  const assertCurrent = vi.fn();
+  await activate(gatewayTokenConfig({}), { reason: "reload", activate: false, assertCurrent });
+  expect(activate.prepare.mock.calls[0]?.[0].assertCurrent).toBe(assertCurrent);
+});
+
 it("keeps the full secrets runtime path when auth profile files are present", async () => {
   vi.resetModules();
   const agentDir = autoCleanupTempDirs.make("openclaw-startup-auth-store-");

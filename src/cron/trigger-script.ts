@@ -69,7 +69,7 @@ import { isExactToolGrant, type ToolGrant, toolGrantNames } from "../shared/tool
 import { readScheduledScriptSenderBit } from "./execution-context-registry.js";
 import { resolveCronAgentConfig } from "./isolated-agent/run-config.js";
 import { resolveCronAgentSessionKey } from "./isolated-agent/session-key.js";
-import { CronOperatorSourceError } from "./operator-source-error.js";
+import { cronCreatorChannelRefusal, CronOperatorSourceError } from "./operator-source-error.js";
 import { prepareCronRunAdmission } from "./run-admission.js";
 import {
   resolveCronScheduledToolPolicy,
@@ -100,6 +100,7 @@ import {
   reuseCronTriggerRuntime,
 } from "./trigger-script-runtime-lifetime.js";
 import type {
+  CronScriptFailure,
   CronToolsAllowExecTarget,
   CronTriggerEvaluationResult,
   CronTriggerFailureCode,
@@ -386,7 +387,7 @@ type CronCodeModeRunResult =
       result: Extract<CodeModeHeadlessResult, { status: "completed" }>;
       sessionKey: string;
     }
-  | { kind: "error"; code: CronTriggerFailureCode; error: string };
+  | CronScriptFailure;
 
 function isPluginReloadInterruption(error: unknown): boolean {
   const cause = error instanceof AggregateError ? error.cause : error;
@@ -682,6 +683,10 @@ function createCronCodeModeRunner(deps: CronTriggerEvaluatorDeps) {
       if (!admission && isPluginReloadInterruption(error)) {
         interrupted = true;
         return { kind: "interrupted", error };
+      }
+      const refusal = cronCreatorChannelRefusal(error, params.job);
+      if (refusal) {
+        return { kind: "error", code: "internal_error", ...refusal };
       }
       return scriptFailure(
         formatErrorMessageWithCode(error),

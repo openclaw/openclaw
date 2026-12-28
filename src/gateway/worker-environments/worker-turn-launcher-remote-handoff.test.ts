@@ -233,7 +233,7 @@ describe("worker turn launcher remote handoff", () => {
       clock.mockRestore();
     }
     const conflictSummary =
-      "Cloud result applied with 1 conflict(s); kept local versions: src/local.ts. Cloud versions staged at refs/openclaw/worker-results/";
+      "Cloud result applied with 1 conflict(s); kept local versions: src/local.ts. Cloud versions are kept for at least 30 days; view one with `git show refs/openclaw/worker-results/";
     const notice = expect.stringContaining(conflictSummary);
     expect(result.meta.workspaceConflictNotice).toEqual(notice);
     if (replied) {

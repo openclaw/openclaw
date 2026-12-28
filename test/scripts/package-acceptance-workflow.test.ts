@@ -8650,6 +8650,27 @@ test "$package_manager" = "pnpm@12.1.0"
     expect(existsSync(report + ".partial")).toBe(false);
   });
 
+  it.each([
+    "Check packaged 1Password SecretRef resolver in managed layout",
+    "Check Bonjour native entry in installed package",
+    "Check headless cron script background child",
+  ])("runs after a failed budget only when npm 12 installed: %s", (name) => {
+    const step = workflowStep(packageAcceptance.job("npm_12_install_sh"), name);
+    const runs = (outcome: "success" | "failure", cancelled = false) =>
+      evaluateWorkflowExpression(step.if ?? "${{ success() }}", {
+        eventName: "workflow_dispatch",
+        repository: "openclaw/openclaw",
+        runAttempt: 1,
+        failed: true,
+        cancelled,
+        steps: { npm12_install: { outputs: {}, outcome } },
+      });
+    expect(runs("success")).toBe(true);
+    expect(runs("failure")).toBe(false);
+    expect(runs("success", true)).toBe(false);
+    expect(step["continue-on-error"]).toBeUndefined();
+  });
+
   it("uploads only a complete npm 12 inventory after an unchanged failing budget gate", () => {
     const job = packageAcceptance.job("npm_12_install_sh");
     const install = workflowStep(job, "Run install.sh with npm 12");
@@ -9528,6 +9549,28 @@ test "$package_manager" = "pnpm@12.1.0"
       }
     }
   });
+
+  it.each(["", "release-runners"])(
+    "sizes npm dependency checks separately from the build (group=%s)",
+    (releaseRunnerGroup) => {
+      const dependencies = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "check_dependencies_npm");
+      const build = workflowJob(OPENCLAW_NPM_PREFLIGHT_WORKFLOW, "prepare_openclaw_npm");
+      const runner = (labels: string) =>
+        releaseRunnerGroup ? { group: releaseRunnerGroup, labels } : labels;
+      for (const [runnerBackend, useGithubHostedRunners, label] of [
+        ["boat", false, "boat-large"],
+        ["boat", true, "ubuntu-24.04"],
+        ["github", false, "ubuntu-24.04"],
+        ["blacksmith", false, "blacksmith-8vcpu-ubuntu-2404"],
+      ] as const) {
+        const context = { runnerBackend, releaseRunnerGroup, useGithubHostedRunners };
+        expect(evaluateWorkflowRunner(dependencies["runs-on"], context)).toEqual(runner(label));
+        expect(evaluateWorkflowRunner(build["runs-on"], context)).toEqual(
+          runner(label === "boat-large" ? "boat-xlarge" : label),
+        );
+      }
+    },
+  );
 
   it.each(["true", "false"])(
     "routes npm preflight runners per dispatch (hosted=%s) through declared artifact inputs",

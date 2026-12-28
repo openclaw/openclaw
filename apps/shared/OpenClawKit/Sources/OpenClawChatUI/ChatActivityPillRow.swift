@@ -155,7 +155,7 @@ enum ChatActivityPillMetrics {
     static let fade: CGFloat = 20
     /// The smallest face, 38 pt, grows to a 44 pt target with this much room above and below.
     static let hitOutset: CGFloat = 3
-    /// The progress pill's label stops here and fades, as the web caps it at 224 px.
+    /// The progress and swarm pills' labels stop here and fade, as the web caps progress at 224 px.
     static let progressLabelWidth: CGFloat = 176
     /// The pills' faces sit 8 pt above the composer's surface, as the status strip and the effort bar do:
     /// the dock's 6 pt spacing and the composer's 4 pt inset, less the 4 pt hit outset and 2 pt.
@@ -236,6 +236,13 @@ private struct ChatActivityPillButton: View {
             .accessibilityHidden(true)
     }
 
+    private var capsLabel: Bool {
+        switch self.pill.kind {
+        case .progress, .swarm: self.pill.count != nil
+        default: false
+        }
+    }
+
     @ViewBuilder
     private var label: some View {
         let text = Text(verbatim: self.pill.label)
@@ -246,7 +253,7 @@ private struct ChatActivityPillButton: View {
             ChatActivityVisibleMotion { visible in
                 text.chatTextShimmer(visible)
             }
-        } else if self.pill.kind == .progress, self.pill.count != nil {
+        } else if self.capsLabel {
             let text = text.foregroundStyle(Self.color(self.pill.labelTone))
             // A step title is a label, not a sentence; past its width it fades into the pill, never "…".
             ChatActivityFadingLabel(cap: self.labelCap) { text }
