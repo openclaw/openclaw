@@ -744,7 +744,6 @@ export class RealtimeCallHandler {
     const { handlesAgentConsult, toolPolicy } = sessionPolicy;
     if (
       this.coreConfig &&
-      !handlesAgentConsult &&
       toolPolicy !== "none" &&
       this.config.fastContext.enabled &&
       this.config.fastContext.sources.includes("sessions") &&
