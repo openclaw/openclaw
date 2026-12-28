@@ -4,8 +4,9 @@ import { providerDisplayLabel as defaultProviderLabel } from "../../../component
 import { Icon } from "../../../components/solid/icon.tsx";
 import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import { i18n } from "../../../i18n/index.ts";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import { registerModelProviderAuthEnglish } from "../../../i18n/locales/en-model-provider-auth.ts";
-import { i18nRevision, t } from "../../../lib/reactive/i18n.ts";
+import { i18nRevision, registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { showToast } from "../../../lib/toast.ts";
 import {
   ChatModelAccountOptions,
@@ -60,6 +61,7 @@ import {
   saveProviderModelOrder,
 } from "./model-provider-order.ts";
 
+registerEnglishCatalog(registerModelPickerEnglish);
 registerModelProviderAuthEnglish();
 
 type ChatModelPickerPanelProps = {
