@@ -5,6 +5,7 @@ import { resolveChannelDefaultAccountId } from "../channels/plugins/helpers.js";
 import { listReadOnlyChannelPluginsForConfigAsync } from "../channels/plugins/read-only.js";
 import { probeGatewayStatus } from "../cli/daemon-cli/probe.js";
 import { DEFAULT_RESTART_HEALTH_TIMEOUT_MS } from "../cli/daemon-cli/restart-health.constants.js";
+import { throwExpectedCliError } from "../cli/expected-cli-error.js";
 import { withProgress } from "../cli/progress.js";
 import { createConfigReadError, isConfigReadFailure } from "../config/io.invalid-config.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -214,6 +215,11 @@ export async function healthCommand(
   }
   if (opts.signal?.aborted) {
     return;
+  }
+  if (!Array.isArray(summary?.sessions?.recent)) {
+    throwExpectedCliError(
+      "Gateway health reply did not include a sessions.recent array. Try again, or contact the Gateway admin if the problem persists.",
+    );
   }
   if (opts.json) {
     writeRuntimeJson(runtime, summary);
