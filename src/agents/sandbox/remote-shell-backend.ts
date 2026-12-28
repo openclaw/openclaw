@@ -16,9 +16,8 @@ import {
   ADMIT_REMOTE_WORKSPACE_ROOT,
   PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
-  CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
-  RECLAIM_REMOTE_SKILLS_SPACE,
+  RECOVER_REMOTE_SKILLS_UPLOAD,
   VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
@@ -27,10 +26,7 @@ import {
   buildValidatedExecRemoteCommand,
   ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
 } from "./remote-shell-command.js";
-import {
-  RemoteStorageFullError,
-  type RemoteShellSandboxSession,
-} from "./remote-shell-transport.js";
+import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
 
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
@@ -378,18 +374,17 @@ class RemoteShellSandboxBackendImpl {
             });
             staged = true;
           } catch (error) {
-            if (clearedLive || !(error instanceof RemoteStorageFullError)) {
-              await this.cleanupRemoteStage(
-                session,
-                CLEANUP_REMOTE_SKILLS_STAGE,
-                scriptArgs,
-                AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
-              );
+            const reclaim = !signal?.aborted && !clearedLive;
+            const reclaimed = await this.cleanupRemoteStage(
+              session,
+              RECOVER_REMOTE_SKILLS_UPLOAD,
+              [...scriptArgs, reclaim ? "reclaim" : "stage"],
+              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
+            );
+            if (reclaimed !== "retired" && reclaimed !== "live") {
               throw error;
             }
-            checkCurrent();
-            const reclaimed = await runScript(RECLAIM_REMOTE_SKILLS_SPACE);
-            clearedLive = reclaimed.stdout.toString("utf8").trim() === "live";
+            clearedLive = reclaimed === "live";
           }
           checkCurrent();
         }
@@ -423,14 +418,15 @@ class RemoteShellSandboxBackendImpl {
     script: string,
     args: string[],
     signal?: AbortSignal,
-  ): Promise<void> {
-    await session
+  ): Promise<string> {
+    const result = await session
       .runCommand({
         remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
         allowFailure: true,
         signal,
       })
       .catch(() => undefined);
+    return result?.stdout.toString("utf8").trim() ?? "";
   }
 
   async runRemoteShellScript(

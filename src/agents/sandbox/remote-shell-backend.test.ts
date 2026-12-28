@@ -10,13 +10,12 @@ import { createEnteredGate } from "../entered-gate.test-support.js";
 import { resolveSandboxConfigForAgent } from "./config.js";
 import { createRemoteShellSandboxBackend } from "./remote-shell-backend.js";
 import {
-  CLEANUP_REMOTE_SKILLS_STAGE,
+  RECOVER_REMOTE_SKILLS_UPLOAD,
   PUBLISH_REMOTE_SKILLS,
   VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
   createRemoteShellSandboxSession,
-  RemoteStorageFullError,
   type RemoteShellSandboxSession,
 } from "./remote-shell-transport.js";
 import { describeSkillsWorkspace } from "./remote-skills-manifest.js";
@@ -601,8 +600,14 @@ async function createSkillsFixture() {
 
 const runPython = async (script: string, ...args: string[]) =>
   await spawnCommand(["python3", "-c", script, ...args], { timeout: 10_000, reject: false });
-const laterBy = (seconds: number, script: string) =>
-  `import time\nstarted = time.time()\ntime.time = lambda: started + ${seconds}\n${script}`;
+const verifyLater = async (seconds: number, args: string[]) => {
+  const clock = `import time\nstarted = time.time()\ntime.time = lambda: started + ${seconds}`;
+  const result = await spawnCommand(
+    ["python3", "-c", `${clock}\n${VERIFY_REMOTE_SKILLS}`, ...args],
+    { input: "{}", timeout: 10_000 },
+  );
+  return result.stdout.trim();
+};
 
 describe.runIf(process.platform === "linux" || process.platform === "darwin")(
   "remote skills publication",
@@ -652,6 +657,13 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await fs.writeFile(fixture.liveSkillFile, "FIRST VERSION");
       await run(fixture.backend);
       await expectText(fixture.liveSkillFile, "first version");
+
+      const { mode } = await fs.stat(fixture.liveSkillFile);
+      for (const drifted of [0o666, 0o600]) {
+        await fs.chmod(fixture.liveSkillFile, drifted);
+        await run(fixture.backend);
+        expect((await fs.stat(fixture.liveSkillFile)).mode).toBe(mode);
+      }
     });
 
     it("retires the previous skills when they are edited and removed", async () => {
@@ -697,12 +709,25 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         }
         const root = await fs.stat(fixture.live);
         const available: string[][] = [];
+        const fullDisk = path.join(fixture.root, "full-disk");
+        await writeFile(
+          path.join(fullDisk, "sitecustomize.py"),
+          [
+            "import errno, os",
+            "def write(*args):",
+            "    raise OSError(errno.ENOSPC, 'full')",
+            "os.write = write",
+          ].join("\n"),
+        );
+        const env = { ...process.env, PYTHONPATH: fullDisk };
+        const fullSession = sessionFor(fixture.root, undefined, env);
         const full = await fixture.createBackend({
+          runCommand: (params) => fullSession.runCommand(params),
           uploadDirectory: async (params) => {
             available.push((await fs.readdir(fixture.live)).toSorted());
             if (available.length === 1) {
               await fs.mkdir(params.remoteDir);
-              throw new RemoteStorageFullError("tar: Cannot write: No space left on device");
+              throw new Error("upload failed");
             }
             await fixture.localSession.uploadDirectory(params);
           },
@@ -752,10 +777,10 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await fs.mkdir(path.join(fixture.staging, "retired-old"));
       await fs.rename(runtimeRoot, `${runtimeRoot}-moved`);
       await fs.symlink(`${runtimeRoot}-moved`, runtimeRoot);
-      const cleanup = laterBy(1200, CLEANUP_REMOTE_SKILLS_STAGE);
-      expect((await runPython(cleanup, ...fixture.scriptArgs("upload-current"))).exitCode).not.toBe(
-        0,
-      );
+      const args = fixture.scriptArgs("upload-current");
+      expect(await verifyLater(1200, args)).toBe("changed");
+      const recovered = await runPython(RECOVER_REMOTE_SKILLS_UPLOAD, ...args, "reclaim");
+      expect(recovered.exitCode).not.toBe(0);
       expect(await fs.readdir(fixture.staging)).toEqual(["retired-old"]);
     });
 
@@ -769,8 +794,9 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       await fs.rm(fixture.skillsWorkspaceDir, { recursive: true });
       await expect(run(fixture.backend)).rejects.toThrow("unsafe remote directory symlink");
       const args = fixture.scriptArgs("upload-current");
-      for (const script of [CLEANUP_REMOTE_SKILLS_STAGE, PUBLISH_REMOTE_SKILLS]) {
-        expect((await runPython(laterBy(1200, script), ...args)).exitCode).not.toBe(0);
+      expect(await verifyLater(1200, args)).toBe("changed");
+      for (const script of [RECOVER_REMOTE_SKILLS_UPLOAD, PUBLISH_REMOTE_SKILLS]) {
+        expect((await runPython(script, ...args, "reclaim")).exitCode).not.toBe(0);
       }
       expect(await fs.readdir(outside)).toEqual(["retired-old"]);
       await expectText(fixture.liveSkillFile, "first version");
@@ -783,7 +809,7 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
         uploadDirectory: async (params) => {
           await fixture.localSession.uploadDirectory(params);
           await fs.rm(path.join(params.remoteDir, "skills", "demo"), { recursive: true });
-          throw new Error("connection lost: No space left on device");
+          throw new Error("connection lost");
         },
       });
       await expect(run(interrupted)).rejects.toThrow("connection lost");
@@ -872,20 +898,16 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
     it("collects expired copies without touching recent uploads", async () => {
       const fixture = await createSkillsFixture();
       const args = fixture.scriptArgs("upload-current");
-      const present = async () => (await fs.readdir(fixture.staging)).toSorted();
+      const presentAfter = async (seconds: number) => {
+        await verifyLater(seconds, args);
+        return (await fs.readdir(fixture.staging)).toSorted();
+      };
       for (const name of ["retired-old", "upload-slow", "unrelated"]) {
         await fs.mkdir(path.join(fixture.staging, name));
       }
-      await runPython(laterBy(300, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
-      expect(await present()).toEqual(["retired-old", "unrelated", "upload-slow"]);
-      await fs.mkdir(path.join(fixture.staging, "upload-current"));
-      await runPython(laterBy(1200, CLEANUP_REMOTE_SKILLS_STAGE), ...args);
-      expect(await present()).toEqual(["unrelated", "upload-slow"]);
-      await spawnCommand(["python3", "-c", laterBy(172_800, VERIFY_REMOTE_SKILLS), ...args], {
-        input: "{}",
-        timeout: 10_000,
-      });
-      expect(await present()).toEqual(["unrelated"]);
+      expect(await presentAfter(300)).toEqual(["retired-old", "unrelated", "upload-slow"]);
+      expect(await presentAfter(1200)).toEqual(["unrelated", "upload-slow"]);
+      expect(await presentAfter(172_800)).toEqual(["unrelated"]);
     });
   },
 );
@@ -900,41 +922,6 @@ async function uploadFixture(prefix: string, payload: string | Buffer) {
 }
 
 describe.runIf(process.platform !== "win32")("provider-owned remote shell transport", () => {
-  it("reports a refused upload without sending the whole archive", async () => {
-    const upload = await uploadFixture("remote-shell-refused-", "payload");
-    await fs.truncate(path.join(upload.localDir, "payload"), 2 ** 42);
-    await fs.symlink(upload.localDir, upload.remoteDir);
-    const session = sessionFor(upload.root);
-    await expect(session.uploadDirectory(upload)).rejects.toThrow(
-      "unsafe remote directory symlink",
-    );
-    await session.dispose();
-  });
-
-  it("reports a full remote disk even when extraction stops early", async () => {
-    const upload = await uploadFixture("remote-shell-full-", Buffer.alloc(4 * 1024 * 1024, 0x61));
-    const bin = path.join(upload.root, "bin");
-    await fs.mkdir(bin);
-    await fs.writeFile(
-      path.join(bin, "tar"),
-      `#!/bin/sh
-if [ "\${LC_ALL:-$LC_MESSAGES}" = C ]; then echo "tar: x: Wrote only 512 of 10240 bytes" >&2; fi
-echo "tar: charset $LC_CTYPE" >&2
-exit 1
-`,
-      { mode: 0o755 },
-    );
-    const session = sessionFor(upload.root, (command) => [
-      "/bin/sh",
-      "-c",
-      `PATH=${bin}:$PATH; LC_ALL=xx_XX.UTF-8; export PATH LC_ALL; ${command}`,
-    ]);
-    const error = await session.uploadDirectory(upload).catch((cause: unknown) => cause);
-    expect(error).toBeInstanceOf(RemoteStorageFullError);
-    expect(String(error)).toContain("charset xx_XX.UTF-8");
-    await session.dispose();
-  });
-
   it("keeps uploads, private exec staging, execution, and cleanup behind the command owner", async () => {
     const payload = Buffer.from([0, 1, 2, 255]);
     const upload = await uploadFixture("remote-shell-owner-", payload);

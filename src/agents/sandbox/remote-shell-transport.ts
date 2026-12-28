@@ -185,8 +185,6 @@ export function createRemoteShellSandboxSession(
   };
 }
 
-export class RemoteStorageFullError extends Error {}
-
 async function uploadDirectoryToRemoteCommand(
   params: RemoteShellUploadParams,
   options: RemoteShellSessionOptions,
@@ -195,7 +193,7 @@ async function uploadDirectoryToRemoteCommand(
   const remoteCommand = buildRemoteCommand([
     "/bin/sh",
     "-c",
-    `[ -z "\${LC_ALL:-}" ] || export LC_CTYPE="$LC_ALL"\nunset LC_ALL\nexport LC_MESSAGES=C\n${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
+    `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
     "openclaw-sandbox-upload",
     params.remoteDir,
     params.remoteRootDir ?? params.remoteDir,
@@ -221,18 +219,11 @@ async function uploadDirectoryToRemoteCommand(
     signal: params.signal,
   });
   let failure: Error | undefined;
-  let remoteClosed = false;
   const fail = (error: unknown) => {
-    if (failure || remoteClosed) {
+    if (failure) {
       return;
     }
-    const cause = toErrorObject(error, "Non-Error rejection");
-    if ("code" in cause && cause.code === "EPIPE") {
-      remoteClosed = true;
-      tar.kill("SIGKILL");
-      return;
-    }
-    failure = cause;
+    failure = toErrorObject(error, "Non-Error rejection");
     for (const child of [tar, remote]) {
       try {
         child.kill("SIGKILL");
@@ -247,25 +238,20 @@ async function uploadDirectoryToRemoteCommand(
     child.stdout?.on("error", fail);
     return new Promise<Error | undefined>((resolve) => {
       child.on("close", (code, signal) => {
-        if (code === 0) {
-          resolve(undefined);
-          return;
-        }
-        const output = Buffer.concat(stderr).toString("utf8").trim();
-        const storageFull =
-          child === remote &&
-          /: (?:No space left on device|Disk quota exceeded|Wrote only \d+ of \d+ bytes?)\s*$/m.test(
-            output,
-          );
-        const message =
-          code === null
-            ? `${name} exited from signal ${signal ?? "unknown"}`
-            : output || `${name} exited with code ${code}`;
-        resolve(storageFull ? new RemoteStorageFullError(message) : new Error(message));
+        resolve(
+          code === 0
+            ? undefined
+            : new Error(
+                code === null
+                  ? `${name} exited from signal ${signal ?? "unknown"}`
+                  : Buffer.concat(stderr).toString("utf8").trim() ||
+                      `${name} exited with code ${code}`,
+              ),
+        );
       });
     });
   };
-  const pending = [completion(tar, "tar"), completion(remote, "remote")] as const;
+  const pending = [completion(tar, "tar"), completion(remote, "remote")];
   remote.stdout?.resume();
   if (tar.stdout && remote.stdin) {
     pipeline(tar.stdout, remote.stdin, (error) => {
@@ -274,8 +260,8 @@ async function uploadDirectoryToRemoteCommand(
       }
     });
   }
-  const [tarError, remoteError] = await Promise.all(pending);
-  const error = failure ?? (remoteClosed ? (remoteError ?? tarError) : (tarError ?? remoteError));
+  const results = await Promise.all(pending);
+  const error = failure ?? results.find((result) => result !== undefined);
   if (error) {
     throw error;
   }
