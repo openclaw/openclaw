@@ -1,4 +1,5 @@
-import { vi } from "vitest";
+import { onTestFinished, vi } from "vitest";
+import * as processExec from "../../process/exec.js";
 import type { UserProfile } from "../../state/user-profiles.types.js";
 import { gatewayConnect, gatewayProfile } from "../server/client-fixtures.test-support.js";
 import type { GatewayClient } from "./types.js";
@@ -20,8 +21,6 @@ vi.mock("../../agents/github-oauth-client.js", () => ({
   refreshGitHubOAuthToken: network.refresh,
   verifyGitHubCredential: network.verify,
 }));
-// mock-isolation: Personal GitHub RPC tests must not spawn the host GitHub CLI.
-vi.mock("../../process/exec.js", () => ({ runCommandBuffered: network.command }));
 vi.mock("../github-cli-preflight.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../github-cli-preflight.js")>();
   return { ...actual, assertGitHubCliAvailable: network.assertCli };
@@ -74,6 +73,9 @@ export function resetPersonalGitHubNetwork() {
     "fetch",
     vi.fn().mockRejectedValue(new Error("Unexpected credential HTTP request")),
   );
+  // The identity reader may already have imported exec before this suite registered its mocks.
+  const command = vi.spyOn(processExec, "runCommandBuffered").mockImplementation(network.command);
+  onTestFinished(() => command.mockRestore());
   network.command.mockReset().mockImplementation(async (argv: string[]) => {
     if (argv[0] === "gh" && argv.join(" ") !== "gh auth token --hostname github.com") {
       throw new Error("Unexpected GitHub CLI operation");
