@@ -25,6 +25,7 @@ import {
   isProviderErrorDetailsEnabled,
   stripProviderErrorDetails,
 } from "../../shared/provider-run-failure-presentation.js";
+import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { TemplateContext } from "../templating.js";
 import type { FollowupRun } from "./queue/types.js";
 
@@ -44,7 +45,10 @@ export function resolveAudienceFailureModels(
   facts: ReturnType<typeof resolveReplyFailoverFacts>,
   ctx: ExternalFailureConversationContext,
 ): string {
-  return normalizeChatType(ctx.ChatType) === "direct" ? facts.connectionFailureModels : "";
+  return normalizeChatType(ctx.ChatType) === "direct" &&
+    ![ctx.Provider, ctx.Surface].some((channel) => isInternalMessageChannel(channel))
+    ? facts.connectionFailureModels
+    : "";
 }
 
 export function appendAudienceFailureDetail(

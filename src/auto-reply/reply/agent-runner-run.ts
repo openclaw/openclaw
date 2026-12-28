@@ -670,6 +670,7 @@ export async function runReplyAgent(
         returnWithQueuedFollowupDrain,
         sessionCtx,
         audience: followupRun.providerFailureAudience,
+        internalEvent: followupRun.run.internalEventExecution !== undefined,
       });
       return prependCompactionNotices(result, pendingCompactionNotices, replyOperation);
     } finally {

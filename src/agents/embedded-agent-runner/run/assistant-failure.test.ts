@@ -410,20 +410,23 @@ describe("handleEmbeddedAssistantFailure", () => {
     ["refuses too", false, bothModels],
     ["answers HTTP 408", true, primaryOnly],
   ])("names a refused endpoint when the backup %s", async (_name, answers, expected) => {
-    const server = http.createServer((request, response) => {
-      request.resume();
-      response.writeHead(408, { "content-type": "application/json" });
-      response.end(JSON.stringify({ error: { message: "connection error" } }));
-    });
+    const closedUrl = "http://127.0.0.1:2";
+    const server = answers
+      ? http.createServer((request, response) => {
+          request.resume();
+          response.writeHead(408, { "content-type": "application/json" });
+          response.end(JSON.stringify({ error: { message: "connection error" } }));
+        })
+      : undefined;
     try {
-      const backupUrl = await listenLoopback(server);
+      const backupUrl = server ? await listenLoopback(server) : closedUrl;
       const reply = await directReplyAfterFallback(async (provider) => {
         const route = provider === primary.provider ? primary : backup;
         const model = makeProviderModelFixture<"openai-completions">({
           provider: route.provider,
           id: route.model,
           api: "openai-completions",
-          baseUrl: route === backup && answers ? backupUrl : "http://127.0.0.1:2",
+          baseUrl: route === backup ? backupUrl : closedUrl,
         });
         const stream = createOpenClawTransportStreamFnForModel(model);
         assert(stream);
@@ -438,7 +441,9 @@ describe("handleEmbeddedAssistantFailure", () => {
       });
       expect(reply).toMatch(expected);
     } finally {
-      await closeHttpServer(server);
+      if (server) {
+        await closeHttpServer(server);
+      }
     }
   });
 

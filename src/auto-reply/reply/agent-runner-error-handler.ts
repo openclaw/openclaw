@@ -163,9 +163,11 @@ export async function handleAgentExecutionError(params: {
     {
       isGenericRunnerFailure = false,
       summaryAsTitle,
+      liveText,
       ...payload
     }: ReplyPayload & {
       text: string;
+      liveText?: string;
       isGenericRunnerFailure?: boolean;
       summaryAsTitle?: true;
     },
@@ -181,7 +183,12 @@ export async function handleAgentExecutionError(params: {
     const { text, ...notice } = resolveAgentRunFailure({
       text: summaryAsTitle
         ? payload.text
-        : appendAudienceFailureDetail(payload.text, err, turn.sessionCtx, runtimeConfig),
+        : appendAudienceFailureDetail(
+            liveText ?? payload.text,
+            err,
+            turn.sessionCtx,
+            runtimeConfig,
+          ),
       inputProvenance: run.inputProvenance,
       replyExpectation: currentExpectation(),
       isGenericRunnerFailure,
@@ -208,7 +215,11 @@ export async function handleAgentExecutionError(params: {
       kind: "final",
       payload: suppressErrorNotice
         ? {}
-        : markAgentRunFailureReplyPayload({ ...payload, text }, isGenericRunnerFailure),
+        : markAgentRunFailureReplyPayload(
+            { ...payload, text },
+            isGenericRunnerFailure,
+            liveText !== undefined,
+          ),
       postCompactionModelFailure,
     };
   };
@@ -477,7 +488,9 @@ export async function handleAgentExecutionError(params: {
           includeDetails: isVerboseFailureDetailEnabled(turn.resolvedVerboseLevel),
           replayPrevented: cliTimeout?.observedActivity === true,
           failoverFacts,
-          connectionFailureModels: resolveAudienceFailureModels(failoverFacts, turn.sessionCtx),
+          connectionFailureModels: run.internalEventExecution
+            ? ""
+            : resolveAudienceFailureModels(failoverFacts, turn.sessionCtx),
           failureSummary,
           shouldSurfaceToControlUi: params.shouldSurfaceToControlUi,
         },

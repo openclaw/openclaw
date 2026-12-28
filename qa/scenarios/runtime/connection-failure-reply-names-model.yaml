@@ -12,6 +12,7 @@ scenario:
     - Every model call fails to connect, because the mock provider points at a closed local port.
     - 'The DM keeps one error reply to the message, naming the configured primary and fallback in order before "request failed: Couldn''t connect to the AI service."'
     - The reply keeps the completed-work caution and carries no raw error text.
+    - The failure saved in chat history has the generic warning without the model names.
   docsRefs:
     - docs/gateway/troubleshooting/agent-replies-and-control-ui.md
   codeRefs:
@@ -19,6 +20,9 @@ scenario:
     - src/auto-reply/reply/agent-runner-failure-reply.ts
     - src/shared/assistant-error-format.ts
   gatewayConfigPatch:
+    messages:
+      providerErrorDetails:
+        history: false
     models:
       providers:
         mock-openai:
@@ -34,6 +38,8 @@ scenario:
     config:
       requiredProviderMode: mock-openai
       conversationId: qa-connection-failure-dm
+      sessionKey: agent:qa:main
+      savedCopy: "Couldn't connect to the AI service."
       prompt: "Connection failure reply QA check. Reply with OK."
       expectedCopy: "request failed: Couldn't connect to the AI service."
       expectedCaution: "Check the conversation for any completed work before trying again."
@@ -90,4 +96,17 @@ flow:
             expr: "replyText.startsWith(`⚠️ ${env.primaryModel}, ${env.alternateModel} ${config.expectedCopy}`) && replyText.includes(config.expectedCaution) && !config.forbiddenNeedles.some((needle) => replyText.includes(needle))"
             message:
               expr: "`unexpected connection-failure reply: ${replyText}`"
-      detailsExpr: "`reply: ${replyText}`"
+        - call: waitForCondition
+          saveAs: savedCopies
+          args:
+            - lambda:
+                async: true
+                params: []
+                expr: "((history) => { const copies = (history.messages ?? []).map((message) => JSON.stringify([message.content, message.openclawRunError?.summary])).filter((text) => text.includes(config.savedCopy)); return copies.length > 0 ? copies : undefined; })(await env.gateway.call('chat.history', { sessionKey: config.sessionKey, limit: 100 }, { timeoutMs: 10000 }))"
+            - 30000
+            - 500
+        - assert:
+            expr: "!savedCopies.some((text) => text.includes(env.primaryModel) || text.includes(env.alternateModel))"
+            message:
+              expr: "`saved history names a model: ${savedCopies.join(' ')}`"
+      detailsExpr: "`reply: ${replyText}; saved: ${savedCopies.join(' ')}`"

@@ -178,6 +178,7 @@ const PREFLIGHT_COMPACTION_FAILURE_PREFIX = "Preflight compaction required but f
 
 type ExternalRunFailureReply = Pick<ReplyPayload, "text" | "presentation"> & {
   text: string;
+  liveText?: string;
   isGenericRunnerFailure: boolean;
   summaryAsTitle?: true;
 };
@@ -479,9 +480,10 @@ export function buildExternalRunFailureReply(
   if (classifiedFailure) {
     const models = options?.connectionFailureModels;
     return {
-      text: models
-        ? `⚠️ ${models} request failed: ${classifiedFailure.replace(/^⚠️\s*/u, "")}`
-        : classifiedFailure,
+      text: classifiedFailure,
+      ...(models
+        ? { liveText: `⚠️ ${models} request failed: ${classifiedFailure.replace(/^⚠️\s*/u, "")}` }
+        : {}),
       isGenericRunnerFailure: false,
     };
   }
@@ -500,12 +502,14 @@ export function buildExternalRunFailureReply(
 export function markAgentRunFailureReplyPayload<T extends ReplyPayload>(
   payload: T,
   generic = false,
+  liveOnly = false,
 ): T {
   payload.isError = true;
   return setReplyPayloadMetadata(payload, {
     deliverDespiteSourceReplySuppression: true,
     runFailureReply: true,
     ...(generic && payload.text ? { genericRunFailure: true as const } : {}),
+    ...(liveOnly ? { assistantTranscriptOwned: true } : {}),
   });
 }
 
@@ -639,6 +643,7 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
   resolvedVerboseLevel: VerboseLevel | undefined;
   config?: OpenClawConfig;
   audience?: ReplyFailureAudience;
+  internalEvent?: boolean;
 }): ReplyPayload | undefined {
   const message = formatErrorMessage(params.err);
   if (
@@ -690,18 +695,25 @@ export function buildKnownAgentRunFailureReplyPayload(params: {
           includeAuthProfileId: !isNonDirectConversationContext(params.sessionCtx),
           includeDetails: isVerboseFailureDetailEnabled(params.resolvedVerboseLevel),
           failoverFacts,
-          connectionFailureModels: resolveAudienceFailureModels(failoverFacts, params.sessionCtx),
+          connectionFailureModels: params.internalEvent
+            ? ""
+            : resolveAudienceFailureModels(failoverFacts, params.sessionCtx),
         },
       );
   if (externalRunFailureReply.isGenericRunnerFailure) {
     return undefined;
   }
-  return markAgentRunFailureReplyPayload({
-    text: externalRunFailureReply.summaryAsTitle
-      ? externalRunFailureReply.text
-      : withDetail(externalRunFailureReply.text),
-    ...(externalRunFailureReply.presentation
-      ? { presentation: externalRunFailureReply.presentation }
-      : {}),
-  });
+  const { liveText } = externalRunFailureReply;
+  return markAgentRunFailureReplyPayload(
+    {
+      text: externalRunFailureReply.summaryAsTitle
+        ? externalRunFailureReply.text
+        : withDetail(liveText ?? externalRunFailureReply.text),
+      ...(externalRunFailureReply.presentation
+        ? { presentation: externalRunFailureReply.presentation }
+        : {}),
+    },
+    false,
+    liveText !== undefined,
+  );
 }

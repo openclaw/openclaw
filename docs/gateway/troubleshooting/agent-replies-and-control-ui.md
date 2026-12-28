@@ -34,7 +34,7 @@ For `Invalid service_tier argument`, the model does not support the selected spe
 
 ## Connection to the AI service failed
 
-Check the connection to the provider. In a direct chat, when OpenClaw knows which model failed to connect, the reply starts with its name, for example `⚠️ ollama/llama3.3 request failed:`. Group and channel replies do not include model names. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
+Check the connection to the provider. In a direct chat on a messaging channel, when OpenClaw knows which model failed to connect, the reply starts with its name, for example `⚠️ ollama/llama3.3 request failed:`. Group and channel replies, the Control UI, and saved history do not include it. For a local model, check that its server is running at the configured URL. Before you retry, check the conversation: some work may already be done. For details, use `openclaw logs --follow`.
 
 ## Unreadable conversation history
 
