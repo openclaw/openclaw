@@ -81,10 +81,26 @@ describe("agent tool definition adapter logging", () => {
 
     expect(shown).toMatchObject({ status: "error", tool: "dispatch_action" });
     expect(shown.error.length).toBeLessThanOrEqual(8_000);
+    expect(shown.error.length).toBeGreaterThan(7_500);
     expect(shown.error).toMatch(/^FIRST[\s\S]*\[\.\.\. \d+ chars omitted\][\s\S]*LAST$/u);
     expect(result.details).toEqual({ status: "error", tool: "dispatch_action", error: message });
     expect(firstLog()).toBe(`[tools] dispatch_action failed: Error: ${message}`);
   });
+
+  it.each(["\n", '"', "\u001b"])(
+    "counts JSON escaping of %j toward the model limit",
+    async (char) => {
+      const result = await invoke("dispatch_action", {}, async () => {
+        throw new Error(`FIRST ${char.repeat(7_900)} LAST`);
+      });
+      const block = result.content[0];
+      const encoded = block?.type === "text" ? block.text : "null";
+
+      expect(encoded.length).toBeLessThanOrEqual(8_100);
+      expect(encoded.length).toBeGreaterThan(7_000);
+      expect(JSON.parse(encoded).error).toMatch(/^FIRST[\s\S]*LAST$/u);
+    },
+  );
 
   it("logs publication error diagnostics without tool arguments or stack", async () => {
     const failure = Object.assign(new Error("Workspace capture stalled; retry publication."), {
