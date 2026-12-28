@@ -284,21 +284,27 @@ it("keeps a reader scroll that lands between a correction and the next reconcile
 
 it.each([
   ["touch", 40],
+  ["touch during update", 40],
   ["Home", 0],
 ] as const)("settles a correction held at the start after %s", (input, settled) => {
   const { viewport, rows, position } = readingPosition(200);
   const column = rows[0]!.parentElement!;
   const state = position["host"].offsetState;
-  state.touching = input === "touch";
+  state.touching = input !== "Home";
+  if (input === "touch during update") {
+    position.moveReader(48);
+  }
   state.nativeInputActive = input === "Home";
   state.inputTargetsStart = input === "Home";
   rows[0]!.style.height = "160px";
   position.reconcile();
   expect(viewport.scrollTop).toBe(200);
-  expect(column.style.marginTop).toBe("-40px");
+  expect(column.style.marginTop).toBe(input === "touch during update" ? "-88px" : "-40px");
   viewport.scrollTop = 0;
   position.onScroll();
-  expect(column.style.marginTop).toBe(input === "Home" ? "" : "-40px");
+  expect(column.style.marginTop).toBe(
+    input === "Home" ? "" : input === "touch during update" ? "-88px" : "-40px",
+  );
   state.touching = state.nativeInputActive = false;
   position.settle();
   expect(viewport.scrollTop).toBe(settled);

@@ -124,7 +124,7 @@ export class TranscriptReadingPosition {
   };
   private anchor: Anchor | null = null;
   private columnShift = 0;
-  private stripShift = false;
+  private stripShift = 0;
   private settleFrame: number | null = null;
   private writtenOffset: number | null = null;
   private observer: ResizeObserver | null = null;
@@ -732,22 +732,22 @@ export class TranscriptReadingPosition {
     }
     if (this.holdsNativeOffset()) {
       this.columnShift += delta;
-      this.stripShift = this.columnShift !== 0;
+      this.stripShift += delta;
       this.syncColumn();
     } else {
-      this.scrollTo(element.scrollTop + delta);
+      writeTranscriptScroll(element, element.scrollTop + delta, "instant");
     }
   }
 
   settle(force = false): void {
-    const shift = this.columnShift;
-    if (!shift) {
+    if (!this.columnShift && !this.stripShift) {
       return;
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
+    const shift = this.columnShift - (offset <= 0 ? Math.max(0, this.stripShift) : 0);
     const atRequestedStart =
-      shift > 0 && offset <= 0 && (this.host.offsetState.inputTargetsStart || this.stripShift);
+      offset <= 0 && (shift === 0 || (shift > 0 && this.host.offsetState.inputTargetsStart));
     const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
     if (!force && (this.overscrolled() || (this.holdsNativeOffset() && !reachesStart))) {
       if (
@@ -763,7 +763,7 @@ export class TranscriptReadingPosition {
       return;
     }
     this.columnShift = 0;
-    this.stripShift = false;
+    this.stripShift = 0;
     this.syncColumn();
     this.syncVirtual(true);
     if (!atRequestedStart) {

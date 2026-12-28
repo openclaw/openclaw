@@ -118,10 +118,6 @@ class ToastOwner {
     return this.homeLayer?.closest<HTMLElement>(".shell");
   }
 
-  get arrivalLane() {
-    return this.lanes.get("top-right");
-  }
-
   laneElement(lane: ToastLane, element: HTMLElement | undefined) {
     if (element) {
       this.lanes.set(lane, element);

@@ -273,12 +273,35 @@
     inset-block-start: calc(var(--app-toast-shell-top) + var(--update-strip-height) + 8px);
   }
 
-  .shell-config-read-only + main.content {
+  &:not(.shell--merged-chat-chrome) .shell-config-read-only + main.content {
     padding-top: 44px;
   }
 
   .nav-drawer {
     padding-bottom: calc(var(--update-strip-height, 0px) + 20px);
+  }
+
+  @media (width > 768px) and (height > 500px) {
+    .app-toast-lanes {
+      position: fixed;
+      inset: var(--app-toast-shell-top) 12px auto;
+      display: grid;
+      gap: 8px;
+      pointer-events: none;
+    }
+
+    .nav-drawer .app-toast-lanes {
+      top: auto;
+      bottom: calc(var(--shell-safe-area-bottom) + 20px);
+    }
+
+    openclaw-toast-host .app-toast-lane {
+      position: relative;
+      inset: auto;
+      translate: none;
+      width: auto;
+      max-width: none;
+    }
   }
 
   .app-toast--update > .app-toast__dismiss {
