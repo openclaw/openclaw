@@ -27,8 +27,10 @@ const rules = [
 ] as const;
 
 /** Track only lease facts originating in this test's state. No observer retires a resource. */
-export function observeFixtureClaimOwnership(stateRoot: string) {
+export function observeFixtureClaimOwnership(stateRoot: string, currentPhase?: () => string) {
   const bindings = new Map<AdmissionState, Map<object, PluginCache>>();
+  const sources = new WeakMap<object, { id: number; phase: string }>();
+  let nextId = 0;
   const probes = new Map<"allocated" | "released" | "retained-until-exit" | "load", Set<string>>();
   const resources = new DisposableStack();
   function record(
@@ -48,6 +50,9 @@ export function observeFixtureClaimOwnership(stateRoot: string) {
       if (path.relative(stateRoot, state.captureStorage.stateDir) === "") {
         const scopes = bindings.get(state) ?? new Map<object, PluginCache>();
         scopes.set(scope, cache);
+        if (currentPhase && !sources.has(scope)) {
+          sources.set(scope, { id: ++nextId, phase: currentPhase() });
+        }
         bindings.set(state, scopes);
       }
     }),
@@ -67,6 +72,7 @@ export function observeFixtureClaimOwnership(stateRoot: string) {
         boundPins: 0,
         boundRoots: 0,
       };
+      const borrowers = new Map<number, { id: number; phase: string; role: string }>();
       for (const [state, bindingsForState] of bindings) {
         const pins = [...state.pins.keys()].filter((file) => isPathInside(generation, file));
         const roots = [...state.roots].filter((root) => isPathInside(generation, root.directory));
@@ -77,6 +83,11 @@ export function observeFixtureClaimOwnership(stateRoot: string) {
         owners.boundRoots += roots.length;
         for (const scope of state.borrowers) {
           const cache = bindingsForState.get(scope);
+          const first = sources.get(scope);
+          if (first && borrowers.size < 16) {
+            const role = cache && cache === caseCache ? "case" : (cache?.kind ?? "unknown");
+            borrowers.set(first.id, { ...first, role });
+          }
           if (!cache) {
             owners.otherBorrowers++;
           } else if (cache === caseCache) {
@@ -90,6 +101,7 @@ export function observeFixtureClaimOwnership(stateRoot: string) {
       }
       return {
         ...owners,
+        ...(currentPhase ? { borrowers: [...borrowers.values()] } : {}),
         ...inspectLocalPluginCaptureForTest(generation),
         loadEvents: count("load"),
         brokerRetentionAcknowledgements: count("retained-until-exit"),
@@ -98,6 +110,31 @@ export function observeFixtureClaimOwnership(stateRoot: string) {
       };
     },
   };
+}
+
+/** Read the same generation's counters after its journal disappears, without reopening its token. */
+export function describeFixtureClaimHistory(
+  pairs: ReadonlyArray<readonly [string, string]>,
+  journals: Set<string>,
+  observer: ReturnType<typeof observeFixtureClaimOwnership>,
+  cache?: PluginCache,
+) {
+  const paired = new Set(pairs.map(([, journal]) => journal));
+  for (const journal of paired) {
+    journals.add(journal);
+  }
+  if (journals.size > 8) {
+    throw new Error("MXC fixture exceeded its eight witnessed capture generations.");
+  }
+  return [...journals].map((journal, index) => {
+    const generation = path.dirname(journal);
+    return {
+      id: index + 1,
+      layout: path.basename(path.dirname(generation)) === "pg" ? "compact" : "ordinary",
+      paired: paired.has(journal),
+      ownership: observer.counts(generation, cache),
+    };
+  });
 }
 
 export function matchesFixtureRemovalFailure(failure: unknown, root: string) {

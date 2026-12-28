@@ -34,6 +34,7 @@ import {
 } from "./mxc-autoreview-reviewer.test-support.js";
 import { base, seedGitWorkspace } from "./mxc-autoreview.test-support.js";
 import {
+  describeFixtureClaimHistory,
   identifyFixtureOwners,
   inspectFixtureCaptureRoots,
   inspectWindowsCaptureHolder,
@@ -42,7 +43,8 @@ import {
 } from "./mxc-capture-owner.test-support.js";
 
 let stateRemovalRefused = false;
-let claimObserver: ReturnType<typeof observeFixtureClaimOwnership> | undefined;
+let claimPhase = "managed install";
+let claimObserver: ReturnType<typeof observeFixtureClaimOwnership>;
 let caseCache: ReturnType<typeof createPluginCache> | undefined;
 const witnessedJournals = new Set<string>();
 const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
@@ -67,9 +69,7 @@ const state = useSandboxRegistryState("mxc-autoreview-duplex-", undefined, {
         witnessedJournals: states.length,
         absentJournals: states.filter((status) => status === "absent").length,
         unreadableJournals: states.filter((status) => status === "unreadable").length,
-        survivingClaims: pairs
-          .slice(0, 8)
-          .map(([database]) => claimObserver?.counts(path.dirname(database), caseCache)),
+        claims: describeFixtureClaimHistory(pairs, witnessedJournals, claimObserver, caseCache),
         ...counts,
       }),
     );
@@ -202,7 +202,7 @@ beforeEach(async () => {
     return undefined;
   }
   expect(process.platform).toBe("win32");
-  claimObserver = observeFixtureClaimOwnership(state.root);
+  claimObserver = observeFixtureClaimOwnership(state.root, () => claimPhase);
   const brokers = vi.spyOn(brokerHost, "createAttachmentBrokerHost");
   observedBrokers = () =>
     brokers.mock.results.flatMap((result) => (result.type === "return" ? [result.value] : []));
@@ -235,37 +235,31 @@ beforeEach(async () => {
 }, installBudgetMs + 10_000);
 
 async function logCaptureRoots(stage: string) {
-  const counts = await inspectFixtureCaptureRoots(state.root).then(
-    (observation) => {
-      for (const [, journal] of observation.pairs) {
-        witnessedJournals.add(journal);
-      }
-      return {
-        ...observation.counts,
-        claims: observation.pairs
-          .slice(0, 8)
-          .map(([database]) => claimObserver?.counts(path.dirname(database), caseCache)),
-      };
-    },
-    () => ({ status: "unavailable" }),
-  );
-  console.info(`[mxc-autoreview] capture generations ${stage}`, JSON.stringify(counts));
+  const { counts, pairs } = await inspectFixtureCaptureRoots(state.root);
+  expect(counts.capped).toBe(false);
+  const claims = describeFixtureClaimHistory(pairs, witnessedJournals, claimObserver, caseCache);
+  console.info("[mxc-autoreview] capture generations", JSON.stringify({ stage, ...counts, claims }));
 }
 
 function withFixtureGateway(run: (resources: AsyncDisposableStack) => Promise<void>) {
   return async () => {
     const cache = createPluginCache();
     caseCache = cache;
+    claimPhase = "gateway setup";
     await withMxcFixtureGateway(
       state.root,
       prepared.workspace,
       cache,
       {
-        beforeRetirement: () => logCaptureRoots("before cache retirement"),
+        async beforeRetirement() {
+          await logCaptureRoots("after registry release");
+          claimPhase = "case cache retirement";
+        },
         async afterRetirement(summary) {
           const brokers = observedBrokers();
           identities = await identifyFixtureOwners(brokers).catch(() => []);
-          await logCaptureRoots("after resource retirement");
+          await logCaptureRoots("after case cache retirement");
+          claimPhase = "runtime teardown";
           console.info(
             "[mxc-autoreview] fixture cache retirement",
             JSON.stringify({
@@ -361,6 +355,7 @@ it.runIf(enabled)(
     const snapshotConfig = await readConfigFileSnapshot();
     expect(snapshotConfig.valid).toBe(true);
     const config = snapshotConfig.runtimeConfig;
+    claimPhase = "registry activation";
     resources.defer(
       await ensurePluginRegistryLoaded({ scope: "local-agent", config, workspaceDir: workspace }),
     );
@@ -368,7 +363,10 @@ it.runIf(enabled)(
     expect(witnessedJournals.size).toBeGreaterThan(0);
     await fs.writeFile(path.join(workspace, "AGENTS.md"), marker);
     const sessionKey = "agent:main:mxc-autoreview";
+    claimPhase = "skill snapshot";
     const snapshot = await buildSkillSnapshot(workspace, { config, skillFilter: ["autoreview"] });
+    await logCaptureRoots("after skill snapshot");
+    claimPhase = "sandbox preparation";
     const sandbox = await resolveSandboxContext({
       config,
       workspaceDir: workspace,
@@ -379,7 +377,13 @@ it.runIf(enabled)(
     if (!sandbox?.backend) {
       throw new Error("Expected the live MXC sandbox");
     }
-    resources.defer(() => sandbox[Symbol.dispose]?.());
+    resources.defer(async () => {
+      claimPhase = "sandbox release";
+      sandbox[Symbol.dispose]?.();
+      await logCaptureRoots("after sandbox release");
+      claimPhase = "registry release";
+    });
+    await logCaptureRoots("after sandbox preparation");
     const selected = resolveSandboxSkillRuntimeInputs({
       sandbox,
       skillsAnchorWorkspace: workspace,
@@ -476,24 +480,29 @@ it.runIf(enabled)(
       });
       return tools.find((tool) => tool.name === "autoreview");
     }
+    claimPhase = "denied tool discovery";
     expect(await resolve(new AbortController(), new AbortController(), true)).toBeUndefined();
     expect(specs).not.toHaveBeenCalled();
+    await logCaptureRoots("after denied tool discovery");
     vi.stubEnv("VITEST", undefined);
     for (const next of ["allowed", "denied", "revoked", "interrupted"] as const) {
       phase = next;
       const caller = new AbortController();
       const authority = new AbortController();
       const before = calls;
+      claimPhase = `${phase} tool resolution`;
       const tool = await resolve(caller, authority);
       if (!tool) {
         throw new Error("The registered Auto Review tool was unavailable in the MXC sandbox.");
       }
+      await logCaptureRoots(`after ${claimPhase}`);
       abortOnRequest =
         phase === "revoked"
           ? () => authority.abort(new Error("Model authority revoked"))
           : phase === "interrupted"
             ? () => caller.abort(new Error("Tool invocation interrupted"))
             : undefined;
+      claimPhase = `${phase} tool execution`;
       const run = tool.execute(
         phase,
         {
@@ -553,6 +562,7 @@ it.runIf(enabled)(
       expect(delivered).toBe(1);
       expect(await fs.readFile(source, "utf8")).toBe(base);
       await assertNoPublishedFiles();
+      await logCaptureRoots(`after ${claimPhase}`);
     }
     const helpers = specs.mock.calls.map(([spec]) => spec.argv?.slice(1, 3));
     expect(helpers.filter((args) => args?.join(" ") === "guest stream-v1")).toHaveLength(4);

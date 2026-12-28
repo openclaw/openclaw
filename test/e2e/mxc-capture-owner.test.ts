@@ -13,6 +13,7 @@ import { createPluginSourceCaptureRoot } from "../../src/plugins/plugin-source-c
 import { createTempDirTracker } from "../helpers/temp-dir.js";
 import { withMxcFixtureGateway } from "./mxc-autoreview-gateway.test-support.js";
 import {
+  describeFixtureClaimHistory,
   inspectFixtureCaptureRoots,
   matchesFixtureRemovalFailure,
   observeFixtureClaimOwnership,
@@ -163,7 +164,8 @@ it("reports the two actual admission borrowers until their last pin releases", a
   const temp = createTempDirTracker();
   try {
     const stateDir = temp.make("capture-admission-owners-");
-    using observer = observeFixtureClaimOwnership(stateDir);
+    let phase = "registration";
+    using observer = observeFixtureClaimOwnership(stateDir, () => phase);
     const capture = createPluginSourceCaptureRoot(stateDir, "fixture-", "state");
     const generation = path.dirname(path.dirname(capture.directory));
     try {
@@ -172,6 +174,7 @@ it("reports the two actual admission borrowers until their last pin releases", a
       withPluginSourceCaptureStorage({ stateDir, placement: "state" }, () => {
         const state = nativeAdmissionStateFor(first);
         retainNativePath(state, path.join(capture.directory, "fixture"));
+        phase = "tool resolution";
         inheritPluginNativeAdmissions(first, second);
       });
       expect(observer.counts(generation, first)).toMatchObject({
@@ -180,11 +183,16 @@ it("reports the two actual admission borrowers until their last pin releases", a
         boundPins: 1,
         pinnedReferences: 1,
         attemptedNativeLoads: 0,
+        borrowers: [
+          { id: 1, phase: "registration", role: "case" },
+          { id: 2, phase: "tool resolution", role: "operation" },
+        ],
       });
       await retirePluginCache(first, undefined, { waitForSettlement: true });
       expect(observer.counts(generation, first)).toMatchObject({
         caseCache: 0,
         operationCache: 1,
+        borrowers: [{ id: 2, phase: "tool resolution", role: "operation" }],
         boundPins: 1,
         pinnedReferences: 1,
       });
@@ -192,6 +200,7 @@ it("reports the two actual admission borrowers until their last pin releases", a
       expect(observer.counts(generation, first)).toMatchObject({
         caseCache: 0,
         operationCache: 0,
+        borrowers: [],
         boundPins: 0,
         pinnedReferences: 0,
       });
@@ -207,6 +216,8 @@ it("observes the case's real capture token until its last local borrower release
   const temp = createTempDirTracker();
   try {
     const state = temp.make("mxc-capture-owner-");
+    const journals = new Set<string>();
+    using observer = observeFixtureClaimOwnership(state);
     const first = createPluginSourceCaptureRoot(state, "fixture-source-", "state");
     const second = createPluginSourceCaptureRoot(state, "fixture-source-", "state");
     try {
@@ -220,6 +231,9 @@ it("observes the case's real capture token until its last local borrower release
         references: 2,
       });
       expect(live.pairs).toHaveLength(1);
+      expect(describeFixtureClaimHistory(live.pairs, journals, observer)).toMatchObject([
+        { id: 1, layout: "ordinary", paired: true, ownership: { references: 2 } },
+      ]);
       await second.release();
       expect((await inspectFixtureCaptureRoots(state)).counts.ordinary.references).toBe(1);
     } finally {
@@ -229,6 +243,9 @@ it("observes the case's real capture token until its last local borrower release
     const released = await inspectFixtureCaptureRoots(state);
     expect(released.counts.ordinary.generations).toBe(0);
     expect(released.pairs).toEqual([]);
+    expect(describeFixtureClaimHistory(released.pairs, journals, observer)).toMatchObject([
+      { id: 1, layout: "ordinary", paired: false, ownership: { references: 0, owned: false } },
+    ]);
 
     // A linked token must never be registered with the Windows resource query.
     const directory = path.join(state, "tmp", "pg", "1".repeat(25));
