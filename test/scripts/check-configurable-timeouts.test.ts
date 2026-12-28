@@ -2470,6 +2470,49 @@ it("only blocks final timeout options after ordered spreads", async () => {
   expect(advisories).toEqual(expected(2));
 });
 
+it("blocks the final Axios timeout after filtering entry values", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const entries = (value: string) => `Object.entries({ timeout: ${value} })`;
+  const cases = [
+    [entries("0"), "v > 0", [5000], []],
+    [entries("0"), "v >= 0", [], [5000]],
+    [entries("7777"), "v > 0", [7777], [5000]],
+    [entries("configured"), "v > 0", [], [5000]],
+    [entries("false"), "Boolean(v)", [5000], []],
+    [entries("false"), "v != null", [], [5000]],
+    [entries("null"), "v !== undefined", [], [5000]],
+    [entries("null"), "v != undefined", [5000], []],
+    [entries("undefined"), "!!v", [5000], []],
+    [entries('"0"'), "v != 0", [5000], []],
+    [entries('"0"'), "v !== 0", [], [5000]],
+    [entries('"1"'), 'typeof v === "number" && v > 0', [5000], []],
+    [entries("7777"), 'typeof v === "number"', [7777], [5000]],
+    [entries("7777"), "custom(v)", [], [5000, 7777]],
+    ['[["timeout", 7777], ["timeout", 0]]', "v > 0", [7777], [5000]],
+    ["Object.entries({ ...{ timeout: 7777 }, timeout: 0 })", "v > 0", [5000], [7777]],
+  ] as const;
+  const file = "src/filtered.ts";
+  write(
+    file,
+    [
+      'import axios from "axios";',
+      ...cases.map(
+        ([input, predicate]) =>
+          `axios.get(url, { timeout: 5000, ...Object.fromEntries(${input}.filter(([, v]) => ${predicate})) });`,
+      ),
+    ].join("\n"),
+  );
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  const expected = (column: 2 | 3) =>
+    cases.flatMap((row, i) => row[column].map((ms) => `${file}:${i + 2} fixed timeout: ${ms}`));
+  expect.soft(findings).toEqual(expected(2));
+  expect(advisories).toEqual(expected(3));
+});
+
 it("rejects new fixed runtime deadlines but permits defaults, delays and existing debt", async () => {
   const { root, write: writeFixture, git } = timeoutFixture();
   const write = (file: string, source: string) => {

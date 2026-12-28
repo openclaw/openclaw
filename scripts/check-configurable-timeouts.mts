@@ -1006,10 +1006,19 @@ function dataTransform(callee: ts.Expression, checker: Checker) {
 }
 
 type OptionsForm = "options" | "entries" | "json";
-type KeyFilter = (key: string) => boolean;
+type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
+type EntryLiteral = string | number | boolean | null | undefined;
+const unknownEntry = Symbol("unknown entry");
 
-function intersectKeys(first?: KeyFilter, second?: KeyFilter): KeyFilter | undefined {
-  return first && second ? (key) => first(key) && second(key) : (first ?? second);
+function intersectFilters(first: EntryFilter, second?: EntryFilter): EntryFilter {
+  if (!second) {
+    return first;
+  }
+  return (key, value) => {
+    const a = first(key, value);
+    const b = second(key, value);
+    return a === false || b === false ? false : a && b;
+  };
 }
 
 function literalKey(value: ts.Expression) {
@@ -1112,7 +1121,7 @@ function inputForm(
   form: OptionsForm,
   checker: Checker,
   namedList: (name: ts.Identifier) => ts.ArrayLiteralExpression | undefined,
-): OptionsForm | { plain: boolean; include: KeyFilter; open?: boolean } | undefined {
+): OptionsForm | { plain: boolean; include: (key: string) => boolean; open?: boolean } | undefined {
   const method = objectMethod(node.expression, checker);
   const transform = ts.isCallExpression(node) && dataTransform(node.expression, checker);
   if (
@@ -1164,13 +1173,17 @@ function globalBoolean(expr: ts.Expression, checker: Checker) {
   return ts.isIdentifier(expr) && expr.text === "Boolean" && !checker.getSymbolAtLocation(expr);
 }
 
-function retainsPositive(expr: ts.Expression, value: string, checker: Checker): boolean {
+function entryValuePredicate(
+  expr: ts.Expression,
+  value: string,
+  checker: Checker,
+): ((actual: EntryLiteral) => boolean) | undefined {
   const node = unwrapExpression(expr);
-  if (ts.isIdentifier(node)) {
-    return node.text === value;
+  if (ts.isIdentifier(node) && node.text === value) {
+    return Boolean;
   }
   if (ts.isCallExpression(node) && globalBoolean(node.expression, checker) && node.arguments[0]) {
-    return retainsPositive(node.arguments[0], value, checker);
+    return entryValuePredicate(node.arguments[0], value, checker);
   }
   if (
     ts.isPrefixUnaryExpression(node) &&
@@ -1178,41 +1191,63 @@ function retainsPositive(expr: ts.Expression, value: string, checker: Checker): 
     ts.isPrefixUnaryExpression(node.operand) &&
     node.operand.operator === ts.SyntaxKind.ExclamationToken
   ) {
-    return retainsPositive(node.operand.operand, value, checker);
+    return entryValuePredicate(node.operand.operand, value, checker);
   }
   if (!ts.isBinaryExpression(node)) {
-    return false;
+    return undefined;
   }
   const { left, right, operatorToken } = node;
-  if (operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken) {
-    return retainsPositive(left, value, checker) && retainsPositive(right, value, checker);
+  const op = operatorToken.kind;
+  if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+    const a = entryValuePredicate(left, value, checker);
+    const b = entryValuePredicate(right, value, checker);
+    return a && b && ((actual) => a(actual) && b(actual));
   }
   if (
-    ts.isIdentifier(left) &&
-    left.text === value &&
-    ts.isNumericLiteral(right) &&
-    Number(right.text) === 0
+    ts.isTypeOfExpression(left) &&
+    ts.isIdentifier(left.expression) &&
+    left.expression.text === value &&
+    ts.isStringLiteral(right) &&
+    right.text === "number" &&
+    (op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken)
   ) {
-    return [
-      ts.SyntaxKind.GreaterThanToken,
-      ts.SyntaxKind.GreaterThanEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsToken,
-      ts.SyntaxKind.ExclamationEqualsEqualsToken,
-    ].includes(operatorToken.kind);
+    return (actual) => typeof actual === "number";
   }
-  return (
-    (operatorToken.kind === ts.SyntaxKind.ExclamationEqualsToken ||
-      operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken) &&
-    ts.isIdentifier(left) &&
-    left.text === value &&
-    isNullish(right, checker)
-  );
+  if (!ts.isIdentifier(left) || left.text !== value) {
+    return undefined;
+  }
+  if (ts.isNumericLiteral(right) && Number(right.text) === 0) {
+    switch (op) {
+      case ts.SyntaxKind.GreaterThanToken:
+        return (actual) => Number(actual) > 0;
+      case ts.SyntaxKind.GreaterThanEqualsToken:
+        return (actual) => Number(actual) >= 0;
+      case ts.SyntaxKind.ExclamationEqualsToken:
+        return (actual) => actual == null || Number(actual) !== 0;
+      case ts.SyntaxKind.ExclamationEqualsEqualsToken:
+        return (actual) => actual !== 0;
+      default:
+        return undefined;
+    }
+  }
+  if (isNullish(right, checker)) {
+    if (op === ts.SyntaxKind.ExclamationEqualsToken) {
+      return (actual) => actual != null;
+    }
+    if (op === ts.SyntaxKind.ExclamationEqualsEqualsToken) {
+      const excluded =
+        unwrapExpression(right).kind === ts.SyntaxKind.NullKeyword ? null : undefined;
+      return (actual) => actual !== excluded;
+    }
+  }
+  return undefined;
 }
 
 function entryFilter(
   predicate: ts.Expression | undefined,
   checker: Checker,
-): KeyFilter | "positive" | undefined {
+  literal: (value?: ts.Expression) => EntryLiteral | typeof unknownEntry,
+): EntryFilter | undefined {
   if (predicate && globalBoolean(predicate, checker)) {
     return () => true;
   }
@@ -1245,11 +1280,17 @@ function entryFilter(
     value &&
     ts.isBindingElement(value) &&
     !value.dotDotDotToken &&
+    !value.initializer &&
     value.name &&
-    ts.isIdentifier(value.name) &&
-    retainsPositive(body, value.name.text, checker)
+    ts.isIdentifier(value.name)
   ) {
-    return "positive";
+    const accepts = entryValuePredicate(body, value.name.text, checker);
+    if (accepts) {
+      return (_key, expression) => {
+        const actual = literal(expression);
+        return actual === unknownEntry ? undefined : accepts(actual);
+      };
+    }
   }
   if (
     !binding ||
@@ -1482,20 +1523,79 @@ function fixedTimeouts(
     fields.set(key, assignments);
     writes.set(object, fields);
   }
+  function entryLiteral(
+    value?: ts.Expression,
+    resolveName = true,
+  ): EntryLiteral | typeof unknownEntry {
+    const node = value && unwrapExpression(value);
+    if (!node) {
+      return unknownEntry;
+    }
+    if (node.kind === ts.SyntaxKind.NullKeyword) {
+      return null;
+    }
+    if (ts.isVoidExpression(node) || isNullish(node, checker)) {
+      return undefined;
+    }
+    if (ts.isNumericLiteral(node)) {
+      return Number(node.text);
+    }
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+      return node.text;
+    }
+    if (node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword) {
+      return node.kind === ts.SyntaxKind.TrueKeyword;
+    }
+    if (
+      ts.isPrefixUnaryExpression(node) &&
+      node.operator === ts.SyntaxKind.MinusToken &&
+      ts.isNumericLiteral(node.operand)
+    ) {
+      return -Number(node.operand.text);
+    }
+    if (resolveName && ts.isIdentifier(node)) {
+      return entryLiteral(constantAt(node, constants, checker), false);
+    }
+    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AsteriskToken) {
+      const left = entryLiteral(node.left, resolveName);
+      const right = entryLiteral(node.right, resolveName);
+      if (typeof left === "number" && typeof right === "number") {
+        return left * right;
+      }
+    }
+    return unknownEntry;
+  }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
   function collectOptions(
     value: ts.Expression,
     keys: Map<string, ts.Expression | undefined>,
     seen: Set<ts.Node>,
-    deadlineKeys: { possible: readonly string[]; blocking: readonly string[] },
-    include?: KeyFilter,
+    deadlineKeys: { possible: readonly string[]; blocking: EntryFilter },
+    include?: EntryFilter,
     form: OptionsForm = "options",
   ) {
     const node = unwrapExpression(value);
+    function claim(key: string, propertyValue?: ts.Expression) {
+      if (keys.has(key)) {
+        return false;
+      }
+      const retained = include ? include(key, propertyValue) : true;
+      if (retained === false) {
+        return undefined;
+      }
+      keys.set(key, retained ? propertyValue : undefined);
+      return retained === true && deadlineKeys.blocking(key, propertyValue) === true;
+    }
+    function collectProperty(key: string, property: ts.Node) {
+      const blocking = claim(key, optionValue(property));
+      if (blocking !== undefined) {
+        (blocking ? requestProperties : otherProperties).add(property);
+      }
+    }
     function uncertain(filter = include) {
       for (const key of deadlineKeys.possible) {
-        if (!keys.has(key) && (!filter || filter(key))) {
+        if (!keys.has(key) && filter?.(key) !== false) {
           keys.set(key, undefined);
         }
       }
@@ -1508,7 +1608,7 @@ function fixedTimeouts(
       const initializer = resolveObjectInitializer(node);
       if (initializer) {
         for (const [key, history] of writes.get(initializer) ?? []) {
-          if (form !== "options" || (include && !include(key))) {
+          if (form !== "options" || include?.(key) === false) {
             continue;
           }
           const block = blockOf(node);
@@ -1526,8 +1626,11 @@ function fixedTimeouts(
             continue;
           }
           const direct = last.parent.parent === block && last.end < node.pos;
-          keys.set(key, direct ? last.right : undefined);
-          if (direct && deadlineKeys.blocking.includes(key)) {
+          const blocking = claim(key, direct ? last.right : undefined);
+          if (blocking === undefined) {
+            continue;
+          }
+          if (direct && blocking) {
             appliedWrites.set(last, key);
           } else {
             for (const write of possible) {
@@ -1547,7 +1650,7 @@ function fixedTimeouts(
       const first = node.arguments?.[0];
       const input = first && inputForm(node, form, checker, namedList);
       if (first && typeof input === "object") {
-        const selected = input.open ? include : intersectKeys(input.include, include);
+        const selected = input.open ? include : intersectFilters(input.include, include);
         if (!input.plain) {
           uncertain(selected);
           return;
@@ -1557,7 +1660,7 @@ function fixedTimeouts(
           first,
           serialized,
           new Set(seen),
-          { ...deadlineKeys, blocking: deadlineKeys.blocking.filter(input.include) },
+          { ...deadlineKeys, blocking: intersectFilters(deadlineKeys.blocking, input.include) },
           selected,
           "options",
         );
@@ -1567,10 +1670,30 @@ function fixedTimeouts(
           }
         }
       } else if (first && typeof input === "string") {
-        collectOptions(first, keys, seen, deadlineKeys, include, input);
+        if (include && form === "entries" && (input === "options" || ts.isNewExpression(node))) {
+          const materialized = new Map(keys);
+          collectOptions(
+            first,
+            materialized,
+            seen,
+            {
+              ...deadlineKeys,
+              blocking: intersectFilters(deadlineKeys.blocking, include),
+            },
+            undefined,
+            input,
+          );
+          for (const [key, propertyValue] of materialized) {
+            claim(key, propertyValue);
+          }
+        } else {
+          collectOptions(first, keys, seen, deadlineKeys, include, input);
+        }
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const filtering = node.expression.name.text === "filter";
-        const filter = filtering && entryFilter(first, checker);
+        const filter = filtering
+          ? (entryFilter(first, checker, entryLiteral) ?? (() => undefined))
+          : undefined;
         if (!filtering) {
           uncertain();
         }
@@ -1578,8 +1701,8 @@ function fixedTimeouts(
           node.expression.expression,
           filtering ? keys : new Map(keys),
           new Set(seen),
-          filter ? deadlineKeys : { ...deadlineKeys, blocking: [] },
-          intersectKeys(typeof filter === "function" ? filter : undefined, include),
+          filtering ? deadlineKeys : { ...deadlineKeys, blocking: () => false },
+          filter ? intersectFilters(filter, include) : include,
           "entries",
         );
       } else if (
@@ -1609,11 +1732,8 @@ function fixedTimeouts(
         const key = first ? literalKey(first) : undefined;
         if (key === undefined) {
           uncertain();
-        } else if (keys.has(key)) {
-          otherProperties.add(pair);
-        } else if (!include || include(key)) {
-          keys.set(key, optionValue(pair));
-          (deadlineKeys.blocking.includes(key) ? requestProperties : otherProperties).add(pair);
+        } else {
+          collectProperty(key, pair);
         }
       }
     } else if (form === "options" && ts.isObjectLiteralExpression(node)) {
@@ -1624,13 +1744,8 @@ function fixedTimeouts(
           const name = optionName(property.name);
           if (name === null) {
             uncertain();
-          } else if (keys.has(name)) {
-            otherProperties.add(property);
-          } else if (name && (!include || include(name))) {
-            keys.set(name, optionValue(property));
-            (deadlineKeys.blocking.includes(name) ? requestProperties : otherProperties).add(
-              property,
-            );
+          } else if (name) {
+            collectProperty(name, property);
           }
         }
       }
@@ -2218,7 +2333,10 @@ function fixedTimeouts(
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
         const fields = slots.includes(position) ? keys : [];
-        collectOptions(argument, new Map(), new Set(), { possible: fields, blocking: fields });
+        collectOptions(argument, new Map(), new Set(), {
+          possible: fields,
+          blocking: (key) => fields.includes(key),
+        });
       }
     }
     node.forEachChild(collectRequestObjects);
