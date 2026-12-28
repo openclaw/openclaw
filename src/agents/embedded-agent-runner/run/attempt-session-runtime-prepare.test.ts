@@ -644,12 +644,13 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
     const read = createStubTool("read");
     const webSearch = createStubTool("web_search");
     const browser = createStubTool("browser");
+    const record = createStubTool("knowledge_record");
     const skillsRead = createStubTool("skills_read");
     const participant = prepareParticipationTestRun({
       kind: "send",
       profileId: "guest",
       sessionKey: "agent:main:session-1",
-      tools: ["read", "browser", "skills_read"],
+      tools: ["read", "browser", "skills_read", "knowledge_record"],
     });
     const turn = async (
       direct: AnyAgentTool[],
@@ -666,10 +667,25 @@ describe("prepareEmbeddedAttemptSessionRuntime", () => {
       await fixture.persist(runtime);
       return listed;
     };
-    const ownerListed = await turn([...controls, read, webSearch], [browser], admittedRunContext);
+    const ownerListed = await turn(
+      [...controls, read, webSearch],
+      [browser, record],
+      admittedRunContext,
+    );
     expect(ownerListed).toContain("web_search");
     const guestRun = await participant.preparedRunAdmission.admit("embedded");
     expect(await turn([...controls, read], [browser, webSearch], guestRun)).toEqual(ownerListed);
+    fixture.input.toolCatalog.toolSearch = {
+      tools: [...controls, read, record],
+      compacted: true,
+      catalogToolCount: 3,
+      catalogRegistered: true,
+      catalogReused: false,
+      promotedToolNames: new Set([record.name]),
+    };
+    expect(await turn([...controls, read, record], [browser, webSearch], guestRun)).toEqual(
+      ownerListed,
+    );
     expect(await turn([...controls, read, skillsRead], [browser], guestRun)).toEqual([
       "dispatch_action",
       "read",
