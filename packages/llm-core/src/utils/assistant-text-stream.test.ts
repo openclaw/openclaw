@@ -15,6 +15,35 @@ function fixture() {
 }
 
 describe("queued assistant text appends", () => {
+  it.each(["live", "buffered", "empty last"])(
+    "keeps the latest plugin payload and first private timing: %s",
+    async (mode) => {
+      const { message, stream } = fixture();
+      const part = { type: "text_delta" as const, contentIndex: 0 };
+      const first = {
+        ...part,
+        delta: "Hello",
+        sequence: 1,
+        old: true,
+        ...(mode === "buffered" ? { buffered: true as const } : {}),
+      };
+      const last = { ...part, delta: mode === "empty last" ? "" : " world", sequence: 2 };
+      stream.push(first, 20);
+      stream.push(last, 90);
+      stream.end(message);
+      const events = await collect(stream);
+      expect(events).toEqual([{ ...last, delta: mode === "empty last" ? "Hello" : "Hello world" }]);
+      const [queued] = events;
+      assert.isDefined(queued);
+      expect(getAssistantEventTimes(queued)).toMatchObject({ first: 20, last: 90 });
+      expect(Object.getOwnPropertyDescriptor(queued, "buffered")?.value).toBe(
+        mode === "buffered" ? true : undefined,
+      );
+      expect(first.delta).toBe("Hello");
+      expect(last.sequence).toBe(2);
+    },
+  );
+
   it("delivers replay events to an exact-shape consumer without exposing timing keys", async () => {
     const { message, stream } = fixture();
     const strict = (event: AssistantMessageEvent, keys: string[]) => {

@@ -409,7 +409,7 @@ export class AssistantMessageEventStream
         const first = previous.delta ? previous : event;
         const start = assistantEventTimes.get(first);
         const end = assistantEventTimes.get(event);
-        const combined = { ...first, delta: previous.delta + event.delta };
+        const combined = { ...event, delta: previous.delta + event.delta };
         if (first.buffered) {
           markBuffered(combined);
         }

@@ -1131,6 +1131,10 @@ it.each(
     "live suffix eof",
     "buffered eof",
     "live failed",
+    "live provider error",
+    "buffered provider error",
+    "live connection loss",
+    "buffered connection loss",
     "live incomplete",
     "live rejected",
     "live suffix return",
@@ -1175,7 +1179,9 @@ it.each(
   const projected = ending === "projected return";
   const eof = ending.endsWith("eof");
   const failed = ending === "live failed";
-  const rejected = failed || ending.endsWith("incomplete") || ending.endsWith("rejected");
+  const providerError = ending === "error" || ending.endsWith("provider error");
+  const rejected =
+    failed || providerError || ending.endsWith("incomplete") || ending.endsWith("rejected");
   const suffix = ending.includes("suffix") ? '"draft"}' : undefined;
   const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
   const tool = {
@@ -1265,6 +1271,15 @@ it.each(
       await read();
     }
     now = start + 100;
+    if (providerError) {
+      yield ending === "error"
+        ? { type: "error", message: "interrupted" }
+        : { type: "error", code: "server_error", message: "explicit rejection" };
+      return;
+    }
+    if (ending.endsWith("connection loss")) {
+      throw new Error("interrupted");
+    }
     if (eof) {
       return;
     }
@@ -1298,7 +1313,7 @@ it.each(
       };
       return;
     }
-    yield { type: "error", message: "interrupted" };
+    throw new Error("interrupted");
   }
   const message = makeAssistantMessageFixture({
     content: [],
@@ -1311,13 +1326,17 @@ it.each(
       projectSnapshotText: projected ? (text) => text : undefined,
     }),
   ).rejects.toThrow(
-    eof
-      ? "unresolved tool calls"
-      : failed
-        ? "rejected response"
-        : rejected
-          ? /tool call/i
-          : "interrupted",
+    ending === "error"
+      ? "interrupted"
+      : providerError
+        ? "explicit rejection"
+        : eof
+          ? "unresolved tool calls"
+          : failed
+            ? "rejected response"
+            : rejected
+              ? /tool call/i
+              : "interrupted",
   );
   const error = makeAssistantMessageFixture({ stopReason: "error", errorMessage: "interrupted" });
   source.push({ type: "error", reason: "error", error });
@@ -2533,6 +2552,9 @@ it.each(
         .concat(
           [
             "failed",
+            "provider frame",
+            "nested error",
+            "connection loss",
             "filtered",
             "deadline",
             "eof",
@@ -2554,7 +2576,7 @@ it.each(
     const text = ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
     const incomplete = order.startsWith("error");
     const failed = incomplete || ending !== "limit";
-    const eof = ending === "eof";
+    const eof = ending === "eof" || ending === "connection loss";
     const textSeed = order.endsWith("snapshot");
     const start = 1_800_000_000_000;
     let now = start;
@@ -2674,6 +2696,14 @@ it.each(
         };
       }
       now = start + 100;
+      if (ending === "provider frame" || ending === "nested error") {
+        const error = { code: "server_error", message: "explicit rejection" };
+        yield ending === "provider frame" ? { type: "error", ...error } : { type: "error", error };
+        return;
+      }
+      if (ending === "connection loss") {
+        throw new Error("socket disconnected");
+      }
       if (eof) {
         return;
       }
@@ -2793,7 +2823,11 @@ it.each(
     }
     const result = await source.result();
     expect(result.stopReason).toBe(failed ? "error" : "length");
-    if (eof) {
+    if (ending === "connection loss") {
+      expect(result.errorMessage).toContain("socket disconnected");
+    } else if (ending === "provider frame" || ending === "nested error") {
+      expect(result.errorMessage).toContain("explicit rejection");
+    } else if (eof) {
       expect(result.errorMessage).toContain("before a terminal response event");
     } else if (ending === "failed") {
       expect(result.errorMessage).toContain("rejected response");

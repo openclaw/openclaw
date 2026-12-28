@@ -4,7 +4,9 @@ import {
   normalizeStringifiedOptionalString,
   readStringValue,
 } from "@openclaw/normalization-core/string-coerce";
+import { APIError } from "openai/core/error";
 import type { ResponseOutputItem } from "openai/resources/responses/responses.js";
+import { CodexApiError } from "../providers/openai-chatgpt-responses-events.js";
 import {
   extendResponsesMessageText,
   isRefusalMessageItem,
@@ -37,6 +39,8 @@ import { withFirstStreamEventTimeout } from "../utils/stream-first-event-timeout
 import { parseJsonObjectPreservingUnsafeIntegers } from "./json-unsafe-integers.js";
 import {
   OPENAI_RESPONSES_REASONING_REPLAY_BLOCK_META_KEY,
+  OpenAIResponsesWebSocketPostDispatchError,
+  OpenAIResponsesWebSocketServerError,
   isResponsesTerminalEventType,
 } from "./openai-responses-contracts.js";
 import { normalizeResponsesFailedEvent, ResponsesStreamFailure } from "./openai-responses-debug.js";
@@ -868,6 +872,7 @@ export async function processResponsesStream<TApi extends Api>(
         }
         break;
       } else if (event.type === "error") {
+        settleToolTiming();
         const details = isRecord(event) && isRecord(event.error) ? event.error : event;
         const message = readStringValue(details.message);
         const code = normalizeStringifiedOptionalString(details.code);
@@ -901,6 +906,16 @@ export async function processResponsesStream<TApi extends Api>(
       options.requestObservation.requireToolAdmission = false;
     }
     return terminalResult;
+  } catch (error) {
+    const cause = error instanceof OpenAIResponsesWebSocketPostDispatchError ? error.cause : error;
+    if (
+      cause instanceof OpenAIResponsesWebSocketServerError ||
+      (cause instanceof APIError && cause.error !== undefined) ||
+      (cause instanceof CodexApiError && cause.payload?.type === "error")
+    ) {
+      settleToolTiming();
+    }
+    throw error;
   } finally {
     for (const block of output.content) {
       if (block.type === "toolCall") {
