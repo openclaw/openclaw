@@ -435,6 +435,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         hostBacked: true,
       });
     }
+    // SAFETY: the sorter returns the same root objects; this cast restores the opaque host-backing field.
     const orderedRoots = orderOpenShellWorkspaceRoots(roots) as MirrorPublicationRoot[];
     if (this.sandbox.workspaceAccess === "rw" && this.sandbox.skillsWorkspaceDir) {
       orderedRoots.push({
