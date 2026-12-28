@@ -3,6 +3,7 @@ package ai.openclaw.app.ui.chat
 import ai.openclaw.app.chat.ChatMessage
 import ai.openclaw.app.chat.ChatMessageContent
 import ai.openclaw.app.chat.ChatPendingToolCall
+import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.i18n.NativeStringResources
 import ai.openclaw.app.ui.design.ClawDesignTheme
 import ai.openclaw.app.ui.design.ClawTheme
@@ -469,7 +470,12 @@ class ChatReaderScrollOwnershipLayoutTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun jumpingToLatestRetiresThePendingImageRestore() = checkImageRestore(jump = true)
 
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun clippedManagedImageWaitsForTheGatewayPreview() = checkImageRestore(managed = true)
+
   private fun checkImageRestore(
+    managed: Boolean = false,
     failDecode: Boolean = false,
     jump: Boolean = false,
   ) {
@@ -477,13 +483,16 @@ class ChatReaderScrollOwnershipLayoutTest {
     val bytes = ByteArrayOutputStream()
     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
     bitmap.recycle()
-    val image = ChatMessageContent(type = "image", mimeType = "image/png", base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+    val image =
+      if (managed) ChatMessageContent(type = "image", artifactId = "photo", alt = "image/png") else ChatMessageContent(type = "image", mimeType = "image/png", base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
+    val managedBytes = bytes.toByteArray().takeIf { managed }
     val cached = (1..30).map { message("Row $it", if (it % 2 == 0) "assistant" else "user", it) }
     val live =
       cached.map { row ->
         val content = if (row.role == "assistant") listOf(image) + row.content + image else row.content
         row.copy(id = "live-" + row.id, entryId = "entry-" + row.id, content = content)
       }
+    val saved = if (managed) live.map { it.copy(id = "cached-" + it.id, entryId = null) } else cached
     val refreshed = if (failDecode) live.map { row -> row.copy(content = row.content.map { if (it == image) it.copy(base64 = "YQ==") else it }) } else live
     var restarted = false
     var reconnected by mutableStateOf(false)
@@ -493,7 +502,7 @@ class ChatReaderScrollOwnershipLayoutTest {
       val offline = restarted && !reconnected
       val messages =
         when {
-          offline -> cached
+          offline -> saved
           reconnected -> refreshed
           else -> live
         }
@@ -515,7 +524,7 @@ class ChatReaderScrollOwnershipLayoutTest {
             items(timeline.items, key = ::chatTimelineItemKey) { item ->
               check(item is ChatTimelineItem.Message)
               ChatReaderItem(chatTimelineItemKey(item)) {
-                ReaderFixtureBubble(item.message.id, item.message.role, false, item.message.content)
+                ReaderFixtureBubble(item.message.id, item.message.role, false, item.message.content, managedBytes.takeUnless { offline })
               }
             }
           }
@@ -1300,6 +1309,7 @@ class ChatReaderScrollOwnershipLayoutTest {
     role: String,
     live: Boolean,
     content: List<ChatMessageContent>,
+    managedBytes: ByteArray? = null,
   ) {
     ChatBubble(
       messageId = messageId,
@@ -1315,9 +1325,9 @@ class ChatReaderScrollOwnershipLayoutTest {
       speechState = null,
       onToggleListen = { _, _ -> },
       inlineMediaPlaybackBlocked = false,
-      inlineWidgetResolverReady = false,
+      inlineWidgetResolverReady = managedBytes != null,
       resolveInlineWidgetResource = { _, _ -> null },
-      loadImageArtifact = { null },
+      loadImageArtifact = { managedBytes?.let { GatewayLoadedImage(it, "image/png") } },
       loadMediaArtifact = { _, _, _ -> null },
     )
   }

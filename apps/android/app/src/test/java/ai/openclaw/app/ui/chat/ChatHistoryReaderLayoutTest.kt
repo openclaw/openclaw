@@ -346,6 +346,35 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun removingAPartlyVisibleTrailingImageKeepsTextAboveNewerRows() {
+    val cached = (1..30).map { row(it).copy(entryId = null) }
+    val live = cached.map { if (it.id == "row-25") it.copy(id = "live", entryId = "entry", content = it.content + ChatMessageContent(type = "image", base64 = "YQ==")) else it }
+    var offline = false
+    val restoration = StateRestorationTester(composeRule)
+    restoration.setContent {
+      val history = timeline(if (offline) cached else live)
+      reader = rememberChatReaderScrollController("thread", history, historyLoading = false, historyFromCache = offline)
+      readerScope = rememberCoroutineScope()
+      MediaRows(history, 120)
+    }
+
+    fun top() =
+      composeRule
+        .onNodeWithText("Message 25")
+        .assertIsDisplayed()
+        .getUnclippedBoundsInRoot()
+        .top.value
+    composeRule.runOnIdle { reader.navigation.launch(readerScope) { reader.listState.scrollToItem(5, 19) } }
+    composeRule.waitForIdle()
+    val before = top()
+    offline = true
+    restoration.emulateSavedInstanceStateRestore()
+    composeRule.waitForIdle()
+    assertEquals(before, top(), 1f)
+    composeRule.onNodeWithText("Message 26").assertIsDisplayed()
+  }
+
+  @Test
   fun manuallyChosenCachedImageMessageKeepsItsPlaceWhenLiveRowsAndNewRepliesArrive() = checkManualMediaRestore(0, false)
 
   @Test
@@ -501,6 +530,37 @@ class ChatHistoryReaderLayoutTest {
     disclosure.toggle(other)
     disclosure.toggle(read)
     assertEquals(setOf(other), disclosure.openResults)
+  }
+
+  @Test
+  fun aNewOpenCallSurvivesGrowthAndClipping() = checkToolGrowth(rekey = false)
+
+  @Test
+  fun aNewOpenCallSurvivesConsecutiveRekeys() = checkToolGrowth(rekey = true)
+
+  private fun checkToolGrowth(rekey: Boolean) {
+    fun call(i: Int) = row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$i", "read", "report-$i", "done", false))))
+    val prompt = row(1, "user")
+    val following = row(5, "user")
+    var history by mutableStateOf(timeline(listOf(prompt, call(2), call(3), following)))
+
+    fun group() = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    composeRule.setContent {
+      reader = rememberChatReaderScrollController("thread", history, historyLoading = false)
+      LazyColumn(state = reader.listState, reverseLayout = true, modifier = Modifier.height(300.dp)) {
+        items(history.items, key = ::chatTimelineItemKey) { Text(chatTimelineItemKey(it)) }
+      }
+    }
+    composeRule.runOnIdle {
+      reader.expandedTools[group()] = 20
+      history = timeline((if (rekey) emptyList() else listOf(prompt, call(2))) + listOf(call(3), call(4), following))
+    }
+    val result = "read-4" to "read-4"
+    composeRule.runOnIdle {
+      checkNotNull(reader.expandedTools[group()]).toggle(result)
+      history = timeline(listOf(call(4), following))
+    }
+    composeRule.runOnIdle { assertTrue(reader.expandedTools[group()]?.openResults?.contains(result) == true) }
   }
 
   @Test
@@ -791,6 +851,27 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun anUntimedReplyKeepsItsPlaceWhenTheMissingPromptArrives() {
+    val reply = row(2).copy(timestampMs = null, entryId = null)
+    val selected = ChatTimelineItem.Message(reply)
+    val state = ChatReaderState(readingItemKey = chatTimelineItemKey(selected), readingItemVersion = chatTimelineItemVersion(selected))
+    val live = reconcileMessageIds(listOf(reply), listOf(row(1, "user"), reply.copy(id = "new", entryId = "entry")))
+    assertEquals(reply.id, live.last().id)
+    assertEquals(0, timeline(live).readingIndex(state))
+  }
+
+  @Test
+  fun anUntimedImageReplyUsesItsPromptToFindTheOfflineText() {
+    val reply = row(2).copy(timestampMs = null)
+    val live = timeline(listOf(row(1, "user"), reply.copy(content = reply.content + ChatMessageContent(type = "image", base64 = "YQ=="))))
+    val selected = live.items.first()
+    val state = ChatReaderState(readingItemKey = chatTimelineItemKey(selected), readingItemVersion = chatTimelineItemVersion(selected), readingItemCanonicalVersion = chatTimelineItemCanonicalVersion(selected))
+    val offline = reply.copy(id = "cached", entryId = null)
+    assertEquals(-1, timeline(listOf(row(3, "user").copy(entryId = null), offline)).readingIndex(state))
+    assertEquals(0, timeline(listOf(row(1, "user").copy(entryId = null), offline)).readingIndex(state))
+  }
+
+  @Test
   fun timestampFreeSummaryKeepsItsReconciledLocalIdentityWhenItGainsAnEntryId() {
     val cache =
       listOf(row(1, "user"), row(2).copy(phase = "commentary"), row(3), row(4, "user"))
@@ -800,6 +881,12 @@ class ChatHistoryReaderLayoutTest {
     val live = reconcileMessageIds(cache, cache.map { it.copy(id = "live-" + it.id, entryId = "entry-" + it.id) })
     val loaded = timeline(live)
     assertEquals(loaded.items.indexOfFirst { it is ChatTimelineItem.WorkedSummary }, loaded.readingIndex(state))
+    check(stored is ChatTimelineItem.WorkedSummary)
+    val keys = stored.toggleWorkKeys(emptySet())
+    val expanded = prepareChatHistory(live, "session", "session").buildTimeline(0, emptyList(), null, expandedWorkKeys = keys)
+    val summary = expanded.items.filterIsInstance<ChatTimelineItem.WorkedSummary>().single()
+    assertTrue(summary.expanded)
+    assertTrue(summary.toggleWorkKeys(keys).isEmpty())
   }
 
   @Test

@@ -124,6 +124,22 @@ internal class ChatToolDisclosures(
         ?: ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit, boundary)
   }
 
+  fun reconcile() {
+    if (groups.isEmpty()) return
+    val previous = aliases
+    for (group in timeline().items) {
+      if (group !is ChatTimelineItem.ToolActivity) continue
+      val key = group.disclosureKey
+      val oldKey = if (key in groups) key else previous[key] ?: continue
+      val saved = groups[oldKey] ?: continue
+      val version = chatTimelineItemVersion(group)
+      val canonical = chatTimelineItemCanonicalVersion(group) ?: saved.canonical.takeIf { version == saved.version }
+      if (version == null && canonical == null) continue
+      if (oldKey != key) groups.remove(oldKey)
+      groups[key] = saved.copy(version = version, canonical = canonical)
+    }
+  }
+
   fun close(group: ChatTimelineItem.ToolActivity) {
     groups.remove(savedKey(group))
   }

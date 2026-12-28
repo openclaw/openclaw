@@ -251,6 +251,25 @@ class ChatReaderScrollControllerTest {
   }
 
   @Test
+  fun aGatewayNameAndSessionContainingPipesCannotShareNewReaderState() {
+    val first = listOf("_openclaw-gw._tcp.|local.|Lab", "main", "agent:main:x|main|agent:main:y")
+    val second = listOf("_openclaw-gw._tcp.|local.|Lab|main|agent:main:x", "main", "agent:main:y")
+    val legacy = first.joinToString("|")
+    assertEquals(legacy, second.joinToString("|"))
+    val owner = chatReaderOwnerKey(first)
+    val other = chatReaderOwnerKey(second)
+    assertNotEquals(owner, other)
+    val saver = createChatReaderStateSaver(owner, legacy)
+    val state = ChatReaderState(ownerSessionKey = owner, initialized = true, readingItemKey = "message:old", readingOffset = 40)
+    val saved = checkNotNull(with(saver) { SaverScope { true }.save(state) })
+    assertEquals(state, saver.restore(saved))
+    assertEquals(ChatReaderState(ownerSessionKey = other), createChatReaderStateSaver(other, legacy).restore(saved))
+    val old = listOf(true, legacy, true, "", false, false, "", false, "", false, "", "message:old", 40)
+    assertEquals(state, saver.restore(old))
+    assertEquals(ChatReaderState(ownerSessionKey = owner), createChatReaderStateSaver(owner, "another").restore(old))
+  }
+
+  @Test
   fun olderSnapshotsStillRestoreTheReadingKeyAndOffset() {
     val saver = createChatReaderStateSaver("session")
     val original = listOf(true, "session", true, "", false, false, "", false, "", false, "", "message:old", 40)

@@ -223,7 +223,7 @@ internal fun PreparedChatHistory.buildTimeline(
           } else {
             span.preservedRowIndexes.asReversed().forEach { add(rows[it]) }
             val disclosureKey = workDisclosureKey(span)
-            val expanded = span.key in expandedWorkKeys || disclosureKey in expandedWorkKeys
+            val expanded = span.key in expandedWorkKeys || disclosureKey in expandedWorkKeys || span.identity.id in expandedWorkKeys
             if (expanded) span.workRowIndexes.asReversed().forEach { add(rows[it]) }
             add(ChatTimelineItem.WorkedSummary(span.key, span.identity, span.durationMs, expanded, span.outcomes, disclosureKey))
           }
@@ -465,14 +465,20 @@ private inline fun ChatTimelineItem.readingVersion(
 
 private fun ChatMessage.hasReadingIdentity(): Boolean = timestampMs != null || !idempotencyKey.isNullOrBlank()
 
-private fun ChatMessage.readingVersion(): String {
-  if (timestampMs != null) withoutInlineImagesVersion()?.let { return it }
+private fun ChatMessage.readingVersion(hasPrompt: Boolean = false): String {
+  if (timestampMs != null || hasPrompt) withoutInlineImagesVersion()?.let { return it }
   return stableMessageVersion(copy(entryId = null))
 }
 
-internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? = if (item is ChatTimelineItem.WorkedSummary) item.disclosureKey.takeIf { it != item.key } else item.readingVersion { it.readingVersion() }
+internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? =
+  when (item) {
+    is ChatTimelineItem.WorkedSummary -> item.disclosureKey.takeIf { it != item.key }
+    else -> item.readingVersion { it.readingVersion(hasPrompt = item is ChatTimelineItem.Message && item.readingTurn != null) }
+  }
 
-internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> = if (expanded) keys - key - disclosureKey else keys + disclosureKey
+internal fun ChatTimelineItem.Message.matchesReadingVersion(version: String?): Boolean = message.hasReadingIdentity() || chatTimelineItemVersion(this) == version || (readingTurn != null && message.readingVersion() == version)
+
+internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> = if (expanded) keys - key - disclosureKey - identity.id else keys + disclosureKey
 
 internal fun ChatTimelineItem.ToolActivity.containsSourceVersion(
   version: String,
@@ -488,7 +494,7 @@ internal fun ChatMessage.toolSourceVersion(canonical: Boolean): String? =
 
 internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }
 
-internal fun ChatTimelineItem.Message.hasInlineImages(): Boolean = message.content.any { it.isUncachedInlineImage() }
+internal fun ChatTimelineItem.Message.hasImages(): Boolean = message.content.any { it.type == "image" }
 
 private fun ChatMessageContent.isUncachedInlineImage(): Boolean = type == "image" && url.isNullOrBlank() && !base64.isNullOrEmpty()
 

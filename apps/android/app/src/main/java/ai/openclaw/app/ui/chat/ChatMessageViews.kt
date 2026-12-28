@@ -69,6 +69,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.HorizontalAlignmentLine
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -620,6 +621,18 @@ internal fun ChatMessageAttachmentGroup(
 }
 
 @Composable
+private fun rememberImagePlacement(id: String): ((LayoutCoordinates) -> Unit)? {
+  val row = LocalChatReaderRow.current ?: return null
+  val request = remember(row, id) { Any() }
+  DisposableEffect(request) {
+    row.pendingImages += request
+    onDispose { row.pendingImages -= request }
+  }
+  if (request !in row.pendingImages) return null
+  return { row.pendingImages -= request }
+}
+
+@Composable
 internal fun ChatBase64Image(
   base64: String,
   mimeType: String?,
@@ -628,18 +641,8 @@ internal fun ChatBase64Image(
 ) {
   val imageState = rememberBase64ImageState(base64, source)
   val image = imageState.image
-  val row = LocalChatReaderRow.current
-  val placement =
-    if (row != null && source == Base64ImageSource.Inline) {
-      val request = remember(row, base64) { Any() }
-      DisposableEffect(request) {
-        row.pendingImages += request
-        onDispose { row.pendingImages -= request }
-      }
-      if (request in row.pendingImages) Modifier.onGloballyPositioned { row.pendingImages -= request } else Modifier
-    } else {
-      Modifier
-    }
+  val placed = if (source == Base64ImageSource.Inline) rememberImagePlacement(base64) else null
+  val placement = placed?.let { Modifier.onGloballyPositioned(it) } ?: Modifier
 
   if (image != null) {
     ChatImagePreview(image = image, description = mimeType ?: nativeString("Attachment"), stateKey = base64, compact = compact, modifier = placement)
@@ -660,6 +663,8 @@ internal fun ChatManagedImage(
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
+  val placed = key(resolverReady, inboundMediaBasePath, retryGeneration) { rememberImagePlacement(artifactId) }
+  val placement = placed?.let { Modifier.onGloballyPositioned(it) } ?: Modifier
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
 
@@ -683,7 +688,7 @@ internal fun ChatManagedImage(
 
   when {
     image != null -> {
-      ChatImagePreview(image = checkNotNull(image), description = label, stateKey = artifactId, compact = compact)
+      ChatImagePreview(image = checkNotNull(image), description = label, stateKey = artifactId, compact = compact, modifier = placement)
     }
 
     failed -> {
@@ -692,7 +697,7 @@ internal fun ChatManagedImage(
         shape = RoundedCornerShape(10.dp),
         border = BorderStroke(1.dp, ClawTheme.colors.border),
         color = ClawTheme.colors.surfaceRaised,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = placement.fillMaxWidth(),
       ) {
         ChatImageStatus(nativeString("Image unavailable · Tap to retry"))
       }

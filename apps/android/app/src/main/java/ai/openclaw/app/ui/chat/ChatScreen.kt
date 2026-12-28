@@ -1874,12 +1874,13 @@ private fun ChatMessageList(
           activeRunId = activeRunId,
         ).withTurnRecap(turnRecap)
     }
-  val readerScroll =
+  val readerForOwner: @Composable () -> ChatReaderScrollController = {
     rememberChatReaderScrollController(
       sessionKey = listOf(fullMessageOwner.gatewayStableId, fullMessageOwner.agentId, sessionKey).joinToString("|"),
       timeline = timeline,
       historyLoading = historyLoading || historyPaging.loading || historyPaging.failed,
       historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
+      ownerKey = remember(workOwner) { chatReaderOwnerKey(workOwner) },
       olderPagesLoaded = historyPaging.olderPagesLoaded,
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
       olderRestoreFailed = historyPaging.failed && !historyPaging.loading,
@@ -1895,6 +1896,8 @@ private fun ChatMessageList(
       localSendAdmission = localSendAdmission,
       itemIndexOffset = if (historyPaging.hasNewer) 1 else 0,
     )
+  }
+  val readerScroll = key(workOwner) { readerForOwner() }
   DisposableEffect(sessionKey, turnRecapResolver) {
     onDispose { turnRecapResolver.abandonActiveWatch(sessionKey) }
   }
