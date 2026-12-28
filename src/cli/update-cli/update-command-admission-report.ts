@@ -39,6 +39,7 @@ import {
   UpdatePreMutationError,
   type UpdateCommandOptions,
 } from "./shared.js";
+import { findSystemServicePackageUnit } from "./update-command-admit-service-account.js";
 import { resolveUpdateOwnershipFailure } from "./update-command-config-failure.js";
 import { readUpdateChannelConfig } from "./update-command-config.js";
 import {
@@ -118,15 +119,16 @@ export async function tryRunReleaseUpdateCommand(
   opts: UpdateCommandOptions,
   prepared: NonNullable<Awaited<ReturnType<typeof prepareUpdateCommand>>> & {
     nodeOnlyTrial?: Trial;
+    preparesRelease?: boolean;
   },
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<boolean> {
   const operatorEnv = resolveServiceRefreshEnv(process.env);
   return await withOwnedManagedUpdateEnv(env, async () => {
-    if (opts.dryRun) {
-      return false;
-    }
-    const channelConfig = await readUpdateChannelConfig(false);
+    const channelConfig = await readUpdateChannelConfig(false, {
+      dryRun: opts.dryRun,
+      tolerateReadFailure: opts.dryRun,
+    });
     const tagOverride = normalizeTag(opts.tag);
     const switching =
       prepared.installKind === "package" &&
@@ -136,7 +138,7 @@ export async function tryRunReleaseUpdateCommand(
       (prepared.installKind === "git" && prepared.requestedChannel !== "extended-stable");
     const owned = await hasReleaseUpdateOwner(env);
     const legacyRoute = (resident: boolean) => {
-      if (resident) {
+      if (resident && !opts.dryRun) {
         const channel = switching ? "dev" : opts.channel;
         const route = channel ? `--channel ${channel}` : "--tag main";
         throw new Error(
@@ -157,6 +159,11 @@ export async function tryRunReleaseUpdateCommand(
       if (owned ? prepared.nodeOnlyTrial : await isNodeOnlyUpdateInstallation(env)) {
         return false;
       }
+    }
+    if (opts.dryRun) {
+      const root = prepared.servicePlan?.rootRedirect?.root ?? prepared.discoveredRoot;
+      prepared.preparesRelease = !(await findSystemServicePackageUnit(env, root));
+      return false;
     }
     const helper =
       switching &&

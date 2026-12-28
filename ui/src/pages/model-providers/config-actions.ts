@@ -30,6 +30,7 @@ export function createModelProviderConfigActions(deps: {
   clearProbe: (provider: string) => () => boolean;
   setProbeResult: (provider: string, result: ModelsProbeResult) => void;
   refresh: () => Promise<void>;
+  onKeySaved: (profileId: string) => void;
   setBusy: (key: string, busy: boolean) => void;
   setMessage: (key: string, message: ModelProviderRowMessage | null) => void;
 }) {
@@ -193,6 +194,7 @@ export function createModelProviderConfigActions(deps: {
             isCurrentClient: isCurrent,
             isCurrentAgent: isCurrent,
             canMutate: () => canMutate(),
+            onKeySaved: deps.onKeySaved,
             checkSavedKey: async (receipt) => {
               if (!receipt.profileId) {
                 return null;

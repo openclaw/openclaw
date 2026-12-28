@@ -14,6 +14,7 @@ import type {
 import { SANDBOX_FILE_IDENTITY } from "./file-mutation-identity.js";
 import {
   buildPinnedMutationPlan,
+  formatSandboxHelperStderr,
   PINNED_MUTATION_ACTION_LABELS,
   type SandboxFsCommandPlan,
 } from "./fs-bridge-mutation-helper.js";
@@ -204,7 +205,7 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
     }
     if (result.code !== 0) {
       throw new Error(
-        `sandbox create failed for ${containerPath}: ${result.stderr.toString("utf8").trim()}`,
+        `sandbox create failed for ${containerPath}: ${formatSandboxHelperStderr(result.stderr)}`,
       );
     }
     return "created";

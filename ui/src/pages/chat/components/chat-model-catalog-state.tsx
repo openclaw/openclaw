@@ -1,10 +1,12 @@
 import { createMemo, Show } from "solid-js";
 import { Icon } from "../../../components/solid/icon.tsx";
 import { registerModelControlsEnglish } from "../../../i18n/locales/en-model-controls.ts";
+import { registerModelPickerEnglish } from "../../../i18n/locales/en-model-picker.ts";
 import type { ChatModelCatalogState as ModelCatalogState } from "../../../lib/model-catalog-store.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
 import { isModelCatalogLoading } from "./chat-model-catalog-presentation.ts";
 
+registerEnglishCatalog(registerModelPickerEnglish);
 registerEnglishCatalog(registerModelControlsEnglish);
 
 type ChatModelCatalogStateProps = {

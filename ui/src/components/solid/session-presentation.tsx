@@ -111,7 +111,11 @@ export function SessionGlyph(props: {
           when={props.ring === "pair"}
           fallback={
             <span
-              class={["session-glyph__ring", { "session-glyph__ring--queued": props.queued }]}
+              class={[
+                "spinner-art",
+                "session-glyph__ring",
+                { "session-glyph__ring--queued": props.queued },
+              ]}
               role="img"
               aria-label={label()}
             />
@@ -124,7 +128,7 @@ export function SessionGlyph(props: {
             aria-label={label()}
           >
             <path class="session-glyph__trace-track" d={PAIR_TRACE_PATH} />
-            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} />
+            <path class="session-glyph__trace-run" d={PAIR_TRACE_PATH} pathLength="100" />
           </svg>
         </Show>
       </Show>

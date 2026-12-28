@@ -15,8 +15,6 @@ import { openExternalUrlSafe } from "../../../lib/open-external-url.ts";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import { elementRef } from "../../../lib/reactive/element-ref.ts";
 import { registerEnglishCatalog, t } from "../../../lib/reactive/i18n.ts";
-import { listen } from "../../../lib/reactive/listener.ts";
-import { observeIntersection } from "../../../lib/reactive/observers.ts";
 import { createScrollStateRef } from "../../../lib/reactive/scroll-state.ts";
 import { formatGoalRunStateLabel } from "../../../lib/session-goal.ts";
 import type { GitHubPublicationView } from "../../../lib/sessions/github-publication-owner.ts";
@@ -63,7 +61,9 @@ function ActivityGlyph(props: { name: Glyph }) {
   return (
     <Show
       when={props.name !== "running" && props.name !== "spinner"}
-      fallback={<span class={`activity-pill__spinner activity-pill__spinner--${props.name}`} />}
+      fallback={
+        <span class={`spinner-art activity-pill__spinner activity-pill__spinner--${props.name}`} />
+      }
     >
       <Show when={props.name !== "github"} fallback={<BrandIcon name="github" />}>
         <Show
@@ -393,7 +393,6 @@ function ActivityPill(props: {
   navigates?: boolean;
 }) {
   const leading = children(() => props.leading);
-  let button!: HTMLButtonElement;
   const labelRef = createScrollStateRef(
     (element, state) => element.toggleAttribute("data-overflow", state.scrollable),
     { horizontal: true, trackScroll: false, content: () => props.view.label },
@@ -406,19 +405,9 @@ function ActivityPill(props: {
           badge: props.view.badge.label,
         })
       : props.view.label);
-  onSettled(() =>
-    observeIntersection([button], ([entry]) =>
-      button.toggleAttribute("data-out-of-view", !entry?.isIntersecting),
-    ),
-  );
   return (
     <button
-      ref={[
-        (element) => {
-          button = element;
-        },
-        elementRef<HTMLButtonElement>((element) => props.registerButton(element)),
-      ]}
+      ref={elementRef<HTMLButtonElement>((element) => props.registerButton(element))}
       class={[
         "activity-pill",
         { "activity-pill--attention": props.view.attention, "activity-pill--flow": props.flow },
@@ -556,16 +545,12 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
     resize = new ResizeObserver(scroll.schedule);
     resize.observe(row);
     buttons.forEach((button) => resize?.observe(button));
-    const visibility = () => strip.toggleAttribute("data-document-hidden", document.hidden);
-    const stopVisibility = listen(document, "visibilitychange", visibility);
-    visibility();
     return () => {
       scroll.disconnect();
       resize?.disconnect();
       resize = undefined;
       scheduleLayout = undefined;
       props.onLayout?.({ strip, pills: buttons }, true);
-      stopVisibility();
     };
   });
   function navigate(event: KeyboardEvent) {
@@ -652,7 +637,7 @@ export function ChatActivityPills(input: ChatActivityPillsProps) {
                         "--subagent-avatar-hue": fnv1aUtf16(agent().key) % 360,
                         "--avatar-bg": avatarColors(agent().key)[0],
                         "--avatar-ink": avatarColors(agent().key)[1],
-                        "--wave-delay": `${index() * 400}ms`,
+                        "--wave-delay": `${index() * 120}ms`,
                       }}
                     >
                       <ActivityGlyph name="bot" />

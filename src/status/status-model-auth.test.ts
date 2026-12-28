@@ -136,17 +136,44 @@ beforeEach(() => {
 });
 afterEach(restoreMocksAndEnvs);
 
-it.each([
+const preparedCodexRoutes = [
   ["api_key", undefined, "api-key (codex)", "https://api.openai.com/v1"],
   ["oauth", undefined, "oauth (codex)", "https://chatgpt.com/backend-api/codex"],
   ["oauth", { accountType: "chatgpt", authMode: "oauth" }, "oauth (codex)", undefined],
   ["oauth", { accountType: "apiKey", authMode: "api_key" }, "api-key (codex)", undefined],
   ["oauth", { accountType: "chatgpt", authMode: "token" }, "token (codex)", undefined],
   ["oauth", { accountType: "chatgpt" }, "native (codex)", undefined],
-] as const)(
+] as const;
+
+it.each(preparedCodexRoutes)(
   "renders prepared %s with discovery %j without inventing credentials or routes",
   async (mode, nativeDiscovery, authLabel, endpoint) => {
     expect(await statusAuth({ mode, nativeDiscovery })).toEqual({ authLabel, endpoint });
+  },
+);
+
+it.each(preparedCodexRoutes)(
+  "keeps the native Codex home route for %s with discovery %j despite a saved profile",
+  async (mode, nativeDiscovery, authLabel, endpoint) => {
+    expect(
+      await statusAuth({
+        mode,
+        nativeDiscovery,
+        profiles: {
+          "openai:saved":
+            mode === "oauth"
+              ? { type: "api_key", provider: "openai", key: "synthetic-key" }
+              : oauthProfile(),
+        },
+        sessionEntry: pinnedProfile("openai:saved"),
+        config: {
+          ...cfg,
+          plugins: {
+            entries: { codex: { enabled: true, config: { appServer: { homeScope: "user" } } } },
+          },
+        },
+      }),
+    ).toEqual({ authLabel, nativeCodexHome: true, endpoint });
   },
 );
 
@@ -198,7 +225,11 @@ it.each([
     },
     runtimeId: "openclaw",
   });
-  expect(result).toEqual({ authLabel: `api-key (${label})`, endpoint: undefined });
+  expect(result).toEqual({
+    authLabel: `api-key (${label})`,
+    authProfileId: label === "models.json" ? undefined : label,
+    endpoint: undefined,
+  });
 });
 
 it("identifies a selected environment credential without exposing its value", async () => {
@@ -234,7 +265,11 @@ it.each(["openclaw", "codex"])(
       sessionEntry: { ...pinnedProfile(profileId), sessionId: "status-personal" },
       runtimeId,
     });
-    expect(result).toEqual({ authLabel: "oauth (personal account)", endpoint: platformEndpoint });
+    expect(result).toEqual({
+      authLabel: "oauth (personal account)",
+      authProfileId: profileId,
+      endpoint: platformEndpoint,
+    });
   },
 );
 

@@ -1222,6 +1222,91 @@ async function checkRetryHistory(requested: boolean) {
 }
 it.each([true, false])("retains the active turn only on an engine retry (%s)", checkRetryHistory);
 
+it("omits only old replay-safe bodies to fit a compacted retry without losing a send", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = {
+    role: "user" as const,
+    content: "Send, then check logs",
+    idempotencyKey: "turn",
+    timestamp: 1,
+  };
+  const send = createAssistantOutput(model);
+  send.stopReason = "toolUse";
+  send.content = [
+    { type: "toolCall", name: "message_send", id: "post", arguments: { text: "Report" } },
+  ];
+  const sent = makeTextToolResult("post", "message_send", "sent ".repeat(200), false, 2);
+  const [first, old] = completedRead("first", "logs ".repeat(5000));
+  const [last, recent] = completedRead("last", "latest ".repeat(100));
+  messages.push(task, send, sent, first, old, last, recent);
+  input.attempt.contextTokenBudget = 32_768;
+  input.attempt.preserveActiveTurn = {
+    contextTokenBudget: 4096,
+    toolMetas: [
+      { toolName: "message_send", toolCallId: "post", replaySafe: false },
+      { toolName: "read", toolCallId: "first", replaySafe: true },
+      { toolName: "read", toolCallId: "last", replaySafe: true },
+    ],
+  };
+  const summary = { role: "user" as const, content: "Earlier logs were clean.", timestamp: 0 };
+  const size = estimateVariableRequestTokens([summary], "");
+  input.activeContextEngine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+    assemble: async ({ tokenBudget = 0 }) => ({
+      messages: tokenBudget >= size ? [summary] : [],
+      estimatedTokens: size,
+    }),
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages).toMatchObject([
+    summary,
+    task,
+    send,
+    sent,
+    first,
+    { toolCallId: "first", content: [{ text: expect.stringContaining("omitted") }] },
+    last,
+    recent,
+  ]);
+  expect(old.content).toEqual([{ type: "text", text: "logs ".repeat(5000) }]);
+});
+
+it("keeps older reads that fit beside a reply capped below the compaction reserve", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = { role: "user" as const, content: "Read", idempotencyKey: "turn", timestamp: 1 };
+  const [call, old] = completedRead("first", "log ".repeat(1600));
+  messages.push(task, call, old, ...completedRead("latest", "log ".repeat(1600)));
+  input.attempt.model = { ...model, contextWindow: 4096, maxTokens: 2048 };
+  input.prepared.sessionRuntime.transport.resolveOutputTokens = () => 256;
+  input.attempt.contextTokenBudget = 4096;
+  input.attempt.preserveActiveTurn = {
+    contextTokenBudget: 4096,
+    toolMetas: [{ toolName: "read", toolCallId: "first", replaySafe: true }],
+  };
+  input.activeContextEngine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages).toContainEqual(expect.objectContaining(old));
+});
+
+it("keeps the newest result under retry pressure even when a correction follows it", async () => {
+  const { input, agent, messages, assertActive } = retryFixture();
+  const task = { role: "user" as const, content: "Read", idempotencyKey: "turn", timestamp: 1 };
+  const log = "log ".repeat(3500);
+  const correction = { role: "user" as const, content: "Only report errors", timestamp: 3 };
+  messages.push(task, ...completedRead("latest", log), correction);
+  input.attempt.preserveActiveTurn = {
+    contextTokenBudget: 4096,
+    toolMetas: [{ toolName: "read", toolCallId: "latest", replaySafe: true }],
+  };
+  input.activeContextEngine = createContextEngine({
+    info: { id: "summary", name: "Summary", ownsCompaction: true },
+  });
+  await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(agent.state.messages.at(-2)).toMatchObject({ content: [{ text: log }] });
+});
+
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const earlier = {
