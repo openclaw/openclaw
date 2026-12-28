@@ -516,12 +516,12 @@
 }
 
 .session-row__spinner {
+  --spinner-art: var(--spinner-mask-small);
   width: 14px;
   height: 14px;
   margin-inline-end: 1px;
-  background: var(--muted-strong);
-  mask: var(--spinner-mask-small) center / 100% 100% no-repeat;
-  animation: run-breathe 4.8s ease-in-out infinite;
+  color: var(--muted-strong);
+  animation: btn-spinner-spin 900ms linear infinite;
 }
 
 .session-row__error {
@@ -823,6 +823,7 @@ a.worktree-row__owner:focus-visible {
 
 .projects-row__shared {
   gap: 5px;
+  max-width: max(45cqi, 100cqi - 22rem);
 
   & svg {
     width: 13px;
@@ -893,10 +894,7 @@ a.worktree-row__owner:focus-visible {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .session-row__spinner {
-    animation: none;
-  }
-
+  .session-row__spinner,
   .session-skeleton {
     animation: none;
   }

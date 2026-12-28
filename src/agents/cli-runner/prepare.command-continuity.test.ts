@@ -481,6 +481,61 @@ describe("direct CLI command continuity", () => {
     expect(preparedModelProfile.modelProfile.resolved.context.runtime).toBe("embedded");
   });
 
+  it.each([
+    { name: "ordinary turn", expected: "automatic" },
+    { name: "private completion", privateCompletion: true as const },
+    {
+      name: "routed message-tool-only private completion",
+      privateCompletion: true as const,
+      sourceReplyDeliveryMode: "message_tool_only" as const,
+      messageChannel: "telegram",
+      currentChannelId: "telegram:123",
+      expected: "message-tool",
+    },
+  ])(
+    "sends only reply guidance that matches the turn's delivery: $name",
+    async ({ name: _name, expected, ...turn }) => {
+      setCliRunnerPrepareTestDeps({
+        getActiveMcpLoopbackRuntime: () => ({ port: 31783, ownerToken: "loopback-owner-token" }),
+        ensureMcpLoopbackServer: createTestMcpLoopbackServer,
+        createMcpLoopbackServerConfig: createTestMcpLoopbackServerConfig,
+        mintMcpLoopbackClientGrant: createTestMcpLoopbackClientGrant,
+        bindMcpLoopbackClientGrantAdmission: () => true,
+        revokeMcpLoopbackClientGrant: () => true,
+        revokeMintedMcpLoopbackClientGrant: () => true,
+        resolveMcpLoopbackScopedTools: () => ({
+          agentId: "main",
+          tools: [createCliMcpTool("message", "Message", "Send a message")],
+        }),
+      });
+      cliBackendsTesting.setDepsForTest({
+        resolvePluginSetupCliBackend: () => undefined,
+        resolveRuntimeCliBackends: () => [buildDefaultTestCliBackend({ bundleMcp: true })],
+      });
+      const context = await cli.prepare({
+        config: {},
+        sessionKey: "agent:main:dashboard:parent",
+        prompt: "child follow-up finished",
+        messageChannel: "webchat",
+        sourceReplyDeliveryMode: "automatic",
+        cliSessionBindingFacts: { sourceReplyDeliveryMode: "automatic" },
+        ...turn,
+      });
+      try {
+        const prompt = context.params.prompt;
+        expect(prompt).toContain("child follow-up finished");
+        expect(prompt.includes("OpenClaw delivers your final response automatically")).toBe(
+          expected === "automatic",
+        );
+        expect(prompt.includes("Visible source replies are not automatically delivered")).toBe(
+          expected === "message-tool",
+        );
+      } finally {
+        await context.preparedBackend.cleanup?.();
+      }
+    },
+  );
+
   it("reuses automatic CLI bindings across new inbound messages", async () => {
     const stableMode = "automatic";
     const staticPrompt = "group:telegram:group:automatic";

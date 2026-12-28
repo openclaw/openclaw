@@ -847,6 +847,7 @@ function withoutPluginHarnessPrivateState(
 ) {
   const {
     admittedRunContext: _admittedRunContext,
+    fullAccessConsentSessionId: _fullAccessConsentSessionId,
     thinkingExplicit: _thinkingExplicit,
     runtimePluginToolGrant: _runtimePluginToolGrant,
     assistantErrorTranscript: _assistantErrorTranscript,
@@ -864,6 +865,7 @@ function withoutPluginHarnessPrivateState(
     inputAttachmentMedia: _inputAttachmentMedia,
     supportsTurnScopedToolRestrictions: _supportsTurnScopedToolRestrictions,
     prepareContinuationRetryCount: _prepareContinuationRetryCount,
+    typedInChatWindow: _typedInChatWindow,
     __openclawSourceReplyDeliveryRuntime: _sourceReplyDeliveryRuntime,
     ...pluginParams
   } = params;
@@ -910,6 +912,7 @@ async function withoutInternalHarnessAuthority(
   setToolPolicyScope: (
     scope: "conversation" | "turn" | undefined,
     sessionEventSteerEligible?: boolean,
+    childToolPolicyScope?: "conversation" | "restricted-conversation",
   ) => void;
   runWithHostScope: <T>(run: () => Promise<T>) => Promise<T>;
 }> {

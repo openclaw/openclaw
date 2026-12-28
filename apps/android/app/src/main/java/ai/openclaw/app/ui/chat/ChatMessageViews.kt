@@ -634,12 +634,12 @@ internal fun ChatManagedImage(
   loadImage: suspend (String) -> GatewayLoadedImage?,
 ) {
   var image by remember(artifactId) { mutableStateOf<ImageBitmap?>(null) }
-  var pixelWidth by rememberSaveable(artifactId) { mutableIntStateOf(0) }
-  var pixelHeight by rememberSaveable(artifactId) { mutableIntStateOf(0) }
   var failed by remember(artifactId) { mutableStateOf(false) }
   var retryGeneration by rememberSaveable(artifactId) { mutableStateOf(0) }
   val decodeDispatcher = LocalChatImageDecodeDispatcher.current
   val reloadPath = if (isInboundMediaSource(artifactId)) inboundMediaBasePath else null
+  var imageWidth by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
+  var imageHeight by rememberSaveable(artifactId, reloadPath) { mutableIntStateOf(0) }
 
   LaunchedEffect(artifactId, resolverReady, retryGeneration, decodeDispatcher, reloadPath) {
     if (!resolverReady) {
@@ -656,9 +656,9 @@ internal fun ChatManagedImage(
       loaded?.let { value ->
         withContext(decodeDispatcher) { decodeImageBytes(value.bytes)?.asImageBitmap() }
       }
-    image?.let { decoded ->
-      pixelWidth = decoded.width
-      pixelHeight = decoded.height
+    image?.let {
+      imageWidth = it.width
+      imageHeight = it.height
     }
     failed = image == null
   }
@@ -682,9 +682,9 @@ internal fun ChatManagedImage(
 
     else -> {
       val loading = nativeString("Loading image…")
-      if (pixelWidth > 0 && pixelHeight > 0) {
+      if (imageWidth > 0 && imageHeight > 0) {
         // Even a 48 dp portrait or panorama can fit the indicator at large font scales.
-        Box(Modifier.chatImageSize(pixelWidth, pixelHeight, compact), contentAlignment = Alignment.Center) {
+        Box(Modifier.chatImagePreviewSize(imageWidth, imageHeight, compact), contentAlignment = Alignment.Center) {
           CircularProgressIndicator(
             modifier = Modifier.size(20.dp).semantics { contentDescription = loading },
             color = ClawTheme.colors.primary,
@@ -703,24 +703,6 @@ private fun ChatImageStatus(text: String) {
   Text(text, modifier = Modifier.padding(12.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
 }
 
-private fun Modifier.chatImageSize(
-  pixelWidth: Int,
-  pixelHeight: Int,
-  compact: Boolean,
-): Modifier =
-  this
-    .widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
-    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
-    .layout { measurable, constraints ->
-      // aspectRatio can discard bounds when an extreme ratio rounds one edge
-      // to zero. Fit explicitly and keep the preview target operable.
-      val scale = minOf(constraints.maxWidth.toFloat() / pixelWidth, constraints.maxHeight.toFloat() / pixelHeight)
-      val width = (pixelWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
-      val height = (pixelHeight * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
-      val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
-      layout(width, height) { placeable.placeRelative(0, 0) }
-    }
-
 @Composable
 private fun ChatImagePreview(
   image: ImageBitmap,
@@ -736,7 +718,7 @@ private fun ChatImagePreview(
     color = ClawTheme.colors.surfaceRaised,
     modifier =
       Modifier
-        .chatImageSize(image.width, image.height, compact)
+        .chatImagePreviewSize(image.width, image.height, compact)
         .clickable(role = Role.Button, onClickLabel = nativeString("Open image preview")) { previewVisible = true },
   ) {
     Box {
@@ -752,6 +734,21 @@ private fun ChatImagePreview(
     ChatImageViewer(image = image, onDismiss = { previewVisible = false })
   }
 }
+
+private fun Modifier.chatImagePreviewSize(
+  imageWidth: Int,
+  imageHeight: Int,
+  compact: Boolean,
+): Modifier =
+  widthIn(min = 48.dp, max = if (compact) 136.dp else 360.dp)
+    .heightIn(min = 48.dp, max = if (compact) 144.dp else 320.dp)
+    .layout { measurable, constraints ->
+      val scale = minOf(constraints.maxWidth.toFloat() / imageWidth, constraints.maxHeight.toFloat() / imageHeight)
+      val width = (imageWidth * scale).roundToInt().coerceIn(constraints.minWidth, constraints.maxWidth)
+      val height = (imageHeight * scale).roundToInt().coerceIn(constraints.minHeight, constraints.maxHeight)
+      val placeable = measurable.measure(constraints.copy(minWidth = width, maxWidth = width, minHeight = height, maxHeight = height))
+      layout(width, height) { placeable.placeRelative(0, 0) }
+    }
 
 /** Shared code block renderer used by chat Markdown. */
 @Composable

@@ -73,8 +73,8 @@ On these hosts, a service without `pty: true` also survives Gateway restarts (se
 - macOS in a logged-in desktop session
 
 Such a service accepts no input; use `pty: true` if it needs input. Its output is saved under `$OPENCLAW_STATE_DIR/processes/`. A managed
-GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and when the
-[secret-egress proxy](/gateway/secrets#secret-egress-proxy) is on, it is an ordinary background process.
+GitHub token is not refreshed while it runs. Everywhere else, including sandboxes, nodes, workers, Windows, incognito sessions, and services that use the
+[secret-egress proxy](/gateway/secrets#secret-egress-proxy), it is an ordinary background process.
 
 On Linux, processes of the same user can read the service's environment with `systemctl --user show`.
 </ParamField>
@@ -113,6 +113,10 @@ Device name or ID. For a [saved SSH machine](/nodes/node-exec#ssh-machines), use
 Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the session.
 </ParamField>
 
+<ParamField path="secretProxy" type="boolean" default="true">
+Set to `false` to [run without the secret egress proxy](/gateway/secrets/secret-store-and-egress#run-a-command-without-the-proxy).
+</ParamField>
+
 ## Behavior
 
 ### Host selection
@@ -145,8 +149,6 @@ Run outside the sandbox when [elevated mode](/tools/elevated) is enabled for the
 On a macOS or Linux Gateway and in its Docker and Podman sandboxes, OpenClaw adds a Git wrapper to the agent's `PATH`. It avoids slow downloads in
 partial clones and makes heavy commands in a shared clone take turns. It is not a security boundary. For a second checkout, use `git worktree add`.
 
-What you may notice:
-
 - **A commit seems to be missing.** `git cat-file -e/-t`, `git rev-parse --verify`, and `git merge-base --is-ancestor` check only local
   objects. Run `git fetch origin <sha> --negotiation-tip=origin/main`, then check with `git rev-parse --verify <sha>^{commit}`.
 - **A history command stops because files are missing.** Put `--` before paths and use a narrower path. You can also set `--since`, or a
@@ -169,20 +171,20 @@ What you may notice:
 
 ### Commands exec rejects
 
-In every mode, including `full`, `exec` rejects commands that it cannot check:
+Every mode, including `full`, rejects commands that `exec` cannot check:
 
 - **Control characters:** carriage returns, vertical tabs, or form feeds outside quotes. Convert CRLF to LF, or use `printf '\r'`. Windows
   accepts CRLF.
 - **Size:** more than 131,072 characters, or more than two shell wrappers such as `bash -c` inside each other. Use a script file.
-- **All commands**, if the command parser cannot load. Restart OpenClaw. If that does not help, reinstall or update it.
+- **All commands**, if the command parser cannot load. Restart OpenClaw. If that fails, reinstall or update it.
 
 ### Long-running work and output
 
-- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, the duration, and the last 2,000
-  characters of output. If there is more, the message includes `Full output: <path>`.
+- Start long-running work once. When a background command ends, the agent gets a new turn with the exit code, duration, and last 2,000
+  characters of output, plus `Full output: <path>` if there is more. That turn waits up to 10 minutes if all Claude CLI sessions are busy.
 - Output files in the Gateway host's temporary directory are limited to 64 MiB. They are deleted with the conversation, or after
-  [30 days without activity](/tools#large-tool-results) in it. Files of running commands stay. Sandboxes and nodes have no output file.
-- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect the result with `process poll`. To skip only
+  [30 days without activity](/tools#large-tool-results). Files of running commands stay. Sandboxes and nodes have no output file.
+- To turn these turns off, set `tools.exec.notifyOnExit=false`. The agent must then collect results with `process poll`. To skip only
   successful commands without output, set `tools.exec.notifyOnExitEmptySuccess=false`.
 - Hidden sub-agents and isolated cron runs must call `sessions_yield` to wait for a background command. Cron jobs with delivery `none` do not
   report the end of a command.
@@ -192,7 +194,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 
 | Key                                   | Type                                               | Default                  | Description                                                                                                                  |
 | ------------------------------------- | -------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it. See [Parameters](#parameters).                                      |
+| `tools.exec.timeoutSeconds`           | number                                             | `1800`                   | Default per-command timeout in seconds. `0` disables it.                                                                     |
 | `tools.exec.host`                     | string                                             | `auto`                   | `auto`, `sandbox`, `gateway`, or `node`. `auto` resolves to `sandbox` when a sandbox runtime is active, otherwise `gateway`. |
 | `tools.exec.mode`                     | string                                             | host-derived             | Saved execution mode. See [Modes](#modes).                                                                                   |
 | `tools.exec.reviewer.model`           | string                                             | configured agent primary | Provider/model for `mode=auto` review.                                                                                       |
@@ -200,6 +202,7 @@ In every mode, including `full`, `exec` rejects commands that it cannot check:
 | `tools.exec.reviewer.thinking`        | `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | provider default         | Reviewer reasoning effort. Not inherited from the main agent.                                                                |
 | `tools.exec.reviewer.fastMode`        | boolean                                            | provider default         | Request Fast (priority) processing on supported OpenAI Responses and ChatGPT/OAuth routes. May cost more.                    |
 | `tools.exec.node`                     | string                                             | unset                    | Device for `host=node`, by name or ID. Use the full ID for an SSH machine. Needed when several devices qualify.              |
+| `tools.exec.allowMachines`            | string[]                                           | unset (none)             | [SSH machines](#saved-ssh-machines) agents can use.                                                                          |
 | `tools.exec.notifyOnExit`             | boolean                                            | `true`                   | Give the agent a new turn when a background command ends.                                                                    |
 | `tools.exec.notifyOnExitEmptySuccess` | boolean                                            | `true`                   | Do this also for successful commands without output.                                                                         |
 | `tools.exec.approvalRunningNoticeMs`  | number                                             | `10000`                  | Emit one "running" notice when an approval-gated exec runs longer than this. `0` disables it.                                |
@@ -299,11 +302,11 @@ openclaw config set 'agents.entries.main.tools.exec.node' "node-id-or-name"
 
 Everyone on the same Gateway shares the [saved SSH machines](/nodes/node-exec#ssh-machines). Anyone who can use an agent can ask it to run commands on that agent's allowed machines, as the SSH account saved for the machine. Access limits apply per agent, not per person.
 
-To restrict an agent, open **Settings → Agents**, choose the agent, then open **Tools → SSH machines**. **All saved machines** includes future additions. With **Selected only**, choose the allowed machines; leave them all off to allow none.
+Agents need permission first: set `allowMachines` to machine names, or `["*"]` for all, under `tools.exec` or one agent's `tools.exec`. See [SSH access](/nodes/node-exec#allow-agents-to-use-ssh-machines).
 
 Ask the agent to list available nodes, then choose a machine. For example, `{"node":"ssh:Lab","command":"hostname"}` runs one command on Lab. In the Control UI, admins can [add an SSH machine to a request](/nodes/node-exec#ssh-machines) with `/devices`. SSH runs foreground commands only, without `env` overrides or `pty`.
 
-Your exec approval settings apply. In `full` mode, ordinary SSH commands run without a prompt. In `ask` and `auto` modes, a person must approve each SSH command, even if it is on the allowlist.
+By default, `full` mode runs SSH commands without a prompt. In `ask` and `auto`, a person must approve each one, even if allowlisted. `deny` and `allowlist` block them. Gateway approval settings can change this; see [SSH approval](/nodes/node-exec#command-approval-on-ssh-machines).
 
 If a command times out, check the remote machine before retrying. The command may still be running.
 

@@ -73,10 +73,9 @@ graphql_push_to_fork() {
   fi
 
   local additions="[]"
-  local deletions="[]"
 
   local added_files
-  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD)
+  added_files=$(pr_git diff --no-renames --name-only --diff-filter=AM "$expected_oid" HEAD) || return 1
   if [ -n "$added_files" ]; then
     additions="["
     local first=true
@@ -85,43 +84,28 @@ graphql_push_to_fork() {
 
       local tree_entry
       tree_entry=$(pr_git ls-tree HEAD -- "$fpath")
-      if [ -z "$tree_entry" ]; then
+      if [ -z "$tree_entry" ] || [[ "$tree_entry" == *$'\n'* ]]; then
         echo "GraphQL push could not resolve path in HEAD tree: $fpath" >&2
         return 1
       fi
 
-      local file_mode
-      file_mode=$(printf '%s\n' "$tree_entry" | awk '{print $1}')
-      local file_type
-      file_type=$(printf '%s\n' "$tree_entry" | awk '{print $2}')
-      local file_oid
-      file_oid=$(printf '%s\n' "$tree_entry" | awk '{print $3}')
+      local file_mode file_type file_oid
+      IFS=$' \t' read -r file_mode file_type file_oid _ <<< "$tree_entry" || return 1
 
       if [ "$file_type" != "blob" ] || [ "$file_mode" = "160000" ]; then
         echo "GraphQL push only supports blob files; refusing $fpath (mode=$file_mode type=$file_type)" >&2
         return 1
       fi
 
-      local b64
-      b64=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n')
       if [ "$first" = true ]; then first=false; else additions+=","; fi
-      additions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .),\"contents\":$(printf '%s' "$b64" | jq -Rs .)}"
+      additions+=$(pr_git cat-file -p "$file_oid" | base64 | tr -d '\n' |
+        jq -Rsc --arg path "$fpath" '{path: $path, contents: .}') || return 1
     done <<< "$added_files"
     additions+="]"
   fi
 
   local deleted_files
-  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD)
-  if [ -n "$deleted_files" ]; then
-    deletions="["
-    local first=true
-    while IFS= read -r fpath; do
-      [ -n "$fpath" ] || continue
-      if [ "$first" = true ]; then first=false; else deletions+=","; fi
-      deletions+="{\"path\":$(printf '%s' "$fpath" | jq -Rs .)}"
-    done <<< "$deleted_files"
-    deletions+="]"
-  fi
+  deleted_files=$(pr_git diff --no-renames --name-only --diff-filter=D "$expected_oid" HEAD) || return 1
 
   local commit_headline
   commit_headline=$(pr_git log -1 --format=%s HEAD)
@@ -138,41 +122,34 @@ mutation($input: CreateCommitOnBranchInput!) {
 GRAPHQL
 )
 
-  local additions_file deletions_file
-  additions_file=$(mktemp)
-  deletions_file=$(mktemp)
-  printf '%s\n' "$additions" >"$additions_file"
-  printf '%s\n' "$deletions" >"$deletions_file"
+  local additions_file
+  additions_file=$(mktemp) || return 1
+  printf '%s\n' "$additions" >"$additions_file" || { rm -f "$additions_file"; return 1; }
 
-  local variables
-  variables=$(jq -n \
+  local payload_file
+  payload_file=$(mktemp) || { rm -f "$additions_file"; return 1; }
+  if ! jq -Rn \
+    --arg query "$query" \
     --arg nwo "$repo_nwo" \
     --arg branch "$branch" \
     --arg oid "$expected_oid" \
     --arg headline "$commit_headline" \
     --arg body "$commit_body" \
     --slurpfile additions "$additions_file" \
-    --slurpfile deletions "$deletions_file" \
-    '{input: {
+    '{query: $query, variables: {input: {
       branch: { repositoryNameWithOwner: $nwo, branchName: $branch },
       message: { headline: $headline, body: $body },
-      fileChanges: { additions: $additions[0], deletions: $deletions[0] },
+      fileChanges: {
+        additions: $additions[0],
+        deletions: [inputs | select(length > 0) | {path: .}]
+      },
       expectedHeadOid: $oid
-    }}')
-  rm -f "$additions_file" "$deletions_file"
+    }}}' <<< "$deleted_files" > "$payload_file"; then
+    rm -f "$additions_file" "$payload_file"
+    return 1
+  fi
+  rm -f "$additions_file"
 
-  local variables_file
-  variables_file=$(mktemp)
-  printf '%s\n' "$variables" >"$variables_file"
-
-  local payload
-  payload=$(jq -n --arg query "$query" --slurpfile variables "$variables_file" \
-    '{query: $query, variables: $variables[0]}')
-  rm -f "$variables_file"
-
-  local payload_file
-  payload_file=$(mktemp) || return 1
-  printf '%s\n' "$payload" > "$payload_file"
   if ! revalidate_pr_publication "$pr" "$observation" "$branch" "$expected_oid" "$prepared_head"; then
     rm -f "$payload_file"
     return 1

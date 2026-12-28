@@ -319,6 +319,7 @@ it("pins candidate, tooling and qualification inputs through the SHA-pinned help
     targetRef: "",
     trustedWorkflowRef: "main",
     keepBranch: false,
+    failOnBlocked: true,
     dryRun: false,
   });
   const { validation_purpose, ...wireInputs } = args.inputs;

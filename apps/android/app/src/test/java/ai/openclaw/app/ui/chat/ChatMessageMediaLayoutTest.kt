@@ -12,8 +12,11 @@ import android.util.Base64
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -44,6 +47,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
@@ -129,6 +133,112 @@ class ChatMessageMediaLayoutTest {
       assertTrue("$label height remains bounded", image.bottom - image.top <= 320.dp)
       assertTrue("$label keeps an operable preview", image.right - image.left >= 48.dp && image.bottom - image.top >= 48.dp)
     }
+  }
+
+  @Test
+  fun returningImagesKeepCaptionsInPlaceWhileReloadingAtDifferentWidths() {
+    val width = mutableStateOf(328.dp)
+    val captions = listOf("Before images", "Between images", "After images")
+    val content = listOf(ChatMessageContent(text = captions[0]), image(1), ChatMessageContent(text = captions[1]), image(2), image(3), ChatMessageContent(text = captions[2]))
+    val bytes = mapOf("garden-1" to fixtureImage(480, 320), "garden-2" to fixtureImage(480, 320), "garden-3" to fixtureImage(320, 480))
+    val pending = bytes.mapValues { CompletableDeferred<Unit>() }
+    val requested = mutableListOf<String>()
+    var reload = false
+    composeRule.setContent {
+      ClawDesignTheme {
+        LazyColumn(Modifier.width(width.value).height(700.dp).testTag("transcript")) {
+          item(key = "images") {
+            Message(content, "assistant", bytes = { id ->
+              requested += id
+              if (reload) pending.getValue(id).await()
+              bytes.getValue(id)
+            })
+          }
+          items(30) { Spacer(Modifier.height(100.dp)) }
+        }
+      }
+    }
+
+    fun captionBounds() = captions.map { composeRule.onNodeWithText(it, useUnmergedTree = true).getUnclippedBoundsInRoot() }
+
+    awaitImages(3)
+    val wide = captionBounds()
+    composeRule.runOnIdle { width.value = 220.dp }
+    val narrow = captionBounds()
+    assertTrue("The compact gallery wraps in a narrow viewport", bounds("Garden 3").top >= bounds("Garden 2").bottom)
+
+    composeRule.onNodeWithTag("transcript").performScrollToIndex(25)
+    composeRule.onNodeWithContentDescription("Garden 1", useUnmergedTree = true).assertDoesNotExist()
+    composeRule.runOnIdle {
+      reload = true
+      width.value = 328.dp
+    }
+    composeRule.onNodeWithTag("transcript").performScrollToIndex(0)
+    composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true).assertCountEquals(3)
+    assertEquals("Returning placeholders retain the loaded layout", wide, captionBounds())
+
+    composeRule.runOnIdle { width.value = 220.dp }
+    assertEquals("Pending images fit the current viewport", narrow, captionBounds())
+    pending.getValue("garden-1").complete(Unit)
+    awaitImages(1)
+    assertEquals("One completed image does not move the captions", narrow, captionBounds())
+    pending.getValue("garden-2").complete(Unit)
+    awaitImages(2)
+    assertEquals("The compact gallery stays put while its portrait loads", narrow, captionBounds())
+    pending.getValue("garden-3").complete(Unit)
+    awaitImages(3)
+    assertEquals(narrow, captionBounds())
+    assertEquals(bytes.keys.toList() + bytes.keys.toList(), requested)
+  }
+
+  @Test
+  fun aNarrowGalleryKeepsTheAccessibleIndicatorInsideThePreview() {
+    val bytes = fixtureImage(480, 320)
+    val strip = fixtureImage(1, 1600)
+    val requests = mutableListOf<String>()
+    val caption = "Use the plan above for the front garden."
+    val images = listOf(image(1), image(2))
+    composeRule.setContent {
+      ClawDesignTheme {
+        LazyColumn(
+          Modifier
+            .fillMaxSize()
+            .background(ClawTheme.colors.canvas)
+            .testTag("transcript")
+            .padding(16.dp),
+        ) {
+          item(key = "plan") {
+            Message(images + ChatMessageContent(text = caption), "assistant") { id ->
+              requests += id
+              if (id == "garden-1") strip else bytes
+            }
+          }
+          items(48) { index ->
+            Message(listOf(ChatMessageContent(text = "Garden notes for plot ${index + 1}")), "assistant") { bytes }
+          }
+        }
+      }
+    }
+
+    fun captionTop() = composeRule.onNodeWithText(caption, useUnmergedTree = true).getUnclippedBoundsInRoot().top
+    awaitImages(images.size)
+    val loaded = captionTop()
+    val preview = bounds("Garden 1")
+    val list = composeRule.onNodeWithTag("transcript")
+    list.performScrollToIndex(36)
+    composeRule.onAllNodesWithContentDescription("Garden 1", useUnmergedTree = true).assertCountEquals(0)
+    list.performScrollToIndex(0)
+    val indicators = composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true)
+    indicators.assertCountEquals(images.size)
+    val indicator = indicators[0].assertIsDisplayed().getUnclippedBoundsInRoot()
+    assertTrue(indicator.left >= preview.left && indicator.right <= preview.right)
+    assertTrue(indicator.top >= preview.top && indicator.bottom <= preview.bottom)
+    val loading = captionTop()
+    awaitImages(images.size)
+    assertEquals(images.size * 2, requests.size)
+    assertEquals(2, requests.count { it == "garden-1" })
+    assertEquals(loaded, captionTop())
+    assertEquals(loaded, loading)
   }
 
   @Test
@@ -312,68 +422,6 @@ class ChatMessageMediaLayoutTest {
     capture("assistant-gallery-next-page")
   }
 
-  @Test
-  fun returningToASeenImageKeepsTheFollowingTextInPlaceDuringReload() {
-    checkReload(narrow = false)
-  }
-
-  @Test
-  fun aNarrowGalleryKeepsTheAccessibleIndicatorInsideThePreview() {
-    checkReload(narrow = true)
-  }
-
-  private fun checkReload(narrow: Boolean) {
-    val bytes = fixtureImage(480, 320)
-    val strip = fixtureImage(1, 1600)
-    val requests = mutableListOf<String>()
-    val caption = "Use the plan above for the front garden."
-    val images = if (narrow) listOf(image(1), image(2)) else listOf(image(1))
-    val label = if (narrow) "garden-narrow" else "garden"
-    composeRule.setContent {
-      ClawDesignTheme {
-        LazyColumn(
-          Modifier
-            .fillMaxSize()
-            .background(ClawTheme.colors.canvas)
-            .testTag("transcript")
-            .padding(16.dp),
-        ) {
-          item(key = "plan") {
-            Message(images + ChatMessageContent(text = caption), "assistant") { id ->
-              requests += id
-              if (narrow && id == "garden-1") strip else bytes
-            }
-          }
-          items(48) { index ->
-            Message(listOf(ChatMessageContent(text = "Garden notes for plot ${index + 1}")), "assistant") { bytes }
-          }
-        }
-      }
-    }
-
-    fun captionTop() = composeRule.onNodeWithText(caption, useUnmergedTree = true).getUnclippedBoundsInRoot().top
-    awaitImages(images.size)
-    val loaded = captionTop()
-    val preview = bounds("Garden 1")
-    capture("$label-loaded")
-    val list = composeRule.onNodeWithTag("transcript")
-    list.performScrollToIndex(36)
-    composeRule.onAllNodesWithContentDescription("Garden 1", useUnmergedTree = true).assertCountEquals(0)
-    list.performScrollToIndex(0)
-    val indicators = composeRule.onAllNodesWithContentDescription("Loading image…", useUnmergedTree = true)
-    indicators.assertCountEquals(images.size)
-    val indicator = indicators[0].assertIsDisplayed().getUnclippedBoundsInRoot()
-    assertTrue(indicator.left >= preview.left && indicator.right <= preview.right)
-    assertTrue(indicator.top >= preview.top && indicator.bottom <= preview.bottom)
-    val loading = captionTop()
-    capture("$label-reloading")
-    awaitImages(images.size)
-    assertEquals(images.size * 2, requests.size)
-    assertEquals(2, requests.count { it == "garden-1" })
-    assertEquals(loaded, captionTop())
-    assertEquals(loaded, loading)
-  }
-
   private fun show(
     content: List<ChatMessageContent>,
     role: String = "user",
@@ -404,7 +452,7 @@ class ChatMessageMediaLayoutTest {
   private fun Message(
     content: List<ChatMessageContent>,
     role: String,
-    bytes: (String) -> ByteArray,
+    bytes: suspend (String) -> ByteArray,
   ) {
     CompositionLocalProvider(LocalChatImageDecodeDispatcher provides imageDecodeDispatcher) {
       ChatBubble(
