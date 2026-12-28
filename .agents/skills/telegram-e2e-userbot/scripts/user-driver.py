@@ -37,9 +37,10 @@ STATE_DIR = Path(
 ).expanduser()
 CONFIG_PATH = STATE_DIR / "config.local.json"
 BOT_CREDENTIALS_PATH = STATE_ROOT / "credentials.local.json"
+TDLIB_CACHE_SUBDIR = Path(".cache/openclaw/telegram-e2e-userbot/tdlib")
 TDLIB_CACHE_ROOT = Path(
     os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR")
-    or (Path.home() / ".cache/openclaw/telegram-e2e-userbot/tdlib")
+    or (Path.home() / TDLIB_CACHE_SUBDIR)
 ).expanduser()
 
 # Propagated across the subprocess boundary so the doctor can distinguish a
@@ -256,9 +257,9 @@ def ensure_prebuilt_tdjson(*, download=True, read_only_cache=None):
 
 
 def find_tdjson(config):
-    # A host cache hit outranks the saved config. An explicit override owns
-    # selection even when its file is missing.
     host_cache = os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR")
+    if not host_cache and (host_home := os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_HOME")):
+        host_cache = Path(host_home) / TDLIB_CACHE_SUBDIR
     if host_cache and not os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_PATH"):
         try:
             cached = ensure_prebuilt_tdjson(read_only_cache=Path(host_cache).expanduser())

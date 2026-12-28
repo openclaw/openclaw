@@ -133,7 +133,7 @@ process.stdout.write(JSON.stringify(createTelegramRuntimeEnvironment(${JSON.stri
 });
 
 test(
-  "runtime discovery passes cache selection to the real driver",
+  "the launcher passes the host cache without starting the selected Python",
   { skip: process.platform === "win32" },
   (context) => {
     const root = useAutoCleanupTempDirTracker((cleanup) => context.after(cleanup)).make(

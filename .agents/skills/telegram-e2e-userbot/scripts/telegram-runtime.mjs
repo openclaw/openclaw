@@ -108,12 +108,14 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
   } else {
     // The driver's HOME is private. Preserve the host cache as a read-only source
     // and let the interpreter that loads TDLib select its own architecture.
-    const cache =
-      hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR ||
-      "~/.cache/openclaw/telegram-e2e-userbot/tdlib";
-    const home = hostEnv.HOME ?? os.userInfo().homedir;
-    env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR =
-      cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/";
+    const cache = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR;
+    const home = (hostEnv.HOME ?? os.userInfo().homedir) || "/";
+    if (cache) {
+      env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR =
+        cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/";
+    } else {
+      env.TELEGRAM_USER_DRIVER_TDLIB_READ_HOME = home;
+    }
   }
   return env;
 }
