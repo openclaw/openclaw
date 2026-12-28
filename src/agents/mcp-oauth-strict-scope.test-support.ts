@@ -33,6 +33,7 @@ export async function startScopedMcpServer() {
     writeStatus: number;
     writeChallenge: string;
     duringCall?: () => void;
+    beforeSetup?: (step: "discovery" | "registration") => Promise<void>;
     keepsRefusalsOpen?: boolean;
     readFailure?: "error result" | "rejection";
   } = {
@@ -54,6 +55,7 @@ export async function startScopedMcpServer() {
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
     if (path.startsWith("/.well-known/oauth-protected-resource")) {
+      await control.beforeSetup?.("discovery");
       return respondJson(response, {
         resource: `${origin}/mcp`,
         authorization_servers: [origin],
@@ -76,6 +78,7 @@ export async function startScopedMcpServer() {
     if (path === "/register") {
       const metadata = JSON.parse(await readRequestText(request)) as Record<string, unknown>;
       registrations.push(metadata);
+      await control.beforeSetup?.("registration");
       return respondJson(response, { ...metadata, client_id: "fixture-client" }, 201);
     }
     if (path === "/token") {

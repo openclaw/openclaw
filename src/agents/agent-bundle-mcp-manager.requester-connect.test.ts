@@ -209,7 +209,6 @@ describe("requester MCP connect runtime", () => {
     { scenario: "keeps error outside direct chats", chatType: "group" },
     { scenario: "keeps error on abort in call", abortDuring: "call" },
     { scenario: "keeps error on abort in lookup", abortDuring: "lookup" },
-    { scenario: "keeps error on abort in sign-in", abortDuring: "link" },
     { scenario: "keeps error if lookup fails", failing: "lookup" },
     { scenario: "keeps error if sign-in fails", failing: "link" },
     { scenario: "keeps the tool's own error result", outcome: "error result" },
@@ -299,7 +298,7 @@ describe("requester MCP connect runtime", () => {
         });
         expect(result.details).not.toHaveProperty("mcpConnect");
       }
-      const startsLink = offersSignIn || abortDuring === "link" || failing === "link";
+      const startsLink = offersSignIn || failing === "link";
       expect(startOperatorLink).toHaveBeenCalledTimes(startsLink ? 1 : 0);
       if (outcome !== "authorization loss") {
         expect(oauthStatus).not.toHaveBeenCalled();

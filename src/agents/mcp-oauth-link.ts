@@ -4,6 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
+import type { McpOAuthLoginLifecycle } from "./mcp-oauth-provider.js";
 import { requestsMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
@@ -58,17 +59,18 @@ function resolveConnection(params: ConnectionParams, resolved?: SharedConnection
 }
 
 export async function startOperatorMcpOAuthLink(
-  params: ConnectionParams & { assertCurrent?: () => void },
+  params: ConnectionParams & { assertCurrent?: () => void; login?: McpOAuthLoginLifecycle },
   connection?: SharedConnection,
 ): Promise<McpOAuthLinkStart> {
+  const assertCurrent = params.login?.assertCurrent ?? params.assertCurrent;
   const { identity, config } = resolveConnection(params, connection);
   const redirectUrl = resolveMcpOAuthLinkRedirectUrl(params.cfg);
   try {
-    params.assertCurrent?.();
+    assertCurrent?.();
     const stored = await readMcpOAuthStore(identity.storeKey);
     const requested = URL.parse(stored.lastAuthorizationUrl ?? "")?.searchParams;
     const state = requested?.get("state");
-    params.assertCurrent?.();
+    assertCurrent?.();
     const pending =
       state &&
       stored.redirectUrl === redirectUrl &&
@@ -78,12 +80,12 @@ export async function startOperatorMcpOAuthLink(
         requested?.get("scope") ?? undefined,
       ) &&
       (await readMcpOAuthPendingAuthorization(state)) === identity.storeKey;
-    params.assertCurrent?.();
+    assertCurrent?.();
     const result =
       pending && stored.lastAuthorizationUrl
         ? { status: "redirect" as const, authorizationUrl: stored.lastAuthorizationUrl }
-        : await startMcpOAuthAuthorization(identity, config, { redirectUrl });
-    params.assertCurrent?.();
+        : await startMcpOAuthAuthorization(identity, config, { redirectUrl, login: params.login });
+    assertCurrent?.();
     return result.status === "authorized"
       ? { status: "authorized", serverName: params.serverName }
       : {

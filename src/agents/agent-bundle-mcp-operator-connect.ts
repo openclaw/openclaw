@@ -15,6 +15,7 @@ import type { RequesterMcpConnect, SessionMcpRuntime } from "./agent-bundle-mcp-
 import { setMcpCodeModeGuestResultFromAgentResult } from "./mcp-content.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import type { McpOAuthLoginLifecycle } from "./mcp-oauth-provider.js";
 import { readMcpOAuthCredentialsStatuses } from "./mcp-oauth.js";
 import { withMcpSignInCards } from "./mcp-sign-in-elicitation.js";
 import type { AnyAgentTool } from "./tools/common.js";
@@ -32,6 +33,17 @@ function canOfferOperatorMcpSignIn(
   context: OperatorMcpConnectContext | undefined,
 ): context is OperatorMcpConnectContext {
   return context?.senderIsOwner === true && context.chatType === "direct";
+}
+
+function createRecoveryLogin(signal: AbortSignal): McpOAuthLoginLifecycle {
+  const assertCurrent = () => signal.throwIfAborted();
+  return {
+    signal,
+    assertCurrent,
+    onAuthorizationPublished: assertCurrent,
+    beforeTokensSaved: assertCurrent,
+    onTokensSaved: assertCurrent,
+  };
 }
 
 async function createOperatorMcpConnect(
@@ -116,6 +128,7 @@ async function createOperatorMcpConnect(
                 cfg: context.cfg,
                 metadata: context.metadata,
                 serverName,
+                ...(requiredState && signal ? { login: createRecoveryLogin(signal) } : {}),
               }),
             );
           }

@@ -1,4 +1,6 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import * as logger from "../logger.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseAsync,
   closeOpenClawStateDatabaseForTest,
@@ -25,7 +27,11 @@ import {
 } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
-import { readMcpOAuthStoreReadOnly, type McpOAuthStore } from "./mcp-oauth-store.js";
+import {
+  readMcpOAuthPendingAuthorization,
+  readMcpOAuthStoreReadOnly,
+  type McpOAuthStore,
+} from "./mcp-oauth-store.js";
 import {
   scopedMcpServerConfig,
   startScopedMcpServer,
@@ -147,12 +153,12 @@ function openSession(oauth: ScopedMcpOAuthConfig, serverCatalogs?: ServerMcpCata
         runtime,
         operatorConnect: { cfg, senderIsOwner: true, chatType: "direct" },
       });
-      return (name: string) => {
+      return (name: string, signal?: AbortSignal) => {
         const tool = tools.find((candidate) => candidate.name === `docs__${name}`);
         if (!tool) {
           throw new Error(`Expected the docs tool ${name}`);
         }
-        return tool.execute("owner-call", {});
+        return tool.execute("owner-call", {}, signal);
       };
     },
     [Symbol.asyncDispose]: () => runtime.dispose(),
@@ -977,6 +983,69 @@ it.each<{
     expect(fixture.registrations).toEqual([]);
   },
 );
+
+it.each(
+  [READ_ONLY, { scope: "docs.read" }].flatMap((oauth) =>
+    (["discovery", "registration"] as const).map((step) => ({ step, oauth })),
+  ),
+)("publishes no sign-in when a call is cancelled during $step with $oauth", async (entry) => {
+  const { step, oauth } = entry;
+  const identity = operator();
+  seedGrant("docs.read");
+  await using session = openSession(oauth);
+  const call = await session.ownerChat();
+  loseSignIn();
+  let earlier: string | null = null;
+  if (step === "registration") {
+    seedMcpOAuthStoreForTest(identity.storeKey, {
+      ...(await readStore()),
+      clientInformation: undefined,
+    });
+    const started = await startMcpOAuthAuthorization(identity, configFor(oauth), {
+      redirectUrl: "http://127.0.0.1:18789/earlier/callback",
+    });
+    earlier = new URL(
+      started.status === "redirect" ? started.authorizationUrl : "",
+    ).searchParams.get("state");
+  }
+  const before = await readStore();
+  const reached = createDeferredCore();
+  const release = createDeferredCore();
+  fixture.control.beforeSetup = async (current) => {
+    if (current === step) {
+      reached.resolve();
+      await release.promise;
+    }
+  };
+  const controller = new AbortController();
+  const warnings = vi.spyOn(logger, "logWarn").mockImplementation(() => {});
+  try {
+    const cancelled = call("read_page", controller.signal);
+    await Promise.race([reached.promise, cancelled]);
+    controller.abort();
+    await expect(cancelled).rejects.toThrow("requires additional OAuth authorization");
+    expect(warnings).not.toHaveBeenCalled();
+  } finally {
+    warnings.mockRestore();
+    release.resolve();
+  }
+  expect(await readStore()).toEqual(before);
+  if (earlier !== null) {
+    expect(await readMcpOAuthPendingAuthorization(earlier)).toBe(identity.storeKey);
+  }
+
+  const result = await call("read_page");
+  expect(result).toEqual(signInResult("read_page").result);
+  fixture.authorize("docs.read");
+  const offered = new URL((await readStore()).lastAuthorizationUrl ?? "").searchParams.get("state");
+  await expect(
+    completeOperatorMcpOAuthLink({
+      ...linkParams(oauth),
+      callbackUrl: `${redirectUrl}?code=fixture-code&state=${offered}`,
+    }),
+  ).resolves.toBe("authorized");
+  expect(await accessToken(oauth)).toBe("fixture-access-1");
+});
 
 it("names the refused scope next to the sign-in when a new chat cannot connect", async () => {
   seedGrant("docs.read");
