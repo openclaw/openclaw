@@ -66,6 +66,17 @@ it("suggests values whose Greek sigma form differs from the query", () => {
   }
 });
 
+it("pauses suggestions after a completed term and resumes on the next term", () => {
+  const options = { agent: [], channel: [], provider: [], model: [], tool: [] };
+  const suggest = (query: string) =>
+    buildQuerySuggestions(query, extractQueryTerms(query), options);
+  // No active token to replace after the space: offering suggestions here let
+  // the phone sheet replace the completed `billing` term with the pick.
+  expect(suggest("billing ")).toEqual([]);
+  expect(suggest("billing h").map((entry) => entry.value)).toContain("has:errors");
+  expect(applySuggestionToQuery("billing h", "has:errors")).toBe("billing has:errors ");
+});
+
 it.each([
   ["Local Model", 'model:"Local Model"'],
   ['Atlas "Mini Pro"', 'model:"Atlas ""Mini Pro"""'],
