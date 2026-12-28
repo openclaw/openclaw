@@ -379,7 +379,7 @@ describe("resolveCommandsSystemPromptBundle", () => {
       for (const [file, name, description] of [
         [readyPath, "ready", "Selected ready helper"],
         [retainedPath, "retained", "Retained but unselected helper"],
-      ]) {
+      ] as const) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, `---\nname: ${name}\ndescription: ${description}\n---\n`);
       }

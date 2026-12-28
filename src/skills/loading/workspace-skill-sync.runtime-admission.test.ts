@@ -349,7 +349,7 @@ it.each(["node", "bun", "bundled"] as const)(
       kind === "bundled"
         ? "/workspace/skills/.openclaw-runtime/qualified/bin/node"
         : `/opt/prior runtime/bin/${family}`;
-    const admitted =
+    const admitted: runtimeAdmission.SandboxSkillRuntimeAdmission =
       kind === "bundled"
         ? {
             kind: "bundled" as const,
