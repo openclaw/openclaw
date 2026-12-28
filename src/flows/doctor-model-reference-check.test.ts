@@ -195,3 +195,23 @@ it("does not execute Gateway secret providers without Doctor's allow-exec opt-in
     expect.objectContaining({ severity: "info", fixHint: expect.stringContaining("--allow-exec") }),
   );
 });
+
+it("keeps the selected profile in the legacy model migration hint", async () => {
+  vi.spyOn(gateway, "callGateway").mockResolvedValue({ models: [] });
+  const cfg: OpenClawConfig = {
+    agents: { defaults: { model: "openai-codex/gpt-5.6-sol" } },
+  };
+  for (const [profile, command] of [
+    ["work", "openclaw --profile work doctor --fix"],
+    ["default", "openclaw --profile default doctor --fix"],
+    [undefined, "openclaw doctor --fix"],
+  ] as const) {
+    const findings = await detect(cfg, profile ? { OPENCLAW_PROFILE: profile } : {});
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        target: "openai-codex/gpt-5.6-sol",
+        fixHint: `Run \`${command}\` to migrate this model reference to "openai/gpt-5.6-sol".`,
+      }),
+    );
+  }
+});
