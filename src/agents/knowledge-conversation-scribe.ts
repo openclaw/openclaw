@@ -340,12 +340,15 @@ export class ConversationScribeWork {
       } else {
         return;
       }
-      window.hasMessages ||= data.messages.length > 0;
-      if (window.complete && !window.hasMessages) {
-        window.state = "empty";
-      }
       for (const message of data.messages) {
         const row = asOptionalRecord(message);
+        if (
+          row?.role === "assistant" &&
+          asOptionalRecord(row.__openclaw)?.idempotencyKey === "catalog-preservation:notice"
+        ) {
+          continue;
+        }
+        window.hasMessages = true;
         const stamp = row?.timestamp;
         if (typeof stamp === "number" && Number.isSafeInteger(stamp)) {
           window.through = Math.max(stamp, window.through ?? 0);
@@ -364,6 +367,9 @@ export class ConversationScribeWork {
             }
           }
         }
+      }
+      if (window.complete && !window.hasMessages) {
+        window.state = "empty";
       }
     } else if (
       name === "knowledge_finish_conversation" &&

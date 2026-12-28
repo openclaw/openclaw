@@ -118,7 +118,8 @@ owner's time zone).
    old copies, reuse exactly the same body and userExcerpt on every correction;
    compatible copies then point to one shared current fact. The quotation remains
    its evidence. Do not repeat these corrected facts in the new lessons. The history
-   selector uses the listed source and last processed message timestamp.
+   selector uses the listed source and greatest timestamp among the source
+   conversation messages. Exclude the system import notice from that timestamp.
    Keep the quote within 500 characters. Do not use assistant statements,
    a short "yes" that depends on a proposal, or full-evidence/date-only
    replacements for this automatic workflow. Do not retire those claims.

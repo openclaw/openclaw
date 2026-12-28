@@ -2058,6 +2058,12 @@ async function historicalCorrectionFixture() {
 
 it("corrects every imported old copy before checkpointing the window", async () => {
   const f = await historicalCorrectionFixture();
+  f.messages.unshift({
+    role: "assistant",
+    timestamp: 1045,
+    content: "Imported transcript content is included as reference.",
+    __openclaw: { idempotencyKey: "catalog-preservation:notice" },
+  });
   const run = await f.open("imported-correction");
   await expect(run.call("knowledge_correct", f.correction())).rejects.toThrow(/complete read/);
   await run.read();
