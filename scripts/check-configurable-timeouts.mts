@@ -1275,10 +1275,47 @@ function fixedTimeouts(
   file: string,
   playwright?: PlaywrightTypes,
 ) {
+  const imports = new Map<ts.Node, { module: string; method?: string }>();
+  function addImport(binding: ts.Node, module: string, member?: string) {
+    imports.set(binding, { module, method: member === "default" ? undefined : member });
+  }
+  function collectRequire(entry: ts.VariableDeclaration) {
+    const init = entry.initializer && unwrapExpression(entry.initializer);
+    if (
+      !init ||
+      !ts.isCallExpression(init) ||
+      !ts.isIdentifier(init.expression) ||
+      init.expression.text !== "require" ||
+      init.arguments.length !== 1 ||
+      !ts.isStringLiteral(init.arguments[0]!) ||
+      checker.getSymbolAtLocation(init.expression)?.declarations?.length
+    ) {
+      return;
+    }
+    const module = init.arguments[0].text;
+    if (ts.isIdentifier(entry.name)) {
+      addImport(entry, module);
+    } else if (ts.isObjectBindingPattern(entry.name)) {
+      for (const binding of entry.name.elements) {
+        const key = binding.propertyName ?? binding.name;
+        if (
+          !binding.dotDotDotToken &&
+          !binding.initializer &&
+          binding.name &&
+          ts.isIdentifier(binding.name) &&
+          key &&
+          (ts.isIdentifier(key) || ts.isStringLiteral(key))
+        ) {
+          addImport(binding, module, key.text);
+        }
+      }
+    }
+  }
   const constants = new Map<string, ts.Expression>();
   function collectConstants(statement: ts.Node) {
     if (ts.isVariableStatement(statement) && statement.declarationList.flags & ts.NodeFlags.Const) {
       for (const entry of statement.declarationList.declarations) {
+        collectRequire(entry);
         if (ts.isIdentifier(entry.name) && entry.initializer) {
           constants.set(entry.name.text, entry.initializer);
         }
@@ -1374,6 +1411,7 @@ function fixedTimeouts(
     }
     return value;
   }
+  const reassigned = new Set<ts.Node>();
   const replacedResolverGroups = new Set<ts.Expression>();
   const writes = new Map<ts.Expression, Map<string, ts.BinaryExpression[]>>();
   const appliedWrites = new Map<ts.BinaryExpression, string>();
@@ -1563,68 +1601,59 @@ function fixedTimeouts(
       }
     }
   }
-  type ImportBinding = { binding: ts.Node; module: string; method?: string; typeOnly?: boolean };
-  const imports = new Map<string, ImportBinding>();
-  for (const [name, value] of constants) {
-    const init = unwrapExpression(value);
-    if (
-      ts.isCallExpression(init) &&
-      ts.isIdentifier(init.expression) &&
-      init.expression.text === "require" &&
-      init.arguments.length === 1 &&
-      ts.isStringLiteral(init.arguments[0]!) &&
-      !checker.getSymbolAtLocation(init.expression)?.declarations?.length
-    ) {
-      imports.set(name, { binding: value.parent, module: init.arguments[0].text });
-    }
-  }
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
       continue;
     }
     const module = statement.moduleSpecifier.text;
     const clause = statement.importClause;
-    if (!clause) {
+    if (!clause || clause.phaseModifier === ts.SyntaxKind.TypeKeyword) {
       continue;
     }
-    const typeOnly = clause.phaseModifier === ts.SyntaxKind.TypeKeyword;
     if (clause.name) {
-      imports.set(clause.name.text, { binding: clause, module, typeOnly });
+      addImport(clause, module);
     }
     const named = clause.namedBindings;
     if (named && ts.isNamespaceImport(named)) {
-      imports.set(named.name.text, { binding: named, module, typeOnly });
+      addImport(named, module);
     } else if (named) {
       for (const binding of named.elements) {
-        const method = (binding.propertyName ?? binding.name).text;
-        imports.set(binding.name.text, {
-          binding,
-          module,
-          typeOnly: typeOnly || binding.isTypeOnly,
-          method: method === "default" ? undefined : method,
-        });
+        if (!binding.isTypeOnly) {
+          addImport(binding, module, (binding.propertyName ?? binding.name).text);
+        }
       }
     }
   }
-  function imported(node: ts.Node) {
-    const item = ts.isIdentifier(node) ? imports.get(node.text) : undefined;
-    return item &&
-      !item.typeOnly &&
-      checker
-        .getSymbolAtLocation(node)
-        ?.declarations?.some((decl) => decl.resolve() === item.binding)
-      ? item
-      : undefined;
+  function reference(expression: ts.Expression) {
+    let value = unwrapExpression(expression);
+    const seen = new Set<ts.Node>();
+    while (ts.isIdentifier(value)) {
+      const declarations = checker.getSymbolAtLocation(value)?.declarations;
+      const binding = declarations?.length === 1 ? declarations[0]!.resolve() : undefined;
+      if (!binding || seen.has(binding) || reassigned.has(binding)) {
+        break;
+      }
+      if (
+        imports.has(binding) ||
+        !ts.isVariableDeclaration(binding) ||
+        !binding.initializer ||
+        !(binding.parent.flags & ts.NodeFlags.Const)
+      ) {
+        return { value, binding };
+      }
+      seen.add(binding);
+      value = unwrapExpression(binding.initializer);
+    }
+    return { value };
   }
   function importedMember(node: ts.Expression) {
     const receiver = ts.isPropertyAccessExpression(node) ? node.expression : node;
-    const origin = imported(receiver);
-    if (!origin) {
-      return undefined;
-    }
+    const binding = ts.isIdentifier(receiver) && reference(receiver).binding;
+    const origin = binding && imports.get(binding);
     if (
+      !origin ||
       (ts.isPropertyAccessExpression(node) && origin.method) ||
-      (!ts.isPropertyAccessExpression(node) && ts.isNamespaceImport(origin.binding))
+      (!ts.isPropertyAccessExpression(node) && ts.isNamespaceImport(binding))
     ) {
       return undefined;
     }
@@ -1784,57 +1813,83 @@ function fixedTimeouts(
       }
     }
   }
-  function isPromiseSettlement(target: ts.Expression, onIdle = false) {
-    const value = boundValue(target);
+  function settlementIntent(value: ts.Expression, onIdle: boolean) {
     const part = resolverPart(value);
     if (part) {
-      return (
-        part.name === "reject" || (part.name === "resolve" && (onIdle || raced.has(part.group)))
-      );
+      return part.name === "reject" ||
+        (part.name === "resolve" && (onIdle || raced.has(part.group)))
+        ? "deadline"
+        : "delay";
     }
     const parameter =
       ts.isIdentifier(value) && checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
     if (!parameter || !ts.isParameterDeclaration(parameter)) {
-      return false;
+      return undefined;
     }
     const executor = parameter.parent;
     const call = executor.parent;
-    return (
+    if (
       (ts.isArrowFunction(executor) || ts.isFunctionExpression(executor)) &&
       ts.isNewExpression(call) &&
       call.arguments?.[0] === executor &&
-      globalPromise(call.expression) &&
-      (parameter === executor.parameters[1] ||
-        (parameter === executor.parameters[0] && (onIdle || raced.has(call))))
-    );
+      globalPromise(call.expression)
+    ) {
+      return parameter === executor.parameters[1] ||
+        (parameter === executor.parameters[0] && (onIdle || raced.has(call)))
+        ? "deadline"
+        : "delay";
+    }
+    return undefined;
   }
   function callbackIdentity(callback: ts.Expression | undefined) {
-    const value = callback && unwrapExpression(callback);
-    return value && ts.isIdentifier(value)
-      ? (resolveObjectInitializer(value) ??
-          checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve() ??
-          value.text)
-      : value;
+    if (!callback) {
+      return undefined;
+    }
+    const { value, binding } = reference(callback);
+    if (!ts.isIdentifier(value)) {
+      return value;
+    }
+    if (binding && (ts.isParameterDeclaration(binding) || ts.isBindingElement(binding))) {
+      return binding.name;
+    }
+    return binding && ts.isFunctionDeclaration(binding) ? binding : value.text;
   }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
     idle?: { receiver: ts.Expression; server: boolean },
+    seen = new Set<ts.Node>(),
   ): "deadline" | "possible" | "delay" {
-    if (!handler || typeof handler === "string") {
+    if (!handler) {
       return "delay";
     }
-    if (ts.isIdentifier(handler) || ts.isPropertyAccessExpression(handler)) {
-      return isPromiseSettlement(handler, Boolean(idle)) ? "deadline" : "delay";
+    if (
+      typeof handler === "string" ||
+      ts.isIdentifier(handler) ||
+      ts.isPropertyAccessExpression(handler)
+    ) {
+      const settlement = typeof handler !== "string" && settlementIntent(handler, Boolean(idle));
+      const name =
+        typeof handler === "string"
+          ? handler
+          : ts.isIdentifier(handler)
+            ? handler.text
+            : handler.name.text;
+      return (
+        settlement ||
+        (/^on(?:Timeout|Deadline|Expired?|Abort|Cancel)$/u.test(name) ? "possible" : "delay")
+      );
     }
     if (
       (!ts.isArrowFunction(handler) &&
         !ts.isFunctionExpression(handler) &&
         !ts.isFunctionDeclaration(handler)) ||
-      !handler.body
+      !handler.body ||
+      seen.has(handler)
     ) {
       return "delay";
     }
-    const socket = idle?.server ? handler.parameters[0] : undefined;
+    const socket = idle?.server && !seen.size ? handler.parameters[0] : undefined;
+    seen.add(handler);
     let possible = false;
     function provesDeadline(node: ts.Node): true | undefined {
       if (ts.isFunctionLikeDeclaration(node)) {
@@ -1842,9 +1897,11 @@ function fixedTimeouts(
       }
       if (ts.isCallExpression(node)) {
         const target = unwrapExpression(node.expression);
-        if (isPromiseSettlement(target, Boolean(idle))) {
+        const intent = timerIntent(callbackIdentity(target), idle, seen);
+        if (intent === "deadline") {
           return true;
         }
+        possible ||= intent === "possible";
         if (
           ts.isPropertyAccessExpression(target) &&
           /^(?:abort|cancel|destroy|close|end|kill|terminate)$/u.test(target.name.text)
@@ -2051,6 +2108,16 @@ function fixedTimeouts(
       suspensionPoints.set(owner, points);
     }
     if (ts.isBinaryExpression(node)) {
+      if (
+        ts.isIdentifier(node.left) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        const decl = checker.getSymbolAtLocation(node.left)?.valueDeclaration?.resolve();
+        if (decl) {
+          reassigned.add(decl);
+        }
+      }
       recordWrite(node);
       if (
         hasAxios &&
@@ -2164,10 +2231,10 @@ function fixedTimeouts(
       const position = directDeadlineArguments.get(api);
       if (
         ts.isIdentifier(node.expression) &&
-        (imports.has(node.expression.text) || constants.has(node.expression.text)) &&
-        importedMember(
-          unwrapExpression(constantAt(node.expression, constants, checker) ?? node.expression),
-        ) === "timers/promises.setTimeout"
+        (api === "timers/promises.setTimeout" ||
+          importedMember(
+            unwrapExpression(constantAt(node.expression, constants, checker) ?? node.expression),
+          ) === "timers/promises.setTimeout")
       ) {
         check(callee, node.arguments[0], true);
       } else if (
