@@ -808,3 +808,25 @@ it("keeps split Talk listening after a successfully completed empty utterance", 
   expect(tracks).toHaveLength(2);
   expect(h.called("chat.send")).toBe(false);
 });
+
+it("keeps the microphone muted when split Talk opens the next capture", async () => {
+  const h = harness();
+  h.intercept("talk.session.close", async (_next, params) => {
+    const captureId = asOptionalRecord(params)?.sessionId;
+    h.emit("talk.event", {
+      transcriptionSessionId: captureId,
+      type: "transcript",
+      text: "",
+      final: true,
+    });
+    h.emit("talk.event", { transcriptionSessionId: captureId, type: "close", reason: "completed" });
+    return { ok: true };
+  });
+  await h.state.toggleRealtimeTalk();
+  h.state.toggleRealtimeTalkMicrophone();
+  expect(tracks[0]).toHaveProperty("enabled", false);
+  h.utterance();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(tracks).toHaveLength(2);
+  expect(tracks[1]).toHaveProperty("enabled", false);
+});

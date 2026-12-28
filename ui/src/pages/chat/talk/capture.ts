@@ -100,6 +100,7 @@ async function openRealtimeTalkMedia(
 export class RealtimeTalkInputOwner {
   private controller: AbortController | null = null;
   private media: MediaStream | null = null;
+  private microphoneMuted = false;
 
   constructor(
     private onEnded: (detail: string) => void,
@@ -108,6 +109,14 @@ export class RealtimeTalkInputOwner {
 
   get stream(): MediaStream | null {
     return this.media;
+  }
+
+  /** Disabled tracks send silence, so the call stays connected while muted. */
+  setMuted(muted: boolean): void {
+    this.microphoneMuted = muted;
+    for (const track of this.media?.getAudioTracks() ?? []) {
+      track.enabled = !muted;
+    }
   }
 
   hasEchoCancellation(): boolean {
@@ -144,6 +153,9 @@ export class RealtimeTalkInputOwner {
         throw realtimeTalkAbortReason(controller.signal);
       }
       this.media = media;
+      if (this.microphoneMuted) {
+        this.setMuted(true);
+      }
       const onEnded = () => {
         if (this.controller !== controller) {
           return;

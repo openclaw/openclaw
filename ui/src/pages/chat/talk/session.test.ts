@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { GatewayRelayRealtimeTalkTransport } from "./gateway-relay.ts";
 import { GoogleLiveRealtimeTalkTransport } from "./google-live.ts";
-import { useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
+import { audioFixture, stubMedia, useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
 import { createGatewayRelaySession } from "./session.test-support.ts";
 import { RealtimeTalkSession, switchActiveRealtimeTalkCameras } from "./session.ts";
 import type { RealtimeTalkTransport } from "./shared.ts";
@@ -380,6 +380,18 @@ describe("RealtimeTalkSession", () => {
 
     await session.switchCamera("back-camera");
     expect(webRtcSwitchCamera).toHaveBeenCalledWith("back-camera");
+    void session.stop();
+  });
+
+  it("applies a mute chosen before the microphone opens", async () => {
+    const { track, stream } = audioFixture();
+    stubMedia(stream);
+    const session = sessionFor(videoRequest());
+    session.setMicrophoneMuted(true);
+    await session.start();
+    expect(track).toHaveProperty("enabled", false);
+    session.setMicrophoneMuted(false);
+    expect(track).toHaveProperty("enabled", true);
     void session.stop();
   });
 

@@ -16,6 +16,7 @@ registerEnglishCatalog(registerChatComposerEnglish);
 export function voiceStatusLabel(
   status: RealtimeTalkStatus | undefined,
   detail: string | null | undefined,
+  microphoneMuted = false,
 ) {
   return (
     detail?.trim() ||
@@ -24,7 +25,9 @@ export function voiceStatusLabel(
         ? "chat.voice.asking"
         : status === "connecting"
           ? "chat.voice.connecting"
-          : "chat.voice.listening",
+          : microphoneMuted
+            ? "chat.voice.microphoneMuted"
+            : "chat.voice.listening",
     )
   );
 }

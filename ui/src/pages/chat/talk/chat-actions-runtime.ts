@@ -374,6 +374,10 @@ export async function startChatRealtimeSession(
       : {},
     { inputDeviceId, videoDeviceId, split, playback, talkChimes },
   );
+  // A voice change replaces the session. Keep a muted microphone muted.
+  if (state.realtimeTalk.snapshot.realtimeTalkMicrophoneMuted) {
+    session.setMicrophoneMuted(true);
+  }
   state.realtimeTalk.update({
     realtimeTalkSession: session,
   });

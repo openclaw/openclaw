@@ -50,6 +50,24 @@ it("enables the camera only for a healthy video-capable talk session", () => {
   expect(button(failed.container, t("chat.composer.turnCameraOn")).disabled).toBe(true);
 });
 
+it("labels the microphone button by its mute state", () => {
+  const onToggleRealtimeMicrophone = vi.fn();
+  const { container, props } = talk({ onToggleRealtimeMicrophone });
+  const mute = button(container, t("chat.composer.muteMicrophone"));
+  expect(mute.getAttribute("aria-pressed")).toBe("false");
+  mute.click();
+  expect(onToggleRealtimeMicrophone).toHaveBeenCalledOnce();
+  props.realtimeTalkMicrophoneMuted = true;
+  renderComposerInto(container, props);
+  const unmute = button(container, t("chat.composer.unmuteMicrophone"));
+  expect(unmute.getAttribute("aria-pressed")).toBe("true");
+  expect(container.querySelector(".agent-chat__voice-status")?.textContent).toBe(
+    t("chat.voice.microphoneMuted"),
+  );
+  const connecting = talk({ onToggleRealtimeMicrophone, realtimeTalkStatus: "connecting" });
+  expect(button(connecting.container, t("chat.composer.muteMicrophone")).disabled).toBe(true);
+});
+
 it("switches multiple cameras and mirrors a user-facing preview", () => {
   const onSwitchRealtimeCamera = vi.fn();
   const stream = cameraStream("user");

@@ -331,6 +331,12 @@ export function renderChatPrimaryActionsSolid(
   const voiceErrored = () => props.voiceStatus === "error";
   const cameraLabel = () =>
     t(props.voiceVideoEnabled ? "chat.composer.turnCameraOff" : "chat.composer.turnCameraOn");
+  const microphoneLabel = () =>
+    t(
+      props.voiceMicrophoneMuted
+        ? "chat.composer.unmuteMicrophone"
+        : "chat.composer.muteMicrophone",
+    );
   let pointerSentAt = -Infinity;
   const noteSendClick = (event: MouseEvent) => {
     pointerSentAt = event.detail > 0 ? performance.now() : -Infinity;
@@ -490,8 +496,23 @@ export function renderChatPrimaryActionsSolid(
           aria-live="polite"
           aria-atomic="true"
         >
-          {voiceStatusLabel(props.voiceStatus, props.voiceDetail)}
+          {voiceStatusLabel(props.voiceStatus, props.voiceDetail, props.voiceMicrophoneMuted)}
         </span>
+      </Show>
+      <Show when={props.voiceActive && props.onToggleMicrophone}>
+        <openclaw-tooltip prop:content={microphoneLabel()}>
+          <button
+            class="chat-send-btn chat-send-btn--voice"
+            type="button"
+            onClick={() => props.onToggleMicrophone?.()}
+            disabled={props.voiceStatus === "connecting" || voiceErrored()}
+            aria-label={microphoneLabel()}
+            aria-pressed={props.voiceMicrophoneMuted ? "true" : "false"}
+          >
+            <Icon name={props.voiceMicrophoneMuted ? "micOff" : "mic"} />
+            <span class="agent-chat__control-label">{microphoneLabel()}</span>
+          </button>
+        </openclaw-tooltip>
       </Show>
       <Show when={props.voiceActive && props.voiceVideoCapable && props.onToggleCamera}>
         <openclaw-tooltip prop:content={cameraLabel()}>
