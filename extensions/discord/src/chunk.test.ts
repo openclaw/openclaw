@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { countLines, hasBalancedFences } from "openclaw/plugin-sdk/test-fixtures";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { chunkDiscordTextWithMode } from "./chunk.js";
 
 type ChunkOptions = Parameters<typeof chunkDiscordTextWithMode>[1];
@@ -36,6 +36,33 @@ function inlineCodeSpans(markdown: string) {
 }
 
 describe("chunkDiscordText", () => {
+  it.each([
+    { maxLines: Number.MAX_SAFE_INTEGER, messages: 4, searches: 0, join: "" },
+    { maxLines: 17, messages: 59, searches: 1000, join: "\n" },
+  ])(
+    "bounds line searches for a report with maxLines=$maxLines",
+    ({ maxLines, messages, searches, join }) => {
+      const text = Array<string>(1000).fill("row-01").join("\n");
+      const search = vi.spyOn(String.prototype, "indexOf");
+      let chunks: string[];
+      let lineSearches: number;
+      try {
+        chunks = chunkDiscordTextWithMode(text, { maxLines });
+        lineSearches = search.mock.calls.filter(([needle]) => needle === "\n").length;
+      } finally {
+        search.mockRestore();
+      }
+      expect(chunks).toHaveLength(messages);
+      expect(chunks.join(join)).toBe(text);
+      expect(lineSearches).toBeLessThanOrEqual(searches);
+    },
+  );
+
+  it("counts the empty line after a trailing newline", () => {
+    expect(split("a\n", { maxLines: 2 })).toEqual(["a\n"]);
+    expect(split("\n\n", { maxLines: 2 })).toEqual([]);
+  });
+
   it.each([
     { chunkMode: "length" as const, maxLines: Number.POSITIVE_INFINITY },
     { chunkMode: "newline" as const, maxLines: 50 },

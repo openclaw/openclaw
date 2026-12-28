@@ -26,15 +26,18 @@ function hasReasoningItalics(text: string): boolean {
   return /^(?:Reasoning:|Thinking\.{0,3})\n+_/u.test(text) && text.trimEnd().endsWith("_");
 }
 
-function countLines(text: string) {
-  if (!text) {
-    return 0;
+function exceedsLineLimit(text: string, limit: number) {
+  if (text.length < limit) {
+    return false;
   }
-  let count = 1;
+  let lines = 1;
   for (let index = text.indexOf("\n"); index !== -1; index = text.indexOf("\n", index + 1)) {
-    count += 1;
+    lines += 1;
+    if (lines > limit) {
+      return true;
+    }
   }
-  return count;
+  return false;
 }
 
 function parseFenceLine(line: string, maxChars = Number.POSITIVE_INFINITY): OpenFence | null {
@@ -63,7 +66,7 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   if (!text) {
     return [];
   }
-  if (text.length <= hardMaxChars && countLines(text) <= maxLines) {
+  if (text.length <= hardMaxChars && !exceedsLineLimit(text, maxLines)) {
     return [text];
   }
   const maxChars =
@@ -75,6 +78,7 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
   let current: DiscordFrame | undefined;
   let consumed = 0;
   let lineStart = 0;
+  let earliestStart = 0;
   const raw = (frame: DiscordFrame, body = text.slice(frame.start, frame.end)) => {
     const prefix = ranges.fenceAt(frame.start)?.reopenLine ?? "";
     return prefix + (prefix ? "\n" : "") + body;
@@ -95,11 +99,13 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     return (
       payload !== undefined &&
       payload.length <= maxChars &&
-      countLines(payload) <=
+      !exceedsLineLimit(
+        payload,
         Math.max(
           maxLines,
           ranges.fenceAt(frame.start)?.reopenLine || ranges.fenceAt(frame.end)?.reopenLine ? 3 : 1,
-        )
+        ),
+      )
     );
   };
   const flush = (frame: DiscordFrame) => {
@@ -126,7 +132,11 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
     consumed = end;
     return dropsCrLf || end >= frame.end ? undefined : { start: end, end: frame.end };
   };
-  for (const line of text.split("\n")) {
+  for (const [lineIndex, line] of ranges.lines.entries()) {
+    if (!ranges.hasFences && lineIndex >= maxLines) {
+      earliestStart +=
+        expectDefined(ranges.lines[lineIndex - maxLines], "previous Discord line").length + 1;
+    }
     const openFence = ranges.fenceAt(lineStart - 1);
     const candidateFence = ranges.fenceAt(lineStart + line.length) ?? openFence;
     const fence = candidateFence?.reopenLine ? candidateFence : null;
@@ -159,7 +169,7 @@ function chunkDiscordText(text: string, opts: ChunkDiscordTextOpts = {}): string
       const exceeds = closesBlock
         ? !fits(candidate)
         : candidateText.length > charLimit ||
-          countLines(candidateText) > lineLimit ||
+          (ranges.hasFences ? exceedsLineLimit(candidateText, lineLimit) : start < earliestStart) ||
           (ranges.overlaps(start, end) && !fits(candidate));
       if (current && exceeds) {
         current = flush(current);
@@ -335,7 +345,8 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
       }
     }
   };
-  for (const line of source.split("\n")) {
+  const lines = source.split("\n");
+  for (const line of lines) {
     const info = parseFenceLine(line, maxChars);
     if (info && !fence) {
       collect(offset);
@@ -548,5 +559,15 @@ function createDiscordRanges(source: string, maxChars: number, maxLines: number)
     }
     return safe;
   };
-  return { render, overlaps, joins, cutsSpan, boundary, fenceAt, cutBoundary };
+  return {
+    render,
+    overlaps,
+    joins,
+    cutsSpan,
+    boundary,
+    fenceAt,
+    cutBoundary,
+    lines,
+    hasFences: fences.length !== 0,
+  };
 }
