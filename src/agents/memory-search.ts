@@ -1,5 +1,6 @@
 import { normalizeProviderId } from "@openclaw/model-catalog-core/provider-id";
-import { embeddingProviderOwnsDestination } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
+import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { resolveEmbeddingDestinationKey } from "../../packages/memory-host-sdk/src/host/embedding-destination.js";
 import type { OpenClawConfig } from "../config/config.js";
 import {
   normalizeConfiguredMemoryExtraPaths,
@@ -316,22 +317,22 @@ function produceMemorySearchConfig(
       : undefined;
   let inheritedRemote = candidateInheritedRemote;
   if (options?.scopeInheritedCredentialsToDestination && candidateInheritedRemote) {
-    const defaultDestinationUrl =
-      defaultRemote?.baseUrl?.trim() ||
+    const defaultBaseUrl =
+      normalizeOptionalString(defaultRemote?.baseUrl) ??
       resolveConfiguredProviderBaseUrl(
         resolveMemorySearchProviderId(defaults?.provider ?? provider),
         cfg,
       );
-    const overrideBaseUrl = overrideRemote?.baseUrl;
-    const sameDestination =
-      overrideBaseUrl === undefined ||
-      (defaultDestinationUrl !== undefined &&
-        overrideBaseUrl.trim().length > 0 &&
-        embeddingProviderOwnsDestination({
-          baseUrl: overrideBaseUrl.trim(),
-          providerBaseUrl: defaultDestinationUrl,
-        }));
-    inheritedRemote = sameDestination ? candidateInheritedRemote : undefined;
+    const remoteBaseUrl =
+      overrideRemote?.baseUrl !== undefined ? overrideRemote.baseUrl : inheritedRemote?.baseUrl;
+    const selectedBaseUrl =
+      normalizeOptionalString(remoteBaseUrl) ?? resolveConfiguredProviderBaseUrl(provider, cfg);
+    const defaultDestination = resolveEmbeddingDestinationKey(defaultBaseUrl);
+    const selectedDestination = resolveEmbeddingDestinationKey(selectedBaseUrl);
+    inheritedRemote =
+      defaultDestination !== undefined && selectedDestination === defaultDestination
+        ? candidateInheritedRemote
+        : undefined;
   }
   const configuredFallback = overrides?.fallback ?? defaults?.fallback ?? "none";
   const fallback = configuredFallback.toLowerCase() === "none" ? "none" : configuredFallback;
@@ -428,17 +429,16 @@ function produceMemorySearchConfig(
   };
 }
 
-function resolveRequestedProviderMemorySearchConfig(
+export function resolveMemorySearchConfigForProvider(
   cfg: OpenClawConfig,
   agentId: string,
   requestedProvider: string,
 ): ResolvedMemorySearchConfig | null {
   const requested = requestedProvider.trim();
-  if (!requested) {
+  if (!requested || requested.toLowerCase() === "auto") {
     return null;
   }
-  const resolvedRequested = requested.toLowerCase() === "auto" ? "openai" : requested;
-  const requestedAdapter = getMemoryEmbeddingProvider(resolvedRequested, cfg);
+  const requestedAdapter = getMemoryEmbeddingProvider(requested, cfg);
   if (
     requestedAdapter?.id !== OPENAI_COMPATIBLE_EMBEDDING_PROVIDER_ID ||
     requestedAdapter.defaultModel
@@ -450,7 +450,7 @@ function resolveRequestedProviderMemorySearchConfig(
   const memoryProvider = resolveMemorySearchProviderId(overrides?.provider ?? defaults?.provider);
   if (
     memoryProvider === "none" ||
-    !sameConfiguredProviderIdentity(memoryProvider, resolvedRequested, cfg)
+    !sameConfiguredProviderIdentity(memoryProvider, requested, cfg)
   ) {
     return null;
   }
@@ -467,11 +467,7 @@ function resolveRequestedProviderMemorySearchConfig(
 export function resolveMemorySearchConfig(
   cfg: OpenClawConfig,
   agentId: string,
-  options?: { requestedProvider?: string },
 ): ResolvedMemorySearchConfig | null {
-  if (options?.requestedProvider !== undefined) {
-    return resolveRequestedProviderMemorySearchConfig(cfg, agentId, options.requestedProvider);
-  }
   return produceMemorySearchConfig(cfg, agentId);
 }
 

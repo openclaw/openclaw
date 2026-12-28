@@ -54,20 +54,17 @@ export function registerEmbeddingCapabilityCommands(capability: Command): void {
           );
         }
         const explicitProvider = flagProvider ?? modelRef?.provider;
-        const memory = modelRef
-          ? undefined
-          : await (
-              await import("../../agents/memory-search.js")
-            ).resolveMemorySearchConfig(
-              cfg,
-              agentId,
-              flagProvider ? { requestedProvider: flagProvider } : undefined,
-            );
+        const memorySearch = modelRef ? undefined : await import("../../agents/memory-search.js");
+        const memory = memorySearch
+          ? flagProvider
+            ? memorySearch.resolveMemorySearchConfigForProvider(cfg, agentId, flagProvider)
+            : memorySearch.resolveMemorySearchConfig(cfg, agentId)
+          : undefined;
         const configuredMemory = memory?.provider === "none" ? undefined : memory;
         const result = await createEmbeddingProvider({
           config: cfg,
           agentDir,
-          provider: explicitProvider ?? configuredMemory?.provider ?? "auto",
+          provider: configuredMemory?.provider ?? explicitProvider ?? "auto",
           fallback: "none",
           model: modelRef?.model ?? configuredMemory?.model ?? "",
           ...(configuredMemory

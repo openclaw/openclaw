@@ -1,6 +1,6 @@
 import type { EmbeddingProviderCreateOptions } from "../../../../src/plugins/embedding-provider-types.js";
+import { resolveEmbeddingEndpointUrl } from "./embedding-destination.js";
 import {
-  resolveEmbeddingEndpointUrl,
   resolveRemoteEmbeddingBearerClient,
   type RemoteEmbeddingProviderId,
 } from "./embeddings-remote-client.js";

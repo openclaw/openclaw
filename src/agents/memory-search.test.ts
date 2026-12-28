@@ -17,7 +17,11 @@ import {
   setActiveDegradedSecretOwners,
 } from "../secrets/runtime-degraded-state.js";
 import { runtimeMemorySecretOwnerId } from "../secrets/runtime-memory-secret-owner.js";
-import { resolveMemorySearchConfig, resolveMemorySearchSyncConfig } from "./memory-search.js";
+import {
+  resolveMemorySearchConfig,
+  resolveMemorySearchConfigForProvider,
+  resolveMemorySearchSyncConfig,
+} from "./memory-search.js";
 
 type Search = NonNullable<OpenClawConfig["memory"]>["search"];
 const multimodalSearch = (overrides: Search = {}): Search => ({
@@ -550,9 +554,7 @@ describe("memory search config", () => {
       },
     });
 
-    expect(
-      resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" }),
-    ).toMatchObject({
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toMatchObject({
       provider: "Embedding",
       model: "bge-m3",
       outputDimensionality: 4,
@@ -585,7 +587,7 @@ describe("memory search config", () => {
       },
     });
 
-    expect(resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" })).toBeNull();
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")).toBeNull();
   });
 
   it.each([
@@ -625,7 +627,7 @@ describe("memory search config", () => {
         },
       });
 
-      const resolved = resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" });
+      const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
       expect(resolved?.remote?.baseUrl).toBe(overrideBaseUrl);
       expect(resolved?.remote?.apiKey).toBeUndefined();
       expect(resolved?.remote?.headers).toBeUndefined();
@@ -668,13 +670,166 @@ describe("memory search config", () => {
       },
     });
 
-    expect(
-      resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" })?.remote,
-    ).toMatchObject({
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
       baseUrl: "https://provider.example/v1/",
       apiKey: "shared-owner-key",
       headers: { "X-Default": "on" },
     });
+  });
+
+  it("preserves inherited memory credentials when a blank agent baseUrl falls back to the provider URL", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            apiKey: "shared-owner-key",
+            headers: { "X-Default": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: { baseUrl: "" },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
+      baseUrl: "",
+      apiKey: "shared-owner-key",
+      headers: { "X-Default": "on" },
+    });
+  });
+
+  it("keeps inherited memory credentials when final embedding URLs match after base URL normalization", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            baseUrl: "https://provider.example/v1?tenant=a/",
+            apiKey: "shared-owner-key",
+            headers: { "X-Default": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: { baseUrl: "https://provider.example/v1?tenant=a" },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1?tenant=a",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
+      baseUrl: "https://provider.example/v1?tenant=a",
+      apiKey: "shared-owner-key",
+      headers: { "X-Default": "on" },
+    });
+  });
+
+  it("drops inherited memory credentials when final embedding tenant queries differ", () => {
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "embedding",
+          model: "bge-m3",
+          remote: {
+            baseUrl: "https://provider.example/v1?tenant=a/#",
+            apiKey: "shared-owner-key",
+            headers: { "X-Default": "on" },
+          },
+        },
+      },
+      agents: {
+        defaults: {},
+        entries: {
+          main: {
+            memory: {
+              search: {
+                provider: "embedding",
+                remote: { baseUrl: "https://provider.example/v1?tenant=a/" },
+              },
+            },
+          },
+        },
+      },
+      models: {
+        providers: {
+          embedding: {
+            api: "openai-completions",
+            baseUrl: "https://provider.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
+    expect(resolved?.remote?.baseUrl).toBe("https://provider.example/v1?tenant=a/");
+    expect(resolved?.remote?.apiKey).toBeUndefined();
+    expect(resolved?.remote?.headers).toBeUndefined();
+  });
+
+  it("does not borrow memory settings for an explicit auto provider when OpenAI is configured as generic", () => {
+    clearEmbeddingProviders();
+    const cfg = asConfig({
+      memory: {
+        search: {
+          provider: "openai",
+          model: "text-embedding-3-large",
+          outputDimensionality: 3072,
+          remote: { baseUrl: "https://memory.example/v1", apiKey: "memory-key" },
+        },
+      },
+      models: {
+        providers: {
+          openai: {
+            api: "openai-completions",
+            baseUrl: "https://generic-openai.example/v1",
+            models: [],
+          },
+        },
+      },
+    });
+
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "auto")).toBeNull();
   });
 
   it("keeps destination-scoped credentials from a requested provider route override", () => {
@@ -718,9 +873,7 @@ describe("memory search config", () => {
       },
     });
 
-    expect(
-      resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" })?.remote,
-    ).toMatchObject({
+    expect(resolveMemorySearchConfigForProvider(cfg, "main", "embedding")?.remote).toMatchObject({
       baseUrl: "https://agent.example/v1",
       apiKey: "agent-owner-key",
       headers: { "X-Agent": "on" },
@@ -772,7 +925,7 @@ describe("memory search config", () => {
       },
     });
 
-    const resolved = resolveMemorySearchConfig(cfg, "main", { requestedProvider: "google" });
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "google");
     expect(resolved).toMatchObject({
       provider: "google",
       model: "agent-google-embed",
@@ -824,7 +977,7 @@ describe("memory search config", () => {
       },
     });
 
-    const resolved = resolveMemorySearchConfig(cfg, "main", { requestedProvider: "embedding" });
+    const resolved = resolveMemorySearchConfigForProvider(cfg, "main", "embedding");
     expect(resolved).toMatchObject({ provider: "embedding", model: "agent-model" });
     expect(resolved?.remote?.baseUrl).toBeUndefined();
     expect(resolved?.remote?.apiKey).toBeUndefined();
@@ -860,7 +1013,7 @@ describe("memory search config", () => {
         models: providerConfig ? { providers: { [requestedProvider]: providerConfig } } : undefined,
       });
 
-      expect(resolveMemorySearchConfig(cfg, "main", { requestedProvider })).toBeNull();
+      expect(resolveMemorySearchConfigForProvider(cfg, "main", requestedProvider)).toBeNull();
     },
   );
 

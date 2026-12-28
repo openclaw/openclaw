@@ -24,13 +24,6 @@ function resolveOpenClawAttributionHeaders(): Record<string, string> {
   };
 }
 
-export function resolveEmbeddingEndpointUrl(baseUrl: string, endpoint: string): string {
-  const url = new URL(baseUrl);
-  url.pathname = `${url.pathname.replace(/\/+$/u, "")}/${endpoint.replace(/^\/+/, "")}`;
-  url.hash = "";
-  return url.toString();
-}
-
 function resolveEmbeddingHeaders(
   ...sources: Array<{ headers: Record<string, unknown> | undefined; path: string }>
 ): Map<string, [string, string]> {

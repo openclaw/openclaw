@@ -34,9 +34,11 @@ export { sanitizeAndNormalizeEmbedding } from "./host/embedding-vectors.js";
 export { debugEmbeddingsLog } from "./host/embeddings-debug.js";
 export { extractEmbeddingUsage } from "../../llm-core/src/usage-cost.js";
 export { normalizeEmbeddingModelWithPrefixes } from "./host/embeddings-model-normalize.js";
-export { embeddingProviderOwnsDestination } from "./host/embedding-destination.js";
 export {
+  embeddingProviderOwnsDestination,
   resolveEmbeddingEndpointUrl,
+} from "./host/embedding-destination.js";
+export {
   resolveEmbeddingProviderSsrFPolicy,
   resolveRemoteEmbeddingBearerClient,
 } from "./host/embeddings-remote-client.js";

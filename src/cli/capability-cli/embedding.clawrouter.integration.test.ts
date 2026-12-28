@@ -371,3 +371,92 @@ it("does not borrow memory credentials when case-distinct provider entries disag
     }
   }
 });
+
+it("dispatches a qualified saved model without the matched provider prefix", async () => {
+  const requests: Array<{ url?: string; authorization?: string; body: unknown }> = [];
+  const fixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () =>
+      createServer((request, response) => {
+        void readRequestText(request)
+          .then((text) => {
+            requests.push({
+              url: request.url,
+              authorization: request.headers.authorization,
+              body: JSON.parse(text),
+            });
+            respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+          })
+          .catch((error: unknown) =>
+            response.destroy(error instanceof Error ? error : new Error(String(error))),
+          );
+      }),
+  });
+  try {
+    const baseUrl = `http://127.0.0.1:${fixture.claim.port}/v1`;
+    await withOpenClawTestState({ label: "embedding-qualified-saved-model" }, async (state) => {
+      await state.writeConfig({
+        agents: {
+          ownership: "explicit",
+          entries: {
+            main: {
+              memory: {
+                search: {
+                  provider: "Embedding",
+                  model: "Embedding/bge-m3",
+                  outputDimensionality: 4,
+                },
+              },
+            },
+          },
+        },
+        models: {
+          providers: {
+            Embedding: {
+              api: "openai-completions",
+              baseUrl,
+              apiKey: "synthetic-provider-key",
+              models: [],
+            },
+          },
+        },
+        plugins: { enabled: false },
+      });
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+      vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+        throw new Error(`exit ${code}`);
+      });
+      const argv =
+        "infer embedding create --agent main --provider embedding --text hello --json".split(" ");
+      const program = new Command();
+      await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+      await program.parseAsync(argv, { from: "user" });
+      expect(output).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          ok: true,
+          provider: "openai-compatible",
+          model: "bge-m3",
+          outputs: [{ text: "hello", embedding: [1, 0, 0, 0], dimensions: 4 }],
+        }),
+        2,
+      );
+      expect(requests).toEqual([
+        {
+          url: "/v1/embeddings",
+          authorization: "Bearer synthetic-provider-key",
+          body: { model: "bge-m3", input: ["hello"], dimensions: 4 },
+        },
+      ]);
+    });
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllEnvs();
+    fixture.listener.closeAllConnections();
+    try {
+      await fixture.releaseListener();
+    } finally {
+      await fixture.claim.release();
+    }
+  }
+});
