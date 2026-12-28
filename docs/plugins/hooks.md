@@ -165,6 +165,10 @@ leading compaction summary and the newest available message even if they exceed
 that size. For `agent_end`, OpenClaw also sends the whole current turn. Messages
 marked as steering or late attachments belong to that turn.
 
+When OpenClaw shortens the history for `before_prompt_build`, the event can
+include `contextStartTimestamp` in milliseconds since the Unix epoch. It marks
+the start of the original prompt context, including any leading compaction summary.
+
 When `before_reset` or `before_compaction` reads from storage, OpenClaw first
 selects recent messages that fit within 8 MiB. It can skip a large message,
 even the newest one, and include earlier messages that fit.

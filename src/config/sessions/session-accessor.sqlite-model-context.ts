@@ -39,6 +39,7 @@ import type {
 import {
   MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
   readCompactedModelContextNavigation,
+  readHistoryTailStart,
   readSecondNewestMarkerSeq,
 } from "./session-accessor.sqlite-model-context-navigation.js";
 import { getActiveTranscriptKysely } from "./session-accessor.sqlite-projection-read.js";
@@ -98,7 +99,7 @@ import {
 
 export type { SessionModelContextLimits } from "./session-history-read.types.js";
 type TranscriptContextSnapshot = {
-  usedHistoryTail?: true;
+  historyTail?: SessionTranscriptModelContext["historyTail"];
   prepared?: { requests: ModelContextRequest[]; prefix: ModelContextPrefix };
   header: TranscriptEvent;
   entries: ContextEntry[];
@@ -430,8 +431,8 @@ export function readSessionTranscriptModelContext(
     scope,
     (snapshot) => {
       const context = projectSessionModelContext(snapshot, limits);
-      if (snapshot.usedHistoryTail) {
-        context.usedHistoryTail = true;
+      if (snapshot.historyTail) {
+        context.historyTail = snapshot.historyTail;
       }
       return context;
     },
@@ -785,7 +786,9 @@ function withTranscriptContextSnapshot<T>(
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
           return read({
-            ...(tail ? { usedHistoryTail: true as const } : {}),
+            ...(tail
+              ? { historyTail: readHistoryTailStart(database, resolved, readRows, lastSeq) }
+              : {}),
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,

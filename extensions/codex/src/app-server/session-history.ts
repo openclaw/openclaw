@@ -22,7 +22,7 @@ import {
 } from "./session-history-read.js";
 
 export type CodexMirroredSessionHistoryTarget = {
-  onHistoryTail?: () => void;
+  onHistoryTail?: (contextStartTimestamp?: number) => void;
   agentId?: string;
   sessionFile: string;
   sessionId: string;

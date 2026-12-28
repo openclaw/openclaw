@@ -675,6 +675,7 @@ it.each([
   const hookInput = JSON.stringify(beforePromptBuild.mock.calls[0]?.[0]);
   expect(hookInput).toContain("SECOND_WINDOW");
   expect(hookInput).not.toContain("ORIGINAL_GOAL");
+  expect(beforePromptBuild.mock.calls[0]?.[0]).toMatchObject({ contextStartTimestamp: 1 });
 
   const muchLater = later + 120_000;
   await appendSqliteHistoryMessage(params, userMessage("LATER_QUESTION", muchLater));

@@ -1,3 +1,4 @@
+import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { MAX_AGENT_HOOK_HISTORY_MESSAGES } from "../agents/harness/hook-history.js";
 import { isSteeredTurnInput } from "../sessions/user-turn-transcript.metadata.js";
@@ -103,7 +104,17 @@ export function boundAgentHookHistoryEvent<T>(hookName: string, event: T): T {
   if (from <= (keepFirst ? 1 : 0)) {
     return event;
   }
-  return { ...event, [field]: [...(keepFirst ? [messages[0]] : []), ...messages.slice(from)] };
+  return {
+    ...(hookName === "before_prompt_build" && !keepFirst
+      ? {
+          contextStartTimestamp: parseDateFirstTimestampMs(
+            asOptionalRecord(messages[0])?.timestamp,
+          ),
+        }
+      : {}),
+    ...event,
+    [field]: [...(keepFirst ? [messages[0]] : []), ...messages.slice(from)],
+  };
 }
 
 function isHistorySource(value: unknown): value is AgentHookHistorySource {

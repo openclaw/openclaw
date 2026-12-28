@@ -24,6 +24,7 @@ export type PluginHookPromptContinuity = {
 
 export type PluginHookBeforePromptBuildEvent = {
   prompt: string;
+  contextStartTimestamp?: number;
   currentUserMessage?: string;
   currentUserMessageId?: string;
   messages: unknown[];

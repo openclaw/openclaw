@@ -69,7 +69,7 @@ export async function prepareCodexAttemptContext(
     sessionKey: contextSessionKey,
     sessionTarget: params.sessionTarget,
   };
-  let usedHistoryTail = false;
+  let historyTail: { contextStartTimestamp?: number } | undefined;
   const readFencedHistory = async (
     startAtSecondNewest?: ReturnType<typeof codexCompactedHistoryStart>,
   ) => {
@@ -79,8 +79,8 @@ export async function prepareCodexAttemptContext(
       signal: connection.runAbortController.signal,
       ...(transcriptReadFence ? { admission: transcriptReadFence } : {}),
       ...(startAtSecondNewest ? { startAtSecondNewest } : {}),
-      onHistoryTail: () => {
-        usedHistoryTail = true;
+      onHistoryTail: (contextStartTimestamp) => {
+        historyTail = { contextStartTimestamp };
       },
     });
     connection.runAbortController.signal.throwIfAborted();
@@ -106,7 +106,8 @@ export async function prepareCodexAttemptContext(
         resumesCompactedThread ? codexCompactedHistoryStart(coveredThrough) : undefined,
       )) ?? []);
   const historyState = {
-    complete: skipHistory ? !resumesCompactedThread : !usedHistoryTail,
+    complete: skipHistory ? !resumesCompactedThread : !historyTail,
+    ...historyTail,
     messages,
   };
   const readCompleteHistory = async () => {

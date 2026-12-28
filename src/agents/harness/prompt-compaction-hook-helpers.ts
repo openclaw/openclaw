@@ -46,6 +46,7 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
   currentUserMessageId?: string;
   developerInstructions: string | AgentHarnessDeveloperInstructionBuilder;
   messages: unknown[] | (() => Promise<unknown[]>);
+  contextStartTimestamp?: number;
   ctx: AgentHarnessHookContext;
   bootstrapContextRunKind?: BootstrapContextRunKind;
   toolAuthority?: {
@@ -85,6 +86,9 @@ export async function resolveAgentHarnessBeforePromptBuildResult(params: {
     (typeof currentUserMessage === "object" ? currentUserMessage.idempotencyKey : undefined);
   const promptEvent = {
     prompt: inputPrompt,
+    ...(params.contextStartTimestamp !== undefined
+      ? { contextStartTimestamp: params.contextStartTimestamp }
+      : {}),
     ...(currentUserMessageText !== undefined ? { currentUserMessage: currentUserMessageText } : {}),
     ...(currentUserMessageId !== undefined ? { currentUserMessageId } : {}),
     messages:

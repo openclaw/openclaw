@@ -26,9 +26,7 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
   const saved = await f.save("Brightpath analysis playbook");
   const hook = f.hooks.before_prompt_build;
   const messages = [{ role: "user", timestamp: Date.now(), content: "hi" }];
-  let oldest = messages;
-  const readPage = vi.fn(async () => ({ messages: oldest, totalMessages: 1 }));
-  const ctx = hookContext(f, { history: { available: true, readPage } });
+  const ctx = hookContext(f);
   const first = await hook({ prompt: "hi", messages }, ctx);
   expect(first.appendSystemContext).toContain("- note: Brightpath analysis playbook");
   await f.save("Saved during the session");
@@ -46,17 +44,19 @@ it("appends a byte-stable index for owner-private sessions until the cutoff move
     f.tool,
   );
   const tail = [{ role: "user", timestamp: Date.now(), content: "again" }];
-  const second = await hook({ prompt: "again", messages: tail }, ctx);
+  const second = await hook(
+    { prompt: "again", messages: tail, contextStartTimestamp: messages[0]!.timestamp },
+    ctx,
+  );
   expect(second.appendSystemContext).toBe(first.appendSystemContext);
   const refreshed = await hook(
     { prompt: "new", messages: [{ role: "compactionSummary", timestamp: Date.now() + 1 }] },
     ctx,
   );
   expect(refreshed.appendSystemContext).toContain("Saved during the session");
-  oldest = [{ role: "user", timestamp: Date.now(), content: "after reset" }];
+  const oldest = [{ role: "user", timestamp: Date.now(), content: "after reset" }];
   const reset = await hook({ prompt: "after reset", messages: oldest }, ctx);
   expect(reset.appendSystemContext).toContain("Saved during the session");
-  expect(readPage).toHaveBeenLastCalledWith(expect.objectContaining({ before: 1, maxMessages: 1 }));
 });
 
 it("offers permitted claim reads without trusting a namesake workspace reader", async () => {
@@ -291,6 +291,9 @@ it("skips an unpinned index at debug once the prompt budget is spent, and still 
   };
   const unpinned = { prompt: "hi", messages: [{ timestamp: 5 }] };
   await expect(hook(unpinned, hookContext(f, cacheOnly))).resolves.toBeUndefined();
+  const truncated = { ...unpinned, contextStartTimestamp: pinned.messages[0]!.timestamp };
+  const cached = await hook(truncated, hookContext(f, cacheOnly));
+  expect(cached.appendSystemContext).toContain("Private page title");
   expect(readPage).not.toHaveBeenCalled();
   expect(debug).toHaveBeenCalledWith(
     "knowledge index omitted: Error: project memory budget exhausted; no pinned Knowledge index",

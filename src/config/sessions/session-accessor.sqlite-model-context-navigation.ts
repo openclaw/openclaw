@@ -1,3 +1,4 @@
+import { parseDateFirstTimestampMs } from "@openclaw/normalization-core/number-coercion";
 import { sql } from "kysely";
 import {
   BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
@@ -29,7 +30,10 @@ import {
   selectActiveTranscriptIdentityRows,
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
-import { readLatestActiveBoundaryMetadata } from "./session-accessor.sqlite-reset-window.js";
+import {
+  iterateVisibleMessageMetadata,
+  readLatestActiveBoundaryMetadata,
+} from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
 import { isIndexedSessionEntry } from "./session-entry-codec.js";
@@ -152,6 +156,30 @@ export function readSecondNewestMarkerSeq(
       .limit(1),
   );
   return boundary ? undefined : startSeq;
+}
+
+export function readHistoryTailStart(
+  database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
+  resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
+  readRows: (after: number, end: number) => Iterable<ModelContextNavigationRow>,
+  lastSeq: number,
+) {
+  const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
+    const boundary = readLatestActiveBoundaryMetadata(projection, "context", lastSeq + 1);
+    const seq =
+      boundary?.event_type === "compaction"
+        ? boundary.seq
+        : Array.from(iterateVisibleMessageMetadata(projection, 0, 1))[0]?.event_seq;
+    if (seq === undefined) {
+      return undefined;
+    }
+    const [row] = readRows(seq - 1, seq);
+    const entry = row?.entry;
+    return parseDateFirstTimestampMs(
+      entry?.type === "message" ? entry.message.timestamp : entry?.timestamp,
+    );
+  });
+  return { contextStartTimestamp: result.kind === "value" ? result.value : undefined };
 }
 
 export function readCompactedModelContextNavigation(

@@ -430,6 +430,7 @@ export async function prepareCodexAttemptPrompt(context: CodexAttemptContext) {
         },
       },
       messages: historyState.messages,
+      contextStartTimestamp: historyState.complete ? undefined : historyState.contextStartTimestamp,
       ctx: hookContext,
       bootstrapContextRunKind: params.bootstrapContextRunKind,
       toolAuthority: {

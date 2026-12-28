@@ -18,19 +18,7 @@ export type HookContext = {
   memoryAudience?: SessionAuthority["audience"];
   assertMemoryAudienceCurrent?: () => void;
   hookInvocation?: Readonly<{ assertActive(): void; cacheOnly?: boolean; signal?: AbortSignal }>;
-  history?: HookHistory;
 };
-
-type HookHistory =
-  | { available: false }
-  | {
-      available: true;
-      readPage(options: {
-        before?: number;
-        maxMessages: number;
-        maxBytes: number;
-      }): Promise<{ messages: readonly unknown[]; totalMessages: number }>;
-    };
 
 export function memoryIndexCutoff(messages: readonly unknown[], now: number): number {
   const first = messages.find(
@@ -43,26 +31,6 @@ export function memoryIndexCutoff(messages: readonly unknown[], now: number): nu
         ? Date.parse(first.timestamp)
         : Number.NaN;
   return Number.isFinite(at) ? Math.min(at, now) : now;
-}
-
-async function readMemoryIndexCutoff(messages: readonly unknown[], ctx: HookContext) {
-  const now = Date.now();
-  const first = messages[0];
-  if (
-    !ctx.history?.available ||
-    ctx.hookInvocation?.cacheOnly ||
-    (typeof first === "object" &&
-      first !== null &&
-      Reflect.get(first, "role") === "compactionSummary")
-  ) {
-    return memoryIndexCutoff(messages, now);
-  }
-  const { messages: oldest } = await ctx.history.readPage({
-    before: 1,
-    maxMessages: 1,
-    maxBytes: 8 * 1024 * 1024,
-  });
-  return memoryIndexCutoff(oldest.length ? oldest : messages, now);
 }
 
 class IndexNotPinnedError extends Error {}
@@ -132,14 +100,13 @@ export async function openPrivatePartition(
 export async function readMemoryIndex(
   stores: Stores,
   ctx: HookContext,
-  cutoff: number | readonly unknown[],
+  asOf: number,
 ): Promise<string> {
   const opened = await openPrivatePartition(stores, ctx);
   if (!opened) {
     return "";
   }
   const { runtime, access, binding } = opened;
-  const asOf = typeof cutoff === "number" ? cutoff : await readMemoryIndexCutoff(cutoff, ctx);
   const key = JSON.stringify([
     ctx.agentId,
     ctx.sessionKey,
@@ -265,7 +232,12 @@ export function registerMemoryIndexHook(api: OpenClawPluginApi, stores: Stores):
     "before_prompt_build",
     async (event, ctx) => {
       try {
-        const text = await readMemoryIndex(stores, ctx, event.messages);
+        const now = Date.now();
+        const cutoff =
+          event.contextStartTimestamp === undefined
+            ? memoryIndexCutoff(event.messages, now)
+            : Math.min(event.contextStartTimestamp, now);
+        const text = await readMemoryIndex(stores, ctx, cutoff);
         return text ? { appendSystemContext: text } : undefined;
       } catch (error) {
         if (ctx.hookInvocation?.cacheOnly && !(error instanceof IndexNotPinnedError)) {

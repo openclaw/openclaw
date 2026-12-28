@@ -52,7 +52,7 @@ export type SessionTranscriptContextSelection =
   | { compaction: true; forkFrom?: "current" | "last-completed" };
 
 export type SessionTranscriptModelContext = {
-  usedHistoryTail?: true;
+  historyTail?: { contextStartTimestamp?: number };
   events: TranscriptEvent[];
   version?: SessionTranscriptContextVersion;
   forkFacts?: SessionModelContextForkFacts;
