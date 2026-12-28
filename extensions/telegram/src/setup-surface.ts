@@ -106,7 +106,6 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       await showTelegramLink(prompter, TELEGRAM_BOTFATHER_URL);
     }
     return {
-      cfg: ensureTelegramDefaultGroupMentionGate(cfg, accountId),
       credentialValues: { ...credentialValues, ...(newAccount ? { newAccount: "true" } : {}) },
     };
   },
@@ -123,8 +122,9 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       patchAccount: patchBotToken,
       set: {},
       hasConfiguredValue: (account) =>
-        hasConfiguredSecretInput(account.config.botToken) ||
-        Boolean(account.config.tokenFile?.trim()),
+        account.tokenStatus !== "missing" &&
+        (hasConfiguredSecretInput(account.config.botToken) ||
+          Boolean(account.config.tokenFile?.trim())),
       resolvedValue: (account) => normalizeOptionalString(account.token),
       envValue: ({ accountId }) =>
         accountId === DEFAULT_ACCOUNT_ID
@@ -153,7 +153,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       includeWebhookInfo: false,
     };
     let token = credentialValues.token ?? (await resolveSavedToken(cfg, accountId));
-    let next = cfg;
+    let next = ensureTelegramDefaultGroupMentionGate(cfg, accountId);
     let bot: TelegramProbe["bot"];
     while (token) {
       const { probeTelegram } = await import("./probe.js");
@@ -187,7 +187,7 @@ export const telegramSetupWizard: ChannelSetupWizard = {
         continue;
       }
       token = replacement.resolvedValue;
-      next = patchBotToken({ cfg, accountId, patch: { botToken: replacement.value } });
+      next = patchBotToken({ cfg: next, accountId, patch: { botToken: replacement.value } });
     }
     const usedByAnotherAccount = async () => {
       for (const id of listTelegramAccountIds(next)) {

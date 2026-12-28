@@ -13,7 +13,7 @@ import {
 import { formatCliCommand, formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { mergeTelegramAccountConfig, resolveDefaultTelegramAccountId } from "./accounts.js";
 import { isNumericTelegramSenderUserId, normalizeTelegramAllowFromEntry } from "./allow-from.js";
-import { namedAccountPromotionKeys, singleAccountKeysToMove } from "./setup-contract.js";
+import { singleAccountKeysToMove } from "./setup-contract.js";
 
 const t = createSetupTranslator();
 
@@ -130,7 +130,7 @@ export const telegramSetupAdapter: ChannelSetupAdapter = {
           : {},
   }),
   singleAccountKeysToMove,
-  namedAccountPromotionKeys,
+  namedAccountPromotionKeys: [],
 };
 
 export const telegramSetupContract = defineChannelSetupContract({

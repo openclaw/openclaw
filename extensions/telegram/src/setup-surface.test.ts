@@ -6,7 +6,11 @@ import {
   createTestWizardPrompter,
   runSetupWizardConfigure,
 } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { DEFAULT_ACCOUNT_ID, type OpenClawConfig } from "openclaw/plugin-sdk/setup";
+import {
+  DEFAULT_ACCOUNT_ID,
+  moveSingleAccountChannelSectionToDefaultAccount,
+  type OpenClawConfig,
+} from "openclaw/plugin-sdk/setup";
 import { formatCliCommand } from "openclaw/plugin-sdk/setup-tools";
 import { resolvePreferredOpenClawTmpDir, tempWorkspaceSync } from "openclaw/plugin-sdk/temp-path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -29,6 +33,7 @@ vi.mock(import("./bot-settings.js"), async (importOriginal) => ({
   setTelegramReadsAllGroupMessages: vi.fn(async () => {}),
 }));
 
+type TelegramConfig = NonNullable<NonNullable<OpenClawConfig["channels"]>["telegram"]>;
 type ConfigureParams = Parameters<ReturnType<typeof createPluginSetupWizardConfigure>>[0];
 type PostWriteHook = Parameters<
   NonNullable<NonNullable<ConfigureParams["options"]>["onPostWriteHook"]>
@@ -310,20 +315,80 @@ describe("Telegram setup", () => {
   it.each([
     [undefined, true],
     [false, false],
-  ])("prepares wildcard mention gating with authored=%s", async (authored, expected) => {
+  ])("saves wildcard mention gating with authored=%s", async (authored, expected) => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
     const telegram = {
       botToken: "tok",
       ...(authored !== undefined ? { groups: { "*": { requireMention: authored } } } : {}),
     };
-    const result = await telegramSetupWizard.prepare?.({
+    const result = await telegramSetupWizard.finalize?.({
       cfg: { channels: { telegram } },
       accountId: DEFAULT_ACCOUNT_ID,
       credentialValues: {},
       runtime: createRuntimeSpies(),
       prompter: createTestWizardPrompter(),
+      forceAllowFrom: false,
     });
 
     expect(result?.cfg?.channels?.telegram?.groups?.["*"]?.requireMention).toBe(expected);
+  });
+  it.each<{ name: string; root: TelegramConfig }>([
+    { name: "token", root: { botToken: "main-token" } },
+    { name: "token file", root: { tokenFile: "/run/secrets/telegram" } },
+    {
+      name: "protected token",
+      root: { botToken: { source: "file", provider: "vault", id: "/telegram" } },
+    },
+  ])("adds a named account beside the main $name", async ({ root }) => {
+    const accounts = { work: { botToken: "work-token" } };
+    const cfg: OpenClawConfig = { channels: { telegram: { ...root, accounts } } };
+    const added = telegramSetupContract.applyAccountConfig({
+      cfg: moveSingleAccountChannelSectionToDefaultAccount({
+        cfg,
+        channelKey: "telegram",
+        setupSurface: telegramSetupContract,
+      }),
+      accountId: "alerts",
+      input: { token: "alerts-token" },
+    });
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { prompter, confirm } = createQueuedWizardPrompter({ textValues: ["alerts-token"] });
+    const guided = await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg,
+      prompter,
+      accountOverrides: { telegram: "alerts" },
+      options: { secretInputMode: "plaintext" as const },
+    });
+    for (const next of [added, guided.cfg]) {
+      expect(next.channels?.telegram).toMatchObject({
+        ...root,
+        accounts: { ...accounts, alerts: { botToken: "alerts-token" } },
+      });
+      expect(next.channels?.telegram?.accounts?.work).toEqual(accounts.work);
+    }
+    expect(confirm).not.toHaveBeenCalled();
+  });
+  it("offers an existing named account the shared token it already uses", async () => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { prompter } = createQueuedWizardPrompter();
+    const confirm = vi.fn(async () => true);
+    const { cfg } = await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg: {
+        channels: {
+          telegram: {
+            botToken: "shared-token",
+            accounts: { default: { enabled: false }, work: {} },
+          },
+        },
+      },
+      prompter: { ...prompter, confirm },
+      accountOverrides: { telegram: "work" },
+      options: { secretInputMode: "plaintext" as const },
+    });
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
+    expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("shared-token");
   });
   it.each([
     { name: "explicit named account", dmPolicy: "allowlist", accountId: "alerts" },
