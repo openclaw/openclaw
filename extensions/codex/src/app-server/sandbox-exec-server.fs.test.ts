@@ -375,6 +375,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
     ],
     [
+      "SANDBOX_SSH_LAUNCH",
+      "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
+    ],
+    [
       "SANDBOX_OPENSHELL_CLI_MISSING",
       "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
     ],

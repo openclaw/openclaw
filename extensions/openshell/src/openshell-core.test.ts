@@ -44,6 +44,27 @@ describe("openshell cli helpers", () => {
     Object.assign(process.env, originalEnv);
   });
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "distinguishes unsearchable cwd from nonexecutable CLI",
+    async () => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      const cwd = path.join(workspace.dir, "private");
+      await fs.mkdir(cwd, { mode: 0o600 });
+      const command = path.join(workspace.dir, "not-executable");
+      await fs.writeFile(command, "test", { mode: 0o600 });
+      const context = { sandboxName: "demo", config: resolveOpenShellPluginConfig({ command }) };
+      try {
+        await expect(runOpenShellCli({ context, args: ["--version"], cwd })).resolves.toMatchObject(
+          { launchFailure: "SANDBOX_OPENSHELL_WORKDIR" },
+        );
+        await expect(
+          runOpenShellCli({ context, args: ["--version"], cwd: workspace.dir }),
+        ).resolves.toMatchObject({ launchFailure: "SANDBOX_OPENSHELL_LAUNCH" });
+      } finally {
+        await fs.chmod(cwd, 0o700);
+      }
+    },
+  );
   it("distinguishes a missing cwd from a missing executable during startup", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const context = {
@@ -294,6 +315,41 @@ describe("openshell backend manager", () => {
     );
   });
 
+  it.each(["capability", "create"])("keeps a local CLI launch refusal during %s", async (phase) => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    const factory = createOpenShellSandboxBackendFactory({
+      config: {},
+      pluginConfig: resolveOpenShellPluginConfig({ mode: "remote", command: "openshell-" + phase }),
+    });
+    const backend = await factory({
+      sessionKey: "agent:main:turn",
+      scopeKey: "agent:main",
+      workspaceDir: workspace.dir,
+      agentWorkspaceDir: workspace.dir,
+      cfg: createOpenShellBackendSandboxConfig(),
+    });
+    cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+      if (args[1] === "get") {
+        return { code: 1, stdout: "", stderr: "sandbox not found" };
+      }
+      if (phase === "create" && args.includes("--help")) {
+        return { code: 0, stdout: "  --detach", stderr: "" };
+      }
+      return {
+        code: 1,
+        stdout: "",
+        stderr: "spawn /private/tool ENOENT",
+        launchFailure: "SANDBOX_OPENSHELL_CLI_MISSING" as const,
+      };
+    });
+    await expect(
+      backend.runShellCommand!({ script: "true", diagnoseTransport: true }),
+    ).rejects.toMatchObject({ code: "SANDBOX_OPENSHELL_CLI_MISSING" });
+    expect(cliMocks.runOpenShellCli.mock.calls.at(-1)?.[0].args.includes("--help")).toBe(
+      phase === "capability",
+    );
+    expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+  });
   it.each(["lookup", "create", "lookup-throw", "create-throw"])(
     "classifies first-start provider %s failures before guest execution",
     async (phase) => {
@@ -725,14 +781,15 @@ describe("openshell backend manager", () => {
     sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause).mockRejectedValueOnce(cause);
     const params = { script: "true", allowFailure: true };
     await expect(backend.runShellCommand(params)).rejects.toBe(cause);
-    await expect(
-      backend.runShellCommand({ ...params, diagnoseTransport: true }),
-    ).rejects.toMatchObject({
-      code: "SANDBOX_GUEST_COMMAND",
+    const managed = backend.runShellCommand({ ...params, diagnoseTransport: true });
+    await expect(managed).rejects.toMatchObject({
+      code: "SANDBOX_SSH_LAUNCH",
       message:
-        "Sandbox guest command failed. Retry or ask the operator to check the sandbox runtime.",
+        "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
       cause,
     });
+    await expect(managed).rejects.toHaveProperty("cause", cause);
+    await expect(managed).rejects.not.toThrow(/private|ENOENT/);
   });
   it("does not tag nested SSH commands as OpenShell transport probes", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");

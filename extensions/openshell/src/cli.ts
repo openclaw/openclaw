@@ -1,4 +1,4 @@
-import { stat } from "node:fs/promises";
+import { access, constants, stat } from "node:fs/promises";
 import {
   createSshSandboxSessionFromConfigText,
   runPluginCommandWithTimeout,
@@ -73,8 +73,8 @@ export async function runOpenShellCli(params: {
   }
   if (
     params.cwd &&
-    !(await stat(params.cwd).then(
-      (info) => info.isDirectory(),
+    !(await Promise.all([stat(params.cwd), access(params.cwd, constants.X_OK)]).then(
+      ([info]) => info.isDirectory(),
       () => false,
     ))
   ) {

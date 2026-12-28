@@ -256,6 +256,10 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
         return new Error(
           "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
         );
+      case "SANDBOX_SSH_LAUNCH":
+        return new Error(
+          "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
+        );
       case "SANDBOX_OPENSHELL_CLI_MISSING":
         return new Error(
           "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",

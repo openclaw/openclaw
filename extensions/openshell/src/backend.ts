@@ -79,6 +79,14 @@ function providerFailure(
   code: "SANDBOX_PROVIDER_LOOKUP" | "SANDBOX_PROVIDER_CREATE",
   cause: unknown,
 ): Error {
+  if (
+    cause instanceof Error &&
+    "code" in cause &&
+    typeof cause.code === "string" &&
+    cause.code.startsWith("SANDBOX_OPENSHELL_")
+  ) {
+    return cause;
+  }
   const fallback =
     code === "SANDBOX_PROVIDER_LOOKUP"
       ? "openshell sandbox get failed"
@@ -567,6 +575,19 @@ class OpenShellSandboxBackendImpl {
       return await this.runRemoteShellScriptInternal(params);
     } catch (cause) {
       params.signal?.throwIfAborted();
+      if (
+        cause instanceof Error &&
+        "code" in cause &&
+        (cause.code === "ENOENT" || cause.code === "EACCES" || cause.code === "EPERM")
+      ) {
+        throw Object.assign(
+          new Error(
+            "Local SSH client could not start. Ask the operator to check the Gateway SSH client and command path.",
+            { cause },
+          ),
+          { code: "SANDBOX_SSH_LAUNCH" },
+        );
+      }
       if (isSshFailure(cause) || !params.allowFailure) {
         throw cause;
       }
@@ -751,6 +772,11 @@ class OpenShellSandboxBackendImpl {
       cwd: this.params.createParams.workspaceDir,
       ...(timeoutMs === undefined ? {} : { timeoutMs }),
     });
+    if (result.launchFailure) {
+      throw Object.assign(new Error(result.stderr || "OpenShell CLI could not start"), {
+        code: result.launchFailure,
+      });
+    }
     if (failureMessage && result.code !== 0) {
       throw new Error(result.stderr.trim() || failureMessage);
     }
@@ -874,11 +900,6 @@ class OpenShellSandboxBackendImpl {
     ]).catch((cause: unknown) => {
       throw providerFailure("SANDBOX_PROVIDER_LOOKUP", cause);
     });
-    if (getResult.launchFailure) {
-      throw Object.assign(new Error(getResult.stderr || "OpenShell CLI could not start"), {
-        code: getResult.launchFailure,
-      });
-    }
     if (getResult.code === 0) {
       if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
         const name = shellEscape(this.params.execContext.sandboxName);
@@ -957,6 +978,11 @@ class OpenShellSandboxBackendImpl {
         }).catch((cause: unknown) => {
           throw providerFailure("SANDBOX_PROVIDER_CREATE", cause);
         });
+        if (created.launchFailure) {
+          throw Object.assign(new Error(created.stderr || "OpenShell CLI could not start"), {
+            code: created.launchFailure,
+          });
+        }
         if (created.code !== 0) {
           throw providerFailure(
             "SANDBOX_PROVIDER_CREATE",
