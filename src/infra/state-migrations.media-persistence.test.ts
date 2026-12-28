@@ -160,24 +160,26 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
   const controller = new AbortController();
   const interruption = new Error("Doctor interrupted by SIGTERM");
   const verify = integrityWorker.assertSqliteIntegrityInWorker;
-  let fullChecks = 0;
-  using _worker = vi
-    .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async (...args) => {
-      if (args[0] !== databasePath || args[5]?.check !== "full") {
-        return verify(...args);
-      }
-      fullChecks += 1;
-      if (fullChecks === 1) {
-        throw new Error("failed full check");
-      }
-      await verify(...args);
-      if (fullChecks === 2) {
-        controller.abort(interruption);
-      }
-    });
+  // Even a quick run verifies this current schema in full before preparing it.
+  // Fail or interrupt the separate verification immediately before quarantine clear.
+  using worker = vi.spyOn(integrityWorker, "assertSqliteIntegrityInWorker");
+  const targetsDatabase = (args: Parameters<typeof verify>) =>
+    args[0] === databasePath && args[5]?.check === "full";
+  const fullChecks = () => worker.mock.calls.filter(targetsDatabase).length;
+  worker.mockImplementation(async (...args) => {
+    if (!targetsDatabase(args)) {
+      return verify(...args);
+    }
+    if (fullChecks() === 2) {
+      throw new Error("failed full check");
+    }
+    await verify(...args);
+    if (fullChecks() === 4) {
+      controller.abort(interruption);
+    }
+  });
   const hostChecks: string[] = [];
-  using _host = interceptStatements((database, sql) => {
+  using _ = interceptStatements((database, sql) => {
     if (database.location() === databasePath && /^PRAGMA\s+integrity_check\b/iu.test(sql)) {
       hostChecks.push(sql);
     }
@@ -185,10 +187,10 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
 
   await expectNoMigration(env);
   expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
-  expect(fullChecks).toBe(0);
+  expect(fullChecks()).toBe(0);
 
   const refused = await migrate({ env, integrityCheck: "quick" });
-  expect(fullChecks).toBe(1);
+  expect(fullChecks()).toBe(2);
   expect(refused.warnings.join("\n")).toContain("failed full check");
   expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
 
@@ -198,12 +200,12 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
       deadlineOwnedByCaller: false,
     }),
   ).rejects.toBe(interruption);
-  expect(fullChecks).toBe(2);
+  expect(fullChecks()).toBe(4);
   expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
   expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
 
   expect((await migrate({ env, integrityCheck: "quick" })).warnings).toEqual([]);
-  expect(fullChecks).toBe(3);
+  expect(fullChecks()).toBe(6);
   expect(hostChecks).toEqual([]);
   expect(readPersistedQuarantineRow(databasePath, { env })).toBeUndefined();
   expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
@@ -417,11 +419,19 @@ async function cancelPendingIntegrity(env: NodeJS.ProcessEnv, fullCheckFor?: str
   const entered = createDeferred<AbortSignal>();
   const resume = createDeferred();
   const verify = integrityWorker.assertSqliteIntegrityInWorker;
+  let admitted = false;
   using _ = vi
     .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
     .mockImplementation(async (...args) => {
-      if (fullCheckFor && (args[0] !== fullCheckFor || args[5]?.check !== "full")) {
-        return verify(...args);
+      if (fullCheckFor) {
+        if (args[0] !== fullCheckFor || args[5]?.check !== "full") {
+          return verify(...args);
+        }
+        if (!admitted) {
+          await verify(...args);
+          admitted = true;
+          return;
+        }
       }
       entered.resolve(args[2]);
       await resume.promise;
@@ -443,8 +453,9 @@ async function cancelPendingIntegrity(env: NodeJS.ProcessEnv, fullCheckFor?: str
   } finally {
     controller.abort(interruption);
     resume.resolve();
-    await expect(migration).rejects.toBe(interruption);
+    await Promise.allSettled([migration]);
   }
+  await expect(migration).rejects.toBe(interruption);
 }
 
 it("cancels pending integrity before migrating the agent schema", async () => {
