@@ -370,19 +370,10 @@ function conflictsWithToolPlan(
   calls.set(plan.plannedToolCallId, plan);
   const unseen = recovering ? new Set(calls.keys()) : undefined;
   const receipts = new Map<string, ResponsesInputItem>();
-  // Repeated delivery of one pending receipt can start independent polls.
-  // Only ancestors of the answered poll must themselves still be pending.
-  const ancestors = new Set([plan.plannedToolCallId]);
-  let wait = plan.matchedWait;
-  while (wait?.toolOutputCallId) {
-    const id = wait.toolOutputCallId.split("|", 1)[0];
-    if (ancestors.has(id)) {
-      break;
-    }
-    ancestors.add(id);
-    wait = calls.get(id);
-  }
-  return input.some((call) => {
+  // Replaying one pending result can start independent polls. Across all
+  // answers, only the parents that authorized those polls must stay pending.
+  const parents = new Set<string>();
+  const conflict = input.some((call) => {
     if (isResponsesToolCallOutput(call)) {
       const id = readToolOutputCallId(call);
       const prior = calls.get(id) ?? calls.get(id.split("|", 1)[0]);
@@ -403,14 +394,16 @@ function conflictsWithToolPlan(
         );
       }
       receipts.set(key, call);
-      if (!plan.matchedWait) {
-        return false;
+      let poll: MockToolPlan | undefined = prior;
+      while (poll?.plannedToolName === "wait" && poll.toolOutputCallId) {
+        const parent: string = poll.toolOutputCallId.split("|", 1)[0];
+        if (parents.has(parent)) {
+          break;
+        }
+        parents.add(parent);
+        poll = calls.get(parent);
       }
-      const target = readPendingTarget(call);
-      return (
-        (ancestors.has(key) || target !== undefined) &&
-        !isDeepStrictEqual(target, plan.matchedWait.plannedToolArgs)
-      );
+      return false;
     }
     if (
       (call.type !== "function_call" && call.type !== "custom_tool_call") ||
@@ -437,12 +430,25 @@ function conflictsWithToolPlan(
     }
     const target = readScenarioCompletedTool(call);
     return (
+      call.name !== (expected.plannedWireToolName ?? expected.plannedToolName) ||
       !target ||
       target.name !== expected.plannedToolName ||
       (expected.plannedToolName === "write" &&
         !isDeepStrictEqual(target.args, expected.plannedToolArgs))
     );
   });
+  const expected = plan.matchedWait?.plannedToolArgs ?? plan.waits?.[0]?.plannedToolArgs;
+  if (conflict || !expected) {
+    return conflict;
+  }
+  for (const [id, receipt] of receipts) {
+    const target = readPendingTarget(receipt);
+    const mustWait = parents.has(id) || (parents.size > 0 && id === plan.plannedToolCallId);
+    if ((mustWait || target) && !isDeepStrictEqual(target, expected)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function readEchoedWaits(
@@ -585,7 +591,9 @@ export function readScenarioToolCompletion(
           plannedToolCallId: rootCallId,
           ...(typeof rootCall.id === "string" ? { plannedToolItemId: rootCall.id } : {}),
           plannedToolName: completedToolName,
-          ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
+          ...(typeof rootCall.name === "string" && rootCall.name !== completedToolName
+            ? { plannedWireToolName: rootCall.name }
+            : {}),
         }
       : undefined;
   const recovered = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : undefined;

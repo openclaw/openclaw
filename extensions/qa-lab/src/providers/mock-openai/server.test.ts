@@ -90,6 +90,10 @@ const thinkingErrorPrompt =
   "Anthropic thinking error QA check: read QA_KICKOFF_TASK.md, then answer with exactly ANTHROPIC-THINKING-ERROR-RECOVERED-OK.";
 const reasoningRetry =
   "Your turn ended without a final reply. Continue from the current conversation and answer the user's request now. Do not repeat completed actions or restart the task. Do not restate your reasoning.";
+const compactionWriteArgs = {
+  path: "compaction-retry-summary.txt",
+  content: "Replay safety: unsafe after write.\n",
+};
 const compactionWriteResult = {
   status: "completed",
   value: { changed: true, created: true },
@@ -1227,14 +1231,7 @@ describe("qa mock openai server", () => {
 
   it("restores only a complete current write replay on the first request", async () => {
     const server = await startMockServer();
-    const write = functionCall(
-      "write",
-      {
-        path: "compaction-retry-summary.txt",
-        content: "Replay safety: unsafe after write.\n",
-      },
-      "initial-write",
-    );
+    const write = functionCall("write", compactionWriteArgs, "initial-write");
     const receipt = toolResult(
       "initial-write",
       "Successfully wrote 35 bytes to compaction-retry-summary.txt",
@@ -1413,6 +1410,30 @@ describe("qa mock openai server", () => {
       const chain = [...running, wait, stillPending];
       const second = findToolCall(await respondOpenAi(server, chain, options("waiting")), "wait");
       const done = toolResult(callIdOf(second, "wait"), result.output);
+      const mixed = options("mixed");
+      expect(
+        await openAiReply(server, [...chain, second, rootAgain, firstPoll, firstResult], mixed),
+      ).toBe(marker);
+      expect(await openAiReply(server, [stillPending, done, firstResult], mixed)).toBe(marker);
+      expect(await openAiReply(server, [resumed, firstResult], mixed)).toBe(marker);
+      const plain = { ...functionCall("write", compactionWriteArgs, call_id), id: exec.id };
+      const direct = toolResult(
+        call_id,
+        "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+      );
+      for (const replay of [
+        [resumed, done, firstResult],
+        [resumed, firstResult, done],
+        [done, resumed, firstResult],
+        [done, firstResult, resumed],
+        [firstResult, resumed, done],
+        [firstResult, done, resumed],
+        [plain, direct],
+      ]) {
+        const conflict = await respondOpenAi(server, replay, mixed);
+        expectNoTool(conflict);
+        expect(outputText(conflict)).toBe("");
+      }
       for (const invalid of [wrongTarget, otherWait]) {
         const replay = [...running, invalid, stillPending, second, done];
         expect(await openAiReply(server, replay, options("waiting"))).toBe("");
