@@ -15,7 +15,7 @@ import {
   buildProviderReplayFamilyHooks,
 } from "openclaw/plugin-sdk/provider-model-shared";
 import {
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   isOpenAICompatibleThinkingEnabled,
   normalizeOpenAICompatibleReasoningReplay,
   resolveOpenAICompatibleBodyOverrides,
@@ -169,7 +169,7 @@ function wrapMiMoStream({
     const accepts = (effort: unknown) => enabled && allowed.some((tier) => tier === effort);
     const generated =
       hint === "max" && accepts("max") ? "max" : accepts("high") ? "high" : undefined;
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       streamFn,
       model,
       context,
@@ -192,7 +192,10 @@ function wrapMiMoStream({
           applySwitch(payload, replayEnabled);
         }
       },
-      (payload, restore) => {
+      (payload, restore, source) => {
+        if (source === "copy") {
+          normalizeReplay(payload);
+        }
         if (
           !enabled ||
           (payload.reasoning_effort !== undefined && !acceptsEdit(payload.reasoning_effort))
@@ -202,7 +205,6 @@ function wrapMiMoStream({
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true, onCopiedClear: normalizeReplay },
     );
   };
 }

@@ -16,7 +16,7 @@ import {
   resolveOpenAICompatibleEffortTiers,
   retainOpenAICompatibleReasoningOptions,
   setQwenChatTemplateThinking,
-  streamWithPayloadPatch,
+  streamWithOpenAICompatibleReasoningPatch,
   wrapProviderPayloadHook,
 } from "openclaw/plugin-sdk/provider-stream-shared";
 import {
@@ -360,7 +360,10 @@ function setThinkingEnabled(
     if (payload.chat_template_kwargs === null) {
       return;
     }
-    const template = setQwenChatTemplateThinking(payload, enabled);
+    const template = setQwenChatTemplateThinking(payload, enabled ?? selection.enabled);
+    if (enabled === null) {
+      template.enable_thinking = null;
+    }
     if (source === "copy" && template.reasoning_effort === null) {
       return;
     }
@@ -436,7 +439,7 @@ export function createQwenThinkingWrapper(
       undefined,
       extraParams,
     );
-    return streamWithPayloadPatch(
+    return streamWithOpenAICompatibleReasoningPatch(
       underlying,
       model,
       context,
@@ -476,7 +479,6 @@ export function createQwenThinkingWrapper(
           retainOpenAICompatibleReasoningOptions(payload, reasoning);
         }
       },
-      { preserveCopiedClear: true },
     );
   };
 }

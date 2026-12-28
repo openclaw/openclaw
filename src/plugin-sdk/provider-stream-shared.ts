@@ -37,6 +37,7 @@ import { mapThinkingLevelToReasoningEffort } from "../llm/providers/stream-wrapp
 import {
   REASONING_GENERATION_KEYS,
   streamWithPayloadPatch,
+  streamWithPayloadPolicy,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { streamSimple } from "../llm/stream.js";
 import type { AssistantMessage, Model } from "../llm/types.js";
@@ -676,7 +677,7 @@ export function normalizeOpenAICompatibleReasoningPayload(
 
 export function setQwenChatTemplateThinking(
   payload: Record<string, unknown>,
-  enabled: boolean | null,
+  enabled: boolean,
 ): Record<string, unknown> {
   const existing = payload.chat_template_kwargs;
   const next: Record<string, unknown> = {
@@ -801,9 +802,8 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
         shouldBackfillAssistantMessage: params.shouldBackfillAssistantReasoningContent,
       });
     };
-    return streamWithPayloadPatch(underlying, model, context, options, patchThinking, undefined, {
-      preserveCopiedClear: true,
-      onCopiedClear: (payload) => patchThinking(payload, true),
+    return streamWithPayloadPolicy(underlying, model, context, options, patchThinking, undefined, {
+      reconcileCopy: (payload) => patchThinking(payload, true),
     });
   };
 }
@@ -944,6 +944,34 @@ export {
   resolveMoonshotThinkingType,
 } from "../llm/providers/stream-wrappers/moonshot-thinking.js";
 export { streamWithPayloadPatch };
+
+/**
+ * Patch OpenAI-compatible reasoning fields. Reconcile in-place edits and copies
+ * that preserve a host-configured effort clear. All other replacements, including
+ * standalone streams without that configuration, run the full patch.
+ */
+export function streamWithOpenAICompatibleReasoningPatch(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patchPayload: (payload: Record<string, unknown>) => void,
+  reconcile: (
+    payload: Record<string, unknown>,
+    restore: () => void,
+    source: "edit" | "copy",
+  ) => void,
+): ReturnType<StreamFn> {
+  return streamWithPayloadPolicy(
+    underlying,
+    model,
+    context,
+    options,
+    patchPayload,
+    (payload, restore) => reconcile(payload, restore, "edit"),
+    { reconcileCopy: (payload, restore) => reconcile(payload, restore, "copy") },
+  );
+}
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */
 export { wrapProviderPayloadHook } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 /** @deprecated Bundled provider stream composition; not a third-party SDK contract. */

@@ -5,8 +5,7 @@ import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion"
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
   REASONING_GENERATION_KEYS,
-  observePayloadCopies,
-  streamWithPayloadPatch,
+  streamWithPayloadPolicy,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { isPlainData } from "../shared/immutable-data.js";
 import { log } from "./embedded-agent-runner/logger.js";
@@ -240,14 +239,14 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
         delete payload.store;
       }
     };
-    return streamWithPayloadPatch(
+    return streamWithPayloadPolicy(
       streamFn,
       model,
       context,
       options,
       applyConfig,
       undefined,
-      clearBody ? { [observePayloadCopies]: trackEffortCopies } : undefined,
+      clearBody ? { observe: trackEffortCopies } : undefined,
     );
   };
   const format = asOptionalRecord(

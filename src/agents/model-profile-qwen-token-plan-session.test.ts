@@ -19,7 +19,10 @@ import { expectedProfileThinking } from "../../test/helpers/expected-thinking-se
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
 import { resolveThinkingSelectionForModel } from "../auto-reply/thinking.js";
 import type { Model } from "../llm/types.js";
-import { streamWithPayloadPatch } from "../plugin-sdk/provider-stream-shared.js";
+import {
+  streamWithOpenAICompatibleReasoningPatch,
+  streamWithPayloadPatch,
+} from "../plugin-sdk/provider-stream-shared.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import type { ProviderThinkingRegistry } from "../plugins/provider-thinking.types.js";
 import type { ProviderPlugin } from "../plugins/types.js";
@@ -669,6 +672,33 @@ it.each([
     }
   },
 );
+
+it("runs a standalone reasoning patch on a replacement even if it contains null", async () => {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "custom-chat",
+    provider: "custom",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+  });
+  const transport = createOpenAICompletionsTransportStreamFn();
+  const wrapped: StreamFn = (requestModel, context, options) =>
+    streamWithOpenAICompatibleReasoningPatch(
+      transport,
+      requestModel,
+      context,
+      options,
+      (payload) => {
+        payload.reasoning_effort = "high";
+      },
+      () => assert.fail("a standalone replacement has no configured clear"),
+    );
+  const result = await captureCompletion(model, "high").send(wrapped, (input) => {
+    assert(input && typeof input === "object");
+    return { ...input, reasoning_effort: null };
+  });
+  expect(result).toMatchObject({ reasoning_effort: "high" });
+});
 
 it("runs replacement cleanup for a plugin that only reconciles effort edits", async () => {
   const model = makeProviderModelFixture<"openai-completions">({

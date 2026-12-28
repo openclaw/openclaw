@@ -27,12 +27,9 @@ export function wrapProviderPayloadHook(
 export const REASONING_GENERATION_KEYS = ["enabled", "effort", "max_tokens"] as const;
 
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
-export const observePayloadCopies = Symbol("observePayloadCopies");
-
 type CopyPolicy = {
-  preserveCopiedClear?: boolean;
-  onCopiedClear?: (payload: Record<string, unknown>) => void;
-  [observePayloadCopies]?: () => {
+  reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
+  observe?: () => {
     copies: WeakMap<object, object>;
     issued(input: Record<string, unknown>): void;
     replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
@@ -49,12 +46,23 @@ export function streamWithPayloadPatch(
   context: Parameters<StreamFn>[1],
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
-  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void, source?: "copy") => void,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
+): ReturnType<StreamFn> {
+  return streamWithPayloadPolicy(underlying, model, context, options, patchPayload, reconcileEdit);
+}
+
+export function streamWithPayloadPolicy(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patchPayload: (payload: Record<string, unknown>) => void,
+  reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
   copyPolicy?: CopyPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
-  const observe = copyPolicy?.[observePayloadCopies];
+  const observe = copyPolicy?.observe;
   const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
   const incoming = patchOptions?.[copiedEffortClears];
   return underlying(model, context, {
@@ -70,13 +78,10 @@ export function streamWithPayloadPatch(
             if (edited) {
               observer?.replaced(edited, replacement);
             }
-            if (
-              copyPolicy?.preserveCopiedClear &&
-              edited &&
-              incoming?.get(edited) === replacement
-            ) {
-              copyPolicy.onCopiedClear?.(replacement);
-              reconcileEdit?.(replacement, () => patchPayload(replacement), "copy");
+            // Only reasoning wrappers may settle a host-verified clear as an edit.
+            // Ordinary plugins still own the full patch for every replacement.
+            if (copyPolicy?.reconcileCopy && edited && incoming?.get(edited) === replacement) {
+              copyPolicy.reconcileCopy(replacement, () => patchPayload(replacement));
             } else {
               patchPayload(replacement);
             }
