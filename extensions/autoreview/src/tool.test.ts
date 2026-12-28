@@ -428,6 +428,8 @@ it("ends a stalled reviewer pass at the timeoutSeconds budget with the phase", a
   const failure = await execute({ ...params, timeoutSeconds: 1 }).catch((error: unknown) => error);
   assert(failure instanceof Error, "Expected budget error");
   expect(failure.message).toContain("running reviewer pass 1");
+  expect(failure.message).toContain("Cancellation was requested");
+  expect(failure.message).toContain("Wait for it to stop before retrying");
 });
 it("ends a stalled final delivery at the timeoutSeconds budget with the phase", async () => {
   helperHang = true;

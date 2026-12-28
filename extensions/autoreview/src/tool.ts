@@ -273,7 +273,7 @@ export function createAutoReviewTool(context: OpenClawPluginToolContext<2>): Any
           : new Promise<never>((_resolve, reject) => {
               budgetTimer = setTimeout(() => {
                 const error = new Error(
-                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. The stalled phase was aborted; retry or raise timeoutSeconds.`,
+                  `Auto Review exceeded its ${budgetSeconds} second timeoutSeconds budget while ${stalledPhase}. Cancellation was requested; the previous review may still be stopping. Wait for it to stop before retrying or raising timeoutSeconds.`,
                 );
                 reject(error);
                 budget.abort(error);
