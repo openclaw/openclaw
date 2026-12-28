@@ -990,7 +990,11 @@ internal class WearViewModel(
             if ((!err.cancelledInput && !err.failedInput) || !stopped) throw err
             WearReplyOutcome.Canceled
           }
-        settleDraft(target, attempt.idempotencyKey, accepted = true)
+        if (outcome == null && ownsVisibleReply()) {
+          confirmOriginalOfCopy(drafts.value[target]?.attempt, attempt.idempotencyKey)
+        } else {
+          settleDraft(target, attempt.idempotencyKey, accepted = true)
+        }
         if (session == null || target != state.value.draftTarget) noticeForDraft(WearDraftNotice.Sent)
         if (session == null || !ownsVisibleReply()) return@launch
         tracker.markSucceeded(attempt)

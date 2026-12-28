@@ -1315,6 +1315,29 @@ class WearChatEventFlowTest {
   }
 
   @Test
+  @Config(qualifiers = "w400dp-h800dp-mdpi")
+  fun anAcknowledgedMessageThatFailsStaysAvailableToResend() =
+    withFlow { flow ->
+      flow.observeApp()
+      val target = checkNotNull(flow.state.draftTarget)
+      flow.submitFromApp("Check my list")
+      assertNotNull(flow.state.pendingReply)
+      assertFalse("A running message must not appear as a draft", flow.hasAppText("Draft"))
+      flow.emit("error")
+      flow.settleApp()
+      assertEquals(
+        "Keep the failed message without retyping",
+        "Check my list",
+        flow.vm.drafts.value[target]
+          ?.text,
+      )
+      flow.clickAppAction("Send")
+      flow.idle()
+      assertEquals(listOf("Check my list", "Check my list"), flow.sentMessages)
+      assertEquals("A confirmed failure must start a fresh attempt", 2, flow.sentRunIds.distinct().size)
+    }
+
+  @Test
   fun aLateAcknowledgmentCannotDiscardTheDraftOfAFailedMessage() =
     withFlow { flow ->
       val target = checkNotNull(flow.state.draftTarget)
@@ -4039,6 +4062,8 @@ class WearChatEventFlowTest {
       flow.submitFromApp("Edited on A")
       assertEquals(listOf("For A", "Edited on A"), flow.sentMessages)
       assertEquals("gateway-a", flow.sentGatewayRoute)
+      assertNull(flow.editableDraft())
+      flow.emit("final")
       assertTrue(
         flow.vm.drafts.value
           .isEmpty(),
