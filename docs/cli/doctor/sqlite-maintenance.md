@@ -91,6 +91,9 @@ The folders are renamed inside the same agent folder, so nothing is copied to
 another disk. If `agent/` or `sessions/` is itself a mount point, Doctor leaves
 the folder in place.
 
+The originals that the import keeps stay in `session-sqlite-import-archive/` in
+the same folder, so `openclaw doctor --session-sqlite restore` still finds them.
+
 Nothing is deleted, and an existing archive is never overwritten. With a
 PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
 local files that identify it: keep the archive together with that database.

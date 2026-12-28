@@ -41,7 +41,7 @@ import { resolveUserPath } from "../utils.js";
 const DATABASE_NAME = "openclaw-agent.sqlite";
 const MANIFEST_NAME = "archive.json";
 const ARCHIVE_DIRECTORY = "database-archive";
-const ARCHIVED_DIRECTORIES = ["agent", "sessions", "session-sqlite-import-archive"] as const;
+const ARCHIVED_DIRECTORIES = ["agent", "sessions"] as const;
 
 type FormerDatabase = { agentId: string; path: string };
 type Manifest = {

@@ -104,6 +104,9 @@ const registeredPaths = () => listOpenClawRegisteredAgentDatabases().map((row) =
 const archiveOf = (stateDir: string, version: number) =>
   path.join(stateDir, "agents", "former", "database-archive", String(version));
 
+const importArchiveOf = (stateDir: string) =>
+  path.join(stateDir, "agents", "former", "session-sqlite-import-archive");
+
 function recordMove(stateDir: string, former: string) {
   const target = archiveOf(stateDir, 1);
   const file = String(fs.statSync(former, { bigint: true }).ino);
@@ -155,10 +158,14 @@ it("archives the former database and session files, and leaves other files", asy
     expect(sessionKeys(path.join(target, "agent", "openclaw-agent.sqlite"))).toEqual([
       { session_key: "agent:scribe:retained" },
     ]);
-    expect(fs.readdirSync(path.join(target, "session-sqlite-import-archive"))).toEqual([
+    expect(fs.readdirSync(importArchiveOf(stateDir))).toEqual([
       expect.stringContaining("sessions.json.imported-"),
     ]);
-    expect(fs.readdirSync(root).toSorted()).toEqual(["database-archive", "notes.txt"]);
+    expect(fs.readdirSync(root).toSorted()).toEqual([
+      "database-archive",
+      "notes.txt",
+      "session-sqlite-import-archive",
+    ]);
     expect(registeredPaths()).toEqual([current]);
     await repair();
     expect(fs.existsSync(former)).toBe(false);
@@ -239,9 +246,9 @@ it("hands transcripts without a session list to the importer before archiving", 
     fs.writeFileSync(path.join(sessions, "lone.jsonl"), "{ broken\n");
     const result = await archive(config({ scribe: {} }));
     expect(result.warnings.join("\n")).toContain("lone.jsonl");
-    expect(
-      fs.readdirSync(path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive")),
-    ).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
+    expect(fs.readdirSync(importArchiveOf(stateDir))).toEqual([
+      expect.stringContaining("lone.jsonl.imported-"),
+    ]);
   });
 });
 
@@ -265,7 +272,7 @@ it("keeps the original of a readable transcript that no agent can claim", async 
     fs.writeFileSync(path.join(sessions, "lone.jsonl"), transcript);
     const result = await archive(config({ scribe: {} }));
     expect(result.warnings.join("\n")).toContain("No unambiguous agent owner");
-    const kept = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const kept = importArchiveOf(stateDir);
     const names = fs.readdirSync(kept);
     expect(names).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
     expect(fs.readFileSync(path.join(kept, names[0]!), "utf8")).toBe(transcript);
@@ -286,7 +293,7 @@ it("does not import another agent's chats from the list", async () => {
     const keys = sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite"));
     expect(keys).toContainEqual({ session_key: "agent:scribe:listed" });
     expect(keys).not.toContainEqual({ session_key: "agent:former:legacy" });
-    const imported = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const imported = importArchiveOf(stateDir);
     const list = fs.readdirSync(imported).find((name) => name.includes("sessions.json"));
     expect(fs.readFileSync(path.join(imported, list!), "utf8")).toContain("agent:former:legacy");
   });
@@ -306,7 +313,7 @@ it("archives the folder when another agent's chat has its own transcript", async
     fs.writeFileSync(path.join(sessions, "old.jsonl"), transcript);
     await archive(config({ scribe: {} }));
     expect(fs.existsSync(former)).toBe(false);
-    const kept = path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive");
+    const kept = importArchiveOf(stateDir);
     const name = fs.readdirSync(kept).find((entry) => entry.includes("old.jsonl"));
     expect(fs.readFileSync(path.join(kept, name!), "utf8")).toBe(transcript);
   });
