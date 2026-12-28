@@ -11,6 +11,12 @@ export type OpenShellSandboxBackend = SandboxBackendHandle &
 
 export type OpenShellMirrorBackend = {
   remoteAgentWorkspaceDir: string;
+  /**
+   * Reports whether the last mirror sync uploaded the configured materialized
+   * skills source. `false` means the publisher only created and cleared an
+   * empty guest skills root; `undefined` means the backend does not track it.
+   */
+  isSkillsWorkspacePublished?: () => boolean | undefined;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

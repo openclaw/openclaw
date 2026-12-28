@@ -1,3 +1,4 @@
+import fsSync from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
 import {
@@ -41,6 +42,10 @@ type MirrorPolicyRoot = OpenShellWorkspaceRoot<{
   writable: boolean;
   canonicalHostRoot: string;
 }>;
+
+type MirrorPublicationRoot = OpenShellWorkspaceRoot<string> & {
+  hostBacked: boolean;
+};
 
 function normalizeMirrorContainerPath(value: string): string {
   const normalized = path.posix.normalize(value);
@@ -132,17 +137,19 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   private mirrorPolicyMounts(
     containerMounts: OpenShellWorkspaceRoot<{ hostRoot: string; writable: boolean }>[],
   ): OpenShellWorkspaceRoot<{ hostRoot: string; writable: boolean }>[] {
-    const publishedMounts = this.mirrorPublishRoots().map((root) => ({
-      remote: root.remote,
-      owner: root.owner,
-      value: {
-        hostRoot: path.resolve(root.value),
-        writable:
-          root.owner === "workspace"
-            ? this.sandbox.workspaceAccess !== "ro"
-            : this.sandbox.workspaceAccess === "rw",
-      },
-    }));
+    const publishedMounts = this.mirrorPublishRoots()
+      .filter((root) => root.hostBacked)
+      .map((root) => ({
+        remote: root.remote,
+        owner: root.owner,
+        value: {
+          hostRoot: path.resolve(root.value),
+          writable:
+            root.owner === "workspace"
+              ? this.sandbox.workspaceAccess !== "ro"
+              : this.sandbox.workspaceAccess === "rw",
+        },
+      }));
     return [
       ...containerMounts,
       ...publishedMounts.filter(
@@ -198,6 +205,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<CopySourceAdmissionContract["resolvePolicyPaths"]>[0],
   ): Promise<[string, ...string[]]> {
     const target = this.resolveCopySourceTarget(params);
+    if (this.mirrorClearOnlyPublicationRootFor(target.containerPath)) {
+      return [normalizeMirrorContainerPath(target.containerPath)];
+    }
     const containerMounts = this.containerMounts();
     const policyRoots = await this.expandMirrorPolicyMounts(
       this.mirrorPolicyMounts(containerMounts),
@@ -387,15 +397,32 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       .at(-1);
   }
 
-  private mirrorPublishRoots(): OpenShellWorkspaceRoot<string>[] {
+  private mirrorSkillsWorkspaceHostBacked(): boolean {
+    const published = this.backend.isSkillsWorkspacePublished?.();
+    if (published !== undefined) {
+      return published;
+    }
+    if (!this.sandbox.skillsWorkspaceDir) {
+      return false;
+    }
+    try {
+      const stats = fsSync.lstatSync(this.sandbox.skillsWorkspaceDir);
+      return stats.isDirectory() && !stats.isSymbolicLink();
+    } catch {
+      return false;
+    }
+  }
+
+  private mirrorPublishRoots(): MirrorPublicationRoot[] {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
     const remoteWorkspaceDir = this.sandbox.containerWorkdir.replace(/\\/g, "/");
-    const roots: OpenShellWorkspaceRoot<string>[] = [
+    const roots: MirrorPublicationRoot[] = [
       {
         remote: normalizeMirrorContainerPath(remoteWorkspaceDir),
         owner: "workspace",
         value: workspaceRoot,
+        hostBacked: true,
       },
     ];
     if (this.sandbox.workspaceAccess !== "none" && workspaceRoot !== agentRoot) {
@@ -405,9 +432,10 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ),
         owner: "agent",
         value: agentRoot,
+        hostBacked: true,
       });
     }
-    const orderedRoots = orderOpenShellWorkspaceRoots(roots);
+    const orderedRoots = orderOpenShellWorkspaceRoots(roots) as MirrorPublicationRoot[];
     if (this.sandbox.workspaceAccess === "rw" && this.sandbox.skillsWorkspaceDir) {
       orderedRoots.push({
         remote: normalizeMirrorContainerPath(
@@ -415,6 +443,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         ),
         owner: "workspace",
         value: path.resolve(this.sandbox.skillsWorkspaceDir),
+        hostBacked: this.mirrorSkillsWorkspaceHostBacked(),
       });
     }
     return orderedRoots;
@@ -443,18 +472,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return workspaceShadowPaths(root.remote, laterRoots);
   }
 
-  private mirrorPublishedRootFor(containerPath: string):
+  private mirrorPublicationRootFor(containerPath: string):
     | {
         remote: string;
         owner: "workspace" | "agent";
         hostRoot: string;
         writable: boolean;
+        hostBacked: boolean;
       }
     | undefined {
-    const currentRoot = resolveOpenShellWorkspaceRoot(this.containerMounts(), containerPath);
-    if (!currentRoot) {
-      return undefined;
-    }
     const publishedRoot = this.mirrorPublishRoots()
       .toReversed()
       .find((root) => isOpenShellRemotePathInside(root.remote, containerPath));
@@ -469,6 +495,46 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         publishedRoot.owner === "workspace"
           ? this.sandbox.workspaceAccess !== "ro"
           : this.sandbox.workspaceAccess === "rw",
+      hostBacked: publishedRoot.hostBacked,
+    };
+  }
+
+  private mirrorClearOnlyPublicationRootFor(containerPath: string) {
+    const publishedRoot = this.mirrorPublicationRootFor(containerPath);
+    return publishedRoot && !publishedRoot.hostBacked ? publishedRoot : undefined;
+  }
+
+  private mirrorPublishedRootFor(containerPath: string):
+    | {
+        remote: string;
+        owner: "workspace" | "agent";
+        hostRoot: string;
+        writable: boolean;
+      }
+    | undefined {
+    const currentRoot = resolveOpenShellWorkspaceRoot(this.containerMounts(), containerPath);
+    if (!currentRoot) {
+      return undefined;
+    }
+    const readOnlyMounts = this.readOnlyMounts();
+    if (
+      readOnlyMounts.some(
+        (mount) =>
+          normalizeMirrorContainerPath(mount.containerPath) === currentRoot.remote &&
+          path.resolve(mount.hostPath) === path.resolve(currentRoot.value.hostRoot),
+      )
+    ) {
+      return undefined;
+    }
+    const publishedRoot = this.mirrorPublicationRootFor(containerPath);
+    if (!publishedRoot?.hostBacked) {
+      return undefined;
+    }
+    return {
+      remote: publishedRoot.remote,
+      owner: publishedRoot.owner,
+      hostRoot: publishedRoot.hostRoot,
+      writable: publishedRoot.writable,
     };
   }
 
@@ -532,6 +598,15 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const expectedPolicyPath = normalizeMirrorContainerPath(params.expectedPolicyPath);
     if (!policyPaths.includes(expectedPolicyPath)) {
       throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
+    }
+    const clearOnlyRoot = this.mirrorClearOnlyPublicationRootFor(target.containerPath);
+    if (clearOnlyRoot) {
+      if (target.containerPath === clearOnlyRoot.remote) {
+        return [];
+      }
+      throw new Error(
+        `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
+      );
     }
     const containerMounts = this.containerMounts();
     const currentRoot = resolveOpenShellWorkspaceRoot(containerMounts, target.containerPath);
@@ -610,6 +685,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     try {
       const readTarget =
         params.expectedPolicyPath !== undefined ? this.resolveCopySourceTarget(params) : target;
+      if (
+        params.expectedPolicyPath !== undefined &&
+        this.mirrorClearOnlyPublicationRootFor(readTarget.containerPath)
+      ) {
+        throw new Error(`Sandbox copy source is not published: ${readTarget.containerPath}`);
+      }
       if (
         params.expectedPolicyPath !== undefined &&
         !this.hasNestedPublishedRoot(readTarget.containerPath) &&
@@ -763,6 +844,12 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     params: Parameters<SandboxFsBridge["stat"]>[0],
   ): Promise<SandboxFsStat | null> {
     const target = this.resolveCopySourceTarget(params);
+    const clearOnlyRoot = this.mirrorClearOnlyPublicationRootFor(target.containerPath);
+    if (clearOnlyRoot) {
+      return target.containerPath === clearOnlyRoot.remote
+        ? { type: "directory", size: 0, mtimeMs: 0 }
+        : null;
+    }
     if (this.hasNestedPublishedRoot(target.containerPath)) {
       return { type: "directory", size: 0, mtimeMs: 0 };
     }

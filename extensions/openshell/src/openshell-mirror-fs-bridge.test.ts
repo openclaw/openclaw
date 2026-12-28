@@ -753,6 +753,16 @@ it("excludes read-only skill mounts from published workspace listings", async ()
       expectedPolicyPath: "/sandbox",
     }),
   ).resolves.toEqual([{ name: "readme.txt", isDirectory: false, isFile: true }]);
+  const toolPath = "/sandbox/skills/SKILL.md";
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: toolPath }),
+  ).resolves.toContain(toolPath);
+  await expect(bridge.statCopySource({ filePath: toolPath })).resolves.toMatchObject({
+    type: "file",
+  });
+  await expect(
+    bridge.readFile({ filePath: toolPath, expectedPolicyPath: toolPath }),
+  ).resolves.toEqual(Buffer.from("agent skill"));
 });
 
 it("includes published materialized skills in mirror copy listings over workspace shadows", async () => {
@@ -780,6 +790,42 @@ it("includes published materialized skills in mirror copy listings over workspac
   await expect(bridge.readFile({ filePath, expectedPolicyPath: filePath })).resolves.toEqual(
     Buffer.from("# published skills"),
   );
+});
+
+it("treats an absent materialized skills source as an empty published mirror root", async () => {
+  const skillsWorkspaceDir = local("missing-materialized");
+  await seedLocal(".openclaw/sandbox-skills/skills/demo/SKILL.md", "# shadow skills");
+  bridge = createBridge({ skillsWorkspaceDir, workspaceAccess: "rw" });
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "sandbox-skills", isDirectory: true, isFile: false }]);
+  const rootPath = "/sandbox/.openclaw/sandbox-skills";
+  await expect(
+    bridge.copySourceAdmission.resolvePolicyPaths({ filePath: rootPath }),
+  ).resolves.toEqual([rootPath]);
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: rootPath,
+      expectedPolicyPath: rootPath,
+    }),
+  ).resolves.toEqual([]);
+  await expect(bridge.statCopySource({ filePath: rootPath })).resolves.toMatchObject({
+    type: "directory",
+  });
+  const shadowChild = `${rootPath}/skills/demo/SKILL.md`;
+  await expect(bridge.statCopySource({ filePath: shadowChild })).resolves.toBeNull();
+  await expect(
+    bridge.copySourceAdmission.readDirectory({
+      filePath: shadowChild,
+      expectedPolicyPath: shadowChild,
+    }),
+  ).rejects.toThrow("file not found");
+  await expect(
+    bridge.readFile({ filePath: shadowChild, expectedPolicyPath: shadowChild }),
+  ).rejects.toThrow("boundary checks failed");
 });
 
 it("reuses validated mirror directory inventories across copy checks", async () => {

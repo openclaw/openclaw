@@ -44,9 +44,16 @@ export type AdmittedDirectoryEntry = {
  */
 export type CopySourceAdmission = {
   /**
-   * Resolve the non-empty logical policy paths that identify the copy source.
-   * Callers require an allowed policy entry before reading or listing. The
-   * returned paths must use the same container policy namespace as the caller.
+   * Resolve the non-empty ordered logical policy paths that identify the copy
+   * source. The first entry is the primary required policy path: the caller
+   * requires a positive read grant for it and passes it to the bridge as
+   * `expectedPolicyPath`. Remaining entries are verified alternate source
+   * policy paths; the caller checks only that no explicit read deny matches
+   * them. Implementers must put the positively granted source identity first
+   * and include every applicable alternate path so valid copies are not
+   * denied. Paths use the same container policy namespace as the caller, and
+   * the bridge's `statCopySource` hook must classify the same source view as
+   * this admission, `expectedPolicyPath` reads, and admitted listings.
    */
   resolvePolicyPaths(params: {
     filePath: string;

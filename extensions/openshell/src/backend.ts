@@ -221,6 +221,7 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
+  private skillsWorkspaceUploaded: boolean | undefined = undefined;
 
   constructor(
     private readonly params: {
@@ -284,6 +285,7 @@ class OpenShellSandboxBackendImpl {
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
+      isSkillsWorkspacePublished: () => this.skillsWorkspaceUploaded,
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -930,6 +932,7 @@ class OpenShellSandboxBackendImpl {
       this.params.createParams.cfg.workspaceAccess !== "rw" ||
       !this.params.createParams.skillsWorkspaceDir
     ) {
+      this.skillsWorkspaceUploaded = false;
       return await run(undefined);
     }
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
@@ -947,7 +950,9 @@ class OpenShellSandboxBackendImpl {
     const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
     const clear = () =>
       this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
-    if (!stats?.isDirectory() || stats.isSymbolicLink()) {
+    const uploaded = stats?.isDirectory() === true && !stats.isSymbolicLink();
+    this.skillsWorkspaceUploaded = uploaded;
+    if (!uploaded) {
       return await run({ publish: clear });
     }
     await this.withStagedUpload(
