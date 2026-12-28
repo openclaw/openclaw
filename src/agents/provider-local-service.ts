@@ -10,17 +10,11 @@ import { racePromiseWithAbortSignal, sleepWithAbort } from "@openclaw/retry";
 import { omitNullRequestHeaders } from "../../packages/llm-core/src/utils/request-headers.js";
 import type { ModelProviderLocalServiceConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import {
-  collectErrorGraphCandidates,
-  hasErrnoCode,
-  readErrorCauses,
-  toErrorObject,
-} from "../infra/errors.js";
+import { toErrorObject } from "../infra/errors.js";
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
-import { dropBodyHeaders } from "../infra/net/redirect-headers.js";
 import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
@@ -52,6 +46,7 @@ import {
 import {
   getModelProviderLocalServiceReconciler,
   LOCAL_SERVICE_RECONCILE_FETCH,
+  LOCAL_SERVICE_ORIGIN_HEADERS,
   type LocalServiceReconcileFetch,
 } from "./provider-local-service-reconcile.js";
 import type {
@@ -59,15 +54,9 @@ import type {
   ProviderLocalServiceLease,
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
-import {
-  configuredHealthHeaders,
-  resolveConfiguredProviderLocalServiceTarget,
-} from "./provider-local-service-target.js";
+import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
-import {
-  unwrapHeadersInitSentinelsForProviderEgress,
-  unwrapSecretSentinelsForProviderEgress,
-} from "./provider-secret-egress.js";
+import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
 const log = createSubsystemLogger("provider-local-service");
 const DEFAULT_READY_TIMEOUT_MS = 120_000;
@@ -100,8 +89,7 @@ type ModelWithProviderLocalService = {
 
 type ManagedLocalService = {
   origin?: string;
-  // Only trust discovery alone for a worker we started because discovery was down.
-  process?: ManagedLocalServiceProcess & { discoveryDownAtStart?: boolean };
+  process?: ManagedLocalServiceProcess;
   processStop?: Promise<void>;
   stopping?: { promise?: Promise<void> };
   starting?: Promise<void>;
@@ -121,19 +109,12 @@ function syncServiceLifecycle() {
   );
 }
 
-type ServiceAcquisition = ProviderLocalServiceTarget & { pendingRequestUrl?: string };
-
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
 ): AcquireConfiguredProviderLocalService {
-  return async (target: ServiceAcquisition, signal) => {
+  return async (target, signal) => {
     const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
-    return resolved
-      ? await ensureProviderLocalServiceWithDiagnostics(
-          { ...resolved, pendingRequestUrl: target.pendingRequestUrl ?? resolved.baseUrl },
-          signal,
-        )
-      : undefined;
+    return resolved ? await ensureProviderLocalService(resolved, signal) : undefined;
   };
 }
 
@@ -155,7 +136,6 @@ export async function ensureModelProviderLocalService(
   model: Model,
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
-  pendingRequestUrl?: string,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
   const service = getModelProviderLocalService(model);
@@ -184,7 +164,6 @@ export async function ensureModelProviderLocalService(
       {
         providerId: model.provider,
         baseUrl: model.baseUrl,
-        pendingRequestUrl,
         headers,
         service,
         reconcile: getModelProviderLocalServiceReconciler(model),
@@ -205,7 +184,7 @@ export async function ensureProviderLocalService(
 }
 
 async function ensureProviderLocalServiceWithDiagnostics(
-  target: ServiceAcquisition,
+  target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
   requestHeaders?: Headers,
@@ -271,7 +250,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
 }
 
 async function acquireProviderLocalService(
-  target: ServiceAcquisition,
+  target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
 ): Promise<ProviderLocalServiceLease | undefined> {
@@ -287,11 +266,15 @@ async function acquireProviderLocalService(
     );
   }
   const healthUrl = resolveHealthUrl(service, target.baseUrl);
-  const providerHeaders = buildHealthProbeHeaders(target.headers);
-  const origin = URL.parse(target.baseUrl)?.origin;
-  const sameOrigin = Boolean(
-    origin && origin !== "null" && URL.parse(healthUrl)?.origin === origin,
+  const bound =
+    LOCAL_SERVICE_ORIGIN_HEADERS in target ? target[LOCAL_SERVICE_ORIGIN_HEADERS] : undefined;
+  const providerHeaders = buildHealthProbeHeaders(
+    bound instanceof Headers ? bound : target.headers,
   );
+  const healthHeaders: HealthProbe = {
+    headers: providerHeaders,
+    origin: bound instanceof Headers ? new URL(target.baseUrl).origin : undefined,
+  };
   const outputHeaders = diagnosticHeaders ?? providerHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
@@ -301,7 +284,7 @@ async function acquireProviderLocalService(
     throwIfAborted(signal);
     current = services.get(key);
   }
-  const managed = current ?? { active: 0, origin };
+  const managed = current ?? { active: 0, origin: URL.parse(target.baseUrl)?.origin };
   services.set(key, managed);
   syncServiceLifecycle();
   clearIdleTimer(managed);
@@ -322,77 +305,6 @@ async function acquireProviderLocalService(
         }
       }
     : undefined;
-  const checkReadiness = async (probeSignal?: AbortSignal | null) => {
-    throwIfAborted(probeSignal);
-    assertAuthCurrent?.();
-    const healthHeaders = sameOrigin
-      ? providerHeaders
-      : configuredHealthHeaders(service, providerHeaders, (value) =>
-          unwrapSecretSentinelsForProviderEgress(value, HEALTH_BOUNDARY),
-        );
-    const result = await probeHealth(healthUrl, healthHeaders, probeSignal, assertAuthCurrent);
-    if (
-      sameOrigin ||
-      (result.status !== 401 && result.status !== 403) ||
-      !origin ||
-      origin === "null" ||
-      healthHeaders?.has("authorization") ||
-      healthHeaders?.has("x-api-key") ||
-      !(providerHeaders?.has("authorization") || providerHeaders?.has("x-api-key"))
-    ) {
-      return { ok: result.ok };
-    }
-    const apiUrl = new URL(target.baseUrl);
-    const basePath = apiUrl.pathname;
-    const requestUrl = URL.parse(target.pendingRequestUrl ?? "");
-    const pending = requestUrl?.origin === origin;
-    throwIfAborted(probeSignal);
-    assertAuthCurrent?.();
-    apiUrl.search = "";
-    apiUrl.hash = "";
-    apiUrl.pathname = apiUrl.pathname.replace(/\/+$/u, "") + "/models";
-    const fallback = await probeHealth(
-      apiUrl.href,
-      providerHeaders,
-      probeSignal,
-      assertAuthCurrent,
-      "GET",
-    );
-    if (pending && backendUnavailable(fallback)) {
-      return { ok: false, discoveryDown: true };
-    }
-    // A proxy can serve a static catalog even while inference is offline. Check
-    // the actual route without sending a prompt, replaying a POST or following a redirect.
-    if (
-      fallback.ok &&
-      pending &&
-      requestUrl &&
-      requestUrl.pathname !== basePath &&
-      requestUrl.pathname !== apiUrl.pathname &&
-      !managed.process?.discoveryDownAtStart
-    ) {
-      assertAuthCurrent?.();
-      requestUrl.search = "";
-      requestUrl.hash = "";
-      const route = await probeHealth(
-        requestUrl.href,
-        providerHeaders,
-        probeSignal,
-        assertAuthCurrent,
-        "HEAD",
-      );
-      if (backendUnavailable(route)) {
-        return { ok: false };
-      }
-    }
-    const unavailable =
-      fallback.status === 404 ||
-      fallback.status === 405 ||
-      fallback.status === 501 ||
-      fallback.status === 401 ||
-      fallback.status === 403;
-    return { ok: fallback.ok || (pending && unavailable), denied: result.status };
-  };
   const release = () => {
     if (released) {
       return;
@@ -425,7 +337,7 @@ async function acquireProviderLocalService(
         currentProcess &&
         !managed.processStop &&
         !hasLocalServiceProcessExited(currentProcess.child)
-          ? (await checkReadiness(signal)).ok
+          ? await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)
           : false;
       assertCurrentServiceAcquisition(key, managed, signal);
       assertAuthCurrent?.();
@@ -446,7 +358,7 @@ async function acquireProviderLocalService(
           provider: target.providerId,
           service,
           healthUrl,
-          checkReadiness,
+          healthHeaders,
           outputHeaders,
           managed,
           assertAuthCurrent,
@@ -484,7 +396,7 @@ async function acquireProviderLocalService(
         managed.startupAbort?.abort(toAbortError(signal));
         await stopManagedService(key, managed, "startup-aborted");
       }
-    } else if (!credentialRevoked || ownsStartup) {
+    } else if (ownsStartup || (!credentialRevoked && !(error instanceof LocalProbeAuthError))) {
       await stopManagedService(key, managed, "startup-failed");
     }
     throw error;
@@ -555,36 +467,21 @@ function buildHealthProbeHeaders(...inputs: (HeadersInit | undefined)[]): Header
   return [...headers].length > 0 ? headers : undefined;
 }
 
-const HEALTH_BOUNDARY = "to check local model provider health";
+type HealthProbe = { headers?: Headers; origin?: string };
 
-type ProbeResult = { ok: boolean; status?: number; refused?: boolean };
-
-function backendUnavailable(result: ProbeResult) {
-  return result.refused || result.status === 502 || result.status === 503 || result.status === 504;
-}
-
-function readinessHeaders(headers?: HeadersInit) {
-  if (!headers) {
-    return undefined;
-  }
-  const probe = new Headers(headers);
-  // A GET has no request body. Preserve the configured representation and auth.
-  probe.delete("content-length");
-  probe.delete("transfer-encoding");
-  return probe;
-}
+class LocalProbeAuthError extends Error {}
 
 async function probeHealth(
   url: string,
-  headers: HeadersInit | undefined,
+  probe: HealthProbe,
   signal?: AbortSignal | null,
   assertAuthCurrent?: () => void,
-  apiProbe?: "GET" | "HEAD",
-): Promise<ProbeResult> {
+): Promise<boolean> {
   throwIfAborted(signal);
+  const separate = probe.origin !== undefined && URL.parse(url)?.origin !== probe.origin;
   const egressHeaders = unwrapHeadersInitSentinelsForProviderEgress(
-    apiProbe ? dropBodyHeaders(headers) : readinessHeaders(headers),
-    HEALTH_BOUNDARY,
+    separate ? undefined : probe.headers,
+    "to check local model provider health",
   );
   let guarded: GuardedFetchResult | undefined;
   let credentialRevoked = false;
@@ -592,12 +489,13 @@ async function probeHealth(
     guarded = await fetchConfiguredLocalOriginWithSsrFGuard({
       url,
       configuredLocalOriginBaseUrl: url,
-      init: { ...(apiProbe ? { method: apiProbe } : {}), headers: egressHeaders },
-      originBoundHeaderNames: egressHeaders ? [...new Headers(egressHeaders).keys()] : undefined,
+      init: { headers: egressHeaders },
+      originBoundHeaderNames:
+        probe.origin && egressHeaders ? [...new Headers(egressHeaders).keys()] : undefined,
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       policy: { allowPrivateNetwork: true },
-      maxRedirects: apiProbe ? 0 : 20,
+      maxRedirects: 20,
       capture: false,
       beforeRequest: () => {
         try {
@@ -608,20 +506,22 @@ async function probeHealth(
         }
       },
     });
-    return { ok: guarded.response.ok, status: guarded.response.status };
+    if (probe.origin && (guarded.response.status === 401 || guarded.response.status === 403)) {
+      throw new LocalProbeAuthError(
+        separate
+          ? "For media indexing, put an authenticated localService.healthUrl on the same origin as baseUrl. Media credentials are not sent to another origin."
+          : "Local service readiness denied access. Check the configured provider credentials.",
+      );
+    }
+    return guarded.response.ok;
   } catch (error) {
-    if (credentialRevoked) {
+    if (credentialRevoked || error instanceof LocalProbeAuthError) {
       throw error;
     }
     if (signal?.aborted) {
       throw toAbortError(signal);
     }
-    return {
-      ok: false,
-      refused: collectErrorGraphCandidates(error, readErrorCauses).some((cause) =>
-        hasErrnoCode(cause, "ECONNREFUSED"),
-      ),
-    };
+    return false;
   } finally {
     await guarded?.release();
   }
@@ -632,25 +532,18 @@ async function startAndWaitForLocalService(params: {
   provider: string;
   service: NonNullable<ProviderLocalServiceTarget["service"]>;
   healthUrl: string;
-  checkReadiness: (
-    signal: AbortSignal,
-  ) => Promise<{ ok: boolean; denied?: number; discoveryDown?: boolean }>;
+  healthHeaders: HealthProbe;
   outputHeaders: Headers | undefined;
   managed: ManagedLocalService;
   signal: AbortSignal;
   assertAuthCurrent?: () => void;
 }): Promise<void> {
-  const { key, provider, service, healthUrl, checkReadiness, managed, signal, assertAuthCurrent } =
+  const { key, provider, service, healthUrl, healthHeaders, managed, signal, assertAuthCurrent } =
     params;
-  const { ok, denied, discoveryDown } = await checkReadiness(signal);
+  const healthy = await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent);
   assertCurrentServiceAcquisition(key, managed, signal);
-  if (ok) {
+  if (healthy) {
     return;
-  }
-  if (!managed.process && denied) {
-    throw new Error(
-      `Local readiness returned HTTP ${denied} and the API models check failed. For implicit credentials, keep localService.healthUrl on the same origin as baseUrl, or configure a limited provider header accepted by both services.`,
-    );
   }
   if (managed.process) {
     if (
@@ -688,7 +581,6 @@ async function startAndWaitForLocalService(params: {
   });
   const owned = trackLocalServiceProcess(child);
   managed.process = owned;
-  managed.process.discoveryDownAtStart = discoveryDown;
   diagnostics.pid = child.pid;
   diagnostics.waitForExit = (waitSignal) => once(child, "exit", { signal: waitSignal });
   child.stdout?.resume();
@@ -717,7 +609,7 @@ async function startAndWaitForLocalService(params: {
   );
   const deadline = monotonicNow() + readyTimeoutMs;
   for (;;) {
-    if ((await checkReadiness(signal)).ok) {
+    if (await probeHealth(healthUrl, healthHeaders, signal, assertAuthCurrent)) {
       diagnostics.readyAt = Date.now();
       unrefLocalServiceOutput(child);
       log.info(

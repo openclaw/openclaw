@@ -25,6 +25,7 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { killPidIfAlive, readPidFile } from "../test-utils/process-tree.js";
 import { agentProcessTestEntrypoints } from "./process-runtime.test-support.js";
 import { getLocalServiceDiagnosticTail } from "./provider-local-service-diagnostics.js";
+import { withOriginBoundLocalServiceHeaders } from "./provider-local-service-reconcile.js";
 import type { ProviderLocalServiceLease } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
@@ -349,7 +350,7 @@ describe("provider local service", () => {
     }
   });
 
-  it("only sends provider headers to readiness probes on the configured origin", async () => {
+  it("only sends origin-bound headers to readiness probes on the configured origin", async () => {
     const seen: http.IncomingHttpHeaders[] = [];
     const server = http.createServer((req, res) => {
       seen.push(req.headers);
@@ -361,7 +362,9 @@ describe("provider local service", () => {
       for (const originPort of [port, await fixture.claimPort()]) {
         const url = baseUrl(originPort);
         const acquire = configuredAcquirer("local-probe", url, localService(port));
-        const lease = await acquire({ providerId: "local-probe", baseUrl: url, headers });
+        const lease = await acquire(
+          withOriginBoundLocalServiceHeaders({ providerId: "local-probe", baseUrl: url, headers }),
+        );
         lease?.release();
       }
       expect(seen).toHaveLength(2);
@@ -373,36 +376,62 @@ describe("provider local service", () => {
     }
   });
 
-  it("uses only explicitly configured headers on a separate authenticated readiness origin", async () => {
+  it("does not carry bound headers across a health redirect", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const other = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.end("ready");
+    });
+    const destination = baseUrl(await listen(other));
+    const api = http.createServer((req, res) => {
+      seen.push(req.headers);
+      res.writeHead(302, { location: destination }).end();
+    });
+    try {
+      const port = await listen(api);
+      const url = baseUrl(port);
+      const acquire = configuredAcquirer("local-probe", url, localService(port));
+      const lease = await acquire(
+        withOriginBoundLocalServiceHeaders({
+          providerId: "local-probe",
+          baseUrl: url,
+          headers: { "Content-Language": "private", "X-Api-Key": "local-key" },
+        }),
+      );
+      lease?.release();
+      expect(seen).toHaveLength(2);
+      expect(seen[0]).toMatchObject({ "content-language": "private", "x-api-key": "local-key" });
+      expect(seen[1]?.["content-language"]).toBeUndefined();
+      expect(seen[1]?.["x-api-key"]).toBeUndefined();
+    } finally {
+      await Promise.all([closeServer(api), closeServer(other)]);
+    }
+  });
+
+  it("does not launch a second worker or disclose a bound credential on a denied separate probe", async () => {
     const seen: http.IncomingHttpHeaders[] = [];
     const server = http.createServer((req, res) => {
       seen.push(req.headers);
-      const ready = req.headers["x-ready-key"] === "configured" && !req.headers.authorization;
-      res.writeHead(ready ? 200 : 401).end();
+      res.writeHead(401).end();
     });
     const port = await listen(server);
     try {
       const url = baseUrl(await fixture.claimPort());
-      const provider = {
+      const acquire = configuredAcquirer(
+        "local-probe",
+        url,
+        localService(port, { args: ["--version"] }),
+      );
+      const target = withOriginBoundLocalServiceHeaders({
+        providerId: "local-probe",
         baseUrl: url,
-        headers: { "X-Ready-Key": "configured" },
-        models: [],
-        localService: localService(port, { args: ["--version"], readyTimeoutMs: 1_000 }),
-      };
-      const acquire = createConfiguredProviderLocalServiceAcquirer(() => ({
-        models: { providers: { demo: provider } },
-      }));
-      const headers = {
-        ...provider.headers,
-        Authorization: "Bearer profile",
-        "X-Request": "private",
-      };
-      const lease = await acquire({ providerId: "demo", baseUrl: url, headers });
-      expectDefined(lease, "ready service").release();
+        headers: { Authorization: "Bearer profile", "X-Api-Key": "private" },
+      });
+      expect(target.headers).toBeUndefined();
+      await expect(acquire(target)).rejects.toThrow("same origin");
       expect(seen).toHaveLength(1);
-      expect(seen[0]?.["x-ready-key"]).toBe("configured");
       expect(seen[0]?.authorization).toBeUndefined();
-      expect(seen[0]?.["x-request"]).toBeUndefined();
+      expect(seen[0]?.["x-api-key"]).toBeUndefined();
     } finally {
       await closeServer(server);
     }

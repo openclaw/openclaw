@@ -9,6 +9,7 @@ import {
 } from "openclaw/plugin-sdk/embedding-providers";
 import { sanitizeAndNormalizeEmbedding } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import type { ModelProviderConfig } from "openclaw/plugin-sdk/provider-model-shared";
+import { withOriginBoundLocalServiceHeaders } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import {
   DEFAULT_LLAMA_CPP_EMBEDDING_CONTEXT_SIZE,
   DEFAULT_LLAMA_CPP_EMBEDDING_MODEL,
@@ -178,7 +179,7 @@ export async function createLlamaCppEmbeddingProvider(
         const apiKey = headers.get("x-api-key");
         return acquireLocalService(
           {
-            ...target,
+            ...(weights.media ? withOriginBoundLocalServiceHeaders(target) : target),
             reconcile:
               weights.changed || authorization || apiKey
                 ? (ctx) =>

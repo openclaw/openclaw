@@ -1,24 +1,16 @@
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
-import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type {
   ModelProviderConfig,
   ModelProviderLocalServiceConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
-import { resolveConfiguredRequestHeaders } from "./provider-request-config.js";
-
-const CONFIGURED_HEADERS = Symbol.for("openclaw.localServiceConfiguredHeaders");
 
 export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
-  service?: ModelProviderLocalServiceConfig & {
-    providerName?: string;
-    [CONFIGURED_HEADERS]?: ReadonlyMap<string, string>;
-  };
+  service?: ModelProviderLocalServiceConfig & { providerName?: string };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
 };
@@ -28,49 +20,10 @@ export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarg
 export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
-  provider: Pick<ModelProviderConfig, "localService" | "name"> & { headers?: unknown },
-  chat?: Pick<Parameters<typeof resolveConfiguredRequestHeaders>[0], "providerHeaders" | "request">,
+  provider: Pick<ModelProviderConfig, "localService" | "name">,
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
-  if (!service) {
-    return undefined;
-  }
-  const configured = chat
-    ? resolveConfiguredRequestHeaders(chat).extraHeaders
-    : isRecord(provider.headers)
-      ? provider.headers
-      : undefined;
-  const headers = new Map<string, string>();
-  for (const [name, value] of Object.entries(configured ?? {})) {
-    const key = normalizeLowercaseStringOrEmpty(name);
-    if (key && typeof value === "string" && value.trim()) {
-      headers.set(key, value.trim());
-    }
-  }
-  return {
-    ...service,
-    ...(provider.name ? { providerName: provider.name } : {}),
-    ...(headers.size ? { [CONFIGURED_HEADERS]: headers } : {}),
-  };
-}
-
-export function configuredHealthHeaders(
-  service: NonNullable<ProviderLocalServiceTarget["service"]>,
-  request: Headers | undefined,
-  resolveValue: (value: string) => string,
-): Headers | undefined {
-  const configured = service[CONFIGURED_HEADERS];
-  if (!configured || !request) {
-    return undefined;
-  }
-  const headers = new Headers();
-  for (const [name, value] of request) {
-    const expected = configured.get(name);
-    if (expected !== undefined && resolveValue(expected) === resolveValue(value)) {
-      headers.set(name, value);
-    }
-  }
-  return [...headers].length ? headers : undefined;
+  return service && provider.name ? { ...service, providerName: provider.name } : service;
 }
 
 export type AcquireConfiguredProviderLocalService = (

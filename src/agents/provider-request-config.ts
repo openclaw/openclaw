@@ -573,28 +573,6 @@ export function buildProviderRequestDispatcherPolicy(
   };
 }
 
-export function resolveConfiguredRequestHeaders(
-  params: Pick<
-    ResolveProviderRequestPolicyConfigParams,
-    "authHeader" | "request" | "providerHeaders" | "modelHeaders" | "discoveredHeaders"
-  >,
-) {
-  const auth = resolveAuthOverride({
-    authHeader: params.authHeader,
-    request: params.request,
-  });
-  const extraHeaders = applyResolvedAuthHeader(
-    mergeProviderRequestHeaders(
-      params.discoveredHeaders,
-      params.providerHeaders,
-      params.modelHeaders,
-      params.request?.headers,
-    ),
-    auth,
-  );
-  return { auth, extraHeaders };
-}
-
 export function resolveProviderRequestPolicyConfig(
   params: ResolveProviderRequestPolicyConfigParams,
 ) {
@@ -611,7 +589,19 @@ export function resolveProviderRequestPolicyConfig(
       compat: params.compat,
       modelId: params.modelId,
     });
-  const { auth, extraHeaders } = resolveConfiguredRequestHeaders(params);
+  const auth = resolveAuthOverride({
+    authHeader: params.authHeader,
+    request: params.request,
+  });
+  const extraHeaders = applyResolvedAuthHeader(
+    mergeProviderRequestHeaders(
+      params.discoveredHeaders,
+      params.providerHeaders,
+      params.modelHeaders,
+      params.request?.headers,
+    ),
+    auth,
+  );
   const protectedAttributionKeys = new Set(
     Object.keys(capabilities.attributionHeaders ?? {}).map((key) =>
       normalizeLowercaseStringOrEmpty(key),

@@ -493,14 +493,16 @@ Use a media-capable model such as `gemini-embedding-2` or [managed EmbeddingGemm
 Applies only to files in `extraPaths`. Default memory roots stay Markdown-only. `fallback` must be `"none"`.
 </Note>
 
-Unsupported modalities block indexing unless `multimodal.allowPartial: true`. If the worker rejects a damaged or oversized file, indexing warns and continues. Repair or shorten the file and rerun `openclaw memory index`. Source files stay intact. Use `openclaw memory status --deep` to verify formats when the offline count is unknown.
+Unsupported modalities block indexing unless `multimodal.allowPartial: true`. Rejected files trigger warnings, not deletion. Repair or shorten them and rerun `openclaw memory index`. Use `openclaw memory status --deep` for exact format checks.
 
 | Media  | Formats                                                          |
 | ------ | ---------------------------------------------------------------- |
 | Images | `.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.heic`, `.heif`       |
 | Audio  | `.mp3`, `.wav`, `.ogg`, `.opus`, `.m4a`, `.m2a`, `.aac`, `.flac` |
 
-Managed EmbeddingGemma 2: `allowPartial: true` means text only. Enable multimodal with `allowPartial: false` for JPEG/PNG/GIF/MP3/WAV/FLAC. To reuse compatible vectors, keep existing paths. Append media-only patterns if none existed; otherwise append one combined entry (`**/*.{wav,mp3}`). Separate additions then risk a rebuild. `--force` rebuilds.
+Managed EmbeddingGemma 2: `allowPartial: true` means text only. With media enabled and `allowPartial: false`, JPEG/PNG/GIF/MP3/WAV/FLAC work. Text and media embeddings send readiness headers only to `baseUrl`’s origin. A separate `localService.healthUrl` must accept anonymous checks.
+
+To reuse compatible vectors, keep existing paths. Append media-only patterns if none existed; otherwise append one combined entry (`**/*.{wav,mp3}`). Separate additions then risk a rebuild. `--force` rebuilds.
 
 ## Embedding cache
 

@@ -411,7 +411,6 @@ export function buildGuardedModelFetch(
         model,
         rawHeaders,
         localServiceSignal,
-        ...(rawHeaders ? [url] : []),
       );
       const wait = waitForOrdinaryProviderSend(
         model,

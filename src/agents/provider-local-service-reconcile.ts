@@ -2,6 +2,13 @@ import type { GuardedFetchResult } from "../infra/net/fetch-guard.js";
 
 export const LOCAL_SERVICE_RECONCILE_FETCH = Symbol.for("openclaw.localServiceReconcileFetch");
 
+export const LOCAL_SERVICE_ORIGIN_HEADERS = Symbol.for("openclaw.localServiceOriginHeaders");
+
+export function withOriginBoundLocalServiceHeaders<T extends { headers?: HeadersInit }>(target: T) {
+  const { headers, ...request } = target;
+  return { ...request, headers: undefined, [LOCAL_SERVICE_ORIGIN_HEADERS]: new Headers(headers) };
+}
+
 export type LocalServiceReconcileFetch = (request: {
   url: string;
   timeoutMs: number;
