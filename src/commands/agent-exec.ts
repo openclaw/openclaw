@@ -303,9 +303,9 @@ export async function agentExecCommand(
           temporaryState: Boolean(temporaryStateDir),
           signal: abortSignal,
           setRetirement: (retire) => {
-            retireSandbox = async (disposeMcp) => {
+            retireSandbox = async (work) => {
               try {
-                await retire(disposeMcp);
+                await retire(work);
               } finally {
                 await stopLocalAuditWriter?.().catch(() => undefined);
               }
