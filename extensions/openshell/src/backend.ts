@@ -648,23 +648,26 @@ class OpenShellSandboxBackendImpl {
     } catch {
       throw new Error("legacy skills publication probe returned an invalid result");
     }
-    if (!parsed || typeof parsed !== "object") {
+    if (!parsed || typeof parsed !== "object" || !("status" in parsed)) {
       throw new Error("legacy skills publication probe returned an invalid result");
     }
-    const probe = parsed as { status?: unknown; entries?: unknown };
-    if (probe.status === "absent") {
+    if (parsed.status === "absent") {
       return { state: "absent" };
     }
-    if (probe.status !== "entries" || !Array.isArray(probe.entries)) {
+    if (parsed.status !== "entries" || !("entries" in parsed) || !Array.isArray(parsed.entries)) {
       throw new Error("legacy skills publication probe returned an invalid result");
     }
     const guestKeys = new Set<string>();
-    for (const rawEntry of probe.entries) {
-      if (!rawEntry || typeof rawEntry !== "object") {
-        throw new Error("legacy skills publication probe returned an invalid result");
-      }
-      const entry = rawEntry as { type?: unknown; path?: unknown };
-      if ((entry.type !== "d" && entry.type !== "f") || typeof entry.path !== "string") {
+    const entries: unknown[] = parsed.entries;
+    for (const entry of entries) {
+      if (
+        !entry ||
+        typeof entry !== "object" ||
+        !("type" in entry) ||
+        (entry.type !== "d" && entry.type !== "f") ||
+        !("path" in entry) ||
+        typeof entry.path !== "string"
+      ) {
         throw new Error("legacy skills publication probe returned an invalid result");
       }
       guestKeys.add(`${entry.type}:${entry.path}`);
