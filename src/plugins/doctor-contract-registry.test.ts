@@ -930,7 +930,7 @@ it.each([
       .filter(doctor.isTrustedForDurableStores);
     const check = migrationResources.assertPluginStateRetention(params, records);
     if (refuses) {
-      await expect(check).rejects.toThrow("Install OpenClaw 2026.9.7");
+      await expect(check).rejects.toThrow("Move them to another folder, then try again");
     } else {
       await expect(check).resolves.toBeUndefined();
     }
