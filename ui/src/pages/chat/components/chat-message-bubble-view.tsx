@@ -232,7 +232,7 @@ export function GroupedMessage(props: {
                   </Show>
                   <MessageWorkContext
                     message={state().message}
-                    referencesOnly={props.options.hideAttachedContext}
+                    contextVisibility={props.options.contextVisibility}
                   />
                 </>
               );

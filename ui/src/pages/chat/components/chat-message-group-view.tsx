@@ -443,7 +443,7 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
               <ReplyLineView line={line()} actions={frame().options} />
             ) : undefined}
             <Show
-              when={visibleMessageContext(props.item.message, options().hideAttachedContext)}
+              when={visibleMessageContext(props.item.message, options().contextVisibility)}
               fallback={message()}
             >
               <div
