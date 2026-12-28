@@ -318,6 +318,28 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
       void statusReactionController.setQueued();
     }
 
+    const showJoinedReaction = async () => {
+      if (
+        statusReactionController ||
+        (cfg.messages?.ackReactionScope ?? "group-mentions") !== "group-mentions" ||
+        !ackReaction ||
+        signalReactionLevel.level === "off" ||
+        !statusReactionTimestamp
+      ) {
+        return;
+      }
+      try {
+        await sendReactionSignal(
+          statusReactionRecipient,
+          statusReactionTimestamp,
+          "👍",
+          signalReactionOpts,
+        );
+      } catch (err) {
+        logVerbose(`signal: joined reaction failed for ${statusReactionTarget}: ${String(err)}`);
+      }
+    };
+
     const sendTyping = async (stop?: true) => {
       if (ctxPayload.To) {
         const { baseUrl, account, accountId } = deps;
@@ -512,6 +534,15 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
           },
         }),
         onFinalize: (result) => {
+          const joinedActiveRun =
+            result.dispatched && result.dispatchResult.deferredToActiveRun === "steer";
+          if (
+            joinedActiveRun &&
+            !result.dispatchResult.sendPolicyDenied &&
+            result.dispatchResult.sourceReplyDeliveryMode !== "message_tool_only"
+          ) {
+            void showJoinedReaction();
+          }
           if (!statusReactionController) {
             return;
           }
@@ -524,10 +555,10 @@ export function createSignalEventHandler(deps: SignalEvent.SignalEventHandlerDep
             );
           const hasAgentRunFailure =
             result.dispatched && readAgentRunTerminalOutcome(result.dispatchResult) === "failed";
+          const succeededOutcome = hasFinalResponse ? "done" : joinedActiveRun ? "joined" : "error";
           void finalizeSignalStatusReaction({
             controller: statusReactionController,
-            outcome:
-              hasFinalResponse && !hasDeliveryFailure && !hasAgentRunFailure ? "done" : "error",
+            outcome: hasDeliveryFailure || hasAgentRunFailure ? "error" : succeededOutcome,
           }).catch((err: unknown) => {
             logVerbose(`signal: status reaction finalize failed: ${String(err)}`);
           });
