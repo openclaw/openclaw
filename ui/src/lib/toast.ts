@@ -273,13 +273,13 @@ class ToastOwner {
     return true;
   }
 
-  moveToActiveModal(updateRun = false): boolean {
+  moveToActiveModal(updateRun = this.live.some((entry) => entry.options.updateRun)): boolean {
     const modal = activeModalToastLayer();
     if (
       !modal ||
       (modal.owner.classList.contains("cmd-palette-overlay") &&
         this.updateShell?.classList.contains("shell--mobile-nav") &&
-        (updateRun || this.live.some((entry) => entry.options.updateRun)))
+        updateRun)
     ) {
       return false;
     }
@@ -509,7 +509,7 @@ export function showToast(options: ToastOptions): boolean {
     return false;
   }
   const owner = toastOwnerFor(host);
-  owner.moveToActiveModal(options.updateRun);
+  owner.moveToActiveModal(Boolean(options.updateRun));
   owner.show(options);
   return true;
 }

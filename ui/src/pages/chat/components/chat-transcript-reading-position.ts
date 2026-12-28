@@ -625,6 +625,9 @@ export class TranscriptReadingPosition {
     anchor.pinned = false;
     const height = this.host.layout.stripHeight;
     const stripDelta = height - anchor.stripHeight;
+    if (stripDelta && this.holdsNativeOffset()) {
+      this.stripShift += stripDelta;
+    }
     anchor.stripHeight = height;
     const top = transcriptViewportTop(element, this.host.renderer);
     const expected = () => top + anchor.top - (this.logicalOffset(element) - anchor.logical);
@@ -667,10 +670,10 @@ export class TranscriptReadingPosition {
     const logical = this.logicalOffset(element);
     if (
       this.overscrolled() ||
-      (this.holdsNativeOffset() && !(drift < 0 && element.scrollTop + drift <= 0))
+      (this.holdsNativeOffset() &&
+        (this.stripShift !== 0 || !(drift < 0 && element.scrollTop + drift <= 0)))
     ) {
       this.columnShift += drift;
-      this.stripShift += stripDelta;
       this.syncColumn();
       this.syncVirtual();
     } else {
@@ -738,7 +741,8 @@ export class TranscriptReadingPosition {
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const shift = this.columnShift - (offset <= 0 ? this.stripShift : 0);
+    const atStart = offset <= 0 || (this.stripShift < 0 && offset + this.columnShift <= 0);
+    const shift = this.columnShift - (atStart ? this.stripShift : 0);
     const atRequestedStart =
       offset <= 0 && (shift === 0 || (shift > 0 && this.host.offsetState.inputTargetsStart));
     const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);
@@ -755,12 +759,13 @@ export class TranscriptReadingPosition {
       }
       return;
     }
+    const target = atStart && this.stripShift ? shift : offset + shift;
     this.columnShift = 0;
     this.stripShift = 0;
     this.syncColumn();
     this.syncVirtual(true);
     if (!atRequestedStart) {
-      this.scrollTo(offset + shift);
+      this.scrollTo(target);
     }
   }
 

@@ -292,7 +292,10 @@
   .nav-drawer {
     padding-bottom: calc(var(--update-strip-height, 0px) + 4px);
   }
+}
 
+.shell--mobile-nav[data-update-strip],
+openclaw-toast-host[data-mobile-update] {
   @media (width > 768px) and (height > 500px) {
     .app-toast-lanes {
       position: fixed;
@@ -307,7 +310,7 @@
       bottom: calc(var(--shell-safe-area-bottom) + 20px);
     }
 
-    openclaw-toast-host .app-toast-lane {
+    & .app-toast-lane {
       position: relative;
       inset: auto;
       translate: none;
@@ -315,10 +318,7 @@
       max-width: none;
     }
   }
-}
 
-.shell--mobile-nav[data-update-strip],
-openclaw-toast-host[data-mobile-update] {
   .app-toast--update > .app-toast__dismiss {
     opacity: 1;
     scale: 1;
@@ -334,4 +334,8 @@ openclaw-toast-host[data-mobile-update] {
       column-gap: 8px;
     }
   }
+}
+
+.cmd-palette-overlay openclaw-toast-host[data-mobile-update] .app-toast-lanes {
+  top: calc(var(--safe-area-top) + 8px);
 }
