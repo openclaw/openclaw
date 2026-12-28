@@ -54,6 +54,7 @@ export type ChatHistoryResponsePage = {
   nextOffset?: number;
   olderCursor?: string;
   newerCursor?: string;
+  forwardCoverage?: "offset" | "end" | "more";
   hasMore?: boolean;
   totalMessages?: number;
 };

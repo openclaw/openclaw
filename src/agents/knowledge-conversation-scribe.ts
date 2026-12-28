@@ -347,11 +347,7 @@ export class ConversationScribeWork {
       }
       window.hasMessages ||= data.messages.length > 0;
       if (window.complete && !window.hasMessages) {
-        if (
-          read?.segment?.through !== undefined &&
-          !read.segment.next &&
-          data.finishThrough === read.segment.through
-        ) {
+        if (read?.segment?.through !== undefined && data.finishThrough === read.segment.through) {
           window.through = read.segment.through;
         } else {
           window.state = "empty";
@@ -376,6 +372,7 @@ export class ConversationScribeWork {
       if (window?.state === "pending" && window.complete && data.through === window.through) {
         delete window.released;
         window.state = "published";
+        this.forward.delete(data.sessionKey);
         if (window.updatedAt !== this.listed.get(data.sessionKey)) {
           this.invalidatePlan();
         }

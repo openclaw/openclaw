@@ -354,6 +354,16 @@ export function prepareChatHistoryResponsePage(
       : {}),
     responseHistoryBytes,
     ...cursors,
+    ...(pagination?.messageSequences
+      ? { forwardCoverage: "offset" as const }
+      : historyPage.anchor && (pagination || historyPage.anchor.direction === "newer")
+        ? {
+            forwardCoverage:
+              historyPage.anchor.hasNewer || byteLimited || omittedCount > 0
+                ? ("more" as const)
+                : ("end" as const),
+          }
+        : {}),
     ...(hasMore && candidateNextOffset !== undefined ? { nextOffset: candidateNextOffset } : {}),
     ...(hasMore !== undefined ? { hasMore } : {}),
     ...(pagination !== undefined ? { totalMessages: pagination.totalMessages } : {}),

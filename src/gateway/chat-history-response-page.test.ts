@@ -44,6 +44,7 @@ it("defers only native display pages and keeps their pagination until final enco
     "encoded baseline",
   );
   expect(before.hasMore).toBe(true);
+  expect(before.forwardCoverage).toBe("offset");
   const deferred = encodeChatHistoryResponsePage(page, {
     ...params,
     deferChannelUserDisplay: true,
@@ -155,6 +156,25 @@ it("uses the same group bounds and cost for an anchor and its page edges", () =>
     );
     expect(sequenceReads).toBeLessThan(60);
   }
+});
+
+it("distinguishes a hidden final row from an omitted page boundary", () => {
+  const tail = (hasNewer: boolean, maxHistoryBytes: number) =>
+    prepareChatHistoryResponsePage(
+      {
+        anchor: { sessionId: "s", source: "db", hasOlder: true, hasNewer },
+        pagination: { offset: Number(hasNewer), totalMessages: 2001, rawPageMessages: 3 },
+        messages: [1999, 2000].map((seq) => ({
+          role: "user",
+          content: "a".repeat(500),
+          __openclaw: { seq, id: String(seq) },
+        })),
+      },
+      { entry: undefined, messageId: undefined, maxHistoryBytes },
+    ).forwardCoverage;
+  expect(tail(false, 4096)).toBe("end");
+  expect(tail(true, 4096)).toBe("more");
+  expect(tail(false, 800)).toBe("more");
 });
 
 it("stops sizing an oversized group once it exceeds the page budget", () => {

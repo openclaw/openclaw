@@ -203,7 +203,7 @@ const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
-    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
+    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor" | "forwardCoverage"
   > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
@@ -841,7 +841,13 @@ export function createSessionsHistoryTool(opts?: {
               segment.retire = true;
             } else if (
               segment &&
-              (segment.from || (opts?.adaptiveRead && (page.totalMessages ?? 0) >= 2000))
+              (segment.from ||
+                (opts?.adaptiveRead &&
+                  (page.totalMessages ?? 0) >= 2000 &&
+                  page.forwardCoverage !== "offset" &&
+                  page.messages.every(
+                    (message) => readChatHistoryMessageSeq(message) !== undefined,
+                  )))
             ) {
               const total = page.totalMessages;
               if (!total || page.windowReset) {
@@ -908,6 +914,7 @@ export function createSessionsHistoryTool(opts?: {
               }
               const skipped = new Set<string>();
               while (
+                skipped.size < 8 &&
                 page.newerCursor &&
                 !stripToolMessages(page.messages, { allResultRoles: true }).length
               ) {
@@ -924,15 +931,17 @@ export function createSessionsHistoryTool(opts?: {
                   throw new Error("Current window moved; replan");
                 }
               }
-              if (
-                !page.newerCursor &&
-                !(resumed && pos === total) &&
-                !page.messages.some((message) => readChatHistoryMessageSeq(message) === total)
-              ) {
+              const reachedEnd =
+                page.forwardCoverage === undefined
+                  ? (resumed && pos === total) ||
+                    page.messages.some((message) => readChatHistoryMessageSeq(message) === total)
+                  : page.forwardCoverage === "end";
+              if (!page.newerCursor && !reachedEnd) {
                 if (size > 1 && pageLimit === limit) {
                   pageLimit = size - 1;
                   continue;
                 }
+                opts?.recoveryExhausted?.(displayKey, 0);
                 throw new Error("Current history page lacks a continuation");
               }
               const forward = decodeChatHistoryPageCursor(page.newerCursor);
@@ -944,10 +953,19 @@ export function createSessionsHistoryTool(opts?: {
                   ),
                 );
               if (page.newerCursor && (!seq || forward?.direction !== "newer")) {
+                opts?.recoveryExhausted?.(displayKey, 0);
                 throw new Error("Missing coverage proof");
               }
               segment.through = resumed ? segment.previous : undefined;
               segment.next = page.newerCursor ? `${seq}|${page.newerCursor}` : undefined;
+              if (!stripToolMessages(page.messages, { allResultRoles: true }).length) {
+                if (segment.next) {
+                  segment.through ??= 0;
+                } else if (segment.from && !resumed) {
+                  segment.through = segment.previous;
+                  segment.retire = true;
+                }
+              }
               page = {
                 ...page,
                 offset: 0,
@@ -1016,7 +1034,7 @@ export function createSessionsHistoryTool(opts?: {
               contentRedacted: false,
               bytes: 0,
               ...(windowReset ? { windowReset: true } : {}),
-              ...(segment?.through !== undefined && !segment.next && !visible.length
+              ...(segment?.through !== undefined && !visible.length
                 ? { finishThrough: segment.through }
                 : {}),
               ...(pending ? { pendingInputs: pending.pendingInputs } : {}),

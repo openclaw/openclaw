@@ -479,50 +479,64 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
-it("keeps a replayed segment pending without advancing the catch-up job", () => {
+it.each(["replay", "retirement"])("uses the new plan after segment %s", (mode) => {
+  const retired = mode === "retirement";
   const key = "agent:main:source";
   const work = ConversationScribeWork.fromPrompt(
     "agent:main:scribe",
     "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
   )!;
   const observe = (name: string, details: object) => work.observe(name, { details }, false);
-  observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
-  const inventory = work.inventory();
-  if (!inventory) {
-    throw new Error("Missing planned inventory");
-  }
-  work.resumeSegment(inventory.sources, key, "A", 1000);
-  observe("knowledge_plan_conversations", {
-    pending: [key],
-    covered: [],
-    remaining: 0,
-    coveredCount: 0,
-  });
-  const page = { sessionKey: key, offset: 0, hasMore: false, messages: [{ timestamp: 1000 }] };
+  const plan = (updatedAt: number, forward?: string) => {
+    observe("sessions_list", { sessions: [{ key, updatedAt }], hasMore: false });
+    const inventory = work.inventory()!;
+    if (forward) {
+      expect(work.resumeSegment(inventory.sources, key, forward, 1000)).toBe(true);
+    }
+    observe("knowledge_plan_conversations", {
+      pending: [key],
+      covered: [],
+      remaining: 0,
+      coveredCount: 0,
+    });
+  };
+  plan(2000, "A");
+  const page = {
+    sessionKey: key,
+    offset: 0,
+    hasMore: false,
+    messages: retired ? [] : [{ timestamp: 1000 }],
+    ...(retired ? { finishThrough: 1000 } : {}),
+  };
   work.historyAfter(key, page);
-  conversationReadActivity.get(page)!.segment!.next = "A";
+  Object.assign(
+    conversationReadActivity.get(page)!.segment!,
+    retired ? { through: 1000, retire: true } : { next: "A" },
+  );
   observe("sessions_history", page);
+  expect(work.publicationWindow(key, 1000)).toMatchObject({ segment: { from: "A" } });
   observe("knowledge_finish_conversation", {
     sessionKey: key,
     through: 1000,
     state: "published",
     items: [{ key: "checkpoint" }],
-    alreadyPublished: true,
+    alreadyPublished: !retired,
   });
   const progress = {};
   learningProgress.run(progress, () => work.formatReport("Scribe status: on"));
-  expect(progress).toMatchObject({ advanced: false, remaining: 1 });
-  observe("sessions_list", { sessions: [{ key, updatedAt: 3000 }], hasMore: false });
-  work.inventory();
-  observe("knowledge_plan_conversations", {
-    pending: [key],
-    covered: [],
-    remaining: 0,
-    coveredCount: 0,
-  });
-  const tail = { ...page, messages: [{ timestamp: 3000 }] };
+  expect(progress).toMatchObject(
+    retired ? { advanced: true, remaining: 0 } : { advanced: false, remaining: 1 },
+  );
+  plan(3000, retired ? undefined : "A");
+  const tail = { sessionKey: key, offset: 0, hasMore: false, messages: [{ timestamp: 3000 }] };
   work.historyAfter(key, tail);
+  expect(conversationReadActivity.get(tail)?.segment).toEqual(
+    retired ? {} : { from: "A", previous: 1000 },
+  );
   observe("sessions_history", tail);
+  if (retired) {
+    expect(work.publicationWindow(key, 3000, true)).toBe(3000);
+  }
   observe("knowledge_finish_conversation", {
     sessionKey: key,
     through: 3000,

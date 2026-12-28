@@ -220,7 +220,7 @@ it.each([1024, 1025])(
   },
 );
 
-it.each(["reset", "projected", "filtered", "empty", "grouped"])(
+it.each(["reset", "projected", "filtered", "empty", "grouped", "hidden"])(
   "resumes only a verified current boundary: %s",
   async (mode) => {
     const cursor = (id: string) =>
@@ -255,6 +255,16 @@ it.each(["reset", "projected", "filtered", "empty", "grouped"])(
                 __openclaw: { id: "tail", seq: 5 },
               },
             ],
+          };
+        }
+        if (mode === "hidden") {
+          return {
+            sessionId: "same",
+            totalMessages: 4,
+            hasMore: true,
+            olderCursor: cursor("prior"),
+            forwardCoverage: "end",
+            messages: limit === 1 ? [] : [messages[2]],
           };
         }
         if (mode === "grouped") {
@@ -307,7 +317,7 @@ it.each(["reset", "projected", "filtered", "empty", "grouped"])(
       expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
     } else if (mode === "grouped") {
       expect(page.messages).toMatchObject([{ content: "new" }, { content: "new" }]);
-    } else if (mode === "filtered") {
+    } else if (mode === "filtered" || mode === "hidden") {
       expect(page).toMatchObject({ messages: [], finishThrough: 3, hasMore: false });
       expect(Value.Check(tool.outputSchema!, page)).toBe(true);
     } else {
