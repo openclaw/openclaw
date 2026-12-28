@@ -282,7 +282,13 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         XCTAssertGreaterThan(list.contentSize.height, list.bounds.height)
         XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
 
+        var isTouched = true
+        model.olderHistoryCanPublish = { !isTouched }
         cover.isCovered = false
+        try await settle()
+        XCTAssertLessThan(rows(list), 12)
+
+        isTouched = false
         try await settle()
         XCTAssertGreaterThanOrEqual(rows(list), 60)
         XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)

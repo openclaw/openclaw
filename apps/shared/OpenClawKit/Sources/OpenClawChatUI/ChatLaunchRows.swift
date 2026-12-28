@@ -45,7 +45,11 @@ struct ChatFullListing: ViewModifier {
             session: self.viewModel.currentSessionTarget,
             isShown: !self.isObscured && !self.viewModel.messages.isEmpty)
         content.task(id: opening) {
-            guard opening.isShown else { return }
+            guard opening.isShown, self.scroll.fullyListedSession != opening.session else { return }
+            while self.viewModel.olderHistoryCanPublish?() == false {
+                guard await (try? Task.sleep(for: .milliseconds(33))) != nil else { return }
+            }
+            self.viewModel.olderHistoryWillPrepend?()
             self.scroll.fullyListedSession = opening.session
         }
     }
