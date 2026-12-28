@@ -402,71 +402,91 @@ type ToolPreview = {
   decision: { confirmed?: boolean };
 };
 
-function retainedValueFragment(preview: ToolPreview, text: string) {
+function confirmRetainedValues(preview: ToolPreview, text: string) {
   const fragments = preview.fragments;
   if (!fragments || !text.startsWith(preview.prefix)) {
-    return undefined;
+    return;
   }
+  const value = preview.prefix + preview.raw;
+  let common = preview.prefix.length;
+  while (common < value.length && value[common] === text[common]) {
+    common++;
+  }
+  let index = 0;
   const tokens = /"(?:[^"\\]|\\.)*"(\s*:)?|true|false|null|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/gu;
   for (const token of text.matchAll(tokens)) {
+    if (token.index >= common) {
+      break;
+    }
     if (token[1]) {
       continue;
     }
     const quote = token[0].startsWith('"') ? 1 : 0;
     const start = Math.max(preview.prefix.length, token.index + quote);
-    if (start >= token.index + token[0].length - quote) {
+    const end = token.index + token[0].length - quote;
+    if (start >= end) {
       continue;
     }
-    const part = fragments.find((fragment) => fragment.end > start);
-    if (part && text.startsWith((preview.prefix + preview.raw).slice(0, part.end))) {
-      return part.decision;
+    while (index < fragments.length) {
+      const part = fragments[index];
+      if (!part || part.end > common) {
+        return;
+      }
+      if (part.end > start) {
+        part.decision.confirmed = true;
+      }
+      index++;
+      if (part.end >= end) {
+        break;
+      }
     }
-    return undefined;
   }
-  return undefined;
 }
 
-function rejectPreview(preview: ToolPreview) {
-  preview.decision.confirmed = false;
+function setPreviewDecision(preview: ToolPreview, confirmed: boolean) {
+  preview.decision.confirmed = confirmed;
   for (const part of preview.fragments ?? []) {
-    part.decision.confirmed = false;
+    part.decision.confirmed = confirmed;
   }
 }
 
-function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
+function settlePreview(preview: ToolPreview, tool: ToolCall | undefined) {
+  setPreviewDecision(preview, false);
   if (!tool || tool.id !== preview.id || tool.name !== preview.name || !preview.raw.trim()) {
-    return false;
+    return;
   }
   try {
     if (!preview.fragment) {
-      return preview.raw === stableStringify(tool.arguments);
+      setPreviewDecision(preview, preview.raw === stableStringify(tool.arguments));
+      return;
     }
-    const encoded = JSON.stringify(tool.arguments);
-    const signature = tool.argumentsSignature;
     const value = preview.prefix + preview.raw;
-    const raw =
-      signature?.value === encoded &&
-      stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
-        ? signature.raw
-        : undefined;
-    if (encoded.startsWith(value) || raw?.startsWith(value)) {
-      return true;
+    const encoded = JSON.stringify(tool.arguments);
+    if (encoded.startsWith(value)) {
+      setPreviewDecision(preview, true);
+      return;
     }
-    try {
-      const original: unknown = JSON.parse(value);
-      if (stableStringify(original) === stableStringify(tool.arguments)) {
-        return true;
+    const sameArguments = (raw: string) => {
+      try {
+        const parsed: unknown = JSON.parse(raw);
+        return stableStringify(parsed) === stableStringify(tool.arguments);
+      } catch {
+        return false;
       }
-    } catch {}
-    const part =
-      retainedValueFragment(preview, encoded) ?? (raw && retainedValueFragment(preview, raw));
-    if (part) {
-      part.confirmed = true;
-      return part === preview.decision;
+    };
+    const signature = tool.argumentsSignature;
+    const raw =
+      signature?.value === encoded && sameArguments(signature.raw) ? signature.raw : undefined;
+    if (raw?.startsWith(value) || sameArguments(value)) {
+      setPreviewDecision(preview, true);
+      return;
     }
-    return false;
+    confirmRetainedValues(preview, encoded);
+    if (raw) {
+      confirmRetainedValues(preview, raw);
+    }
   } catch {
-    return false;
+    setPreviewDecision(preview, false);
   }
 }
 
@@ -508,7 +528,7 @@ export class AssistantMessageEventStream
     let preview = pending[key];
     if (!preview || preview.id !== block.id || preview.name !== block.name) {
       if (preview) {
-        rejectPreview(preview);
+        setPreviewDecision(preview, false);
       }
       const seed = pending.seed;
       const prefix =
@@ -752,8 +772,7 @@ export class AssistantMessageEventStream
           : undefined;
       for (const preview of [pending.seed, pending.live, pending.end]) {
         if (preview) {
-          rejectPreview(preview);
-          preview.decision.confirmed = confirmsPreview(preview, accepted);
+          settlePreview(preview, accepted);
         }
       }
     }

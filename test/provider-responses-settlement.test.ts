@@ -2338,6 +2338,11 @@ it.each(
         "seed syntax revised",
         "seed syntax shared",
         "spaced complete",
+        "middle exact",
+        "middle formatted",
+        "middle shared",
+        "middle revised",
+        "tail shared",
         "backdated retained",
         "backdated revised",
         "backdated buffered retained",
@@ -2428,30 +2433,33 @@ it.each(
     clock.mockReturnValue(start + 60);
     const backdated = mode.startsWith("backdated ");
     const heldText = mode.startsWith("backdated buffered ");
+    const middle = mode.startsWith("middle ");
     const fragments =
-      mode === "spaced complete"
-        ? ['{"q":"', "ready", '" }']
-        : backdated || mode.startsWith("snapshot only ")
-          ? []
-          : mode.includes("syntax ")
-            ? [mode.startsWith("seed syntax ") ? ',"q":"' : '{"q":"', "rea", 'dy"}']
-            : mode.includes(" fragmented ")
-              ? ['{"q":"rea', 'dy"}']
-              : mode.includes(" partial ")
-                ? ['{"q":"rea']
-                : mode.startsWith("nested ")
-                  ? ['{"status":']
-                  : mode.startsWith("prefix ")
-                    ? ['"ready"}']
-                    : mode.startsWith("signature ")
-                      ? ['{"q": "rea']
-                      : mode.startsWith("split ")
-                        ? ['{"q":"', 'ready"}']
-                        : [
-                            mode === "formatted"
-                              ? '{ "q": "ready" }'
-                              : JSON.stringify(tool.arguments),
-                          ];
+      middle || mode === "tail shared"
+        ? ['{"q":"r', "ea", "dy", mode === "middle formatted" ? '" }' : '"}']
+        : mode === "spaced complete"
+          ? ['{"q":"', "ready", '" }']
+          : backdated || mode.startsWith("snapshot only ")
+            ? []
+            : mode.includes("syntax ")
+              ? [mode.startsWith("seed syntax ") ? ',"q":"' : '{"q":"', "rea", 'dy"}']
+              : mode.includes(" fragmented ")
+                ? ['{"q":"rea', 'dy"}']
+                : mode.includes(" partial ")
+                  ? ['{"q":"rea']
+                  : mode.startsWith("nested ")
+                    ? ['{"status":']
+                    : mode.startsWith("prefix ")
+                      ? ['"ready"}']
+                      : mode.startsWith("signature ")
+                        ? ['{"q": "rea']
+                        : mode.startsWith("split ")
+                          ? ['{"q":"', 'ready"}']
+                          : [
+                              mode === "formatted"
+                                ? '{ "q": "ready" }'
+                                : JSON.stringify(tool.arguments),
+                            ];
     if (mode === "prefix end revised") {
       source.push({
         type: "toolcall_end",
@@ -2465,9 +2473,11 @@ it.each(
       for (const delta of fragments) {
         source.push(
           { type: "toolcall_delta", contentIndex: 0, partial, delta },
-          mode.startsWith("timedDelta ")
-            ? { snapshotAt: start + 55, provisional: true }
-            : undefined,
+          (middle && delta === "ea") || (mode === "tail shared" && delta === "dy")
+            ? { snapshotAt: start + 40 }
+            : mode.startsWith("timedDelta ")
+              ? { snapshotAt: start + 55, provisional: true }
+              : undefined,
         );
         clock.mockReturnValue(start + 70);
       }
@@ -2551,7 +2561,8 @@ it.each(
     const snapshot =
       mode === "snapshot earlier" ||
       mode === "snapshot only retained" ||
-      (backdated && mode.endsWith(" retained"));
+      (backdated && mode.endsWith(" retained")) ||
+      (middle && mode !== "middle revised");
     const first =
       snapshot || heldText
         ? undefined
@@ -2569,6 +2580,7 @@ it.each(
                     "async",
                     "split retained",
                     "spaced complete",
+                    "tail shared",
                     "formatted",
                     "ended retained",
                     "prefix retained",
