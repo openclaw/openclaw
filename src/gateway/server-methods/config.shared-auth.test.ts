@@ -29,7 +29,7 @@ const precommit =
   vi.fn<
     (params: { sourceConfig: OpenClawConfig; writeOptions?: ConfigWriteOptions }) => Promise<void>
   >();
-const runtimeApplication = { claimed: true };
+const runtimeApplication = { claimed: true, onClaim: vi.fn() };
 const validateConfigObjectWithPluginsMock = vi.fn();
 const prepareSecretsRuntimeSnapshotMock = vi.fn();
 const scheduleGatewayRestartMock = vi.fn(() => ({
@@ -52,7 +52,9 @@ vi.mock("../../config/config.js", async (importOriginal) => ({
     await precommit(params);
     await writeConfigFileMock(params.sourceConfig, params.writeOptions);
     if (params.writeOptions && runtimeApplication.claimed) {
-      getRuntimeConfigWriteApplication(params.writeOptions)?.claim()?.settle("applied");
+      const claim = getRuntimeConfigWriteApplication(params.writeOptions)?.claim();
+      runtimeApplication.onClaim(claim);
+      claim?.settle("applied");
     }
     return {
       path: "/tmp/openclaw.json",
@@ -320,6 +322,11 @@ describe.each(["config.patch", "config.set", "config.apply"])(
             : { ...config(saved), logging: { level: "debug" } },
         );
         expect(recovery.respond.mock.calls[0]?.[1]).not.toMatchObject({ noop: true });
+        if (method === "config.patch") {
+          expect(runtimeApplication.onClaim).toHaveBeenCalledExactlyOnceWith(
+            expect.objectContaining({ requireImmediateApplication: true }),
+          );
+        }
         expect(verify).toHaveBeenCalledOnce();
         expect(verify.mock.calls[0]?.[0].machine.settings.host).toBe(saved.host);
         expect(writeConfigFileMock).toHaveBeenCalledOnce();
@@ -716,6 +723,35 @@ describe.each(["config.patch", "config.set", "config.apply"])(
       expect(beforePublish?.runtimeRefresh?.assertPreflightCurrent).toThrow(
         "access revoked before publication",
       );
+    });
+
+    it("reports lost authority during SSH setup without connection advice", async () => {
+      const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+      const access = new AbortController();
+      const reason = new Error("writer revoked during setup");
+      const launch = vi.fn();
+      using verify = vi
+        .spyOn(ssh, "runSshMachineCommand")
+        .mockImplementation(async ({ assertCurrent }) => {
+          await Promise.resolve();
+          access.abort(reason);
+          assertCurrent?.();
+          launch();
+          return { success: true, exitCode: 0, stdout: "", stderr: "" };
+        });
+      mockPreviousConfig({});
+      const { options, respond } = prepareWrite(method, {
+        gateway: { nodes: { ssh: { Lab: { host: "lab.example", user: "operator", port: 22 } } } },
+      });
+      const write = expectDefined(
+        configHandlers[method],
+        method,
+      )({ ...options, signal: access.signal });
+      await expect(write).rejects.toBe(reason);
+      expect(verify).toHaveBeenCalledOnce();
+      expect(launch).not.toHaveBeenCalled();
+      expect(respond).not.toHaveBeenCalled();
+      expect(writeConfigFileMock).not.toHaveBeenCalled();
     });
 
     it.each(["aborted request", "revoked source"])("skips sign-in on %s", async (reason) => {

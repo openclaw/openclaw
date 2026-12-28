@@ -483,6 +483,7 @@ async function verifySshMachines(checks: ExecMachine[], writer: ConfigWriter) {
       signal: writer.signal,
       assertCurrent: writer.assertCurrent,
     }).catch((error: unknown) => (error instanceof SshMachineCredentialError ? error : undefined));
+    writer.assertCurrent();
     if (checked instanceof SshMachineCredentialError) {
       throw new InvalidConfigCandidate(checked.message);
     }
