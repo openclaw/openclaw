@@ -189,11 +189,35 @@ flow:
             message:
               expr: "`linked wait calls did not preserve distinct causal call ids: ${JSON.stringify(postWriteContinuations)}`"
         - assert:
-            expr: "continuationChain.waits.length === 0 || (continuationChain.waits.every((request) => typeof request.plannedToolArgs?.cell_id === 'string' && request.plannedToolArgs.cell_id.length > 0) && new Set(continuationChain.waits.map((request) => request.plannedToolArgs.cell_id)).size === 1)"
+            expr: |-
+              continuationChain.waits.length === 0 || (() => {
+                const surface = writeRequest.codeModeExecSurface;
+                const key = surface === 'guest' ? 'runId' : surface === 'native' ? 'cell_id' : undefined;
+                if (!key) return false;
+                const id = continuationChain.waits[0].plannedToolArgs?.[key];
+                return typeof id === 'string' && id.length > 0 && continuationChain.waits.every((request) =>
+                  request.codeModeExecSurface === surface && request.plannedToolArgs?.[key] === id);
+              })()
             message:
-              expr: "`linked waits did not preserve one nonempty Code Mode cell id: ${JSON.stringify(postWriteContinuations)}`"
+              expr: "`linked waits did not preserve one nonempty Code Mode wait id: ${JSON.stringify(postWriteContinuations)}`"
         - assert:
-            expr: "writeWireToolName !== 'exec' || (terminalContinuations[0].codeModeExecSurface === 'native' ? String(terminalContinuations[0].toolOutput ?? '').startsWith('Script completed\\n') : terminalContinuations[0].codeModeExecSurface === 'guest' ? (() => { try { const parsed = JSON.parse(String(terminalContinuations[0].toolOutput ?? '')); return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.status === 'completed'; } catch { return false; } })() : false)"
+            expr: |-
+              writeWireToolName !== 'exec' || (() => {
+                const request = terminalContinuations[0];
+                const output = String(request.toolOutput ?? '');
+                if (request.codeModeExecSurface !== writeRequest.codeModeExecSurface) return false;
+                if (request.codeModeExecSurface === 'native') return output.startsWith('Script completed\n');
+                if (request.codeModeExecSurface !== 'guest') return false;
+                try {
+                  const receipt = JSON.parse(output);
+                  const value = receipt?.status === 'completed' && receipt.replaySafe === false
+                    ? receipt.value
+                    : receipt && Object.keys(receipt).length === 2 ? receipt : undefined;
+                  return value?.changed === true && value.created === true;
+                } catch {
+                  return false;
+                }
+              })()
             message:
               expr: "`Code Mode terminal continuation did not report successful completion: ${JSON.stringify(terminalContinuations[0])}`"
         - call: waitForCondition

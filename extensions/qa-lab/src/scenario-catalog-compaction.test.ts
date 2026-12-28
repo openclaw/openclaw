@@ -146,7 +146,7 @@ describe("qa compaction scenario catalog", () => {
         "terminalContinuations.length === 1",
         "new Set([writeRequest.plannedToolCallId",
         "continuationChain.waits.length === 0",
-        "terminalContinuations[0].codeModeExecSurface === 'native'",
+        "writeWireToolName !== 'exec'",
       ].map((needle) =>
         actions.findIndex((action) => readFlowAssertExpression(action).includes(needle)),
       ),
@@ -157,7 +157,7 @@ describe("qa compaction scenario catalog", () => {
       ),
     ]);
     const stableCell = assertExpr("continuationChain.waits.length === 0");
-    const terminal = assertExpr("terminalContinuations[0].codeModeExecSurface === 'native'");
+    const terminal = assertExpr("writeWireToolName !== 'exec'");
     const summaryCheck = assertExpr("compactionSummaryRequests.some");
     const retryCheck = assertExpr("Previous summary failed quality checks");
     const snapshot = assertExpr("Number.isInteger(sessionEntry?.compactionCount)");
@@ -232,25 +232,49 @@ describe("qa compaction scenario catalog", () => {
       ).toBe(expected);
     }
 
-    expect(stableCell).toContain("continuationChain.waits.length === 0 ||");
-    expect(stableCell).toContain("typeof request.plannedToolArgs?.cell_id === 'string'");
-    expect(stableCell).toContain(
-      "new Set(continuationChain.waits.map((request) => request.plannedToolArgs.cell_id)).size === 1",
-    );
+    const waits = (surface: string, ...ids: Record<string, string>[]) =>
+      runInNewContext(stableCell, {
+        writeRequest: { codeModeExecSurface: surface },
+        continuationChain: {
+          waits: ids.map((plannedToolArgs) => ({ codeModeExecSurface: surface, plannedToolArgs })),
+        },
+      });
+    const run = { runId: "g" };
+    const cell = { cell_id: "n" };
+    expect(waits("guest")).toBe(true);
+    expect(waits("guest", run, run)).toBe(true);
+    expect(waits("native", cell, cell)).toBe(true);
+    expect(waits("guest", cell)).toBe(false);
+    expect(waits("native", run)).toBe(false);
+    expect(waits("guest", run, { runId: "other" })).toBe(false);
+    expect(waits("native", { cell_id: "" })).toBe(false);
 
-    expect(terminal).toContain("writeWireToolName !== 'exec'");
-    expect(terminal).toContain("startsWith('Script completed\\n')");
-    expect(terminal).toContain("JSON.parse(String(terminalContinuations[0].toolOutput ?? ''))");
-    expect(terminal).toContain("parsed !== null");
-    expect(terminal).toContain("typeof parsed === 'object'");
-    expect(terminal).toContain("!Array.isArray(parsed)");
-    expect(terminal).toContain("parsed.status === 'completed'");
-    expectIncreasing([
-      ...["native", "guest"].map((surface) =>
-        terminal.indexOf(`terminalContinuations[0].codeModeExecSurface === '${surface}'`),
-      ),
-      terminal.lastIndexOf(": false"),
-    ]);
+    const accepts = (surface: string, output: string, planned = surface) =>
+      runInNewContext(terminal, {
+        writeWireToolName: "exec",
+        writeRequest: { codeModeExecSurface: planned },
+        terminalContinuations: [{ codeModeExecSurface: surface, toolOutput: output }],
+      });
+    const created = { changed: true, created: true };
+    const wrapped = { status: "completed", replaySafe: false, value: created };
+    expect(accepts("native", "Script completed\nOutput:")).toBe(true);
+    expect(accepts("native", "Script terminated\n")).toBe(false);
+    expect(accepts("native", JSON.stringify(created))).toBe(false);
+    expect(accepts("guest", JSON.stringify(created))).toBe(true);
+    expect(accepts("guest", JSON.stringify(wrapped))).toBe(true);
+    expect(accepts("guest", JSON.stringify(created), "native")).toBe(false);
+    expect(accepts("unknown", JSON.stringify(created))).toBe(false);
+    for (const invalid of [
+      "Script completed\n",
+      "null",
+      "[]",
+      JSON.stringify({ ...wrapped, replaySafe: true }),
+      JSON.stringify({ ...wrapped, status: "failed" }),
+      JSON.stringify({ ...created, created: false }),
+      JSON.stringify({ ...created, error: "write failed" }),
+    ]) {
+      expect(accepts("guest", invalid)).toBe(false);
+    }
     expect(summaries).toContain("request.requestKind === 'compaction-summary'");
     expectContains(
       summaryCheck,

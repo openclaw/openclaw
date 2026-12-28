@@ -1880,12 +1880,10 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     );
     const { rawToolOutput: toolOutput } = completion;
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
-    const writeReceipt =
-      codeModeExecSurface === "guest" && completion.hasCodeModeControlOutput
-        ? toolOutput
-        : completion.toolOutput;
+    const toolOutputStructuredError = extractToolOutputStructuredError(input);
     const completedCompactionWrite =
-      writeReceipt !== "" && isCanonicalCompactionRetryWriteResult(writeReceipt, completion);
+      !toolOutputStructuredError &&
+      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     if (requestKind !== "compaction-summary") {
       scenarioState.compactionRetryActive =
         activeTask.prompt === undefined
@@ -2036,7 +2034,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         extractToolOutputCallId(
           requestKind === "fixture-completion-check" ? input.slice(0, -1) : input,
         ) || undefined,
-      ...(extractToolOutputStructuredError(input) ? { toolOutputStructuredError: true } : {}),
+      ...(toolOutputStructuredError ? { toolOutputStructuredError } : {}),
     });
     const repeatedRequestRecovery =
       QA_REPEATED_REQUEST_RECOVERY_PROMPT_RE.test(fixtureText) &&

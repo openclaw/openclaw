@@ -1207,6 +1207,10 @@ describe("qa mock openai server", () => {
         ),
       );
     expect(await replyFor(write)).toBe("Protocol note: replay unsafe after write.");
+    const bare = toolResult(callIdOf(write, "write"), JSON.stringify(compactionWriteResult.value));
+    expect(await openAiReply(server, userInputs(compactionPrompt, write, bare))).not.toBe(
+      "Protocol note: replay unsafe after write.",
+    );
     const otherTarget = {
       ...write,
       arguments: JSON.stringify({
@@ -1217,17 +1221,37 @@ describe("qa mock openai server", () => {
     expect(await replyFor(otherTarget)).not.toBe("Protocol note: replay unsafe after write.");
   });
 
-  it("checks guest write replay safety when only the exec result returns", async () => {
+  it("checks both rendered and wrapped write results from a linked guest exec", async () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "guest-write" } };
     const exec = findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
     const id = callIdOf(exec, "exec");
-    const replyFor = (replaySafe: boolean) => {
-      const result = toolResult(id, JSON.stringify({ ...compactionWriteResult, replaySafe }));
-      return openAiReply(server, [result], options);
-    };
-    expect(await replyFor(true)).toBe("");
-    expect(await replyFor(false)).toBe("Protocol note: replay unsafe after write.");
+    const result = (value: unknown) => toolResult(id, JSON.stringify(value));
+    const created = compactionWriteResult.value;
+    const rendered = result(created);
+    const marker = "Protocol note: replay unsafe after write.";
+    const replayable = result({ ...compactionWriteResult, replaySafe: true });
+    expect(await openAiReply(server, [replayable], options)).toBe("");
+    for (const invalid of [
+      result({ ...created, replaySafe: true }),
+      result({ ...created, created: false }),
+      result({ ...created, error: "write failed" }),
+      { ...rendered, is_error: true },
+      { ...rendered, call_id: "unrelated" },
+    ]) {
+      expect(await openAiReply(server, [invalid], options)).not.toBe(marker);
+    }
+    expect(await openAiReply(server, [result(compactionWriteResult)], options)).toBe(marker);
+    expect(await openAiReply(server, [rendered], options)).toBe(marker);
+    expect(await openAiReply(server, userInputs(compactionPrompt, exec, rendered), options)).toBe(
+      marker,
+    );
+
+    const pending = result({ status: "waiting", runId: "guest-run" });
+    const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
+    expect(callArgs(wait)).toEqual({ runId: "guest-run" });
+    const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
+    expect(await openAiReply(server, [resumed], options)).toBe(marker);
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {

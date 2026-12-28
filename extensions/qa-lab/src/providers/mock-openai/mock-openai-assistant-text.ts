@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf16Safe } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
+  type MockOpenAiCodeModeExecSurface,
   type ResponsesInputItem,
   QA_STRANDED_FINAL_RECOVERY_PROMPT_RE,
   QA_STRANDED_FINAL_RETRY_PROMPT_RE,
@@ -38,6 +39,7 @@ import {
 } from "./mock-openai-input.js";
 import { resolveActiveScenarioTask } from "./mock-openai-scenario-task.js";
 import { readMockSubagentCompletion } from "./mock-openai-subagent-completion.js";
+import type { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import {
   extractRememberedFact,
   extractOrbitCode,
@@ -68,29 +70,33 @@ function readCompletedImageGenerationMediaPath(prompt: string): string | undefin
 export const QA_COMPACTION_RETRY_FINAL_MARKER = "Protocol note: replay unsafe after write.";
 
 export function isCanonicalCompactionRetryWriteResult(
-  toolOutput: string,
-  completedTool: {
-    completedToolName?: unknown;
-    completedToolArgs?: Record<string, unknown> | null;
-  },
+  completion: ReturnType<typeof readScenarioToolCompletion>,
+  surface: MockOpenAiCodeModeExecSurface | undefined,
 ): boolean {
-  if (
-    /^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(toolOutput.trim())
-  ) {
+  const guest = surface === "guest" && completion.hasCodeModeControlOutput;
+  const output = guest ? completion.rawToolOutput : completion.toolOutput;
+  if (!output) {
+    return false;
+  }
+  if (/^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(output.trim())) {
     return true;
   }
-  const parsed = parseToolOutputJson(toolOutput);
   if (
-    completedTool.completedToolName !== "write" ||
-    completedTool.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
-    completedTool.completedToolArgs.content !== "Replay safety: unsafe after write.\n" ||
-    !parsed ||
-    parsed.status !== "completed" ||
-    parsed.replaySafe !== false
+    completion.completedToolName !== "write" ||
+    completion.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
+    completion.completedToolArgs.content !== "Replay safety: unsafe after write.\n"
   ) {
     return false;
   }
-  const result = asOptionalRecord(parsed.value);
+  const receipt = parseToolOutputJson(output);
+  // Guest exec renders a fresh file's value alone. Only that exact shape may
+  // omit the envelope, so a replay flag or error can never be ignored.
+  const result =
+    receipt?.status === "completed" && receipt.replaySafe === false
+      ? asOptionalRecord(receipt.value)
+      : guest && receipt && Object.keys(receipt).length === 2
+        ? receipt
+        : undefined;
   return result?.changed === true && result.created === true;
 }
 
