@@ -5,8 +5,10 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createEnteredGate } from "../entered-gate.test-support.js";
 import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
+import { resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { execContainer } from "./container-engine.js";
 import { ensureSandboxWorkspaceForSession } from "./context.js";
+import { createSandboxPersistentExecStore } from "./persistent-exec-store.js";
 import * as prune from "./prune.js";
 import {
   prepareSandboxRegistryClose,
@@ -77,6 +79,8 @@ beforeEach(async () => {
           scope: "session",
           workspaceAccess: "none",
           workspaceRoot: root,
+          docker: { containerPrefix: "old-" },
+          browser: { containerPrefix: "old-browser-" },
         },
       },
     },
@@ -210,13 +214,16 @@ it("keeps Gateway retirement running when the first waiting request is canceled"
   const gateway = prepareSandboxRegistryClose();
   const request = new AbortController();
   const first = prepareSandboxWorkspaceAdmission(
-    ["docker"],
+    resolveSandboxWorkspaceAdmissionConfig(config, "docker"),
     () => request.signal.throwIfAborted(),
     request.signal,
   );
   try {
     await inventory.waitForEntry(first, "the first request did not start inventory");
-    const second = prepareSandboxWorkspaceAdmission(["docker"], () => {});
+    const second = prepareSandboxWorkspaceAdmission(
+      resolveSandboxWorkspaceAdmissionConfig(config, "docker"),
+      () => {},
+    );
     request.abort();
     await expect(first).rejects.toMatchObject({ name: "AbortError" });
     inventory.release();
@@ -234,26 +241,131 @@ it("keeps Gateway retirement running when the first waiting request is canceled"
   }
 });
 
-it("admits work when a previous Podman target has only private runtimes", async () => {
-  listed = false;
-  const previous = { key: "socket:previous", globalArgs: ["--url", "unix:///tmp/previous.sock"] };
-  await updateRegistry({
-    ...legacy(),
-    backendId: "podman",
-    backendTarget: previous,
-    sessionKey: "agent:main:previous",
+it.each(["docker", "podman"] as const)(
+  "does not contact a former %s target with only private or current shared runtimes",
+  async (backend) => {
+    listed = false;
+    const previous = {
+      key: backend === "docker" ? "docker:previous" : "socket:previous",
+      globalArgs: [backend === "docker" ? "--host" : "--url", "unix:///tmp/previous.sock"],
+    };
+    await updateRegistry({
+      ...legacy(),
+      backendId: backend,
+      backendTarget: previous,
+      sessionKey: "agent:main:previous",
+    });
+    await updateRegistry({
+      ...legacy(),
+      containerName: "current-shared",
+      backendId: backend,
+      backendTarget: previous,
+      configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`,
+    });
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
+        throw new Error("former engine unavailable");
+      }
+      return original(engine, args, options);
+    });
+    await expect(prepare()).resolves.toBeDefined();
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.some(([engine]) => engine.globalArgs?.[1] === previous.globalArgs[1]),
+    ).toBe(false);
+  },
+);
+
+it("ignores an independent Gateway, and rechecks when either owned prefix changes", async () => {
+  const inventory = "independent-shared";
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+      return result(`${id}\t${inventory}\tlegacy-config\n`);
+    }
+    return original(engine, args, options);
   });
   await expect(prepare()).resolves.toBeDefined();
+  const sandbox = config.agents!.defaults!.sandbox!;
+  sandbox.browser = { containerPrefix: "independent-" };
+  await expect(prepare()).rejects.toThrow(/independent-shared.*no matching registry owner/u);
+  sandbox.browser = { containerPrefix: "old-browser-" };
+  await expect(prepare()).resolves.toBeDefined();
+  sandbox.docker = { containerPrefix: "independent-" };
+  await expect(prepare()).rejects.toThrow(/independent-shared.*no matching registry owner/u);
+  expect(running).toBe(true);
+});
+
+it("checks the configured Podman shared name, including its engine suffix", async () => {
+  config.agents!.defaults!.sandbox!.backend = "podman";
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman" && args[0] === "info") {
+      return result("false\tfalse\t\t5.0.0");
+    }
+    if (engine.id === "podman" && args[0] === "ps") {
+      return result(
+        `${"b".repeat(64)}\told-browser-shared\tlegacy\n` +
+          (listed ? `${id}\told-podman-shared\tlegacy\n` : ""),
+      );
+    }
+    return original(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow(/old-podman-shared.*no matching registry owner/u);
+  listed = false;
+  await expect(prepare()).resolves.toBeDefined();
+});
+
+it("checks its own stream orphans on the selected Docker daemon", async () => {
+  const previous = { key: "docker:previous", globalArgs: ["--host", "unix:///tmp/previous.sock"] };
+  await updateRegistry({ ...legacy(), backendTarget: previous, sessionKey: "agent:main:private" });
+  const scope = createSandboxPersistentExecStore().custodyScope;
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.globalArgs?.[1] === previous.globalArgs[1]) {
+      throw new Error("former engine unavailable");
+    }
+    if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+      expect(args.join(" ")).toContain("openclaw.streamStore");
+      return result(
+        `${"c".repeat(64)}\tother-stream\tlegacy\t${"f".repeat(64)}\t${"d".repeat(64)}\n` +
+          (listed ? `${id}\towned-stream\tlegacy\t${scope}\t${"e".repeat(64)}\n` : ""),
+      );
+    }
+    return original(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow(/owned-stream.*no matching registry owner/u);
   expect(
     vi
       .mocked(execContainer)
       .mock.calls.some(
         ([engine, args]) =>
-          engine.id === "podman" &&
-          engine.globalArgs?.[1] === previous.globalArgs[1] &&
-          args[0] === "ps",
+          engine.globalArgs?.[1] === target.globalArgs[1] &&
+          args.includes(`label=openclaw.streamStore=${scope}`),
       ),
   ).toBe(true);
+  listed = false;
+  await expect(prepare()).resolves.toBeDefined();
+});
+
+it("retains a stream of a registered parent after the database identity changes", async () => {
+  await updateRegistry(legacy());
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  let stream = true;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    const response = await original(engine, args, options);
+    if (stream && args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+      expect(args.join(" ")).toContain("openclaw.persistentExecParentId");
+      response.stdout += `${"b".repeat(64)}\trestored-stream\tlegacy\t${"f".repeat(64)}\t${id}\n`;
+    }
+    return response;
+  });
+  await expect(prepare()).rejects.toThrow(/restored-stream.*no matching registry owner/u);
+  expect(running).toBe(false);
+  stream = false;
+  await expect(prepare()).resolves.toBeDefined();
 });
 
 it("requires recovery when the original registered shared Podman runtime is missing", async () => {
@@ -353,6 +465,12 @@ it("keeps current shared runtimes running", async () => {
   hash = `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current`;
   await updateRegistry({ ...legacy(), configHash: hash });
   await expect(prepare()).resolves.toBeDefined();
+  expect(running).toBe(true);
+});
+
+it("checks a current registry owner against a previous runtime on the selected engine", async () => {
+  await updateRegistry({ ...legacy(), configHash: `${SHARED_SANDBOX_CONFIG_HASH_PREFIX}current` });
+  await expect(prepare()).rejects.toThrow(/old-shared needs recovery.*does not match/u);
   expect(running).toBe(true);
 });
 

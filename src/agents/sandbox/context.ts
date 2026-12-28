@@ -42,7 +42,7 @@ import {
 } from "./backend.js";
 import { ensureSandboxBrowser } from "./browser.js";
 import { resolveSandboxDependencyStore } from "./config-contract.js";
-import { configuredSandboxContainerEngines, resolveSandboxConfigForAgent } from "./config.js";
+import { resolveSandboxConfigForAgent, resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { SANDBOX_GITHUB_CONFIG_DIR } from "./constants.js";
 import { retainSandboxContainerUsage } from "./container-usage.js";
 import { describeContainerSandboxBackend } from "./docker-backend.js";
@@ -115,7 +115,7 @@ async function prepareSandboxWorkspaceSelection(
       : (params.abortSignal ?? operatorAuthority?.signal);
   params.assertCurrent?.();
   await prepareSandboxWorkspaceAdmission(
-    configuredSandboxContainerEngines(params.config, resolved.cfg.backend),
+    resolveSandboxWorkspaceAdmissionConfig(params.config, resolved.cfg.backend),
     params.assertCurrent ?? (() => {}),
     signal,
   );

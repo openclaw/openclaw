@@ -38,10 +38,10 @@ If the new directory would change that account, shared sandbox turns wait. With 
 **Files** also waits. With `ro`, **Files** can still open the agent workspace. Give the new
 directory the same owner and group as the sandbox root, or set
 `agents.defaults.sandbox.docker.user` and give that account the required access. You can
-prepare the directory before upgrading.
+prepare the directory before upgrading, including any custom permissions needed for shared files.
 
-The Gateway checks the configured Docker and Podman engines and the engines recorded for
-existing sandboxes. The first sandboxed reply can wait for this check, even if it needs no
+The Gateway checks the configured Docker and Podman engines and the original engines of
+registered previous shared sandboxes. The first sandboxed reply can wait for this check, even if it needs no
 tools. The Gateway waits for active work in previous shared sandboxes, then stops those
 sandboxes. This includes shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
 files stay in place. Subsequent turns use a new sandbox for tools. A text-only reply can finish
@@ -51,11 +51,13 @@ you need from their writable layers before pruning. If they already qualify, sav
 upgrading.
 
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
-wait for recovery. An administrator can open **Files** or **Changes** to see the runtime name
-and recovery instructions. Other sandboxes remain eligible for ordinary pruning. If you switch
-engines, retire any unregistered shared sandboxes on the old engine first. Stop the Gateway
-before restoring old containers or changing the selected
-engine connection. If a registered Podman sandbox is missing, restore the original Podman
+wait for recovery. An administrator can see the runtime name and recovery instructions in the
+Gateway log or in **Files** or **Changes** when the view needs the affected workspace. Other
+sandboxes remain eligible for ordinary pruning. If several Gateways share an engine, give each
+one distinct Docker and browser container prefixes and nonoverlapping workspace roots. Before
+changing engines or prefixes, retire any unregistered shared sandboxes through the original
+engine. Stop the Gateway before restoring old containers or changing the selected engine
+connection. If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an
 agent workspace are visible to sandboxes with `ro` or `rw` access

@@ -7,7 +7,7 @@ import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contra
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
 import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
-import { configuredSandboxContainerEngines, resolveSandboxConfigForAgent } from "./config.js";
+import { resolveSandboxConfigForAgent, resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
 import { hasActiveContainerUsage } from "./container-usage.js";
@@ -314,7 +314,7 @@ export async function runSandboxPrune(
   };
   assertCurrent();
   const admission = await prepareSandboxWorkspaceAdmission(
-    configuredSandboxContainerEngines(getRuntimeConfig()),
+    resolveSandboxWorkspaceAdmissionConfig(getRuntimeConfig()),
     assertCurrent,
     undefined,
     true,

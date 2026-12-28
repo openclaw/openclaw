@@ -71,6 +71,8 @@ openclaw gateway call sandbox.recreate --port 18789 --admin --timeout 180000 --p
 every workspace. An empty list means no sandbox was found under this key and nothing was removed. For chats that use
 skills from the skill library, use the full key. For a sandbox shared by all chats of one agent, use
 `agent`, `all`, or the full key. For one shared by all agents, use `all` or the full key, `shared`.
+The `shared` key covers both current and retained Docker sandboxes. To remove only one, stop
+the Gateway and use `openclaw sandbox recreate --runtime <name>`.
 
 The result lists each sandbox as `removed`, `in-use`, or `failed`. Background commands still running in a removed
 sandbox are stopped.

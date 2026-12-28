@@ -172,9 +172,25 @@ export async function waitForSandboxPersistentExecCustody(params: {
   }
 }
 
-export async function recoverSandboxPersistentExecOrphans(entries: SandboxRegistryEntry[]) {
+export async function recoverSandboxPersistentExecOrphans(
+  selection: SandboxRegistryEntry[] | DockerPersistentExecTarget,
+) {
   const store = createSandboxPersistentExecStore();
-  await recoverOrphanContainers(store, await store.list(), entries);
+  if (Array.isArray(selection)) {
+    await recoverOrphanContainers(store, await store.list(), selection);
+  } else {
+    await recoverOrphansOnTarget(store, selection);
+  }
+}
+
+async function recoverOrphansOnTarget(store: Store, target: DockerPersistentExecTarget) {
+  for (const receipt of await listDockerPersistentExecContainers(target, store.custodyScope)) {
+    const current = await store.list();
+    store.assertCurrent();
+    if (!current.some((record) => record.attemptId === receipt.attemptId)) {
+      await stopDockerPersistentExec(receipt, store.assertCurrent);
+    }
+  }
 }
 
 async function recoverOrphanContainers(
@@ -195,13 +211,7 @@ async function recoverOrphanContainers(
     }
   }
   for (const target of targets.values()) {
-    for (const receipt of await listDockerPersistentExecContainers(target, store.custodyScope)) {
-      const current = await store.list();
-      store.assertCurrent();
-      if (!current.some((record) => record.attemptId === receipt.attemptId)) {
-        await stopDockerPersistentExec(receipt, store.assertCurrent);
-      }
-    }
+    await recoverOrphansOnTarget(store, target);
   }
 }
 

@@ -7,7 +7,12 @@ import type { AgentSandboxConfig } from "../../config/types.agents-shared.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { SandboxSshSettings } from "../../config/types.sandbox.js";
 import { normalizeSecretInputString } from "../../config/types.secrets.js";
-import { listAgentIds, resolveAgentConfig } from "../agent-scope-config.js";
+import {
+  listAgentIds,
+  readAgentConfigEntry,
+  resolveAgentConfig,
+  withAgentRosterFactsBatch,
+} from "../agent-scope-config.js";
 import {
   resolveSandboxBackendId,
   resolveSandboxDockerEnv,
@@ -268,7 +273,16 @@ export function isLocalSandboxWorkspaceBackend(backend: SandboxConfig["backend"]
   return backend === "docker" || backend === "podman";
 }
 
-export function configuredSandboxContainerEngines(cfg?: OpenClawConfig, requested?: string) {
+export type SandboxWorkspaceAdmissionConfig = {
+  engines: ("docker" | "podman")[];
+  containerPrefix: string;
+  browserPrefix: string;
+};
+
+export function resolveSandboxWorkspaceAdmissionConfig(
+  cfg?: OpenClawConfig,
+  requested?: string,
+): SandboxWorkspaceAdmissionConfig {
   const engines = new Set<"docker" | "podman">();
   const add = (backend?: string) => {
     if (backend === "docker" || backend === "podman") {
@@ -277,18 +291,26 @@ export function configuredSandboxContainerEngines(cfg?: OpenClawConfig, requeste
   };
   add(requested);
   const defaults = cfg?.agents?.defaults?.sandbox;
-  for (const agentId of cfg ? listAgentIds(cfg) : []) {
-    const sandbox = cfg && resolveAgentConfig(cfg, agentId)?.sandbox;
-    if (resolveSandboxSelection(defaults, sandbox).mode !== "off") {
-      add(
-        resolveSandboxBackendId({
-          agentBackend: sandbox?.backend,
-          globalBackend: defaults?.backend,
-        }),
-      );
-    }
+  if (cfg) {
+    withAgentRosterFactsBatch(cfg, () => {
+      for (const agentId of listAgentIds(cfg)) {
+        const sandbox = readAgentConfigEntry(cfg, agentId)?.sandbox;
+        if (resolveSandboxSelection(defaults, sandbox).mode !== "off") {
+          add(
+            resolveSandboxBackendId({
+              agentBackend: sandbox?.backend,
+              globalBackend: defaults?.backend,
+            }),
+          );
+        }
+      }
+    });
   }
-  return [...engines];
+  return {
+    engines: [...engines],
+    containerPrefix: defaults?.docker?.containerPrefix ?? DEFAULT_SANDBOX_CONTAINER_PREFIX,
+    browserPrefix: defaults?.browser?.containerPrefix ?? DEFAULT_SANDBOX_BROWSER_PREFIX,
+  };
 }
 
 type SandboxWorkspaceMountConfig = Pick<

@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from "node:util";
 import {
-  configuredSandboxContainerEngines,
   resolveSandboxConfigForAgent,
+  resolveSandboxWorkspaceAdmissionConfig,
 } from "../agents/sandbox/config.js";
 import { SANDBOX_AGENT_WORKSPACE_MOUNT } from "../agents/sandbox/constants.js";
 import { toSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
@@ -183,7 +183,7 @@ export async function prepareSessionFileWorkspace(
             const { prepareSandboxWorkspaceAdmission } =
               await import("../agents/sandbox/registry-lifecycle.js");
             await prepareSandboxWorkspaceAdmission(
-              configuredSandboxContainerEngines(cfg, selected.sandbox.backend),
+              resolveSandboxWorkspaceAdmissionConfig(cfg, selected.sandbox.backend),
               assertCurrent,
             );
             if (sandbox && layout && sandbox.cfg.workspaceAccess !== "rw") {

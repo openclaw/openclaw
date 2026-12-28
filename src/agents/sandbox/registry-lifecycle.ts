@@ -14,6 +14,7 @@ import { registerOpenClawStatePathAsyncResource } from "../../state/openclaw-sta
 import { captureOpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
+import type { SandboxWorkspaceAdmissionConfig } from "./config.js";
 import type { SandboxContainerEngine } from "./container-engine.js";
 import { withSandboxRegistryPublication } from "./registry-publication.js";
 import type { SandboxRegistryCleanupOperations } from "./registry.kernel.js";
@@ -131,7 +132,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       return work.scope.track(run);
     },
     async prepareWorkspaces(
-      engines: EngineId[],
+      config: SandboxWorkspaceAdmissionConfig,
       assertCurrent: () => void,
       signal?: AbortSignal,
       maintenance = false,
@@ -143,7 +144,10 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         }
         throw new Error("Sandbox workspaces are unavailable during update validation");
       }
+      const { engines } = config;
       const selection = JSON.stringify([
+        config.containerPrefix,
+        config.browserPrefix,
         process.env.DOCKER_HOST,
         process.env.DOCKER_CONTEXT,
         process.env.DOCKER_CONFIG,
@@ -189,7 +193,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             const { retireLegacySharedSandboxes } =
               await import("./shared-workspace-retirement.js");
             try {
-              await retireLegacySharedSandboxes(engines, assertCheckCurrent, checkSignal);
+              await retireLegacySharedSandboxes(config, assertCheckCurrent, checkSignal);
             } catch (error) {
               assertCheckCurrent();
               return { error };
@@ -397,14 +401,14 @@ export function prepareSandboxRegistryClose(updateCanary = false) {
 }
 
 export function prepareSandboxWorkspaceAdmission(
-  engines: EngineId[],
+  config: SandboxWorkspaceAdmissionConfig,
   assertCurrent: () => void,
   signal?: AbortSignal,
   maintenance = false,
 ): Promise<boolean | "recovery"> {
   const context = captureOpenClawStateWorkerContext();
   context.admission.assertCurrent();
-  return lifetime(context).prepareWorkspaces(engines, assertCurrent, signal, maintenance);
+  return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
 }
 
 export async function acquireSandboxRuntimeUse(
