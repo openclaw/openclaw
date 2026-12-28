@@ -312,7 +312,7 @@ export async function syncWorkspaceSkills(params: {
         }
         manifest = {
           ...manifest,
-          runtime: { generations },
+          runtime: generations.length > 0 ? { generations } : undefined,
           destinations: Object.fromEntries(
             Object.entries(manifest.destinations).filter(
               ([, destination]) =>
@@ -504,6 +504,8 @@ export async function syncWorkspaceSkills(params: {
         }
         if (!admission || admission.kind === "pending" || source.kind === "pending") {
           pendingRuntimePlans.add(plan.identity);
+          // A still-discovered selected slot may retain its verified prior update.
+          // Cold recovery instead carries the exact producer-matched generation.
           const previous = source.retentionUnavailable
             ? undefined
             : (source.retained ??
@@ -641,9 +643,9 @@ export async function syncWorkspaceSkills(params: {
         target,
         durable: true,
         manifest: {
-          runtime: {
-            generations: committedGenerations,
-          },
+          ...(committedGenerations.length > 0
+            ? { runtime: { generations: committedGenerations } }
+            : {}),
           destinations: Object.fromEntries(
             plans
               .filter((plan) => pendingRuntimePlans.has(plan.identity))

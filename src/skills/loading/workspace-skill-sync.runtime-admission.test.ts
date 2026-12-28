@@ -778,3 +778,52 @@ it("does not read an unselected package merely because it declares a runtime", a
   expect(packageRoots.resolveOpenClawPackageRoot).not.toHaveBeenCalled();
   expect(f.bound).not.toHaveBeenCalled();
 });
+
+it.each([false, true])(
+  "keeps ordinary copy retries outside runtime ownership (prior generation=%s)",
+  async (priorGeneration) => {
+    const f = await createFixture();
+    if (priorGeneration) {
+      f.admission.mockResolvedValue({
+        kind: "installed",
+        image: "image",
+        container: "container",
+        family: "node",
+        executable: "/usr/bin/node",
+      });
+      await f.sync();
+    }
+    f.config.skills!.allowBundled = [];
+    const ordinary = path.join(f.workspace, "skills", "ordinary");
+    await fs.mkdir(ordinary, { recursive: true });
+    await fs.writeFile(
+      path.join(ordinary, "SKILL.md"),
+      "---\nname: ordinary\ndescription: Ordinary helper\n---\n",
+    );
+    await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+    const dispatch = refresh.syncSkillsFilesystem;
+    let attempts = 0;
+    vi.spyOn(refresh, "syncSkillsFilesystem").mockImplementation((request, ...args) => {
+      if (request.operation === "manifest") {
+        const value = request.manifest as { runtime?: { generations: unknown[] } };
+        expect(value.runtime?.generations).not.toEqual([]);
+      }
+      if (request.operation === "copy" && request.source === ordinary) {
+        attempts += 1;
+        return Promise.reject(new Error("Ordinary source unreadable"));
+      }
+      return dispatch(request, ...args);
+    });
+    expect(await f.sync()).toEqual([]);
+    f.bound.mockClear();
+    expect(await f.sync()).toEqual([]);
+    expect(f.bound).not.toHaveBeenCalled();
+    expect(attempts).toBe(2);
+    const manifest = JSON.parse(
+      await fs.readFile(path.join(f.target, "skills", ".openclaw-sync.json"), "utf8"),
+    );
+    expect(manifest.runtime).toBeUndefined();
+    expect(manifest.skillsVersion).toBe(-1);
+    expect(manifest.sourceVersion).toBe(-1);
+  },
+);
