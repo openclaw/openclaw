@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   closeHttpServer,
@@ -9,6 +10,10 @@ import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { isPidAlive } from "../shared/pid-alive.js";
+import {
+  buildInlineProviderModels,
+  completeInlineProviderModel,
+} from "./embedded-agent-runner/model.inline-provider.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
@@ -25,7 +30,10 @@ import {
 } from "./provider-local-service.js";
 import { hasManagedProviderLocalServices } from "./provider-runtime-lifecycle.js";
 import { buildGuardedModelFetch } from "./provider-transport-fetch.js";
-import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
+import {
+  makeConfiguredModel,
+  makeProviderModelFixture,
+} from "./test-helpers/provider-model-fixture.js";
 
 const retired = "fixture credential owner retired";
 const currentPid = () => getManagedProviderLocalServiceDiagnosticsForTest()[0]?.pid;
@@ -246,6 +254,45 @@ describe("local service credential authority", () => {
       expect(state.revokedProbes).toBe(0);
     },
   );
+
+  it("uses nested request headers for chat readiness without forwarding caller overrides", async () => {
+    const { state, model } = fixture;
+    const probes: IncomingMessage["headers"][] = [];
+    const health = createServer((req, res) => {
+      probes.push(req.headers);
+      res.writeHead(req.headers["x-ready"] === "nested" ? 200 : 401).end();
+    });
+    const healthUrl = await listenLoopback(health);
+    try {
+      const provider = {
+        api: "openai-completions" as const,
+        baseUrl: model.baseUrl,
+        headers: { "X-Ready": "old", "X-Tenant": "configured" },
+        request: { headers: { "x-ready": " nested ", "X-Route": "original" } },
+        models: [{ ...makeConfiguredModel(), headers: { "X-Model": "model-only" } }],
+        localService: { command: process.execPath, args: ["--version"], healthUrl },
+      };
+      const [inline] = buildInlineProviderModels({ [model.provider]: provider });
+      const target = completeInlineProviderModel(
+        expectDefined(inline, "configured model"),
+        provider,
+      );
+      const response = await buildGuardedModelFetch(target)(model.baseUrl + "/chat/completions", {
+        method: "POST",
+        headers: { ...headers("chat-key"), "x-route": "caller" },
+        body: "{}",
+      });
+      expect(await response.text()).toBe("ok");
+      expect(state.modelRequests).toBe(1);
+      expect(probes).toHaveLength(1);
+      expect(probes[0]).toMatchObject({ "x-ready": "nested", "x-tenant": "configured" });
+      expect(probes[0]?.authorization).toBeUndefined();
+      expect(probes[0]?.["x-route"]).toBeUndefined();
+      expect(probes[0]?.["x-model"]).toBeUndefined();
+    } finally {
+      await closeHttpServer(health);
+    }
+  });
 
   it("uses configured probe headers and binds authenticated reconciliation to the current chat", async () => {
     const { state, model } = fixture;

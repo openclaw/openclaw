@@ -63,7 +63,13 @@ If the Gateway crashed and its old llama.cpp server still runs, startup can repo
 }
 ```
 
-Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts and long replies do not time out. Set `healthUrl` if your server does not answer at `/models` under the base URL. A separate readiness origin receives only matching headers explicitly set in `models.providers.<id>.headers`. Use the same scheme, host, and port as `baseUrl` if the check needs the request’s resolved API key.
+Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts and long replies do not time out. Set `healthUrl` if your server does not answer at `/models` under the base URL.
+
+### Authenticated readiness checks
+
+If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on the same scheme, host, and port as `baseUrl`. **Before upgrading**, move a check that relies on that key to the API origin. For example, with the config above, use `http://127.0.0.1:8000/v1/models` if the server supports it, or proxy the check through that origin.
+
+If readiness must stay on another port or host, configure the server to accept a separate, limited readiness credential. Set it in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers`. Both the API and the readiness server receive that header, so use only trusted endpoints. OpenClaw sends it to the separate check only when its name and value match the outgoing request. It does not forward the resolved API key automatically.
 
 ## Fields
 

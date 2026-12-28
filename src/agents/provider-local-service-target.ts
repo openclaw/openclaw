@@ -1,10 +1,14 @@
 import { isCanonicalDottedDecimalIPv4, isLoopbackIpAddress } from "@openclaw/net-policy/ip";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import type {
   ModelProviderConfig,
   ModelProviderLocalServiceConfig,
 } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { ModelRequestHeaders } from "../llm/types.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
+import { mergeProviderRequestHeaders } from "./provider-request-config.js";
 
 const CONFIGURED_HEADERS = Symbol.for("openclaw.localServiceConfiguredHeaders");
 
@@ -14,7 +18,7 @@ export type ProviderLocalServiceTarget = {
   headers?: HeadersInit;
   service?: ModelProviderLocalServiceConfig & {
     providerName?: string;
-    [CONFIGURED_HEADERS]?: Headers;
+    [CONFIGURED_HEADERS]?: ReadonlyMap<string, string>;
   };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
@@ -26,23 +30,27 @@ export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
   provider: Pick<ModelProviderConfig, "localService" | "name"> & { headers?: unknown },
+  requestHeaders?: ModelRequestHeaders,
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
   if (!service) {
     return undefined;
   }
-  const headers = new Headers();
-  if (provider.headers && typeof provider.headers === "object") {
-    for (const [name, value] of Object.entries(provider.headers)) {
-      if (typeof value === "string") {
-        headers.set(name, value);
-      }
+  const configured = mergeProviderRequestHeaders<unknown>(
+    isRecord(provider.headers) ? provider.headers : undefined,
+    requestHeaders,
+  );
+  const headers = new Map<string, string>();
+  for (const [name, value] of Object.entries(configured ?? {})) {
+    const key = normalizeLowercaseStringOrEmpty(name);
+    if (key && typeof value === "string" && value.trim()) {
+      headers.set(key, value.trim());
     }
   }
   return {
     ...service,
     ...(provider.name ? { providerName: provider.name } : {}),
-    ...([...headers].length ? { [CONFIGURED_HEADERS]: headers } : {}),
+    ...(headers.size ? { [CONFIGURED_HEADERS]: headers } : {}),
   };
 }
 
