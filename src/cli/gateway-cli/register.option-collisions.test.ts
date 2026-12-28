@@ -252,6 +252,14 @@ describe("gateway register option collisions", () => {
     });
   });
 
+  it.each(["", "   "])(
+    "rejects blank usage-cost --agent %j before calling the Gateway",
+    async (agent) => {
+      await parse("usage-cost", "--agent", agent, "--json");
+      expectCliError("--agent must not be blank");
+    },
+  );
+
   it("loads health presentation only for text output", async () => {
     const loadGatewayHealthModule = vi.fn(async () => ({
       emitReachableGatewayAuthDiagnostic: mocks.emitReachableGatewayAuthDiagnostic,
