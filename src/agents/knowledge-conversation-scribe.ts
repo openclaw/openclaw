@@ -12,6 +12,7 @@ type ConversationWindow = {
   visits: number;
   state: "pending" | "covered" | "published" | "empty" | "missing" | "incomplete";
   cursor?: { through: number; recoverBoundary?: true };
+  segment?: { from?: string; next?: string };
   through?: number;
   nextOffset?: number;
   complete?: boolean;
@@ -34,6 +35,9 @@ export class ConversationScribeWork {
   private readonly windows = new Map<string, ConversationWindow>();
   private published = 0;
   private learned = 0;
+  private readonly forward = new Map<string, string>();
+  private partial = 0;
+  private toolFailed = false;
   private refreshed = 0;
   private planned = false;
   private remaining?: number;
@@ -122,6 +126,9 @@ export class ConversationScribeWork {
   }
 
   observe(name: string, result: unknown, error: boolean) {
+    if (error) {
+      this.toolFailed = true;
+    }
     const data = asOptionalRecord(asOptionalRecord(result)?.details);
     if (!data) {
       return;
@@ -324,6 +331,7 @@ export class ConversationScribeWork {
           this.deferred.delete(data.sessionKey);
         }
       }
+      window.segment = read?.segment?.next || read?.segment?.from ? read.segment : undefined;
       window.state = "pending";
       if (
         data.hasMore === true &&
@@ -364,7 +372,11 @@ export class ConversationScribeWork {
         }
         this.published++;
         if (!data.alreadyPublished) {
-          this.learned++;
+          if (window.segment?.next) {
+            this.partial++;
+          } else {
+            this.learned++;
+          }
         } else if (asOptionalRecord(data.checkpointReceipt)?.state === "published") {
           this.refreshed++;
         }
@@ -372,15 +384,27 @@ export class ConversationScribeWork {
     }
   }
 
+  resumeSegment(sources: unknown, key: string, forward: string) {
+    if (!this.snapshot || this.snapshot.sources !== sources || !this.listed.has(key)) {
+      return false;
+    }
+    this.forward.set(key, forward);
+    return true;
+  }
+
   historyAfter(key: string, result?: object) {
+    const window = this.windows.get(key);
     const activity = this.listed.get(key);
     if (result && this.batch) {
       conversationReadActivity.set(result, {
         scan: this.inventoryScan,
         activity: validActivity(activity) ? activity : null,
+        ...(window?.state === "pending" && !window.cursor
+          ? { segment: { from: this.forward.get(key) } }
+          : {}),
       });
     }
-    return this.windows.get(key)?.cursor?.through;
+    return window?.cursor?.through;
   }
 
   recoverBoundary(key: string, offset: number): boolean {
@@ -507,12 +531,15 @@ export class ConversationScribeWork {
     );
   }
 
-  publicationWindow(key: string, through: number): number | "covered" | undefined {
+  publicationWindow(key: string, through: number) {
     const window = this.windows.get(key);
     if (
       (window?.state === "covered" || window?.state === "published") &&
       window.through === through
     ) {
+      if (window.segment) {
+        return { segment: window.segment, listedAt: window.updatedAt };
+      }
       return "covered";
     }
     if (
@@ -527,7 +554,9 @@ export class ConversationScribeWork {
         "No complete read of this planned source matches the proposed checkpoint. Nothing was published.",
       );
     }
-    return window.updatedAt;
+    return window.segment
+      ? { segment: window.segment, listedAt: window.updatedAt }
+      : window.updatedAt;
   }
 
   get trackingBatch() {
@@ -572,20 +601,21 @@ export class ConversationScribeWork {
     const remaining =
       this.remaining === undefined
         ? undefined
-        : this.remaining + unfinished + this.deferred.size + released;
+        : this.remaining + unfinished + this.deferred.size + released + this.partial;
     const deferred = this.uncertain
       ? ", remaining unknown — the list changed during paging; retry next run"
       : remaining === undefined
         ? ""
         : `, ${remaining} remaining`;
     const scope = this.visibility ? ` (visibility: ${this.visibility})` : "";
+    const segments = this.partial ? `, ${this.partial} partial` : "";
     const refresh = this.refreshed ? `, ${this.refreshed} refreshed` : "";
-    const report = `Scribe status: ${state} — ${this.learned} learned, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
+    const report = `Scribe status: ${state} — ${this.learned} learned${segments}, ${skipped} skipped, ${incomplete} incomplete${deferred}${refresh}${scope}`;
     const progress = learningProgress.getStore();
     if (progress) {
       Object.assign(progress, {
         report,
-        advanced: this.learned + this.refreshed > 0,
+        advanced: this.learned + this.refreshed + this.partial > 0,
         remaining: this.uncertain ? undefined : remaining,
         incomplete,
       });
@@ -597,6 +627,15 @@ export class ConversationScribeWork {
     const { text } = prepareAgentRunTerminalReply({ rawText: finalText });
     const status = scribeStatusLine(text);
     if (status && /^scribe status\s*:\s*failed\b/i.test(status)) {
+      if (
+        this.trackingBatch &&
+        !this.toolFailed &&
+        [...this.windows.values()].some(
+          (w) => w.state === "pending" && !w.complete && w.nextOffset !== undefined,
+        )
+      ) {
+        return this.check();
+      }
       return undefined;
     }
     return this.check(
@@ -705,6 +744,8 @@ export function createConversationScribeToolBindings(
       return work.inventoryScan;
     },
     knowledge_conversation_inventory: () => getWork()?.inventory(),
+    knowledge_conversation_forward: (sources: unknown, key: string, forward: string) =>
+      getWork()?.resumeSegment(sources, key, forward),
     knowledge_conversation_compact: (details: unknown) => {
       const work = getWork();
       if (!work?.batch) {

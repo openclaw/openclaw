@@ -19,7 +19,7 @@ export const learningProgress = new AsyncContext<LearningProgress>(
 
 export const conversationReadActivity = new WeakMap<
   object,
-  { scan: object; activity: number | null }
+  { scan: object; activity: number | null; segment?: { from?: string; next?: string } }
 >();
 
 export function transferConversationReadActivity(source: unknown, target: unknown) {

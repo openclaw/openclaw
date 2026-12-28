@@ -117,6 +117,44 @@ it("offers untouched chats before interrupted selections including refills", asy
   expect((await take(0)).pending).toEqual(["agent:main:c"]);
 });
 
+it("resumes a tied segment without telling the worker to skip its first message", async () => {
+  const { service, owner } = await fixture();
+  const sessionKey = "agent:main:long",
+    through = 1_800_000_000_000;
+  const sources = [
+    { sessionKey: "agent:main:other", updatedAt: through - 1 },
+    { sessionKey, updatedAt: through + 1 },
+  ];
+  const finish = (text: string) =>
+    service.finish_conversation(
+      { sessionKey, through, lessons: [{ kind: "fact", text, excerpt: text }] },
+      owner,
+    );
+  let from: string | undefined;
+  owner.tool.toolBindings = {
+    knowledge_adaptive_read: true,
+    knowledge_conversation_inventory: () => ({ sources: [...sources], batchLimit: 1 }),
+    knowledge_conversation_forward: (_: unknown, key: string, anchor: string) => {
+      from = anchor;
+      return key === sessionKey;
+    },
+    knowledge_finish_conversation: () => ({
+      listedAt: through + 1,
+      segment: from ? { from } : { next: "forward-A" },
+    }),
+  };
+  const first = await finish("The roof is copper.");
+  expect((await finish("The roof is copper.")).alreadyPublished).toBe(true);
+  const plan = await service.plan_conversations({ sources: [] }, owner);
+  expect(plan.pending).toEqual([sessionKey]);
+  expect(plan.previousCursors).toEqual([]);
+  expect(from).toBe("forward-A");
+  const last = await finish("The walls are cedar.");
+  expect(last.requestId).not.toBe(first.requestId);
+  expect(last.items?.map((item) => item.key)).toEqual(["checkpoint", "lesson0"]);
+  expect((await service.plan_conversations({ sources: [] }, owner)).coveredCount).toBe(1);
+});
+
 it("publishes a readable conversation's lessons and checkpoint together, including on replay", async () => {
   const f = await fixture();
   const first = "We chose glass because it is legible underwater.";

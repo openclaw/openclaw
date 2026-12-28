@@ -478,6 +478,37 @@ it.each(["missing", "incomplete"])("finishes readable work after a %s source", a
   expect(payloadsFor(prepared).map((payload) => payload.text)).toEqual([final]);
 });
 
+it("asks for the unread page on an early failure but preserves a real read error", () => {
+  const key = "agent:main:source";
+  const work = ConversationScribeWork.fromPrompt(
+    "agent:main:scribe",
+    "- Conversations: active only, from any time.\n- Each run: learn up to 8 pending conversations.\nUse knowledge_plan_conversations.",
+  )!;
+  work.observe(
+    "sessions_list",
+    { details: { sessions: [{ key, updatedAt: 2000 }], hasMore: false } },
+    false,
+  );
+  work.inventory();
+  work.observe(
+    "knowledge_plan_conversations",
+    { details: { pending: [key], covered: [], remaining: 0, coveredCount: 0 } },
+    false,
+  );
+  const details = {
+    sessionKey: key,
+    messages: [{ timestamp: 1000 }],
+    offset: 0,
+    hasMore: true,
+    nextOffset: 95,
+  };
+  work.historyAfter(key, details);
+  work.observe("sessions_history", { details }, false);
+  expect(work.checkReply("Scribe status: failed")).toContain("offset 95");
+  work.observe("sessions_history", { details: { status: "error" } }, true);
+  expect(work.checkReply("Scribe status: failed")).toBeUndefined();
+});
+
 it("does not checkpoint a final history page reached across a gap", () => {
   const key = "agent:main:source";
   const work = ConversationScribeWork.fromPrompt(

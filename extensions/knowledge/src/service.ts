@@ -117,7 +117,13 @@ export function createKnowledgeService(
   const instanceId = randomUUID(),
     startedAt = new Date().toISOString();
   const attempts = new Map<string, Map<string, number>>();
-  const queues = new WeakMap<object, { scope: string; plan: ConversationPlan }>();
+  const queues = new WeakMap<
+    object,
+    {
+      scope: string;
+      plan: ConversationPlan & { segments?: { sessionKey: string; forward: string }[] };
+    }
+  >();
   const policy = parsePolicy(api.pluginConfig);
   const stores = new Stores(api, policy, () => {
     try {
@@ -389,6 +395,11 @@ export function createKnowledgeService(
                   (a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0),
                 );
                 if (pending.size) {
+                  const partial = new Set(plan.segments?.map((row) => row.sessionKey));
+                  const first = plan.pending.findIndex((key) => partial.has(key));
+                  if (first > 0) {
+                    plan.pending.unshift(...plan.pending.splice(first, 1));
+                  }
                   attempts.set(scope, order);
                 } else {
                   attempts.delete(scope);
@@ -400,6 +411,18 @@ export function createKnowledgeService(
             const { plan } = queue;
             const offset = batch.offset ?? 0;
             const pending = plan.pending.slice(offset, offset + batch.batchLimit);
+            const resume = context.tool.toolBindings?.knowledge_conversation_forward;
+            for (const row of plan.segments ?? []) {
+              if (!pending.includes(row.sessionKey)) {
+                continue;
+              }
+              if (
+                typeof resume !== "function" ||
+                !resume(batch.sources, row.sessionKey, row.forward)
+              ) {
+                throw new Error("The conversation plan changed. Start a new run before resuming.");
+              }
+            }
             if (order) {
               const offeredAt = Date.now();
               for (const key of pending) {
@@ -438,6 +461,12 @@ export function createKnowledgeService(
             {
               input,
               ...(typeof observed === "number" ? { listedAt: observed } : {}),
+              ...(typeof observed === "object" &&
+              observed !== null &&
+              "segment" in observed &&
+              "listedAt" in observed
+                ? { segment: observed.segment, listedAt: observed.listedAt }
+                : {}),
               recoverOnly: observed === "covered",
             },
             context,

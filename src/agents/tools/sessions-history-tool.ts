@@ -31,6 +31,7 @@ import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-ke
 import { isAssistantTextContentBlockType } from "../../shared/chat-message-content.js";
 import { truncateUtf16Safe } from "../../utils.js";
 import { resolveSessionAgentId, resolveSessionAgentIds } from "../agent-scope.js";
+import { conversationReadActivity } from "../knowledge-scribe-scope.js";
 import { optionalStringEnum, requesterProfileSchema } from "../schema/typebox.js";
 import { isThinkingLikeBlock } from "../thinking-block.js";
 import {
@@ -150,6 +151,7 @@ const SessionsHistoryOutputSchema = Type.Union([
           { additionalProperties: false },
         ),
       ),
+      learningWindow: Type.Optional(Type.String()),
       sessionLinkRule: Type.Optional(Type.String({ description: SESSION_LINK_RULE_DESCRIPTION })),
       offset: Type.Optional(Type.Number()),
       nextOffset: Type.Optional(Type.Number()),
@@ -792,8 +794,52 @@ export function createSessionsHistoryTool(opts?: {
               cursor,
             });
           }
+          const segment =
+            read && conversationOnly && !view && !cursor && paginationOffset === 0
+              ? conversationReadActivity.get(read)?.segment
+              : undefined;
+          if (read && conversationReadActivity.get(read)?.segment?.from && !segment) {
+            throw new ToolInputError(
+              "Resume the conversation with conversationOnly: true and offset: 0.",
+            );
+          }
+          let oldestTotal: number | undefined;
           for (;;) {
-            const page = await readPage(pageLimit, cursor);
+            let page = await readPage(pageLimit, segment?.from ?? cursor);
+            if (
+              opts?.adaptiveRead &&
+              segment &&
+              !segment.from &&
+              (page.totalMessages ?? 0) >= 2000
+            ) {
+              oldestTotal = page.totalMessages ?? 0;
+              const size = Math.min(pageLimit ?? 200, 200);
+              readOffset = oldestTotal - size;
+              page = await fetchPage(size, undefined);
+              readOffset = 0;
+              if (
+                page.totalMessages !== oldestTotal ||
+                page.hasMore !== false ||
+                !page.newerCursor ||
+                page.messages.length !== size
+              ) {
+                throw new Error("Oldest page changed or incomplete");
+              }
+            }
+            if (segment && (oldestTotal || segment.from)) {
+              if (page.windowReset || (page.newerCursor === segment.from && segment.from)) {
+                throw new Error("Unstable segment");
+              }
+              segment.next = page.newerCursor;
+              page = {
+                ...page,
+                offset: 0,
+                hasMore: false,
+                olderCursor: undefined,
+                newerCursor: undefined,
+                nextOffset: undefined,
+              };
+            }
             windowReset ||= page.windowReset === true;
             if (page.windowReset && readOffset !== undefined) {
               readOffset = page.offset ?? 0;
@@ -845,6 +891,12 @@ export function createSessionsHistoryTool(opts?: {
                   : page.hasMore;
             const payload = {
               sessionKey: displayKey,
+              ...(segment && (oldestTotal || segment.from)
+                ? {
+                    learningWindow:
+                      "Learn from every returned message, including equal timestamps. Finish this segment with its latest message timestamp.",
+                  }
+                : {}),
               ...(view ? { view } : {}),
               messages: sanitized.map((item) => item.message),
               truncated: droppedMessages || contentTruncated,

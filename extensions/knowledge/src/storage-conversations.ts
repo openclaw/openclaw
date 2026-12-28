@@ -32,6 +32,10 @@ function conversationCheckpoint(data: Parameters<typeof exactLookup>[0], withdra
 }
 
 const checkpointTokens = (line: string) => line.split(/[\s|`"'{}()[\],;=*<>—–]+/u);
+const partialPrefix = "segment-v1:";
+function segmentKey(key: string) {
+  return partialPrefix + Buffer.from(key).toString("base64url");
+}
 const partPrefix = `${conversationCheckpointTitle} · Part `;
 function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set<string>) {
   const root = conversationCheckpoint(data, withdrawn);
@@ -74,7 +78,17 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
     last: pages[0],
     locate(key: string) {
       let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
+      let partial: typeof match;
+      const encoded = segmentKey(key);
       for (const page of pages) {
+        const incomplete = page.byKey.get(encoded);
+        if (incomplete) {
+          const c = checkpointCursor(page.lines, encoded, incomplete);
+          if (!c?.forward || partial) {
+            throw new Error("Ambiguous segment");
+          }
+          partial = { page, cursor: c };
+        }
         const positions = page.byKey.get(key) ?? [];
         const colon = page.byKey.get(key + ":");
         const period = page.byKey.get(key + ".");
@@ -94,13 +108,14 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
           match = { page, cursor };
         }
       }
-      return match;
+      return match ?? partial;
     },
   };
 }
 
 type ConversationCursor = {
   through: number;
+  forward?: string;
   listedAt?: number;
   requestId?: string;
   rows: number[];
@@ -126,12 +141,20 @@ function checkpointCursor(
     if (!line.includes(key)) {
       continue;
     }
-    const [column, stamp, activity, receiptId] = line.split("\t");
-    const tabTime = Date.parse(stamp ?? "");
+    const [column, stamp, activity, receiptId, forward] = line.split("\t");
+    const partial = stamp !== undefined && /^segment:[a-z0-9]+$/.test(stamp);
+    const tabTime = partial ? Number.parseInt(stamp.slice(8), 36) : Date.parse(stamp ?? "");
+    if (
+      partial &&
+      (!forward || !Number.isSafeInteger(tabTime) || !Check(requestIdSchema, receiptId))
+    ) {
+      throw ambiguous();
+    }
     let entry: ConversationCursor;
     if (column === key && Number.isFinite(tabTime)) {
       entry = {
         through: tabTime,
+        ...(partial ? { forward } : {}),
         rows: [index],
         ...(activity && Number.isSafeInteger(Number(activity))
           ? { listedAt: Number(activity) }
@@ -233,6 +256,7 @@ export class StorageConversations extends StorageIngestion {
         withdrawnIds(db, this.retrievalBinding(access)),
       );
       const parts = checkpointParts(data, withdrawn);
+      const segments: { sessionKey: string; forward: string }[] = [];
       const previousCursors: NonNullable<ConversationPlan["previousCursors"]> = [];
       const pending: string[] = [],
         covered: ConversationPlan["covered"] = [];
@@ -248,6 +272,7 @@ export class StorageConversations extends StorageIngestion {
         const cursor = parts.locate(sessionKey)?.cursor;
         if (
           cursor &&
+          !cursor.forward &&
           (cursor.listedAt === undefined
             ? cursor.through >= updatedAt
             : cursor.listedAt === updatedAt)
@@ -279,6 +304,15 @@ export class StorageConversations extends StorageIngestion {
                   through,
                 ),
               );
+            if (cursor.forward) {
+              if (!recoverBoundary) {
+                throw new Error("No verified receipt for the unfinished segment.");
+              }
+              if (scheduled) {
+                segments.push({ sessionKey, forward: cursor.forward });
+              }
+              continue;
+            }
             previousCursors.push({
               sessionKey,
               through,
@@ -290,7 +324,12 @@ export class StorageConversations extends StorageIngestion {
       const ordered = scheduled
         ? pending.toSorted((a, b) => priority.get(a)! - priority.get(b)! || a.localeCompare(b))
         : pending;
-      return { pending: ordered, covered, ...(previousCursors.length ? { previousCursors } : {}) };
+      return {
+        pending: ordered,
+        covered,
+        ...(segments.length ? { segments } : {}),
+        ...(previousCursors.length ? { previousCursors } : {}),
+      };
     });
   }
   async finishConversation(
@@ -298,6 +337,7 @@ export class StorageConversations extends StorageIngestion {
     access: VaultAccess,
     listedAt?: number,
     recoverOnly = false,
+    segment?: { from?: string; next?: string },
   ): Promise<Receipt & { alreadyPublished?: true; checkpointReceipt?: Receipt }> {
     if (
       !Check(FinishConversationInput, input) ||
@@ -322,6 +362,7 @@ export class StorageConversations extends StorageIngestion {
       access.agentId,
       input.sessionKey,
       input.through,
+      ...(segment?.next ? [segment.next] : []),
     ]);
     const hex = digest(source);
     const requestId = [
@@ -341,7 +382,7 @@ export class StorageConversations extends StorageIngestion {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (recoverOnly || listedAt === undefined)) {
+    if (published && (segment || recoverOnly || listedAt === undefined)) {
       return published;
     }
     if (recoverOnly) {
@@ -405,13 +446,24 @@ export class StorageConversations extends StorageIngestion {
     ) {
       return published;
     }
-    if (!published && cursor?.through === input.through) {
+    if (cursor?.forward !== segment?.from) {
+      throw new Error("Segment boundary changed. Replan.");
+    }
+    if (!published && !segment && cursor?.through === input.through) {
       throw new Error("No published receipt is available for this covered window.");
     }
     if (cursor && cursor.through > input.through) {
       throw new Error("The checkpoint already covers a newer source window.");
     }
-    const row = [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
+    const row = segment?.next
+      ? [
+          segmentKey(input.sessionKey),
+          `segment:${input.through.toString(36)}`,
+          "",
+          requestId,
+          segment.next,
+        ].join("\t")
+      : [input.sessionKey, when, listedAt ?? "", requestId].join("\t");
     if (cursor) {
       for (const index of cursor.rows.slice(1).toReversed()) {
         lines.splice(index, 1);
