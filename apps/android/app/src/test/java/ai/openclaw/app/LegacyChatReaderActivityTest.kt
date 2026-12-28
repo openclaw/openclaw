@@ -394,7 +394,10 @@ class LegacyChatReaderActivityTest {
   fun provisionalIndexIsAbandonedForUnrelatedHistory() = checkPreviousMessage(disjoint = true)
 
   @Test
-  fun provisionalPositionDoesNotStopTheSearchForTheExactOlderMessage() = checkPreviousMessage(exact = true, paged = true)
+  fun provisionalPositionDoesNotStopTheSearchForTheExactOlderMessage() = checkPreviousMessage(exact = true, pageAttempts = 1)
+
+  @Test
+  fun aFailedPageKeepsTheProvisionalPositionUntilRetryFindsTheMessage() = checkPreviousMessage(exact = true, pageAttempts = 2)
 
   private fun checkPreviousMessage(
     imageGap: Boolean = false,
@@ -402,7 +405,7 @@ class LegacyChatReaderActivityTest {
     recreate: Boolean = false,
     manual: Boolean = false,
     disjoint: Boolean = false,
-    paged: Boolean = false,
+    pageAttempts: Int = 0,
   ) {
     val previous = previousMessage(listOf(10, 23))
     var messages by mutableStateOf(emptyList<ChatMessage>())
@@ -411,16 +414,18 @@ class LegacyChatReaderActivityTest {
 
     fun ComponentActivity.showMessages(initial: PreviousChatReader?) {
       setContent {
-        val shortPage = paged && !cached && loads == 0
+        val shortPage = !cached && loads < pageAttempts
+        val failed = shortPage && loads > 0
         val visible = if (shortPage) messages.drop(20) else messages
         val timeline = prepareChatHistory(visible, "agent:scout:reading", "main").buildTimeline(0, emptyList(), null)
         reader =
           rememberChatReaderScrollController(
             session,
             timeline,
-            historyLoading = messages.isEmpty(),
+            historyLoading = messages.isEmpty() || failed,
             historyFromCache = cached,
-            olderPagesLoaded = loads,
+            olderPagesLoaded = if (loads > 0 && !shortPage) 1 else 0,
+            olderRestoreFailed = failed,
             onRestoreOlderHistory = if (shortPage) ({ loads++ }) else null,
             ownerKey = checkNotNull(previous.state.ownerSessionKey),
             previousReader = initial,
@@ -468,13 +473,20 @@ class LegacyChatReaderActivityTest {
             else -> message.copy(id = "live-" + message.id)
           }
         }
-      if (paged) {
-        val extra = rows(4).map { it.copy(id = "new-" + it.id, timestampMs = 21L) }
+      if (pageAttempts > 0) {
+        val extra = rows(if (pageAttempts == 1) 4 else 12).map { it.copy(id = "new-" + it.id, timestampMs = 21L) }
         messages = messages.take(20) + extra + messages.drop(20)
       }
       cached = false
       advanceFrames()
-      assertEquals(if (paged) 1 else 0, loads)
+      if (pageAttempts == 2) {
+        assertEquals(1, loads)
+        assertEquals(15, list.firstVisibleItemIndex)
+        assertEquals(23, list.firstVisibleItemScrollOffset)
+        checkNotNull(reader.retryReadingRestore).invoke()
+        advanceFrames()
+      }
+      assertEquals(pageAttempts, loads)
       val expected =
         when {
           disjoint -> "message:other-row-35"

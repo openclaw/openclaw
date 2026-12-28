@@ -423,7 +423,7 @@ internal fun rememberChatReaderScrollController(
     val provisional = if (readingIndex < 0 && currentItemIndexOffset == 0) readerState.provisionalMessageIndex(timeline) else null
     if (provisional != null) {
       navigation.launch(this, automatic = true) { listState.scrollToItem(provisional, readerState.readingOffset) }.join()
-      if (!restoring) return@LaunchedEffect
+      if (!restoring || olderRestoreFailed) return@LaunchedEffect
     }
     if (readingIndex >= 0) {
       val target = readingIndex + currentItemIndexOffset
