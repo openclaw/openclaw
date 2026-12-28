@@ -26,7 +26,7 @@ import {
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
 import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
-import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
+import { confirmMcpOAuthGrantedScope, McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import {
   readMcpOAuthPendingAuthorization,
   readMcpOAuthStoreReadOnly,
@@ -847,6 +847,60 @@ it("accepts only the new link after the list grew", async () => {
   await expect(session.call("write_page")).resolves.toMatchObject({
     content: [{ text: "page text" }],
   });
+});
+
+const PRIVATE_VALUE = "synthetic-private-value-0123456789";
+const URI_SCOPE = "https://scopes.example/docs.write";
+it.each([
+  ...[
+    "docs.write",
+    "User.Read.All",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "api://app-id/Files.Read",
+  ].map((name) => ({ name, shown: name })),
+  { name: `${URI_SCOPE}?access_token=${PRIVATE_VALUE}`, shown: `${URI_SCOPE}?***` },
+  { name: `${URI_SCOPE}?tenant=${PRIVATE_VALUE}`, shown: `${URI_SCOPE}?***` },
+  { name: `${URI_SCOPE}#${PRIVATE_VALUE}`, shown: `${URI_SCOPE}#***` },
+  { name: `tenant=${PRIVATE_VALUE}`, shown: "tenant=***" },
+  {
+    name: `https://reader:${PRIVATE_VALUE}@scopes.example/docs.write`,
+    shown: "https://***:***@scopes.example/docs.write",
+  },
+  {
+    name: `api://${PRIVATE_VALUE}@app-id/Files.Read`,
+    shown: "api://***@app-id/Files.Read",
+  },
+  {
+    name: `https://${"long-host-".repeat(6)}.example/token/ghp_${"a1B2".repeat(9)}`,
+    shown: expect.not.stringContaining("a1B2a1B2"),
+  },
+])("reports the refused scope $name as $shown", ({ name, shown }) => {
+  const report = () => confirmMcpOAuthGrantedScope(operator(), ["docs.read"], "docs.read", name);
+  const message = /granted OAuth scope "([^"]*)", which `oauth\.strictScope` does not allow/u;
+  let reported: string | undefined;
+  try {
+    report();
+  } catch (error) {
+    reported = message.exec(String(error))?.[1];
+  }
+  expect(reported).toEqual(shown);
+});
+
+it("hides private scope values from the tool result while log redaction is off", async () => {
+  await state.writeConfig({ logging: { redactSensitive: "off" } });
+  try {
+    seedGrant("docs.read");
+    await using session = openSession(READ_ONLY);
+    const call = await session.ownerChat();
+    expireGrant();
+    fixture.control.refreshScope = `docs.write ${URI_SCOPE}?access_token=${PRIVATE_VALUE}`;
+    const result = JSON.stringify(await call("read_page"));
+    expect(result).toContain(`docs.write\\", \\"${URI_SCOPE}?***`);
+    expect(result).toContain("then sign in again");
+    expect(result).not.toContain(PRIVATE_VALUE);
+  } finally {
+    await state.writeConfig({});
+  }
 });
 
 const expireGrant = () => seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });

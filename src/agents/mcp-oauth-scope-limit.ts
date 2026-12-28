@@ -1,5 +1,7 @@
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { redactSensitiveUrlLikeString } from "@openclaw/net-policy/redact-sensitive-url";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
+import { redactToolPayloadText } from "../logging/redact.js";
 import { markMcpOAuthAuthorizationLoss } from "./mcp-oauth-authorization-loss.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthScopeLimit, McpOAuthStore } from "./mcp-oauth-store.types.js";
@@ -19,14 +21,15 @@ function scopeNames(scope: unknown): string[] {
   return typeof scope === "string" ? [...new Set(scope.split(/\s+/u).filter(Boolean))] : [];
 }
 
+function describeScope(name: string): string {
+  const safe = redactToolPayloadText(redactSensitiveUrlLikeString(name))
+    .replace(/([?#=]).*$/su, "$1***")
+    .replace(/[^\x21\x23-\x5b\x5d-\x7e]/gu, "?");
+  return `"${safe.slice(0, MAX_REPORTED_SCOPE_LENGTH)}"`;
+}
+
 function describeScopes(names: readonly string[]): string {
-  const shown = names
-    .slice(0, MAX_REPORTED_SCOPES)
-    .map(
-      (name) =>
-        `"${name.replace(/[^\x21\x23-\x5b\x5d-\x7e]/gu, "?").slice(0, MAX_REPORTED_SCOPE_LENGTH)}"`,
-    )
-    .join(", ");
+  const shown = names.slice(0, MAX_REPORTED_SCOPES).map(describeScope).join(", ");
   const hidden = names.length - MAX_REPORTED_SCOPES;
   return `OAuth scope${names.length === 1 ? "" : "s"} ${shown}${hidden > 0 ? ` and ${hidden} more` : ""}`;
 }

@@ -202,6 +202,8 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
 - Use the scope names that the provider returns, with the same upper and lower case. If
   a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
   the new token. The error names the scope so that you can add it if you accept it.
+  OpenClaw shows `***` for parts that can hold private data, such as everything after
+  `?`, `#`, or `=`. Get the full name from your provider.
 - When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
   reported for it. If the provider grants `offline_access` without reporting it, OpenClaw
   leaves it out. You may then need to sign in again when the token expires.

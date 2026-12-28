@@ -184,6 +184,7 @@ describe("registered mcp.authLogin shared links", () => {
   });
 
   it("enforces strictScope in status, Settings sign-in, and the shared callback", async () => {
+    const privateValue = "synthetic-private-value-0123456789";
     await suite.configure({
       ...suite.config,
       oauth: { scope: "docs.read", strictScope: true },
@@ -196,7 +197,7 @@ describe("registered mcp.authLogin shared links", () => {
         JSON.stringify({
           access_token: "wide-access",
           token_type: "Bearer",
-          scope: "docs.read docs.write",
+          scope: `docs.read docs.write https://scopes.example/docs.admin?tenant=${privateValue}`,
         }),
       );
       return true;
@@ -216,11 +217,14 @@ describe("registered mcp.authLogin shared links", () => {
       const settings = await begin();
       expect(settings.opened.searchParams.get("scope")).toBe("docs.read");
       expect((await callback(settings.state)).status).toBe(200);
-      const refusal = 'granted OAuth scope "docs.write", which `oauth.strictScope` does not allow';
-      expect(await terminal(settings.sessionId)).toMatchObject({
+      const refusal =
+        'granted OAuth scopes "docs.write", "https://scopes.example/docs.admin?***", which `oauth.strictScope` does not allow';
+      const refused = await terminal(settings.sessionId);
+      expect(refused).toMatchObject({
         status: "error",
         error: expect.stringContaining(refusal),
       });
+      expect(JSON.stringify(refused)).not.toContain(privateValue);
 
       const link = (
         await rpcReq<McpAuthLoginLinkResult>(owner, "mcp.authLogin", { serverName: "docs" })
@@ -238,7 +242,11 @@ describe("registered mcp.authLogin shared links", () => {
       redirect.searchParams.set("code", "fixture-code");
       const page = await fetch(redirect);
       expect(page.status).toBe(400);
-      expect(await page.text()).toContain("granted OAuth scope &quot;docs.write&quot;");
+      const html = await page.text();
+      expect(html).toContain(
+        "granted OAuth scopes &quot;docs.write&quot;, &quot;https://scopes.example/docs.admin?***&quot;",
+      );
+      expect(html).not.toContain(privateValue);
       expect((await store()).tokens?.access_token).toBe("saved-access");
     } finally {
       suite.effects.endpoint = undefined;
