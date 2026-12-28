@@ -29,7 +29,7 @@ before(() => {
 });
 after(() => rmSync(build, { recursive: true, force: true }));
 
-function gateway({ sessionKey = "agent:builder:review", owners = false } = {}) {
+function sessionRows({ sessionKey = "agent:builder:review", owners = false } = {}) {
   const now = Date.now();
   const agents = {
     defaultId: "research",
@@ -108,6 +108,23 @@ function gateway({ sessionKey = "agent:builder:review", owners = false } = {}) {
     ],
   };
 }
+function gateway(scenario) {
+  const { agents, recent, active, global } = sessionRows(scenario);
+  const page = (rows) => ({
+    sessions: rows,
+    hasMore: false,
+    path: "private state path not for presentation",
+  });
+  return {
+    snapshot: {
+      agents,
+      recent: page([...recent, ...global]),
+      active: page([...active, ...global]),
+    },
+    local: { recent: page(recent), active: page(active) },
+    started: { status: "started", runId: "run-fixture" },
+  };
+}
 async function bounded(promise, ms, what) {
   let timer;
   try {
@@ -148,7 +165,9 @@ class Bridge {
       PATH: this.folder + ":/usr/bin:/bin",
       LANG: "C.UTF-8",
     };
-    for (const name of ["openclaw", "omarchy-launch-terminal", "fixture-probe"])
+    symlinkSync(process.execPath, this.path("node"));
+    symlinkSync(join(source, "fixture-cli.mjs"), this.path("openclaw"));
+    for (const name of ["omarchy-launch-terminal", "fixture-probe"])
       symlinkSync(peer, this.path(name));
     writeFileSync(this.path("gateway.json"), JSON.stringify(gateway(scenario)));
     this.configure();
@@ -292,21 +311,21 @@ test("CLI fixture rejects malformed Gateway params before recording or replying"
       ],
       { cwd: b.workspace, env: b.env, encoding: "utf8" },
     );
-  for (const raw of ["not-json", "{},{}"]) {
+  for (const raw of ["not-json", "{},{}", String.raw`"bad\q"`]) {
     const result = call(raw);
     assert.equal(result.status, 1);
     assert.match(result.stderr, /--params must be valid JSON/);
     assert.equal(result.stdout, "");
   }
   assert.deepEqual(b.calls("cli"), []);
-  for (const raw of ["{}", "null"]) {
+  for (const raw of ["{}", "null", '"quarterly notes"']) {
     const result = call(raw);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).defaultId, "research");
   }
   assert.deepEqual(
     b.calls("cli").map((row) => row.params),
-    [{}, null],
+    [{}, null, "quarterly notes"],
   );
 });
 test("CLI snapshot preserves selection and attention and deduplicates pages", async (t) => {

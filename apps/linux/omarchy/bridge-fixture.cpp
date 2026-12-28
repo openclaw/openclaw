@@ -12,11 +12,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QProcess>
-#include <QSaveFile>
-#include <QThread>
 #include <QTimer>
-
-#include <cstdio>
 
 using Object = QJsonObject;
 using Array = QJsonArray;
@@ -46,71 +42,6 @@ double timestamp() {
     clock.start();
     return clock.msecsSinceReference() / 1000.0;
 }
-Object response(const QString &method, const Object &params) {
-    if (method == "chat.send") return {{"status", "started"}, {"runId", "run-fixture"}};
-    if (method == "sessions.create")
-        return {{"key", "agent:" + params["agentId"].toString() + ":new-fixture"},
-                {"runStarted", true}, {"status", "started"}, {"runId", "run-fixture"}};
-    const auto data = load("gateway.json");
-    if (method == "agents.list") return data["agents"].toObject();
-    if (method != "sessions.list") qFatal("Unexpected fixture method");
-    auto rows = data[params["activeOnly"].toBool() ? "active" : "recent"].toArray();
-    if (params["includeGlobal"].toBool()) {
-        for (const auto &row : data["global"].toArray()) rows.append(row);
-    }
-    return {{"sessions", rows}, {"hasMore", false}, {"path", "private state path not for presentation"}};
-}
-int cli(const QStringList &args) {
-    auto state = load("desktop.json");
-    const auto url = state["cliUrl"].toString();
-    Object reply;
-    if (args.value(0) == "status") {
-        record("status", "status", Array::fromStringList(args.mid(1)));
-        if (state.contains("changeAfterStatus")) {
-            state["cliUrl"] = state.take("changeAfterStatus");
-            QSaveFile destination(filePath("desktop.json"));
-            const auto bytes = json(state);
-            if (!destination.open(QIODevice::WriteOnly) || destination.write(bytes) != bytes.size() ||
-                !destination.commit()) qFatal("Cannot change fixture route");
-        }
-        reply = {{"gateway", Object{{"url", url}}}};
-    } else {
-        const auto method = args.value(2);
-        const int expectedIndex = args.indexOf("--expect-url");
-        const auto expected = expectedIndex < 0 ? QString() : args.value(expectedIndex + 1);
-        if (expected != url) {
-            record("guard", method, Object{{"expected", expected}, {"actual", url}});
-            return 1;
-        }
-        const auto raw = args.value(args.indexOf("--params") + 1).toUtf8();
-        // Qt 6.8 parses document roots. The CLI accepts a single JSON value.
-        const auto values = QJsonDocument::fromJson('[' + raw + ']').array();
-        if (values.size() != 1) {
-            std::fputs("--params must be valid JSON.\n", stderr);
-            return 1;
-        }
-        const auto params = values.first();
-        record("cli", method, params);
-        if (qEnvironmentVariableIsSet("FIXTURE_SLOW") && method == "agents.list") {
-            QSaveFile entered(filePath("snapshot-entered"));
-            const auto pid = QByteArray::number(QCoreApplication::applicationPid());
-            if (!entered.open(QIODevice::WriteOnly) || entered.write(pid) != pid.size() || !entered.commit())
-                return 1;
-            QElapsedTimer slow;
-            slow.start();
-            while (slow.elapsed() < 5000 && QFileInfo::exists(entered.fileName()))
-                QThread::msleep(20);
-        }
-        if (qEnvironmentVariableIsSet("FIXTURE_FAIL") && (method == "chat.send" || method == "sessions.create")) {
-            std::fputs("private connection detail must not reach UI\n", stderr);
-            return 1;
-        }
-        reply = response(method, params.toObject());
-    }
-    std::puts(json(reply).constData());
-    return 0;
-}
-
 class Desktop : public QObject, protected QDBusContext {
     Q_OBJECT
     Q_CLASSINFO("D-Bus Interface", "ai.openclaw.Desktop1")
@@ -143,14 +74,16 @@ class Desktop : public QObject, protected QDBusContext {
             sendErrorReply(QDBusError::Failed, "private connection detail must not reach UI");
             return {};
         }
+        const auto gateway = load("gateway.json");
         if (method == "SendPrompt") {
-            const auto params = Object{{"agentId", args.value(1).toString()}, {"sessionKey", args.value(2).toString()},
-                                       {"message", args.value(3).toString()}, {"idempotencyKey", args.value(4).toString()}};
-            return QString::fromUtf8(json(response(params["sessionKey"].toString().isEmpty() ? "sessions.create" : "chat.send", params)));
+            auto result = gateway["started"].toObject();
+            if (args.value(2).toString().isEmpty()) {
+                result["key"] = "agent:" + args.value(1).toString() + ":new-fixture";
+                result["runStarted"] = true;
+            }
+            return QString::fromUtf8(json(result));
         }
-        const auto reply = QString::fromUtf8(json({{"agents", response("agents.list", {})},
-            {"recent", response("sessions.list", {{"includeGlobal", true}})},
-            {"active", response("sessions.list", {{"includeGlobal", true}, {"activeOnly", true}})}}));
+        const auto reply = QString::fromUtf8(json(gateway["snapshot"].toObject()));
         if (qEnvironmentVariableIsSet("FIXTURE_SLOW_DESKTOP")) {
             setDelayedReply(true);
             record("slow-snapshot", call.service(), timestamp());
@@ -259,7 +192,6 @@ int main(int argc, char **argv) {
     if (!QDir::isAbsolutePath(qEnvironmentVariable("FIXTURE_DIR"))) return 1;
     const auto args = app.arguments();
     const auto name = QFileInfo(args[0]).fileName();
-    if (name == "openclaw") return cli(args.mid(1));
     if (name == "omarchy-launch-terminal") {
         record("terminal", "launch", Array::fromStringList(args.mid(1)));
         return 0;
