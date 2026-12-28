@@ -41,9 +41,7 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
     Without a flag, `/model <model>` changes only the current session, unless you set a
     [model selection scope](/gateway/config-agents/models#agentsdefaultsmodelselectionscope).
 
-    To change the global default from the CLI, run `openclaw models set <model>` or
-    `openclaw configure --section model`. You can also edit `agents.defaults.model` in
-    `~/.openclaw/openclaw.json`.
+    To change the global default from the CLI, run `openclaw models set <model>`.
 
     **An agent's primary model takes precedence over the global default.**
     `-a` sets `agents.entries.<agent>.model`. Both `-g` and `openclaw models set` update

@@ -12,12 +12,12 @@ import {
 } from "../../agents/agent-scope-config.js";
 import { listAgentIds, resolveAgentDir, resolveSoleAgentId } from "../../agents/agent-scope.js";
 import { DEFAULT_PROVIDER } from "../../agents/defaults.js";
+import { resolveConfiguredPrimaryModelRef } from "../../agents/model-selection-shared.js";
 import {
   buildModelAliasIndex,
   inferUniqueProviderFromConfiguredModels,
   legacyModelKey,
   modelKey,
-  resolveDefaultModelForAgent,
   resolveModelRefFromString,
   type ModelRef,
 } from "../../agents/model-selection.js";
@@ -274,15 +274,18 @@ export function formatAgentModelOverride(
   cfg: OpenClawConfig,
   agentId = tryResolveAmbientOwnerAgentId(cfg),
 ): string | undefined {
-  if (!agentId || !resolveAgentNativeModelPrimary(cfg, agentId)) {
+  const primary = agentId && resolveAgentNativeModelPrimary(cfg, agentId);
+  if (!primary) {
     return undefined;
   }
-  const resolved = resolveDefaultModelForAgent({ cfg, agentId, allowPluginNormalization: false });
-  if (!resolved) {
-    return undefined;
-  }
-  const model = buildModelCatalogRef(resolved.provider, resolved.model);
-  return terminalText`${agentId} uses ${model} (agents.entries.${agentId}.model)`;
+  const resolved = resolveConfiguredPrimaryModelRef(
+    { cfg, agentId, defaultProvider: DEFAULT_PROVIDER, allowPluginNormalization: false },
+    primary,
+  );
+  const detail = resolved
+    ? `uses ${buildModelCatalogRef(resolved.provider, resolved.model)}`
+    : `has an unresolved primary "${primary}"`;
+  return terminalText`${agentId} ${detail} (agents.entries.${agentId}.model)`;
 }
 
 type PrimaryFallbackConfig = NonNullable<ReturnType<typeof toAgentModelListLike>>;

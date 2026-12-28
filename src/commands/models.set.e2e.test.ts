@@ -129,6 +129,7 @@ describe("models set + fallbacks", () => {
     expect(runtime.log).toHaveBeenCalledWith(
       "Agent override: main uses ollama/qwen3:8b (agents.entries.main.model)",
     );
+    expect(runtime.log).toHaveBeenCalledWith(expect.stringContaining("/model <model> -a"));
   });
 
   it("rejects an unknown text model provider without writing config", async () => {

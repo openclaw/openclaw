@@ -567,6 +567,22 @@ describe("modelsStatusCommand auth overview", () => {
     expect(scoped).not.toContain("Agent override");
   });
 
+  it("does not label a provider fallback as the agent's primary", async () => {
+    mocks.loadConfig.mockReturnValue({
+      agents: {
+        defaults: { model: { primary: "stuba/ok-1" }, utilityModel: "" },
+        entries: { main: { model: "stubb/" } },
+      },
+      models: {
+        providers: { stuba: { baseUrl: "http://localhost", models: [createModel("ok-1")] } },
+      },
+    });
+    expect((await jsonStatus({ agent: "main" })).payload.resolvedDefault).toBe("stuba/ok-1");
+    expect(stripAnsi((await textStatus()).text)).toContain(
+      'Agent override: main has an unresolved primary "stubb/" (agents.entries.main.model)',
+    );
+  });
+
   it("uses agent overrides and reports sources", async () => {
     configureAgents(
       {},

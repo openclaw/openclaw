@@ -49,5 +49,6 @@ export async function modelsSetCommand(
   const override = field === "model" && formatAgentModelOverride(updated);
   if (override) {
     runtime.log(`Agent override: ${override}`);
+    runtime.log("To change it, send /model <model> -a in that agent's chat.");
   }
 }

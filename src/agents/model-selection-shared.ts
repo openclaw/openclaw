@@ -621,6 +621,18 @@ export function resolveConfiguredModelRef(
   const rawModel =
     resolveAgentModelPrimaryValue(agentModel) ??
     resolveAgentModelPrimaryValue(params.cfg.agents?.defaults?.model);
+  return (
+    resolveConfiguredPrimaryModelRef(params, rawModel, modelRuntime !== "acp") ??
+    resolveConfiguredPrimaryProviderFallback(params) ??
+    undefined
+  );
+}
+
+export function resolveConfiguredPrimaryModelRef(
+  params: ConfiguredModelSelectionParams,
+  rawModel: string | undefined,
+  warnOnFallback = false,
+): ModelRef | undefined {
   if (rawModel) {
     const trimmed = rawModel.trim();
     const { model: modelWithoutProfile } = splitTrailingAuthProfile(trimmed);
@@ -753,7 +765,7 @@ export function resolveConfiguredModelRef(
         });
       }
 
-      if (modelRuntime !== "acp") {
+      if (warnOnFallback) {
         warnUnqualifiedConfiguredModel(trimmed, params.defaultProvider);
       }
     }
@@ -769,11 +781,11 @@ export function resolveConfiguredModelRef(
       return resolved.ref;
     }
 
-    if (modelRuntime !== "acp") {
+    if (warnOnFallback) {
       warnUnresolvedConfiguredModel(trimmed);
     }
   }
-  return resolveConfiguredPrimaryProviderFallback(params) ?? undefined;
+  return undefined;
 }
 
 type ModelPolicyPreparationParams = ConfiguredModelSelectionParams & {
