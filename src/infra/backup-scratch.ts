@@ -23,6 +23,7 @@ const scratchName =
   /^openclaw-backup-(?:owned-|retired-)?(?:[A-Za-z0-9]{6}|[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/u;
 const ownedPrefix = "openclaw-backup-owned-";
 const retiredPrefix = "openclaw-backup-retired-";
+const sqliteHeaderIndexFile = /^sqlite-header-index(?:-wal|-shm|-journal)?$/u;
 
 export type BackupScratch = { directory: string; release: SqliteStagingToken; boundary: Root };
 
@@ -149,6 +150,7 @@ async function inspectScratchPayload(
           /^config-\d+$/u.test(name) ||
           /^candidate-\d+$/u.test(name) ||
           name === "archive.tar.gz")) ||
+        ((layout === "root" || layout === "snapshot") && sqliteHeaderIndexFile.test(name)) ||
         (layout === "sqlite"
           ? /^database\.sqlite(?:-wal|-shm|-journal)?$/u.test(name)
           : /^(?:openclaw-state-db-\d+\.sqlite(?:-wal|-shm|-journal)?|legacy-audit-raw-\d+\.jsonl)$/u.test(

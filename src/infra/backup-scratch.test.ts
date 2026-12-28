@@ -525,3 +525,37 @@ it("retries retirement after failed payload cleanup", async () => {
   expect(report.reclaimed).toEqual([remaining]);
   await expect(fs.stat(remaining)).rejects.toMatchObject({ code: "ENOENT" });
 });
+
+it.each(["snapshot", "root"] as const)(
+  "reclaims abandoned scratch with the SQLite header index in the %s layout",
+  async (layout) => {
+    const root = dirs.make(`backup-scratch-header-index-${layout}-`);
+    const scratch = await createScratch(root);
+    const target =
+      layout === "snapshot"
+        ? await fs.mkdtemp(path.join(scratch.directory, "state-snapshot-no-legacy-"))
+        : scratch.directory;
+    await fs.writeFile(path.join(target, "sqlite-header-index"), "synthetic header index");
+    await fs.writeFile(path.join(target, "sqlite-header-index-journal"), "synthetic journal");
+    if (layout === "snapshot") {
+      await fs.rename(target, path.join(scratch.directory, "state-snapshot-no-legacy"));
+    }
+    scratch.release();
+    const report = await inspect(root);
+    expect(report.reclaimed).toEqual([scratch.directory]);
+    expect(report.warnings).toEqual([]);
+    await expect(fs.readdir(root)).resolves.toEqual([]);
+  },
+);
+
+it("preserves unknown sqlite-header-index siblings", async () => {
+  const root = dirs.make("backup-scratch-unknown-header-index-");
+  const scratch = await createScratch(root);
+  const unknown = path.join(scratch.directory, "sqlite-header-index-unexpected");
+  await fs.writeFile(unknown, "unknown content");
+  scratch.release();
+  const report = await inspect(root);
+  expect(report.reclaimed).toEqual([]);
+  expect(report.warnings).toEqual([expect.stringContaining(unknown)]);
+  await expectContents(unknown, "unknown content");
+});
