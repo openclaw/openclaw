@@ -63,7 +63,9 @@ Discord preview size keys, under `channels.discord.streaming.preview.chunk`:
 | `maxChars`        | `800`, limited by the channel `textChunkLimit` |
 | `breakPreference` | `"paragraph"`                                  |
 
-Telegram block previews use only `streaming.preview.chunk.maxChars`.
+Telegram block previews rotate at the selected chunk object’s `maxChars`;
+`minChars` and `breakPreference` do not control rotation. An account’s chunk object
+replaces the channel object, so include `maxChars` there to keep a custom maximum.
 Mattermost, Slack, and MS Teams do not use `streaming.preview.chunk` sizes.
 
 <a id="runtime-behavior" />
