@@ -490,6 +490,13 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     ],
     ["an allow list", { "*": { tools: { allow: ["read"] } } }, { "*": none }],
     ["an unusable rule", { "*": { tools: "read" } }, { "*": none }],
+    [
+      "a group that's already off",
+      { "*": denyList(), G1: { ...allowAll, ...none }, g2: none },
+      { "*": none, G1: none, g1: none, g2: none },
+    ],
+    ["a group that's already on", { "*": denyList(), G1: full }, { "*": none }],
+    ["only converted rules", { "*": none }, undefined],
     ["no tool rules", { "*": { requireMention: false } }, undefined],
   ])("keeps the root's group tools for named accounts with %s", (_name, groups, expected) => {
     const { config, changes, qqbot } = migrateChannel({
@@ -518,6 +525,7 @@ describe("Tencent QQBot 2.0 config migrations", () => {
     });
     expect(convert({ work: { groups: {} } })).toMatchObject({ work: { groups: { "*": none } } });
     expect(convert({ default: {}, work: { groups: {} } })).toMatchObject({ work: { groups: {} } });
+    expect(convert({ work: { groups: false } })).toMatchObject({ work: { groups: false } });
   });
 
   it("doesn't combine a group with another account's default", () => {

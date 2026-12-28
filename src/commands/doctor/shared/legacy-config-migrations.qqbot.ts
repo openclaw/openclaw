@@ -280,11 +280,13 @@ function mostRestrictiveTencentToolPolicy(
 
 function copyRootGroupTools(params: QQBotConfigMigrationParams, rootGroups: object): void {
   const groups = Object.entries(rootGroups).flatMap(([groupId, group]) => {
-    const rules = Object.entries(getRecord(group) ?? {}).filter(([key]) => key.startsWith("tools"));
-    return rules.length > 0 ? [[groupId, Object.fromEntries(rules)]] : [];
+    const rules = Object.entries(getRecord(group) ?? {}).filter(
+      ([key, value]) => key.startsWith("tools") || (key === "toolPolicy" && value === "none"),
+    );
+    return rules.length > 0 ? [[groupId, Object.fromEntries(rules)] as const] : [];
   });
-  if (groups.length > 0) {
-    params.entry.groups = structuredClone(Object.fromEntries(groups));
+  if (groups.some(([, rules]) => "tools" in rules || "toolsBySender" in rules)) {
+    params.entry.groups = Object.fromEntries(groups);
     params.changes.push(
       `Copied group tool rules from channels.qqbot.groups to ${params.path}.groups.`,
     );
@@ -547,8 +549,9 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
-        const ownGroups = Object.keys(item.entry.groups ?? {}).length > 0;
-        if (item.aliasSuffix && !ownGroups && (singleAccount || item.entry.groups == null)) {
+        const own = item.entry.groups;
+        const empty = singleAccount && Object.keys(getRecord(own) ?? { own }).length === 0;
+        if (item.aliasSuffix && (own == null || empty)) {
           copyRootGroupTools({ changes, ...item }, rootGroups);
         }
         migrateGroupTools({ changes, ...item });
