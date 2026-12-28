@@ -6,6 +6,7 @@ import {
   mutateRequesterCompletionBatch,
   restoreSavedChildStatuses,
 } from "../agents/subagents/completion/subagent-completion-admission.store.js";
+import { settleRequesterBatchMemberDelivery } from "../agents/subagents/completion/subagent-completion-mutation.kernel.js";
 import { subagentLateExecCompletionRunId } from "../agents/subagents/registry/subagent-controller-inputs.js";
 import {
   disarmDiscardedRun,
@@ -532,7 +533,11 @@ async function settleRefusedRestartCompletions(params: {
 }): Promise<number> {
   const { chat, refused, notice, assertCurrent } = params;
   const now = Date.now();
-  const recent = refused.filter(
+  // The parent already read these results, so nothing is left to deliver or refuse.
+  const isConsumed = (child: SubagentRunRecord) =>
+    hasConsumedRequesterInput(child) && isRequesterSettleMemberReady(child);
+  const undelivered = refused.filter((child) => !isConsumed(child));
+  const recent = undelivered.filter(
     (child) => now - latestRecordedTime(child) <= REFUSED_NOTICE_MAX_AGE_MS,
   );
   if (recent.length) {
@@ -575,18 +580,20 @@ async function settleRefusedRestartCompletions(params: {
         if (!current || !isSameSubagentRunOwner(current, child)) {
           continue;
         }
-        const next: SubagentRunRecord = {
-          ...current,
-          suppressCompletionDelivery: true,
-          delivery: {
+        const next: SubagentRunRecord = { ...current, suppressCompletionDelivery: true };
+        if (current.delivery && isConsumed(current)) {
+          next.delivery = { ...current.delivery, queueId: undefined };
+          settleRequesterBatchMemberDelivery(next, now);
+        } else {
+          next.delivery = {
             ...current.delivery,
             status: "discarded",
             discardedAt: now,
             queueId: undefined,
             nextAttemptAt: undefined,
             lastError: notice,
-          },
-        };
+          };
+        }
         disarmDiscardedRun(next);
         postimages.set(next.runId, next);
       }
@@ -594,5 +601,5 @@ async function settleRefusedRestartCompletions(params: {
     },
     { assertCurrent },
   );
-  return refused.length - recent.length;
+  return undelivered.length - recent.length;
 }

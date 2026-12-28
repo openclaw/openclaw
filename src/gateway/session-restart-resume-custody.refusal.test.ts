@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from "vitest";
 import { createSubagentRunRecord } from "../agents/subagent-test-fixtures.test-helpers.js";
+import {
+  recordRequesterDelivery,
+  recordRequesterHandoff,
+} from "../agents/subagents/registry/subagent-delivery-state.js";
 import { subagentRuns } from "../agents/subagents/registry/subagent-registry-memory.js";
 import { restoreSubagentRunsFromDisk } from "../agents/subagents/registry/subagent-registry-persistence.js";
 import { saveSubagentRegistryChangesToSqlite } from "../agents/subagents/registry/subagent-registry-state.fixture.test-support.js";
@@ -254,6 +258,67 @@ it.each([
       }
       expect(settled?.lateExecCompletion).toEqual(child.lateExecCompletion);
       expect(settled?.requesterSettleWake).toBeUndefined();
+    }),
+);
+
+it.for([
+  {
+    name: "grant-revoked",
+    failure: () => refusal("grant-revoked"),
+    notice: NOTICE,
+  },
+  {
+    name: "missing requester source",
+    failure: () => new OperatorRefusalError("requester-source-unavailable"),
+    notice: MISSING_SOURCE_NOTICE,
+  },
+])(
+  "settles a direct result its parent already read and refuses only the unread one ($name)",
+  ({ failure, notice }) =>
+    withState(async () => {
+      const read = openChat("read-only");
+      const mixed = openChat("mixed");
+      // Old enough to count as settled without a notice, if it were still refused.
+      const old = owedChild(read, "read-old", Date.now() - 30 * DAY_MS);
+      const recent = owedChild(mixed, "read-recent", Date.now() - DAY_MS);
+      const unread = owedChild(mixed, "unread", Date.now() - DAY_MS);
+      for (const child of [old, recent, unread]) {
+        recordRequesterHandoff(child);
+      }
+      for (const child of [old, recent]) {
+        const runId = `announce:v1:${child.childSessionKey}:${child.runId}`;
+        recordRequesterDelivery(child, { state: "consumed", runId, at: Date.now() });
+      }
+      const runIds = [old.runId, recent.runId, unread.runId];
+      saveSubagentRegistryChangesToSqlite(subagentRuns, runIds);
+      for (const runId of runIds) {
+        subagentRuns.delete(runId);
+      }
+      clearSubagentRunsReadCacheForTest();
+      await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+      restore.mockRejectedValue(failure());
+
+      const warnings = await restartRecovery();
+      await restartRecovery();
+
+      for (const child of [old, recent]) {
+        const settled = subagentRuns.get(child.runId);
+        expect(settled?.delivery).toMatchObject({
+          status: "delivered",
+          requesterDelivery: { state: "consumed" },
+        });
+        expect(settled?.delivery?.discardedAt).toBeUndefined();
+        expect(settled?.delivery?.lastError).toBeUndefined();
+        expect(settled?.completion).toEqual(child.completion);
+        expect(attemptsFor(child)).toBe(1);
+      }
+      expect(subagentRuns.get(unread.runId)?.delivery).toMatchObject({
+        status: "discarded",
+        lastError: notice,
+      });
+      expect(await notices(read, notice)).toEqual([]);
+      expect(await notices(mixed, notice)).toHaveLength(1);
+      expect(warnings.some((line) => line.includes("older than 7 days"))).toBe(false);
     }),
 );
 
