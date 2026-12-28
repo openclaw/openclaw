@@ -1,5 +1,4 @@
 import os
-from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -12,12 +11,8 @@ import fixture_bridge
 class FixtureLaunchTests(unittest.TestCase):
     def test_desktop_peer_lives_until_its_private_bus_worker_exits(self):
         address = 'unix:path=/fixture/session-bus'
-        probe = (
-            'import os, sys\n'
-            'sys.exit(7 if os.environ.get("DBUS_SESSION_BUS_ADDRESS") == sys.argv[1] else 1)'
-        )
+        executable = '/bin/sh'
         popen = subprocess.Popen
-        bridge = Path(fixture_bridge.__file__).with_name('bridge.py')
         peer = Mock()
         connections = WeakValueDictionary()
 
@@ -31,8 +26,10 @@ class FixtureLaunchTests(unittest.TestCase):
         def start_probe(argv, **options):
             self.assertIn('desktop', connections)
             peer.quit.assert_not_called()
-            self.assertEqual(argv, [sys.executable, str(bridge)])
-            worker = popen([sys.executable, '-c', probe, address], **options)
+            self.assertEqual(argv, [executable])
+            worker = popen(argv, stdin=subprocess.PIPE, text=True, **options)
+            worker.stdin.write(f'[ "$DBUS_SESSION_BUS_ADDRESS" = "{address}" ] || exit 1\nexit 7\n')
+            worker.stdin.close()
             wait = worker.wait
             self.addCleanup(wait)
 
@@ -47,7 +44,7 @@ class FixtureLaunchTests(unittest.TestCase):
 
         with (
             patch.dict(os.environ, {'DBUS_SESSION_BUS_ADDRESS': address}, clear=True),
-            patch.object(sys, 'argv', ['fixture_bridge.py', 'launch', 'desktop']),
+            patch.object(sys, 'argv', ['fixture_bridge.py', 'launch', 'desktop', executable]),
             patch.object(fixture_bridge, 'desktop', side_effect=open_desktop) as desktop,
             patch.object(subprocess, 'Popen', side_effect=start_probe),
             self.assertRaises(SystemExit) as stopped,
