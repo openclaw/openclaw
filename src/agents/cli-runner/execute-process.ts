@@ -15,7 +15,11 @@ import {
 import { scheduledNoticePrompt } from "../../infra/scheduled-notice.js";
 import { createModelCallStreamProgressReporter } from "../../logging/diagnostic-model-stream-progress.js";
 import { beginDiagnosticBackendActivity } from "../../logging/diagnostic-run-activity.js";
-import type { CliBackendConfig, CliBackendInputImage } from "../../plugins/cli-backend.types.js";
+import type {
+  CliBackendConfig,
+  CliBackendInputImage,
+  CliBackendInputSession,
+} from "../../plugins/cli-backend.types.js";
 import { getPluginValueInstance } from "../../plugins/plugin-instance-scope.js";
 import { appendCapturedOutput, createCapturedOutputBuffers } from "../../process/exec-output.js";
 import { withChildProcessOperation } from "../../process/spawn-diagnostics.js";
@@ -100,6 +104,7 @@ export async function executeCliProcess(params: {
   promptContext?: PreparedCliRunContext["promptContext"];
   argsPrompt?: string;
   stdin?: string;
+  inputSession?: CliBackendInputSession;
   /** Called when the prompt is handed to the backend transport. */
   onPromptSubmitted?: () => void;
   noOutputTimeoutMs: number;
@@ -573,6 +578,7 @@ export async function executeCliProcess(params: {
       });
     } else {
       const supervisor = getProcessSupervisor();
+      const { inputSession } = params;
       const scopeKey = buildCliSupervisorScopeKey({
         backend: params.backend,
         backendId: context.backendResolved.id,
@@ -633,14 +639,31 @@ export async function executeCliProcess(params: {
             },
             cwd: context.cwd ?? context.workspaceDir,
             env: params.env,
-            input: params.stdin ?? "",
+            ...(inputSession ? { stdinMode: "pipe-open" as const } : { input: params.stdin ?? "" }),
             secretInput: context.preparedBackend.secretInput,
             captureOutput: false,
-            onStdout: consumeStdout,
+            onStdout: inputSession
+              ? (chunk) => {
+                  const output = inputSession.readStdout(chunk);
+                  if (output) {
+                    consumeStdout(output);
+                  }
+                }
+              : consumeStdout,
             onStderr: consumeStderr,
           }),
         );
         managedRunPid = managedRun.pid;
+        if (inputSession) {
+          if (!managedRun.stdin) {
+            managedRun.cancel("manual-cancel");
+            throw new Error("The CLI process has no stdin for its input session.");
+          }
+          inputSession.start({
+            stdin: managedRun.stdin,
+            cwd: context.cwd ?? context.workspaceDir,
+          });
+        }
         stopForParserRefusal = () => {
           processCancelled = true;
           managedRun.cancel("manual-cancel");

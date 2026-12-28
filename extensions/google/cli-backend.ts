@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { CliBackendPlugin } from "openclaw/plugin-sdk/cli-backend";
+import { createGeminiAcpInputSession } from "./cli-backend-acp-input.js";
 const GEMINI_MODEL_ALIASES: Record<string, string> = {
   pro: "gemini-3.1-pro-preview",
   flash: "gemini-3.1-flash-preview",
@@ -121,6 +122,10 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
     toolAvailabilityEnforcement: "prepare-execution",
     authEpochMode: "profile-only",
     normalizeConfig: normalizeGeminiCliBackendConfig,
+    encodeInput: ({ prompt, images }) =>
+      images.length > 0
+        ? { session: createGeminiAcpInputSession({ prompt, images }), output: "jsonl" }
+        : undefined,
     resolveExecutionArgs: resolveGeminiCliExecutionArgs,
     prepareExecution: async (ctx) => {
       const { prepareGeminiCliExecution } = await import("./cli-backend-auth.runtime.js");
@@ -174,8 +179,6 @@ export function buildGoogleGeminiCliBackend(): CliBackendPlugin {
       input: "arg",
       maxPromptArgChars: 24_000,
       jsonlDialect: "gemini-stream-json",
-      imageArg: "@",
-      imagePathScope: "workspace",
       modelArg: "--model",
       modelAliases: GEMINI_MODEL_ALIASES,
       sessionMode: "existing",

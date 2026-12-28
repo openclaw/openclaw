@@ -63,7 +63,6 @@ import { resolveCliChildEnv } from "./execution-env.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
   buildCliArgs,
-  isBundledGeminiCliBackend,
   isClaudeCliBackendId,
   prepareCliPromptImagePayload,
   resolveCliRunQueueKey,
@@ -262,7 +261,6 @@ export async function executePreparedCliRun(
   const imagePayloadInput = {
     backend,
     escapeFileReferences: Boolean(params.cliToolAvailability) && backend.imageArg === "@",
-    geminiImageReferences: isBundledGeminiCliBackend(backendResolved),
     imagePrompt: params.imagePrompt,
     workspaceDir: context.workspaceDir,
     agentId: params.agentId,
@@ -353,8 +351,9 @@ export async function executePreparedCliRun(
   const { argsPrompt, stdin } = nodePlacement
     ? { argsPrompt: undefined, stdin: prompt }
     : encodedInput
-      ? { argsPrompt: undefined, stdin: encodedInput.stdin }
+      ? { argsPrompt: undefined, stdin: "stdin" in encodedInput ? encodedInput.stdin : undefined }
       : resolvePromptInput({ backend: invocationBackend, prompt });
+  const inputSession = encodedInput && "session" in encodedInput ? encodedInput.session : undefined;
   const resolvedArgs = resumeArgs ?? backend.args ?? [];
   const baseArgsWithSkills =
     !nodePlacement && context.claudeSkillsPlugin.args.length > 0
@@ -657,11 +656,11 @@ export async function executePreparedCliRun(
           );
         }
         const args = resolvedExecutionArgs ?? baseArgsWithSkills;
-        return buildCliArgs({
+        const cliArgs = buildCliArgs({
           backend: invocationBackend,
           baseArgs: [
             ...(nodePlacement ? stripGatewayLocalClaudeArgs(args) : args),
-            ...(encodedInput?.args ?? []),
+            ...(encodedInput && "args" in encodedInput ? encodedInput.args : []),
           ],
           modelId: context.normalizedModel,
           sessionId: resolvedSessionId,
@@ -674,6 +673,7 @@ export async function executePreparedCliRun(
           resumeAt: params.cliSessionResumeAt,
           sendSystemPromptOnResume: resendSystemPromptForSoftResume,
         });
+        return inputSession ? [...inputSession.args(cliArgs)] : cliArgs;
       };
       const runTimeoutOverrideMs = resolveCliRunTimeoutOverrideMs(params);
       const noOutputTimeoutMs = resolveCliNoOutputTimeoutMs({
@@ -730,6 +730,7 @@ export async function executePreparedCliRun(
         ...(promptContext ? { promptContext } : {}),
         argsPrompt,
         stdin,
+        ...(inputSession ? { inputSession } : {}),
         noOutputTimeoutMs,
         outputMode,
         logOutputText,

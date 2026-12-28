@@ -230,6 +230,7 @@ Code's `terminal_reason` semantics. OpenClaw reports a reply-less `result` with
 | `bundleMcp` / `bundleMcpMode`      | Opt into OpenClaw's loopback MCP tool bridge                                      |
 | `ownsNativeCompaction`             | Backend owns its own automatic compaction; OpenClaw defers                        |
 | `manualCompaction`                 | Atomic command, transport, and positive-acknowledgement contract                  |
+| `encodeInput`                      | Send an image turn as structured stdin or a stdio protocol session                |
 | `subscriptionAuthDispatch`         | Opted-in embedded runs on subscription credentials execute via this backend       |
 | `runtimeArtifact`                  | Bound a script launcher to its complete bundled package tree                      |
 
@@ -241,6 +242,17 @@ Context fields for `prepareExecution(ctx)` and `resolveExecutionArgs(ctx)`:
 | `ctx.thinkingLevel`      | both                   | Optional effective level: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `adaptive`, or `max`.                                     |
 | `ctx.fastMode`           | `resolveExecutionArgs` | Optional effective boolean for this invocation, never raw `"auto"`. Map it to native arguments or ignore it.                            |
 | `ctx.executionMode`      | both                   | `"agent"` for normal turns, `"side-question"` for one-shot calls that may need to disable native tools, session persistence, or resume. |
+
+### Image input: `encodeInput`
+
+`encodeInput({ prompt, images })` runs for host-managed process turns. Return
+`undefined` to keep the configured input, `{ stdin, args, output }` to send the
+turn as structured stdin with extra arguments, or `{ session, output }` when the
+CLI accepts images only over an interactive stdio protocol. For a session,
+OpenClaw starts the process with stdin open, passes the resolved arguments
+through `session.args`, hands the process stdin and working directory to
+`session.start`, and parses what `session.readStdout` returns as the backend's
+output. The session ends stdin when the turn is complete.
 
 ### Transports: `executeV2`
 

@@ -1,0 +1,220 @@
+import { describe, expect, it } from "vitest";
+import { buildGoogleGeminiCliBackend } from "./cli-backend.js";
+
+const image = { data: "aW1hZ2U=", mimeType: "image/png" };
+const baseArgs = [
+  "--skip-trust",
+  "--approval-mode",
+  "auto_edit",
+  "--output-format",
+  "stream-json",
+  "--prompt",
+  "{prompt}",
+  "--model",
+  "gemini-3-flash-preview",
+  "--allowed-mcp-server-names",
+  "openclaw",
+];
+
+function startImageTurn(args: readonly string[]) {
+  const encoded = buildGoogleGeminiCliBackend().encodeInput?.({
+    prompt: "What is in this screenshot?",
+    images: [image],
+  });
+  if (!encoded || !("session" in encoded)) {
+    throw new Error("Gemini CLI image turns must use an ACP input session");
+  }
+  const sent: Array<Record<string, unknown>> = [];
+  let ended = false;
+  const argv = encoded.session.args(args);
+  encoded.session.start({
+    cwd: "/workspace",
+    stdin: {
+      write: (data) => {
+        for (const line of data.split("\n").filter(Boolean)) {
+          sent.push(JSON.parse(line) as Record<string, unknown>);
+        }
+      },
+      end: () => {
+        ended = true;
+      },
+    },
+  });
+  const agent = (...messages: Array<Record<string, unknown>>) =>
+    encoded.session
+      .readStdout(messages.map((message) => `${JSON.stringify(message)}\n`).join(""))
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+  const lastRequest = (method: string) => {
+    const request = sent.findLast((message) => message.method === method);
+    if (!request) {
+      throw new Error(`Gemini CLI was not sent ${method}`);
+    }
+    return request as { id: number; params: Record<string, unknown> };
+  };
+  return { encoded, argv, sent, agent, lastRequest, ended: () => ended };
+}
+
+describe("Gemini CLI image turns", () => {
+  it("sends the screenshot to Gemini as an ACP image block and streams the reply", () => {
+    expect(buildGoogleGeminiCliBackend().encodeInput?.({ prompt: "hi", images: [] })).toBe(
+      undefined,
+    );
+    const turn = startImageTurn(baseArgs);
+    expect(turn.encoded.output).toBe("jsonl");
+    expect(turn.argv).toEqual([
+      "--acp",
+      "--skip-trust",
+      "--approval-mode",
+      "auto_edit",
+      "--model",
+      "gemini-3-flash-preview",
+      "--allowed-mcp-server-names",
+      "openclaw",
+    ]);
+
+    expect(
+      turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} }),
+    ).toEqual([]);
+    expect(turn.lastRequest("session/new").params).toEqual({ cwd: "/workspace", mcpServers: [] });
+    const [init] = turn.agent({
+      jsonrpc: "2.0",
+      id: turn.lastRequest("session/new").id,
+      result: { sessionId: "gemini-session" },
+    });
+    expect(init).toMatchObject({
+      type: "init",
+      session_id: "gemini-session",
+      model: "gemini-3-flash-preview",
+    });
+    expect(turn.lastRequest("session/prompt").params).toEqual({
+      sessionId: "gemini-session",
+      prompt: [
+        { type: "text", text: "What is in this screenshot?" },
+        { type: "image", data: image.data, mimeType: image.mimeType },
+      ],
+    });
+
+    const update = (value: Record<string, unknown>) => ({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: { sessionId: "gemini-session", update: value },
+    });
+    const records = turn.agent(
+      update({ sessionUpdate: "tool_call", toolCallId: "t1", title: "ls", status: "pending" }),
+      {
+        jsonrpc: "2.0",
+        id: 7,
+        method: "session/request_permission",
+        params: {
+          sessionId: "gemini-session",
+          options: [
+            { optionId: "proceed_once", kind: "allow_once" },
+            { optionId: "cancel", kind: "reject_once" },
+          ],
+        },
+      },
+      update({
+        sessionUpdate: "tool_call_update",
+        toolCallId: "t1",
+        status: "failed",
+        content: [{ type: "content", content: { type: "text", text: "canceled" } }],
+      }),
+      update({ sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } }),
+      update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "A cat." } }),
+      {
+        jsonrpc: "2.0",
+        id: turn.lastRequest("session/prompt").id,
+        result: {
+          stopReason: "end_turn",
+          usage: { inputTokens: 120, outputTokens: 8, cachedReadTokens: 20, thoughtTokens: 4 },
+        },
+      },
+    );
+    expect(turn.sent.find((message) => message.id === 7)).toEqual({
+      jsonrpc: "2.0",
+      id: 7,
+      result: { outcome: { outcome: "selected", optionId: "cancel" } },
+    });
+    expect(records).toMatchObject([
+      { type: "tool_use", tool_name: "ls", tool_id: "t1", parameters: {} },
+      {
+        type: "tool_result",
+        tool_id: "t1",
+        status: "error",
+        error: { type: "tool_error", message: "canceled" },
+      },
+      { type: "message", role: "assistant", content: "A cat.", delta: true },
+      {
+        type: "result",
+        status: "success",
+        stats: {
+          total_tokens: 132,
+          input_tokens: 120,
+          output_tokens: 8,
+          cached: 20,
+          input: 100,
+          tool_calls: 1,
+        },
+      },
+    ]);
+    expect(turn.ended()).toBe(true);
+  });
+
+  it("continues the native session and skips its replayed history", () => {
+    const turn = startImageTurn([
+      ...baseArgs.slice(0, 3),
+      "--resume",
+      "gemini-session",
+      ...baseArgs.slice(3),
+    ]);
+    expect(turn.argv).not.toContain("--resume");
+    turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} });
+    expect(turn.lastRequest("session/load").params).toEqual({
+      sessionId: "gemini-session",
+      cwd: "/workspace",
+      mcpServers: [],
+    });
+    const records = turn.agent(
+      {
+        jsonrpc: "2.0",
+        method: "session/update",
+        params: {
+          sessionId: "gemini-session",
+          update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "old" } },
+        },
+      },
+      { jsonrpc: "2.0", id: turn.lastRequest("session/load").id, result: {} },
+    );
+    expect(records).toMatchObject([{ type: "init", session_id: "gemini-session" }]);
+    expect(turn.lastRequest("session/prompt").params.sessionId).toBe("gemini-session");
+
+    const failed = turn.agent({
+      jsonrpc: "2.0",
+      id: turn.lastRequest("session/prompt").id,
+      error: { code: -32603, message: "Internal error", data: { details: "Session not found" } },
+    });
+    expect(failed).toMatchObject([
+      { type: "result", status: "error", error: { message: "Session not found" } },
+    ]);
+    expect(turn.ended()).toBe(true);
+  });
+
+  it("reports a turn Gemini stopped early as an error", () => {
+    const turn = startImageTurn(baseArgs);
+    turn.agent({ jsonrpc: "2.0", id: turn.lastRequest("initialize").id, result: {} });
+    turn.agent({
+      jsonrpc: "2.0",
+      id: turn.lastRequest("session/new").id,
+      result: { sessionId: "gemini-session" },
+    });
+    expect(
+      turn.agent({
+        jsonrpc: "2.0",
+        id: turn.lastRequest("session/prompt").id,
+        result: { stopReason: "max_tokens" },
+      }),
+    ).toMatchObject([{ type: "result", status: "error" }]);
+  });
+});

@@ -87,6 +87,9 @@ it("keeps user text literal and sends approved images through structured stdin",
     prompt,
     images: [{ data: "aW1hZ2U=", mimeType: "image/png" }],
   })!;
+  if (!("stdin" in encoded)) {
+    throw new Error("Claude CLI images must use structured stdin");
+  }
   expect(encoded.args).toEqual([
     "--input-format",
     "stream-json",
