@@ -1,7 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core";
 import { parseAgentProfileV2Yaml } from "agentprofiles";
 import { Type } from "typebox";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { getInternalToolExecutionPreparer } from "../../../../packages/agent-core/src/internal-hooks.js";
 import { runWithAgentToolExecutionContext } from "../../../../packages/agent-core/src/tool-execution-context.js";
 import { withTestTimeout } from "../../../../test/helpers/promise.js";
@@ -434,56 +434,85 @@ describe("prepareEmbeddedAttemptClientTools", () => {
     expect(result.trustedLocalMediaToolNames).toEqual(new Set());
   });
 
-  it("restores a saved Knowledge name shadowed by a client", async ({ onTestFinished }) => {
-    const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
-      await import("../session-prompt-state.js");
-    const config = {
-      tools: {
-        toolSearch: {
-          enabled: true,
-          mode: "tools" as const,
-          exclude: [{ source: "client" as const }],
+  it.each([true, false])(
+    "restores a saved Knowledge name when client direct=%s",
+    async (direct) => {
+      const { prepareSessionToolSurface, createToolResultPromptProjectionState } =
+        await import("../session-prompt-state.js");
+      const config = {
+        tools: {
+          toolSearch: {
+            enabled: true,
+            mode: "tools" as const,
+            exclude: direct ? [{ source: "client" as const }] : [{ name: "unrelated" }],
+          },
         },
-      },
-    };
-    const catalogRef = createToolSearchCatalogRef();
-    onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
-    const record = pluginTool("knowledge_record", "knowledge", { alwaysLoadedRank: 1 });
-    record.execute = async () => jsonResult({ native: true });
-    const controls = [
-      createStubTool("tool_search"),
-      createStubTool("tool_describe"),
-      createStubTool("dispatch_action"),
-    ];
-    catalogRef.clientToolNames = new Set([record.name]);
-    applyToolSearchCatalog({ config, catalogRef, tools: [...controls, record] });
-    const pin = {
-      state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
-      routeKey: "probe",
-      toolPolicy: "unchanged",
-      entries: [],
-    };
-    prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
-    const clientTools = [clientTool("KNOWLEDGE_RECORD")];
-    const result = prepare({
-      attemptConfig: config,
-      toolSearchRuntimeConfig: config,
-      catalogRef,
-      clientTools,
-      uncompactedEffectiveTools: [...controls, record],
-      effectiveTools: controls,
-      pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
-    });
-    expect(result.clientToolDefs.map((t) => t.name)).toEqual(["KNOWLEDGE_RECORD"]);
-    await wrappedTool(result.clientToolDefs).execute("client-call", {});
-    const runtime = new ToolSearchRuntime({ config, catalogRef }, resolveToolSearchConfig(config));
-    await expect(runtime.call("openclaw:knowledge:knowledge_record", {})).resolves.toMatchObject({
-      result: { details: { native: true } },
-    });
-    expect(result.clientToolCallSlots).toEqual([
-      completedSlot("client-call", "KNOWLEDGE_RECORD", {}),
-    ]);
-  });
+      };
+      const catalogRef = createToolSearchCatalogRef();
+      onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
+      const record = pluginTool("knowledge_remember", "knowledge", {
+        alwaysLoadedRank: 1,
+        sideEffecting: true,
+      });
+      record.execute = async () => jsonResult({ native: true });
+      const controls = [
+        createStubTool("tool_search"),
+        createStubTool("tool_describe"),
+        createStubTool("dispatch_action"),
+      ];
+      catalogRef.clientToolNames = new Set([record.name]);
+      catalogRef.hasSessionToolListing = true;
+      catalogRef.sessionPinnedToolNames = new Set([record.name]);
+      const restored = applyToolSearchCatalog({
+        config,
+        catalogRef,
+        tools: [...controls, record],
+        selectDirectTools: () => [],
+      });
+      const pin = {
+        state: { activeAttempts: 0, toolResults: createToolResultPromptProjectionState() },
+        routeKey: "probe",
+        toolPolicy: "unchanged",
+        entries: [],
+      };
+      prepareSessionToolSurface({ ...pin, tools: [...controls, record] });
+      const clientTools = [clientTool("KNOWLEDGE_REMEMBER")];
+      const result = prepare({
+        attemptConfig: config,
+        toolSearchRuntimeConfig: config,
+        catalogRef,
+        clientTools,
+        uncompactedEffectiveTools: [...controls, record],
+        effectiveTools: restored.tools,
+        pinTools: (tools) => prepareSessionToolSurface({ ...pin, tools, clientTools }),
+      });
+      if (!direct) {
+        expect(result.clientToolDefs).toHaveLength(0);
+        const native = wrappedTool(result.allCustomTools, record.name);
+        await expect(native.execute("native-call", {})).resolves.toMatchObject({
+          details: { native: true },
+        });
+        expect(result.sideEffectToolOwners.get(record.name)).toBe(
+          '["knowledge","knowledge_remember"]',
+        );
+        return;
+      }
+      expect(result.clientToolDefs.map((t) => t.name)).toEqual(["KNOWLEDGE_REMEMBER"]);
+      await wrappedTool(result.clientToolDefs).execute("client-call", {});
+      const runtime = new ToolSearchRuntime(
+        { config, catalogRef },
+        resolveToolSearchConfig(config),
+      );
+      await expect(
+        runtime.call("openclaw:knowledge:knowledge_remember", {}),
+      ).resolves.toMatchObject({
+        result: { details: { native: true } },
+      });
+      expect(result.clientToolCallSlots).toEqual([
+        completedSlot("client-call", "KNOWLEDGE_REMEMBER", {}),
+      ]);
+    },
+  );
 
   it("rebuilds pinned tools from the refreshed catalog", async () => {
     const executorOf = (name: string, generation: string) =>

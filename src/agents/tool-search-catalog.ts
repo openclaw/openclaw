@@ -773,7 +773,9 @@ export function applyToolCatalogCompaction(
       const directVisible =
         (defaultDirect && !catalogRef.hasSessionToolListing) ||
         (catalogRef.sessionPinnedToolNames?.has(tool.name) === true &&
-          !shadowedByClient(tool) &&
+          (!shadowedByClient(tool) ||
+            (params.selection?.mode === "tools" &&
+              selected({ source: "client", name: tool.name }))) &&
           !controlToolNames.has(tool.name) &&
           (classifyAgentToolSource(tool).source !== "mcp" || pinnedMcpToolNames.has(tool.name)));
       const entry = toCatalogEntry(tool);

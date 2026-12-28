@@ -714,7 +714,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
     { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
     { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
     { exclude: "unrelated", pinned: true, expected: [] },
-    { exclude: "unrelated", pinned: true, client: true, expected: [] },
+    { exclude: "unrelated", pinned: true, client: true, expected: ["knowledge_record"] },
     { exclude: "unrelated", pinned: false, expected: ["knowledge_record"] },
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])(

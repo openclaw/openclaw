@@ -157,15 +157,6 @@ export function prepareEmbeddedAttemptClientTools(params: {
         wrapToolWithAbortSignal(wrapToolDefinition(definition), params.getToolAbortSignal?.()),
       ),
     );
-    const sideEffectToolOwners = collectSideEffectToolOwners(
-      [...params.uncompactedEffectiveTools, ...clientToolDefs],
-      {
-        declaredOwner: (tool) =>
-          getPluginToolSideEffectOwnerKey(
-            tool as Parameters<typeof getPluginToolSideEffectOwnerKey>[0],
-          ),
-      },
-    );
     const reservedMcpNames = clientToolDefs.length ? params.readReservedMcpNames?.() : undefined;
     const clientToolSearch = addClientToolsToToolCatalog({
       reservedMcpNames,
@@ -176,6 +167,15 @@ export function prepareEmbeddedAttemptClientTools(params: {
       selection: params.codeModeControlsEnabledForRun ? undefined : search,
     });
     clientToolDefs = clientToolSearch.tools;
+    const sideEffectToolOwners = collectSideEffectToolOwners(
+      [...params.uncompactedEffectiveTools, ...clientToolDefs],
+      {
+        declaredOwner: (tool) =>
+          getPluginToolSideEffectOwnerKey(
+            tool as Parameters<typeof getPluginToolSideEffectOwnerKey>[0],
+          ),
+      },
+    );
     if (clientToolSearch.compacted && !clientToolSearch.catalogReused) {
       emitTrustedDiagnosticEvent({
         type: "tool.catalog",
