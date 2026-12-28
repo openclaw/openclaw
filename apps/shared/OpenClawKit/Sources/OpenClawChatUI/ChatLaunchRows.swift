@@ -36,6 +36,7 @@ extension ChatScrollFollowState {
         let rows = held.map { cells[$0...] }
             ?? cells.latest(filling: self.readingPosition.viewportHeight ?? ChatLaunchRows.height)
         self.firstListedRow = rows.first?.id
+        self.omitsOlderRows = rows.startIndex > cells.startIndex
         return rows
     }
 }
@@ -55,11 +56,12 @@ struct ChatFullListing: ViewModifier {
             session: self.viewModel.currentSessionTarget,
             isShown: !self.isObscured && !self.viewModel.messages.isEmpty)
         content.task(id: opening) {
-            guard opening.isShown, self.scroll.fullyListedSession != opening.session else { return }
-            while self.viewModel.olderHistoryCanPublish?() == false {
+            guard opening.isShown else { return }
+            while self.scroll.fullyListedSession != opening.session, self.viewModel.olderHistoryCanPublish?() == false {
                 guard await (try? Task.sleep(for: .milliseconds(33))) != nil else { return }
             }
-            self.viewModel.olderHistoryWillPrepend?()
+            guard self.scroll.fullyListedSession != opening.session else { return }
+            if self.scroll.omitsOlderRows { self.scroll.readingPosition.holdReadingRow() }
             self.scroll.fullyListedSession = opening.session
         }
     }

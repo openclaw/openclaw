@@ -256,9 +256,8 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         }
         model.replaceMessages(messages(0..<60))
         let cover = OpenClawChatCover()
-        let host = UIHostingController(rootView: OpenClawChatView(
-            viewModel: model, loadsOnAppear: false, showsComposer: false)
-            .environment(\.openClawChatCover, cover))
+        let chat = OpenClawChatView(viewModel: model, loadsOnAppear: false, showsComposer: false)
+        let host = UIHostingController(rootView: chat.environment(\.openClawChatCover, cover))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 680))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -297,11 +296,19 @@ final class ChatReaderHistoryRetentionTests: XCTestCase {
         model.replaceMessages(Array(model.messages.prefix(62 - listed)))
         try await settle()
         XCTAssertEqual(rows(list), 2)
+        model.replaceMessages(messages(0..<64))
+        try await settle()
 
+        chat.scroll.followTarget = nil
+        list.contentOffset.y -= 300
+        try await settle()
+        let distance = distanceFromEnd(list)
+        XCTAssertGreaterThan(distance, 50)
         isTouched = false
         try await settle()
+        try await settle()
         XCTAssertGreaterThanOrEqual(rows(list), model.messages.count)
-        XCTAssertEqual(distanceFromEnd(list), 0, accuracy: 1)
+        XCTAssertEqual(distanceFromEnd(list), distance, accuracy: 1)
 
         cover.isCovered = true
         try await settle()

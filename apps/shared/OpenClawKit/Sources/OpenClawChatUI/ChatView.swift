@@ -46,7 +46,7 @@ public struct OpenClawChatView: View {
     @State private var scrollCommand = ChatScrollCommand()
     @State private var activitySheet: ChatActivitySheet?
     @State private var dismissedProgressCards: Set<String> = []
-    @State private var scroll = ChatScrollFollowState()
+    @State var scroll = ChatScrollFollowState()
     #if os(iOS)
     @State private var youTubePlayback = ChatYouTubePlayback()
     #endif
@@ -2087,7 +2087,7 @@ extension OpenClawChatView {
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
         let rowID = ChatReplyAttribution.displayedRow(for: messageID, in: self.transcriptPresentation.rows)
-        guard !self.scroll.revealReplyOriginal(rowID) else { return }
+        guard !self.scroll.revealReplyOriginal(rowID, in: self.viewModel.currentSessionTarget) else { return }
         self.moveScrollPosition(to: rowID, anchor: .top)
     }
 
