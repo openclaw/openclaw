@@ -2,6 +2,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { isSupported as isSystemdSupported } from "@openclaw/proc-safe/systemd";
 import { resolveOpenClawCliInvocation } from "../../cli-invocation.mjs";
+import { withoutGatewayRunReset } from "../cli/gateway-run-argv.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "../daemon/launchd-restart-handoff.js";
 import { isNodeRuntime } from "../daemon/runtime-binary.js";
 import { mergeGatewayServiceEnv } from "../daemon/service-env-merge.js";
@@ -312,7 +313,7 @@ export function respawnGatewayProcessForUpdate(
     const [entryArg, ...entryArgs] = process.argv.slice(1);
     const invocation = resolveOpenClawCliInvocation({
       entryPath: entryArg ? rewritePnpmVersionedOpenClawEntryPath(entryArg) : undefined,
-      args: entryArgs,
+      args: withoutGatewayRunReset(entryArgs),
     });
     assertGatewayRespawnOutsideMaintenance(env);
     const child = spawn(invocation.command, invocation.args, {

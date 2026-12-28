@@ -353,6 +353,28 @@ describe("respawnGatewayProcessForUpdate", () => {
     });
   });
 
+  it("does not pass a dev reset to the updated Gateway", () => {
+    setupUpdate("linux", 7272);
+    process.argv.splice(
+      2,
+      2,
+      "--dev",
+      "gateway",
+      "--reset",
+      "--password",
+      "--reset",
+      "--",
+      "--reset",
+    );
+
+    expect(respawnGatewayProcessForUpdate()).toMatchObject({ mode: "spawned", pid: 7272 });
+    expect(spawnMock).toHaveBeenCalledExactlyOnceWith(
+      process.execPath,
+      ["/repo/dist/index.js", "--dev", "gateway", "--password", "--reset", "--", "--reset"],
+      expect.anything(),
+    );
+  });
+
   it("registers a no-op detached child error listener before unref", () => {
     const child = setupUpdate("linux", 9191);
 
