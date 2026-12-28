@@ -1,5 +1,8 @@
 // Covers CLI execution paths where the process supervisor keeps stdout capture
 // disabled and the runner must parse streamed chunks without relying on tails.
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { buildExternalRunFailureReply } from "../../auto-reply/reply/agent-runner-failure-reply.js";
@@ -354,6 +357,30 @@ function holdSupervisorRun() {
   supervisorSpawnMock.mockResolvedValueOnce(managedRun);
   return { entered: entered.promise, release: () => release.resolve() };
 }
+it("escapes only the staged Gemini image in a workspace with spaces", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-"));
+  onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+  await fs.writeFile(path.join(dir, "unrelated.png"), "not attached");
+  const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+  context.backendResolved.pluginId = "google";
+  context.workspaceDir = dir;
+  context.preparedBackend.backend.imageArg = "@";
+  context.preparedBackend.backend.imagePathScope = "workspace";
+  context.params.images = [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }];
+  mockOutput(["done"]);
+  await executePreparedCliRun(context);
+  const spawnInput = requireSupervisorSpawnInput();
+  assert("input" in spawnInput);
+  const root = path.join(dir, ".openclaw-cli-images");
+  const files = await fs.readdir(root);
+  expect(files).toHaveLength(1);
+  const file = path.join(root, files[0]!);
+  expect(await fs.readFile(file, "utf8")).toBe("image");
+  const reference = process.platform === "win32" ? `@"${file}"` : `@${file.replaceAll(" ", "\\ ")}`;
+  expect(spawnInput.input).toContain(reference);
+  expect(spawnInput.input).not.toContain("unrelated.png");
+});
+
 it("binds Claude image prompts to the persisted local transcript turn", async () => {
   const entryId = "persisted-image-turn";
   const recorder = createUserTurnTranscriptRecorder({

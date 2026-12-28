@@ -53,6 +53,7 @@ import { createCliRunCurrentAssertion } from "./execution-target.js";
 import { readCliStreamRefusalOutput, recordCliStreamRefusalToolEffects } from "./exit-error.js";
 import {
   buildCliArgs,
+  isBundledGeminiCliBackend,
   isClaudeCliBackendId,
   prepareCliPromptImagePayload,
   resolveCliInvocationBackend,
@@ -185,6 +186,7 @@ export async function executePreparedCliRun(
     : await prepareCliPromptImagePayload({
         backend,
         prompt,
+        geminiImageReferences: isBundledGeminiCliBackend(context.backendResolved),
         imagePrompt: params.imagePrompt,
         workspaceDir: context.workspaceDir,
         localRoots: getAgentScopedMediaLocalRoots(params.config ?? {}, params.agentId),
