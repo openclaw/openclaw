@@ -19,6 +19,7 @@ type ProcessRead = Partial<
 export function createSandboxContext(overrides: {
   buildExecSpec?: Backend["buildExecSpec"];
   finalizeExec?: Backend["finalizeExec"];
+  resolvePath?: FsBridge["resolvePath"];
   withDirectoryListing?: Backend["withDirectoryListing"];
   runShellCommand?: Backend["runShellCommand"];
   copyFile?: FsBridge["copyFile"];
@@ -64,10 +65,12 @@ export function createSandboxContext(overrides: {
         (async () => ({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), code: 0 })),
     },
     fsBridge: {
-      resolvePath: ({ filePath }: Parameters<FsBridge["resolvePath"]>[0]) => ({
-        relativePath: filePath,
-        containerPath: filePath,
-      }),
+      resolvePath:
+        overrides.resolvePath ??
+        (({ filePath }: Parameters<FsBridge["resolvePath"]>[0]) => ({
+          relativePath: filePath,
+          containerPath: filePath,
+        })),
       copyFile: overrides.copyFile ?? (async () => undefined),
       readFile: overrides.readFile ?? (async () => Buffer.alloc(0)),
       writeFile: overrides.writeFile ?? (async () => undefined),

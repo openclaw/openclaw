@@ -445,6 +445,48 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       socket.close();
     },
   );
+  it.each([true, false])(
+    "redacts bridge resolution failure (restricted: %s)",
+    async (restricted) => {
+      const runShellCommand = vi.fn();
+      const socket = await connect({
+        runShellCommand,
+        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+        resolvePath: () => {
+          throw registerSandboxPublicGuidance(
+            new Error("host /private/location"),
+            "Restore the workspace mount.",
+          );
+        },
+      });
+      const options = restricted
+        ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
+        : {};
+      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
+        code: -32603,
+        message: "Restore the workspace mount.",
+      });
+      expect(runShellCommand).not.toHaveBeenCalled();
+      socket.close();
+    },
+  );
+  it("reports missing find after admission without guest paths", async () => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+      runShellCommand: async () => ({
+        code: 127,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.from("/private/bin/sh: find: not found"),
+      }),
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message:
+        "Directory listing utility unavailable. Ask the operator to restore find in the sandbox image.",
+    });
+    socket.close();
+  });
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {

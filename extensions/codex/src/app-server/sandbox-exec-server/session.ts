@@ -877,9 +877,12 @@ export class CodexSandboxExecSession {
       return null;
     }
     const { pinnedPath } = readPolicy;
-    const resolved = fsBridge.resolvePath({
-      filePath,
-    });
+    let resolved;
+    try {
+      resolved = fsBridge.resolvePath({ filePath });
+    } catch (error) {
+      throw directoryCommandFailure(error, filePath);
+    }
     if (!resolved) {
       throw new Error(`Cannot resolve sandbox path: ${filePath}`);
     }
@@ -917,6 +920,14 @@ export class CodexSandboxExecSession {
     ) {
       const stderr = result.stderr.toString("utf8").trim();
       if (pinnedPath !== undefined) {
+        if (
+          result.code === 127 &&
+          !stderr.includes("Sandbox directory changed after authorization")
+        ) {
+          throw new Error(
+            "Directory listing utility unavailable. Ask the operator to restore find in the sandbox image.",
+          );
+        }
         if (
           /input\/output error/i.test(stderr) &&
           !stderr.includes("Sandbox directory changed after authorization")
