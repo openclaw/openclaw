@@ -219,10 +219,10 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
   const record = asMessageRecord(message);
   const content = record?.content;
   const failures: ReplyMediaFailure[] = [];
-  const contentAttachments: string[] | undefined = contentText ? undefined : [];
+  const contentAttachments: string[] = [];
   for (const block of Array.isArray(content) ? content : []) {
     const entry = asMessageRecord(block);
-    if (contentAttachments && entry) {
+    if (entry) {
       const kind = resolveTuiAttachmentBlockKind(entry);
       if (kind) {
         contentAttachments.push(`Attached ${kind}`);
@@ -242,13 +242,13 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
       failures.push({ code, kind, label: `${kind === "document" ? "file" : kind} attachment` });
     }
   }
-  let text = contentText || contentAttachments?.join("\n") || "";
+  let text = contentAttachments.join("\n");
   if (!text && record) {
     const persistedAttachments = (readPersistedMediaFacts(record) ?? [])
       .filter((fact) => fact.path || fact.url || fact.contentType || fact.kind)
       .map((fact) => `Attached ${resolvePersistedTuiAttachmentKind(fact)}`);
     text = persistedAttachments.join("\n");
-    if (!text) {
+    if (!text && !contentText) {
       const legacyMedia = [
         ...(typeof record.mediaUrl === "string" && record.mediaUrl.trim() ? [record.mediaUrl] : []),
         ...(Array.isArray(record.mediaUrls)
@@ -258,7 +258,10 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
       text = legacyMedia.map(() => "Attached media").join("\n");
     }
   }
-  return appendReplyMediaFailures(text, failures) ?? "";
+  const parts = text.split("\n").filter((part) => !contentText || part !== "Attached image");
+  return (
+    appendReplyMediaFailures([contentText, ...parts].filter(Boolean).join("\n"), failures) ?? ""
+  );
 }
 
 function formatAssistantErrorFromRecord(record: Record<string, unknown>): string {
@@ -346,11 +349,15 @@ function extractTextBlocks(content: unknown, opts?: { includeThinking?: boolean 
   });
 }
 
-function extractUserAttachmentText(record: Record<string, unknown>): string {
+function extractUserAttachmentText(record: Record<string, unknown>, includeImages = true): string {
   const attachments: string[] = [];
   if (Array.isArray(record.content)) {
     for (const block of record.content) {
       const entry = asMessageRecord(block);
+      if (!includeImages && entry && resolveTuiAttachmentBlockKind(entry) === "image") {
+        attachments.push("");
+        continue;
+      }
       if (entry?.type === "image") {
         attachments.push("Attached image");
       } else if (entry?.type === "attachment") {
@@ -366,11 +373,12 @@ function extractUserAttachmentText(record: Record<string, unknown>): string {
     }
   }
   if (attachments.length > 0) {
-    return attachments.join("\n");
+    return attachments.filter(Boolean).join("\n");
   }
 
   return (readPersistedMediaFacts(record) ?? [])
     .filter((fact) => fact.path || fact.url || fact.contentType || fact.kind)
+    .filter((fact) => includeImages || !isImageMediaFact(fact))
     .map((fact) => (isImageMediaFact(fact) ? "Attached image" : "Attached file"))
     .join("\n");
 }
@@ -400,7 +408,12 @@ export function extractTextFromMessage(
   const text = extractTextBlocks(record.content, opts);
   if (text) {
     if (record.role === "user" || record.command === true) {
-      return stripLeadingInboundMetadata(text);
+      const visible = stripLeadingInboundMetadata(text);
+      const attached =
+        record.role === "user" && record.command !== true && opts?.includeAttachments !== false
+          ? extractUserAttachmentText(record, false)
+          : "";
+      return attached ? `${visible}\n${attached}` : visible;
     }
     return text;
   }
