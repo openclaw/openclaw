@@ -328,7 +328,7 @@ class ChatCodeBlockLayoutTest {
   }
 
   @Test
-  fun shortCodeKeepsItsCompleteHighlightedMonospaceLayoutWithoutNavigation() {
+  fun shortCodeKeepsItsCompleteHighlightedMonospaceLayoutWithCopy() {
     val code = "val answer = \"short\"\n  "
     show { ChatCodeBlock(code = code, language = "kotlin") }
 
@@ -342,9 +342,23 @@ class ChatCodeBlockLayoutTest {
       layout.layoutInput.text.spanStyles
         .isNotEmpty(),
     )
-    listOf("Start of code", "End of code", "Copy code").forEach { label ->
+    // Navigation controls are unnecessary for a single-layout block.
+    listOf("Start of code", "End of code").forEach { label ->
       composeRule.onNodeWithText(label).assertDoesNotExist()
     }
+    // But Copy code is still available for short blocks.
+    composeRule.onNodeWithText("Copy code").assertIsDisplayed()
+    assertCopiedSource(code)
+  }
+
+  @Test
+  fun shortFencedBlockCopiesItsFullSource() {
+    val code = "val answer = 42\n"
+    show { ChatCodeBlock(code = code, language = "kotlin") }
+
+    composeRule.onNodeWithText("KOTLIN").assertIsDisplayed()
+    visibleGlyph("42")
+    assertCopiedSource(code)
   }
 
   private fun show(

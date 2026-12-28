@@ -779,9 +779,11 @@ fun ChatCodeBlock(
         )
       }
       if (ranges.size == 1) {
+        val context = LocalContext.current
         SelectableCode {
           ChatCodeText(highlighted, rememberChatReaderAnchor())
         }
+        TextButton(onClick = { copyChatText(context, code) }) { Text(nativeString("Copy code")) }
       } else {
         val scroll = readerState()
         val action = key(display) { rememberChatReaderAction() }
