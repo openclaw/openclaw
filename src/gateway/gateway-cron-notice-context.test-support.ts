@@ -48,7 +48,8 @@ export async function withNoticeGateway(
     provider: ReturnType<typeof buildMockOpenAiResponsesProvider>;
     cronModelRef: string;
     requests: ProviderRequest[];
-    start: () => Promise<Gateway>;
+    start: () => Promise<GatewayClient>;
+    restart: (reason: string) => Promise<GatewayClient>;
     send: (sessionKey: string, message: string) => Promise<ProviderRequest | undefined>;
   }) => Promise<void>,
 ) {
@@ -67,6 +68,17 @@ export async function withNoticeGateway(
     },
   });
   let gateway: Gateway | undefined;
+  const close = async (reason: string) => {
+    const current = gateway;
+    gateway = undefined;
+    if (current) {
+      try {
+        await disconnectGatewayClient(current.client);
+      } finally {
+        await current.server.close({ reason });
+      }
+    }
+  };
   const requests: ProviderRequest[] = [];
   const providerErrors: unknown[] = [];
   try {
@@ -138,7 +150,7 @@ export async function withNoticeGateway(
             token,
             scopes: ["operator.admin", "operator.read", "operator.write"],
           });
-          return gateway;
+          return gateway.client;
         };
         const send = async (sessionKey: string, message: string) => {
           const accepted = await gateway!.client.request<{ runId: string }>("agent", {
@@ -161,16 +173,20 @@ export async function withNoticeGateway(
           cronModelRef,
           requests,
           start,
+          async restart(reason) {
+            await close(reason);
+            return start();
+          },
           send,
         });
         expect(providerErrors).toEqual([]);
       },
     );
   } finally {
-    if (gateway) {
-      await disconnectGatewayClient(gateway.client);
-      await gateway.server.close({ reason: options.cleanupReason });
+    try {
+      await close(options.cleanupReason);
+    } finally {
+      await state.cleanup();
     }
-    await state.cleanup();
   }
 }
