@@ -5,19 +5,19 @@ import {
   stripInternalRuntimeContext,
 } from "../agents/internal-runtime-context.js";
 import { splitTrailingDirective } from "../auto-reply/reply/streaming-directives.js";
+import { inboundMetadataTextFilter } from "../auto-reply/reply/strip-inbound-meta.js";
 import { isRelativeAssistantMediaReference, splitMediaOutput } from "../media/parse-output.js";
 import { resolveAssistantEventPhase } from "../shared/chat-message-content.js";
+import { assistantVisibleTextFilters } from "../shared/text/assistant-visible-text.js";
 import {
+  applyTextFilters,
   createConditionalTextProjector,
   createTextProjection,
   type TextFilter,
   type TextProjection,
 } from "../shared/text/text-projection.js";
 import { cleanDeferredFinalText } from "../tts/captioned-final.js";
-import {
-  inlineDirectiveDisplayTextFilter,
-  stripInlineDirectiveTagsForDisplay,
-} from "../utils/directive-tags.js";
+import { inlineDirectiveDisplayTextFilter } from "../utils/directive-tags.js";
 import type { AssistantTextSnapshot } from "./agent-event-assistant-text.js";
 import { stripAssistantMediaDirectivesForDisplay } from "./chat-display-projection.helpers.js";
 
@@ -53,12 +53,7 @@ export function normalizeLiveAssistantBufferedText(
     managedMediaUrls?: readonly string[];
   },
 ): string {
-  const stripped = stripInternalRuntimeContext(stripInlineDirectiveTagsForDisplay(text).text);
-  const normalized = stripLiveSpeech(stripped);
-  return stripAssistantMediaDirectivesForDisplay(
-    options?.final ? normalized : stripPendingLiveAssistantTail(normalized),
-    options?.managedMediaUrls ?? [],
-  );
+  return applyTextFilters(text, createLiveAssistantTextFilters(options));
 }
 
 function stripPendingLiveAssistantTail(text: string): string {
@@ -110,12 +105,13 @@ const pendingLiveAssistantTailFilter: TextFilter = {
   },
 };
 
-export function createLiveAssistantTextProjection(options?: {
+function createLiveAssistantTextFilters(options?: {
   managedMediaUrls?: readonly string[];
   final?: boolean;
-}) {
+}): readonly TextFilter[] {
+  const streaming = options?.final !== true;
   const managedMediaUrls = [...(options?.managedMediaUrls ?? [])];
-  const projection = createTextProjection([
+  return [
     inlineDirectiveDisplayTextFilter,
     {
       activationTokens: [
@@ -126,17 +122,30 @@ export function createLiveAssistantTextProjection(options?: {
       transform: stripInternalRuntimeContext,
     },
     { activationTokens: ["tts"], transform: stripLiveSpeech },
-    ...(options?.final ? [] : [pendingLiveAssistantTailFilter]),
+    ...assistantVisibleTextFilters("live-chat", streaming),
+    inboundMetadataTextFilter(streaming, {
+      preserveBoundaryWhitespace: true,
+      // The terminal event must not republish a block the stream already withheld.
+      withholdUnclosedActiveMemory: true,
+    }),
+    ...(streaming ? [pendingLiveAssistantTailFilter] : []),
     ...(managedMediaUrls.length
       ? [
           {
             activationTokens: ["MEDIA:"],
             transform: (text: string) =>
               stripAssistantMediaDirectivesForDisplay(text, managedMediaUrls),
-          },
+          } satisfies TextFilter,
         ]
       : []),
-  ]);
+  ];
+}
+
+export function createLiveAssistantTextProjection(options?: {
+  managedMediaUrls?: readonly string[];
+  final?: boolean;
+}) {
+  const projection = createTextProjection(createLiveAssistantTextFilters(options));
   const present = (result: TextProjection, replace = false) => {
     return {
       text: result.text,

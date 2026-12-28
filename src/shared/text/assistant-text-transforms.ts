@@ -7,6 +7,8 @@ const MEMORY_TAG_RE = /<\s*(\/?)\s*relevant[-_]memories\b[^<>]*>/gi;
 const MEMORY_TAG_QUICK_RE = /<\s*\/?\s*relevant[-_]memories\b/i;
 const LEGACY_BRACKET_TOOL_BLOCK_QUICK_RE = /\[\s*\/?\s*TOOL_(?:CALL|RESULT)\s*\]/i;
 const LEGACY_BRACKET_OPEN_HEADERS = ["[TOOL_CALL]", "[TOOL_RESULT]"];
+const MINIMAX_ENCODED_BOUNDARY = "<]minimax[>[";
+const MINIMAX_ENCODED_TOOL_CALL = "<tool_call>";
 const traceIconHeads = ["📊", "🛠️", "📖", "📝", "🔍", "🔎", "⚙️"].flatMap((icon) => [
   [icon],
   ["⚠️", icon],
@@ -16,12 +18,14 @@ const traceChannelHeads = ["tool call", "tool result", "function call"].flatMap(
     [":", "="].map((delimiter) => [name.replace(" ", separator), delimiter]),
   ),
 );
+// Literal head parts, separated by optional whitespace, own both batch and stream activation.
 const traceLineRules = [
   {
     heads: traceIconHeads,
     body: /\s*(?:Session Status|Exec|Read|Edit|Write|Patch|Search|Open|Click|Find|Screenshot|Update Plan|Tool Call|Tool Result|Function Call|Shell|Command)\s*:/,
   },
   {
+    // Historical warnings include the older "(agent) failed" shape.
     heads: [["⚠️", "🛠️"]],
     body: /\s+(?:(?:Exec|Bash)\s+failed(?:(?:\s+\(exit\s+-?\d+\))|(?:\s*:[^\r\n]*))?|\S[^\r\n]*\s+\(agent\)`{0,2}\s+failed(?:\s*:[^\r\n]*)?)\s*$/,
   },
@@ -50,21 +54,90 @@ const INTERNAL_TRACE_HEAD_RE = new RegExp(
   "im",
 );
 
-export function stripMinimaxToolCallXml(
+/**
+ * Strip malformed Minimax tool invocations that leak into text content.
+ * Minimax sometimes embeds tool calls as XML in text blocks instead of
+ * proper structured tool calls.
+ */
+export type MinimaxToolCallScan = {
+  text: string;
+  /** An incomplete transport envelope or invocation still owns the reply suffix. */
+  pending: boolean;
+  /** One more character can decide whether the incomplete transport prefix is still a candidate. */
+  rescanWhileSuppressed?: boolean;
+};
+
+function findIncompleteEncodedToolCallStart(
+  text: string,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+): number | undefined {
+  let boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY);
+  while (boundary >= 0) {
+    const start = boundary > 0 && text[boundary - 1] === "]" ? boundary - 1 : boundary;
+    const tail = text.slice(boundary + MINIMAX_ENCODED_BOUNDARY.length).toLowerCase();
+    if (
+      tail.length < MINIMAX_ENCODED_TOOL_CALL.length &&
+      MINIMAX_ENCODED_TOOL_CALL.startsWith(tail) &&
+      !isInsideCode(start, codeRegions)
+    ) {
+      return start;
+    }
+    boundary = text.lastIndexOf(MINIMAX_ENCODED_BOUNDARY, boundary - 1);
+  }
+  return undefined;
+}
+
+function findIncompleteInvocationStart(
+  text: string,
+  codeRegions: ReturnType<typeof findCodeRegions>,
+): number | undefined {
+  let start = text.lastIndexOf("<");
+  while (start >= 0) {
+    const tag = parseXmlTagAt(text, start);
+    if (
+      tag?.isTruncated &&
+      tag.tagName === "invoke" &&
+      !tag.isClose &&
+      !isInsideCode(start, codeRegions)
+    ) {
+      return start;
+    }
+    start = text.lastIndexOf("<", start - 1);
+  }
+  return undefined;
+}
+
+export function scanMinimaxToolCallXml(
   text: string,
   options?: { recoverUnclosed?: boolean },
-): string {
+): MinimaxToolCallScan {
   const encodedTransportBoundaryRe = /\]?<\]minimax\[>\[/g;
   const encodedToolCallOpenRe = /\]?<\]minimax\[>\[<tool_call>/g;
   const encodedToolCallCloseRe = /\]?<\]minimax\[>\[<\/tool_call>/g;
-  if (!text || (!/minimax:tool_call/i.test(text) && !encodedToolCallOpenRe.test(text))) {
-    return text;
+  if (!text) {
+    return { text, pending: false };
+  }
+
+  const hasMinimaxMarker = /minimax:tool_call/i.test(text);
+  if (!hasMinimaxMarker && !text.includes(MINIMAX_ENCODED_BOUNDARY)) {
+    return { text, pending: false };
+  }
+
+  const sourceCodeRegions = findCodeRegions(text);
+  const incompleteEncodedStart = findIncompleteEncodedToolCallStart(text, sourceCodeRegions);
+  encodedToolCallOpenRe.lastIndex = 0;
+  if (
+    !hasMinimaxMarker &&
+    !encodedToolCallOpenRe.test(text) &&
+    incompleteEncodedStart === undefined
+  ) {
+    return { text, pending: false };
   }
   encodedToolCallOpenRe.lastIndex = 0;
 
-  const sourceCodeRegions = findCodeRegions(text);
   let normalized = "";
   let envelopeCursor = 0;
+  let pending = false;
   for (const openMatch of text.matchAll(encodedToolCallOpenRe)) {
     const start = openMatch.index;
     if (start < envelopeCursor || isInsideCode(start, sourceCodeRegions)) {
@@ -77,6 +150,10 @@ export function stripMinimaxToolCallXml(
       closeMatch = encodedToolCallCloseRe.exec(text);
     }
     if (!closeMatch) {
+      // The encoded envelope owns everything after an opening marker that has no close yet.
+      normalized += text.slice(envelopeCursor, start);
+      pending = true;
+      envelopeCursor = text.length;
       break;
     }
 
@@ -89,10 +166,19 @@ export function stripMinimaxToolCallXml(
     normalized += text.slice(start, end).replace(encodedTransportBoundaryRe, "");
     envelopeCursor = end;
   }
+  if (incompleteEncodedStart !== undefined && incompleteEncodedStart >= envelopeCursor) {
+    normalized += text.slice(envelopeCursor, incompleteEncodedStart);
+    envelopeCursor = text.length;
+    pending = true;
+  }
   normalized += text.slice(envelopeCursor);
 
   if (!/minimax:tool_call/i.test(normalized)) {
-    return normalized;
+    return {
+      text: normalized,
+      pending,
+      rescanWhileSuppressed: incompleteEncodedStart !== undefined,
+    };
   }
 
   const codeRegions = findCodeRegions(normalized);
@@ -108,8 +194,12 @@ export function stripMinimaxToolCallXml(
     if (match[1]) {
       const tag = parseXmlTagAt(normalized, start);
       if (!tag || tag.isTruncated) {
+        pending = true;
+        result += normalized.slice(cursor, start);
+        cursor = normalized.length;
         continue;
       }
+      // Literal closers in JSON arguments or code do not end the invocation.
       const isInsideQuote = /^\s*[{[]/.test(normalized.slice(tag.end))
         ? createQuotedStringScanner(normalized, tag.end)
         : undefined;
@@ -123,10 +213,16 @@ export function stripMinimaxToolCallXml(
       ) {
         close = closeRe.exec(normalized);
       }
+      // Only terminal text can recover the legacy boundary when no unquoted close remains.
       if (!close && isInsideQuote && options?.recoverUnclosed !== false) {
         close = recoveryClose;
       }
       if (!close) {
+        // An unfinished invocation must never publish its arguments while the provider streams.
+        // Keeping the whole suffix hidden also preserves the boundary for a later real closer.
+        pending = true;
+        result += normalized.slice(cursor, start);
+        cursor = normalized.length;
         continue;
       }
       end = close.index + close[0].length;
@@ -134,12 +230,33 @@ export function stripMinimaxToolCallXml(
     result += normalized.slice(cursor, start);
     cursor = end;
   }
-  result += normalized.slice(cursor);
-  return result;
+  const incompleteInvocationStart = findIncompleteInvocationStart(normalized, codeRegions);
+  if (incompleteInvocationStart !== undefined && incompleteInvocationStart >= cursor) {
+    result += normalized.slice(cursor, incompleteInvocationStart);
+    pending = true;
+  } else {
+    result += normalized.slice(cursor);
+  }
+  return {
+    text: result,
+    pending,
+    // A truncated invocation head can still resolve into a different tag name, so
+    // the next append must re-check it while output stays suppressed.
+    rescanWhileSuppressed:
+      incompleteEncodedStart !== undefined || incompleteInvocationStart !== undefined,
+  };
+}
+
+export function stripMinimaxToolCallXml(
+  text: string,
+  options?: { recoverUnclosed?: boolean },
+): string {
+  return scanMinimaxToolCallXml(text, options).text;
 }
 
 export type LegacyBracketBlockScan = {
   text: string;
+  /** An unclosed candidate can still change what the next append hides. */
   pending: boolean;
 };
 
@@ -149,6 +266,8 @@ export function scanLegacyBracketToolCallBlocks(
 ): LegacyBracketBlockScan {
   let result = "";
   let cursor = 0;
+  // An unfinished header can cross a Markdown checkpoint before its closing bracket.
+  // An ordinary unmatched bracket is not a tool-call candidate and must not pin the reply.
   const pendingStart = text.lastIndexOf("[");
   const pendingTail =
     pendingStart > text.lastIndexOf("]")
@@ -178,6 +297,7 @@ export function scanLegacyBracketToolCallBlocks(
         /\b(?:tool|result|output|content)\s*:/i.test(payload)
       : /\btool\s*=>\s*["'][A-Za-z_][A-Za-z0-9_.:-]{0,119}["']/i.test(payload) &&
         /\bargs\s*=>/i.test(payload);
+    // A later close can complete the hidden payload or the payload test.
     pending ||= !closeMatch;
     if (!isToolPayload) {
       continue;
@@ -198,20 +318,28 @@ export function stripLegacyBracketToolCallBlocks(text: string): string {
   return scanLegacyBracketToolCallBlocks(text, findCodeRegions(text)).text;
 }
 
-export function stripRelevantMemoriesTags(text: string): string {
+export type RelevantMemoriesScan = {
+  text: string;
+  inMemoryBlock: boolean;
+};
+
+export function scanRelevantMemoriesTags(
+  text: string,
+  codeRegions?: ReturnType<typeof findCodeRegions>,
+): RelevantMemoriesScan {
   if (!text || !MEMORY_TAG_QUICK_RE.test(text)) {
-    return text;
+    return { text, inMemoryBlock: false };
   }
+  const resolvedCodeRegions = codeRegions ?? findCodeRegions(text);
   MEMORY_TAG_RE.lastIndex = 0;
 
-  const codeRegions = findCodeRegions(text);
   let result = "";
   let lastIndex = 0;
   let inMemoryBlock = false;
 
   for (const match of text.matchAll(MEMORY_TAG_RE)) {
     const idx = match.index;
-    if (isInsideCode(idx, codeRegions)) {
+    if (isInsideCode(idx, resolvedCodeRegions)) {
       continue;
     }
 
@@ -232,10 +360,15 @@ export function stripRelevantMemoriesTags(text: string): string {
     result += text.slice(lastIndex);
   }
 
-  return result;
+  return { text: result, inMemoryBlock };
+}
+
+export function stripRelevantMemoriesTags(text: string): string {
+  return scanRelevantMemoriesTags(text).text;
 }
 
 export function stripAssistantInternalTraceLines(text: string): string {
+  // Every removable line contains a canonical head, even when whitespace precedes it.
   if (!INTERNAL_TRACE_HEAD_RE.test(text)) {
     return text;
   }
