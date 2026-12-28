@@ -83,6 +83,7 @@ jobs:
             gstreamer1.0-plugins-good \
             gstreamer1.0-tools \
             imagemagick \
+            inotify-tools \
             libatk-adaptor \
             libayatana-appindicator3-dev \
             libegl1 \

@@ -18,9 +18,16 @@ case "$1 $2" in
   'plugin validate')
     test -f "$3/manifest.json" && test -f "$3/Panel.qml" || exit 3
     if test -x "$3/openclaw-panel" && test -e "$HOME/reject-candidate"; then exit 4; fi
-    if test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")" && test -e "$HOME/reject-live"; then exit 5; fi
+    if test -e "$HOME/reject-live" && test "$3" = "$(realpath "$XDG_CONFIG_HOME/omarchy/plugins/openclaw.desktop")"; then exit 5; fi
     if test -n "$OMARCHY_TEST_VALIDATOR"; then exec "$OMARCHY_TEST_VALIDATOR" "$3"; fi ;;
+  'plugin list')
+    n=$(cat "$HOME/discovery-count")
+    n=$((n+1))
+    echo "$n" > "$HOME/discovery-count"
+    if test "$n" -lt 3 || test -e "$HOME/never-discover"; then echo '[]'; else echo '[{"id":"openclaw.desktop"}]'; fi ;;
   'plugin enable')
+    touch "$HOME/enable-called"
+    test "$(cat "$HOME/discovery-count")" -ge 3 || exit 8
     test "$3" = openclaw.desktop && test ! -e "$HOME/reject-enable" || exit 1
     layout=$XDG_CONFIG_HOME/omarchy/shell.json
     if jq -e '.enabled == false' "$layout" >/dev/null; then
@@ -49,7 +56,37 @@ expect_failure() {
   test -z "$(find -H "$plugin_dir" -maxdepth 1 -name '.openclaw-panel.*' -print -quit)"
 }
 
+watch_failed_build() (
+  marker=$1/.test-install-watch-finished
+  LC_ALL=C stdbuf -oL inotifywait -m -r -e close_write,create,delete,move --format '%w%f' "$1" \
+    > "$scratch/watch-events" 2> "$scratch/watch-status" &
+  watcher=$!
+  trap 'kill "$watcher" 2>/dev/null || true; wait "$watcher" 2>/dev/null || true' EXIT
+  for ((i=0; i<100; i++)); do
+    if grep -q 'Watches established' "$scratch/watch-status"; then break; fi
+    sleep 0.02
+  done
+  grep -q 'Watches established' "$scratch/watch-status"
+  if run_install; then echo "Expected failed build." >&2; exit 1; fi
+  # Wait for the watcher to flush every earlier event before testing silence.
+  touch "$marker"
+  for ((i=0; i<100; i++)); do
+    if grep -Fxq -- "$marker" "$scratch/watch-events"; then break; fi
+    sleep 0.02
+  done
+  grep -Fxq -- "$marker" "$scratch/watch-events"
+  if grep -Fvx -- "$marker" "$scratch/watch-events"; then exit 1; fi
+  rm -- "$marker"
+)
+
+printf '%s\n' '#!/bin/sh' 'exit 2' > "$commands/make"
+chmod 755 "$commands/make"
+watch_failed_build "$scratch/registry"
+test ! -e "$plugin_dir"
+rm -- "$commands/make"
+echo 0 > "$fixture_home/discovery-count"
 run_install
+test "$(cat "$fixture_home/discovery-count")" = 3
 test -x "$plugin_dir/openclaw-panel"
 if grep -iq python "$plugin_dir/Service.qml"; then exit 1; fi
 cp -- "$plugin_dir/openclaw-panel" "$fixture_home/first-worker"
@@ -67,6 +104,14 @@ fi
 install -m 755 -- "$HOME/first-worker" openclaw-panel
 SH
 chmod 755 "$commands/make"
+touch "$fixture_home/never-discover"
+rm -- "$fixture_home/enable-called"
+echo 0 > "$fixture_home/discovery-count"
+if run_install "$scratch/undiscovered"; then echo "Expected discovery timeout." >&2; exit 1; fi
+test "$(cat "$fixture_home/discovery-count")" = 40
+test ! -e "$fixture_home/enable-called"
+test ! -e "$scratch/undiscovered/omarchy/plugins/openclaw.desktop"
+rm -- "$fixture_home/never-discover"
 first_inode=$(stat -c %d:%i "$plugin_dir/openclaw-panel")
 run_install
 test "$(stat -c %d:%i "$plugin_dir/openclaw-panel")" = "$first_inode"
@@ -83,6 +128,7 @@ chmod 700 "$plugin_dir"
 old_inode=$(stat -Lc %d:%i "$plugin_dir")
 rm -- "$plugin_dir/openclaw-panel"
 touch "$fixture_home/reject-build"
+watch_failed_build "$(realpath "$plugin_dir")"
 expect_failure compile
 rm -- "$fixture_home/reject-build"
 touch "$fixture_home/reject-candidate"
