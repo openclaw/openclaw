@@ -105,11 +105,12 @@ export function resolveLiteralScheduledTaskDefinitionPaths(env: GatewayServiceEn
   for (const file of paths) {
     // Filesystem inspection passes this path directly to lstat. A percent sign
     // is only ambiguous when decoding a launcher command that can expand it.
-    if (!isAbsoluteTaskPath(file)) {
+    if (
+      !path.win32.isAbsolute(file) ||
+      path.win32.parse(file).root.length <= 1 ||
+      /[\r\n"]/.test(file)
+    ) {
       throw new Error("Scheduled Task definition path is not absolute and literal");
-    }
-    if (file.startsWith("\\\\") && !path.win32.parse(file).root.startsWith("\\\\")) {
-      throw new Error("Scheduled Task definition path has no UNC share.");
     }
   }
   return paths;

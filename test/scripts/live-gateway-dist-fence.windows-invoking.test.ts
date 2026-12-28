@@ -43,6 +43,13 @@ function namedSession(opening: ScheduledTaskSnapshot[], closing = opening) {
 it.each([
   "absent",
   "absent percent directory",
+  "absent backslash UNC",
+  "absent forward UNC",
+  "absent mixed UNC",
+  "orphan forward UNC",
+  "incomplete forward UNC",
+  "slash-root relative",
+  "drive-relative",
   "orphan percent Startup file",
   "task denied",
   "launcher denied",
@@ -65,20 +72,25 @@ it.each([
     if (percent) {
       await fs.mkdir(startupDirectory);
     }
+    const selectors = new Map<string, string>([
+      ["absent backslash UNC", "\\\\server\\qa\\selected.cmd"],
+      ["absent forward UNC", "//server/qa/selected.cmd"],
+      ["absent mixed UNC", "\\\\server/qa\\selected.cmd"],
+      ["orphan forward UNC", "//server/qa/selected.cmd"],
+      ["incomplete UNC", "\\\\server"],
+      ["incomplete forward UNC", "//server"],
+      ["drive-root relative", "\\selected.cmd"],
+      ["slash-root relative", "/selected.cmd"],
+      ["drive-relative", "C:selected.cmd"],
+      ["quoted script", 'C:\\Synthetic\\"selected".cmd'],
+    ]);
     const env = {
       HOME: directory,
       USERPROFILE: directory,
       APPDATA: percent ? "C:\\Users\\QA%Team\\AppData\\Roaming" : "C:\\Synthetic\\Roaming",
       OPENCLAW_WINDOWS_TASK_NAME: selected,
       OPENCLAW_STATE_DIR: path.join(directory, "state"),
-      OPENCLAW_TASK_SCRIPT:
-        scenario === "drive-root relative"
-          ? "\\selected.cmd"
-          : scenario === "incomplete UNC"
-            ? "\\\\server"
-            : scenario === "quoted script"
-              ? 'C:\\Synthetic\\"selected".cmd'
-              : "C:\\Synthetic\\selected.cmd",
+      OPENCLAW_TASK_SCRIPT: selectors.get(scenario) ?? "C:\\Synthetic\\selected.cmd",
     };
     const startupCmd = resolveStartupEntryPath(env, "cmd");
     const startupVbs = resolveStartupEntryPath(env, "vbs");
@@ -109,7 +121,7 @@ it.each([
     }
     vi.spyOn(console, "error").mockImplementation(() => {});
     const orphan =
-      scenario === "orphan script"
+      scenario === "orphan script" || scenario === "orphan forward UNC"
         ? env.OPENCLAW_TASK_SCRIPT
         : scenario === "orphan cmd"
           ? startupCmd
@@ -161,7 +173,7 @@ it.each([
       }
       return resolveLiveManagedGatewayDistFence(directory, { env, requireVerified: true });
     });
-    const absent = scenario === "absent" || scenario === "absent percent directory";
+    const absent = scenario.startsWith("absent");
     expect(result.refuse).toBe(!absent);
     expect(lookup.open).toHaveBeenCalledExactlyOnceWith(expect.any(Number), selected);
     const firstReadOnly =
@@ -169,8 +181,16 @@ it.each([
       scenario === "launcher denied" ||
       scenario === "drive-root relative" ||
       scenario === "incomplete UNC" ||
+      scenario === "incomplete forward UNC" ||
+      scenario === "slash-root relative" ||
+      scenario === "drive-relative" ||
       scenario === "quoted script";
     expect(lookup.readClosing).toHaveBeenCalledTimes(firstReadOnly ? 0 : 1);
+    if (firstReadOnly && scenario !== "launcher denied" && scenario !== "task denied") {
+      expect(paths.mock.calls.map(([pathname]) => pathname)).not.toContain(
+        env.OPENCLAW_TASK_SCRIPT,
+      );
+    }
     if (absent) {
       expect(paths.mock.calls.map(([pathname]) => pathname)).toEqual(
         expect.arrayContaining([env.OPENCLAW_TASK_SCRIPT, startupCmd, startupVbs]),
@@ -190,7 +210,7 @@ it.each([
   });
 });
 
-it.each(["selected", "different", "percent executable"] as const)(
+it.each(["selected", "different", "percent executable", "forward UNC executable"] as const)(
   "uses the fresh named Scheduler observation for a %s installed command",
   async (registration) => {
     await withMockedPlatform("win32", async () => {
@@ -198,7 +218,9 @@ it.each(["selected", "different", "percent executable"] as const)(
       const exe =
         registration === "percent executable"
           ? "C:\\%GATEWAY%\\openclaw.exe"
-          : "C:\\Other\\openclaw.exe";
+          : registration === "forward UNC executable"
+            ? "//server/qa/openclaw.exe"
+            : "C:\\Other\\openclaw.exe";
       const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
       const lookup = namedSession([
         {
@@ -242,13 +264,13 @@ it.each(["selected", "different", "percent executable"] as const)(
 );
 
 it.each([
-  { latency: 1, budget: undefined, start: 0 },
-  { latency: 31_000, budget: undefined, start: 0 },
-  { latency: 31_000, budget: 60_000, start: 0 },
-  { latency: 31_000, budget: 60_000, start: 0.00008 },
-  { latency: 31_000, budget: 120_000, start: 0 },
+  { latency: 1, budget: undefined, start: 0, clock: "whole" },
+  { latency: 31_000, budget: undefined, start: 0, clock: "whole" },
+  { latency: 31_000, budget: 60_000, start: 0, clock: "whole" },
+  { latency: 31_000, budget: 60_000, start: 0.00008, clock: "fractional" },
+  { latency: 31_000, budget: 120_000, start: 0, clock: "whole" },
 ])(
-  "reads installed invoking load and runtime with $latency ms native connections, budget $budget and clock origin $start",
+  "reads installed invoking load and runtime with $latency ms native connections, budget $budget and $clock clock origin $start",
   async ({ latency, budget, start }) => {
     await withMockedPlatform("win32", async () => {
       const name = "Primary Gateway";
