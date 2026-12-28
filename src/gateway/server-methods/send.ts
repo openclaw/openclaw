@@ -289,7 +289,6 @@ export const sendHandlers: GatewayRequestHandlers = {
                 sessionId: trustedContext.sessionId,
                 agentId,
                 toolContext: trustedContext.toolContext,
-                runConversation: trustedContext.messageActionAuthorization?.runConversation,
                 replyToIsExplicit: request.reply?.source === "explicit",
                 idempotencyKey: request.idempotencyKey,
                 toolCallId: trustedContext.sourceReplyToolCallId,
@@ -355,6 +354,9 @@ export const sendHandlers: GatewayRequestHandlers = {
                   },
                 });
                 payload = result.payload;
+                if (result.kind === "send") {
+                  Object.assign(sourceReplyMirror, result.sourceChat);
+                }
                 if (result.kind === "send" && result.deliveredPayloads?.length) {
                   deliveredPayloads = result.deliveredPayloads;
                 }

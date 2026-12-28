@@ -26,6 +26,7 @@ import { useSessionStoreTempDirs } from "../../test-utils/session-state-cleanup.
 import { sessionDeliveryOrigin } from "../../utils/delivery-context.read.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { GATEWAY_CLIENT_MODES, GATEWAY_CLIENT_NAMES } from "../../utils/message-channel.js";
+import { buildOutboundBaseSessionKey } from "./base-session-key.js";
 import { runMessageAction } from "./message-action-runner.js";
 
 vi.mock("../../tts/tts.runtime.js", () => ({
@@ -39,6 +40,7 @@ describe("confirmed outbound route and transcript ownership", () => {
   const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-mirror-order-");
   let storePath: string;
   let cfg: OpenClawConfig;
+  let plugin: ChannelPlugin;
   const handleAction = vi.fn();
   const sendMedia = vi.fn();
   let executionMode: "local" | "gateway" = "local";
@@ -67,7 +69,7 @@ describe("confirmed outbound route and transcript ownership", () => {
     } as OpenClawConfig;
     handleAction.mockReset();
     sendMedia.mockReset();
-    const plugin: ChannelPlugin = {
+    plugin = {
       ...createChannelTestPluginBase({ id: "testchat" }),
       config: {
         listAccountIds: () => ["default"],
@@ -169,76 +171,96 @@ describe("confirmed outbound route and transcript ownership", () => {
     },
   );
 
-  it.each([
-    { name: "its own chat", to: "user:12345", saved: 1 },
-    {
-      name: "its own direct chat that the channel confirms by channel id",
-      to: "user:12345",
-      delivered: "D123",
-      saved: 1,
-    },
-    { name: "its own direct chat addressed by its channel id", to: "channel:D123", saved: 1 },
-    {
-      name: "another direct chat that the channel confirms by channel id",
-      to: "user:67890",
-      delivered: "D678",
-      saved: 0,
-    },
-    { name: "another chat", to: "user:67890", saved: 0 },
-    { name: "its own chat from another account", to: "user:12345", account: "other", saved: 0 },
-    { name: "a thread of its own chat", to: "user:12345", threadId: "11", saved: 0 },
-    { name: "its own thread", to: "user:12345", threadId: "11", ownThread: "11", saved: 1 },
-    { name: "the chat around its own thread", to: "user:12345", ownThread: "11", saved: 0 },
-  ])(
-    "saves a scheduled job's send to $name $saved times",
-    async ({ to, account, delivered, threadId, ownThread, saved }) => {
-      handleAction.mockResolvedValue(
-        jsonResult({ ok: true, messageId: "job-answer", channelId: delivered }),
+  describe("a scheduled job's send", () => {
+    const CHAT = "agent:main:testchat:direct:12345";
+    const THREAD = "agent:main:testchat:channel:12345:thread:11";
+    const LINKED = "agent:main:testchat:default:direct:alice";
+    const identityLinks = { alice: ["testchat:default", "testchat:67890"] };
+    type Job = {
+      to?: string;
+      threadId?: string;
+      session?: OpenClawConfig["session"];
+      boundTo?: string;
+      exact?: boolean;
+      requesterAccountId?: string;
+    };
+
+    it.each<[number, string, string, Job]>([
+      [1, "its own chat", CHAT, {}],
+      [1, "its own thread", THREAD, { to: "channel:12345", threadId: "11" }],
+      [1, "its own chat bound to the same agent", CHAT, { boundTo: "main" }],
+      [0, "its own chat now bound to another agent", CHAT, { boundTo: "other" }],
+      [0, "another chat", CHAT, { to: "user:67890" }],
+      [0, "the chat around its thread", THREAD, { to: "channel:12345" }],
+      [0, "a chat in the shared main session", MAIN_SESSION_KEY, { session: { dmScope: "main" } }],
+      [0, "a cross-channel chat", "agent:main:direct:12345", { session: { dmScope: "per-peer" } }],
+      [
+        0,
+        "a linked chat whose id is the bot account's",
+        LINKED,
+        { to: "user:default", session: { dmScope: "per-account-channel-peer", identityLinks } },
+      ],
+      [0, "an unconfirmed chat", CHAT, { exact: false }],
+      [0, "its own chat from another account", CHAT, { requesterAccountId: "second" }],
+    ])("is saved %i times for %s", async (saved, _name, sessionKey, job) => {
+      const { to = "user:12345", threadId, boundTo, exact = true } = job;
+      const peer = { kind: "direct", id: "12345" } as const;
+      const messaging: ChannelPlugin["messaging"] = {
+        targetResolver: { looksLikeId: () => true },
+        resolveOutboundSessionRoute: ({ target, currentSessionKey, ...route }) => {
+          const [kind, id] = target.startsWith("channel:")
+            ? (["channel", target.slice(8)] as const)
+            : (["direct", target.slice(5)] as const);
+          const key = { ...route, channel: "testchat", peer: { kind, id } };
+          const baseSessionKey = buildOutboundBaseSessionKey(key);
+          const thread = route.threadId ?? currentSessionKey?.split(":thread:")[1];
+          return {
+            sessionKey: thread ? `${baseSessionKey}:thread:${thread}` : baseSessionKey,
+            baseSessionKey,
+            recipientSessionExact: exact,
+            peer: { kind, id },
+            chatType: kind,
+            from: `testchat:${id}`,
+            to: target,
+            ...(thread ? { threadId: thread } : {}),
+          };
+        },
+      };
+      const jobPlugin = { ...plugin, messaging };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "testchat", source: "test", plugin: jobPlugin }]),
       );
-      const target = { ...transcriptScope(), sessionId: "job-chat" };
+      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer" }));
+      const target = { ...transcriptScope(), sessionKey, sessionId: "job-chat" };
       await upsertSessionEntryCore(target, { sessionId: target.sessionId, updatedAt: 100 });
       await runMessageAction({
-        cfg,
-        action: "send",
-        params: {
-          channel: "testchat",
-          to,
-          message: "job answer",
-          ...(threadId ? { threadId } : {}),
+        cfg: {
+          ...cfg,
+          session: { ...cfg.session, dmScope: "per-channel-peer", ...job.session },
+          agents: { entries: { main: {}, other: {} } },
+          bindings: boundTo
+            ? [{ type: "route", agentId: boundTo, match: { channel: "testchat", peer } }]
+            : [],
         },
+        action: "send",
+        params: { channel: "testchat", to, message: "job answer", ...(threadId && { threadId }) },
         agentId: "main",
-        sessionKey: target.sessionKey,
+        sessionKey,
         sessionId: target.sessionId,
-        sourceReplySessionKey: target.sessionKey,
+        sourceReplySessionKey: sessionKey,
         messageActionAuthorization: {
-          runConversation: {
-            accountId: account ?? "default",
-            toolContext: {
-              currentChannelProvider: "testchat",
-              currentChannelId: to.startsWith("channel:") ? "channel:D123" : "D123",
-              currentMessagingTarget: "user:12345",
-              currentChatType: "direct",
-              currentThreadTs: ownThread,
-            },
-          },
+          requesterAccountId: job.requesterAccountId,
+          scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
         },
         dryRun: false,
       });
-      const savedMessages = loadTranscriptEventsSync(target).filter(
-        (event) => isCanonicalSessionTranscriptEntry(event) && event.type === "message",
+      expect(handleAction).toHaveBeenCalledOnce();
+      const answers = loadTranscriptEventsSync(target).filter((event) =>
+        JSON.stringify(event).includes('"text":"job answer"'),
       );
-      expect(savedMessages).toHaveLength(saved);
-      if (saved === 1) {
-        expect(savedMessages[0]).toMatchObject({
-          type: "message",
-          message: {
-            role: "assistant",
-            content: [{ type: "text", text: "job answer" }],
-          },
-        });
-      }
-    },
-  );
+      expect(answers).toHaveLength(saved);
+    });
+  });
 
   describe("Gateway-executed plugin sends", () => {
     const OTHER_SESSION_KEY = "agent:main:testchat:direct:12345";

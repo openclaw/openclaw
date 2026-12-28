@@ -35,17 +35,4 @@ describe("resolveConversationRouteFingerprint", () => {
 
     expect(first).toBe(second);
   });
-
-  it.each([undefined, { guildId: "guild-1" }])(
-    "keeps the hash of a stored route when its target is later observed: %j",
-    (routeContext) => {
-      const observed = { ...route, routeContextObserved: true as const };
-      expect(
-        resolveConversationRouteFingerprint({
-          ...observed,
-          routeContext: { ...routeContext, targetObserved: true },
-        }),
-      ).toBe(resolveConversationRouteFingerprint({ ...observed, routeContext }));
-    },
-  );
 });

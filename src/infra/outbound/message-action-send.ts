@@ -33,6 +33,7 @@ import { resolveLocalMediaPath } from "../../media/local-media-path.js";
 import { stageOutboundAttachmentFromUrl } from "../../media/outbound-attachment.js";
 import { resolveAgentScopedOutboundMediaAccess } from "../../media/read-capability.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { parseAgentSessionKey } from "../../sessions/session-key-utils.js";
 import { withChannelReadAuthority } from "../../shared/channel-read-authority.js";
 import { readClawHubRecommendations } from "../../shared/clawhub-recommendations.js";
 import { dedupeByKey } from "../../shared/dedupe-by-key.js";
@@ -79,7 +80,11 @@ import {
   hasCorePresentationDelivery,
   materializeMessagePresentationFallback,
 } from "./outbound-send-service.js";
-import { ensureOutboundSessionEntry, resolveOutboundSessionRoute } from "./outbound-session.js";
+import {
+  ensureOutboundSessionEntry,
+  resolveOutboundSessionRoute,
+  type OutboundSessionRoute,
+} from "./outbound-session.js";
 import { mirrorDeliveredSourceReplyToTranscript } from "./source-reply-mirror.js";
 
 const log = createSubsystemLogger("outbound/message-action");
@@ -372,6 +377,36 @@ export async function buildMessagePayload(params: {
 }
 
 const UNRESOLVED_PREFIX_VAR_PATTERN = /\{[a-zA-Z][a-zA-Z0-9.]*\}/;
+
+function resolveScheduledSourceChat(
+  { input, channel, accountId }: ResolvedActionContext,
+  route: OutboundSessionRoute | null,
+): Extract<MessageActionResult, { kind: "send" }>["sourceChat"] {
+  const authorization = input.messageActionAuthorization;
+  if (
+    !authorization?.scheduled ||
+    authorization.toolContext ||
+    route?.recipientSessionExact !== true ||
+    route.sessionKey !== input.sourceReplySessionKey
+  ) {
+    return undefined;
+  }
+  const chatKey = `:${parseAgentSessionKey(route.sessionKey)?.rest}:`.toLowerCase();
+  const names = (kind: string) => chatKey.includes(`:${kind}:${route.peer.id.toLowerCase()}:`);
+  if (chatKey.startsWith(":direct:") || !(names(route.peer.kind) || names("thread"))) {
+    return undefined;
+  }
+  return {
+    currentAccountId: authorization.requesterAccountId ?? accountId,
+    exactThread: true,
+    toolContext: {
+      currentChannelProvider: channel,
+      currentChannelId: route.to,
+      currentChatType: route.chatType,
+      currentThreadTs: route.threadId === undefined ? undefined : String(route.threadId),
+    },
+  };
+}
 
 export async function executeMessageSend(
   ctx: ResolvedActionContext,
@@ -702,6 +737,7 @@ export async function executeMessageSend(
     toolResult: send.toolResult,
     sendResult: send.sendResult,
     ...(sessionRoute ? { sessionRoute } : {}),
+    sourceChat: resolveScheduledSourceChat(ctx, outboundRoute),
     dryRun,
   };
   const delivery = projectPluginMessageDeliveryFact(send.payload);
@@ -712,7 +748,6 @@ export async function executeMessageSend(
     delivery?.status === "settled" &&
     !delivery.partialDelivery
   ) {
-    const authorization = input.messageActionAuthorization;
     try {
       await mirrorDeliveredSourceReplyToTranscript({
         action,
@@ -721,11 +756,11 @@ export async function executeMessageSend(
         cfg,
         accountId,
         agentId,
-        currentAccountId: authorization?.requesterAccountId,
+        currentAccountId: input.messageActionAuthorization?.requesterAccountId,
         sessionKey: input.sourceReplySessionKey,
         sessionId: input.sessionId,
-        toolContext: authorization?.toolContext,
-        runConversation: authorization?.runConversation,
+        toolContext: input.messageActionAuthorization?.toolContext,
+        ...result.sourceChat,
         idempotencyKey: ctx.idempotencyKey,
         sourceReplyFinal: input.sourceReplyFinal,
         toolCallId: input.sourceReplyToolCallId,

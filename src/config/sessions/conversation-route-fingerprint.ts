@@ -24,10 +24,9 @@ type ConversationRouteFingerprintInput = Pick<
 export function resolveConversationRouteFingerprint(
   route: ConversationRouteFingerprintInput,
 ): string {
-  const context = parseConversationRouteContext({
-    ...route.routeContext,
-    targetObserved: undefined,
-  });
+  const context = route.routeContext
+    ? parseConversationRouteContext(route.routeContext)
+    : undefined;
   return sha256Hex(
     JSON.stringify([
       route.channel,

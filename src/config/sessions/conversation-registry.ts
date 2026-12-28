@@ -4,10 +4,7 @@ import { err, ok } from "@openclaw/normalization-core/result";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import { createSqliteWorkerOperationAdmission } from "../../infra/sqlite-worker-operation-admission.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
-import {
-  isSubagentSessionKey,
-  parseThreadSessionSuffix,
-} from "../../sessions/session-key-utils.js";
+import { isSubagentSessionKey } from "../../sessions/session-key-utils.js";
 import {
   withOpenClawAgentDatabaseReadOnly,
   type OpenClawAgentReadOnlyDatabase,
@@ -658,25 +655,5 @@ export async function resolveCurrentSessionPrimaryConversation(
   });
   return conversation?.sessionId === scope.sessionId && conversation.sessionKey === scope.sessionKey
     ? conversation
-    : undefined;
-}
-
-export async function resolveObservedSessionConversation(
-  scope: ConversationRegistryScope & { sessionId: string; sessionKey: string },
-): Promise<ConversationRecord | undefined> {
-  const conversations = await readConversationsAsync(scope, {
-    currentSession: { sessionKey: scope.sessionKey, sessionId: scope.sessionId },
-  });
-  const inThread = Boolean(parseThreadSessionSuffix(scope.sessionKey).threadId);
-  const threadOf = (record: ConversationRecord) =>
-    record.kind === "direct" && !inThread ? undefined : record.threadId;
-  const addressOf = (record: ConversationRecord) =>
-    JSON.stringify([record.channel, record.accountId, record.target, threadOf(record)]);
-  const writers = conversations.filter(
-    (record) => record.routeContextObserved && record.routeContext?.targetObserved !== false,
-  );
-  const chat = writers.find((record) => record.routeContext?.targetObserved);
-  return chat && writers.every((writer) => addressOf(writer) === addressOf(chat))
-    ? { ...chat, threadId: threadOf(chat) }
     : undefined;
 }

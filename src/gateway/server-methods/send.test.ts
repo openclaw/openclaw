@@ -960,52 +960,41 @@ describe("gateway send conversation ownership", () => {
   });
 
   it.each([
-    { name: "the chat it reports to", to: "chat-123", saved: 1 },
-    { name: "another chat", to: "chat-456", saved: 0 },
-  ])("saves a scheduled job's send to $name $saved times", async ({ to, saved }) => {
-    registerMessageActionPlugin();
+    { name: "saves a scheduled send to its own chat", peer: "AbC123=", saved: 1 },
+    { name: "does not save a scheduled send to another chat", peer: "DeF456=", saved: 0 },
+  ])("$name", async ({ peer, saved }) => {
+    registerMessageActionPlugin({ id: "signal" });
     mocks.dispatchChannelMessageAction.mockResolvedValueOnce(
-      jsonResult({ ok: true, messageId: "tg-job" }),
+      jsonResult({ ok: true, messageId: "signal-job" }),
     );
-    const sessionKey = "agent:main:telegram:resolved";
+    mocks.resolveOutboundSessionRoute.mockResolvedValue({
+      sessionKey: `agent:main:signal:group:${peer}`,
+      baseSessionKey: `agent:main:signal:group:${peer}`,
+      recipientSessionExact: true,
+      peer: { kind: "group", id: peer },
+      chatType: "group",
+      from: `signal:group:${peer}`,
+      to: peer,
+    });
+    const sessionKey = "agent:main:signal:group:AbC123=";
     const turnCapability = mintMessageActionTurnCapability({
       agentId: "main",
       runId: "message-action-test-run",
       sessionKey,
       sourceReplySessionKey: sessionKey,
-      runConversation: {
-        accountId: "default",
-        toolContext: {
-          currentChannelProvider: "telegram",
-          currentChannelId: "chat-123",
-          currentChatType: "direct",
-        },
-      },
+      scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
     });
     onTestFinished(() => {
       revokeMessageActionTurnCapability(turnCapability);
     });
-
     const { respond } = await runMessageActionRequest(
-      {
-        channel: "telegram",
-        accountId: "default",
-        params: { to, message: "job answer" },
-        sessionKey,
-      },
+      { channel: "signal", params: { to: peer, message: "job answer" }, sessionKey },
       messageActionClientForTests(sessionKey, {
         messageActionContext: { expiresAtMs: Date.now() + 60_000, turnCapability },
       }),
     );
-
-    expect(firstRespondCall(respond)[0]).toBe(true);
+    expectSuccess(respond);
     expect(mocks.appendAssistantMessageToSessionTranscript).toHaveBeenCalledTimes(saved);
-    if (saved === 1) {
-      expectCall(mocks.appendAssistantMessageToSessionTranscript, {
-        sessionKey,
-        text: "job answer",
-      });
-    }
   });
 
   it("uses a distinct transcript receipt key after progress with the same send key", async () => {

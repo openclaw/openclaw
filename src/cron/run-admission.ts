@@ -21,7 +21,6 @@ import {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { CronAuthenticatedChannelRequester } from "../gateway/cron-creator-authority-grant.types.js";
 import {
-  type MessageActionAuthorization,
   mintMessageActionTurnCapability,
   revokeMessageActionTurnCapability,
 } from "../gateway/message-action-turn-capability.js";
@@ -51,7 +50,6 @@ export function prepareCronRunAdmission(params: {
   sessionKey: string;
   storeAdmission?: object;
   sourceReplySessionKey?: string;
-  runConversation?: MessageActionAuthorization["runConversation"];
   jobId: string;
   deliveryAttemptFence: CronCompletionDeliveryFence | null;
   channelRequester?: CronAuthenticatedChannelRequester;
@@ -127,7 +125,6 @@ export function prepareCronRunAdmission(params: {
         runId,
         sessionKey: params.sessionKey,
         sourceReplySessionKey: params.sourceReplySessionKey,
-        runConversation: params.runConversation,
         sessionId: params.sessionId,
         requesterAccountId:
           scheduledMessage && scheduledToolPolicy?.mode === "account"

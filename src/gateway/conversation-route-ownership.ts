@@ -53,7 +53,6 @@ function pluginRouteOwnerInput(
   config: OpenClawConfig,
   conversation: ConversationRouteCandidate,
 ): Parameters<PluginRouteOwnerResolver>[0] {
-  const { targetObserved: _targetObserved, ...context } = conversation.routeContext ?? {};
   return {
     cfg: config,
     accountId: normalizeAccountId(conversation.accountId),
@@ -63,7 +62,7 @@ function pluginRouteOwnerInput(
       target: conversation.target,
       ...(conversation.threadId ? { threadId: conversation.threadId } : {}),
       ...(conversation.nativeChannelId ? { nativeChannelId: conversation.nativeChannelId } : {}),
-      ...(conversation.routeContext ? { context } : {}),
+      ...(conversation.routeContext ? { context: conversation.routeContext } : {}),
     },
   };
 }

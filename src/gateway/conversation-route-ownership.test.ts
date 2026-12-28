@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { ChannelMessagingAdapter } from "../channels/plugins/types.core.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import {
@@ -162,32 +162,6 @@ describe("prepared plugin route eligibility", () => {
       adapter = undefined;
     }
     resetPluginRuntimeStateForTest();
-  });
-
-  it("keeps the internal observation flag out of the plugin's route context", async () => {
-    const resolveConversationRouteOwner = vi.fn(() => ({
-      kind: "agent" as const,
-      agentId: "main",
-    }));
-    setActivePluginRegistry(
-      createTestRegistry([
-        {
-          pluginId: "reef",
-          source: "test",
-          plugin: {
-            ...createChannelTestPluginBase({ id: "reef" }),
-            messaging: { resolveConversationRouteOwner },
-          },
-        },
-      ]),
-    );
-    const routeContext = { peerId: "room", targetObserved: true as const };
-    await resolveRoute({}, "main", { ...reefConversation("room"), routeContext });
-    expect(resolveConversationRouteOwner).toHaveBeenCalledWith(
-      expect.objectContaining({
-        conversation: expect.objectContaining({ context: { peerId: "room" } }),
-      }),
-    );
   });
 
   async function resolveReef(conversations: readonly Conversation[]) {

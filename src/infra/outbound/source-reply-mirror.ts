@@ -18,7 +18,6 @@ import type { InternalChannelThreadingToolContext } from "../../channels/threadi
 import { appendAssistantMessageToSessionTranscript } from "../../config/sessions.js";
 import { getOwnedSessionTranscriptWriterFence } from "../../config/sessions/transcript-write-context.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
-import type { MessageActionRunConversation } from "../../gateway/message-action-turn-capability.js";
 import type { OutboundMediaAccess } from "../../media/load-options.js";
 import { normalizeAccountId } from "../../routing/session-key.js";
 import { readAssistantDisplayContent } from "../../shared/assistant-display-content.js";
@@ -40,11 +39,11 @@ type SourceReplyTranscriptMirrorParams = {
   cfg: OpenClawConfig;
   accountId?: string | null;
   currentAccountId?: string | null;
+  exactThread?: boolean;
   sessionKey?: string;
   sessionId?: string;
   agentId?: string;
   toolContext?: InternalChannelThreadingToolContext;
-  runConversation?: MessageActionRunConversation;
   idempotencyKey?: string;
   sourceReplyFinal?: boolean;
   toolCallId?: string;
@@ -436,20 +435,16 @@ function isDeliveredCurrentSourceReplyAction(params: SourceReplyTranscriptMirror
 }
 
 function resolveSourceReplyTranscriptMirror(
-  rawParams: SourceReplyTranscriptMirrorParams,
+  params: SourceReplyTranscriptMirrorParams,
   deliveryFact: ReturnType<typeof projectPluginMessageDeliveryFact>,
 ): MirrorableSourceReplyTranscriptParams | undefined {
-  const run = rawParams.toolContext ? undefined : rawParams.runConversation;
-  const params = run
-    ? { ...rawParams, currentAccountId: run.accountId, toolContext: run.toolContext }
-    : rawParams;
   if (
     (deliveryFact && (deliveryFact.status !== "settled" || deliveryFact.partialDelivery)) ||
     !matchesDeliveredSourceTargets(params, deliveryFact)
   ) {
     return undefined;
   }
-  if (isCurrentSourceConversation(params, Boolean(run) || params.sourceReplyFinal === true)) {
+  if (isCurrentSourceConversation(params, params.exactThread ?? params.sourceReplyFinal === true)) {
     return params;
   }
 

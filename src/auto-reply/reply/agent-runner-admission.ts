@@ -2,7 +2,6 @@ import type { AdmittedRunContext } from "../../agents/admitted-run-context.js";
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import { readChannelContextGatewayContextResolver } from "../../channels/message-access/admission-evidence.js";
 import { selectLiveRuntimeConfig } from "../../config/runtime-snapshot.js";
-import { resolveObservedSessionConversation } from "../../config/sessions/conversation-registry.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
 import { captureOwnedTranscriptWriteAssertion } from "../../config/sessions/transcript-write-context.js";
 import { resolveCronJobConfigRevision } from "../../cron/config-revision.js";
@@ -10,15 +9,12 @@ import { prepareCronRunAdmission } from "../../cron/run-admission.js";
 import { isCronOneShotContinuationJob } from "../../cron/service/one-shot-schedule.js";
 import { resolveCronAuthenticatedChannelRequester } from "../../cron/tools-allow-provenance.js";
 import { resolveCronRunToolsAllow } from "../../cron/tools-allow.js";
-import type { MessageActionRunConversation } from "../../gateway/message-action-turn-capability.js";
-import { resolveSessionStoreKey } from "../../gateway/session-store-key.js";
 import { captureAgentRunLifecycleGeneration } from "../../infra/agent-events.js";
 import { claimAgentRunContext, releaseAgentRunContext } from "../../infra/agent-run-registry.js";
 import type { AgentRunContext } from "../../infra/agent-run-registry.types.js";
 import { drainAgentRunTerminalWrites } from "../../infra/agent-run-terminal-writes.js";
 import { registerCronRunExecSource } from "../../infra/cron-run-exec-source.js";
 import { measureDiagnosticsTimelineSpan } from "../../infra/diagnostics-timeline.js";
-import { resolveOutboundSessionRoute } from "../../infra/outbound/outbound-session.js";
 import {
   bindGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -27,7 +23,6 @@ import { markReplyRunStep } from "../../sessions/session-controller.watchdog-ste
 import { isInternalMessageChannel } from "../../utils/message-channel.js";
 import type { AgentTurnParams } from "./agent-runner-execution.types.js";
 import { resolveReplyScheduledToolPolicy } from "./agent-runner-run-params.js";
-import { buildThreadingToolContext } from "./agent-runner-utils.js";
 import { prepareChannelRunAdmission } from "./channel-run-admission.js";
 import { resolveFollowupAbortSignal } from "./queue/types.js";
 
@@ -44,52 +39,6 @@ export function readRunReplyOrigin(
       ...(ctx.AccountId ? { accountId: ctx.AccountId } : {}),
       ...(ctx.OriginatingTo ? { to: ctx.OriginatingTo } : {}),
     },
-  };
-}
-
-async function resolveScheduledRunConversation(
-  params: AgentTurnParams,
-  sessionKey: string,
-): Promise<MessageActionRunConversation | undefined> {
-  const { agentId, sessionId, config } = params.followupRun.run;
-  const observed = await resolveObservedSessionConversation({
-    agentId,
-    sessionId,
-    sessionKey,
-    storePath: params.storePath,
-  });
-  if (!observed) {
-    return undefined;
-  }
-  const cfg = selectLiveRuntimeConfig(config);
-  const route = await resolveOutboundSessionRoute({
-    cfg,
-    channel: observed.channel,
-    agentId,
-    accountId: observed.accountId,
-    target: observed.target,
-    threadId: observed.threadId,
-    currentSessionKey: sessionKey,
-  });
-  const storeKey = (key: string) =>
-    resolveSessionStoreKey({ cfg, sessionKey: key, storeAgentId: agentId });
-  if (!route || storeKey(route.sessionKey) !== storeKey(sessionKey)) {
-    return undefined;
-  }
-  return {
-    accountId: observed.accountId,
-    toolContext: buildThreadingToolContext({
-      sessionCtx: {
-        Provider: observed.channel,
-        To: observed.target,
-        NativeChannelId: observed.nativeChannelId,
-        AccountId: observed.accountId,
-        MessageThreadId: observed.threadId,
-        ChatType: observed.kind,
-      },
-      config: cfg,
-      hasRepliedRef: undefined,
-    }),
   };
 }
 
@@ -125,10 +74,6 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
     admittedRunContext.current = context;
     params.followupRun.run.skillLibraryAuthoring?.bind(context);
   };
-  const runConversation =
-    automation && sessionKey
-      ? await resolveScheduledRunConversation(params, sessionKey).catch(() => undefined)
-      : undefined;
   const cronAdmission =
     automation && sessionKey
       ? prepareCronRunAdmission({
@@ -148,7 +93,6 @@ export async function prepareReplyTurnExecution(params: AgentTurnParams, runId: 
           sessionId: params.followupRun.run.sessionId,
           sessionKey: params.runtimePolicySessionKey ?? sessionKey,
           sourceReplySessionKey: sessionKey,
-          runConversation,
           jobId: automation.job.id,
           deliveryAttemptFence: automation.deliveryAttemptFence ?? null,
           operatorAuthority: params.followupRun.operatorAuthority,
