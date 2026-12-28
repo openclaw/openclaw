@@ -43,6 +43,9 @@ import {
   markGatewayRestartDraining,
   resetGatewayWorkAdmission,
 } from "../process/gateway-work-admission.js";
+import { createReplyOperation } from "../sessions/session-controller.js";
+import { captureSessionTarget } from "../sessions/session-controller.lifecycle.js";
+import { isRpcSourceWaitingForTurn } from "../sessions/session-controller.rpc-sources.js";
 import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-support.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
@@ -1029,8 +1032,9 @@ it.for([
   { when: "before", deferred: true, workerExit: false },
   { when: "after", deferred: true, workerExit: false },
   { when: "after", deferred: false, workerExit: true },
+  { when: "after", deferred: false, workerExit: true, clear: true },
 ] as const)(
-  "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit)",
+  "resumes later work when Stop fails $when adoption (initial deferral: $deferred, worker exit: $workerExit, clear: $clear)",
   async (scenario, { signal }) => {
     const { when, deferred, workerExit } = scenario;
     const created = await createFixture();
@@ -1144,7 +1148,18 @@ it.for([
           },
         });
         const respond = vi.fn<RespondFn>();
-        const request = stopRecoveringInput(fixture, respond, "idle-stop");
+        const params = { sessionKey: fixture.scope.sessionKey };
+        const request =
+          "clear" in scenario
+            ? handleChatAbortRequest({
+                params,
+                req: { type: "req", id: "clear-queue", method: "chat.abort", params },
+                client: fixture.client,
+                context: fixture.context,
+                respond,
+                isWebchatConnect: () => true,
+              })
+            : stopRecoveringInput(fixture, respond, "idle-stop");
         if (terminate) {
           await expect(request).rejects.toThrow();
           await expectDefined(stopped, "Stop did not reach the worker commit");
@@ -1183,9 +1198,14 @@ it.for([
   },
 );
 
-it.for(["queued", "committed"] as const)(
-  "checks a %s receipt after an uncertain Stop before letting later work through",
-  async (outcome, { signal }) => {
+it.for([
+  { outcome: "queued", started: false },
+  { outcome: "committed", started: false },
+  { outcome: "queued", started: true },
+  { outcome: "committed", started: true },
+] as const)(
+  "checks a $outcome receipt after an uncertain Stop before letting later work through (started: $started)",
+  async ({ outcome, started }, { signal }) => {
     const created = await createFixture();
     await using fixture = created.fixture;
     const runId = fixture.params.idempotencyKey;
@@ -1202,14 +1222,46 @@ it.for(["queued", "committed"] as const)(
     const id = expectDefined(retained.queuedInputIds[0], "Missing stopped input");
     const entered = createTestCheckpoint();
     const release = createDeferred();
+    const { scope } = fixture;
+    const active = started
+      ? createReplyOperation({
+          ...scope,
+          target: captureSessionTarget({
+            storeScope: scope.storePath,
+            sessionKey: scope.sessionKey,
+            incarnation: scope.sessionId,
+            agentId: scope.agentId,
+          }),
+          resetTriggered: false,
+        })
+      : undefined;
+    active?.attachBackend({
+      kind: "embedded",
+      supportsTranscriptCommitWait: true,
+      runId: "holding-replay",
+      cancel: vi.fn(),
+      messageInjection: { isAvailable: () => false, queueMessage: vi.fn() },
+    });
+    const hold = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
-    using prep = vi
-      .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
-      .mockImplementationOnce(async (params) => {
-        entered.resolve();
-        await release.promise;
-        return after(params);
-      });
+    using prep = started
+      ? vi
+          .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
+          .mockImplementationOnce(recover)
+          .mockImplementationOnce(async (params) => {
+            await hold();
+            return recover(params);
+          })
+      : vi
+          .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+          .mockImplementationOnce(async (params) => {
+            await hold();
+            return after(params);
+          });
     using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
@@ -1254,7 +1306,11 @@ it.for(["queued", "committed"] as const)(
     const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
     try {
       await entered.waitBefore(replay, "Never reached recovery", signal);
-      expect(prep).toHaveBeenCalledOnce();
+      expect(prep).toHaveBeenCalledTimes(started ? 2 : 1);
+      if (started) {
+        const source = expectDefined(rpcSourceTesting.get(runId), "Missing queued source");
+        expect(isRpcSourceWaitingForTurn(source)).toBe(true);
+      }
       const respond = vi.fn<RespondFn>();
       await expect(stopRecoveringInput(fixture, respond, "uncertain")).rejects.toSatisfy(
         hasSqliteWorkerOutcomeUnknown,
@@ -1262,6 +1318,7 @@ it.for(["queued", "committed"] as const)(
       expect(respond).not.toHaveBeenCalled();
       release.resolve();
       const blocked = expectDefined(await replay, "Expected a deferred cancellation");
+      active?.complete();
       await fixture.finishDispatch();
       expect(sent()).toEqual([runId]);
       const first = (await listSessionPendingInputs(fixture.scope)).items.find(
@@ -1286,6 +1343,7 @@ it.for(["queued", "committed"] as const)(
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
     } finally {
       release.resolve();
+      active?.complete();
       restore?.();
       hook.mockRestore();
       await Promise.allSettled([replay]);

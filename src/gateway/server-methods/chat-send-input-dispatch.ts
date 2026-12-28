@@ -144,7 +144,7 @@ export async function handleChatSendWithStorage(
     replaceQuestion,
   } = admission;
   const queuedInputAdmission = readQueuedChatInputAdmission(clientRunId);
-  queuedInputAdmission?.onAdmitted?.(() => admission.sourceRef.adapter.pendingInputCancellation);
+  queuedInputAdmission?.onAdmitted?.();
   diagnostics.setRunIdentity(admittedSessionId, clientRunId);
   const phase = diagnostics.scope("attachments");
   const preparedAttachments = await prepareChatSendAttachments({
@@ -335,7 +335,7 @@ export async function handleChatSendWithStorage(
     const inputAcceptance = context.dedupe.get(`chat:${clientRunId}`);
     const { adapter } = admission.sourceRef;
     const signal = activeRunAbort.controller.signal;
-    const finishInput = async () => {
+    const finishInput = async (recoveryStop?: "user-stop") => {
       const pending =
         userTurnRecorder.getPendingInputMessage?.() && !userTurnRecorder.isPendingInputConsumed?.();
       const reason = signal.aborted ? resolveChatAbortDiagnosticReason(signal, adapter) : undefined;
@@ -349,7 +349,7 @@ export async function handleChatSendWithStorage(
         reason === "delete",
         "cancelled",
         inputAcceptance?.effectAccepted === true || queuedInputAdmission !== undefined,
-        chatAbortPendingInputEndCause(abortMarker, session),
+        recoveryStop ?? chatAbortPendingInputEndCause(abortMarker, session),
       );
       if (pending && reason) {
         context.logGateway.info(`chat pending input aborted: ${reason} (cancelled)`, {
@@ -362,7 +362,12 @@ export async function handleChatSendWithStorage(
         });
       }
     };
-    const cancelQueuedInput = () => cancelUnclaimedChatInput(admission.sourceRef, finishInput);
+    const cancelQueuedInput = () =>
+      cancelUnclaimedChatInput(admission.sourceRef, () => {
+        const settlement = finishInput(queuedInputAdmission ? "user-stop" : undefined);
+        queuedInputAdmission?.onCancellation?.(settlement);
+        return settlement;
+      });
     admission.setPendingInputCleanup(async () => {
       signal.removeEventListener("abort", cancelQueuedInput);
       try {

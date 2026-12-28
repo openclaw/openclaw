@@ -364,6 +364,7 @@ export async function continueSessionQueuedInputs(
   const owedResults: OwedWake[] = [];
   const admitOwed = new Map<string, OwedWake["admit"]>();
   let through = -1;
+  const cancellations = new Map<string, Promise<void>>();
   let stopped: { id: string; uncertain: boolean } | undefined;
   const cancelInput = async (row: SessionPendingInputRow) => {
     const withdrawn = await failQueuedInput(context, target, row, assertCurrent, "user-stop");
@@ -377,6 +378,13 @@ export async function continueSessionQueuedInputs(
     } catch (error) {
       stopped = { id, uncertain: hasSqliteWorkerOutcomeUnknown(error) };
       throw error;
+    }
+  };
+  const settleCancellations = async () => {
+    for (const [id, settlement] of cancellations) {
+      cancellations.delete(id);
+      await settleStop(id, settlement);
+      assertCurrent();
     }
   };
   const reconcileStop = async ({ id, uncertain }: NonNullable<typeof stopped>) => {
@@ -417,8 +425,6 @@ export async function continueSessionQueuedInputs(
     let admitted: Awaited<ReturnType<typeof restoreGatewayQueuedOperatorRecovery>> | undefined;
     let dispatchAttempted = false;
     let awaitingAdmission = true;
-    let cancellation: Promise<void> | undefined;
-    let pendingCancellation: (() => Promise<void> | undefined) | undefined;
     let recoveringScriptWake = false;
     try {
       if (owedKind && typeof owedText === "string") {
@@ -493,6 +499,9 @@ export async function continueSessionQueuedInputs(
         source: decodeQueuedOperatorRecoverySource(JSON.parse(row.origin_source_json)),
         assertCurrent,
       });
+      while (cancellations.size > 0) {
+        await settleCancellations();
+      }
       const { authority } = admitted;
       if (authority.profileId !== sender.id) {
         throw new Error("Queued input operator source does not match its sender.");
@@ -517,11 +526,14 @@ export async function continueSessionQueuedInputs(
               requestHash: row.request_hash,
             },
             cancelBeforeAdoption: () => {
-              cancellation ??= cancelInput(row);
-              return cancellation;
+              const settlement = cancelInput(row);
+              cancellations.set(row.input_id, settlement);
+              return settlement;
             },
-            onAdmitted: (readCancellation) => {
-              pendingCancellation = readCancellation;
+            onCancellation: (settlement) => {
+              cancellations.set(row.input_id, settlement);
+            },
+            onAdmitted: () => {
               awaitingAdmission = false;
             },
             requestFingerprint: row.request_hash.startsWith("request:")
@@ -580,7 +592,10 @@ export async function continueSessionQueuedInputs(
       }
     } catch (error) {
       assertCurrent();
-      if (cancellation ?? pendingCancellation?.()) {
+      if (stopped) {
+        throw error;
+      }
+      if (cancellations.has(row.input_id)) {
         return undefined;
       }
       const endCause = resolvePendingInputEndCause(
@@ -604,10 +619,6 @@ export async function continueSessionQueuedInputs(
       await failQueuedInput(context, target, row, assertCurrent, endCause);
     } finally {
       admitted?.release();
-      const settlement = cancellation ?? pendingCancellation?.();
-      if (settlement) {
-        await settleStop(row.input_id, settlement);
-      }
     }
     return undefined;
   };
@@ -658,6 +669,9 @@ export async function continueSessionQueuedInputs(
       if (row.seq <= through) {
         continue;
       }
+      while (cancellations.size > 0) {
+        await settleCancellations();
+      }
       const deferred = await admit(row);
       if (deferred) {
         return includeBlockedScriptWake(deferred, rows.slice(index + 1));
@@ -691,6 +705,7 @@ export async function continueSessionQueuedInputs(
         await reconcileStop(stopped);
       }
       failure = await continuePage();
+      await settleCancellations();
     } catch (error) {
       assertCurrent();
       failure = { error, retryScriptWake: false };
