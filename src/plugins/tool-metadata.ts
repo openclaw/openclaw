@@ -91,7 +91,9 @@ export function createPluginToolMetadataLookup(
     byOwnerAndName.get(buildPluginToolMetadataKey(pluginId, toolName));
 }
 
-export function getPluginToolSideEffectOwnerKey(tool: AnyAgentTool): string | undefined {
+export function getPluginToolSideEffectOwnerKey(
+  tool: Pick<AnyAgentTool, "name">,
+): string | undefined {
   const meta = getPluginToolMeta(tool);
   const toolName = normalizeToolPolicyName(tool.name);
   return meta?.sideEffecting && toolName
