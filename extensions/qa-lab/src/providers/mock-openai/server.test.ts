@@ -1325,11 +1325,20 @@ describe("qa mock openai server", () => {
       const concurrent = options("concurrent");
       const poll = async (input: typeof running) => {
         const call = findToolCall(await respondOpenAi(server, input, concurrent), "wait");
-        return toolResult(callIdOf(call, "wait"), result.output);
+        return [call, toolResult(callIdOf(call, "wait"), result.output)] as const;
       };
-      const firstResult = await poll(running);
-      const otherResult = await poll([pending]);
+      const [firstPoll, firstResult] = await poll(running);
+      const [secondPoll, otherResult] = await poll([pending]);
       expect(await openAiReply(server, [firstResult, otherResult], concurrent)).toBe(marker);
+      const rootAgain = { ...pending, call_id: `${call_id}|${String(exec.id)}` };
+      for (const [index, siblings] of [
+        [firstPoll, secondPoll, firstResult, otherResult],
+        [firstPoll, firstResult, rootAgain, secondPoll, otherResult],
+      ].entries()) {
+        const cold = options("cold-siblings-" + index);
+        expect(await openAiReply(server, [...running, ...siblings], cold)).toBe(marker);
+        expect(await openAiReply(server, [firstResult, otherResult], cold)).toBe(marker);
+      }
       expect(exec.id).toEqual(expect.any(String));
       const otherRoot = userInputs(
         compactionPrompt,
@@ -1404,13 +1413,20 @@ describe("qa mock openai server", () => {
       const restored = options("restored-chain");
       for (const earlier of [
         [wrongTarget, stillPending],
+        [wrongTarget, stillPending, pending],
+        [wait, redirected, exec, rootAgain],
+        [wait, resumed],
         [wait, redirected],
         [wait, { ...stillPending, call_id: `${stillPending.call_id}|wrong-item` }],
         [wait, { ...redirected, call_id: `${redirected.call_id}|wrong-item` }],
       ]) {
-        expect(await openAiReply(server, [...running, ...earlier, second, done], restored)).toBe(
-          "",
+        const invalid = await respondOpenAi(
+          server,
+          [...running, ...earlier, second, done],
+          restored,
         );
+        expectNoTool(invalid);
+        expect(outputText(invalid)).toBe("");
         expect(await openAiReply(server, [done], restored)).not.toBe(marker);
       }
       const composite = { ...stillPending, call_id: `${stillPending.call_id}|${String(wait.id)}` };

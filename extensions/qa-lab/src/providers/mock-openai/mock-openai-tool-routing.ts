@@ -236,9 +236,7 @@ function findGeneratedCodeModeWaitTarget(
     if (isDeepStrictEqual(readPendingTarget(item), args)) {
       const target = findToolCallByCallId(input.slice(0, i), item.call_id);
       if (target && isGeneratedCodeModeExecCall(target)) {
-        // Only waits after this pending exec and through the answered call
-        // belong to this replay. A pending result can be polled repeatedly.
-        return { root: target, first: i + 1, last: input.lastIndexOf(toolCall), args };
+        return { root: target, last: input.lastIndexOf(toolCall), args };
       }
     }
   }
@@ -437,30 +435,42 @@ function readEchoedWaits(
   input: ResponsesInputItem[],
   chain: NonNullable<ReturnType<typeof findGeneratedCodeModeWaitTarget>>,
 ) {
-  // Another tool can be polled in the same turn. Only restore this target,
-  // but reject a pair when just one side names it. Otherwise a changed
-  // earlier poll could be silently skipped at restart.
+  // Other tools can be polled in this turn. A pending receipt and its call
+  // must agree on the target before either can link the next wait.
   const calls = new Map<string, ResponsesInputItem>();
   const waits: MockToolPlan[] = [];
-  let toolOutputCallId = readToolOutputCallId(input[chain.first - 1]);
-  for (let i = chain.first; i <= chain.last; i++) {
+  // Replayed calls and receipts cannot move the start past a contradictory poll.
+  const first = input.findIndex(
+    (item) => item.name === "exec" && item.call_id === chain.root.call_id,
+  );
+  let toolOutputCallId: string | undefined;
+  for (let i = first + 1; i <= chain.last; i++) {
     const item = input[i];
     if (!item) {
       continue;
     }
     if (isResponsesToolCallOutput(item)) {
       const id = readToolOutputCallId(item);
+      if (matchesMockCall(id, chain.root.call_id, chain.root.id)) {
+        toolOutputCallId = id;
+        continue;
+      }
       const call = calls.get(id.split("|", 1)[0]);
       if (!call) {
         continue;
       }
       const sameWait = isDeepStrictEqual(readWaitArguments(call), chain.args);
-      const sameResult = isDeepStrictEqual(readPendingTarget(item), chain.args);
-      if (sameWait !== sameResult || (sameWait && !matchesMockCall(id, call.call_id, call.id))) {
+      const target = readPendingTarget(item);
+      if (target && sameWait !== isDeepStrictEqual(target, chain.args)) {
         return null;
       }
       if (sameWait) {
-        toolOutputCallId = id;
+        if (!matchesMockCall(id, call.call_id, call.id)) {
+          return null;
+        }
+        // A completed wait cannot authorize the next poll. Independent polls
+        // share a pending receipt or receive it again before the next call.
+        toolOutputCallId = target ? id : undefined;
       }
       continue;
     }
@@ -469,6 +479,9 @@ function readEchoedWaits(
     }
     calls.set(item.call_id, item);
     if (isDeepStrictEqual(readWaitArguments(item), chain.args)) {
+      if (!toolOutputCallId) {
+        return null;
+      }
       waits.push({
         plannedToolCallId: item.call_id,
         plannedToolName: "wait",
