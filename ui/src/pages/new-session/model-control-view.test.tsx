@@ -1,6 +1,8 @@
 import { createSignal, flush, untrack } from "solid-js";
 import { expect, it, onTestFinished, vi } from "vitest";
+import { gatewayStartupUnavailableDetails } from "../../../../packages/gateway-protocol/src/startup-unavailable.ts";
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
+import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { ModelCatalogResult } from "../../api/types.ts";
 import { i18n, t } from "../../i18n/index.ts";
 import { mergeCatalog } from "../../i18n/lib/merge-catalog.ts";
@@ -341,27 +343,36 @@ it("releases the reserved effort slot only after empty model discovery finishes"
   }
 });
 
-it("keeps the reserved effort slot when a failed catalog recovers without effort", async () => {
+it("shows Model and Effort together once startup metadata is published", async () => {
   const state = contextWith([]);
-  state.request.mockRejectedValue(new Error("Fixture metadata unavailable"));
-  const agent = { id: "main", model: { primary: "example/plain" } };
+  state.request.mockRejectedValue(
+    new GatewayRequestError({
+      code: "UNAVAILABLE",
+      message: "gateway starting",
+      retryable: true,
+      details: gatewayStartupUnavailableDetails(),
+    }),
+  );
+  const agent = { id: "main", model: { primary: "openai/gpt-5.5" } };
   const control = new NewSessionModelControl(() => undefined);
   const options = { agent, agentId: "main", context: state.context, sending: false };
   control.load(state.context, "main", true, { agent });
   const view = mountSolid(() => <NewSessionModelControlView control={control} options={options} />);
-  const reserved = () => view.container.querySelector(".chat-controls__effort-picker--reserved");
+  const model = () => view.container.querySelector("[data-chat-model-select]");
+  const effort = () => view.container.querySelector(".chat-controls__effort-picker");
   try {
     await waitForSolid(() => {
-      expect(control.renderProps(options).modelCatalogState.status).toBe("error");
-      expect(reserved()).not.toBeNull();
+      expect(control.startupPending).toBe(true);
+      expect(model()).toBeNull();
+      expect(effort()).toBeNull();
     });
     state.request.mockResolvedValue({
-      models: [{ provider: "example", id: "plain", name: "Plain" }],
+      models: [{ provider: "openai", id: "gpt-5.5", name: "GPT 5.5", reasoning: true }],
     });
     state.emitCatalogChanged();
     await waitForSolid(() => {
-      expect(control.renderProps(options).modelCatalogState.status).toBe("ready");
-      expect(reserved()).not.toBeNull();
+      expect(model()).not.toBeNull();
+      expect(effort()).not.toBeNull();
     });
   } finally {
     view.unmount();

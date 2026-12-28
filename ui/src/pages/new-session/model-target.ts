@@ -44,6 +44,7 @@ export type NewSessionModelMetadata = ChatModelCatalogState & {
   catalog: ModelCatalogEntry[];
   accountSelection?: ChatAccountSelection;
   displayOnly?: boolean;
+  startupPending?: boolean;
 };
 
 export function createEmptyDraftModelMetadata(): NewSessionModelMetadata {
