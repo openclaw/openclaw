@@ -87,11 +87,17 @@ function buildConfiguredAgentOptions(
       isDefault: Boolean(defaultAgentId && id === defaultAgentId),
     });
   }
-  return distinguishNames(options, (option) => option.id);
+  return options;
 }
 
 function defaultAgentFilterLabel(configuredAgents: readonly WorkboardConfiguredAgentOption[]) {
   return configuredAgents.find((agent) => agent.isDefault)?.label ?? t("workboard.defaultAgent");
+}
+
+export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
+  return buildAssignableAgentPickerOptions({ agents: [...agents], defaultId: "" }, "").filter(
+    (option) => option.value,
+  );
 }
 
 export function buildAgentFilterOptions(
@@ -99,6 +105,12 @@ export function buildAgentFilterOptions(
   cards: readonly WorkboardCard[],
 ) {
   const configuredAgents = buildConfiguredAgentOptions(agentsList);
+  const labels = new Map(
+    buildAgentScopeOptions(agentsList?.agents ?? []).map(({ value, label }) => [value, label]),
+  );
+  for (const agent of configuredAgents) {
+    agent.label = labels.get(agent.id) ?? agent.label;
+  }
   const configuredIds = new Set(configuredAgents.map((agent) => agent.id));
   const cardAgentIds = [
     ...new Set(
@@ -189,33 +201,16 @@ export function buildAssignableAgentPickerOptions(
       icon: effectiveId ? undefined : ("bot" as const),
     };
   });
-  return distinguishNames(options, (option) => option.value, defaultAgentId);
-}
-
-export function buildAgentScopeOptions(agents: readonly WorkboardAgentRow[]) {
-  const options = agents.map((agent) => ({
-    value: agent.id,
-    label: agentDisplayName(agent, agent.id),
-    agent,
-  }));
-  return distinguishNames(options, (option) => option.value);
-}
-
-function distinguishNames<T extends { label: string }>(
-  options: T[],
-  getId: (option: T) => string,
-  defaultAgentId = "",
-) {
   const byName = Map.groupBy(options, (option) => option.label);
   const ambiguous = new Set<string>();
   for (const [name, choices] of byName) {
-    if (choices.filter(getId).length > 1) {
+    if (choices.filter((choice) => choice.value).length > 1) {
       ambiguous.add(name);
     }
   }
   for (const name of ambiguous) {
     for (const choice of byName.get(name) ?? []) {
-      const id = getId(choice) || defaultAgentId;
+      const id = choice.value || defaultAgentId;
       if (id && name !== id) {
         choice.label = `${name} (${id})`;
         if (byName.has(choice.label)) {
