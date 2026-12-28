@@ -997,13 +997,11 @@ it.each([
     throw new DOMException("no", reason);
   });
   const writeText = vi.fn(async () => undefined);
-  vi.stubGlobal(
-    "navigator",
-    Object.create(navigator, {
-      share: { value: share },
-      clipboard: { value: { writeText } },
-    }),
+  const originals = (["share", "clipboard"] as const).map(
+    (name) => [name, Object.getOwnPropertyDescriptor(navigator, name)] as const,
   );
+  Object.defineProperty(navigator, "share", { configurable: true, value: share });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   try {
     const { container } = setup();
     const shareButton = () => container.querySelector<HTMLElement>(".access-share");
@@ -1015,6 +1013,12 @@ it.each([
       expect(shareButton()!.getAttribute("aria-label")).toBe(copies ? "Copied" : "Share"),
     );
   } finally {
-    vi.unstubAllGlobals();
+    for (const [name, original] of originals) {
+      if (original) {
+        Object.defineProperty(navigator, name, original);
+      } else {
+        Reflect.deleteProperty(navigator, name);
+      }
+    }
   }
 });
