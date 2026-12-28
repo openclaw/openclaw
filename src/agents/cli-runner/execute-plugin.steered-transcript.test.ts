@@ -1,7 +1,25 @@
 import { expect, it, vi } from "vitest";
 import { bindMessageInjectionAdmission } from "../../auto-reply/reply/message-injection-authority.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
+import { createOperationalRunInstanceRef } from "../operational-run-instance.js";
 import { createSteeredCliMessageInjection } from "./execute-plugin.steered-transcript.js";
+import {
+  hasMixedImageRequesters,
+  recordCliSubmittedInput,
+  hasMixedCliInput,
+} from "./input-attribution.js";
+
+it("retires only definitively refused image contributors without restoring tool authority", () => {
+  const run = createOperationalRunInstanceRef("run");
+  const submit = () => recordCliSubmittedInput(run, "opener", undefined, true, undefined);
+  const first = submit();
+  const second = submit();
+  first?.();
+  expect(hasMixedImageRequesters(run)).toBe(true);
+  second?.();
+  expect(hasMixedImageRequesters(run)).toBe(false);
+  expect(hasMixedCliInput(run)).toBe(true);
+});
 
 it.each([true, false])("keeps private steering context on admission (hook=%s)", async (hook) => {
   const order: string[] = [];
@@ -31,7 +49,9 @@ it.each([true, false])("keeps private steering context on admission (hook=%s)", 
           }
         : undefined,
     },
-    onInputSubmitted: vi.fn(() => order.push("input-submitted")),
+    onInputSubmitted: vi.fn(() => {
+      order.push("input-submitted");
+    }),
   });
   const prepareCurrent = async () => {
     date = "Friday";

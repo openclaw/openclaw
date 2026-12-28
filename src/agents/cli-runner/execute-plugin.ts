@@ -382,7 +382,7 @@ export async function executePluginOwnedProcess(params: {
         signal,
         context: params.context,
         onInputSubmitted: (recorder) => {
-          recordCliSubmittedInput(
+          const retire = recordCliSubmittedInput(
             run.admittedRunContext.operationalRunInstance,
             imageOrigin
               ? resolveRequesterPrincipalKey({ requesterOrigin: imageOrigin })
@@ -392,6 +392,7 @@ export async function executePluginOwnedProcess(params: {
             imageOrigin ?? run.requesterOrigin,
           );
           params.mcpCapture?.onInputSubmitted?.(recorder);
+          return retire;
         },
       }),
     },

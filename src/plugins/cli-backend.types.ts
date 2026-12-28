@@ -171,6 +171,7 @@ export type CliBackendMessageInjection = {
     options?: Pick<CliBackendExecuteContext, "promptOrigin" | "promptContext"> & {
       images?: readonly CliBackendInputImage[];
       onInputWritten?: () => void;
+      onInputRejected?: () => void;
     },
   ): Promise<void | { cliSessionId: string; externalId: string }>;
 };

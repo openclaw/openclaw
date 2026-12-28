@@ -295,6 +295,8 @@ function canInjectInput(session: ClaudeCliSession, turn: ClaudeCliTurn): boolean
   return session.hasInputLifecycle && turn.promptSubmitted && activeTurn(session) === turn;
 }
 
+class RejectedClaudeInput extends Error {}
+
 async function injectInput(
   session: ClaudeCliSession,
   turn: ClaudeCliTurn,
@@ -333,7 +335,12 @@ async function injectInput(
     throw error;
   }
   options?.onInputWritten?.();
-  await started.promise;
+  await started.promise.catch((error: unknown) => {
+    if (error instanceof RejectedClaudeInput) {
+      options?.onInputRejected?.();
+    }
+    throw error;
+  });
   const { nativeSessionId: cliSessionId } = session;
   return cliSessionId ? { cliSessionId, externalId: uuid } : undefined;
 }
@@ -464,7 +471,9 @@ async function acceptMessage(session: ClaudeCliSession, message: Record<string, 
       if (message.state === "completed") {
         injected.started.resolve();
       } else {
-        injected.started.reject(new Error(`Claude CLI ${message.state} the injected input.`));
+        injected.started.reject(
+          new RejectedClaudeInput(`Claude CLI ${message.state} the injected input.`),
+        );
       }
       turn.injectedInputs.delete(injectedUuid);
       if (turn.promptInputUuid === injectedUuid) {

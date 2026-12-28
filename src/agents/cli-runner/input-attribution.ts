@@ -4,7 +4,7 @@ import type { OperationalRunInstanceRef } from "../operational-run-instance.js";
 import { type RequesterOrigin, resolveRequesterPrincipalKey } from "../requester-origin.js";
 
 const mixedInputs = new WeakSet<OperationalRunInstanceRef>();
-const mixedImageRequesters = new WeakSet<OperationalRunInstanceRef>();
+const mixedImageRequesters = new WeakMap<OperationalRunInstanceRef, Set<object>>();
 
 export function recordCliSubmittedInput(
   run: OperationalRunInstanceRef,
@@ -12,7 +12,8 @@ export function recordCliSubmittedInput(
   input: ReturnType<typeof getUserTurnTranscriptAdmissionOwner>,
   owner: boolean,
   origin: RequesterOrigin | undefined,
-): void {
+): (() => void) | undefined {
+  let retire: (() => void) | undefined;
   const incoming = input?.requesterOrigin();
   const sameRequester =
     opener && input && resolveRequesterPrincipalKey({ requesterOrigin: incoming }) === opener;
@@ -21,7 +22,11 @@ export function recordCliSubmittedInput(
     !matchesImageSender(origin, incoming) ||
     (input.inputProvenance && input.inputProvenance.kind !== "external_user")
   ) {
-    mixedImageRequesters.add(run);
+    const inputs = mixedImageRequesters.get(run) ?? new Set<object>();
+    const submission = {};
+    inputs.add(submission);
+    mixedImageRequesters.set(run, inputs);
+    retire = () => inputs.delete(submission);
   }
   if (
     owner &&
@@ -29,10 +34,11 @@ export function recordCliSubmittedInput(
   ) {
     mixedInputs.add(run);
   }
+  return retire;
 }
 
 export function hasMixedImageRequesters(run: OperationalRunInstanceRef): boolean {
-  return mixedImageRequesters.has(run);
+  return Boolean(mixedImageRequesters.get(run)?.size);
 }
 
 export function hasMixedCliInput(run: OperationalRunInstanceRef | undefined): boolean {

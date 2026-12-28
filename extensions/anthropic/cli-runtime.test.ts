@@ -906,12 +906,16 @@ describe("Claude native stdio boundary", () => {
     "settles %s input and releases held results",
     async (state) => {
       const { running, injection } = await startInjection(`steer-${state}`);
-      const receipt = injection.queueMessage("terminal input", async (submit) => submit());
+      const onInputRejected = vi.fn();
+      const receipt = injection.queueMessage("terminal input", async (submit) => submit(), {
+        onInputRejected,
+      });
       if (state === "completed") {
         await expect(receipt).resolves.toBeUndefined();
       } else {
         await expect(receipt).rejects.toThrow(`Claude CLI ${state} the injected input.`);
       }
+      expect(onInputRejected).toHaveBeenCalledTimes(state === "completed" ? 0 : 1);
       expectFinalResults(await running, 1);
     },
   );
