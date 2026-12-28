@@ -20,8 +20,9 @@ import {
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
-import { startCodexModelListing } from "./models.js";
+import { listCodexThreadModels, startCodexModelListing } from "./models.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
+import type { CodexAppServerScopedRequest } from "./request.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
@@ -611,6 +612,7 @@ it.each([
   "resume-catalog-expired",
   "resume-catalog-cached-audio",
   "ultrafast-text",
+  "late-text",
   "ultrafast-audio",
   "ultrafast-text-only",
   "ultrafast-invalidated",
@@ -753,7 +755,10 @@ it.each([
           return turnStartResult("turn-1");
         }
       }
-      if ((catalog || selectedRead || ultrafast || resumeCatalog) && method === "model/list") {
+      if (
+        (catalog || selectedRead || ultrafast || resumeCatalog || scenario === "late-text") &&
+        method === "model/list"
+      ) {
         const row = (audio: boolean) => ({
           ...createModelFixture(params.modelId, audio ? ["text", "audio"] : ["text"]),
           ...(ultrafast
@@ -761,11 +766,14 @@ it.each([
             : {}),
           availableAccessPrograms: { cyber: ["standard", "daybreakBlue"] },
         });
+        const supportsAudio = scenario.endsWith("-audio") || ownedSwitch;
+        const switched =
+          reads === 0 && (scenario === "ultrafast-text" || scenario === "ultrafast-audio");
         return {
           data:
             scenario === "catalog-duplicate"
               ? [row(true), row(false)]
-              : [row(scenario.endsWith("-audio") || ownedSwitch)],
+              : [row(switched ? !supportsAudio : supportsAudio)],
           nextCursor: null,
         };
       }
@@ -850,6 +858,21 @@ it.each([
           params: { authMode: "chatgpt", planType: "plus" },
         });
       }
+    };
+  }
+  if (scenario === "late-text") {
+    const createRecorder = await loadUserTurnTranscriptRecorderFactoryForTest();
+    const message = { role: "user" as const, content: params.prompt, timestamp: 1 };
+    params.userTurnTranscriptRecorder = {
+      ...createRecorder({ target: () => undefined, message }),
+      async captureModelPromptProjection() {
+        await listCodexThreadModels(
+          harness.client,
+          <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
+            harness.client.request<T>(method, requestParams),
+        );
+        return message;
+      },
     };
   }
   const run = runCodexAppServerAttempt(params, {
@@ -938,7 +961,8 @@ it.each([
     expect(requestsFor(harness, "thread/resume")).toHaveLength(1);
   }
   if (ultrafast || resumeCatalog) {
-    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    const stale = scenario.endsWith("-invalidated") || scenario === "resume-catalog-expired";
+    expect(requestsFor(harness, "model/list")).toHaveLength(textOnly || stale ? 1 : 2);
     expect(reads).toBe(textOnly ? 0 : 1);
     if (ultrafast && scenario !== "ultrafast-text") {
       expect(turns).toMatchObject([{ params: { serviceTier: "ultrafast" } }]);
@@ -956,9 +980,10 @@ it.each([
   } else if (
     (catalog && scenario !== "catalog-audio") ||
     scenario === "ultrafast-text" ||
+    scenario === "late-text" ||
     resumeCatalog
   ) {
-    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(requestsFor(harness, "model/list")).toHaveLength(catalog ? 1 : 2);
     expect(turns).toHaveLength(0);
     await expect(run).rejects.toThrow("audio input");
   } else if (localRead) {
@@ -1093,7 +1118,7 @@ describe("pre-dispatch recording refusals", () => {
     expect(await readCodexAppServerBinding(fresh.sessionFile)).toBeUndefined();
     const refusal: unknown = await send(fresh, "fresh").catch((error: unknown) => error);
     expect(requestsFor(harness, "thread/start")).toHaveLength(1);
-    expect(requestsFor(harness, "model/list")).toHaveLength(1);
+    expect(requestsFor(harness, "model/list")).toHaveLength(2);
     expect(requestsFor(harness, "turn/start")).toHaveLength(0);
     expect(refusal).toMatchObject({ userMessage: unsupported });
   });
@@ -1138,7 +1163,7 @@ describe("pre-dispatch recording refusals", () => {
       const error: unknown = await send("recording").catch((caught: unknown) => caught);
       expect(harness.requests.filter(({ method }) => method === "turn/start")).toHaveLength(0);
       expect(harness.requests.filter(({ method }) => method === "model/list")).toHaveLength(
-        retry ? 1 : 0,
+        retry ? 2 : 0,
       );
       expect(error).toBeInstanceOf(AgentHarnessPreflightError);
       expect(error).toMatchObject({ userMessage: message, scope: undefined });

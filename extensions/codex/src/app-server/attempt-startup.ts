@@ -38,7 +38,6 @@ import {
   resolveCodexSandboxEnvironmentSelection,
   shouldRequireCodexSandboxExecServerEnvironment,
 } from "./dynamic-tool-build.js";
-import { startCodexThreadModelScope } from "./models.js";
 import {
   buildCodexAppServerRuntimeFingerprint,
   buildCodexPluginAppCacheKey,
@@ -159,7 +158,6 @@ export async function startCodexAttemptThread(params: {
     stageStartedAt = performance.now();
   };
   const startupAbandonController = new AbortController();
-  startCodexThreadModelScope(startupAbandonController.signal, params.signal);
   let startupAbandonedBeforeThreadWrite = false;
   const abandonStartupAcquire = () => startupAbandonController.abort();
   params.signal.addEventListener("abort", abandonStartupAcquire, { once: true });

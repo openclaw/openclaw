@@ -392,7 +392,6 @@ export async function prepareCodexAttemptTurnRequest(
         client: turnClient,
         model: selectedModel,
         account: key,
-        signal: runAbortController.signal,
         published: currentCatalog(key)?.audioInputs,
         request: <T>({ method, requestParams }: Parameters<CodexAppServerScopedRequest>[0]) =>
           turnClient.request<T>(method, requestParams, {
@@ -401,9 +400,6 @@ export async function prepareCodexAttemptTurnRequest(
             timeoutMs: params.timeoutMs,
           }),
       });
-    const recordingModel = verifyRecording
-      ? await resolveRecordingModel(accountKey)
-      : selectedModel;
     assertTurnCurrent();
     if (cyberAccessProgram === undefined) {
       delete turnStartParams.cyberAccessProgram;
@@ -565,6 +561,10 @@ export async function prepareCodexAttemptTurnRequest(
           builtPrompt.slice(promptInputRange.end);
         await recorder.captureModelPromptProjection(text, assertTurnCurrent);
       }
+      const recordingModel = verifyRecording
+        ? await resolveRecordingModel(accountKey)
+        : selectedModel;
+      assertTurnCurrent();
       const checkDestination = (selection: typeof recordingModel, key: string) => {
         if (params.recordingAccount) {
           assertCodexRecordingLogin(turnClient, params.recordingAccount);

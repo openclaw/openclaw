@@ -1,4 +1,5 @@
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
+import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
 import type { AuthProfileStore } from "openclaw/plugin-sdk/provider-auth";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createCodexAppServerModelCatalog } from "./model-catalog.js";
@@ -63,6 +64,7 @@ const catalogParams = {
   workspaceDir: "/tmp/workspace",
 };
 
+const catalogAccount = Symbol.for("openclaw.internal.native-catalog-account.v1");
 const catalogProfile = Symbol.for("openclaw.internal.native-catalog-profile.v1");
 
 function mockDiscovery(
@@ -325,7 +327,7 @@ describe("Codex app-server model catalog", () => {
     expect(probeCodexNativeAuth).not.toHaveBeenCalled();
   });
 
-  it("scopes a shared catalog to a unique observed workspace, not the requested login", async () => {
+  it("uses the observed account even when workspace profiles are absent or duplicated", async () => {
     profiles.store = {
       version: 1,
       profiles: {
@@ -338,22 +340,19 @@ describe("Codex app-server model catalog", () => {
     const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
     const pluginConfig = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
     listModelsMock.mockResolvedValue(opaqueCatalog());
-    for (const [accountId, expected] of [
-      ["work", "openai:work"],
-      ["personal", "openai:personal"],
-      [undefined, undefined],
-      ["unknown", undefined],
-      ["shared", undefined],
-      ["work", "openai:work"],
-    ] as const) {
+    for (const accountId of ["work", "personal", undefined, "unknown", "shared", "work"]) {
       mockDiscovery(() => ({
         requiresOpenaiAuth: true,
+        userId: "observed",
         account: { type: "chatgpt", email: "shared@example.test", planType: "plus" },
         workspaceRouting: accountId ? { chatgptAccountId: accountId } : null,
       }));
       const [row] = await loadCodexAppServerModelCatalog(params, pluginConfig);
       expect(row?.input).toEqual(["text"]);
-      expect(Reflect.get(row!, catalogProfile)).toBe(expected);
+      expect(Reflect.get(row!, catalogAccount)).toBe(
+        accountId ? sha256Hex(JSON.stringify(["observed", accountId])) : null,
+      );
+      expect(Reflect.get(row!, catalogProfile)).toBeUndefined();
     }
   });
 
@@ -369,13 +368,13 @@ describe("Codex app-server model catalog", () => {
     const params = { ...catalogParams, config: { auth: { order: { openai: ["openai:work"] } } } };
     const config = { appServer: { transport: "websocket", url: "ws://127.0.0.1:12345" } };
     listModelsMock.mockResolvedValue(opaqueCatalog());
-    for (const [workspace, userId, expected] of [
-      ["shared", "alice", "openai:one"],
-      ["shared", "bob", "openai:two"],
-      ["work", "bob", undefined],
-      ["shared", null, undefined],
-      ["work", null, undefined],
-      ["work", "alice", "openai:work"],
+    for (const [workspace, userId] of [
+      ["shared", "alice"],
+      ["shared", "bob"],
+      ["work", "bob"],
+      ["shared", null],
+      ["work", null],
+      ["work", "alice"],
     ] as const) {
       mockDiscovery(() => ({
         requiresOpenaiAuth: true,
@@ -385,7 +384,9 @@ describe("Codex app-server model catalog", () => {
       }));
       const [row] = await loadCodexAppServerModelCatalog(params, config);
       expect(row?.input).toEqual(["text"]);
-      expect.soft(Reflect.get(row!, catalogProfile), `${workspace}/${userId}`).toBe(expected);
+      expect
+        .soft(Reflect.get(row!, catalogAccount), `${workspace}/${userId}`)
+        .toBe(userId ? sha256Hex(JSON.stringify([userId, workspace])) : null);
     }
   });
 
@@ -436,7 +437,7 @@ describe("Codex app-server model catalog", () => {
       const check = async (params: typeof catalogParams, expectedPin: boolean) => {
         const [row] = await loadCodexAppServerModelCatalog(params, plugin);
         expect(row?.input).toEqual(["text"]);
-        expect(Reflect.get(row!, catalogProfile)).toBe(expectedPin ? undefined : "openai:work");
+        expect(Reflect.get(row!, catalogAccount)).toBe(expectedPin ? undefined : null);
         expect(row?.compat?.supportedServiceTiers).toEqual(expectedPin ? [] : undefined);
       };
       await check(catalogParams, pinned);

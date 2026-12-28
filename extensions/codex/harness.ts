@@ -183,7 +183,6 @@ export function createCodexAppServerAgentHarness(
     resolvePluginConfigObject(config, "codex") ??
     options.resolvePluginConfig?.() ??
     options.pluginConfig;
-  const recordingAccount = Symbol.for("openclaw.internal.recording-account.v1");
   const recordingAccountFor = (config?: OpenClawConfig): "chatgpt" | undefined => {
     const { appServer } = readWorkerPluginConfig(resolveAttemptPluginConfig(config));
     return appServer?.homeScope !== "user" &&
@@ -202,9 +201,6 @@ export function createCodexAppServerAgentHarness(
     unobservedModelProvider: normalizedHarnessRuntimeId === "codex" ? "openai" : undefined,
     acceptsNativeCommand: options.providerIds === undefined,
     availability,
-    get [recordingAccount]() {
-      return recordingAccountFor();
-    },
     resolveRecordingAccount: recordingAccountFor,
   };
   const sessionCatalogControlFactory = options.sessionCatalogControlFactory;

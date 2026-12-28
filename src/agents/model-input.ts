@@ -19,6 +19,7 @@ import type { readUnsentRecording } from "../sessions/user-turn-transcript-admis
 import { isDefaultAgentRuntimeId, OPENCLAW_AGENT_RUNTIME_ID } from "./agent-runtime-id.js";
 import {
   resolveRecordingAccountIdentity,
+  sameRecordingApiKey,
   satisfiesRecordingAccount,
 } from "./auth-profiles/published-credential.js";
 import type { AuthProfileCredential } from "./auth-profiles/types.js";
@@ -211,8 +212,15 @@ export function nativeRuntimeRejectsAudio(
   }
   const account = variant[nativeCatalogAccount];
   if (account === undefined) {
-    return (
-      variant[nativeCatalogProfile] === undefined || variant[nativeCatalogProfile] === profileId
+    const discovered = variant[nativeCatalogProfile];
+    if (discovered === undefined || discovered === profileId) {
+      return true;
+    }
+    const profiles = auth?.authStore?.profiles;
+    return sameRecordingApiKey(
+      profiles?.[discovered],
+      profileId ? profiles?.[profileId] : undefined,
+      auth?.cfg?.secrets?.defaults,
     );
   }
   if (account && profileId && auth?.authStore?.profiles[profileId]?.type === "api_key") {

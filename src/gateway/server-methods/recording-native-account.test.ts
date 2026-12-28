@@ -1,6 +1,9 @@
 import { sha256Hex } from "@openclaw/normalization-core/node-crypto";
 import { expect, it, vi } from "vitest";
-import { resolveAttemptProviderInput } from "../../agents/model-input.js";
+import {
+  nativeRuntimeRejectsAudio,
+  resolveAttemptProviderInput,
+} from "../../agents/model-input.js";
 import { nativeModelCatalogEntry } from "../../agents/native-owned-model.js";
 import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
 import {
@@ -134,3 +137,25 @@ it.each([
     }
   },
 );
+
+it("applies an owned key's recording restriction to its alias, not a different key", () => {
+  const profile = (key: string) => ({ type: "api_key" as const, provider: "openai", key });
+  const authStore = modelAuthStore({
+    [work]: profile("one"),
+    [backup]: profile("one"),
+    "openai:other": profile("two"),
+  });
+  const row = {
+    ...model,
+    api: "openai-responses" as const,
+    baseUrl: "https://api.openai.com/v1",
+    nativeRuntime: "codex",
+    input: ["text" as const],
+    [Symbol.for("openclaw.internal.native-catalog-profile.v1")]: work,
+  };
+  expect(
+    [work, backup, "openai:other"].map((id) =>
+      nativeRuntimeRejectsAudio(row, row, id, { authStore }),
+    ),
+  ).toEqual([true, true, false]);
+});

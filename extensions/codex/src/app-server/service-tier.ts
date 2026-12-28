@@ -30,24 +30,20 @@ export async function resolveCodexUltrafastServiceTier(params: {
   params.assertCurrent();
   const deadline = performance.now() + params.timeoutMs;
   try {
-    const catalog = await listCodexThreadModels(
-      params.client,
-      (request) => {
-        const timeoutMs = deadline - performance.now();
-        if (timeoutMs <= 0) {
-          throw new Error("Codex Ultrafast catalog deadline exceeded");
-        }
-        return requestCodexAppServerClientJson({
-          ...request,
-          client: params.client,
-          signal: params.signal,
-          assertCurrent: params.assertCurrent,
-          timeoutMs,
-          config: params.config,
-        });
-      },
-      params.signal,
-    );
+    const catalog = await listCodexThreadModels(params.client, (request) => {
+      const timeoutMs = deadline - performance.now();
+      if (timeoutMs <= 0) {
+        throw new Error("Codex Ultrafast catalog deadline exceeded");
+      }
+      return requestCodexAppServerClientJson({
+        ...request,
+        client: params.client,
+        signal: params.signal,
+        assertCurrent: params.assertCurrent,
+        timeoutMs,
+        config: params.config,
+      });
+    });
     params.signal.throwIfAborted();
     params.assertCurrent();
     const model = catalog.models.find((entry) => entry.model === params.model);

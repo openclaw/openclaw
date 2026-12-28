@@ -1,12 +1,7 @@
 import type { AgentHarnessModelCatalogParams } from "openclaw/plugin-sdk/agent-harness-runtime";
 import type { ModelCatalogEntry } from "openclaw/plugin-sdk/agent-runtime";
 import { sha256Hex } from "openclaw/plugin-sdk/node-crypto-runtime";
-import {
-  resolveOpenAICodexAuthIdentity,
-  type AuthProfileStore,
-} from "openclaw/plugin-sdk/provider-auth";
 import type { ProviderCatalogOutcome } from "openclaw/plugin-sdk/provider-catalog-shared";
-import { resolveCodexChatgptUserId } from "openclaw/plugin-sdk/provider-oauth-runtime";
 import { rememberCodexAccessProgramCatalog } from "./access-program.js";
 import {
   resolveCodexAppServerAuthProfileId,
@@ -47,33 +42,6 @@ const INPUT_TYPES: ReadonlySet<string> = new Set(["text", "image", "audio", "vid
 
 function isModelInputType(value: string): value is ModelInputType {
   return INPUT_TYPES.has(value);
-}
-
-function resolveSharedCatalogProfileId(
-  store: AuthProfileStore | undefined,
-  accountId: string | undefined,
-  userId: string | undefined,
-): string | undefined {
-  if (!store || !accountId) {
-    return undefined;
-  }
-  let match: string | undefined;
-  for (const [profileId, credential] of Object.entries(store.profiles)) {
-    if (credential.provider !== "openai" || credential.type === "api_key") {
-      continue;
-    }
-    const identity = resolveOpenAICodexAuthIdentity(
-      credential.type === "oauth" ? credential : { access: credential.token ?? "" },
-    );
-    const access = credential.type === "oauth" ? credential.access : (credential.token ?? "");
-    if (identity.accountId === accountId && resolveCodexChatgptUserId(access) === userId) {
-      if (match) {
-        return undefined;
-      }
-      match = profileId;
-    }
-  }
-  return match;
 }
 
 type CatalogScope = "account" | "pinned" | "unknown";
@@ -351,19 +319,12 @@ export function createCodexAppServerModelCatalog(runtime: string) {
               (native?.mode === "oauth" || native?.mode === "token")
             ? native.mode
             : undefined;
-      const catalogProfile = ownsLocalProcess
-        ? authProfileId
-        : resolveSharedCatalogProfileId(
-            authProfileStore,
-            result.chatgptAccountId,
-            result.chatgptUserId,
-          );
       return {
         entries: codexAppServerModelsToCatalogEntries(
           models,
           runtime,
           result.scope,
-          catalogProfile,
+          ownsLocalProcess ? authProfileId : undefined,
           result.chatgptUserId && result.chatgptAccountId
             ? sha256Hex(JSON.stringify([result.chatgptUserId, result.chatgptAccountId]))
             : result.accountType === "apiKey"

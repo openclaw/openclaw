@@ -83,6 +83,26 @@ export function resolvePublishedProfileCredential(
   };
 }
 
+export function sameRecordingApiKey(
+  first: AuthProfileCredential | undefined,
+  second: AuthProfileCredential | undefined,
+  defaults: SecretDefaults,
+) {
+  if (
+    first?.type !== "api_key" ||
+    second?.type !== "api_key" ||
+    normalizeProviderIdForAuth(first.provider) !== normalizeProviderIdForAuth(second.provider)
+  ) {
+    return false;
+  }
+  const left = authProfileSecretRefKey(first, defaults);
+  const right = authProfileSecretRefKey(second, defaults);
+  if (left || right) {
+    return left === right;
+  }
+  return Boolean(first.key?.trim() && first.key.trim() === second.key?.trim());
+}
+
 export function resolveRecordingAccountIdentity(params: {
   profile: AuthProfileCredential;
   profileId: string;

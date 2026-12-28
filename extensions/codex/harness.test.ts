@@ -182,9 +182,9 @@ describe("Codex agent harness supports()", () => {
     { appServer: { transport: "unix", homeScope: "user" }, supported: true },
   ])("checks recording ownership for $appServer", ({ appServer, supported }) => {
     const runtime = makeHarness({ pluginConfig: { appServer } });
-    expect(runtime.routeSupport).toMatchObject({
-      [Symbol.for("openclaw.internal.recording-account.v1")]: supported ? undefined : "chatgpt",
-    });
+    expect(runtime.routeSupport?.resolveRecordingAccount?.()).toBe(
+      supported ? undefined : "chatgpt",
+    );
   });
 
   it("uses the effective configuration to report the recording account requirement", () => {
