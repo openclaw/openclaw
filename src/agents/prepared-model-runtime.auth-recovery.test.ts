@@ -8,6 +8,7 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { deferGatewayRestartUntilIdle } from "../infra/restart.js";
 import {
   bindPluginMetadataSnapshotCache,
   createPluginCache,
@@ -37,6 +38,11 @@ import {
 import { withPluginRuntimeGenerationScope } from "../plugins/runtime/generation-scope.js";
 import { getPluginRuntimeGenerationRegistry } from "../plugins/runtime/generation-state.js";
 import { createPluginRecord } from "../plugins/status.test-helpers.js";
+import {
+  beginGatewayRestartSignalAdmission,
+  markGatewayRestartDraining,
+  resetGatewayWorkAdmission,
+} from "../process/gateway-work-admission.js";
 import { AsyncWorkScope, isAsyncWorkScopeActiveHere } from "../shared/async-work-scope.js";
 import { forceFullGc } from "../test-utils/retention.js";
 import { prepareSharedAuthStoreOwnershipForNative } from "./auth-profiles/path-resolve.native.js";
@@ -720,10 +726,95 @@ describe("auth publication generation recovery", () => {
       }
       expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(3);
       mocks.resolveAmbientCredentials.mockImplementation(() => ({}));
-      await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
-      expect((await prepare(input)).isCurrent()).toBe(true);
+      const restart = deferGatewayRestartUntilIdle({ getPendingCount: () => 1 });
+      try {
+        await expect(loadDispatch()).resolves.toMatchObject({ agentId: "default" });
+        expect((await prepare(input)).isCurrent()).toBe(true);
+      } finally {
+        restart.cancel();
+      }
     },
   );
+
+  async function failAuthPublication() {
+    const { input } = await publishOwner();
+    mocks.loadAgentRuntimePluginRegistryHandle.mockImplementation(
+      (params) => params.reusableRegistry ?? createEmptyPluginRegistry(),
+    );
+    const failure = new Error("credentials temporarily unavailable");
+    mocks.resolveAmbientCredentials.mockImplementation(() => {
+      throw failure;
+    });
+    mocks.mutationListener?.({ agentDir: input.agentDir, affectsInheritedStores: false });
+    await expect(loadDispatch()).rejects.toBe(failure);
+    mocks.resolveAmbientCredentials.mockClear();
+  }
+
+  it("shares a bounded retry while a restart waits for work, but not during preparation or drain", async ({
+    signal,
+  }) => {
+    await failAuthPublication();
+    let now = 10_000;
+    using _ = vi.spyOn(Date, "now").mockImplementation(() => now);
+    const waiting = deferGatewayRestartUntilIdle({ getPendingCount: () => 1 });
+    const preparation = createEnteredGate();
+    const preparing = deferGatewayRestartUntilIdle({
+      getPendingCount: () => 0,
+      prepareEmission: preparation.wait,
+    });
+    try {
+      await withinTest(preparation.entered, signal);
+      await expect(loadDispatch()).rejects.toMatchObject({ reason: "backoff" });
+      preparing.cancel();
+      preparation.release();
+      try {
+        expect(beginGatewayRestartSignalAdmission()).not.toBeNull();
+        await expect(loadDispatch()).rejects.toMatchObject({ reason: "backoff" });
+        markGatewayRestartDraining();
+        await expect(loadDispatch()).rejects.toMatchObject({ reason: "backoff" });
+      } finally {
+        resetGatewayWorkAdmission();
+      }
+      expect(mocks.resolveAmbientCredentials).not.toHaveBeenCalled();
+      await expect(loadDispatch()).rejects.toMatchObject({
+        reason: "attempt-failed",
+        nextEligibleAt: 15_000,
+        cause: { message: "credentials temporarily unavailable" },
+      });
+      now = 14_999;
+      await expect(loadDispatch()).rejects.toMatchObject({
+        reason: "backoff",
+        nextEligibleAt: 15_000,
+      });
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledOnce();
+      now = 15_000;
+      mocks.resolveAmbientCredentials.mockReturnValue({});
+      const replies = await Promise.all([loadDispatch(), loadDispatch()]);
+      expect(replies.map((reply) => reply?.agentId)).toEqual(["default", "default"]);
+      expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(2);
+    } finally {
+      preparing.cancel();
+      preparation.release();
+      waiting.cancel();
+    }
+  });
+
+  it("does not publish a queued recovery after the Gateway starts draining", async () => {
+    await failAuthPublication();
+    mocks.resolveAmbientCredentials.mockReturnValue({});
+    const unregister = registerPreparedModelRuntimePublicationListener((event) => {
+      if (event.phase === "invalidated") {
+        markGatewayRestartDraining();
+      }
+    });
+    try {
+      await expect(loadDispatch()).rejects.toThrow("not published");
+      expect(mocks.resolveAmbientCredentials).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      resetGatewayWorkAdmission();
+    }
+  });
 
   it.for(["default", "worker"] as const)(
     "recovers a %s owner stranded by an exhausted auth refresh at run admission",

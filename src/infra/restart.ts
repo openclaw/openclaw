@@ -158,7 +158,7 @@ function armPendingRestartTimer(requestedDueAt: number, nowMs: number): void {
 }
 
 function clearActiveDeferralPolls(): void {
-  for (const poll of pendingGatewayRestart.deferralPolls) {
+  for (const poll of pendingGatewayRestart.deferralPolls.keys()) {
     clearInterval(poll);
   }
   pendingGatewayRestart.deferralPolls.clear();
@@ -643,11 +643,14 @@ export function deferGatewayRestartUntilIdle(
   let nextStillPendingAt = startedAt + DEFAULT_DEFERRAL_STILL_PENDING_WARN_MS;
   let timeoutNotified = false;
   let lastKnownPending: number | undefined;
+  let waitingForWork = false;
   const readPendingCount = (): number | undefined => {
     try {
       lastKnownPending = opts.getPendingCount();
+      waitingForWork = lastKnownPending > 0;
       return lastKnownPending;
     } catch (err) {
+      waitingForWork = false;
       opts.hooks?.onCheckError?.(err);
       return undefined;
     }
@@ -787,7 +790,10 @@ export function deferGatewayRestartUntilIdle(
   };
   const pending = readPendingCount();
   poll = setInterval(inspectPending, DEFAULT_DEFERRAL_POLL_MS);
-  pendingGatewayRestart.deferralPolls.add(poll);
+  pendingGatewayRestart.deferralPolls.set(
+    poll,
+    () => waitingForWork && !preparation && !activeAttempt && !waitingForUpdate(),
+  );
   if (pending !== undefined && pending <= 0 && !waitingForUpdate()) {
     attemptEmission(false);
   }

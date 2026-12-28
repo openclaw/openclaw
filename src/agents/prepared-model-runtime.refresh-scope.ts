@@ -4,6 +4,10 @@ import { formatErrorMessage } from "../infra/errors.js";
 import { getResourceProfile } from "../infra/gateway-resource-profile.js";
 import { hasPendingGatewayRestart } from "../infra/restart-pending.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
+import {
+  getGatewayRestartDrainSignal,
+  isGatewayRestartDraining,
+} from "../process/gateway-work-admission.js";
 import { runInDetachedAsyncContext } from "../shared/detached-async-context.js";
 import { withAgentRosterFactsBatch } from "./agent-scope-config.js";
 import { PreparedModelRuntimeRecoveryError } from "./prepared-model-runtime-admission-errors.js";
@@ -347,9 +351,10 @@ export function createPreparedModelRuntimeRecovery(host: {
       return;
     }
     const now = Date.now();
-    const retryAfter = hasPendingGatewayRestart()
-      ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS
-      : recovery.retryAfter;
+    const retryAfter =
+      isGatewayRestartDraining() || hasPendingGatewayRestart({ includeWorkDeferrals: false })
+        ? now + CATALOG_RECOVERY_DEMAND_COOLDOWN_MS
+        : recovery.retryAfter;
     if (now < retryAfter) {
       throw new PreparedModelRuntimeRecoveryError(agentId, "backoff", retryAfter, {
         cause: recovery.error,
@@ -362,6 +367,7 @@ export function createPreparedModelRuntimeRecovery(host: {
     const affected = [...host.owners.values()].filter(
       (candidate) => candidate.catalogRecovery === recovery,
     );
+    const drainSignal = getGatewayRestartDrainSignal();
     const publication = host
       .publish(owner.input.config, {
         catalogMode: owner.catalogMode,
@@ -369,7 +375,9 @@ export function createPreparedModelRuntimeRecovery(host: {
         agentIds: new Set(affected.flatMap((candidate) => candidate.input.agentId ?? [])),
         pluginMetadataSnapshot: owner.snapshot?.metadataSnapshot,
         isPublicationCurrent: () =>
-          host.canRecover() && host.owners.get(ownerKey(owner.input)) === owner,
+          !drainSignal.aborted &&
+          host.canRecover() &&
+          host.owners.get(ownerKey(owner.input)) === owner,
       })
       .catch((error: unknown) => {
         if (
