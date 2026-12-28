@@ -200,7 +200,7 @@ export async function resolveTailnetHostWithRunner(
   }
   for (const candidate of TAILSCALE_STATUS_COMMAND_CANDIDATES) {
     try {
-      const result = await runCommandWithTimeout([candidate, "status", "--json", "--peers=false"], {
+      const result = await runCommandWithTimeout([candidate, "status", "--json"], {
         timeoutMs: 5000,
       });
       if (result.code !== 0) {
