@@ -202,7 +202,7 @@ function wrapMiMoStream({
           applySwitch(payload, true);
         }
       },
-      { preserveCopiedClear: true, normalizeReplay },
+      { preserveCopiedClear: true, onCopiedClear: normalizeReplay },
     );
   };
 }

@@ -429,8 +429,6 @@ export function createQwenThinkingWrapper(
       undefined,
       extraParams,
     );
-    // A hook can remove the root clear. Keep responsibility for an Off switch we
-    // supplied without changing how deliberate edits to an authored switch work.
     let defaultedOff = false;
     return streamWithPayloadPatch(
       underlying,
@@ -466,13 +464,16 @@ export function createQwenThinkingWrapper(
       },
       {
         preserveCopiedClear: true,
+        onCopiedClear(payload) {
+          delete payload.reasoningEffort;
+          retainOpenAICompatibleReasoningOptions(payload);
+        },
         onConfiguredClear(payload) {
           if (selection.format !== "qwen-chat-template") {
             return;
           }
           const template = asPayloadRecord(payload.chat_template_kwargs);
           if (template && template.enable_thinking === undefined) {
-            // A hook can still enable thinking. Only drop effort once the switch is final.
             setQwenChatTemplateThinking(payload, selection.enabled);
             defaultedOff = !selection.enabled;
           }

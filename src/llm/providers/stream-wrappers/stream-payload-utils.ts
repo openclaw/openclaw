@@ -30,7 +30,7 @@ export const observePayloadCopies = Symbol("observePayloadCopies");
 type CopyPolicy = {
   preserveCopiedClear?: boolean;
   onConfiguredClear?: (payload: Record<string, unknown>) => void;
-  normalizeReplay?: (payload: Record<string, unknown>) => void;
+  onCopiedClear?: (payload: Record<string, unknown>) => void;
   [observePayloadCopies]?: {
     body: Record<string, unknown>;
     track: () => {
@@ -88,7 +88,7 @@ export function streamWithPayloadPatch(
               edited &&
               incoming?.copies?.get(edited) === replacement
             ) {
-              copyPolicy.normalizeReplay?.(replacement);
+              copyPolicy.onCopiedClear?.(replacement);
               reconcileEdit?.(replacement, () => patchPayload(replacement));
             } else {
               patchPayload(replacement);

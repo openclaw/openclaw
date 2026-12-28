@@ -323,6 +323,50 @@ const highAsOff = { reasoningEffortMap: { high: "none" } };
 const clearTemplateEffort = { ...binaryTemplate, ...highAsOff };
 const minimumTemplate = { ...highAsOff, ...lowOnly, thinkingFormat: "qwen-chat-template" as const };
 
+function captureQwenTemplate(level: "off" | "high", body: Record<string, unknown>) {
+  const model = makeProviderModelFixture<"openai-completions">({
+    id: "qwen4-max",
+    provider: "qwen",
+    api: "openai-completions",
+    reasoning: true,
+    baseUrl: "https://example.invalid/v1",
+    compat: binaryTemplate,
+  });
+  const extraParams = { extra_body: structuredClone(body) };
+  const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
+    provider: model.provider,
+    modelId: model.id,
+    model,
+    thinkingLevel: level,
+    extraParams,
+    streamFn: createOpenAICompletionsTransportStreamFn(),
+  });
+  assert(wrapped);
+  const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
+  const completion = captureCompletion(model, level);
+  return { completion, stream, extraParams };
+}
+
+it.each([
+  [{ reasoning: { effort: "high" } }, {}],
+  [{ reasoningEffort: "high" }, {}],
+  [
+    { reasoning: { effort: "high", exclude: true }, reasoningEffort: "high" },
+    { reasoning: { exclude: true } },
+  ],
+  [{ reasoning: { exclude: true } }, { reasoning: { exclude: true } }],
+] as const)("cleans alternate Qwen generation fields on copies of %j", async (fields, retained) => {
+  const body = { ...clearEffort, ...fields };
+  const { completion, stream, extraParams } = captureQwenTemplate("high", body);
+  const direct = await completion.send(stream);
+  expect(direct).toMatchObject({ ...body, ...templateOn });
+  const clean = captureQwenTemplate("high", { ...clearEffort, ...retained });
+  const expected = await clean.completion.send(clean.stream);
+  expect(expected).toMatchObject({ ...templateOn, ...clearEffort, ...retained });
+  await completion.checkCopiedClear(stream, expected);
+  expect(extraParams.extra_body).toEqual(body);
+});
+
 it.each([
   ["off", clearEffort, false],
   ["high", clearEffort, true],
@@ -335,26 +379,7 @@ it.each([
 ] as const)(
   "keeps an in-place Qwen switch deletion at %s with %j",
   async (level, body, expected) => {
-    const model = makeProviderModelFixture<"openai-completions">({
-      id: "qwen4-max",
-      provider: "qwen",
-      api: "openai-completions",
-      reasoning: true,
-      baseUrl: "https://example.invalid/v1",
-      compat: binaryTemplate,
-    });
-    const extraParams = { extra_body: structuredClone(body) };
-    const wrapped = requireRegisteredProvider(providers, model.provider).wrapStreamFn?.({
-      provider: model.provider,
-      modelId: model.id,
-      model,
-      thinkingLevel: level,
-      extraParams,
-      streamFn: createOpenAICompletionsTransportStreamFn(),
-    });
-    assert(wrapped);
-    const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
-    const completion = captureCompletion(model, level);
+    const { completion, stream, extraParams } = captureQwenTemplate(level, body);
     if (body === disabledWithEffort || body === partialWithEffort) {
       const payload = await completion.send(stream);
       expect(payload).toHaveProperty("reasoning_effort", null);

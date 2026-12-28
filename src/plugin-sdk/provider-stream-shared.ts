@@ -801,7 +801,7 @@ export function createDeepSeekV4OpenAICompatibleThinkingWrapper(params: {
     };
     return streamWithPayloadPatch(underlying, model, context, options, patchThinking, undefined, {
       preserveCopiedClear: params.preserveCopiedClear,
-      normalizeReplay: (payload) => patchThinking(payload, true),
+      onCopiedClear: (payload) => patchThinking(payload, true),
     });
   };
 }
