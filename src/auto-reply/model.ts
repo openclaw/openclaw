@@ -46,7 +46,7 @@ function decodeQuotedAtom(atom?: string): string | undefined {
 }
 
 function profileSelectionKind(reference?: string) {
-  if (!reference?.includes("@")) {
+  if (!reference?.includes("@") || QUOTED_ATOM_RE.test(reference)) {
     return undefined;
   }
   if (reference.startsWith('@"') || (reference.startsWith("@") && !reference.includes("/"))) {
@@ -55,23 +55,24 @@ function profileSelectionKind(reference?: string) {
   if (/@\d{8}"?$/.test(reference)) {
     return "numeric-suffix";
   }
-  if (QUOTED_ATOM_RE.test(reference)) {
-    return undefined;
-  }
   return reference.includes('@"') || splitTrailingAuthProfile(reference).profile
     ? "model-and-account"
     : undefined;
 }
 
-function findDirective(text: string, pattern: RegExp, accept?: (reference?: string) => boolean) {
+function findDirective(
+  text: string,
+  pattern: RegExp,
+  options?: { originalBody?: string; accept?: (reference?: string) => boolean },
+) {
   let code: ReturnType<typeof findCodeRegions> | undefined;
-  const commandStart = text.search(/\S/u);
+  const commandStart = options?.originalBody?.search(/\S/u);
   for (const match of text.matchAll(pattern)) {
-    if (accept && !accept(match[1])) {
+    if (options?.accept && !options.accept(match[1])) {
       continue;
     }
     if (
-      match.index === commandStart ||
+      (match.index === commandStart && options?.originalBody?.startsWith(match[0], commandStart)) ||
       !isInsideCode(match.index, (code ??= findCodeRegions(text)))
     ) {
       return match;
@@ -80,10 +81,12 @@ function findDirective(text: string, pattern: RegExp, accept?: (reference?: stri
   return undefined;
 }
 
-export function scanModelDirective(body: string) {
-  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN);
+export function scanModelDirective(body: string, originalBody = body) {
+  const directive = findDirective(body, MODEL_DIRECTIVE_PATTERN, { originalBody });
   const options =
-    directive && !directive[1] ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN) : null;
+    directive && !directive[1]
+      ? findDirective(body, MODEL_OPTIONS_ONLY_DIRECTIVE_PATTERN, { originalBody })
+      : null;
   const modelOptionsOnlyMatch = options?.index === directive?.index ? options : null;
   const match = modelOptionsOnlyMatch ?? directive;
   return {
@@ -97,6 +100,7 @@ export function scanModelDirective(body: string) {
 export function extractModelDirective(
   body = "",
   options?: {
+    originalBody?: string;
     aliases?: string[];
     isKnownInlineModel?: (raw: string) => boolean;
     onRemove?: DirectiveRemoval;
@@ -111,7 +115,8 @@ export function extractModelDirective(
   hasDirective: boolean;
   source?: "alias" | "model";
 } {
-  const scanned = scanModelDirective(body);
+  const originalBody = options?.originalBody ?? body;
+  const scanned = scanModelDirective(body, originalBody);
   const { match: modelMatch, modelOptionsOnlyMatch } = scanned;
   const modelReference = modelOptionsOnlyMatch ? undefined : modelMatch?.[1];
   const quotedModel = modelReference?.startsWith('"')
@@ -149,9 +154,11 @@ export function extractModelDirective(
     ? findDirective(tail, MODEL_DIRECTIVE_PATTERN) ||
       (aliasPattern &&
         (findDirective(tail, aliasPattern) ||
-          findDirective(body.slice(0, modelMatch?.index), aliasPattern)))
+          findDirective(body.slice(0, modelMatch?.index), aliasPattern, { originalBody })))
     : tail.includes("@") &&
-      findDirective(tail, MODEL_DIRECTIVE_PATTERN, (ref) => Boolean(profileSelectionKind(ref)));
+      findDirective(tail, MODEL_DIRECTIVE_PATTERN, {
+        accept: (ref) => Boolean(profileSelectionKind(ref)),
+      });
   if (invalidReference || competingSelection) {
     return {
       cleaned: body,
@@ -162,7 +169,7 @@ export function extractModelDirective(
       scopeConflict: false,
     };
   }
-  const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern));
+  const match = modelMatch ?? (aliasPattern && findDirective(body, aliasPattern, { originalBody }));
   if (!match) {
     return { cleaned: body, scopeConflict: false, hasDirective: false };
   }

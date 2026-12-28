@@ -63,7 +63,7 @@ type DirectiveMatch = { cleaned: string; hasDirective: boolean };
 function scanSessionDirectives<TModel extends DirectiveMatch>(
   body: string,
   options: SessionDirectiveOptions | undefined,
-  parseModel: (value: string) => TModel,
+  parseModel: (value: string, originalBody: string) => TModel,
 ) {
   const invocation = options?.command;
   const textExec =
@@ -103,7 +103,7 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
     : { cleaned, hasDirective: false };
   cleaned = statusCleaned;
   hasAnyDirective ||= hasStatusDirective;
-  const model = parseScopedDirective("model", parseModel);
+  const model = parseScopedDirective("model", (value) => parseModel(value, body));
   const queue = parseScopedDirective("queue", extractQueueDirective);
   return {
     cleaned,
@@ -135,8 +135,9 @@ export function parseInlineSessionDirectives(body: string, options?: SessionDire
     hasStatusDirective,
     model,
     queue,
-  } = scanSessionDirectives(body, options, (value) =>
+  } = scanSessionDirectives(body, options, (value, originalBody) =>
     extractModelDirective(value, {
+      originalBody,
       aliases: options?.modelAliases,
       isKnownInlineModel: options?.isKnownInlineModel,
       onRemove: options?.onRemove,

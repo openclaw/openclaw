@@ -575,6 +575,7 @@ export async function resolveReplyDirectives(params: {
       hasModelDirective:
         directives.hasModelDirective &&
         (!directives.rawModelProfile || Boolean(directives.rawModelDirective)),
+      selectingProfile: directives.hasModelDirective && directives.rawModelProfile !== undefined,
       hasResolvedTurnModelOverride,
       preparedModelCatalog,
       operatorAuthority: opts?.operatorAuthority,

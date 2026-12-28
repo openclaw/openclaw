@@ -134,6 +134,12 @@ export async function applyInlineDirectiveOverrides(params: {
   let selectionCatalog = modelState.allowedModelCatalog;
 
   if (modelState.resetModelOverrideReason) {
+    if (directives.hasModelDirective && directives.rawModelProfile !== undefined) {
+      return directiveRejection(
+        "model-selection-rejected",
+        "This chat’s saved model is unavailable. Choose both the model and account with /model <provider/model>@<profile-id> -s.",
+      );
+    }
     function formatModelOverrideResetEvent(): string {
       const rejectedRef = modelState.resetModelOverrideRef;
       const reason = modelState.resetModelOverrideReason;

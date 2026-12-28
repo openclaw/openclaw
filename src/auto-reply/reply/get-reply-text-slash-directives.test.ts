@@ -12,6 +12,7 @@ import {
   loadExactSessionEntry,
   replaceSessionEntry,
 } from "../../config/sessions/session-accessor.js";
+import type { SessionEntry } from "../../config/sessions/types.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { createDiscordNativeCommandRegistry } from "../../test-utils/channel-plugins.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
@@ -37,6 +38,8 @@ async function resolveTextSlashDirective(
     authorized?: boolean;
     admin?: boolean;
     storePath?: string;
+    saved?: Partial<SessionEntry>;
+    allowModels?: string[];
     selection?: { agentDir: string; workspaceDir: string; provider: string; model: string };
     operatorDefault?: { provider: string; model: string };
   } = {},
@@ -55,7 +58,7 @@ async function resolveTextSlashDirective(
     GatewayClientScopes: admin ? ["operator.admin"] : [],
     SessionKey: sessionKey,
   });
-  const sessionEntry = { sessionId: "session-1", updatedAt: 1 };
+  const sessionEntry = { sessionId: "session-1", updatedAt: 1, ...options.saved };
   await replaceSessionEntry({ sessionKey, storePath }, sessionEntry);
   const read = () => loadExactSessionEntry({ sessionKey, storePath })?.entry;
   const storedBefore = read();
@@ -69,6 +72,7 @@ async function resolveTextSlashDirective(
           agents: {
             defaults: {
               model: { primary },
+              ...(options.allowModels ? { modelPolicy: { allow: options.allowModels } } : {}),
               models: { [primary]: { alias: "current" }, ...(allowed ? { [allowed]: {} } : {}) },
             },
           },
@@ -261,6 +265,23 @@ it("applies a saved account with or without an inline task", async () => {
       expect.soft(switched.read()).toMatchObject({ authProfileOverride: "google:work" });
       expect(switched.read()?.modelOverride).toBeUndefined();
       expect(switched.read()?.providerOverride).toBeUndefined();
+      const disallowed = {
+        ...options,
+        operatorDefault: restricted.operatorDefault,
+        allowModels: [`${provider}/${options.selection.model}`],
+        saved: {
+          providerOverride: provider,
+          modelOverride: "gemini-4-argon",
+          modelOverrideSource: "user",
+          authProfileOverride: "google:key",
+          authProfileOverrideSource: "user",
+        } satisfies Partial<SessionEntry>,
+      };
+      for (const selector of ["@google:missing", "@google:work", "current@google:missing -s"]) {
+        const attempt = await resolveTextSlashDirective(`/model ${selector}`, disallowed);
+        expect(attempt.result, selector).toMatchObject({ kind: "reply", reply: { isError: true } });
+        expect(attempt.read(), selector).toEqual(attempt.storedBefore);
+      }
     } finally {
       await retirePreparedModelRuntimeAgent({
         agentId: runtime.agentId,

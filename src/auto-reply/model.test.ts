@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { shouldForwardModelCommandToServer } from "./commands-registry.shared.js";
 import { extractModelDirective } from "./model.js";
-import { isModelIndependentDirectiveCommand } from "./reply/directive-handling.parse.js";
+import {
+  isModelIndependentDirectiveCommand,
+  parseInlineSessionDirectives,
+} from "./reply/directive-handling.parse.js";
 
 it.each([
   ["@google:work", true, true],
@@ -22,6 +25,24 @@ it.each([
 });
 
 describe("extractModelDirective", () => {
+  it("keeps indented examples after removing a sibling directive", () => {
+    const example = "    /model @google:work\n\nExplain the example.";
+    const parsed = parseInlineSessionDirectives(`/think high\n\n${example}`);
+    expect(parsed.hasThinkDirective).toBe(true);
+    expect(parsed.hasModelDirective).toBe(false);
+    expect(parsed.cleaned).toContain(example);
+  });
+
+  it("keeps a date suffix inside a quoted model when the task mentions /model", () => {
+    expect(
+      extractModelDirective('/model "sample/model name@20260101" Explain /model options'),
+    ).toMatchObject({
+      rawModel: "sample/model name@20260101",
+      rawProfile: undefined,
+      cleaned: "Explain /model options",
+    });
+  });
+
   it("allows whitespace before an explicit account selection", () => {
     expect(extractModelDirective(" \n\t/model @google:work")).toMatchObject({
       hasDirective: true,
