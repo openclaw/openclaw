@@ -699,7 +699,8 @@ export function dispatchGatewayCronFinishedNotifications(params: {
     params.resolveCronAgent &&
     (!renewal || params.onRenewalNoticeMissed) &&
     !params.quietTrigger &&
-    !params.admissionDeferredReason &&
+    (!params.admissionDeferredReason ||
+      (params.evt.triggerFired && params.hadPotentialSideEffects)) &&
     ((params.evt.status === "skipped" &&
       !(
         params.runNotStarted &&
