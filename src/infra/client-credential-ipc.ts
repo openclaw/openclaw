@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
-import { isValidProfileName } from "../cli/profile-name.js";
+import { formatInvalidProfileEnvError, isValidProfileName } from "../cli/profile-name.js";
 import { resolveStateDir } from "../config/paths.js";
 import type {
   ClientCredentialOperation,
@@ -53,10 +53,23 @@ const responseSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.object({ code: z.string(), message: z.string() }) }),
 ]);
 
+export class ClientCredentialProfileError extends Error {
+  readonly exitCode = 2;
+  readonly profile: string;
+
+  constructor(profile: string) {
+    super(
+      `Client credentials require a valid profile name. ${formatInvalidProfileEnvError(profile)}`,
+    );
+    this.name = "ClientCredentialProfileError";
+    this.profile = profile;
+  }
+}
+
 function controlDirectory(env: NodeJS.ProcessEnv): string {
   const profile = env.OPENCLAW_PROFILE?.trim();
   if (profile && !isValidProfileName(profile)) {
-    throw new Error("Client credentials require a valid profile name.");
+    throw new ClientCredentialProfileError(profile);
   }
   return path.join(
     resolveRequiredOsHomeDir(env),

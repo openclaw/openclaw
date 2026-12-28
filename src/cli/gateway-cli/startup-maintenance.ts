@@ -1,6 +1,7 @@
 import { isStartupConfigRefusal } from "../../commands/doctor-startup-migration-refusal.js";
 import { isInvalidConfigError } from "../../config/io.invalid-config.js";
 import { isGatewayEffectiveConfigConflictError } from "../../gateway/server-runtime-config.js";
+import { ClientCredentialProfileError } from "../../infra/client-credential-ipc.js";
 import { hasErrnoCode } from "../../infra/errno.js";
 import { collectNestedErrorCandidates } from "../../infra/error-graph-internal.js";
 import { formatErrorMessage, readErrorName } from "../../infra/errors.js";
@@ -11,7 +12,9 @@ import { isTailscaleRouteOwnershipConflictError } from "../../infra/tailscale-ro
 import { withoutFileLogging } from "../../logging/state.js";
 import { defaultRuntime } from "../../runtime.js";
 import { OpenClawDatabaseSchemaPreflightError } from "../../state/openclaw-database-preflight.messages.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 import { formatCliCommand, formatRecoveryCommand } from "../command-format.js";
+import { dropInvalidCliProfileEnv } from "../profile.js";
 
 export function isGatewayLockError(err: unknown): err is GatewayLockError {
   return err instanceof GatewayLockError || readErrorName(err) === "GatewayLockError";
@@ -26,11 +29,30 @@ export function resolveGatewayStartupFailureExitCode(err: unknown): number {
     : 1;
 }
 
+export function findClientCredentialProfileError(
+  error: unknown,
+): ClientCredentialProfileError | undefined {
+  for (const candidate of collectNestedErrorCandidates(error)) {
+    if (candidate instanceof ClientCredentialProfileError) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
 export function resolveGatewayStartupMaintenanceReason(error: unknown) {
   return findStartupMaintenanceRequiredError(error)?.reason;
 }
 
 export async function handleGatewayStartupMaintenance(error: unknown): Promise<boolean> {
+  const profileError = findClientCredentialProfileError(error);
+  if (profileError) {
+    dropInvalidCliProfileEnv();
+    withoutFileLogging(() => defaultRuntime.error(`[openclaw] ${profileError.message}`));
+    reportLauncherUsageError(profileError.exitCode);
+    defaultRuntime.exit(profileError.exitCode);
+    return true;
+  }
   const maintenance = findStartupMaintenanceRequiredError(error);
   if (!maintenance) {
     return false;

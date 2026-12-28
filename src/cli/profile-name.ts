@@ -7,6 +7,10 @@ export function isValidProfileName(value: string): boolean {
   return PROFILE_NAME_RE.test(value);
 }
 
+export function formatInvalidProfileEnvError(profile: string): string {
+  return `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use up to 64 letters, numbers, "_" or "-", starting with a letter or number). Correct or unset it.`;
+}
+
 export function normalizeProfileName(raw?: string | null): string | null {
   const profile = raw?.trim();
   if (!profile) {

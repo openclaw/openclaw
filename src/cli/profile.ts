@@ -13,6 +13,7 @@ import { resolveHomeRelativePath } from "../infra/home-dir.js";
 import { splitBrowserPairCodeProfile } from "../shared/browser-pair.js";
 import { getCommandPathWithRootOptions, getPrimaryCommand } from "./argv.js";
 import { parseCliContainerArgs } from "./container-target.js";
+import { formatInvalidProfileEnvError } from "./profile-name.js";
 import {
   isValidProfileName,
   resolveProfileGatewayPort,
@@ -137,9 +138,7 @@ export function resolveGatewayProfileEnvError(env: NodeJS.ProcessEnv = process.e
     return null;
   }
   const profile = readInvalidProfileEnv(env);
-  return profile
-    ? `Invalid OPENCLAW_PROFILE ${JSON.stringify(profile)} (use up to 64 letters, numbers, "_" or "-", starting with a letter or number). Correct or unset it.`
-    : null;
+  return profile ? formatInvalidProfileEnvError(profile) : null;
 }
 
 export function applyCliProfileEnv(params: {

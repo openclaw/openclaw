@@ -415,7 +415,11 @@ it("refuses to look for a macOS app under a profile name the CLI rejects", async
   await withMockedPlatform("darwin", () =>
     expect(
       requestClientCredentialsFromApp({ ...env, OPENCLAW_PROFILE: "../work" }, identityRead),
-    ).rejects.toThrow("require a valid"),
+    ).rejects.toMatchObject({
+      name: "ClientCredentialProfileError",
+      exitCode: 2,
+      message: expect.stringContaining('Invalid OPENCLAW_PROFILE "../work"'),
+    }),
   );
 });
 

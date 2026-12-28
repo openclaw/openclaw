@@ -16,6 +16,7 @@ import {
 } from "../../infra/fs-safe-env.js";
 import { initializeGatewayResourceProfile } from "../../infra/gateway-resource-profile.js";
 import { applyProcessEnvKeys } from "../../infra/process-env.js";
+import { withoutFileLogging } from "../../logging/state.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { ExitError, type RuntimeEnv } from "../../runtime.js";
 import {
@@ -23,7 +24,13 @@ import {
   withLiveStateReads,
 } from "../../state/artifact-preserving-state-reads.js";
 import { replayInterruptedStateUpgrade } from "../../state/state-upgrade-replay.js";
+import { reportLauncherUsageError } from "../../update/launcher-usage-error.js";
 import { formatCliCommand } from "../command-format.js";
+import {
+  dropInvalidCliProfileEnv,
+  resolveCliProfileEnvError,
+  resolveGatewayProfileEnvError,
+} from "../profile.js";
 import { measureGatewayBootstrapStep, recordGatewayBootstrapStep } from "../startup-trace.js";
 import type { GatewayRunPreBootstrapOptions } from "./future-config-guard.js";
 import { enforceGatewayRunFutureConfigGuard } from "./future-config-guard.js";
@@ -328,6 +335,16 @@ async function guardGatewayRunSelectedConfig(
         environmentSelection: params.environmentSelection,
       });
       continue;
+    }
+    const profileEnvError = params.opts.reset
+      ? resolveCliProfileEnvError(process.env)
+      : resolveGatewayProfileEnvError(process.env);
+    if (profileEnvError) {
+      dropInvalidCliProfileEnv(process.env);
+      withoutFileLogging(() => params.runtime.error(`[openclaw] ${profileEnvError}`));
+      reportLauncherUsageError(2);
+      params.runtime.exit(2);
+      return null;
     }
     const snapshot = await readGuardedGatewayRunConfig(params);
     if (!snapshot) {

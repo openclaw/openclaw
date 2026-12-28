@@ -90,6 +90,7 @@ import type { GatewayRunOpts } from "./run-options.js";
 import { readGatewayStartupConfig } from "./run-startup-config.js";
 import type { GatewayRunRuntimeHooks } from "./runtime-hooks.js";
 import {
+  findClientCredentialProfileError,
   handleGatewayLockFailure,
   isGatewayLockError,
   resolveGatewayStartupFailureExitCode,
@@ -811,7 +812,7 @@ async function runGatewayCommandOnce(opts: GatewayRunOpts, hooks: GatewayRunRunt
       await handleGatewayLockFailure(err, port, resolveGatewayLockErrorExitCode(err));
       return;
     }
-    if (isInvalidConfigError(err)) {
+    if (isInvalidConfigError(err) || findClientCredentialProfileError(err)) {
       throw err;
     }
     await maybeWriteGatewayStartupFailureBundle(err);
