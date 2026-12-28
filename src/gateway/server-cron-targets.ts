@@ -1024,26 +1024,68 @@ export function createGatewayCronTargetResolver(
   };
 
   const enqueueSessionEvent: NonNullable<CronServiceDeps["enqueueSessionEvent"]> = (text, opts) => {
-    const { agentId, sessionKey } = resolveCronTarget(opts);
-    if (!agentId || !sessionKey) {
-      throw new Error("Session event has no configured owner");
-    }
-    const { jobId, requireExactSessionKey, skipRepairAfterPost, plainOnly, ...eventOpts } =
+    const { jobId, requireExactSessionKey, skipRepairAfterPost, noticeMode, ...eventOpts } =
       opts ?? {};
-    if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
-      return Promise.resolve({
-        ok: false,
-        error: "The recorded conversation changed; the notice and repair turn were not posted.",
-      });
-    }
-    const enqueue = async (expectedTarget = eventOpts.expectedTarget) => {
+    const postFailed = {
+      ok: false,
+      error: "The notice writer could not post to the original conversation.",
+    } as const;
+    const createNotice = noticeMode === "post-or-queue" && eventOpts.createIfMissing;
+    let retryableNoSend = true;
+    const enqueue = async () => {
+      const { agentId, sessionKey } = resolveCronTarget(opts);
+      if (!agentId || !sessionKey) {
+        throw new Error("Session event has no configured owner");
+      }
+      if (requireExactSessionKey && sessionKey !== eventOpts.sessionKey) {
+        return {
+          ok: false as const,
+          error: "The recorded conversation changed; the notice and repair turn were not posted.",
+        };
+      }
+      let expectedTarget = eventOpts.expectedTarget;
+      if (jobId !== undefined) {
+        const context = resolveGatewayContext?.();
+        if (context) {
+          const job = context.cron.getJob(jobId);
+          if (!job) {
+            return {
+              ok: false as const,
+              error: "The automation for this notice no longer exists.",
+            };
+          }
+          const capture = () =>
+            captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" });
+          expectedTarget = await capture();
+          if (createNotice && !expectedTarget.sessionId) {
+            try {
+              await prepareNoticeSession(expectedTarget);
+            } catch (error) {
+              if (expectedTarget.sessionId || !isSessionDeliveryGenerationRevokedError(error)) {
+                throw error;
+              }
+              const opened = await capture();
+              if (
+                !opened.sessionId ||
+                opened.storePath !== expectedTarget.storePath ||
+                !isAgentEventLifecycleGenerationCurrent(expectedTarget.generation) ||
+                opened.deliveryContext ||
+                (opened.chatType && opened.chatType !== "direct") ||
+                resolveCronTarget({ agentId }).sessionKey !== sessionKey
+              ) {
+                throw error;
+              }
+              opened.deliver = false;
+              expectedTarget = opened;
+            }
+          }
+        } else {
+          expectedTarget ??= await captureSessionEventTargetForHost(agentId, sessionKey, { env });
+        }
+      }
       let posted = false;
-      if (
-        jobId !== undefined &&
-        expectedTarget &&
-        (expectedTarget.sessionId || (plainOnly && eventOpts.createIfMissing))
-      ) {
-        const { storePath } = expectedTarget;
+      if (jobId !== undefined && expectedTarget?.sessionId) {
+        const { storePath, sessionId, lifecycleRevision } = expectedTarget;
         if (
           !storePath ||
           expectedTarget.agentId !== agentId ||
@@ -1052,36 +1094,61 @@ export function createGatewayCronTargetResolver(
           return { ok: false as const, error: "Cron notice target does not match its destination" };
         }
         const { postSessionNotice } = await import("../sessions/session-notice.js");
-        const generation = await prepareNoticeSession(expectedTarget);
+        assertSessionEventTargetCurrent(expectedTarget);
         try {
-          const result = await postSessionNotice({
+          const request = {
+            ownerPost:
+              noticeMode === "owner-post"
+                ? {
+                    onRetryableNoSend: () => {
+                      retryableNoSend = true;
+                    },
+                    onChannelRejected: () => {
+                      log.warn(
+                        { jobId },
+                        "cron: channel rejected the notice before dispatch, posting privately",
+                      );
+                    },
+                  }
+                : undefined,
             config: getRuntimeConfig(),
             pluginId: "cron",
-            generation,
+            generation: {
+              agentId,
+              sessionKey,
+              storePath,
+              sessionId,
+              lifecycleRevision: lifecycleRevision ?? null,
+            },
             notice: { type: "system-notice", text, data: {} },
             idempotencyKey: `cron-notice:${randomUUID()}`,
             ...(eventOpts.deliver !== false && expectedTarget.deliver !== false
               ? { deliver: {} }
               : {}),
-          });
+          } satisfies Parameters<typeof postSessionNotice>[0];
+          retryableNoSend = false;
+          const result = await postSessionNotice(request);
           if (result.status === "skipped") {
-            return {
-              ok: false as const,
-              error: "The notice writer could not post to the original conversation.",
-            };
+            return postFailed;
           }
           if (result.status === "failed") {
             throw new Error(`${result.stage}: ${result.error}`);
           }
-          if (skipRepairAfterPost || plainOnly) {
+          if (skipRepairAfterPost || noticeMode) {
             return { ok: true as const };
           }
           posted = true;
         } catch (error) {
+          if (noticeMode === "owner-post") {
+            throw error;
+          }
           log.warn({ jobId, error: String(error) }, "cron: notice was not posted directly");
         }
       }
-      if (plainOnly) {
+      if (noticeMode === "owner-post") {
+        return postFailed;
+      }
+      if (noticeMode === "post-or-queue") {
         enqueueSystemEvent(text, { sessionKey: resolveSystemEventQueueKey(sessionKey, agentId) });
         return { ok: true as const };
       }
@@ -1109,59 +1176,20 @@ export function createGatewayCronTargetResolver(
       });
       return await receipt.accepted;
     };
-    if (jobId === undefined) {
-      return enqueue();
+    if (createNotice) {
+      return runWithGatewayDetachedWorkContinuation(
+        () => turns.enqueue(`notice:${resolveCronTarget(opts).sessionKey}`, enqueue),
+        "cron:failure-alert",
+      );
     }
-    const context = resolveGatewayContext?.();
-    if (!context) {
-      return eventOpts.expectedTarget
-        ? enqueue()
-        : captureSessionEventTargetForHost(agentId, sessionKey, { env }).then(enqueue);
+    const pending = enqueue();
+    if (noticeMode !== "owner-post") {
+      return pending;
     }
-    const job = context.cron.getJob(jobId);
-    if (!job) {
-      return Promise.resolve({
-        ok: false,
-        error: "The automation for this notice no longer exists.",
-      });
-    }
-    const capture = () =>
-      captureCronJobTurnTarget({ job, agentId, sessionKey, context, purpose: "notice" });
-    const post = async () => {
-      const target = await capture();
-      try {
-        return await enqueue(target);
-      } catch (error) {
-        if (
-          !plainOnly ||
-          !eventOpts.createIfMissing ||
-          target.sessionId ||
-          !isSessionDeliveryGenerationRevokedError(error)
-        ) {
-          throw error;
-        }
-        const opened = await capture();
-        if (
-          !opened.sessionId ||
-          opened.storePath !== target.storePath ||
-          !isAgentEventLifecycleGenerationCurrent(target.generation) ||
-          opened.deliveryContext ||
-          (opened.chatType && opened.chatType !== "direct") ||
-          resolveCronTarget({ agentId }).sessionKey !== sessionKey
-        ) {
-          throw error;
-        }
-        opened.deliver = false;
-        return enqueue(opened);
-      }
-    };
-    if (!plainOnly) {
-      return post();
-    }
-    return runWithGatewayDetachedWorkContinuation(
-      () => (eventOpts.createIfMissing ? turns.enqueue(`notice:${sessionKey}`, post) : post()),
-      "cron:failure-alert",
-    );
+    return pending.catch((error: unknown) => {
+      log.warn({ jobId, error: String(error) }, "cron: owner notice failed");
+      return retryableNoSend ? postFailed : { ...postFailed, deliveryUnknown: true as const };
+    });
   };
   return {
     resolveCronAgent,

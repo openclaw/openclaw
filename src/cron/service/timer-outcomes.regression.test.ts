@@ -1123,13 +1123,13 @@ it.each(["missing", "expired", "model-incompatible"])(
               errorClassification: { kind: "reason" as const, reason: "auth_permanent" as const },
             }),
     });
-    expect(deferredNotifications).toMatchObject([{ plainSessionNotice: true }]);
+    expect(deferredNotifications).toMatchObject([{ noticeMode: "post-or-queue" }]);
     await runPostPersistCronNotifications(state, deferredNotifications);
     expect(enqueueSessionEvent).toHaveBeenCalledExactlyOnceWith(
       expect.stringContaining(
         kind === "missing" ? "openclaw automations edit" : 'Automation "outcome" failed',
       ),
-      expect.objectContaining({ plainOnly: true }),
+      expect.objectContaining({ noticeMode: "post-or-queue" }),
     );
   },
 );
