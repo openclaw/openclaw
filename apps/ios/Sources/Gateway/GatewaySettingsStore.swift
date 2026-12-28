@@ -900,6 +900,23 @@ extension GatewaySettingsStore {
     private static let selectedAgentDefaultsPrefix = "gateway.selectedAgentId."
     private static let focusedChatSessionDefaultsPrefix = "gateway.focusedChatSessionKey."
 
+    /// A failed retirement leaves the last (possibly legacy) row readable. Remember only
+    /// the outstanding invalidation, never a second copy of the routing authority.
+    private static let pendingRetirementPrefix = "gateway.pendingRosterRetirement."
+
+    static func needsRosterRetirement(stableID: String) -> Bool {
+        self.loadGatewayDefault(prefix: self.pendingRetirementPrefix, stableID: stableID) != nil
+    }
+
+    static func setNeedsRosterRetirement(_ pending: Bool, stableID: String) {
+        self.saveGatewayDefault(pending ? "1" : nil, prefix: self.pendingRetirementPrefix, stableID: stableID)
+    }
+
+    static func clearGatewayChatSelection(stableID: String) {
+        self.saveGatewaySelectedAgentId(stableID: stableID, agentId: nil)
+        self.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
+    }
+
     static func loadGatewaySelectedAgentId(stableID: String) -> String? {
         self.loadGatewayDefault(prefix: self.selectedAgentDefaultsPrefix, stableID: stableID)
     }

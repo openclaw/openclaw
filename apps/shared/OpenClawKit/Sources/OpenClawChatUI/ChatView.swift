@@ -28,10 +28,45 @@ private struct ChatMessageActionText: Identifiable {
 }
 
 @MainActor
+struct ChatImageComment {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            self.message
+        }
+    }
+
+    weak var viewModel: OpenClawChatViewModel?
+    let session: OpenClawChatViewModel.SessionSnapshot
+    let sourceID: String?
+    let dictation: OpenClawChatDictationControl?
+    var allowsSubmission: OpenClawChatSubmissionPolicy?
+
+    var canSubmit: Bool {
+        guard let viewModel else { return false }
+        return viewModel.isCurrentSession(self.session) && self.allowsSubmission?(viewModel) != false
+    }
+
+    func send(_ text: String, _ attachment: OpenClawPendingAttachment) async throws {
+        guard let viewModel, await viewModel.sendImageComment(
+            text,
+            attachment: attachment,
+            replyingTo: self.sourceID,
+            in: self.session,
+            allowing: { self.canSubmit })
+        else {
+            throw Failure(message: self.viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
+        }
+    }
+}
+
+@MainActor
 public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
     private let viewModel: OpenClawChatViewModel
     private let resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)?
+    private let startQuotedNewChat: (@MainActor (OpenClawChatReplyTarget) -> Bool)?
+    private let canStartQuotedNewChat: Bool
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
     @State private var contentWidth: CGFloat = 0
     @Environment(\.openClawChatUsesFloatingComposer) private var usesFloatingComposer
@@ -48,6 +83,7 @@ public struct OpenClawChatView: View {
     @State private var dismissedProgressCards: Set<String> = []
     @State private var scroll = ChatScrollFollowState()
     #if os(iOS)
+    @Environment(\.openClawChatAllowsSubmission) private var allowsSubmission
     @State private var youTubePlayback = ChatYouTubePlayback()
     #endif
     @State private var hasPerformedInitialScroll = false
@@ -124,6 +160,8 @@ public struct OpenClawChatView: View {
     public init(
         viewModel: OpenClawChatViewModel,
         resolveComposerModel: (@MainActor () -> OpenClawChatViewModel?)? = nil,
+        startQuotedNewChat: (@MainActor (OpenClawChatReplyTarget) -> Bool)? = nil,
+        canStartQuotedNewChat: Bool = true,
         loadsOnAppear: Bool = true,
         drawsBackground: Bool = true,
         showsSessionSwitcher: Bool = false,
@@ -156,6 +194,8 @@ public struct OpenClawChatView: View {
     {
         self.viewModel = viewModel
         self.resolveComposerModel = resolveComposerModel
+        self.startQuotedNewChat = startQuotedNewChat
+        self.canStartQuotedNewChat = canStartQuotedNewChat
         self.loadsOnAppear = loadsOnAppear
         self.drawsBackground = drawsBackground
         self.showsSessionSwitcher = showsSessionSwitcher
@@ -245,7 +285,10 @@ public struct OpenClawChatView: View {
             }
         }
         .sheet(item: self.$selectedText, onDismiss: self.focusSelectedExcerpt) { content in
-            ChatSelectableTextSheet(text: content.text, onSelect: self.excerptAction(for: content.message))
+            ChatSelectableTextSheet(
+                text: content.text,
+                canStartNewChat: self.canStartQuotedNewChat,
+                onSelect: self.excerptAction(for: content.message))
         }
         #endif
         .environment(self.viewModel)
@@ -1472,18 +1515,11 @@ extension OpenClawChatView {
             #if os(iOS)
             .environment(\.openClawChatForwardedRun, inputs.forwarded[msg.presentationID] != nil)
             .environment(\.imageComment, (isUser || isAssistant) && !self.interactionsDisabled ? ChatImageComment(
+                viewModel: self.viewModel,
+                session: session,
+                sourceID: sourceID,
                 dictation: self.dictationControl,
-                send: { [weak viewModel] text, attachment in
-                    guard let viewModel, await viewModel.sendImageComment(
-                        text,
-                        attachment: attachment,
-                        replyingTo: sourceID,
-                        in: session)
-                    else {
-                        throw ChatImageComment
-                            .Failure(message: viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
-                    }
-                }) : nil)
+                allowsSubmission: self.allowsSubmission) : nil)
             .environment(\.openClawOpenToolSheet) { [source = msg.id, runID = msg.workRunID] items in
                 self.selectedWork = .calls(items, source: source, runID: runID)
             }
@@ -2108,9 +2144,15 @@ extension OpenClawChatView {
                 messageID: message.id,
                 excerpt: excerpt,
                 senderLabel: self.viewModel.replySenderLabel(for: message, assistantName: self.assistantName))
-            if destination == .newChat, !self.viewModel.startNewChatDraft() { return }
+            switch destination {
+            case .newChat:
+                guard self.canStartQuotedNewChat else { return }
+                let started = self.startQuotedNewChat?(target) ?? self.viewModel.startNewChatDraft(quoting: target)
+                guard started else { return }
+            case .currentChat:
+                self.viewModel.replyTarget = target
+            }
             self.selectedText = nil
-            self.viewModel.replyTarget = target
             self.focusAfterTextSelection = true
         }
     }

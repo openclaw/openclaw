@@ -194,7 +194,13 @@ final class ChatImageViewerChrome {
     var strip: [UIImage?] = []
     var stripIndex = 0
     var commentOpen = false
-    var commentText = ""
+    var commentOwnerIsCurrent: (@MainActor () -> Bool)?
+    var commentText = "" {
+        didSet {
+            if self.commentText.isEmpty, !self.submittingComment { self.commentOwnerIsCurrent = nil }
+        }
+    }
+
     var submittingComment = false
     @ObservationIgnored var editingChanged: (Bool) -> Void = { _ in }
     @ObservationIgnored var close: () -> Void = {}
@@ -299,7 +305,7 @@ final class ChatImageViewerController: UIViewController,
         options: [.interPageSpacing: 16])
     private var bar: UIHostingController<ChatImageViewerBar>?
     private var filmstrip: UIHostingController<ChatImageViewerFooter>?
-    private let comment: ChatImageComment?
+    private var comment: ChatImageComment?
     /// Pixels the opener already holds (a draft's staged photos), keyed like the items.
     private var providedThumbnails: [String: UIImage]
     fileprivate let usesReducedThumbnails: Bool
@@ -389,7 +395,6 @@ final class ChatImageViewerController: UIViewController,
     {
         self.display = display
         self.items = items
-        self.comment = comment
         self.stripLoad = stripLoad
         self.load = load
         self.currentIndex = index
@@ -399,6 +404,15 @@ final class ChatImageViewerController: UIViewController,
             }
         self.usesReducedThumbnails = usesReducedThumbnails
         super.init(nibName: nil, bundle: nil)
+        if var action = comment, let model = action.viewModel, model.isCurrentSession(action.session) {
+            let allowsSubmission = action.allowsSubmission
+            model.imageCommentViewer = self.chrome
+            action.allowsSubmission = { [weak self] model in
+                guard let self, !self.isBeingDismissed, model.imageCommentViewer === self.chrome else { return false }
+                return self.chrome.commentOwnerIsCurrent?() != false && allowsSubmission?(model) != false
+            }
+            self.comment = action
+        }
         self.pages[index] = ChatImageViewerPageController(
             item: items[index],
             position: ChatImageViewerItem.positionText(index: index, count: items.count),
@@ -531,6 +545,7 @@ final class ChatImageViewerController: UIViewController,
                         type: "image",
                         preview: nil)
                     try await comment.send(text, attachment)
+                    self.endComment()
                     self.restoresFirstResponder = nil
                     self.dismiss(animated: true)
                 }))
@@ -589,9 +604,15 @@ final class ChatImageViewerController: UIViewController,
         }
     }
 
+    private func endComment() {
+        guard let model = self.comment?.viewModel, model.imageCommentViewer === self.chrome else { return }
+        model.imageCommentViewer = nil
+    }
+
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         if self.isBeingDismissed {
+            self.endComment()
             self.discardedImage = nil
             self.restoresFirstResponder?.becomeFirstResponder()
         }

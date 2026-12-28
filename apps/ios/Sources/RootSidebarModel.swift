@@ -770,7 +770,7 @@ final class RootSidebarModel {
         }
         self.sessionObserverSync = task
         if opening {
-            await Task { @MainActor in await appModel.refreshSidebarAgentRoster() }.value
+            await appModel.refreshSidebarAgentRoster()
         }
         await task.value
     }

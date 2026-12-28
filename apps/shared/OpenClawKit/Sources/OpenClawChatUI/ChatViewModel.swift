@@ -24,6 +24,18 @@ public final class OpenClawChatViewModel {
     }
 
     #if os(iOS)
+    @ObservationIgnored weak var imageCommentViewer: ChatImageViewerChrome?
+
+    public var hasPendingImageComment: Bool {
+        guard let viewer = self.imageCommentViewer else { return false }
+        return viewer.commentOpen || !viewer.commentText.isEmpty || viewer.submittingComment
+    }
+
+    public func protectPendingImageComment(allowing isOriginalOwner: @escaping @MainActor () -> Bool) {
+        guard self.hasPendingImageComment, self.imageCommentViewer?.commentOwnerIsCurrent == nil else { return }
+        self.imageCommentViewer?.commentOwnerIsCurrent = isOriginalOwner
+    }
+
     var resolvedFailureRunID: String?
     let inlineVideos = ChatInlineVideos()
     let forwardedSharingChanges = PassthroughSubject<String?, Never>()
@@ -55,7 +67,7 @@ public final class OpenClawChatViewModel {
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
-    public var openNewChat: (@MainActor () -> Void)?
+    public var openNewChat: (@MainActor (_ onAccepted: () -> Void) -> Bool)?
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?
@@ -964,18 +976,33 @@ public final class OpenClawChatViewModel {
     public func startNewChatDraft(
         agentID: String? = nil,
         fallbackAgentID: String? = nil,
-        focusComposer: Bool = false) -> Bool
+        focusComposer: Bool = false,
+        quoting excerpt: OpenClawChatReplyTarget? = nil,
+        onRefused: (String) -> Void = { _ in },
+        onAccepted: () -> Void = {}) -> Bool
     {
-        let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
-        guard !self.isCreatingSession,
-              composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
+        let carriesComposer = agentID != nil && self.canCarryNewChatDraft
+        guard !self.isCreatingSession else {
+            onRefused(String(localized: "Creating a chat. Wait, then try again."))
+            return false
+        }
+        guard carriesComposer || self.canCreateSessionForImmediateSwitch() else {
+            if let errorText = self.errorText {
+                onRefused(errorText)
+            }
+            return false
+        }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
             ?? fallbackAgentID ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)
-        if composer?.excerpt != nil { self.clearReplyTarget() }
         let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)
-        self.applySessionSwitch(to: key, intent: .userInitiated, newChat: (draft, composer))
-        return self.sessionKey == key
+        self.applySessionSwitch(
+            to: key, intent: .userInitiated, newChat: (draft, carriesComposer), onAccepted: onAccepted)
+        guard self.sessionKey == key else { return false }
+        if let excerpt {
+            self.replyTarget = excerpt
+        }
+        return true
     }
 
     public func switchSession(to sessionKey: String, agentID: String? = nil) {
@@ -1493,7 +1520,8 @@ extension OpenClawChatViewModel {
     private func applySessionSwitch(
         to sessionKey: String,
         intent: SessionSwitchIntent,
-        newChat: (draft: NewChatDraft, composer: NewChatComposer?)? = nil,
+        newChat: (draft: NewChatDraft, carriesComposer: Bool)? = nil,
+        onAccepted: () -> Void = {},
         agentID: String? = nil,
         cachedMessages: [OpenClawChatMessage]? = nil)
     {
@@ -1522,7 +1550,7 @@ extension OpenClawChatViewModel {
             self.errorText = String(localized: "Couldn’t open this chat. Reconnect and try again.")
             return
         }
-        if newChat?.composer == nil, self.isAttachmentOwnerPinned {
+        if newChat?.carriesComposer != true, self.isAttachmentOwnerPinned {
             switch intent {
             case .externalSync:
                 self.deferredExternalSessionKey = next
@@ -1556,7 +1584,10 @@ extension OpenClawChatViewModel {
             return
         }
         #endif
-        self.prepareComposerForSessionSwitch(to: next, agentID: nextAgentID, newChat: newChat)
+        onAccepted()
+        let composer = newChat?.carriesComposer == true ? self.takeNewChatComposer() : nil
+        self.prepareComposerForSessionSwitch(
+            to: next, agentID: nextAgentID, newChat: newChat.map { ($0.draft, composer) })
         self.advanceSessionGeneration()
         self.clearSessionOwnedState(preservingTranscriptPresentation: preservesTranscript)
         if self.currentSessionSnapshot().deliveryAgentID != (nextAgentID ?? encodedAgentID ?? self.activeAgentId) {
@@ -1569,7 +1600,7 @@ extension OpenClawChatViewModel {
         self.scopedSessionTransport = scopedTransport
         self.sessionKey = next
         self.restoreComposerAfterSessionSwitch()
-        if let composer = newChat?.composer { self.restoreNewChatComposer(composer) }
+        if let composer { self.restoreNewChatComposer(composer) }
         if intent == .userInitiated {
             self.onSessionChanged?(next)
         }

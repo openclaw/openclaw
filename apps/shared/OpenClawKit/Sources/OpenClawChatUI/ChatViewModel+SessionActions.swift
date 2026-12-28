@@ -1299,9 +1299,12 @@ extension OpenClawChatViewModel {
         }
     }
 
+    public var ownsNewChatDraft: Bool {
+        self.newChatDraft?.key == self.sessionKey
+    }
+
     public var isNewChatDraft: Bool {
-        self.newChatDraft?.key == self.sessionKey &&
-            !self.messages.contains(where: { $0.role == "user" })
+        self.ownsNewChatDraft && !self.messages.contains(where: { $0.role == "user" })
     }
 
     func unappliedNewChatDraft(for session: SessionSnapshot) -> NewChatDraft? {
@@ -1309,7 +1312,7 @@ extension OpenClawChatViewModel {
     }
 
     func restoreQueuedNewChatDraft(from commands: [OpenClawChatOutboxCommand]) {
-        guard self.newChatDraft == nil,
+        guard !self.ownsNewChatDraft,
               let command = commands.first(where: { $0.newChatSettings != nil && $0.status != .awaitingConfirmation }),
               let settings = command.newChatSettings, command.sessionKey == self.sessionKey else { return }
         self.newChatDraft = NewChatDraft(

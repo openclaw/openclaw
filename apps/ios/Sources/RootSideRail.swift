@@ -208,8 +208,9 @@ struct RootSidebarFooter: View {
 
     private var newChatButton: some View {
         Button {
-            self.appModel.requestNewChat()
-            self.selectDestination(.chat)
+            if self.appModel.requestNewChat() {
+                self.selectDestination(.chat)
+            }
         } label: {
             self.newChatLabel
                 .frame(minHeight: 44)
