@@ -423,23 +423,17 @@ describe("respawnGatewayProcessForUpdate", () => {
   });
 
   it("does not pass a dev reset to the updated Gateway", () => {
-    setupUpdate("linux", 7272);
-    process.argv = [
-      "/usr/local/bin/node",
-      "/repo/openclaw.mjs",
-      "--dev",
-      "gateway",
-      "--reset",
-      "--password",
-      "--reset",
-      "--port",
-      "19001",
-    ];
+    setupUpdate("linux", 7272, import.meta.filename);
+    process.argv.splice(2, 2, "--dev", "gateway", "--reset", "--password", "--reset");
+    const replace = vi.fn((): never => {
+      throw new Error("process replaced");
+    });
+    setExecve(replace);
 
-    expect(respawnGatewayProcessForUpdate()).toMatchObject({ mode: "spawned", pid: 7272 });
-    expect(spawnMock).toHaveBeenCalledWith(
+    respawnGatewayProcessForUpdate();
+    expect(replace).toHaveBeenCalledExactlyOnceWith(
       process.execPath,
-      ["/repo/openclaw.mjs", "--dev", "gateway", "--password", "--reset", "--port", "19001"],
+      [process.execPath, import.meta.filename, "--dev", "gateway", "--password", "--reset"],
       expect.anything(),
     );
   });
