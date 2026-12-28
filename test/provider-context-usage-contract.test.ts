@@ -213,6 +213,8 @@ describe("Ollama sanitizer timing", () => {
         "unmodified",
         "held literal",
         "held pattern",
+        "held capture",
+        "held named capture",
         "held partial",
         "held replacement",
         "held trimmed",
@@ -231,31 +233,41 @@ describe("Ollama sanitizer timing", () => {
       const prefix = "Hello " + "Visible text that crosses the sanitizer window. ".repeat(14);
       const removed = rewrite === "literal" || rewrite === "pattern" || rewrite === "remove live";
       const trimmed = rewrite.startsWith("held trimmed");
+      const capture = rewrite.endsWith("capture");
       const held =
-        rewrite === "held literal" || rewrite === "held pattern" || rewrite === "held trimmed";
+        capture ||
+        rewrite === "held literal" ||
+        rewrite === "held pattern" ||
+        rewrite === "held trimmed";
       const partial = rewrite === "held partial";
       const replace = rewrite === "held replacement";
-      const replacements = trimmed
-        ? [{ from: "Answer:", to: "" }, ...(held ? [{ from: /^ {2}/u, to: "" }] : [])]
-        : rewrite === "unmodified"
-          ? []
-          : [
-              {
-                from: partial
-                  ? "Hell"
-                  : rewrite === "held pattern"
-                    ? /^Hello /u
-                    : held || replace
-                      ? "Hello "
-                      : rewrite === "pattern"
-                        ? /^Hello (?:Visible text that crosses the sanitizer window[.] ){14}/u
-                        : removed
-                          ? prefix
-                          : "absent",
-                to: replace ? "Hi " : "",
-              },
-              ...(rewrite === "remove live" ? [{ from: "Ready", to: "" }] : []),
-            ];
+      const replacements = capture
+        ? [
+            rewrite === "held capture"
+              ? { from: /^Hello (.*)$/u, to: "$1" }
+              : { from: /^Hello (?<live>.*)$/u, to: "$<live>" },
+          ]
+        : trimmed
+          ? [{ from: "Answer:", to: "" }, ...(held ? [{ from: /^ {2}/u, to: "" }] : [])]
+          : rewrite === "unmodified"
+            ? []
+            : [
+                {
+                  from: partial
+                    ? "Hell"
+                    : rewrite === "held pattern"
+                      ? /^Hello /u
+                      : held || replace
+                        ? "Hello "
+                        : rewrite === "pattern"
+                          ? /^Hello (?:Visible text that crosses the sanitizer window[.] ){14}/u
+                          : removed
+                            ? prefix
+                            : "absent",
+                  to: replace ? "Hi " : "",
+                },
+                ...(rewrite === "remove live" ? [{ from: "Ready", to: "" }] : []),
+              ];
       let input: ReadableStreamDefaultController<Uint8Array>;
       const body = new ReadableStream<Uint8Array>({
         start(controller) {

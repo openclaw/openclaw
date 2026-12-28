@@ -407,25 +407,19 @@ function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
   try {
     const encoded = JSON.stringify(tool.arguments);
     const signature = tool.argumentsSignature;
-    const matches = (value: string) => {
-      if (encoded.startsWith(value)) {
-        return true;
-      }
-      if (
-        signature?.value === encoded &&
-        signature.raw.startsWith(value) &&
-        stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
-      ) {
-        return true;
-      }
-      try {
-        const original: unknown = JSON.parse(value);
-        return stableStringify(original) === stableStringify(tool.arguments);
-      } catch {
-        return false;
-      }
-    };
-    return matches(preview.raw) || (preview.prefix !== "" && matches(preview.prefix + preview.raw));
+    const value = preview.prefix + preview.raw;
+    if (encoded.startsWith(value)) {
+      return true;
+    }
+    if (
+      signature?.value === encoded &&
+      signature.raw.startsWith(value) &&
+      stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
+    ) {
+      return true;
+    }
+    const original: unknown = JSON.parse(value);
+    return stableStringify(original) === stableStringify(tool.arguments);
   } catch {
     return false;
   }
@@ -436,13 +430,21 @@ export class AssistantMessageEventStream
   implements AssistantMessageEventStreamContract
 {
   private activeThinkingBlocks?: Set<ThinkingContent>;
-  private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview }>;
+  private pendingTools?: Map<number, { seed?: ToolPreview; live?: ToolPreview; end?: ToolPreview }>;
 
   private toolPreview(event: AssistantMessageEvent) {
-    if (event.type !== "toolcall_delta" && event.type !== "toolcall_start") {
+    if (
+      event.type !== "toolcall_delta" &&
+      event.type !== "toolcall_start" &&
+      event.type !== "toolcall_end"
+    ) {
       return undefined;
     }
-    const block = event.partial.content[event.contentIndex];
+    if (event.type === "toolcall_end" && !this.pendingTools?.has(event.contentIndex)) {
+      return undefined;
+    }
+    const block =
+      event.type === "toolcall_end" ? event.toolCall : event.partial.content[event.contentIndex];
     if (
       block?.type !== "toolCall" ||
       (event.type === "toolcall_start" && !event.buffered && !block.partialJson)
@@ -452,7 +454,8 @@ export class AssistantMessageEventStream
     const tools = (this.pendingTools ??= new Map());
     const pending = tools.get(event.contentIndex) ?? {};
     tools.set(event.contentIndex, pending);
-    const key = event.type === "toolcall_start" ? "seed" : "live";
+    const key =
+      event.type === "toolcall_start" ? "seed" : event.type === "toolcall_end" ? "end" : "live";
     let preview = pending[key];
     if (!preview || preview.id !== block.id || preview.name !== block.name) {
       if (preview) {
@@ -460,7 +463,12 @@ export class AssistantMessageEventStream
       }
       const seed = pending.seed;
       const prefix =
-        key === "live" && seed?.id === block.id && seed.name === block.name ? seed.raw : "";
+        event.type === "toolcall_delta" &&
+        seed?.id === block.id &&
+        seed.name === block.name &&
+        block.partialJson !== event.delta
+          ? seed.raw
+          : "";
       preview = { id: block.id, name: block.name, raw: "", prefix, decision: {} };
       pending[key] = preview;
     }
@@ -673,7 +681,7 @@ export class AssistantMessageEventStream
             retained.async === true))
           ? retained
           : undefined;
-      for (const preview of [pending.seed, pending.live]) {
+      for (const preview of [pending.seed, pending.live, pending.end]) {
         if (preview) {
           preview.decision.confirmed =
             preview.decision.confirmed !== false && confirmsPreview(preview, accepted);

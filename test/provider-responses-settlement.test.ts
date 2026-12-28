@@ -2271,6 +2271,10 @@ it.each(
         "seed retained",
         "seed revised",
         "late revised",
+        "early revised",
+        "early retained",
+        "nested revised",
+        "nested retained",
         "prefix retained",
         "prefix revised",
         "signature retained",
@@ -2299,12 +2303,29 @@ it.each(
       ...(mode !== "ordinary" ? { async: true as const } : {}),
       id: mode === "replaced" ? "other" : "call",
       name: mode === "renamed" ? "different" : tool.name,
-      arguments: mode.endsWith("revised") ? { q: "final" } : tool.arguments,
+      arguments:
+        mode === "nested revised"
+          ? { status: "open" }
+          : mode === "nested retained"
+            ? { filters: { status: "open" } }
+            : mode.endsWith("revised")
+              ? { q: "final" }
+              : tool.arguments,
       ...(mode.startsWith("signature ")
         ? { argumentsSignature: { value: JSON.stringify(tool.arguments), raw: '{"q": "ready"}' } }
         : {}),
     };
     const partial = makeAssistantMessageFixture({ content: [tool] });
+    if (mode.startsWith("nested ")) {
+      clock.mockReturnValue(start + 40);
+      source.push({
+        type: "toolcall_start",
+        contentIndex: 0,
+        partial: makeAssistantMessageFixture({
+          content: [{ ...tool, partialJson: '{"filters":' }],
+        }),
+      });
+    }
     if (mode.startsWith("prefix ")) {
       clock.mockReturnValue(start + 40);
       source.push({
@@ -2314,13 +2335,15 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 60);
-    const fragments = mode.startsWith("prefix ")
-      ? ['"ready"}']
-      : mode.startsWith("signature ")
-        ? ['{"q": "rea']
-        : mode.startsWith("split ")
-          ? ['{"q":"', 'ready"}']
-          : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    const fragments = mode.startsWith("nested ")
+      ? ['{"status":']
+      : mode.startsWith("prefix ")
+        ? ['"ready"}']
+        : mode.startsWith("signature ")
+          ? ['{"q": "rea']
+          : mode.startsWith("split ")
+            ? ['{"q":"', 'ready"}']
+            : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
     if (mode.startsWith("seed ")) {
       source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
     } else {
@@ -2328,6 +2351,14 @@ it.each(
         source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta });
         clock.mockReturnValue(start + 70);
       }
+    }
+    if (mode.startsWith("early ")) {
+      source.push({
+        type: "toolcall_end",
+        contentIndex: 0,
+        partial,
+        toolCall: { ...tool, async: true },
+      });
     }
     clock.mockReturnValue(start + 80);
     source.push({ type: "text_delta", contentIndex: 1, delta: "ready" });
@@ -2369,6 +2400,8 @@ it.each(
               "ended retained",
               "prefix retained",
               "signature retained",
+              "early retained",
+              "nested retained",
             ].includes(mode)
           ? 60
           : 80;

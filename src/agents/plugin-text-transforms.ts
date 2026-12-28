@@ -74,6 +74,7 @@ function replacementWidth(
     }
     retained += literal.length;
   };
+  let capture: [number, number] | undefined;
   let prefixEnd = 0;
   let pendingStart: number | undefined;
   let pendingEnd = 0;
@@ -121,6 +122,9 @@ function replacementWidth(
       if (!span || !prefixSpan || span[0] !== prefixSpan[0]) {
         return { retained, partial: true };
       }
+      if (token.index === 0 && offset === to.length && span[0] >= start && span[1] <= end) {
+        capture = span;
+      }
       if (start >= sourceStart && span[0] < sourceStart && span[1] > span[0]) {
         pendingStart ??= retained;
         pendingEnd = retained + Math.min(sourceStart, span[1]) - span[0];
@@ -142,7 +146,16 @@ function replacementWidth(
   }
   appendLiteral(to.slice(offset));
 
-  return { retained, partial: false, prefixEnd, suffixStart, copied, pendingStart, pendingEnd };
+  return {
+    retained,
+    partial: false,
+    prefixEnd,
+    suffixStart,
+    copied,
+    pendingStart,
+    pendingEnd,
+    capture,
+  };
 }
 
 function rewrittenPrefixLength(
@@ -521,6 +534,9 @@ function mapSnapshotRanges(
           ends[index] = start + shift + replacement.suffixStart;
         } else if (position === start) {
           ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
+        } else if (replacement?.capture) {
+          ends[index] =
+            start + shift + Math.min(width, Math.max(0, position - replacement.capture[0]));
         } else if (to.startsWith("$&")) {
           ends[index] = position + shift;
         } else {
