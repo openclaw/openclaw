@@ -162,6 +162,8 @@ function scheduledE2eExcludes(): string[] {
 
 let scheduledTestFiles: string[] | undefined;
 
+const BUILD_ARTIFACT_SHARDS = new Set(["core-support-boundary"]);
+
 export function listScheduledTestFiles(): string[] {
   if (scheduledTestFiles) {
     return scheduledTestFiles;
@@ -206,9 +208,11 @@ export function listScheduledTestFiles(): string[] {
     }
   };
   const nodeGroups = (shards: readonly NodeTestShard[]) =>
-    shards.flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>(
-      (shard) => shard.groups ?? [shard],
-    );
+    shards
+      .filter((shard) => !shard.requiresDist || BUILD_ARTIFACT_SHARDS.has(shard.shardName))
+      .flatMap<Pick<NodeTestShardGroup, "configs" | "includePatterns">>(
+        (shard) => shard.groups ?? [shard],
+      );
   addGroups(
     nodeGroups(
       createNodeTestShards({

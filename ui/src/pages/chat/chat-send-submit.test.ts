@@ -606,14 +606,19 @@ describe("Home work context admission", () => {
     "/new",
     "/stop",
     "/review-this",
+    "!?? Really?",
+    "!!!",
+    "![diagram](image.png)",
     "!status",
     "stop",
     "",
   ])("captures ambient context only for ordinary input (%j)", async (mode) => {
-    const ordinary = ["queued", "included", "excluded", "stop"].includes(mode);
+    const plain = ["queued", "included", "excluded"].includes(mode);
+    const ordinary =
+      plain || ["stop", "!?? Really?", "!!!", "![diagram](image.png)"].includes(mode);
     const context = { page: "chat", title: "Original work", sessionKey: "agent:main:parser" };
     const getWorkContext = vi.fn(() => (mode === "excluded" ? undefined : context));
-    const message = ordinary && mode !== "stop" ? "Explain this task" : mode;
+    const message = plain ? "Explain this task" : mode;
     const host = makeChatHost({
       connected: mode !== "queued",
       chatMessage: message,
@@ -632,7 +637,7 @@ describe("Home work context admission", () => {
     } else if (ordinary) {
       expect(findChatSendPayload(host).message).toBe(message);
       expect(findChatSendPayload(host).workContext).toEqual(
-        mode === "included" || mode === "stop" ? context : undefined,
+        mode === "excluded" ? undefined : context,
       );
       expect(host.chatLocalInputHistoryBySession[host.sessionKey]?.[0]?.text).toBe(message);
     } else {
@@ -803,11 +808,17 @@ describe("handleSendChat immediate local commands", () => {
     async ({ command, result }) => {
       const draft = `${command} reports/conversation.html`;
       const attachment = createStagedAttachment("export-att");
+      const paste: ChatAttachment = {
+        id: "notes",
+        origin: "paste",
+        mimeType: "text/plain",
+        dataUrl: "data:,Budget notes",
+      };
       const exportCurrentChat = vi.fn(() => result);
       const afterCommit = vi.fn(() => () => undefined);
       const host = makeChatHost({
         chatMessage: draft,
-        chatAttachments: [attachment],
+        chatAttachments: [attachment, paste],
         exportCurrentChat,
         renderLifecycle: { afterCommit },
         requestHandlers: {},
@@ -819,7 +830,7 @@ describe("handleSendChat immediate local commands", () => {
         "The Control UI downloads Markdown through your browser. Run /export without a file path.",
       );
       expect(host.chatMessage).toBe(draft);
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toEqual([]);
 
@@ -841,7 +852,7 @@ describe("handleSendChat immediate local commands", () => {
       );
       expect(afterCommit).toHaveBeenCalledTimes(result === "empty" ? 1 : 0);
       expect(host.chatMessage).toBe("");
-      expect(host.chatAttachments).toEqual([attachment]);
+      expect(host.chatAttachments).toEqual([attachment, paste]);
       expect(getChatAttachmentDataUrl(attachment)).toBe(attachmentDataUrl);
       expect(host.chatQueue).toStrictEqual([]);
     },

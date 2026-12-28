@@ -309,6 +309,11 @@ ancestors under filesystem confinement. Keep the confinement policy intact.
 Prepare TDLib before leasing and select that read-only binary with
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` when using a confined live runner.
 
+Without an explicit library path, the Python driver checks the host's pinned
+TDLib cache for its own platform. Downloads use the run's private cache. An
+offline cache check proves path selection. Verify authorization and delivery
+with a separate leased Test Server session.
+
 `TELEGRAM_USER_DRIVER_TDLIB_PATH` selects a deliberate custom TDLib build.
 `login --qr` is an owner-repair action for a session that cannot be restored; it
 is not a routine maintainer step.

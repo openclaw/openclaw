@@ -100,6 +100,8 @@ export interface ProcessSession {
   // Null means this command already used its one stall notice.
   stallNotice?: SessionEventReceipt | null;
   operatorSource?: QueuedOperatorRecoverySource;
+  /** The unit of a restored service whose record doesn't say who started it. */
+  unitWithoutRequester?: string;
   exitWakeAfterYield?: true;
   parentAwaitsReply?: () => boolean;
   resumesYieldedRun?: boolean;
@@ -435,11 +437,27 @@ export function markProcessAwaitedByYield(session: ProcessSession, runId?: strin
   return undefined;
 }
 
+export function listOwnedYieldWaits(runId: string): ProcessSession[] {
+  return [...(yieldWaiters.get(runId)?.keys() ?? [])].filter(
+    (session) =>
+      !session.independentService &&
+      session.resumeOwnerRunId !== undefined &&
+      yieldWaiters.get(session.resumeOwnerRunId)?.has(session),
+  );
+}
+
+export function onYieldWaitReleased(
+  session: ProcessSession,
+  listener: (adopted: boolean) => void,
+): void {
+  (session.yieldWakeListeners ??= new Set()).add(listener);
+}
+
 export function retireExecExitWakes(sessions: readonly ProcessSession[]) {
   const writes: Promise<void>[] = [];
   for (const session of sessions) {
-    releaseYieldWaiter(session);
     session.resumesYieldedRun = false;
+    releaseYieldWaiter(session);
     exitWakeRecorder?.exited(session);
     const write = session.durable?.setWakeRetired?.(true);
     if (write) {

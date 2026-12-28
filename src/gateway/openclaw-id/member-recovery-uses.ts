@@ -28,13 +28,12 @@ export async function retainMemberRecoveryUses(
         continue;
       }
       const { accountId } = s.registration;
+      const known = previous?.client_trust?.subjects.flatMap((old) => old.devices) ?? [];
       for (const device of s.devices) {
-        if (
-          device.approvedBy !== "kit" ||
-          previous?.client_trust?.subjects.some((old) =>
-            old.devices.some((d) => d.operationId === device.operationId),
-          )
-        ) {
+        // Only a kit re-enrolls a listed peer, and that entry can keep its original approver.
+        const usedKit =
+          device.approvedBy === "kit" || known.some((d) => d.peerKey === device.peerKey);
+        if (!usedKit || known.some((d) => d.operationId === device.operationId)) {
           continue;
         }
         const profile = (await profiles.read([accountId]))[accountId];

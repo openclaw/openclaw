@@ -199,6 +199,7 @@ export function bindPostgresSearch(
             const column = relation(index, query.kind === "contains" ? index.fields[0] : undefined);
             const searchText = searchTextFor(textSearchVersion, index);
             if (
+              index !== text.transcript &&
               query.kind === "any" &&
               query.clauses.length > 128 &&
               query.clauses.every(

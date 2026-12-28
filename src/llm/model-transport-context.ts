@@ -8,6 +8,7 @@ type ModelTransportContext = {
   onRateLimitWait?: (retryAt: number) => () => void;
   maxRetryDelayMs?: number;
   timeoutMs?: number;
+  headersTimeoutMs?: number;
 };
 
 const modelTransportContext = new AsyncContext<ModelTransportContext>(

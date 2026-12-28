@@ -627,14 +627,8 @@
   text-decoration: underline;
 }
 
-.chat-group.user:not(.chat-group--peer) .chat-group-footer .chat-steer-now {
-  order: 1;
-}
-
 .chat-message-actions-row--steer {
-  align-items: start;
   min-height: 24px;
-  margin-block: 0 4px;
 }
 
 .chat-divider {
@@ -1561,7 +1555,7 @@ button.chat-reply-attribution__target:disabled {
     inset-inline-start: 0;
     width: 2px;
     background: currentColor;
-    animation: chat-typing-pulse 0.8s step-end infinite;
+    animation: chat-typing-pulse 1s step-end infinite;
   }
 }
 
@@ -1586,11 +1580,11 @@ button.chat-reply-attribution__target:disabled {
   }
 
   & > span:nth-child(2) {
-    animation-delay: 0.4s;
+    animation-delay: 0.15s;
   }
 
   & > span:nth-child(3) {
-    animation-delay: 0.8s;
+    animation-delay: 0.3s;
   }
 }
 
@@ -2132,10 +2126,10 @@ button.chat-reply-attribution__target:disabled {
   .chat-bubble-dots--working > span {
     animation: chat-bubble-dot-pulse 1.2s ease-in-out infinite;
     &:nth-child(2) {
-      animation-delay: 0.4s;
+      animation-delay: 0.15s;
     }
     &:nth-child(3) {
-      animation-delay: 0.8s;
+      animation-delay: 0.3s;
     }
   }
 }

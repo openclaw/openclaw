@@ -164,7 +164,7 @@ type ChatAbortHost = ChatAbortRunState &
     autoRetryRunId?: string;
     cancelScheduledRetry?: () => void;
     sessions?: Partial<Pick<SessionCapability, "deletionState">>;
-    beginTalkStop?: (sessionKey: string) => TalkStopSettlement | undefined;
+    beginTalkStop?: (sessionKey: string, runId: string | null) => TalkStopSettlement | undefined;
   };
 
 function setChatError(state: ChatAbortRunState, error: string | null) {
@@ -345,7 +345,7 @@ async function abortChatRun(
   state: ChatAbortRunState,
   intent?: ChatAbortIntent,
   scope?: "session",
-  onSettled?: TalkStopSettlement,
+  beginTalkStop?: (runId: string | null) => TalkStopSettlement | undefined,
 ) {
   const client = state.client;
   if (!client || !state.connected) {
@@ -353,6 +353,7 @@ async function abortChatRun(
   }
   const captured = intent ?? currentChatAbortIntent(state, client);
   const target = scope ? { ...captured, runId: null } : captured;
+  const onSettled = beginTalkStop?.(target.runId);
   const stopTiming = intent === undefined ? beginControlUiInteraction("stop") : null;
   const result = await requestChatAbort(client, { ...target, userInitiated: true });
   onSettled?.(target.runId, result);
@@ -440,7 +441,9 @@ export async function handleAbortChat(host: ChatAbortHost, opts?: ChatAbortOptio
     host.pendingAbort = pendingAbort;
     return;
   }
-  await abortChatRun(host, undefined, opts?.scope, host.beginTalkStop?.(host.sessionKey));
+  await abortChatRun(host, undefined, opts?.scope, (runId) =>
+    host.beginTalkStop?.(host.sessionKey, runId),
+  );
 }
 
 function clearTimer(timer: TimerHandle | number | null | undefined) {

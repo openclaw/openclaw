@@ -462,7 +462,7 @@ it.concurrent.for([
     const nodeSetupScripts = readFiles(["scripts/lib/pnpm-lockfile-documents.mjs"]);
     const platformScripts = {
       "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
-      "scripts/ci-xcodebuild.py": "workflow Xcode diagnostics helper\n",
+      "scripts/ci-xcodebuild.mjs": "workflow Xcode diagnostics helper\n",
     };
     const preflightScripts = readFiles([
       "scripts/ci-build-manifest.mjs",

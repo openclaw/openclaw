@@ -137,7 +137,7 @@ struct SessionDashboardScreen: View {
         agentId: String? = nil) -> URL?
     {
         let normalizedSessionKey = sessionKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        if normalizedSessionKey.lowercased() == "global" {
+        if ["main", "global"].contains(normalizedSessionKey.lowercased()) {
             let normalizedAgentId = agentId?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .lowercased() ?? ""
