@@ -97,7 +97,8 @@ the folder in place before moving anything.
 
 The originals that the import keeps stay in `session-sqlite-import-archive/` in
 the same folder, at the paths the import recorded. `doctor --session-sqlite restore`
-does not bring these chats back; see
+moves them back to `sessions/` in the former agent folder. It does not add chats
+to any database; see
 [Use an archived database again](#use-an-archived-database-again).
 
 Let Doctor archive the folder instead of deleting it yourself: deleting the old
