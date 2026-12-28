@@ -535,6 +535,10 @@ it("keeps a scroll key's native input until its own scroll goes idle", () => {
   );
   vi.advanceTimersByTime(1_000);
   expect(state.nativeInputActive).toBe(true);
+  element.scrollTop = 400;
+  element.dispatchEvent(new Event("scroll"));
+  element.dispatchEvent(new Event("scrollend"));
+  expect(state.nativeInputActive).toBe(true);
   element.scrollTop = 0;
   element.dispatchEvent(new Event("scroll"));
   vi.advanceTimersByTime(1_000);

@@ -12,7 +12,7 @@ if (!migration) {
 }
 
 const advice = expect.stringContaining(
-  "Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest.",
+  "Move them out of the state folder, then run openclaw doctor --fix again.",
 );
 let stateWorkspace: temp.TempWorkspace;
 let input: Parameters<PluginDoctorStateMigration["detectLegacyState"]>[0];

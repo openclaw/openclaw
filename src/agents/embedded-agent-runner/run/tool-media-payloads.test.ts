@@ -151,6 +151,50 @@ describe("mergeAttemptToolMediaPayloads", () => {
     ]);
   });
 
+  it.each([
+    { name: "tool-only", reply: { text: "Done." }, expected: { text: "Done." } },
+    {
+      name: "attached",
+      reply: media("/tmp/chart.png", { text: "Done." }),
+      expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
+    },
+    {
+      name: "referenced",
+      reply: { text: "Done.\n\n![Chart](/tmp/chart.png)" },
+      expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
+    },
+    {
+      name: "directive",
+      reply: { text: "Done.\nMEDIA:/tmp/chart.png" },
+      expected: media("/tmp/chart.png", {
+        text: "Done.\nMEDIA:/tmp/chart.png",
+        trustedLocalMedia: true,
+      }),
+    },
+    {
+      name: "spoken",
+      reply: { text: "Done." },
+      spoken: ["/tmp/chart.png"],
+      expected: media("/tmp/chart.png", { text: "Done.", trustedLocalMedia: true }),
+    },
+  ])("keeps only $name media the answer selected", ({ reply, spoken, expected }) => {
+    const batch = {
+      toolMediaUrls: ["/tmp/chart.png", "/tmp/diagnostic.png"],
+      toolTrustedLocalMedia: true,
+    };
+    const note = { text: "Checking.\nMEDIA:/tmp/diagnostic.png", isCommentary: true };
+    const answer = {
+      payloads: [note, reply],
+      toolAutoDeliveryMediaUrls: spoken,
+      finalAnswerOnly: true,
+    };
+    expect(mergeAttemptToolMediaPayloads({ ...batch, ...answer })).toEqual([note, expected]);
+    const carried = pending(batch).merge({ ...answer, toolAutoDeliveryMediaUrls: undefined }) ?? [];
+    expect(carried.flatMap((payload) => payload.mediaUrls ?? [])).toEqual(
+      spoken || !("mediaUrls" in expected) ? [] : expected.mediaUrls,
+    );
+  });
+
   it.each([{ generated: [] }, { generated: [imageUrl] }])(
     "keeps a separate explicit file outside tool trust ($generated)",
     ({ generated }) => {

@@ -1,7 +1,7 @@
 import { symlink } from "node:fs/promises";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { describe, expect, it, vi } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { makeMissingToolResult } from "../../packages/agent-core/src/harness/session/tool-result-pairing.js";
 import * as runtimeConfig from "../config/config.js";
 import * as conversationRegistry from "../config/sessions/conversation-registry.js";
@@ -17,6 +17,7 @@ import * as memoryState from "../plugins/memory-state.js";
 import * as providerRuntime from "../plugins/provider-runtime.js";
 import { resetGatewayWorkAdmission } from "../process/gateway-work-admission.js";
 import { attachSessionTranscriptRunId } from "../sessions/transcript-events.js";
+import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { InactiveAdmittedRunError } from "./admitted-run-context.js";
 import { readObservedPromptCacheTtlMs } from "./embedded-agent-runner/cache-ttl.js";
 import { makeResponsesModel } from "./openai-transport-stream.test-harness.js";
@@ -61,7 +62,10 @@ vi.mock("../logging/subsystem.js", async (importOriginal) => {
   };
 });
 import { AuthStorage, ModelRegistry } from "./sessions/index.js";
-import { withSessionState } from "./sessions/session-manager-fixtures.test-support.js";
+import {
+  sessionScope,
+  withSessionState,
+} from "./sessions/session-manager-fixtures.test-support.js";
 import { SessionManager } from "./sessions/session-manager.js";
 import type { SessionEntry as TranscriptEntry } from "./sessions/session-manager.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
@@ -729,6 +733,34 @@ describe("keep-warm eligibility", () => {
     Omit<Parameters<typeof seedKeepWarmCandidate>[0], "storePath" | "sessionKey">
   >;
 
+  let sharedState: Awaited<ReturnType<typeof createOpenClawTestState>> | undefined;
+  let sharedCase = 0;
+  const disposeSharedState = async () => {
+    const state = sharedState;
+    sharedState = undefined;
+    await state?.cleanup();
+  };
+  afterAll(disposeSharedState);
+
+  async function withState<T>(
+    label: string,
+    { fresh }: { fresh?: boolean },
+    run: Parameters<typeof withSessionState<T>>[1],
+  ) {
+    if (fresh) {
+      return withSessionState(label, run);
+    }
+    const state = (sharedState ??= await createOpenClawTestState({ label: "keep-warm-shared" }));
+    const id = `${label}-${++sharedCase}`;
+    const storePath = path.join(state.agentDir("main"), "openclaw-agent.sqlite");
+    try {
+      return await run({ state, scope: sessionScope(storePath, id) });
+    } catch (error) {
+      await disposeSharedState();
+      throw error;
+    }
+  }
+
   function withWarmSession(
     label: string,
     run: (fixture: {
@@ -736,8 +768,9 @@ describe("keep-warm eligibility", () => {
       workspaceDir: string;
       seed: (name: string, options?: SeedOptions) => Promise<string>;
     }) => Promise<void>,
+    opts: { fresh?: boolean } = {},
   ) {
-    return withSessionState(label, async ({ scope: { storePath }, state: { workspaceDir } }) => {
+    return withState(label, opts, async ({ scope: { storePath }, state: { workspaceDir } }) => {
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
       promptCacheKeepWarmState.candidates.clear();
@@ -1040,31 +1073,35 @@ describe("keep-warm eligibility", () => {
       restart: true,
     },
   ])("gives $name its slot", async ({ slot, restart, promptTokens, ...seed }) => {
-    await withWarmSession("keep-warm-handoff", async ({ seed: seedSession, workspaceDir }) => {
-      try {
-        const anchorEntryId = await seedSession("orchestrator", {
-          promptTokens: promptTokens ?? 100_000,
-          pings: 2,
-          ...seed,
-        });
-        if (restart) {
-          saveSubagentRegistryToSqlite(new Map(subagentRuns));
-          subagentRuns.clear();
-          await restoreSubagentRunsFromDisk({ runs: subagentRuns });
-        }
-        await mockWorker(workspaceDir);
-        const forkSpy = mockPing();
+    await withWarmSession(
+      "keep-warm-handoff",
+      async ({ seed: seedSession, workspaceDir }) => {
+        try {
+          const anchorEntryId = await seedSession(`orchestrator-${++sharedCase}`, {
+            promptTokens: promptTokens ?? 100_000,
+            pings: 2,
+            ...seed,
+          });
+          if (restart) {
+            saveSubagentRegistryToSqlite(new Map(subagentRuns));
+            subagentRuns.clear();
+            await restoreSubagentRunsFromDisk({ runs: subagentRuns });
+          }
+          await mockWorker(workspaceDir);
+          const forkSpy = mockPing();
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        const sent = forkSpy.mock.calls.map(([params]) => ({
-          slot: params.cachePrewarm ? "ping" : "summary",
-          through: params.source.entryId,
-        }));
-        expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
-      } finally {
-        subagentRuns.clear();
-      }
-    });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          const sent = forkSpy.mock.calls.map(([params]) => ({
+            slot: params.cachePrewarm ? "ping" : "summary",
+            through: params.source.entryId,
+          }));
+          expect(sent).toEqual(slot === "ping" ? [{ slot: "ping", through: anchorEntryId }] : []);
+        } finally {
+          subagentRuns.clear();
+        }
+      },
+      { fresh: Boolean(restart) },
+    );
   });
 
   it.each([
@@ -1074,61 +1111,65 @@ describe("keep-warm eligibility", () => {
     "skips an ultrafast session on a model %s before sending, so the provider's other sessions still get pings",
     async (_label, supportedServiceTiers) => {
       const row = supportedServiceTiers ? "restricted" : "all-tiers";
-      await withWarmSession("keep-warm-ultrafast", async ({ seed, storePath, workspaceDir }) => {
-        keepWarmInfo.mockClear();
-        const skipReasons = () =>
-          keepWarmInfo.mock.calls
-            .filter(([message]) => message === "Prompt cache keep-warm skipped")
-            .map(([, meta]) => (meta as { reason: string }).reason);
-        await seed("ultrafast", { sessionId: `ultrafast-${row}-sid`, fastMode: "ultrafast" });
-        await seed("standard", { sessionId: `standard-${row}-sid` });
-        const resolved = resolvedTestModel(400_000);
-        await mockWorker(workspaceDir, {
-          resolved: supportedServiceTiers
-            ? {
-                ...resolved,
-                model: {
-                  ...resolved.model,
-                  compat: {
-                    ...resolved.model.compat,
-                    supportedServiceTiers: [...supportedServiceTiers],
+      await withWarmSession(
+        "keep-warm-ultrafast",
+        async ({ seed, storePath, workspaceDir }) => {
+          keepWarmInfo.mockClear();
+          const skipReasons = () =>
+            keepWarmInfo.mock.calls
+              .filter(([message]) => message === "Prompt cache keep-warm skipped")
+              .map(([, meta]) => (meta as { reason: string }).reason);
+          await seed("ultrafast", { sessionId: `ultrafast-${row}-sid`, fastMode: "ultrafast" });
+          await seed("standard", { sessionId: `standard-${row}-sid` });
+          const resolved = resolvedTestModel(400_000);
+          await mockWorker(workspaceDir, {
+            resolved: supportedServiceTiers
+              ? {
+                  ...resolved,
+                  model: {
+                    ...resolved.model,
+                    compat: {
+                      ...resolved.model.compat,
+                      supportedServiceTiers: [...supportedServiceTiers],
+                    },
                   },
-                },
-              }
-            : resolved,
-        });
-        const forkSpy = vi
-          .spyOn(sessionForkRun, "runSessionFork")
-          .mockImplementation(async (params, settle) =>
-            settle(
-              params.source.sessionKey.endsWith("ultrafast")
-                ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
-                : forkSuccess(),
-            ),
-          );
+                }
+              : resolved,
+          });
+          const forkSpy = vi
+            .spyOn(sessionForkRun, "runSessionFork")
+            .mockImplementation(async (params, settle) =>
+              settle(
+                params.source.sessionKey.endsWith("ultrafast")
+                  ? { ok: false, error: new Error("400 unsupported_value"), cancelled: false }
+                  : forkSuccess(),
+              ),
+            );
 
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
-          "agent:main:dashboard:standard",
-        ]);
-        expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
-        expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(forkSpy.mock.calls.map(([params]) => params.source.sessionKey)).toEqual([
+            "agent:main:dashboard:standard",
+          ]);
+          expect(promptCacheKeepWarmState.providerBackoffUntil.size).toBe(0);
+          expect(skipReasons()).toEqual(["prewarm unsupported on the ultrafast tier"]);
 
-        promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
-          agentId: "main",
-          sessionKey: "agent:main:dashboard:ultrafast",
-          storePath,
-          dueAtMs: replyTs + 28 * 60_000,
-        });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toHaveLength(1);
-        await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
-        await runPromptCacheKeepWarm(new AbortController().signal);
-        expect(skipReasons()).toEqual([
-          "prewarm unsupported on the ultrafast tier",
-          "prewarm unsupported on the ultrafast tier",
-        ]);
-      });
+          promptCacheKeepWarmState.candidates.set("main\u0000agent:main:dashboard:ultrafast", {
+            agentId: "main",
+            sessionKey: "agent:main:dashboard:ultrafast",
+            storePath,
+            dueAtMs: replyTs + 28 * 60_000,
+          });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toHaveLength(1);
+          await seed("ultrafast", { sessionId: `ultrafast-${row}-sid-2`, fastMode: "ultrafast" });
+          await runPromptCacheKeepWarm(new AbortController().signal);
+          expect(skipReasons()).toEqual([
+            "prewarm unsupported on the ultrafast tier",
+            "prewarm unsupported on the ultrafast tier",
+          ]);
+        },
+        { fresh: true },
+      );
     },
   );
 
@@ -1169,32 +1210,36 @@ describe("keep-warm eligibility", () => {
   });
 
   it("pings once more after a restart when the last ping missed the cache", async () => {
-    await withWarmSession("keep-warm-missed-restart", async ({ seed, storePath, workspaceDir }) => {
-      await seed("missed");
-      await upsertSessionEntryCore(
-        { agentId: "main", sessionKey: "agent:main:dashboard:missed", storePath },
-        { lastActivityAt: replyTs },
-      );
-      const now = await mockWorker(workspaceDir);
-      vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
-        { agentId: "main", storePath },
-      ]);
-      const sent = vi
-        .spyOn(sessionForkRun, "runSessionFork")
-        .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
-      const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
+    await withWarmSession(
+      "keep-warm-missed-restart",
+      async ({ seed, storePath, workspaceDir }) => {
+        await seed("missed");
+        await upsertSessionEntryCore(
+          { agentId: "main", sessionKey: "agent:main:dashboard:missed", storePath },
+          { lastActivityAt: replyTs },
+        );
+        const now = await mockWorker(workspaceDir);
+        vi.spyOn(sessionTargets, "resolveAllAgentSessionStoreTargetsAsync").mockResolvedValue([
+          { agentId: "main", storePath },
+        ]);
+        const sent = vi
+          .spyOn(sessionForkRun, "runSessionFork")
+          .mockImplementation(async (_params, settle) => settle(forkSuccess({ cacheRead: 0 })));
+        const pass = () => runPromptCacheKeepWarm(new AbortController().signal);
 
-      await pass();
-      now.mockReturnValue(dueNow + 10_000);
-      await pass();
-      expect(sent).toHaveBeenCalledTimes(1);
+        await pass();
+        now.mockReturnValue(dueNow + 10_000);
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(1);
 
-      promptCacheKeepWarmState.candidates.clear();
-      promptCacheKeepWarmState.recovered = false;
-      await pass();
-      await pass();
-      expect(sent).toHaveBeenCalledTimes(2);
-    });
+        promptCacheKeepWarmState.candidates.clear();
+        promptCacheKeepWarmState.recovered = false;
+        await pass();
+        await pass();
+        expect(sent).toHaveBeenCalledTimes(2);
+      },
+      { fresh: true },
+    );
   });
 
   // A prewarm refused before sending contacted no provider, so it pauses nobody else.
@@ -1217,7 +1262,7 @@ describe("keep-warm eligibility", () => {
     "handles provider backoff for a ping %s",
     async (_label, failure, backsOff, phases) => {
       await withWarmSession("keep-warm-refusal", async ({ seed, workspaceDir }) => {
-        await seed("refused");
+        await seed(`refused-${++sharedCase}`);
         await mockWorker(workspaceDir);
         vi.spyOn(sessionForkRun, "runSessionFork").mockImplementation(async (params, settle) => {
           for (const phase of phases) {
@@ -1714,7 +1759,8 @@ describe("keep-warm eligibility", () => {
     { name: "a summary still generating at expiry", late: "generating", slot: "summary" },
   ] as const)("gives $name its slot: $slot", async (scenario) => {
     const row = { ...slotDefaults, ...scenario };
-    await withSessionState("keep-warm-slot", async ({ scope, state: fixtureState }) => {
+    const fresh = "pending" in row || "receipt" in row || "rotate" in row || "firstSlot" in row;
+    await withState("keep-warm-slot", { fresh }, async ({ scope, state: fixtureState }) => {
       const reads = vi.spyOn(SessionManager, "openModelContextAsync");
       const recovered = promptCacheKeepWarmState.recovered;
       promptCacheKeepWarmState.recovered = true;
@@ -1724,26 +1770,23 @@ describe("keep-warm eligibility", () => {
       promptCacheKeepWarmState.early.clear();
       const sessionKey =
         "historyLimit" in row
-          ? "agent:main:telegram:group:slot-group"
+          ? `agent:main:telegram:group:${scope.sessionId}`
           : "routePeer" in row
             ? "agent:main:telegram:direct:direct:peer"
-            : "agent:main:dashboard:slot-session";
+            : `agent:main:dashboard:${scope.sessionId}`;
       const target = captureSessionTranscriptTargetBinding({
         ...scope,
         ...("receipt" in row
           ? { storePath: fixtureState.statePath("custom", "sessions.json") }
           : {}),
         sessionKey,
-        sessionId: "slot-sid",
       });
       const key = `main\u0000${sessionKey}`;
       let pending: PromptCacheIdleCompaction | undefined;
       let originalManager: SessionManager | undefined;
       try {
         const anchorEntryId = await seedKeepWarmCandidate({
-          storePath: target.storePath,
-          sessionKey,
-          sessionId: "slot-sid",
+          ...target,
           promptTokens: row.promptTokens,
           replyTimestamp: replyTs,
           pings: row.pings,
@@ -1790,7 +1833,7 @@ describe("keep-warm eligibility", () => {
           // The fallback's reply follows the turn the summary was held at.
           const heldEntryId =
             "fallbackAnswered" in row
-              ? (await SessionManager.openAsync({ ...scope, sessionKey, sessionId: "slot-sid" }))
+              ? (await SessionManager.openAsync({ ...scope, sessionKey }))
                   .getBranch()
                   .filter((item) => item.type === "message" && item.message.role === "assistant")
                   .at(-2)?.id
@@ -1798,7 +1841,6 @@ describe("keep-warm eligibility", () => {
           const source = await readActiveTranscriptEntryAnchorAsync({
             ...scope,
             sessionKey,
-            sessionId: "slot-sid",
             entryId: expectDefined(heldEntryId, "held reply"),
           });
           if (!source) {
@@ -1820,7 +1862,7 @@ describe("keep-warm eligibility", () => {
           const original = {
             agentId: "main",
             sessionKey,
-            sessionId: row.pending === "session" ? "original" : "slot-sid",
+            sessionId: row.pending === "session" ? "original" : scope.sessionId,
             storePath:
               row.pending === "store"
                 ? path.join(path.dirname(scope.storePath), "other", "sessions.json")
@@ -1862,7 +1904,7 @@ describe("keep-warm eligibility", () => {
             await upsertSessionEntryCore(
               { agentId: original.agentId, sessionKey, storePath: original.storePath },
               {
-                sessionId: "slot-sid",
+                sessionId: scope.sessionId,
                 updatedAt: replyTs,
                 lastInteractionAt: replyTs,
                 modelProvider: "openai",
@@ -2106,7 +2148,7 @@ describe("keep-warm eligibility", () => {
           // The ping rebuilds the source's switch view, held summary included.
           expect(forkSpy.mock.calls.at(-1)?.[0].sourceTarget).toMatchObject({
             sessionKey,
-            sessionId: "slot-sid",
+            sessionId: scope.sessionId,
           });
         }
         if (row.slot === "ping" && !("pending" in row)) {

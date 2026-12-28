@@ -966,6 +966,11 @@ describe("resolvePluginSkillRoots", () => {
         `---\nname: ${shared ? "reviewer" : name}\ndescription: ${shared ? "First " + name : "First"}\n---\n`,
       );
     }
+    const distinctContent =
+      "---\nname: unseeded-flat\ndescription: Distinct flat instruction\n---\nUnseeded instructions.\n";
+    if (mode === "set") {
+      await fs.writeFile(path.join(agents, "f.md"), distinctContent);
+    }
     for (const name of ["b", "c", "reviewer"]) {
       await write(
         path.join(f.o, "skills", name),
@@ -1062,6 +1067,63 @@ describe("resolvePluginSkillRoots", () => {
             expect(
               await readPluginSkill(firstPlugin, "reviewer", { config: raisedConfig }),
             ).toEqual(preview);
+            if (maxSkillsLoadedPerSource === 5) {
+              const distinct = raisedEntries.find(
+                ({ skill }) => skill.name === "unseeded-flat",
+              )?.skill;
+              expect(distinct?.filePath).toBe(path.join(agents, "f.md"));
+              expect(await fs.readFile(distinct!.filePath, "utf8")).toBe(distinctContent);
+            }
+          }
+          const containerContent =
+            "---\nname: container\ndescription: Agent directory\n---\nContainer instructions.\n";
+          await write(agents, containerContent);
+          try {
+            await withPluginCache(createPluginCache(), async () => {
+              const publicationDir = path.join(f.w, "parent-publication");
+              const emptySkillsDir = path.join(f.w, "parent-publication-empty");
+              for (const maxSkillsLoadedPerSource of [1, 5, 6]) {
+                const markedConfig = {
+                  ...config,
+                  skills: { limits: { maxSkillsLoadedPerSource } },
+                };
+                const markedEntries = loadWorkspaceSkills(f.w, {
+                  config: markedConfig,
+                  pluginMetadataSnapshot: resolvePluginMetadataSnapshotRequiredRuntime({
+                    workspaceDir: f.w,
+                    config: markedConfig,
+                    env: process.env,
+                  }),
+                  pluginSkillsDir: publicationDir,
+                  bundledSkillsDir: emptySkillsDir,
+                  managedSkillsDir: emptySkillsDir,
+                });
+                expect(await fs.realpath(path.join(publicationDir, "agents"))).toBe(
+                  await fs.realpath(agents),
+                );
+                const marked = markedEntries.find(({ skill }) => skill.name === "reviewer")!.skill;
+                expect(marked.filePath).toBe(selected.filePath);
+                expect(await fs.readFile(marked.filePath, "utf8")).toBe(content);
+                expect(
+                  await readPluginSkill(firstPlugin, "reviewer", { config: markedConfig }),
+                ).toEqual(preview);
+                const container = markedEntries.find(
+                  ({ skill }) => skill.name === "container",
+                )!.skill;
+                expect(container.resourceScope).not.toBe("file");
+                expect(await fs.readFile(container.filePath, "utf8")).toBe(containerContent);
+              }
+              const containerPreview = await readPluginSkill(firstPlugin, "container", {
+                config,
+                path: "e.md",
+              });
+              expect(containerPreview.files.find((file) => file.path === "e.md")).toMatchObject({
+                status: "ready",
+                content,
+              });
+            });
+          } finally {
+            await fs.unlink(path.join(agents, "SKILL.md"));
           }
           await fs.writeFile(
             path.join(f.p, "fallback.md"),

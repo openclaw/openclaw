@@ -355,15 +355,23 @@ export function loadSkillRootRecords(
     const record = loadCandidate(candidate);
     if (record) {
       if (
-        params.mode !== "audit" &&
-        directSkill &&
-        (candidate.outsideCandidateLimit || loadedSkills.length >= maxSkillsLoadedPerSource)
+        (remaining &&
+          record.skill.resourceScope === "file" &&
+          loadedSkills.some(
+            ({ skill }) => skill.resourceScope === "file" && skill.name === record.skill.name,
+          )) ||
+        (params.mode !== "audit" &&
+          directSkill &&
+          (candidate.outsideCandidateLimit || loadedSkills.length >= maxSkillsLoadedPerSource))
       ) {
         additionalSkills.push(record);
       } else {
         loadedSkills.push(record);
       }
     }
+  }
+  if (remaining && additionalSkills.length) {
+    return loadedSkills.concat(additionalSkills);
   }
   return additionalSkills.length ? additionalSkills.concat(loadedSkills) : loadedSkills;
 }
@@ -613,7 +621,12 @@ export function loadWorkspaceSkillSourceEntries(
       const sourceOrder = directOrder ?? entry.sourceOrder ?? -1;
       entry.sourceOrder = sourceOrder;
       pluginFiles.push({
-        ...position(publishedTarget ?? entry.skill.baseDir, sourceOrder),
+        ...position(
+          entry.skill.resourceScope === "file"
+            ? entry.skill.filePath
+            : (publishedTarget ?? entry.skill.baseDir),
+          sourceOrder,
+        ),
         entry,
       });
     }

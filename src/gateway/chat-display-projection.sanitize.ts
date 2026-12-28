@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
@@ -618,9 +619,14 @@ export function sanitizeChatHistoryMessage(
         updated ??= content.slice();
         updated[index] = sanitized.block;
       }
-      const activity = isChatHistoryToolActivityBlock(content[index]);
-      activityTruncated ||= activity && sanitized.truncated;
-      truncated ||= !activity && sanitized.truncated;
+      if (sanitized.truncated) {
+        const activity =
+          isChatHistoryToolActivityBlock(content[index]) ||
+          (role === "assistant" &&
+            isAssistantInternalReasoningContentType(readRecord(content[index])?.type));
+        activityTruncated ||= activity;
+        truncated ||= !activity;
+      }
     }
     if (updated) {
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
