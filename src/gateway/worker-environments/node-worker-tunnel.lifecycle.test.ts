@@ -465,8 +465,7 @@ describe("attached app process lifetime", () => {
       try {
         await workspace.processes.close();
       } finally {
-        await receipts.close();
-        await Promise.allSettled([foreground, stopping]);
+        await receipts.close().finally(() => Promise.allSettled([foreground, stopping]));
       }
     }
   });
