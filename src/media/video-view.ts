@@ -9,7 +9,10 @@ const MAX_FRAMES = 8;
 const MAX_SOUND_SECONDS = 30;
 const MAX_PIXELS = 16_777_216;
 const LOCAL_VIDEO = "-v error -protocol_whitelist file -format_whitelist mov,matroska,webm";
-const PROBE = "-show_entries format=duration:stream=codec_type,width,height -of json";
+const PROBE =
+  "-show_entries format=duration:stream=codec_type,width,height:stream_disposition=attached_pic -of json";
+
+class VideoViewError extends Error {}
 
 type VideoPart = {
   summary: string;
@@ -20,21 +23,23 @@ type VideoPart = {
 async function run(argv: string[], signal: AbortSignal): Promise<string> {
   const result = await runCommandBuffered(argv, { signal, timeoutMs: 30_000 });
   signal.throwIfAborted();
+  if (result.termination === "timeout") {
+    throw new VideoViewError("Decoding took too long. Ask for a shorter part.");
+  }
   if (result.code !== 0) {
-    throw new Error("This video could not be decoded. Ask for an MP4 copy.");
+    throw new VideoViewError("This video could not be decoded. Ask for an MP4 copy.");
   }
   return result.stdout.toString("utf8");
 }
 
-/** Decodes frames or sound from part of a local video. */
-export async function readVideoPart(
+async function decodePart(
   bytes: Buffer,
   request: { show: "frames" | "sound"; start: number; end?: number; fps: number },
   signal: AbortSignal,
 ): Promise<VideoPart> {
   const { show, start, fps } = request;
   if (request.end !== undefined && request.end <= start) {
-    throw new Error("end must be later than start.");
+    throw new VideoViewError("end must be later than start.");
   }
   return await withTempWorkspace(
     { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-video-view-" },
@@ -45,15 +50,22 @@ export async function readVideoPart(
         await run([resolveFfprobeBin(), ...`${LOCAL_VIDEO} ${PROBE}`.split(" "), input], signal),
       ) as {
         format?: { duration?: string };
-        streams?: { codec_type?: string; width?: number; height?: number }[];
+        streams?: {
+          codec_type?: string;
+          width?: number;
+          height?: number;
+          disposition?: { attached_pic?: number };
+        }[];
       };
-      const video = probed.streams?.find((stream) => stream.codec_type === "video");
+      const video = probed.streams?.find(
+        (stream) => stream.codec_type === "video" && stream.disposition?.attached_pic !== 1,
+      );
       const hasSound = probed.streams?.some((stream) => stream.codec_type === "audio") === true;
       if (!video?.width || !video.height || video.width * video.height > MAX_PIXELS) {
-        throw new Error("This video cannot be decoded. Ask for an MP4 copy up to 4K.");
+        throw new VideoViewError("This video cannot be decoded. Ask for an MP4 copy up to 4K.");
       }
       if (show === "sound" && !hasSound) {
-        throw new Error("This video has no sound.");
+        throw new VideoViewError("This video has no sound.");
       }
       const duration = Number(probed.format?.duration) || undefined;
       const stop = Math.min(request.end ?? Infinity, duration ?? Infinity);
@@ -91,7 +103,7 @@ export async function readVideoPart(
         ? await fs.readFile(path.join(dir, "sound.wav"))
         : undefined;
       if (!frames.length && (sound?.length ?? 0) <= 1024) {
-        throw new Error(`Nothing to show at ${start}s.`);
+        throw new VideoViewError(`Nothing to show at ${start}s.`);
       }
       const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
       const full = sound || frames.length === MAX_FRAMES;
@@ -103,4 +115,20 @@ export async function readVideoPart(
       };
     },
   );
+}
+
+/** Decodes frames or sound from part of a local video. Errors never carry local paths. */
+export async function readVideoPart(
+  ...[bytes, request, signal]: Parameters<typeof decodePart>
+): Promise<VideoPart> {
+  try {
+    return await decodePart(bytes, request, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    throw error instanceof VideoViewError
+      ? error
+      : new Error(
+          "The Gateway could not prepare this video. Check its free disk space and FFmpeg.",
+        );
+  }
 }

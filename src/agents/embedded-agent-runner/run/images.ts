@@ -726,6 +726,10 @@ async function materializeVideoFact(
   return { type: "video", data: loaded.buffer.toString("base64"), mimeType };
 }
 
+function hasRecordedMediaSource(meta: unknown): boolean {
+  return asNonArrayRecord(meta).mediaSourceRecorded === true;
+}
+
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
@@ -831,8 +835,7 @@ async function materializePromptMediaMessages(
           if (
             options.videoView &&
             uri &&
-            // Older records did not keep which videos came from a quoted message.
-            asNonArrayRecord(meta).mediaSourceRecorded === true &&
+            hasRecordedMediaSource(meta) &&
             !fact.source &&
             !fact.unresolvedThisTurn
           ) {
@@ -932,7 +935,7 @@ export async function materializeProviderContext(
   const videoView =
     params.videoViewOwner &&
     params.supportsNativeAudio &&
-    params.supportsNativeVideo === false &&
+    params.supportsNativeVideo !== true &&
     params.context.tools?.some((tool) => tool.name === "video_view")
       ? prepareVideoView(params.videoViewOwner)
       : undefined;

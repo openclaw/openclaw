@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { Type, type Static } from "typebox";
 import type { ImageContent, TextContent } from "../../llm/types.js";
+import type { StreamFn } from "../runtime/index.js";
 import type { ReadToolOptions } from "../sessions/tools/read.js";
 import type { AnyAgentTool } from "./common.js";
 
@@ -20,6 +21,18 @@ export function prepareVideoView(owner: AbortSignal) {
       return { type: "text", text: `Video attachment: use video_view with source_ref=${ref}.` };
     })
   );
+}
+
+/** Hides the tool on routes that cannot receive sound, where no video is offered. */
+export function withoutVideoView(streamFn: StreamFn): StreamFn {
+  return (model, context, options) =>
+    streamFn(
+      model,
+      context.tools?.some((tool) => tool.name === "video_view")
+        ? { ...context, tools: context.tools.filter((tool) => tool.name !== "video_view") }
+        : context,
+      options,
+    );
 }
 
 const parameters = Type.Object(

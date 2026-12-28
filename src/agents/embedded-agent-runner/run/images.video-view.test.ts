@@ -76,3 +76,23 @@ it("offers only the sender's own video from a reloaded record", async () => {
   expect(await offered([createVideoViewTool({ owner })])).toBe(1);
   expect(await offered([])).toBe(0);
 });
+
+it("leaves native video alone when the route has no input override", async () => {
+  const message = {
+    role: "user" as const,
+    content: "inspect",
+    timestamp: 1,
+    __openclaw: {
+      mediaSourceRecorded: true,
+      media: [{ kind: "video", url: "media://inbound/missing.mp4", contentType: "video/mp4" }],
+    },
+  };
+  const result = await materializeProviderContext({
+    context: { messages: [message], tools: [] },
+    workspaceDir: process.cwd(),
+    supportsNativeAudio: false,
+    supportsNativeVideo: undefined,
+    videoViewOwner: new AbortController().signal,
+  });
+  expect(JSON.stringify(result.messages)).not.toContain("does not support native video");
+});

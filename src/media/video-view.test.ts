@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
 import { promisify } from "node:util";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { resolveSystemBin } from "../infra/resolve-system-bin.js";
 import { readVideoPart } from "./video-view.js";
 
@@ -42,4 +43,18 @@ it.skipIf(!ffprobe)("does not follow a playlist to another local file", async ()
   await expect(
     readVideoPart(playlist, { show: "frames", start: 0, fps: 1 }, signal),
   ).rejects.toThrow("Ask for an MP4 copy");
+});
+
+it("does not report local paths when the Gateway disk is full", async () => {
+  const full = Object.assign(new Error("ENOSPC: no space left, write '/private/tmp/input'"), {
+    code: "ENOSPC",
+  });
+  const write = vi.spyOn(fs, "writeFile").mockRejectedValueOnce(full);
+  try {
+    const failure = readVideoPart(Buffer.alloc(8), { show: "frames", start: 0, fps: 1 }, signal);
+    await expect(failure).rejects.toThrow("free disk space");
+    await expect(failure).rejects.not.toThrow("/private");
+  } finally {
+    write.mockRestore();
+  }
 });
