@@ -4,9 +4,11 @@ import type { ExecProcessFailureKind } from "../agents/bash-tools.exec-output.js
 import type { EmbeddedAgentExecutionPhaseInfo } from "../agents/embedded-agent-runner/execution-phase.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { pluginInstanceInvocation } from "../plugins/plugin-instance-invocation.js";
+import { AsyncContext } from "../shared/async-context.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import { registerListener } from "../shared/listeners.js";
 import type { TalkBrain, TalkEventType, TalkMode, TalkTransport } from "../talk/talk-events.js";
+import type { DatabaseEngineId } from "./database-engine/types.js";
 import type { DiagnosticAuditHealthFields } from "./diagnostic-audit-types.js";
 import {
   hasInternalDiagnosticEventInterest,
@@ -767,6 +769,27 @@ export type DiagnosticModelCallContent = Readonly<{
 type DiagnosticToolCallContent = Readonly<{ toolInput?: unknown; toolOutput?: unknown }>;
 
 type DiagnosticSkillUsagePrivateData = Readonly<{ skillFile: string }>;
+type DiagnosticCronJob = Readonly<{ id: string; name?: string }>;
+const cronRun = new AsyncContext<{
+  ownsHarness: (runId: string) => boolean;
+  messageSpanId?: string;
+  job: DiagnosticCronJob;
+}>(Symbol.for("openclaw.diagnostics.cronRun"));
+
+export function runWithCronJobDiagnostics<T>(
+  job: DiagnosticCronJob,
+  ownsHarness: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return cronRun.run(
+    {
+      ownsHarness,
+      messageSpanId: getActiveDiagnosticTraceContext()?.spanId,
+      job: Object.freeze({ ...job }),
+    },
+    run,
+  );
+}
 
 export type DiagnosticEventPrivateData = Readonly<{
   errorMessage?: string;
@@ -779,6 +802,8 @@ export type DiagnosticEventPrivateData = Readonly<{
 
 export type DiagnosticExporterPrivateData = DiagnosticEventPrivateData &
   Readonly<{
+    cronJob?: DiagnosticCronJob;
+    workerDatabase?: Readonly<{ engine: DatabaseEngineId; failed?: true }>;
     postgres?: PostgresStatementBatch & { traceparent: string; omitted?: true };
     retainPostgres?: () => () => void;
   }>;
@@ -847,6 +872,8 @@ function reservePostgres(budget: { used: number }, slots: number): PostgresReser
 type QueuedDiagnosticEvent = {
   event: DiagnosticEventPayload;
   metadata: DiagnosticEventMetadata;
+  cronJob?: DiagnosticCronJob;
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   privateData?: DiagnosticExporterPrivateData;
   hostPostgres?: true;
   postgresReservation?: PostgresReservation;
@@ -925,7 +952,9 @@ function dispatchDiagnosticEvent(
   metadata: DiagnosticEventMetadata,
   privateData?: DiagnosticExporterPrivateData,
   options: {
+    cronJob?: DiagnosticCronJob;
     hostPluginId?: string;
+    workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
     hostPostgres?: true;
     postgresReservation?: PostgresReservation;
     trustedListenersOnly?: boolean;
@@ -988,6 +1017,20 @@ function dispatchDiagnosticEvent(
             const other = { ...privateValue };
             delete other.postgres;
             privateValue = Object.freeze(other);
+          }
+          if (otel && (options.cronJob || Object.hasOwn(privateValue, "cronJob"))) {
+            const attributed = { ...privateValue, cronJob: options.cronJob };
+            if (!options.cronJob) {
+              delete attributed.cronJob;
+            }
+            privateValue = Object.freeze(attributed);
+          }
+          if (otel && (options.workerDatabase || Object.hasOwn(privateValue, "workerDatabase"))) {
+            const attributed = { ...privateValue, workerDatabase: options.workerDatabase };
+            if (!options.workerDatabase) {
+              delete attributed.workerDatabase;
+            }
+            privateValue = Object.freeze(attributed);
           }
           if (otel && (options.hostPluginId || Object.hasOwn(privateValue, "hostPluginId"))) {
             const attributed = { ...privateValue, hostPluginId: options.hostPluginId };
@@ -1109,6 +1152,7 @@ type EmitDiagnosticEventOptions = {
   coreModelRequestLifecycle?: CoreModelRequestLifecycleProvenance;
   coreSemanticRunProgress?: CoreSemanticRunProgressProvenance;
   hostPostgres?: DiagnosticExporterPrivateData["postgres"];
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"];
   hostPluginId?: string;
   internal?: boolean;
   privateData?: DiagnosticEventPrivateData;
@@ -1116,6 +1160,17 @@ type EmitDiagnosticEventOptions = {
   queuedPhase?: true;
   otelListenersOnly?: true;
 };
+
+const subagentDiagnosticRun = new AsyncContext<(runId: string) => boolean>(
+  Symbol.for("openclaw.diagnostics.subagentRun"),
+);
+
+export function runWithSubagentDiagnostics<T>(
+  ownsRun: (runId: string) => boolean,
+  run: () => T,
+): T {
+  return subagentDiagnosticRun.run(ownsRun, run);
+}
 
 function emitDiagnosticEventWithTrust(
   event: DiagnosticDispatchInput,
@@ -1146,6 +1201,19 @@ function emitDiagnosticEventWithTrust(
     return;
   }
   let enriched = enrichDiagnosticEvent(state, capturedToolEvent ?? event, !options.queuedPhase);
+  if (
+    trusted &&
+    (enriched.type === "run.started" ||
+      enriched.type === "run.completed" ||
+      enriched.type === "harness.run.started" ||
+      enriched.type === "harness.run.completed" ||
+      enriched.type === "harness.run.error") &&
+    (!enriched.trigger || enriched.trigger === "user") &&
+    enriched.runId &&
+    subagentDiagnosticRun.getStore()?.(enriched.runId)
+  ) {
+    enriched.trigger = "subagent";
+  }
   if (trusted && enriched.type === "diagnostic.gc") {
     switch (enriched.kind) {
       case "scavenge":
@@ -1184,6 +1252,24 @@ function emitDiagnosticEventWithTrust(
     }
   }
   const { hostPluginId, internal = false, privateData } = options;
+  let cronJob: DiagnosticCronJob | undefined;
+  if (
+    (trusted &&
+      (enriched.type === "harness.run.started" ||
+        enriched.type === "harness.run.completed" ||
+        enriched.type === "harness.run.error")) ||
+    (internal && enriched.type === "message.processed" && enriched.channel === "cron")
+  ) {
+    const owner = cronRun.getStore();
+    if (
+      owner &&
+      (enriched.type === "message.processed"
+        ? owner.messageSpanId && owner.messageSpanId === enriched.trace?.spanId
+        : owner.ownsHarness(enriched.runId))
+    ) {
+      cronJob = owner.job;
+    }
+  }
   const trustedTraceContext = options.trustedTraceContext === true;
   const metadata: InternalDiagnosticEventMetadata = Object.freeze({
     ...(internal ? { internal: true } : {}),
@@ -1218,6 +1304,8 @@ function emitDiagnosticEventWithTrust(
     const entry: QueuedDiagnosticEvent = {
       event: enriched,
       metadata,
+      cronJob,
+      workerDatabase: options.workerDatabase,
       privateData,
       hostPluginId,
       ...(options.otelListenersOnly ? { otelListenersOnly: true } : {}),
@@ -1262,7 +1350,7 @@ function emitDiagnosticEventWithTrust(
   if (queued) {
     scheduleAsyncDiagnosticDrain(state);
   } else if (interested) {
-    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId });
+    dispatchDiagnosticEvent(state, enriched, metadata, privateData, { hostPluginId, cronJob });
   }
 }
 
@@ -1350,8 +1438,9 @@ export function emitTrustedDiagnosticEvent(event: DiagnosticEventInput) {
 export function emitWorkerRequestDiagnosticEvent(
   event: DiagnosticWorkerRequestFields,
   hostPostgres?: DiagnosticExporterPrivateData["postgres"],
+  workerDatabase?: DiagnosticExporterPrivateData["workerDatabase"],
 ) {
-  emitDiagnosticEventWithTrust(event, true, { hostPostgres });
+  emitDiagnosticEventWithTrust(event, true, { hostPostgres, workerDatabase });
 }
 
 export function createQueuedDiagnosticPhaseEmitter() {
@@ -1429,11 +1518,16 @@ export function emitTrustedDiagnosticEventWithPrivateData(
   let sanitized = privateData;
   if (
     privateData &&
-    (Object.hasOwn(privateData, "hostPluginId") || Object.hasOwn(privateData, "postgres"))
+    (Object.hasOwn(privateData, "cronJob") ||
+      Object.hasOwn(privateData, "hostPluginId") ||
+      Object.hasOwn(privateData, "postgres") ||
+      Object.hasOwn(privateData, "workerDatabase"))
   ) {
     sanitized = { ...privateData };
+    Reflect.deleteProperty(sanitized, "cronJob");
     Reflect.deleteProperty(sanitized, "hostPluginId");
     Reflect.deleteProperty(sanitized, "postgres");
+    Reflect.deleteProperty(sanitized, "workerDatabase");
   }
   emitDiagnosticEventWithTrust(event, true, { coreModelRequestLifecycle, privateData: sanitized });
 }

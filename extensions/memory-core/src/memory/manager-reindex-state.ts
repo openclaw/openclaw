@@ -10,7 +10,10 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 
 export type MemoryIndexIdentityState =
-  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }>
+  | Exclude<HostMemoryIndexIdentityState, { status: "mismatched" }>
+  | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "configuration" }> & {
+      sourceSwitch?: true;
+    })
   | (Extract<HostMemoryIndexIdentityState, { status: "mismatched"; owner: "openclaw" }> & {
       versionOrder: "older" | "newer";
     });
@@ -286,7 +289,30 @@ function resolveConfigurationIndexIdentityState(
   }
   const contentIdentity = resolveContentScopeIdentityState(params, meta);
   if (contentIdentity.status !== "valid") {
-    return contentIdentity;
+    if (contentIdentity.code === "sources") {
+      const saved = normalizeMetaSources(meta);
+      const previous = resolveConfigurationIndexIdentityState(
+        { ...params, configuredSources: saved },
+        meta,
+      );
+      if (saved.includes("memory") && params.configuredSources.includes("memory")) {
+        return previous.status === "valid" || isScopeOnlyMismatch(previous)
+          ? previous
+          : contentIdentity;
+      }
+      const overlap = saved.some((source) => params.configuredSources.includes(source));
+      return previous.status === "valid" && !overlap
+        ? { ...contentIdentity, sourceSwitch: true }
+        : contentIdentity;
+    }
+    return contentIdentity.code === "scope" &&
+      meta.scopeHash &&
+      resolveConfigurationIndexIdentityState(
+        { ...params, configuredScopeHash: meta.scopeHash },
+        meta,
+      ).status === "valid"
+      ? { ...contentIdentity, scopeOnly: true }
+      : contentIdentity;
   }
   // A provider can start honoring a previously ignored setting without
   // changing its cache key. The persisted width still describes the old vectors.
@@ -306,6 +332,14 @@ function resolveConfigurationIndexIdentityState(
   return { status: "valid" };
 }
 
+export function isScopeOnlyMismatch(identity: MemoryIndexIdentityState): boolean {
+  return (
+    identity.status === "mismatched" &&
+    identity.owner === "configuration" &&
+    identity.scopeOnly === true
+  );
+}
+
 export function canRepairIndexConfiguration(
   identity: MemoryIndexIdentityState,
   meta: MemoryIndexMeta | null,
@@ -316,6 +350,7 @@ export function canRepairIndexConfiguration(
     identity.status === "mismatched" &&
     identity.owner === "configuration" &&
     (identity.code === "scope" ||
+      identity.sourceSwitch === true ||
       (identity.code === "vector_dims" && meta?.vectorDims !== undefined))
   );
 }

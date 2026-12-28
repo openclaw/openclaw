@@ -12,6 +12,9 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
     private var log: [String] = []
     private var holdsHistory = false
     private var failsHistory = false
+    private var reportsActiveRun: Bool?
+    private var hasProgressCard = true
+    private var progressCardRevision = 0
     private var heldHistory: [CheckedContinuation<Void, Never>] = []
     private var waiters: [(String, CheckedContinuation<Void, Never>)] = []
     private let stream: AsyncStream<OpenClawChatTransportEvent>
@@ -53,6 +56,14 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
         }
     }
 
+    func reportActiveRun(_ isActive: Bool) {
+        self.lock.withLock { self.reportsActiveRun = isActive }
+    }
+
+    func setHasProgressCard(_ hasCard: Bool) {
+        self.lock.withLock { self.hasProgressCard = hasCard }
+    }
+
     private func record(_ request: String) {
         let ready = self.lock.withLock {
             self.log.append(request)
@@ -81,7 +92,12 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
                 message: "unavailable",
                 details: [:])
         }
-        return OpenClawChatHistoryPayload(sessionKey: sessionKey, sessionId: "s1", messages: [], thinkingLevel: "off")
+        return OpenClawChatHistoryPayload(
+            sessionKey: sessionKey,
+            sessionId: "s1",
+            messages: [],
+            thinkingLevel: "off",
+            sessionInfo: self.lock.withLock { self.reportsActiveRun }.map { OpenClawChatSessionInfo(hasActiveRun: $0) })
     }
 
     func gatewayAdvertisesMethod(_ method: String) async -> Bool? {
@@ -90,10 +106,14 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 
     func fetchProgressCard(sessionKey _: String, agentID: String?) async throws -> ProgressCard? {
         self.record("progress")
+        guard self.lock.withLock({ self.hasProgressCard }) else { return nil }
         let owner = agentID ?? "main"
         return ProgressCard(
             sessionkey: "agent:\(owner):global",
-            revision: 1,
+            revision: self.lock.withLock {
+                self.progressCardRevision += 1
+                return self.progressCardRevision
+            },
             updatedat: 1000,
             markdown: owner,
             steps: nil)
@@ -163,6 +183,20 @@ private final class ReconnectBurstTransport: @unchecked Sendable, OpenClawChatTr
 }
 
 struct ChatViewModelReconnectBurstTests {
+    @Test @MainActor func `a failed foreground catch-up stays pending until history applies`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.needsForegroundCatchUp = true
+        transport.reset(holdingHistory: false, failingHistory: true)
+        await vm.resumeFromForeground().value
+        #expect(vm.needsForegroundCatchUp)
+
+        transport.reset(holdingHistory: false)
+        await vm.resumeFromForeground().value
+        #expect(!vm.needsForegroundCatchUp)
+    }
+
     @Test @MainActor func `repeated healthy polls do not notify health readers`() async {
         let transport = ReconnectBurstTransport()
         let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
@@ -178,6 +212,71 @@ struct ChatViewModelReconnectBurstTests {
         let didNotify = notified.withLock { $0 }
         #expect(vm.healthOK)
         #expect(!didNotify)
+    }
+
+    @Test @MainActor func `ticks check health only while the chat is unhealthy`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.handleTransportEvent(.health(ok: true))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(!transport.requests.contains("health"))
+
+        vm.handleTransportEvent(.health(ok: false))
+        await vm.handleTransportEvent(.tick)?.value
+        #expect(transport.requests.contains("health"))
+    }
+
+    @Test @MainActor func `history reads during a run leave the loaded progress card alone`() async {
+        let transport = ReconnectBurstTransport()
+        let vm = OpenClawChatViewModel(sessionKey: "global", transport: transport, activeAgentId: "research")
+        defer { vm.detachTransport() }
+        #expect(await vm.refreshHistoryAfterRun().applied)
+        await waitForObservedState { vm.progressCard != nil }
+        transport.reportActiveRun(true)
+        for run in ["first", "next"] {
+            transport.reset(holdingHistory: false)
+            let revision = vm.progressCard?.revision ?? 0
+            vm.pendingRuns = [run]
+            #expect(await vm.refreshHistoryAfterRun().applied)
+            await waitForObservedState { (vm.progressCard?.revision ?? 0) > revision }
+
+            let issued = vm.lastIssuedProgressCardRequestID
+            for _ in 0..<2 {
+                vm.recordLiveUpdate(for: run, carriesText: true)
+                #expect(await vm.refreshHistoryAfterRun().applied)
+                #expect(vm.lastIssuedProgressCardRequestID == issued)
+            }
+            #expect(transport.requests.count(where: { $0 == "progress" }) == 1)
+        }
+        transport.reset(holdingHistory: false)
+
+        await vm.handleTransportEvent(.progressCardChanged(ProgressCardChangedEvent(
+            sessionkey: "agent:research:global",
+            revision: 9)))?.value
+        #expect(transport.requests.count(where: { $0 == "progress" }) == 1)
+
+        transport.reset(holdingHistory: false)
+        transport.reportActiveRun(false)
+        #expect(await vm.refreshHistoryAfterRun().applied)
+        await transport.waitFor("progress")
+    }
+
+    @Test @MainActor func `history reads during a run keep looking for a first progress card`() async {
+        let transport = ReconnectBurstTransport()
+        transport.setHasProgressCard(false)
+        transport.reportActiveRun(true)
+        let vm = OpenClawChatViewModel(sessionKey: "global", transport: transport, activeAgentId: "research")
+        defer { vm.detachTransport() }
+        vm.pendingRuns = ["run"]
+        for _ in 0..<2 {
+            transport.reset(holdingHistory: false)
+            #expect(await vm.refreshHistoryAfterRun().applied)
+            await transport.waitFor("progress")
+        }
+        transport.setHasProgressCard(true)
+        #expect(await vm.refreshHistoryAfterRun().applied)
+        await waitForObservedState { vm.progressCard != nil }
     }
 
     @Test @MainActor func `flapping reconnects recover history before one catalog refresh`() async {

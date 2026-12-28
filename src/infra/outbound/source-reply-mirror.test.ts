@@ -156,6 +156,54 @@ it.each([
   expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
 });
 
+const threadUnderInbound = { threadId: "1" };
+it.each([
+  ["a top-level answer after the first reply", {}, {}, true],
+  ["a top-level answer before the first reply", { value: false }, {}, false],
+  ["the first reply itself", {}, { receipt: threadUnderInbound }, true],
+  ["the first reply with only a reply ID", {}, { receipt: { replyToId: "1" } }, true],
+  ["another thread", {}, { receipt: { threadId: "9" } }, false],
+  ["another thread in the parts", {}, { receipt: { parts: [{ threadId: "9" }] } }, false],
+  [
+    "parts in two threads",
+    {},
+    { receipt: { parts: [threadUnderInbound, { threadId: "9" }] } },
+    false,
+  ],
+  ["a failed first reply", {}, { ok: false, status: "failed" }, false],
+  ["another chat", {}, { channelId: "C999" }, false],
+  ["a top-level post from a real thread", { required: true }, {}, false],
+  ["a top-level answer after the first batched reply", { mode: "batched" }, {}, true],
+  [
+    "a top-level answer before the first batched reply",
+    { mode: "batched", value: false },
+    {},
+    false,
+  ],
+] as const)("judges %s by where it went", (_name, context, payload, expected) => {
+  const {
+    value = true,
+    required = false,
+    mode = "first",
+  } = context as {
+    value?: boolean;
+    required?: boolean;
+    mode?: "first" | "batched";
+  };
+  const params = source("slack", "C123", {
+    sourceReplyFinal: true,
+    toolContext: {
+      currentMessageId: "1",
+      currentThreadTs: "1",
+      replyToMode: mode,
+      sameChannelThreadRequired: required,
+      hasRepliedRef: { value },
+    },
+    deliveredPayload: { ok: true, messageId: "2", channelId: "C123", receipt: {}, ...payload },
+  });
+  expect(isDeliveredCurrentSourceReply(params)).toBe(expected);
+});
+
 function installDirectQuotePlugin() {
   channelPluginMocks.getChannelPlugin.mockReturnValue({
     threading: { directReplyToPreservesRecipient: true } satisfies NonNullable<

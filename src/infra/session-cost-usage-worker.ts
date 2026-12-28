@@ -10,6 +10,7 @@ import {
   parseSqliteSessionFileMarker,
   type SqliteSessionFileMarker,
 } from "../config/sessions/legacy-sqlite-marker.js";
+import { SessionTranscriptColdError } from "../config/sessions/session-transcript-cold-error.js";
 import { withOpenClawAgentDatabaseReadOnly } from "../state/openclaw-agent-db-readonly.js";
 import { encodeOpenClawStateWorkerError } from "../state/openclaw-state-worker-error.js";
 import { hasErrnoCode } from "./errno.js";
@@ -221,16 +222,16 @@ export async function executeUsageCostWorker(
               !Number.isSafeInteger(source.appliedSeq) ||
               source.appliedSeq < checkpoint.maxSeq ||
               source.checkpointMtimeMs === null ||
-              !matchesUsageCostSqliteMutation(checkpoint, {
-                mtimeMs: source.checkpointMtimeMs,
-                generation: source.checkpointGeneration,
-              })))
+              (source.appliedSeq > checkpoint.maxSeq
+                ? source.checkpointMtimeMs !== checkpoint.mtimeMs
+                : !matchesUsageCostSqliteMutation(checkpoint, {
+                    mtimeMs: source.checkpointMtimeMs,
+                    generation: source.checkpointGeneration,
+                  }))))
         ) {
           checkpoints.push(undefined);
           continue;
         }
-        // Write-through may advance the usage rows beyond the statistics checkpoint.
-        // Only the statistics reader can reuse that prefix. Rollup replay still needs equality.
         const { eventCount, maxSeq, size, mtimeMs, generation, rewriteUpdatedAtMs } = checkpoint;
         checkpoints.push({
           eventCount,
@@ -1192,6 +1193,13 @@ export async function executeUsageCostWorker(
       ) {
         disappearedDuringScan.push(sourcePath);
         retainedArchiveKeys.add(filePath);
+        continue;
+      }
+      if (file.kind === "sqlite" && error instanceof SessionTranscriptColdError) {
+        unreadable.set(
+          file.sourcePath,
+          "Its history is not in the database and it has no cold archive record. To recover it, restore the agent database and its cold/ directory from a verified backup.",
+        );
         continue;
       }
       if (file.kind !== "jsonl" || !isSessionArchiveDecodeError(error)) {

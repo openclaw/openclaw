@@ -16,7 +16,10 @@ import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded
 import type { RunModelWorkState } from "../../agents/embedded-agent-runner/run/retry-budget.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
-import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import {
+  keepsLearning,
+  scheduledKnowledgeScribeBindings,
+} from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -583,6 +586,7 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
+          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,

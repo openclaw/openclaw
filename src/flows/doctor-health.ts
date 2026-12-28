@@ -1,4 +1,5 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
+import { assertNpxSetupReady } from "../cli/install-completeness.js";
 import type { BackupSqliteSnapshotFact } from "../commands/backup-resource-inventory.js";
 import type { DoctorDatabasePreflight } from "../commands/doctor-database-preflight.js";
 import {
@@ -215,6 +216,8 @@ async function runDoctorHealthFlowWithResult(
     const automaticHeartbeatRepair = await prepareAutomaticHeartbeatRepair(options);
     const maintenanceOptions = automaticHeartbeatRepair ? { ...options, repair: true } : options;
     if (!repairMode.updateInProgress && (repairMode.shouldRepair || interactiveRepair)) {
+      // Lint and declined repairs can still diagnose a partial npx install.
+      await assertNpxSetupReady(import.meta.url);
       preparedArchiveDiscovery = await measure("doctor.archive-preparation", () =>
         startup.prepareDoctorMaintenanceArchives(
           databasePreflight,
@@ -297,6 +300,12 @@ async function runDoctorHealthFlowWithResult(
           : await measure("doctor.database-preflight", () =>
               prepareDoctorDatabasePreflight(preflightOptions),
             );
+      const standaloneMaintenance = maintenance && !repairMode.updateInProgress && !writeAuthority;
+      if (standaloneMaintenance) {
+        const { ensureDoctorPostgresRetention } =
+          await import("../infra/update-doctor-migration-context.js");
+        ensureDoctorPostgresRetention(schemas.recoveryCaptureRetention ?? {});
+      }
       const { recordAgentDatabaseAdmissions } =
         await import("../state/agent-database-admission.js");
       if (options.repair !== true && options.yes !== true) {
@@ -450,9 +459,7 @@ async function runDoctorHealthFlowWithResult(
         ...recovery,
         stateDirExistedAtStart,
         gatewayMaintenanceActive: maintenance !== undefined,
-        ...(maintenance && !repairMode.updateInProgress && !writeAuthority
-          ? { afterRestartContributions: [] }
-          : {}),
+        ...(standaloneMaintenance ? { afterRestartContributions: [] } : {}),
         agentDatabaseRefusals,
         updateWarnings: normalizeUpdatePostInstallDoctorWarnings([
           ...(startupFindings.updateWarnings ?? []),

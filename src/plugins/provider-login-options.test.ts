@@ -3,6 +3,7 @@ import { normalizeProviderAuthChoices } from "./manifest-setup-normalizers.js";
 import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
 import type { ProviderAuthChoiceMetadata } from "./provider-auth-choices.js";
 import {
+  isInstallableProviderLoginChoice,
   resolveModelProviderCapabilities,
   resolveProviderChannelLoginChoice,
   sortProviderLoginChoices,
@@ -34,6 +35,18 @@ function choice(overrides: Partial<ProviderAuthChoiceMetadata> = {}): ProviderAu
 
 describe("provider login choices", () => {
   beforeEach(() => declarations.read.mockReturnValue([]));
+
+  it("offers only available text sign-in methods before installation", () => {
+    const method = { choiceId: "demo-key", choiceLabel: "Demo", method: "api-key" };
+    expect(isInstallableProviderLoginChoice({ ...method, platforms: [process.platform] })).toBe(
+      true,
+    );
+    expect(isInstallableProviderLoginChoice({ ...method, platforms: [] })).toBe(false);
+    expect(
+      isInstallableProviderLoginChoice({ ...method, assistantVisibility: "manual-only" }),
+    ).toBe(false);
+    expect(isInstallableProviderLoginChoice({ ...method, method: "" })).toBe(false);
+  });
 
   it("offers guided auth without stored credentials and filters hidden, discovery, or media choices", () => {
     const choices = [
@@ -153,6 +166,26 @@ describe("provider login choices", () => {
     });
   });
 
+  it("keeps the API key alongside OAuth for model setup while chat login prefers OAuth", () => {
+    declarations.read.mockReturnValue([
+      choice(),
+      choice({
+        choiceId: "demo-key",
+        methodId: "api-key",
+        appGuidedAuth: undefined,
+        appGuidedSecret: true,
+      }),
+    ]);
+    expect(resolveProviderChannelLoginChoice("demo", undefined, "handoff")).toMatchObject({
+      status: "resolved",
+      choice: { choiceId: "demo-device", mode: "chat" },
+    });
+    expect(resolveProviderChannelLoginChoice("demo", undefined, "model-setup")).toMatchObject({
+      status: "ambiguous",
+      choices: [{ choiceId: "demo-device" }, { choiceId: "demo-key" }],
+    });
+  });
+
   it("shows cloud and server choices when a family name is also a choice id", () => {
     declarations.read.mockReturnValue([
       choice({
@@ -198,6 +231,12 @@ describe("provider login choices", () => {
       status: "resolved",
       choice: { mode: "chat" },
     });
+    expect(
+      resolveProviderChannelLoginChoice("pair", { fallbackProviderId: "other" }, "handoff"),
+    ).toMatchObject({
+      status: "resolved",
+      choice: { providerId: "demo", mode: "chat" },
+    });
     declarations.read.mockReturnValue([choice({ credentialOnly: undefined })]);
     expect(resolveProviderChannelLoginChoice("demo/demo-device")).toMatchObject({
       status: "resolved",
@@ -216,6 +255,23 @@ describe("provider login choices", () => {
     expect(resolveProviderChannelLoginChoice("demo/vllm", undefined, "handoff")).toMatchObject({
       choice: { mode: "setup", appSetupWizardOnly: true },
     });
+    const snapshot = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "demo", providers: ["demo"] }],
+    });
+    declarations.read.mockClear();
+    const result = resolveProviderChannelLoginChoice(
+      "demo",
+      { metadataSnapshot: snapshot },
+      "handoff",
+    );
+    expect(result).toMatchObject({
+      status: "ambiguous",
+      choices: [{ choiceId: "vllm", appSetupWizardOnly: true }, { choiceId: "acme-api-key" }],
+    });
+    if (result.status === "ambiguous") {
+      expect(result.choices[1]).not.toHaveProperty("appSetupWizardOnly");
+    }
+    expect(declarations.read).toHaveBeenCalledTimes(3);
   });
 
   it("normalizes valid chat declarations without enabling malformed ones", () => {

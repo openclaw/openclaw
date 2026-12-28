@@ -415,11 +415,6 @@ function prepareSessionColdArchiveInWorker(
                   write({ kind: "index", row });
                 }
               }
-              const identities = db
-                .selectFrom("transcript_event_identities")
-                .select("event_id")
-                .where("session_id", "=", plan.sessionId);
-              const inRange = identities.where("seq", ">=", firstSeq).where("seq", "<=", lastSeq);
               for (const row of iterateSqliteQuerySync(
                 database.db,
                 selectSessionTranscriptFtsRows(database.db, plan.sessionId).where(
@@ -429,14 +424,28 @@ function prepareSessionColdArchiveInWorker(
                     .selectFrom("session_transcript_fts_rows")
                     .select("id")
                     .where("session_id", "=", plan.sessionId)
-                    .where((eb) =>
-                      eb.or([
+                    .where((eb) => {
+                      const identities = eb
+                        .selectFrom("transcript_event_identities")
+                        .select("event_id")
+                        .where("session_id", "=", plan.sessionId);
+                      const isLast = lastSeq === plan.snapshot.lastSeq;
+                      if (isLast && isPostgresSqlConnection(database.db)) {
+                        const elsewhere = identities
+                          .whereRef("event_id", "=", "message_id")
+                          .where((seq) => seq.not(seq.between("seq", firstSeq, lastSeq)));
+                        return eb.not(eb.exists(elsewhere));
+                      }
+                      const inRange = identities
+                        .where("seq", ">=", firstSeq)
+                        .where("seq", "<=", lastSeq);
+                      return eb.or([
                         eb("message_id", "in", inRange),
-                        ...(lastSeq === plan.snapshot.lastSeq
+                        ...(isLast
                           ? [eb("message_id", "is", null), eb("message_id", "not in", identities)]
                           : []),
-                      ]),
-                    ),
+                      ]);
+                    }),
                 ),
               )) {
                 write(sessionColdRecordSchema.parse({ kind: "fts", row }));
