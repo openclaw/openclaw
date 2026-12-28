@@ -4,6 +4,10 @@ import {
   captureChannelSessionStop,
   abortSessionRunTargetWithOutcome,
 } from "../../auto-reply/reply/abort-operation.js";
+import {
+  clearRuntimeConfigSnapshot,
+  setRuntimeConfigSnapshot,
+} from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import {
   appendTranscriptMessage,
@@ -19,7 +23,11 @@ import {
   captureSessionTarget,
 } from "../../sessions/session-controller.lifecycle.js";
 import { createReplyOperation } from "../../sessions/session-controller.operation.js";
-import { getRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  getRpcSource,
+  registerRpcSource,
+  retireRpcSource,
+} from "../../sessions/session-controller.rpc-sources.js";
 import { captureSessionControllerStop } from "../../sessions/session-controller.stop.js";
 import * as stateEvents from "../../sessions/session-state-events.js";
 import { createDeferredCore } from "../../shared/deferred.js";
@@ -31,9 +39,12 @@ import { registerChatAbortController } from "../chat-abort.js";
 import { makeClient } from "../server-broadcast.test-helpers.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
 import { handleChatAbortRequest } from "./chat-abort-handler.js";
+import { createActiveRun } from "./chat.abort.test-helpers.js";
 import { expectRpcError, expectRpcResult } from "./rpc-response.test-support.js";
+import * as sessionChanges from "./session-change-event.js";
 import { bindInProcessRequestMutationAuthority } from "./session-mutation-guards.js";
 import * as settlementOwner from "./session-run-settlement.js";
+import { sessionAbortHandlers } from "./sessions-abort.js";
 import { sessionCompactHandlers } from "./sessions-compact.js";
 import * as runner from "./sessions-compaction-runner.js";
 import { sessionRewindHandlers } from "./sessions-rewind.js";
@@ -100,13 +111,15 @@ async function abort(
   sessionKey: string,
   runId?: string,
   caller = "starter",
+  method: "chat.abort" | "sessions.abort" = "chat.abort",
 ) {
   const respond = vi.fn();
-  await handleChatAbortRequest(
+  const handler = method === "chat.abort" ? handleChatAbortRequest : sessionAbortHandlers[method]!;
+  await handler(
     bindInProcessRequestMutationAuthority(
       {
-        req: { type: "req", id: "stop", method: "chat.abort" },
-        params: { sessionKey, runId },
+        req: { type: "req", id: "stop", method },
+        params: method === "chat.abort" ? { sessionKey, runId } : { key: sessionKey, runId },
         client: makeClient(caller, "operator", [
           caller === "admin" ? "operator.admin" : "operator.write",
         ]).client,
@@ -136,7 +149,7 @@ it.each(["queued", "prepare"] as const)(
         .mockImplementation(() => new Promise(() => {}));
       const capture = () => captureSessionControllerStop({ targets: [target] }).mutations;
       try {
-        for (const route of ["session", "exact", "channel"]) {
+        for (const route of ["session", "exact", "channel", "keep-input"]) {
           const { respond, pending } = mutate("compact", scope.sessionKey, context, true, true);
           const mutation = await vi.waitFor(() => {
             const current = capture()[0];
@@ -147,7 +160,34 @@ it.each(["queued", "prepare"] as const)(
           });
           const { runId } = mutation;
           expect(mutation.phase).toBe(holding ? "queued" : "active");
-          if (route === "channel") {
+          if (route === "keep-input") {
+            const queued = createActiveRun(scope.sessionKey, {
+              ...scope,
+              queued: true,
+              runId: "queued-chat",
+              owner: { connId: "starter" },
+            });
+            registerRpcSource("queued-chat", queued);
+            setRuntimeConfigSnapshot(context.getRuntimeConfig());
+            try {
+              const reply = await abort(
+                context,
+                scope.sessionKey,
+                undefined,
+                "starter",
+                "sessions.abort",
+              );
+              expect(reply?.[1]).toEqual({ ok: true, status: "aborted", abortedRunId: runId });
+              expect(getRpcSource("queued-chat")).toBe(queued);
+              expect(queued.input.abortSignal.aborted).toBe(false);
+            } finally {
+              clearRuntimeConfigSnapshot();
+              retireRpcSource("queued-chat", queued);
+              if (!mutation.cancel.signal.aborted) {
+                await abort(context, scope.sessionKey, runId);
+              }
+            }
+          } else if (route === "channel") {
             const selected = captureChannelSessionStop({
               ...scope,
               key: scope.sessionKey,
@@ -205,9 +245,15 @@ it.each(["queued", "prepare"] as const)(
     }),
 );
 
-it("freezes Stop at durable trim commit, before source cleanup returns", () =>
+it("preserves the durable trim and freezes Stop even if source cleanup stalls", () =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { scope, context, target } = await prepareTranscript(state, "committed-trim");
+    const cfg = context.getRuntimeConfig();
+    context.getRuntimeConfig = () => ({
+      ...cfg,
+      agents: { ...cfg.agents, defaults: { compaction: { timeoutSeconds: 1 } } },
+    });
+    const changed = vi.spyOn(sessionChanges, "emitSessionsChanged");
     const before = await loadTranscriptEvents(scope);
     const entered = createDeferredCore();
     const resume = createDeferredCore();
@@ -235,11 +281,21 @@ it("freezes Stop at durable trim commit, before source cleanup returns", () =>
         aborted: false,
         runIds: [],
       });
+      await pending;
+      expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
+      expect(changed).toHaveBeenCalledWith(
+        context,
+        expect.objectContaining({ reason: "compact", compacted: true }),
+      );
+      expect(context.logGateway.warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ stage: "trim cleanup" }),
+      );
     } finally {
       resume.resolve();
       await pending;
     }
-    expectRpcResult(respond, expect.objectContaining({ compacted: true, kept: 2 }));
+    expect(respond).toHaveBeenCalledOnce();
   }));
 
 it("fences a trim that resumes after Stop acknowledged cancellation", () =>
@@ -279,6 +335,7 @@ it("fences a trim that resumes after Stop acknowledged cancellation", () =>
 it.each(["prepare", "record"] as const)("bounds a stalled %s inside the lifecycle lock", (phase) =>
   withOpenClawTestState({ scenario: "minimal" }, async (state) => {
     const { scope, context, target } = await prepareTranscript(state, "timeout-compact");
+    const changed = vi.spyOn(sessionChanges, "emitSessionsChanged");
     const entered = createDeferredCore();
     const hang = () => {
       entered.resolve();
@@ -316,7 +373,19 @@ it.each(["prepare", "record"] as const)("bounds a stalled %s inside the lifecycl
       });
     }
     await pending;
-    expectRpcError(respond, { code: "UNAVAILABLE", message: "Compaction timed out" });
+    if (phase === "prepare") {
+      expectRpcError(respond, { code: "UNAVAILABLE", message: "Compaction timed out" });
+    } else {
+      expectRpcResult(respond, expect.objectContaining({ ok: true, compacted: true, kept: 2 }));
+      expect(changed).toHaveBeenCalledWith(
+        context,
+        expect.objectContaining({ reason: "compact", compacted: true }),
+      );
+      expect(context.logGateway.warn).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ stage: "record" }),
+      );
+    }
     await runSessionMutation({ target, run: async () => {} });
   }),
 );

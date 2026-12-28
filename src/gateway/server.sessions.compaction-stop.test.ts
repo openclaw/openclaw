@@ -109,7 +109,8 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
       await expect(compaction).resolves.toMatchObject({ ok: true, compacted: false });
       expect((await compaction).reason).toMatch(/^Stopped/);
       await until(() => held.at(0)?.closed === true, "provider stream closed");
-      for (const exact of [true, false]) {
+      await fixture.sender.request("sessions.subscribe", {}, { signal });
+      for (const route of ["keyless", "exact", "session"]) {
         const index = held.length;
         const next = fixture.sender.request<CompactResult>("sessions.compact", { key }, { signal });
         await until(() => held.length > index, "next summary request held");
@@ -119,12 +120,42 @@ it("Stop ends a manual compaction for its starter, not for another writer, and r
         if (!operation) {
           throw new Error("Missing active compaction");
         }
-        const stopped = await fixture.sender.request(
-          "chat.abort",
-          { sessionKey: key, ...(exact ? { runId: operation.runId } : {}) },
-          { signal },
-        );
-        expect(stopped).toEqual({ ok: true, aborted: true, runIds: [operation.runId] });
+        if (route === "keyless") {
+          await until(
+            () =>
+              fixture.events.sender.some(
+                ({ event, payload }) =>
+                  event === "session.operation" &&
+                  payload !== null &&
+                  typeof payload === "object" &&
+                  "phase" in payload &&
+                  payload.phase === "start" &&
+                  "operationId" in payload &&
+                  payload.operationId === operation.runId,
+              ),
+            "compaction operation ID delivered to starter",
+          );
+          const params = { runId: operation.runId };
+          const denied = await fixture.invited
+            .request<{ status: string }>("sessions.abort", params, { signal })
+            .catch((error: unknown) => ({ status: String(error) }));
+          expect(denied.status).not.toBe("aborted");
+          expect(operation.cancel.signal.aborted).toBe(false);
+          await expect(
+            fixture.sender.request("sessions.abort", params, { signal }),
+          ).resolves.toEqual({
+            ok: true,
+            abortedRunId: operation.runId,
+            status: "aborted",
+          });
+        } else {
+          const stopped = await fixture.sender.request(
+            "chat.abort",
+            { sessionKey: key, ...(route === "exact" ? { runId: operation.runId } : {}) },
+            { signal },
+          );
+          expect(stopped).toEqual({ ok: true, aborted: true, runIds: [operation.runId] });
+        }
         expect(operation.phase).toBe("released");
         await expect(next).resolves.toMatchObject({
           ok: true,

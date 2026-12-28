@@ -294,6 +294,12 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
             stage?.throwIfAborted();
             assertActive();
           };
+          const reportAfterCommit = (stage: string, error: unknown) =>
+            context.logGateway.warn("Manual compaction committed but follow-up work failed", {
+              operationId,
+              stage,
+              error: formatErrorMessage(error),
+            });
           const record = (id: string) =>
             runCompactionStage(stages, async (stage) => {
               await recordSessionCompacted({
@@ -303,7 +309,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 agentId: target.agentId ?? requestedAgentId,
                 assertCurrent: guard(stage),
               });
-            });
+            }).catch((error: unknown) => reportAfterCommit("record", error));
           assertRequestCurrent();
           if (
             !admissionError &&
@@ -343,6 +349,9 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               compacted,
             });
           if (maxLines !== undefined) {
+            let committedTrim:
+              | Awaited<ReturnType<typeof trimSessionTranscriptForManualCompact>>
+              | undefined;
             const trimResult = await runCompactionStage(stages, (stage, reset) =>
               trimSessionTranscriptForManualCompact(transcriptScope, {
                 maxLines,
@@ -351,7 +360,8 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                     options.sessionMutationAuthorization?.assertCurrent ??
                     requestAuthority.assertCurrent,
                   assertHostCurrent: () => stage?.throwIfAborted(),
-                  onCommitted: () => {
+                  onCommitted: (result) => {
+                    committedTrim = result;
                     freezeAbort();
                     reset();
                   },
@@ -359,7 +369,13 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                   expectedSource: target.capturedReadSource,
                 },
               }),
-            );
+            ).catch((error: unknown) => {
+              if (!committedTrim) {
+                throw error;
+              }
+              reportAfterCommit("trim cleanup", error);
+              return committedTrim;
+            });
             if (trimResult.compacted) {
               await record(sessionId);
             }
@@ -402,6 +418,11 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
               reason,
             });
           let result: Awaited<ReturnType<typeof runGatewaySessionCompaction>>;
+          let committedSummary: typeof result | undefined;
+          const acceptSummary = () => {
+            freezeAbort();
+            committedSummary ??= { ok: true, compacted: true };
+          };
           let persisted = false;
           let boundaryTokensAfter: number | undefined;
           let expectedEntry: InternalSessionEntry = latestEntry;
@@ -433,7 +454,16 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                             transcriptByteCompactionLatch: null,
                           },
                           assertActive,
-                          freezeAbort,
+                          () => {
+                            freezeAbort();
+                            const { tokensBefore, tokensAfter, firstKeptEntryId, summary } =
+                              prepared.event;
+                            committedSummary = {
+                              ok: true,
+                              compacted: true,
+                              result: { tokensBefore, tokensAfter, firstKeptEntryId, summary },
+                            };
+                          },
                         );
                         expectedEntry = receipt.entry;
                         persisted = true;
@@ -443,17 +473,24 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                     : undefined,
                 sourceAuthority: { assertActive, operatorAuthority: capturedOperator?.authority },
                 requester,
-                onTranscriptCommitted: freezeAbort,
+                onTranscriptCommitted: acceptSummary,
                 onCommitted: (accepted) => {
+                  acceptSummary();
                   expectedEntry = accepted.entry;
                 },
               },
             );
+            if (committedSummary && (!result.ok || !result.compacted)) {
+              throw new Error(result.reason ?? "Summary cleanup failed");
+            }
             if (!result.compacted) {
               ceiling.signal.throwIfAborted();
             }
             if (result.ok && result.compacted) {
-              committed = true;
+              freezeAbort();
+              if (committedSummary) {
+                committedSummary = result;
+              }
             }
             if (
               result.ok &&
@@ -491,25 +528,32 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                 persistedEntry.activeWriterRunId === expectedEntry.activeWriterRunId;
             }
 
-            if (result.ok && result.compacted) {
-              if (!persisted) {
-                const reason = `Session ${key} changed before compaction completed. Retry.`;
-                emitCompactionEnd(false, reason);
-                respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
-                  details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
-                });
-                return;
+            if (result.ok && result.compacted && !persisted) {
+              if (committedSummary) {
+                throw new Error("Compaction accounting could not update the original session");
               }
-              await record(expectedEntry.sessionId);
+              const reason = `Session ${key} changed before compaction completed. Retry.`;
+              emitCompactionEnd(false, reason);
+              respondError(respond, ErrorCodes.INVALID_REQUEST, reason, {
+                details: { reason: SESSION_LIFECYCLE_CHANGED_ERROR_REASON },
+              });
+              return;
             }
           } catch (err) {
-            emitCompactionEnd(
-              false,
-              !committed && isAgentRunDirectAbortReason(err)
-                ? stoppedReason
-                : formatErrorMessage(err),
-            );
-            throw err;
+            if (!committedSummary) {
+              emitCompactionEnd(
+                false,
+                !committed && isAgentRunDirectAbortReason(err)
+                  ? stoppedReason
+                  : formatErrorMessage(err),
+              );
+              throw err;
+            }
+            reportAfterCommit("summary cleanup", err);
+            result = committedSummary;
+          }
+          if (result.ok && result.compacted) {
+            await record(expectedEntry.sessionId);
           }
           emitCompactionEnd(result.ok && result.compacted, result.reason);
           respond(

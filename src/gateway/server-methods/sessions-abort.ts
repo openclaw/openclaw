@@ -31,6 +31,7 @@ import {
   listRpcSourceEntries,
   listRpcSourceEntriesForTarget,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { getMutationTargetForGateway } from "../../sessions/session-controller.stop-capture.js";
 import { buildAbortedAgentPayload } from "../agent-turn/agent-dedupe.js";
 import { captureAgentJobSession, setGatewayDedupeEntry } from "../agent-turn/agent-job.js";
 import { waitForChatAbortTerminalPersistence } from "../chat-abort-lifecycle-internal.js";
@@ -128,7 +129,11 @@ export const sessionAbortHandlers: GatewayRequestHandlers = {
       ? scopedSources().filter(([runId]) => runId === requestedRunId)
       : [];
     const inferredActiveRun = inferredSources.length === 1 ? inferredSources[0]?.[1] : undefined;
-    const inferredActiveRunIdentity = inferredActiveRun && getRpcSourceIdentity(inferredActiveRun);
+    const inferredActiveRunIdentity = inferredActiveRun
+      ? getRpcSourceIdentity(inferredActiveRun)
+      : requestedRunId && !requestedKey && !inferredSources.length
+        ? getMutationTargetForGateway(requestedRunId, context.resolveGatewayContext)
+        : undefined;
     const inferredActiveRunSessionKey = inferredActiveRunIdentity?.sessionKey;
     const inferredActiveRunAgentId = normalizeOptionalString(inferredActiveRunIdentity?.agentId);
     let inferredRunAgentId =

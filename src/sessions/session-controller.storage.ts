@@ -1,6 +1,7 @@
 import type { Deferred } from "../shared/deferred.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import type {
+  CancellableMutation,
   ReplyMessageInjectionAttempt,
   ReplyOperation,
   SessionControllerEntry,
@@ -16,6 +17,7 @@ const controllerState = resolveGlobalSingleton(Symbol.for("openclaw.sessionContr
   entriesByStore: new Map<string, Set<SessionControllerEntry>>(),
   protectionReleaseListeners: new Map<string, Set<() => void>>(),
   protocolInputs: new Map<string, Set<SessionControllerInput>>(),
+  mutationsByRunId: new Map<string, CancellableMutation>(),
   rpcSourcesByRunId: new Map<string, Set<RpcSourceRef>>(),
   rpcSourcesByOwner: new Map<SessionControllerEntry, Map<RpcSourceRef, string>>(),
   rpcSourceRemovalByRef: new WeakMap<RpcSourceRef, () => void>(),
@@ -41,6 +43,7 @@ export const sessionControllerEntriesByStore = controllerState.entriesByStore;
 export const sessionControllerProtectionReleaseListeners =
   controllerState.protectionReleaseListeners;
 export const protocolInputs = controllerState.protocolInputs;
+export const mutationsByRunId = controllerState.mutationsByRunId;
 export function indexProtocolInput(input: SessionControllerInput): void {
   const id = input.protocolRunId;
   if (id !== undefined) {
@@ -92,6 +95,7 @@ if (process.env.VITEST === "true" || process.env.NODE_ENV === "test") {
         controllerState.entriesByAlias.clear();
         controllerState.entriesByStore.clear();
         controllerState.protocolInputs.clear();
+        controllerState.mutationsByRunId.clear();
         controllerState.rpcSourcesByRunId.clear();
         controllerState.rpcSourcesByOwner.clear();
       },

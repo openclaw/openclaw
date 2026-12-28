@@ -72,6 +72,7 @@ import {
   getSessionControllerEntryForOperation,
   type SessionControllerEntry,
 } from "./session-controller.state.js";
+import { mutationsByRunId } from "./session-controller.storage.js";
 import {
   targetFrom,
   type TargetInput,
@@ -251,6 +252,7 @@ export async function runSessionMutation<T>(
       },
     };
     bindGatewayContextResolver(mutation.cancellation, cancellation.resolveGatewayContext);
+    mutationsByRunId.set(cancellation.runId, mutation.cancellation);
   }
   for (const entry of entries) {
     lifecycle(entry).mutations.push(mutation);
@@ -259,6 +261,9 @@ export async function runSessionMutation<T>(
     const finishedAt = diagnostic ? performance.now() : undefined;
     diagnostic?.mark("release");
     mutation.phase = "released";
+    if (mutation.cancellation) {
+      mutationsByRunId.delete(mutation.cancellation.runId);
+    }
     releaseBindings();
     for (const entry of entries) {
       const queue = lifecycle(entry).mutations;

@@ -18,7 +18,7 @@ import {
   type SessionControllerInput,
 } from "./session-controller.mailbox.js";
 import { findSessionControllerEntries, sessionControllers } from "./session-controller.state.js";
-import { rpcSourcesByRunId } from "./session-controller.storage.js";
+import { mutationsByRunId, rpcSourcesByRunId } from "./session-controller.storage.js";
 import {
   sessionTargetOwnersMatch,
   captureSessionTarget,
@@ -96,6 +96,18 @@ export function inputMatchesStopIncarnation(
     (input.sourceSessionId ?? input.source?.run.sessionId ?? input.target?.incarnation) ===
     incarnation
   );
+}
+
+export function getMutationTargetForGateway(
+  runId: string,
+  resolveGatewayContext: GatewayContextResolver | undefined,
+): SessionTarget | undefined {
+  const mutation = mutationsByRunId.get(runId);
+  return mutation &&
+    mutation.targets.length === 1 &&
+    captureGatewayScopeMatcher(resolveGatewayContext)(mutation)
+    ? mutation.targets[0]
+    : undefined;
 }
 
 export function selectSessionStopMutations(params: {
@@ -185,9 +197,8 @@ export function captureSessionControllerStop(params: {
     });
     for (const cancellation of scopedMutations.values()) {
       if (
-        cancellation.phase === "queued"
-          ? params.includeQueued !== false
-          : params.includeActive !== false
+        params.includeActive !== false ||
+        (cancellation.phase === "queued" && params.includeQueued !== false)
       ) {
         mutations.add(cancellation);
       }

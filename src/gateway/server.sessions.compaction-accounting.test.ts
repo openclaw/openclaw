@@ -9,7 +9,8 @@ import {
   upsertSessionEntryCore,
 } from "../config/sessions/session-accessor.js";
 import { getSessionBindingService } from "../infra/outbound/session-binding-service.js";
-import { embeddedRunMock, rpcReq } from "./test-helpers.js";
+import { isCompactOperationEvent } from "./server.sessions.compaction-fixtures.test-support.js";
+import { embeddedRunMock, onceMessage, rpcReq } from "./test-helpers.js";
 import {
   seedLinearSessionTranscript,
   sessionStoreEntry,
@@ -21,9 +22,13 @@ const { createSessionStoreDir, openClient } = setupGatewaySessionsTestHarness();
 const initial = { compactionCount: 2, totalTokens: 120, totalTokensFresh: true };
 const committed = { label: "Edited during summary", compactionCount: 4, totalTokens: 80 };
 
-test.each([55, undefined])(
-  "sessions.compact corrects a committed token estimate to %s without counting the boundary twice",
-  async (tokensAfter) => {
+test.each([
+  { tokensAfter: 55, cleanupFailed: false },
+  { tokensAfter: undefined, cleanupFailed: false },
+  { tokensAfter: 80, cleanupFailed: true },
+])(
+  "sessions.compact counts the boundary once (tokensAfter=$tokensAfter, cleanupFailed=$cleanupFailed)",
+  async ({ tokensAfter, cleanupFailed }) => {
     const { storePath } = await createSessionStoreDir();
     const scope = {
       agentId: "main",
@@ -69,6 +74,9 @@ test.each([55, undefined])(
           appendIntent: "active-branch",
         });
         expect(readEntry()).toMatchObject(committed);
+        if (cleanupFailed) {
+          throw new Error("Summary cleanup failed after commit");
+        }
         return {
           ok: true,
           compacted: true,
@@ -80,11 +88,22 @@ test.each([55, undefined])(
 
     const { ws } = await openClient();
     try {
-      const response = await rpcReq(ws, "sessions.compact", { key: "main" });
+      await rpcReq(ws, "sessions.subscribe", {});
+      const [response, end] = await Promise.all([
+        rpcReq(ws, "sessions.compact", { key: "main" }),
+        onceMessage(ws, (message) => isCompactOperationEvent(message, "end")),
+      ]);
+      expect(end.payload).toMatchObject({ completed: true, sessionKey: scope.sessionKey });
       expect(response, JSON.stringify(response)).toMatchObject({
         ok: true,
         payload: { key: "agent:main:main", compacted: true },
       });
+      if (cleanupFailed) {
+        expect(response.payload).toMatchObject({
+          ok: true,
+          result: { summary: "summary", tokensBefore: 120, tokensAfter: 80 },
+        });
+      }
       const entry = readEntry();
       expect(entry).toMatchObject({
         ...committed,

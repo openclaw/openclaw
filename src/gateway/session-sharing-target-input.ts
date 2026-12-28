@@ -11,6 +11,7 @@ import {
   getRpcSourceForGateway,
   getRpcSourceIdentity,
 } from "../sessions/session-controller.rpc-sources.js";
+import { getMutationTargetForGateway } from "../sessions/session-controller.stop-capture.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
 import { resolveSessionMethodScope } from "../shared/session-method-scopes-base.js";
 import { resolveAuthorizedBoardViewTicketClaims } from "./board-view-ticket.js";
@@ -381,11 +382,13 @@ export function resolveSessionMutationTargets(params: {
     return undefined;
   }
   const runId = asOptionalRecord(params.requestParams)?.runId;
-  const run =
-    typeof runId === "string"
-      ? getRpcSourceForGateway(runId, params.context.resolveGatewayContext)
-      : undefined;
-  const identity = run ? getRpcSourceIdentity(run) : undefined;
+  if (typeof runId !== "string") {
+    return undefined;
+  }
+  const run = getRpcSourceForGateway(runId, params.context.resolveGatewayContext);
+  const identity = run
+    ? getRpcSourceIdentity(run)
+    : getMutationTargetForGateway(runId, params.context.resolveGatewayContext);
   return identity
     ? [
         {

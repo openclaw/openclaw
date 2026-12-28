@@ -72,7 +72,7 @@ export async function preflightSessionTranscriptForManualCompact(
 }
 
 type ManualCompactAuthority = {
-  onCommitted?: () => void;
+  onCommitted?: (result: Extract<SessionTranscriptManualTrimResult, { compacted: true }>) => void;
   source: SessionSourceAssertion;
   assertHostCurrent: () => void;
   expectedLifecycleRevision: string | undefined;
@@ -167,7 +167,7 @@ export async function trimSessionTranscriptForManualCompact(
                   beforeCommit: () => source?.assertCurrent(),
                   committed: ({ value }) => {
                     if (value.compacted) {
-                      authority?.onCommitted?.();
+                      authority?.onCommitted?.(value);
                     }
                   },
                 },
