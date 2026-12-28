@@ -150,6 +150,7 @@ export function createCronTestContext(
         const nextOffset = offset + pageJobs.length;
         return {
           jobs: freezeJsonSnapshot(structuredClone(pageJobs)),
+          selectedJobIds: matchesJob ? new Set(filteredJobs.map((job) => job.id)) : undefined,
           snapshotRevision: resolveCronListSnapshotRevision(
             filteredJobs,
             resolveCronListSnapshotRows(filteredJobs),

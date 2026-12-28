@@ -3,12 +3,14 @@ import { expectDefined } from "@openclaw/normalization-core";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Value } from "typebox/value";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { withinTest } from "../../../test/helpers/promise.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import * as gatewayModule from "../../agents/tools/gateway.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.sqlite-entry.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { holdNextCronCreatorRead } from "../../cron/creator-channel.test-support.js";
 import * as listRevision from "../../cron/list-snapshot-revision.js";
 import type { CronService } from "../../cron/service.js";
 import * as cronSort from "../../cron/service/list-page-sort.js";
@@ -120,29 +122,67 @@ async function listScoped(
 }
 
 describe("cron.list scoped SQLite snapshots", () => {
+  const fork = "agent:main:fork:room";
+  const empty = "agent:main:fork:empty";
+  const scriptJob = (id: "room" | "empty", sessionKey: string): CronStoredJob => ({
+    ...createCronJob({
+      id,
+      name: id,
+      agentId: "main",
+      enabled: false,
+      owner: { agentId: "main", sessionKey, accountId: "work" },
+      payload:
+        id === "empty"
+          ? { kind: "script", script: "return {};", toolsAllow: ["read"] }
+          : { kind: "command", argv: ["true"], toolsAllow: ["read"] },
+      ...(id === "room" ? { trigger: { script: "return {fire:false};" } } : {}),
+    }),
+    scheduledToolPolicy: cronAccountPolicy(sessionKey, "work"),
+    toolsAllowProvenance: {
+      version: 1,
+      source: "authenticated-requester",
+      callerOrigin: { kind: "control-ui" },
+    },
+  });
+  it.for(["last", "off-page"] as const)(
+    "publishes a refreshed scoped list after removing the %s match during a conversation read",
+    async (kind, { signal }) => {
+      const visible = scriptJob("empty", fork);
+      const jobs = [{ ...visible, id: "removed", name: "Z" }];
+      if (kind === "off-page") {
+        jobs.push(visible);
+      }
+      await withCronStore(
+        jobs.length,
+        async ({ context, cron }) => {
+          await cron.start();
+          const held = holdNextCronCreatorRead();
+          const page = listScoped(
+            context,
+            0,
+            undefined,
+            createCronCallerClient("main", "work", fork),
+          );
+          try {
+            await held.waitFor(page, signal);
+            await withinTest(cron.remove("removed"), signal);
+          } finally {
+            held.release();
+            await page;
+          }
+          const result = await page;
+          expect(result).toMatchObject(
+            kind === "last" ? { jobs: [], total: 0 } : { jobs: [{ id: "empty" }], total: 1 },
+          );
+          expect(result).not.toHaveProperty("selectedJobIds");
+          expect(result).not.toHaveProperty("confirmedChannels");
+        },
+        { jobs },
+      );
+    },
+  );
+
   it("refreshes script renewal flags when only the recorded fork room changes", async () => {
-    const fork = "agent:main:fork:room";
-    const empty = "agent:main:fork:empty";
-    const scriptJob = (id: "room" | "empty", sessionKey: string): CronStoredJob => ({
-      ...createCronJob({
-        id,
-        name: id,
-        agentId: "main",
-        enabled: false,
-        owner: { agentId: "main", sessionKey, accountId: "work" },
-        payload:
-          id === "empty"
-            ? { kind: "script", script: "return {};", toolsAllow: ["read"] }
-            : { kind: "command", argv: ["true"], toolsAllow: ["read"] },
-        ...(id === "room" ? { trigger: { script: "return {fire:false};" } } : {}),
-      }),
-      scheduledToolPolicy: cronAccountPolicy(sessionKey, "work"),
-      toolsAllowProvenance: {
-        version: 1,
-        source: "authenticated-requester",
-        callerOrigin: { kind: "control-ui" },
-      },
-    });
     const jobs = [scriptJob("room", fork), scriptJob("empty", empty)];
     await withCronStore(
       2,

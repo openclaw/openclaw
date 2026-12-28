@@ -23,6 +23,7 @@ export type CronListPageResult<TJobs extends readonly CronJob[] = CronJob[]> = {
   jobs: TJobs;
   /** Internal facts for projecting this page. Never include these in the wire response. */
   confirmedChannels?: ReadonlyMap<string, CronCreatorChannelCheck>;
+  selectedJobIds?: Set<string>;
   snapshotRevision: string;
   total: number;
   offset: number;

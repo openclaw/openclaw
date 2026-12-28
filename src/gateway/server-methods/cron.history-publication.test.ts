@@ -89,6 +89,7 @@ it.each([
       }
       return {
         jobs: [],
+        selectedJobIds: new Set(selectedJobs.map((selected) => selected.id)),
         total: selectedJobs.length,
         offset: selectedJobs.length,
         limit: 1,

@@ -31,7 +31,7 @@ const projections = new WeakMap<CronServiceContract, Projections>();
 
 export function projectCronListPage(
   owner: CronServiceContract,
-  { confirmedChannels, ...page }: CronListPageResult,
+  { confirmedChannels, selectedJobIds: _selectedJobIds, ...page }: CronListPageResult,
   compact: boolean,
 ) {
   const defaultAgentId = owner.getDefaultAgentId();

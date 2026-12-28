@@ -374,6 +374,7 @@ export async function listPage(
     const nextOffset = offset + jobs.length;
     return (result = {
       jobs,
+      ...(matchesJob ? { selectedJobIds: new Set(sortedJobs.map((job) => job.id)) } : {}),
       ...(confirmed?.size
         ? {
             confirmedChannels: new Map(

@@ -168,11 +168,24 @@ export const cronListHandler = createPreparedReadHandler((options) => {
         await visibilityRead.prepare();
         const cronVisibility = visibilityRead.resolve();
         diagnostics?.mark("listing");
-        const selectedJobIds = new Set<string>();
+        const matchesJob =
+          callerScope || cronVisibility || p.sessionKey ? matchesCurrentJob : undefined;
+        if (matchesJob) {
+          diagnostics?.startScopeAttempt();
+        }
+        let page: CronListPageResult;
+        const finishPage = diagnostics?.startSourcePage();
+        try {
+          page = await context.cron.listPage(listOptions, matchesJob);
+        } finally {
+          finishPage?.();
+        }
+        const selectedJobIds = page.selectedJobIds ?? new Set<string>();
         const assertPageCurrent = () => {
           assertCronReadCurrent(options);
           const currentScope = readCronCallerScope(client);
           if (
+            (matchesJob && selectedJobIds.size !== page.total) ||
             Boolean(currentScope && !currentScope.manageAll) !== Boolean(callerScope) ||
             Boolean(visibilityRead.resolve()) !== Boolean(cronVisibility)
           ) {
@@ -200,24 +213,6 @@ export const cronListHandler = createPreparedReadHandler((options) => {
           }
           throw new Error("Cron list visibility changed; refresh the page");
         };
-        let matchesJob: ((job: CronJob) => boolean) | undefined;
-        if (callerScope || cronVisibility || p.sessionKey) {
-          diagnostics?.startScopeAttempt();
-          matchesJob = (job) => {
-            const matched = matchesCurrentJob(job);
-            if (matched) {
-              selectedJobIds.add(job.id);
-            }
-            return matched;
-          };
-        }
-        let page: CronListPageResult;
-        const finishPage = diagnostics?.startSourcePage();
-        try {
-          page = await context.cron.listPage(listOptions, matchesJob);
-        } finally {
-          finishPage?.();
-        }
         diagnostics?.setReturnedCount(page.jobs.length);
         diagnostics?.mark("projection");
         const projected = projectCronListPage(context.cron, page, p.compact === true);
