@@ -1,3 +1,4 @@
+import { isCloudModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { classifyOAuthRefreshFailureError } from "../../agents/auth-profiles/oauth-refresh-failure.js";
 import { isFailedOAuthRefreshFence } from "../../agents/auth-profiles/oauth-refresh-marker.js";
 import {
@@ -17,7 +18,11 @@ import {
 import { resolveModelCandidateChain } from "../../agents/model-fallback-candidates.js";
 import type { RunWithModelFallbackParams } from "../../agents/model-fallback-runner.types.js";
 import type { ModelFallbackCandidate } from "../../agents/model-fallback.types.js";
-import { isLocalGenerationModel } from "../../agents/model-provider-local.js";
+import {
+  EXPLICIT_LOCAL_HOSTNAMES,
+  isLocalProviderBaseUrl,
+  isSelfHostedProviderId,
+} from "../../agents/model-provider-local.js";
 import type { ModelRef } from "../../agents/model-ref-shared.js";
 import { appendAuthProfileSuffix } from "../../agents/model-selection-config.js";
 import { resolveProviderModelAuthRoutes } from "../../agents/provider-model-route-fence.js";
@@ -313,6 +318,9 @@ export function resolveCronFallbackPolicy(
         candidate.configuredFallbackProfileId &&
         (!credential || credential.type === "api_key")
       ) {
+        if (expired && !nextCandidate) {
+          throw unavailable(recorded);
+        }
         return null;
       }
       const needsSubscription = saved ? selected === saved : replacing && !selected;
@@ -342,23 +350,26 @@ export function resolveCronFallbackPolicy(
               )
             : isAuthModeAllowedForModel(account);
         };
-        if (!saved) {
-          const { provider, model } = candidate;
+        const { provider, model } = candidate;
+        if (
+          !saved &&
+          !isCloudModelRef(model) &&
+          !resolveAuthProfileOrder({ ...auth, provider }).length
+        ) {
           const cfg = auth.cfg;
           const config = resolveMergedModelProviderConfig(cfg, provider);
+          const env = resolveConfigAwareEnvApiKey(cfg, provider);
+          const key = resolveUsableCustomProviderApiKey({ cfg, provider }) ?? env;
+          const local = config
+            ? isLocalProviderBaseUrl(config.baseUrl, EXPLICIT_LOCAL_HOSTNAMES, key?.apiKey)
+            : isSelfHostedProviderId(provider);
           if (
-            config &&
-            isLocalGenerationModel({ provider, id: model, baseUrl: config.baseUrl }) &&
-            !resolveAuthProfileOrder({ ...auth, provider }).length &&
-            !resolveConfigAwareEnvApiKey(cfg, provider)
+            (!env || isNonSecretApiKeyMarker(env.apiKey)) &&
+            (key
+              ? local && isNonSecretApiKeyMarker(key.apiKey)
+              : hasSyntheticLocalProviderAuthConfig({ cfg, provider }))
           ) {
-            const key = resolveUsableCustomProviderApiKey({ cfg, provider });
-            if (
-              hasSyntheticLocalProviderAuthConfig({ cfg, provider }) ||
-              (key && isNonSecretApiKeyMarker(key.apiKey))
-            ) {
-              return undefined;
-            }
+            return undefined;
           }
         }
         nextSubscription = () =>

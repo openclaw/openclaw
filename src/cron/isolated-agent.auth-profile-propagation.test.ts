@@ -23,6 +23,8 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { localProvider } from "../config/utility-model-separation.test-support.js";
+import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
@@ -149,6 +151,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       agentDir: state.agentDir(),
       workspaceDir: state.workspaceDir,
       config: cfg,
+      metadataSnapshot: createPluginMetadataSnapshotFixture({
+        plugins: [
+          { id: "ollama", setup: { providers: [{ id: "ollama", envVars: ["OLLAMA_API_KEY"] }] } },
+        ],
+      }),
       modelCatalog: { entries: [], routeVariants: [] },
     }));
     h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model: "gpt-4.1" });
@@ -489,19 +496,52 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
-  it("allows a keyless local backup when the saved grant has expired", async () => {
+  it("keeps the sign-in failure when the final backup account is gone", async () => {
     await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
     const cfg = config();
-    cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: ["ollama/local"] };
-    cfg.models = { providers: { ollama: { ...localProvider("local"), api: "ollama" } } };
+    cfg.agents!.defaults!.model = {
+      primary: "openai/gpt-4.1",
+      fallbacks: ["openai/gpt-4o@openai:deleted"],
+    };
     const result = await runSubscriptionJob(cfg);
-    expect(result.status, result.error).toBe("ok");
-    expect(h.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
-      provider: "ollama",
-      model: "local",
-      authProfileId: undefined,
-    });
+    expect(result.errorClassification).toEqual({ kind: "reason", reason: "auth" });
+    expect(h.runEmbeddedAgentMock).not.toHaveBeenCalled();
   });
+
+  it.each(["loopback", "service", "discovery", "custom"])(
+    "allows a keyless local backup after expiry (%s)",
+    async (kind) => {
+      await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
+      const cfg = config();
+      const provider = kind === "custom" ? "my-studio" : "ollama";
+      cfg.agents!.defaults!.model = { primary: "openai/gpt-4.1", fallbacks: [`${provider}/local`] };
+      if (kind === "custom") {
+        cfg.models = {
+          providers: {
+            [provider]: { ...localProvider("local"), api: "openai-completions", auth: "none" },
+          },
+        };
+      } else if (kind !== "discovery") {
+        const ollama = localProvider("local");
+        ollama.api = "ollama";
+        if (kind === "service") {
+          ollama.baseUrl = "http://ollama:11434";
+          ollama.apiKey = "ollama-local";
+        }
+        cfg.models = { providers: { ollama } };
+      }
+      const result = await withEnvAsync(
+        { OLLAMA_API_KEY: kind === "discovery" ? "ollama-local" : undefined },
+        () => runSubscriptionJob(cfg),
+      );
+      expect(result.status, result.error).toBe("ok");
+      expect(h.runEmbeddedAgentMock.mock.lastCall?.[0]).toMatchObject({
+        provider,
+        model: "local",
+        authProfileId: undefined,
+      });
+    },
+  );
 
   it("continues after an unrelated provider fails to renew its automatic account", async () => {
     await saveProfiles({ [subscriptionId]: oauth(), [claudeProfile]: oauth("anthropic") });
