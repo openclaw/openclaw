@@ -48,12 +48,7 @@ export async function waitForStoreWriterDrain(
   }
 }
 
-export type StoreWriterTiming = {
-  startedAt?: number;
-  finishedAt?: number;
-  reentrant?: boolean;
-  groupMember?: { settle?: () => unknown };
-};
+export type StoreWriterTiming = { startedAt?: number; finishedAt?: number; reentrant?: boolean };
 
 type ActiveStoreWriter = {
   active: boolean;
@@ -201,9 +196,8 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         changed = createDeferredCore();
         continue;
       }
-      const settled = task.timing?.groupMember?.settle !== undefined;
       let wait: Promise<void> | undefined;
-      while (!settled && (wait = claimStoreWriterTurn(first))) {
+      while ((wait = claimStoreWriterTurn(first))) {
         await wait;
       }
       first = false;
