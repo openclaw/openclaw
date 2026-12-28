@@ -309,7 +309,7 @@ extension OpenClawChatViewModel {
         self.isNewChatDraft && !self.hasUnsettledAttachments
     }
 
-    public func canCreateSessionForImmediateSwitch() -> Bool {
+    func canCreateSessionForImmediateSwitch() -> Bool {
         guard !self.isAttachmentOwnerPinned else {
             self.errorText = String(
                 localized: "Remove attachments or wait for delivery to resolve before starting a new chat.")

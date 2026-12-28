@@ -78,7 +78,6 @@ struct OpenClawChatComposer: View {
     }
 
     @Environment(\.openClawChatDesktopLayout) private var isDesktopLayout
-    @Environment(\.openClawChatAllowsSubmission) private var allowsSubmission
     @Environment(\.dynamicTypeSize) var dynamicTypeSize
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -1629,7 +1628,7 @@ extension OpenClawChatComposer {
 
     var canSendMessage: Bool {
         guard let inputModel else { return false }
-        return self.isComposerEnabled && self.allowsSubmission?(inputModel) != false
+        return self.isComposerEnabled
             // Dictation appends when capture completes; sending mid-capture
             // would split one draft across two messages.
             && self.dictationTask == nil

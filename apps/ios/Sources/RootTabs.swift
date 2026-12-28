@@ -46,6 +46,7 @@ struct RootTabs: View {
         let isSceneActive: Bool
         let isRecording: Bool
         let isAttachmentOwnerPinned: Bool
+        let newChatRequestID: Int
         let authority: GatewayConnectConfig.ControlUIInputs?
     }
 
@@ -190,6 +191,13 @@ struct RootTabs: View {
                 await self.appModel.restoreChatSessionRoutingIdentityIfNeeded()
                 guard !Task.isCancelled else { return }
                 self.appModel.chatPresentation.sync(appModel: self.appModel)
+                if let viewModel = self.appModel.chatPresentation.viewModel,
+                   self.appModel.consumeNewChatRequest(self.appModel.newChatRequestID)
+                {
+                    self.appModel.startNewChatDraft(
+                        in: viewModel,
+                        focusComposer: UIDevice.current.userInterfaceIdiom == .phone)
+                }
             }
             // Pages that can't reach the Gateway, sheets included, offer the same recovery as the chat.
             .environment(\.gatewayPageRecovery, self.gatewayPageRecovery)
@@ -204,6 +212,7 @@ struct RootTabs: View {
             isSceneActive: self.appModel.isSceneActive,
             isRecording: self.appModel.voiceNoteRecorder.ownsPendingChatAttachment,
             isAttachmentOwnerPinned: self.appModel.chatPresentation.viewModel?.isAttachmentOwnerPinned == true,
+            newChatRequestID: self.appModel.newChatRequestID,
             authority: self.appModel.activeGatewayConnectConfig?.controlUIInputs)
     }
 
@@ -572,9 +581,8 @@ struct RootTabs: View {
             drawerPresentation: self.isSidebarDrawerLayout ? self.sidebarPresentation : nil,
             sideRail: self.hasVerticalToolbar ? self.sidebarPresentation : nil,
             newChat: {
-                if self.appModel.requestNewChat() {
-                    self.selectSidebarDestination(.chat)
-                }
+                self.appModel.requestNewChat()
+                self.selectSidebarDestination(.chat)
             },
             hasApprovalAttention: self.hasApprovalInAnotherSession,
             action: { self.sidebarPresentation.isPresented ? self.hideSidebar() : self.showSidebar() })
@@ -949,9 +957,8 @@ extension RootTabs {
         case let .settings(route, query):
             self.showSettings(path: [route], toolQuery: query)
         case .newChat:
-            if self.appModel.requestNewChat() {
-                self.selectSidebarDestination(.chat)
-            }
+            self.appModel.requestNewChat()
+            self.selectSidebarDestination(.chat)
         case let .session(session):
             self.selectSidebarSession(session)
         }

@@ -193,14 +193,12 @@ extension NodeAppModel {
               let store = self.makeChatOfflineStore(for: gatewayID) else { return nil }
         let gatewayOwner = self.chatViewModelOwnerID(for: gatewayID)
         let focused = GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID)
-        let row = self.savedSidebarFocus(gatewayID: gatewayID, sessionKey: focused, binding: binding)
         var agentID = OpenClawChatSessionKey.agentID(from: focused)
-            ?? row?.agentID
             ?? GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
         if agentID == nil { agentID = await store.loadSessionRoutingIdentity()?.defaultAgentID }
         guard let agentID = agentID?.trimmedNonEmpty?.lowercased() else { return nil }
         return await IOSConfirmedSidebar.load(
-            from: store, gatewayOwner: gatewayOwner, agentID: agentID, binding: binding, profileID: row?.profileID)
+            from: store, gatewayOwner: gatewayOwner, agentID: agentID, binding: binding, profileID: nil)
     }
 
     func storeConfirmedSidebar(

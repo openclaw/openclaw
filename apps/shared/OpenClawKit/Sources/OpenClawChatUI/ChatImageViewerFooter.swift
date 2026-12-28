@@ -2,6 +2,18 @@
 import SwiftUI
 import UIKit
 
+struct ChatImageComment {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            self.message
+        }
+    }
+
+    let dictation: OpenClawChatDictationControl?
+    let send: @MainActor (String, OpenClawPendingAttachment) async throws -> Void
+}
+
 extension EnvironmentValues {
     @Entry var imageComment: ChatImageComment?
 }
@@ -27,9 +39,8 @@ struct ChatImageViewerFooter: View {
                     ChatImageViewerFilmstrip(chrome: self.chrome, loadVisible: self.loadVisible)
                         .padding(.horizontal, self.comment == nil ? 0 : 52)
                 }
-                if let comment {
+                if self.comment != nil {
                     Button {
-                        guard comment.canSubmit else { return }
                         self.chrome.commentOpen = true
                     } label: {
                         Image(systemName: "text.bubble")
@@ -38,7 +49,6 @@ struct ChatImageViewerFooter: View {
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!comment.canSubmit)
                     .modifier(ChatImageViewerGlass())
                     .padding(.trailing, 16)
                     .accessibilityLabel(String(localized: "Comment"))
@@ -114,7 +124,7 @@ struct ChatImageViewerFooter: View {
             }
             if !self.chrome.commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Button {
-                    guard self.comment?.canSubmit == true, !self.chrome.submittingComment else { return }
+                    guard !self.chrome.submittingComment else { return }
                     self.chrome.submittingComment = true
                     Task {
                         defer { self.chrome.submittingComment = false }
@@ -136,7 +146,7 @@ struct ChatImageViewerFooter: View {
                     }
                     .frame(width: 44, height: 44)
                 }
-                .disabled(self.dictationTask != nil || self.comment?.canSubmit != true)
+                .disabled(self.dictationTask != nil)
                 .accessibilityLabel(Text("Send"))
                 .accessibilityIdentifier("chat-image-comment-send")
             }

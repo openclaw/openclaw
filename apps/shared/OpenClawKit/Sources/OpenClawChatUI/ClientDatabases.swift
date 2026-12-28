@@ -179,7 +179,20 @@ public final class OpenClawClientDatabases: @unchecked Sendable {
         gatewayID: String) -> OpenClawChatSessionRoutingIdentity?
     {
         do {
-            return try self.loadSessionRoutingState(gatewayID: gatewayID).identity
+            return try self.stateQueue.read { db in
+                guard let row = try Row.fetchOne(
+                    db,
+                    sql: """
+                    SELECT scope, main_session_key, default_agent_id
+                    FROM gateway_routing_identity WHERE gateway_id = ?
+                    """,
+                    arguments: [gatewayID])
+                else { return nil }
+                return OpenClawChatSessionRoutingIdentity(
+                    scope: row["scope"],
+                    mainSessionKey: row["main_session_key"],
+                    defaultAgentID: row["default_agent_id"])
+            }
         } catch {
             databaseLogger.error("client state routing read failed: \(error.localizedDescription, privacy: .public)")
             return nil
@@ -590,7 +603,6 @@ extension OpenClawClientDatabases {
         self.registerComposerDraftsMigration(&migrator)
         self.registerOutboxReplyMigration(&migrator)
         self.registerOutboxNewChatMigration(&migrator)
-        self.registerSelectableAgentRosterMigration(&migrator)
         try migrator.migrate(queue)
         return queue
     }

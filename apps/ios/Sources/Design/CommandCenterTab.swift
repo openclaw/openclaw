@@ -414,9 +414,8 @@ struct CommandSessionsScreen: View {
                 Spacer(minLength: 8)
 
                 Button {
-                    if self.appModel.requestNewChat() {
-                        self.openChat()
-                    }
+                    self.appModel.requestNewChat()
+                    self.openChat()
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "plus")

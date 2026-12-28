@@ -774,7 +774,6 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
     private let parkingHook: (@Sendable () async -> Void)?
     private var loadDelayNanoseconds: UInt64 = 0
     private var enqueueRelease: DeleteGate?
-    private var retryGate: OutboxTestGate?
     private var recoveryAvailable = true
     private var terminalWriteResult: OpenClawChatOutboxUpdateResult = .updated
     private var terminalWriteGate: OutboxTestGate?
@@ -833,10 +832,6 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
 
     func waitUntilRecoveryAttempted() async {
         await self.recoveryAttempted.wait()
-    }
-
-    func holdRetry(at gate: OutboxTestGate) {
-        self.retryGate = gate
     }
 
     func holdEnqueue() {
@@ -983,10 +978,6 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         return await self.base.parkQueuedCommands(in: scope, lastError: lastError)
     }
 
-    func loadHomeRetryRoster() async -> OpenClawSelectableAgentRoster? {
-        await self.base.loadHomeRetryRoster()
-    }
-
     func markCommandRetriedIfPresent(
         id: String,
         expectation: OpenClawChatOutboxRetryExpectation,
@@ -996,8 +987,7 @@ actor ScriptedOutbox: OpenClawChatCommandOutbox {
         expectedSessionSettings: OpenClawChatSessionSettingsExpectation,
         replacementID: String?) async -> OpenClawChatOutboxUpdateResult
     {
-        await self.retryGate?.wait()
-        return await self.base.markCommandRetriedIfPresent(
+        await self.base.markCommandRetriedIfPresent(
             id: id,
             expectation: expectation,
             agentID: agentID,
@@ -1402,82 +1392,6 @@ struct ChatViewModelBusySendTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
-    @MainActor
-    private final class ImageCommentOwner {
-        var current: OpenClawChatViewModel?
-        let image = OpenClawPendingAttachment(
-            url: nil, data: Data([1]), fileName: "photo.png", mimeType: "image/png", type: "image", preview: nil)
-
-        func open(in vm: OpenClawChatViewModel) -> ChatImageComment {
-            self.current = vm
-            return ChatImageComment(
-                viewModel: vm,
-                session: vm.currentSessionSnapshot(),
-                sourceID: "album",
-                dictation: nil,
-                allowsSubmission: { $0 === self.current })
-        }
-    }
-
-    @Test(arguments: [false, true]) @MainActor
-    func `retained image comment requires its current owner at submission`(live: Bool) async throws {
-        let (store, _, directory) = try makeOutboxStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let transport = OutboxTestTransport(healthy: live)
-        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let vm = OpenClawChatViewModel(
-            sessionKey: "agent:bravo:thread",
-            transport: transport,
-            activeAgentId: "bravo",
-            sessionRoutingContract: "per-sender|main|main",
-            outbox: live ? nil : store,
-            modelPickerStore: ChatModelPickerStore(defaults: defaults))
-        defer { vm.detachTransport() }
-        vm.load()
-        await vm.bootstrapTask?.value
-        let owner = ImageCommentOwner()
-        let comment = owner.open(in: vm)
-        #expect(comment.canSubmit)
-        owner.current = nil
-        #expect(!comment.canSubmit)
-        await #expect(throws: ChatImageComment.Failure.self) { try await comment.send("paused", owner.image) }
-        owner.current = await makeOutboxViewModel(
-            transport: transport, outbox: store, sessionKey: "agent:bravo:thread", activeAgentID: "bravo")
-        #expect(!comment.canSubmit)
-        await #expect(throws: ChatImageComment.Failure.self) { try await comment.send("replaced", owner.image) }
-        #expect(await store.loadCommands().isEmpty)
-        #expect(await transport.state.startedMessages.isEmpty)
-
-        owner.current = vm
-        #expect(comment.canSubmit)
-        try await comment.send("restored", owner.image)
-        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["restored"]))
-        #expect(await transport.state.startedMessages == (live ? ["restored"] : []))
-    }
-
-    @Test @MainActor
-    func `image comment paused during route preparation is not enqueued`() async throws {
-        let (store, _, directory) = try makeOutboxStore()
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let transport = OutboxTestTransport(healthy: true)
-        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
-        defer { vm.detachTransport() }
-        vm.load()
-        await vm.bootstrapTask?.value
-        await waitForObservedState { vm.hasRestoredOutboxMessages }
-        let gate = OutboxTestGate()
-        await transport.state.update { $0.routeLeaseGate = gate }
-        let owner = ImageCommentOwner()
-        let comment = owner.open(in: vm)
-        let sending = Task { try await comment.send("paused", owner.image) }
-        await gate.waitUntilStarted()
-        owner.current = nil
-        await gate.release()
-        await #expect(throws: ChatImageComment.Failure.self) { try await sending.value }
-        #expect(await store.loadCommands().isEmpty)
-        #expect(await transport.state.startedMessages.isEmpty)
-    }
-
     @Test(arguments: [false, true]) @MainActor
     func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
@@ -1505,8 +1419,7 @@ struct ChatViewModelBusySendTests {
             "Same text",
             attachment: attachment,
             replyingTo: "album",
-            in: vm.currentSessionSnapshot(),
-            allowing: { true }))
+            in: vm.currentSessionSnapshot()))
         let commands = await store.loadCommands()
         let command = try #require(commands.first)
         #expect(commands.count == 1)
@@ -2229,119 +2142,6 @@ struct ChatViewModelOutboxTests {
         try await finishOutboxFlush(vm, at: sendGate)
         #expect(await store.loadCommands().isEmpty)
         #expect(await transport.state.sentSessionKeys == ["agent:agent-a:\(sessionKey)"])
-    }
-
-    enum RetryRace: CaseIterable {
-        case retirementFirst, replacementProfile, changedBinding, removedAgent, changedLocalHome
-        case retryFirst, localHome, legacy, otherSession
-        case liveSecondHome, replacedLiveList, retiredLiveList, wrongLiveAgent, wrongLiveGateway, offlineSecondHome
-    }
-
-    @Test(arguments: RetryRace.allCases)
-    @MainActor func `retry serializes with Home retirement`(race: RetryRace) async throws {
-        let (store, databases, directory) = try makeOutboxStore()
-        defer {
-            try? databases.close()
-            try? FileManager.default.removeItem(at: directory)
-        }
-        let route = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|port|main"))
-        let key = switch race {
-        case .otherSession: "agent:main:work"
-        case .removedAgent, .liveSecondHome, .replacedLiveList, .retiredLiveList, .wrongLiveAgent, .wrongLiveGateway,
-             .offlineSecondHome: "agent:main:main"
-        case .changedLocalHome: "agent:main:port"
-        default: "main"
-        }
-        let deliveryKey = key == "main" ? "agent:main:main" : key
-        func save(_ roster: OpenClawSelectableAgentRoster) throws {
-            try databases.saveSessionRoutingState(gatewayID: store.gatewayID, identity: route, roster: roster)
-        }
-        var liveRoster: OpenClawChatLiveHomeRoster?
-        if [
-            .liveSecondHome, .replacedLiveList, .retiredLiveList, .wrongLiveAgent, .wrongLiveGateway,
-            .offlineSecondHome,
-        ].contains(race) {
-            let roster = OpenClawSelectableAgentRoster.connectionLocal(
-                profileID: nil, credentialBinding: "binding", homeAgentID: "other")
-            try save(roster)
-            if race != .offlineSecondHome {
-                liveRoster = OpenClawChatLiveHomeRoster(
-                    gatewayID: race == .wrongLiveGateway ? "different" : store.gatewayID, route: route, roster: roster)
-            }
-        } else if race == .legacy {
-            await store.storeSessionRoutingIdentity(route)
-        } else if race == .changedLocalHome || race == .localHome {
-            try save(.connectionLocal(profileID: nil, credentialBinding: nil, homeAgentID: "main"))
-        } else {
-            try save(.confirmed(profileID: "one", credentialBinding: "binding", ids: ["main"]))
-        }
-        let failed = OpenClawChatOutboxCommand(
-            id: "retry",
-            sessionKey: key,
-            deliverySessionKey: deliveryKey,
-            routingContract: route.contract,
-            agentID: "main",
-            text: "Keep this",
-            thinking: "off",
-            createdAt: Date().timeIntervalSince1970,
-            status: .failed,
-            retryCount: 3,
-            lastError: "Refused")
-        #expect(await store.enqueueCommand(failed))
-        let original = await store.loadCommands()
-        let gate = OutboxTestGate()
-        let outbox = ScriptedOutbox(base: store)
-        await outbox.holdRetry(at: gate)
-        func restored(_ queue: any OpenClawChatCommandOutbox) async -> OpenClawChatViewModel {
-            let vm = await makeOutboxViewModel(
-                transport: OutboxTestTransport(healthy: false),
-                outbox: queue,
-                sessionKey: key,
-                sessionRoutingContract: route.contract)
-            vm.syncComposerDraftKey()
-            await vm.composerDraftSync.load?.value
-            await vm.restoreOutboxMessages(session: vm.currentSessionSnapshot())?.value
-            return vm
-        }
-        let vm = await restored(outbox)
-        defer { vm.detachTransport() }
-        let id = try #require(vm.messages.first?.id)
-        let authorization = liveRoster.map {
-            OpenClawChatRetryAuthorization(liveRoster: $0, agentID: race == .wrongLiveAgent ? "other" : "main")
-        } ?? .standard
-        vm.retryOutboxMessage(id, authorization: authorization, allowing: { _ in authorization })
-        await gate.waitUntilStarted()
-        switch race {
-        case .retirementFirst, .otherSession, .retiredLiveList: try save(.retired)
-        case .replacedLiveList:
-            liveRoster?.invalidateRetries()
-            try save(.connectionLocal(profileID: nil, credentialBinding: "binding", homeAgentID: "other"))
-        case .liveSecondHome, .wrongLiveAgent, .wrongLiveGateway, .offlineSecondHome: break
-        case .retryFirst, .localHome, .legacy: break
-        case .changedBinding: try save(.confirmed(profileID: "one", credentialBinding: "new", ids: ["main"]))
-        case .replacementProfile: try save(.confirmed(profileID: "two", credentialBinding: "binding", ids: ["main"]))
-        case .removedAgent: try save(.confirmed(profileID: "one", credentialBinding: "binding", ids: ["other"]))
-        case .changedLocalHome: try save(.connectionLocal(profileID: nil, credentialBinding: nil, homeAgentID: "other"))
-        }
-        await gate.release()
-        try await waitForOutboxState { vm.errorText != nil || vm.outboxState(for: id) != .failed(reason: "Refused") }
-        if [.retryFirst, .localHome, .legacy, .otherSession, .liveSecondHome].contains(race) {
-            if race == .retryFirst { try save(.retired) }
-            let queued = try #require(await store.loadCommands().first)
-            #expect(queued.status == .queued)
-            #expect(queued.retryCount == 0)
-            #expect(queued.attemptVersion == failed.attemptVersion + 1)
-            #expect(queued.deliverySessionKey == deliveryKey)
-        } else {
-            #expect(await store.loadCommands() == original)
-            #expect(vm.outboxState(for: id) == .failed(reason: "Refused"))
-            let editor = await restored(store)
-            defer { editor.detachTransport() }
-            let editableID = try #require(editor.messages.first?.id)
-            #expect(editor.canEditOutboxMessage(editableID))
-            #expect(await store.claimNextCommand() == nil)
-            #expect(await store.cancelCommand(id: failed.id) == .updated)
-        }
     }
 
     @Test func `changed default agent parks command visibly for retry`() async throws {

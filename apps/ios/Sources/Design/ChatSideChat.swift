@@ -57,36 +57,9 @@ enum ChatSideChat {
 struct ChatSideChatVisit: Identifiable {
     let id = UUID()
     let model: OpenClawChatViewModel
-    private let isPrivate: Bool
-
-    func installNewChatHandler(appModel: NodeAppModel, dismiss: @escaping @MainActor () -> Void) {
-        self.model.openNewChat = { [weak appModel, weak model = self.model] onAccepted in
-            guard let appModel, let model, model.canCreateSessionForImmediateSwitch(),
-                  appModel.requestNewChat(onAccepted: onAccepted) else { return false }
-            dismiss()
-            return true
-        }
-    }
-
-    func startQuote(_ excerpt: OpenClawChatReplyTarget, appModel: NodeAppModel, focus: Bool) -> Bool {
-        guard !self.isPrivate else {
-            self.model.errorText = String(
-                localized: "Incognito quotes stay in Side Chat. Use Add to Chat to reply here.")
-            return false
-        }
-        let owner = appModel.chatPresentation
-        guard self.model.canCreateSessionForImmediateSwitch(), let parent = owner.viewModel else { return false }
-        return owner.startQuotedNewChat(
-            in: parent,
-            quoting: excerpt,
-            appModel: appModel,
-            focusReplacementComposer: focus,
-            dismissesSource: true)
-    }
 
     init(key: String, appModel: NodeAppModel, incognito: Bool) {
         let isPrivate = incognito || OpenClawChatSessionEntry(key: key).isIncognitoSession
-        self.isPrivate = isPrivate
         let store = isPrivate ? nil : appModel.makeChatOfflineStore()
         let owner = appModel.chatViewModelOwnerID
         self.model = OpenClawChatViewModel(
@@ -109,7 +82,6 @@ struct ChatSideChatSheet: View {
     let assistantName: String
     let userAccent: Color
     let options: OpenClawChatDisplayOptions
-    @Environment(NodeAppModel.self) private var appModel
     @Environment(\.dismiss) private var dismiss
 
     private var title: String {
@@ -122,14 +94,6 @@ struct ChatSideChatSheet: View {
         NavigationStack {
             OpenClawChatView(
                 viewModel: self.visit.model,
-                startQuotedNewChat: { excerpt in
-                    guard self.visit.startQuote(
-                        excerpt, appModel: self.appModel, focus: UIDevice.current.userInterfaceIdiom == .phone)
-                    else { return false }
-                    self.dismiss()
-                    return true
-                },
-                canStartQuotedNewChat: self.appModel.canStartNewChat,
                 userAccent: self.userAccent,
                 displayOptions: self.options,
                 assistantName: self.assistantName,
@@ -156,13 +120,6 @@ struct ChatSideChatSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .accessibilityIdentifier("chat-side-chat-sheet")
-        .onAppear {
-            let dismiss = self.dismiss
-            self.visit.installNewChatHandler(appModel: self.appModel) { dismiss() }
-        }
-        .onDisappear {
-            self.visit.model.openNewChat = nil
-            self.visit.model.detachTransport()
-        }
+        .onDisappear { self.visit.model.detachTransport() }
     }
 }

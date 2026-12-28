@@ -1335,7 +1335,6 @@ final class ChatTranscriptCacheStoreTests: ClientDatabaseTestSuite, @unchecked S
             "client-state-composer-drafts-v11",
             "client-state-outbox-reply-v12",
             "client-state-outbox-new-chat-v14",
-            "client-state-selectable-agent-roster-v15",
         ])
     }
 }

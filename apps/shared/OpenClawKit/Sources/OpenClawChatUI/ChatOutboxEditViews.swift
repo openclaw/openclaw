@@ -1,40 +1,17 @@
 import SwiftUI
 
-public typealias OpenClawChatSubmissionPolicy = @MainActor (OpenClawChatViewModel) -> Bool
-public typealias OpenClawChatRetryPolicy = @MainActor (OpenClawChatViewModel) -> OpenClawChatRetryAuthorization?
-
-extension EnvironmentValues {
-    @Entry public var openClawChatAllowsSubmission: OpenClawChatSubmissionPolicy?
-    @Entry public var openClawChatAllowsRetry: OpenClawChatRetryPolicy?
-}
-
-extension OpenClawChatViewModel {
-    public func allowsDraftSend(isSelectableDraft: (@MainActor (String) -> Bool)?) -> Bool {
-        !self.ownsNewChatDraft || isSelectableDraft?(self.sessionKey) != false
-    }
-}
-
 /// Message-menu actions for a row the outbox still owns.
 struct ChatOutboxMessageActions: View {
-    @Environment(\.openClawChatAllowsRetry) private var allowsRetry
     let viewModel: OpenClawChatViewModel
     let messageID: UUID
     let state: OpenClawChatOutboxMessageState
     let onEdit: () -> Void
 
-    func retryAction(allowing allowsRetry: OpenClawChatRetryPolicy?) -> (@MainActor () -> Void)? {
-        let policy = allowsRetry ?? { _ in .standard }
-        guard self.state.isFailed, let authorization = policy(self.viewModel) else { return nil }
-        let session = self.viewModel.currentSessionSnapshot()
-        return { [viewModel, messageID] in
-            guard viewModel.isCurrentSession(session) else { return }
-            viewModel.retryOutboxMessage(messageID, authorization: authorization, allowing: allowsRetry)
-        }
-    }
-
     var body: some View {
-        if let retry = self.retryAction(allowing: self.allowsRetry) {
-            Button(action: retry) {
+        if self.state.isFailed {
+            Button {
+                self.viewModel.retryOutboxMessage(self.messageID)
+            } label: {
                 chatActionLabel("Try Again", systemImage: "arrow.clockwise")
             }
             #if os(iOS)

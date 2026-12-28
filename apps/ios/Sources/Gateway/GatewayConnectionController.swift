@@ -603,18 +603,6 @@ extension GatewayConnectionController {
             admissionCheckpoint: admissionCheckpoint)
     }
 
-    func reconnectForAgentRoster(stableID: String) async -> String? {
-        guard let active = GatewaySettingsStore.activeGatewayEntry(),
-              GatewayStableIdentifier.matches(active.stableID, stableID)
-        else { return GatewayFailureText.hostUnavailable }
-        guard case let .failed(message) = await self.switchToGateway(stableID: stableID) else { return nil }
-        if message == GatewayFailureText.notFound(active.name) { return message }
-        return GatewaySwitchFailureToast(
-            message: message,
-            problemKind: self.appModel?.gatewayPreconnectProblemKind(for: stableID),
-            hostName: active.name).text
-    }
-
     @discardableResult
     func switchToGateway(stableID: String) async -> ConnectionAttemptResult {
         guard let stableID = GatewayStableIdentifier.exact(stableID) else {
@@ -750,7 +738,9 @@ extension GatewayConnectionController {
         GatewaySettingsStore.deleteGatewayCredentials(instanceId: instanceID, stableID: stableID)
         _ = GatewaySettingsStore.clearGatewayCustomHeaders(gatewayStableID: stableID)
         _ = GatewayTLSStore.clearFingerprint(stableID: stableID)
-        GatewaySettingsStore.clearGatewayChatSelection(stableID: stableID)
+        GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: stableID, agentId: nil)
+        // Re-pairing the same Gateway must not reopen the forgotten conversation.
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
         let shareRelayGatewayID = ShareGatewayRelaySettings.loadConfig()?.gatewayStableID
         if GatewayStableIdentifier.matches(shareRelayGatewayID, stableID) {
             ShareGatewayRelaySettings.clearConfig()
