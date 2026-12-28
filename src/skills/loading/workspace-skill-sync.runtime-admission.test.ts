@@ -291,6 +291,12 @@ it("keeps an unbound legacy helper untouched and publishes only after guest admi
   expect(
     await fs.readFile(path.join(path.dirname(usage!.readPath), "helper.mjs"), "utf8"),
   ).toContain('"original"');
+  expect(await fs.readFile(path.join(legacy, "helper.py"), "utf8")).toContain("working legacy");
+  await retireWorkspaceSkillGenerations({
+    targetWorkspaceDir: f.target,
+    assertCurrent: () => {},
+    retire: async (run) => run(() => {}),
+  });
   await expect(fs.access(legacy)).rejects.toMatchObject({ code: "ENOENT" });
 });
 
