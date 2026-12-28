@@ -2,6 +2,7 @@ import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { afterEach, expect, it, vi } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
+import type { ChannelThreadingContext } from "../../channels/plugins/types.core.js";
 import * as conversationRegistry from "../../config/sessions/conversation-registry.js";
 import {
   loadExactSessionEntry,
@@ -9,7 +10,6 @@ import {
   upsertSessionEntryCore,
 } from "../../config/sessions/session-accessor.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
-import type { ChannelThreadingContext } from "../../channels/plugins/types.core.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { makeCronReceiptJob } from "../../cron/store/run-receipt-store.test-support.js";
 import { resolveMessageActionTurnAuthorization } from "../../gateway/message-action-turn-capability.js";

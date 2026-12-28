@@ -215,7 +215,9 @@ describe("confirmed outbound route and transcript ownership", () => {
   ])(
     "saves a scheduled job's send to $name $saved times",
     async ({ to, account, delivered, runSessionKey, scope, dmScope, saved }) => {
-      handleAction.mockResolvedValue(jsonResult({ ok: true, messageId: "job-answer", channelId: delivered }));
+      handleAction.mockResolvedValue(
+        jsonResult({ ok: true, messageId: "job-answer", channelId: delivered }),
+      );
       cfg = {
         ...cfg,
         session: {
