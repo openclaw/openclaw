@@ -83,6 +83,8 @@ export async function discoverClaudeCliModels(params: {
     if (!Array.isArray(response.models)) {
       throw new Error("Claude CLI initialization did not return a model menu.");
     }
+    await transport.finishDiscovery();
+    signal.throwIfAborted();
     const models = new Map<string, ModelDefinitionConfig>();
     const defaultAliasIds = new Set<string>();
     const nativeAliases = new Map<string, Set<string>>();
