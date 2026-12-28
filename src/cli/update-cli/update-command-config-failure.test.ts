@@ -106,12 +106,35 @@ describe("update config failure guidance", () => {
     { path: "agents.entries", included: true, manual: true, retired: false },
     { path: "agents.list", included: false, manual: false, retired: false },
     { path: "gateway.port", included: true, manual: false, retired: false },
+    {
+      path: "gateway.port",
+      included: true,
+      manual: false,
+      retired: false,
+      includedPaths: ["/fixture/agents.json5"],
+    },
     { path: "agents.list", included: true, manual: true, retired: true },
     { path: "agents.list", included: true, manual: true, retired: false, profile: "work" },
+    {
+      path: "agents.list",
+      included: true,
+      manual: true,
+      retired: false,
+      profile: "work",
+      includedPaths: ["/fixture/agents.json5"],
+    },
     { path: "gateway.port", included: true, manual: false, retired: false, profile: "work" },
+    {
+      path: "gateway.port",
+      included: true,
+      manual: false,
+      retired: false,
+      profile: "work",
+      includedPaths: ["/fixture/agents.json5"],
+    },
   ])(
-    "preserves safe recovery guidance for $path (included=$included, retired=$retired, profile=$profile)",
-    ({ path, included, manual, retired, profile = "" }) => {
+    "preserves safe recovery guidance for $path (included=$included, retired=$retired, profile=$profile, includedPaths=$includedPaths)",
+    ({ path, included, manual, retired, profile = "", includedPaths = [] }) => {
       const rejectedValue = "synthetic-private-rejected-value";
       const issue = { path, message: `Rejected ${rejectedValue}` };
       const originalConfig = {
@@ -128,6 +151,7 @@ describe("update config failure guidance", () => {
         runtimeConfig: {},
         valid: false,
         agentRosterIncludeOwned: included,
+        includedPaths,
         issues: [issue],
         warnings: [],
         legacyIssues: [issue],
@@ -168,6 +192,14 @@ describe("update config failure guidance", () => {
           expect(failure.nextAction).toContain("openclaw --profile work doctor --fix");
           expect(failure.nextAction).toContain("openclaw --profile work config validate");
         }
+      } else if (includedPaths.length > 0) {
+        expect(failure.nextAction).toContain("automatically only in a single-file config");
+        expect(failure.nextAction).toContain(
+          profile
+            ? "`openclaw --profile work config validate` passes"
+            : "`openclaw config validate` passes",
+        );
+        expect(failure.nextAction).not.toMatch(/^Run `openclaw (?:--profile work )?doctor --fix`/);
       } else {
         expect(failure.nextAction).toMatch(
           profile ? /^Run `openclaw --profile work doctor --fix`/ : /^Run `openclaw doctor --fix`/,
@@ -265,5 +297,109 @@ describe("update config failure guidance", () => {
       "Fix the syntax error in /fixture/bad.json5, then rerun the update.",
     );
     expect(failure.message).not.toContain("\u001b");
+  });
+
+  it("formats recovery commands with the inspected environment instead of the process profile", () => {
+    const snapshot = createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: "{}",
+      parsed: {},
+      sourceConfig: {},
+      runtimeConfig: {},
+      valid: false,
+      issues: [{ path: "gateway.port", message: "Rejected synthetic-private-rejected-value" }],
+      warnings: [],
+      legacyIssues: [],
+    });
+
+    vi.stubEnv("OPENCLAW_PROFILE", "ops");
+    try {
+      const failure = createUpdateConfigFailure(snapshot, undefined, {
+        OPENCLAW_PROFILE: "work",
+      });
+
+      expect(failure.nextAction).toContain("`openclaw --profile work doctor --fix`");
+      expect(failure.nextAction).not.toContain("--profile ops");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("formats include and roster recovery commands with the inspected environment", () => {
+    const issue = { path: "gateway.port", message: "Rejected synthetic-private-rejected-value" };
+    const base = {
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: "synthetic-private-rejected-value",
+      parsed: {},
+      sourceConfig: {},
+      runtimeConfig: {},
+      valid: false,
+      issues: [issue],
+      warnings: [],
+      legacyIssues: [issue],
+    };
+
+    vi.stubEnv("OPENCLAW_PROFILE", "ops");
+    try {
+      const includedFailure = createUpdateConfigFailure(
+        createConfigFileSnapshot({ ...base, includedPaths: ["/fixture/agents.json5"] }),
+        undefined,
+        { OPENCLAW_PROFILE: "work" },
+      );
+      expect(includedFailure.nextAction).toContain(
+        "`openclaw --profile work config validate` passes",
+      );
+      expect(includedFailure.nextAction).not.toContain("--profile ops");
+
+      const rosterFailure = createUpdateConfigFailure(
+        createConfigFileSnapshot({
+          ...base,
+          issues: [{ path: "agents.list", message: issue.message }],
+          legacyIssues: [{ path: "agents.list", message: issue.message }],
+          agentRosterIncludeOwned: true,
+        }),
+        undefined,
+        { OPENCLAW_PROFILE: "work" },
+      );
+      expect(rosterFailure.nextAction).toContain("`openclaw --profile work doctor --fix`");
+      expect(rosterFailure.nextAction).toContain(
+        "`openclaw --profile work config validate` succeed",
+      );
+      expect(rosterFailure.nextAction).not.toContain("--profile ops");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("formats config-read recovery commands with the inspected environment", () => {
+    const snapshot = createConfigFileSnapshot({
+      path: "/fixture/openclaw.json",
+      exists: true,
+      raw: null,
+      parsed: null,
+      sourceConfig: {},
+      runtimeConfig: {},
+      valid: false,
+      issues: [
+        { path: "", errorCode: "CONFIG_READ_FAILED", message: "Configuration could not be read." },
+      ],
+      warnings: [],
+      legacyIssues: [],
+    });
+
+    vi.stubEnv("OPENCLAW_PROFILE", "ops");
+    try {
+      const failure = createUpdateConfigFailure(snapshot, undefined, {
+        OPENCLAW_PROFILE: "work",
+      });
+
+      expect(failure.reason).toBe("config-read-failed");
+      expect(failure.nextAction).toContain("`openclaw --profile work doctor --json`");
+      expect(failure.nextAction).not.toContain("--profile ops");
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 });
