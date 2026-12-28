@@ -36,6 +36,7 @@ import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { transferRequesterProfile } from "../requester-profile.js";
 import type { MsgContext } from "../templating.js";
+import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
 import {
@@ -448,29 +449,43 @@ export function buildSessionEventContext(params: {
       }
     }
   }
-  // A resumed turn keeps its requester's sender, and what its message said beyond the sender id,
-  // so sender- and chat-keyed tool policy still applies. Only on that sender's channel account,
-  // where the raw ids name the same person and chat.
+  // A resumed turn keeps its requester's sender so sender-keyed tool policy still applies.
+  // Only on that sender's channel account, where the raw id names the same person.
   const restartSender =
     options.source === "restart" && !isSubagentSessionKey(sessionKey)
       ? (operatorAuthority?.channelOwner ?? operatorAuthority?.channelRecoverySource?.sender)
       : undefined;
-  if (
-    restartSender &&
-    deliveryContext?.channel === restartSender.channelId &&
-    normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId)
-  ) {
-    ctx.SenderId = restartSender.senderId;
+  if (restartSender) {
     const facts = options.restartRequesterFacts;
-    if (facts?.senderAliases) {
-      ctx.SenderAliases = [...facts.senderAliases];
+    const ownAccount =
+      deliveryContext?.channel === restartSender.channelId &&
+      normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(restartSender.accountId);
+    if (ownAccount) {
+      ctx.SenderId = restartSender.senderId;
+      ctx.SenderAliases = facts?.senderAliases && [...facts.senderAliases];
     }
-    // Saved only for a direct chat. A turn resumed on its shell call's route, not the session's,
-    // gets no chat type from the session, and direct-chat policy needs one. In a group the direct
-    // chat's rules come from resolveRestartToolPolicyCeiling instead.
-    if (facts?.conversationId && (ctx.ChatType === undefined || ctx.ChatType === "direct")) {
-      ctx.ChatId = facts.conversationId;
+    // The rules of the direct chat the turn replies to always apply. When that isn't the
+    // requester's own chat, theirs come from resolveRestartToolPolicyCeiling.
+    const replyChat =
+      ctx.ChatType === "direct" && deliveryContext?.channel !== INTERNAL_MESSAGE_CHANNEL
+        ? normalizeEffectiveReplyTarget(deliveryContext?.to, deliveryContext?.channel)
+        : undefined;
+    // A turn resumed on its shell call's route gets no chat type from the session.
+    const savedChat =
+      ownAccount && (ctx.ChatType === undefined || ctx.ChatType === "direct")
+        ? facts?.conversationId
+        : undefined;
+    if (
+      savedChat &&
+      (!replyChat ||
+        [savedChat, restartSender.senderId].some(
+          (id) => normalizeEffectiveReplyTarget(id, restartSender.channelId) === replyChat,
+        ))
+    ) {
+      ctx.ChatId = savedChat;
       ctx.ChatType = "direct";
+    } else if (replyChat) {
+      ctx.ChatId = replyChat;
     }
   }
   setChannelSourceTurnId(
@@ -494,10 +509,11 @@ export function resolveRestartToolPolicyCeiling(
   const sameAccount =
     ctx.Provider === sender.channelId &&
     normalizeAccountId(ctx.AccountId) === normalizeAccountId(sender.accountId);
-  if (
-    sameAccount &&
-    (!facts?.conversationId || (ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId))
-  ) {
+  const ownChat = facts?.conversationId
+    ? ctx.ChatType === "direct" && ctx.ChatId === facts.conversationId
+    : ctx.ChatType !== "direct" ||
+      ctx.ChatId === normalizeEffectiveReplyTarget(sender.senderId, sender.channelId);
+  if (sameAccount && ownChat) {
     return undefined;
   }
   return captureRequesterOrigin({

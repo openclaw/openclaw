@@ -199,6 +199,35 @@ it("classifies reply media under the run's sandbox key when a direct chat shares
   expect(getReplyPayloadMetadata(result.payload)?.assistantMediaFailures).toHaveLength(1);
 });
 
+it.each([
+  { label: "withholds", deny: "2222", reads: 0 },
+  { label: "stages", deny: "3333", reads: 1 },
+])(
+  "$label a resumed turn's file when read is denied to $deny and 2222 started it",
+  async ({ deny, reads }) => {
+    const caps = await mediaHost({
+      config: { tools: { toolsBySender: { [`id:${deny}`]: { deny: ["read"] } } } },
+      toolPolicyCeilingOrigin: {
+        sessionKey: "agent:main:main",
+        messageProvider: "telegram",
+        chatType: "direct",
+        conversationId: "2222",
+        senderId: "2222",
+      },
+    });
+    const readWorkspaceFile = vi.fn(async () => Buffer.from("workspace notes"));
+    const result = await caps.prepareReplyMedia!({
+      kind: "payload",
+      payload: { text: "MEDIA:./notes.txt" },
+      workspaceRoot: "/remote-workspace",
+      readWorkspaceFile,
+    });
+    assert(result.kind === "payload");
+    expect(readWorkspaceFile).toHaveBeenCalledTimes(reads);
+    expect(result.payload.mediaUrls ?? []).toHaveLength(reads);
+  },
+);
+
 it("discards staged media if its host closes during MIME detection", async () => {
   const caps = await mediaHost();
   const mediaDir = state.statePath("media", "outbound");

@@ -35,6 +35,7 @@ describe("reply requester authority", () => {
     collaborative?: true;
     conversationId?: string | null;
     threadId?: string;
+    resumedFromOwnChat?: true;
     accepted: boolean;
   }>([
     { name: "same channel requester", senderId: "alice", accepted: true },
@@ -63,6 +64,13 @@ describe("reply requester authority", () => {
       senderId: "bob",
       collaborative: true,
       conversationId: "other-room",
+      accepted: false,
+    },
+    {
+      name: "collaborator in the chat a resumed turn replies to",
+      senderId: "bob",
+      collaborative: true,
+      resumedFromOwnChat: true,
       accepted: false,
     },
     {
@@ -117,6 +125,7 @@ describe("reply requester authority", () => {
       collaborative,
       conversationId,
       threadId,
+      resumedFromOwnChat,
       accepted,
     }) => {
       const run = createQueueTestRun({ prompt: "Alice's work" });
@@ -126,6 +135,19 @@ describe("reply requester authority", () => {
       }
       if (unknownOwner) {
         delete run.run.senderId;
+      }
+      if (resumedFromOwnChat) {
+        run.run.internalEventExecution = {
+          toolPolicyCeilingOrigin: {
+            sessionKey: "agent:main:main",
+            messageProvider: "telegram",
+            chatType: "direct",
+            conversationId: "alice",
+            senderId: "alice",
+          },
+          onStarted: vi.fn(),
+          onTerminal: vi.fn(),
+        };
       }
       const operation = createTestReplyOperation({ sessionId: "requester-identity" });
       const snapshot = prepareReplyToolAuthority(run);

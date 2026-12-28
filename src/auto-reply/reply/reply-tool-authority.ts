@@ -64,6 +64,7 @@ import { isDeliverableMessageChannel } from "../../utils/message-channel-normali
 import { getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { readTransferredRequesterProfile } from "../requester-profile.js";
 import { MessageInjectionPolicyMismatchError } from "./message-injection-authority.js";
+import { resolveReplyToolPolicyCeilingOrigin } from "./reply-operation-run-state.js";
 import {
   captureReplyToolAuthoritySession,
   retainReplyToolAuthorityClassification,
@@ -378,7 +379,8 @@ export function prepareReplyToolAuthority(
       caller,
       requesterPrincipalKey,
       preserveIncumbentAuthority,
-      Boolean(wakeRequesterOrigin),
+      // Someone in the chat a resumed turn replies to is not a participant in its requester's turn.
+      Boolean(wakeRequesterOrigin ?? resolveReplyToolPolicyCeilingOrigin(run.run)),
     );
   const env = { ...process.env };
   const sessionKey = snapshot.run.runtimePolicySessionKey ?? snapshot.run.sessionKey;

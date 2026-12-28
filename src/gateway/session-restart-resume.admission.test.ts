@@ -788,8 +788,7 @@ it.each([
     withAdminIngress(async ({ admins, context, cfg, gateway }) => {
       const person = expectDefined(admins[0], "original requester");
       const other = expectDefined(admins[1], "other administrator");
-      // A channel-agnostic alternate address, as Signal and WhatsApp report (#222513).
-      // Channels may report any number of them.
+      // Channels may report any number of alternate addresses.
       const aliases = Array.from(
         { length: 17 },
         (_, index) => `alias:${index}:${person.identity.senderId}`,

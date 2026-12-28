@@ -35,6 +35,8 @@ export type ReplyToolAuthorityInput = {
       | "gitContributorProfileId"
       | "cwd"
       | "inputProvenance"
+      | "internalEventExecution"
+      | "sessionEventOrigin"
       | "trustedInternalHandoff"
       | "scheduledToolPolicy"
       | "runtimePluginToolGrant"

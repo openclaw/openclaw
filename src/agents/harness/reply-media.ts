@@ -21,6 +21,7 @@ export function bindHarnessReplyMedia(params: {
     messageProvider: attempt.messageChannel ?? attempt.messageProvider,
     accountId: attempt.agentAccountId,
     requesterOrigin: attempt.requesterOrigin,
+    toolPolicyCeilingOrigin: attempt.toolPolicyCeilingOrigin,
     requesterSenderId: attempt.senderId ?? undefined,
     requesterSenderName: attempt.senderName ?? undefined,
     requesterSenderUsername: attempt.senderUsername ?? undefined,

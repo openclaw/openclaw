@@ -14,8 +14,6 @@ import {
 } from "./operator-run-recovery-source.codec.js";
 import { captureOrdinaryOperatorRecoverySource } from "./operator-run-recovery-source.js";
 
-// What the requester's message said beyond its sender id, read from the origin the turn was
-// admitted with, so a resumed turn applies the same sender- and chat-keyed tool policy.
 function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): ChannelRequesterFacts {
   return {
     ...(origin?.senderAliases?.length ? { senderAliases: [...origin.senderAliases] } : {}),
@@ -26,10 +24,7 @@ function captureChannelRequesterFacts(origin: RequesterOrigin | undefined): Chan
   };
 }
 
-/**
- * Adds a channel requester's facts to their saved source. Checked as startup will read it, so a
- * source that could not be restored is recorded as unavailable now.
- */
+/** Decodes as startup will, so a source that can't be restored is recorded as unavailable now. */
 export function withChannelRequesterFacts(
   source: QueuedOperatorRecoverySource,
   origin: RequesterOrigin | undefined,

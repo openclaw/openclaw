@@ -69,7 +69,6 @@ const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: Chann
   artifactBasename: "channel-plugin-api.ts",
 });
 
-// What each channel's inbound context reports for a direct message from the requester.
 const requesters = {
   signal: {
     plugin: signalPlugin,
@@ -101,12 +100,15 @@ type Row = {
   sharedGroup?: true;
   // The shared session's route moved to another account of the same channel.
   otherAccount?: true;
-  // The restart record names the sender but no chat, as one saved before chat IDs were.
+  // Another direct chat that shares the session took over its route, so the turn resumes there.
+  otherChat?: true;
+  // The restart record names the sender but no chat, as for a group turn or an older record.
   withoutChatId?: true;
   outcome: "ran" | "gated";
 };
 
 const GROUP = "telegram:-100500";
+const OTHER_CHAT = "3333";
 const externalDelivery = (
   route: { channel: string; to: string; accountId: string },
   chatType: "direct" | "group" = "direct",
@@ -117,8 +119,6 @@ const externalDelivery = (
   origin: { provider: route.channel, chatType, accountId: route.accountId },
 });
 
-// Runs the requester's direct message once as an ordinary turn, or interrupts it with a real
-// shutdown capture and resumes it through startup, then reports whether its exec call ran.
 async function runRequesterTurn(
   row: Row,
   arm: "ordinary" | "resumed",
@@ -129,7 +129,7 @@ async function runRequesterTurn(
   const target = {
     agentId: "main",
     sessionKey:
-      row.movedRoute || row.sharedGroup || row.otherAccount
+      row.movedRoute || row.sharedGroup || row.otherAccount || row.otherChat
         ? "agent:main:main"
         : `agent:main:${channel}:direct:${chatId}`,
     sessionId: `requester-facts-${arm}`,
@@ -194,8 +194,7 @@ async function runRequesterTurn(
     const ran = createDeferred();
     runEmbeddedAgentMock.mockReset().mockImplementation(async (params) => {
       seen.to = params.messageTo;
-      if (row.sharedGroup) {
-        // What another restart would save for this turn.
+      if (row.sharedGroup || row.otherChat) {
         const saved = captureSessionRestartOperatorSource(params.replyOperation);
         seen.savedChat = saved && "conversationId" in saved ? saved.conversationId : undefined;
       }
@@ -224,7 +223,6 @@ async function runRequesterTurn(
     if (arm === "ordinary") {
       await getReplyFromConfig(inbound, undefined, config);
     } else {
-      // The same message, interrupted by a restart: the tool authority it was admitted with.
       await withSessionTurn(target, async (operation) => {
         await expectDefined(operation, "interrupted turn").bindToolAuthoritySnapshotAsync({
           personalToolOwner: {
@@ -248,7 +246,7 @@ async function runRequesterTurn(
           },
         });
       }
-      if (row.otherAccount) {
+      if (row.otherAccount || row.otherChat || row.withoutChatId) {
         const saved = expectDefined(
           (await readSessionEntryReadOnlyInWorker(target))?.resumeAfterRestart,
           "restart marker",
@@ -256,7 +254,11 @@ async function runRequesterTurn(
         await applySessionEntryOperation(target, {
           kind: "fields",
           patch: {
-            delivery: externalDelivery({ ...route, accountId: "work" }),
+            delivery: externalDelivery({
+              ...route,
+              ...(row.otherAccount ? { accountId: "work" } : {}),
+              ...(row.otherChat ? { to: `${channel}:${OTHER_CHAT}` } : {}),
+            }),
             resumeAfterRestart: row.withoutChatId
               ? {
                   ...saved,
@@ -284,10 +286,9 @@ async function runRequesterTurn(
               sourceRunId: runId,
               ...(row.crashed ? { operatorSource: undefined } : {}),
             },
-            delivery: externalDelivery({ ...route, to: `${channel}:3333` }),
+            delivery: externalDelivery({ ...route, to: `${channel}:${OTHER_CHAT}` }),
           },
         });
-        // What the exec tool saves for a call it started: the chat, and who the turn ran for.
         await applySessionEntryOperation(target, {
           kind: "shell-call",
           runId,
@@ -324,8 +325,7 @@ async function runRequesterTurn(
   return expectDefined(result, `${arm} turn result`);
 }
 
-// A sender's exception to a wildcard deny, and optionally a deny for one of the sender's channel
-// addresses, which is matched before the sender id entry.
+// Channel address entries are matched before the sender id entry.
 const senderRules = (channel: string, senderId: string, deny?: string) => ({
   [`id:${senderId}`]: {},
   ...(deny ? { [`channel:${channel}:${deny}`]: { deny: ["exec"] } } : {}),
@@ -366,6 +366,14 @@ it.for<Row>([
     channel: "telegram",
     channels: telegramDmDeny,
     toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    outcome: "gated",
+  },
+  {
+    label: "Telegram sender exception and DM deny, saved without a chat",
+    channel: "telegram",
+    channels: telegramDmDeny,
+    toolsBySender: senderRules("telegram", TELEGRAM_SENDER),
+    withoutChatId: true,
     outcome: "gated",
   },
   {
@@ -461,6 +469,57 @@ it.for<Row>([
   },
 );
 
+const otherChatDeny = { direct: { [OTHER_CHAT]: { tools: { deny: ["exec"] } } } };
+it.for<Row>([
+  {
+    label: "denied by the receiving chat only",
+    channel: "telegram",
+    channels: { telegram: otherChatDeny },
+    outcome: "gated",
+  },
+  {
+    label: "denied by the receiving chat only, saved without a chat",
+    channel: "telegram",
+    channels: { telegram: otherChatDeny },
+    withoutChatId: true,
+    outcome: "gated",
+  },
+  {
+    label: "denied by the original chat only",
+    channel: "telegram",
+    channels: { telegram: dmDeny },
+    outcome: "gated",
+  },
+  { label: "allowed by both", channel: "telegram", outcome: "ran" },
+  {
+    label: "denied by the receiving chat only, on another account",
+    channel: "telegram",
+    channels: { telegram: { accounts: { default: {}, work: otherChatDeny } } },
+    otherAccount: true,
+    outcome: "gated",
+  },
+  {
+    label: "denied by the original chat only, on another account",
+    channel: "telegram",
+    channels: { telegram: { accounts: { default: dmDeny, work: {} } } },
+    otherAccount: true,
+    outcome: "gated",
+  },
+])(
+  "applies both chats' tool rules to a direct turn resumed in another direct chat: $label",
+  async (row, context) => {
+    expect(await runRequesterTurn({ ...row, otherChat: true }, "resumed", context)).toEqual({
+      to: `telegram:${OTHER_CHAT}`,
+      offered: true,
+      outcome: row.outcome,
+      ran: row.outcome === "ran",
+      warn: 0,
+      savedChat: row.withoutChatId ? undefined : TELEGRAM_SENDER,
+    });
+  },
+);
+
+const signalAccounts = { signal: { accounts: { default: {}, work: {} } } };
 const signalDeny = (address: string) => ({
   [`channel:signal:${address}`]: { deny: ["exec"] },
 });
@@ -493,7 +552,13 @@ it.for<Row>([
 ])(
   "applies the saved sender's tool rules to a direct turn resumed on another account: $label",
   async (row, context) => {
-    expect(await runRequesterTurn({ ...row, otherAccount: true }, "resumed", context)).toEqual({
+    expect(
+      await runRequesterTurn(
+        { ...row, channels: signalAccounts, otherAccount: true },
+        "resumed",
+        context,
+      ),
+    ).toEqual({
       to: `signal:${SIGNAL_SENDER}`,
       offered: true,
       outcome: row.outcome,

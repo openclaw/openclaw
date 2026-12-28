@@ -228,9 +228,9 @@ function createPluginToolDelivery(params: {
     return authorization;
   };
   const resolveMediaAccess = () => {
-    const identity = getGatewayToolCallerIdentity();
+    const active = getGatewayToolCallerIdentity();
     const caller =
-      identity?.agentId === agentId && identity.sessionKey === sessionKey ? identity : undefined;
+      active?.agentId === agentId && active.sessionKey === sessionKey ? active : undefined;
     return resolveAgentScopedOutboundMediaAccess({
       cfg: bindingConfig,
       agentId,

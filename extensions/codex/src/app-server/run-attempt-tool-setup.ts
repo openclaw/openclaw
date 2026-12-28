@@ -402,6 +402,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       sandboxToolPolicy: sandbox?.tools,
       conversationToolPolicy: params.conversationToolPolicy,
       requesterOrigin: params.requesterOrigin,
+      toolPolicyCeilingOrigin: params.toolPolicyCeilingOrigin,
       operatorProfileId: params.operatorProfileId,
       conversationId: params.conversationId,
       inputProvenance: params.inputProvenance,

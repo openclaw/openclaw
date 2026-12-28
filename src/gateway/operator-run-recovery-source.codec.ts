@@ -136,13 +136,10 @@ export type OperatorRecoveryUnavailableReason = z.infer<typeof recoveryUnavailab
 
 // Mode of a restricted session that sent the run's request; a resumed run keeps it.
 const permissionCeiling = z.enum(["read-only", "guarded", "workspace", "full"]).optional();
-// What a channel requester's message said beyond its sender id. A run resumed after a restart
-// restores it, so the same tool policy applies; it never decides who the requester is.
+// Tool policy inputs restored with a resumed run; they never decide who the requester is.
 const channelRequesterFactsSchema = z.strictObject({
-  // Alternate sender addresses (#222513), matched by toolsBySender. Channels report any number of
-  // them, so only the source's storage bound limits the list.
+  // Channels report any number of aliases; only the storage bound limits the list.
   senderAliases: z.array(z.string()).min(1).optional(),
-  // The direct chat the requester wrote from, read by direct-chat tool policy.
   conversationId: boundedString.optional(),
 });
 export type ChannelRequesterFacts = z.infer<typeof channelRequesterFactsSchema>;
@@ -210,10 +207,7 @@ function withoutSnapshotRequesterBound(source: unknown): unknown {
 
 export type QueuedOperatorRecoverySource = z.infer<typeof queuedSourceSchema>;
 
-/**
- * Splits a channel requester's facts from the rest of its source. A resumed run restores the
- * facts; a check of who a run belongs to compares the rest.
- */
+/** Separates policy facts from the requester; ownership checks compare only the requester. */
 export function splitChannelRequesterFacts(source: QueuedOperatorRecoverySource): {
   requester: QueuedOperatorRecoverySource;
   facts?: ChannelRequesterFacts;
@@ -231,8 +225,7 @@ function fitsStorageBound(value: unknown): boolean {
 }
 
 export function decodeQueuedOperatorRecoverySource(value: unknown): QueuedOperatorRecoverySource {
-  // The facts are added to a source that was already checked alone, so they get the same bound of
-  // their own: adding them never refuses a requester that fit without them.
+  // Bounded separately, so facts never refuse a requester that fits without them.
   const { senderAliases, conversationId, ...requester } = asOptionalRecord(value) ?? {};
   if (!fitsStorageBound(requester) || !fitsStorageBound({ senderAliases, conversationId })) {
     throw new Error("Queued operator recovery source exceeds its storage bound.");

@@ -48,7 +48,12 @@ type ToolAuthorityAttempt = Pick<
   AgentHarnessAttemptParamsV2,
   | Exclude<
       keyof ReplyToolAuthorityInput["run"],
-      "model" | "runtimePolicySessionKey" | "elevatedLevel" | "traceAuthorized"
+      | "model"
+      | "runtimePolicySessionKey"
+      | "elevatedLevel"
+      | "traceAuthorized"
+      | "internalEventExecution"
+      | "sessionEventOrigin"
     >
   | "modelId"
   | "toolPolicyCeilingOrigin"
