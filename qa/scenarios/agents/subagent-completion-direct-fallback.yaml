@@ -484,19 +484,20 @@ flow:
                 value:
                   expr: |-
                     (async () => {
-                      const { normalizeResponsesInput, extractLastUserText, extractCurrentRuntimeContextTexts } = await qaImport('./providers/mock-openai/mock-openai-input.js');
+                      const { normalizeResponsesInput, extractLastMatchingUserTurn } = await qaImport('./providers/mock-openai/mock-openai-input.js');
                       const requests = await fetchJson(`${env.mock.baseUrl}/debug/requests?after=${privateFollowUpRequestCursor}`);
                       const inputs = requests.map((request) => normalizeResponsesInput(request.body?.input));
-                      const input = inputs.find((candidate) => extractLastUserText(candidate).includes('Private follow-up check.')) ?? [];
-                      return extractCurrentRuntimeContextTexts(input).join('\n');
+                      const input = inputs.find((candidate) => extractLastMatchingUserTurn(candidate)?.text.includes('Private follow-up check.')) ?? [];
+                      // The private final before this turn is hidden, so two user turns are adjacent.
+                      return JSON.stringify(input[(extractLastMatchingUserTurn(input)?.index ?? 0) - 1] ?? '');
                     })()
               - set: privateFollowUpDeliveryLabels
                 value:
-                  expr: "[...privateRuns.map((run) => run.runId), verdicts.find((verdict) => verdict.case === 'visible').runId].map((runId) => /delivery=([a-z_]+);/.exec(privateFollowUpContext.split('\\n').find((line) => line.includes(`run=${runId};`)) ?? '')?.[1])"
+                  expr: "[...privateRuns.map((run) => run.runId), verdicts.find((verdict) => verdict.case === 'visible').runId].map((runId) => new RegExp(`run=${runId};(?:(?! run=).)*?delivery=([a-z_]+);`).exec(privateFollowUpContext)?.[1] ?? null)"
               - assert:
                   expr: "JSON.stringify(privateFollowUpDeliveryLabels) === JSON.stringify(['consumed_privately', 'consumed_privately', 'delivered'])"
                   message:
-                    expr: "`later parent turn mislabeled private or announced child delivery: ${JSON.stringify({ labels: privateFollowUpDeliveryLabels, runtimeContext: privateFollowUpContext })}`"
+                    expr: "`later parent turn mislabeled private or announced child delivery: ${JSON.stringify({ runIds: privateRuns.map((run) => run.runId), labels: privateFollowUpDeliveryLabels })}`"
               - set: appendPrivateVerdict
                 value:
                   expr: "verdicts.push({ case: 'private', conversationId: privateConversationId, runIds: privateRuns.map((run) => run.runId), deliveryStatus: 'delivered', privateSpawnReceiptCount: privateSpawnReceipts.length, messageToolDenied: !privateTools.has('message'), mediaReferenceConsumed: true, outboundAttachmentCount: privateOutboundEvents.reduce((count, event) => count + (event.message.attachments?.length ?? 0), 0), expectedTerminalSendCount: 0, actualTerminalSendCount: privateAcknowledgments.length - 1, kickoffTransportSendCount: privateOutbound.length, previewRetirementVerified: !privateTelegramWire, followUpDeliveryLabels: privateFollowUpDeliveryLabels, capturedTerminalPayloads: [], pass: true })"

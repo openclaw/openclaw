@@ -19,6 +19,12 @@ import {
 import { normalizeAgentRunTerminalDeliverySnapshot } from "../../agent-run-terminal-delivery.js";
 import { buildAgentRunTerminalOutcomeFromWaitResult } from "../../agent-run-terminal-outcome.js";
 import { normalizeAgentRunTerminalReplySnapshot } from "../../agent-run-terminal-reply.js";
+import { OPENCLAW_AGENT_RUNTIME_ID } from "../../agent-runtime-id.js";
+import {
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+} from "../../code-mode-control-tools.js";
+import { TOOL_CALL_RAW_TOOL_NAME } from "../../core-tool-facts.js";
 import {
   hasCommittedSourceReplyDeliveryEvidence,
   hasMessagingToolDeliveryEvidence,
@@ -373,7 +379,14 @@ export function resolvePrivateCompletionDeliveryResult(
   return delivery;
 }
 
-/** No recorded send and no `message` call: a reaction, for one, leaves no send evidence. */
+/** These run other tools. Other runtimes may leave the inner calls out of the turn's summary. */
+const TOOLS_THAT_RUN_TOOLS: ReadonlySet<string> = new Set([
+  CODE_MODE_EXEC_TOOL_NAME,
+  CODE_MODE_WAIT_TOOL_NAME,
+  TOOL_CALL_RAW_TOOL_NAME,
+]);
+
+/** No recorded send and no possible `message` call: a reaction, for one, leaves no send evidence. */
 function sentNothing(result: {
   didDeliverSourceReplyViaMessageTool?: unknown;
   didSendViaMessagingTool?: unknown;
@@ -381,18 +394,21 @@ function sentNothing(result: {
   messagingToolSentTargets?: unknown;
   messagingToolSentTexts?: unknown;
   messagingToolSourceReplyPayloads?: unknown;
-  meta?: { toolSummary?: { calls?: unknown; tools?: unknown } };
+  meta?: {
+    agentMeta?: { agentHarnessId?: unknown };
+    toolSummary?: { calls?: unknown; tools?: unknown };
+  };
 }): boolean {
   const tools = result.meta?.toolSummary?.tools;
+  const listsInnerCalls = result.meta?.agentMeta?.agentHarnessId === OPENCLAW_AGENT_RUNTIME_ID;
+  const mayHaveUsedMessage = (tool: unknown) => {
+    const name = typeof tool === "string" ? stripOpenClawMcpToolPrefix(tool) : "";
+    return name === "message" || (!listsInnerCalls && TOOLS_THAT_RUN_TOOLS.has(name));
+  };
   return (
     !hasCommittedSourceReplyDeliveryEvidence(result) &&
     !hasMessagingToolDeliveryEvidence(result) &&
-    !(
-      Array.isArray(tools) &&
-      tools.some(
-        (tool) => typeof tool === "string" && stripOpenClawMcpToolPrefix(tool) === "message",
-      )
-    )
+    !(Array.isArray(tools) && tools.some(mayHaveUsedMessage))
   );
 }
 

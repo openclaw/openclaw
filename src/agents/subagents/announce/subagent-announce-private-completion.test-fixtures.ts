@@ -18,9 +18,10 @@ const privateSourceFinal = {
 /** Results built by the host's own projections, so these rows use the fields a real turn has. */
 const buildHostResult = (result: EmbeddedAgentRunResult) =>
   buildDeliveryResult({ payloads: [], meta: result.meta, result });
-const ranTool = (toolName: string): EmbeddedAgentRunResult["meta"] => ({
+const ranTools = (agentHarnessId: string, ...tools: string[]): EmbeddedAgentRunResult["meta"] => ({
   durationMs: 1,
-  toolSummary: buildTraceToolSummary({ toolMetas: [{ toolName }] }),
+  agentMeta: { sessionId: "requester-session-dm", provider: "test", model: "test", agentHarnessId },
+  toolSummary: buildTraceToolSummary({ toolMetas: tools.map((toolName) => ({ toolName })) }),
 });
 
 export const privateCompletionCases = [
@@ -51,12 +52,26 @@ export const privateCompletionCases = [
   },
   {
     name: "private text after a reaction",
-    result: buildHostResult({ meta: ranTool("message") }),
+    result: buildHostResult({ meta: ranTools("openclaw", "message") }),
   },
   {
     name: "private text after other tools",
-    result: buildHostResult({ meta: ranTool("read") }),
+    result: buildHostResult({ meta: ranTools("copilot", "read") }),
     recordsVisibleFinal: false,
+  },
+  ...["exec", "wait", "dispatch_action", "mcp__openclaw__dispatch_action"].map((toolName) => ({
+    name: `private text after ${toolName} hid its inner calls`,
+    result: buildHostResult({ meta: ranTools("copilot", toolName) }),
+    recordsVisibleFinal: undefined,
+  })),
+  {
+    name: "private text after a listed inner read",
+    result: buildHostResult({ meta: ranTools("openclaw", "read", "dispatch_action", "exec") }),
+    recordsVisibleFinal: false,
+  },
+  {
+    name: "private text after a listed inner reaction",
+    result: buildHostResult({ meta: ranTools("openclaw", "message", "dispatch_action") }),
   },
   {
     name: "private text before re-yield",

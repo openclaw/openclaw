@@ -67,11 +67,15 @@ Set `completionTarget: "parent"` on `sessions_spawn` to return the result in a
 private turn of the original session. The parent reviews it and continues its
 work. OpenClaw does not send the child result, the parent's final reply, or
 generated media to a channel. The parent can still send a message with its own
-permitted tools. After the parent turn that processes the result finishes, the
-`subagents` tool and later parent turns show `consumed_privately` when OpenClaw
-knows that turn sent nothing. Otherwise they show `delivered`. That includes a
-turn that used the `message` tool, a result saved only to the parent's history,
-and a turn whose outcome was lost to Stop or a Gateway restart.
+permitted tools.
+
+Once the result is settled, the `subagents` tool and later parent turns show
+`consumed_privately` if OpenClaw knows that the parent turn sent nothing. Any
+other settled result shows `delivered`, which does not prove that something was
+sent. Examples are a turn that used the `message` tool or may have used it
+inside another tool, a result saved only to the parent's history, and a turn
+whose outcome was lost to Stop or a Gateway restart. A result that is not
+settled keeps its own status, such as `pending` or `discarded`.
 
 The parent's final reply in a private turn stays on record, but OpenClaw leaves it
 out of the history it builds for later turns. They see the child result and the
