@@ -4,6 +4,7 @@ import type { ApplicationContext } from "../../app/context.ts";
 import { gatewayPresentationScope } from "../../app/gateway-presentation-scope.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import type { PluginListResult } from "../../lib/plugins/index.ts";
+import { projectPresentation } from "../../lib/reactive/presentation.ts";
 
 const loadToolArtwork = lazyModule(() => import("./chat-tool-icon-artwork.ts"));
 export const loadIconDemand = lazyModule(() => import("./chat-tool-icon-demand.ts"));
@@ -13,6 +14,7 @@ export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> &
   open?(...args: Parameters<Awaited<ReturnType<typeof loadIconDemand>>["artworkNames"]>): void;
 };
 
+type View = { pane: { element: Node; conversationPresented: boolean }; live: () => boolean };
 type ToolIconSource = {
   context: Pick<ApplicationContext, "resourceBasePath"> & {
     gateway: Pick<ApplicationContext["gateway"], "snapshot" | "connection" | "connectionRevision">;
@@ -20,7 +22,10 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(readSource: () => ToolIconSource, isPresented = () => true) {
+export function createChatToolIcons(readSource: () => ToolIconSource, ui?: View) {
+  const pane = ui && { owner: ui.pane.element, isPresented: () => ui.pane.conversationPresented };
+  const { read } = projectPresentation(pane ?? true);
+  const isPresented = () => read() && ui?.live() !== false;
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot } = context.gateway;
@@ -147,16 +152,15 @@ export function createChatToolIcons(readSource: () => ToolIconSource, isPresente
       get(name: string, mode?: "cached" | "open") {
         const keys = toolKeys();
         const images = urls();
-        const cached = mode === "cached";
         const admitted = requested.has(name);
-        if (!isCurrent() || !isPresented() || (cached && !admitted)) {
+        if (!isCurrent() || !isPresented() || (mode === "cached" && !admitted)) {
           return undefined;
         }
         requested.add(name);
         const opening = mode === "open";
         const retry = opening && !owner.loading;
         const revalidate = opening && loader && owner.generation === undefined;
-        if (revalidate || (!cached && !keys.has(name) && (retry || !known.has(name)))) {
+        if (revalidate || (mode !== "cached" && !keys.has(name) && (retry || !known.has(name)))) {
           if (revalidate) {
             reopened.add(name);
             setToolKeys((previous) => new Map(previous).set(name, []));

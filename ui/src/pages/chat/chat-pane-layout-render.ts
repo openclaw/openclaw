@@ -9,7 +9,6 @@ import { resolveChatPaneDesktopTarget } from "../../components/desktop/desktop-s
 import { latestBrowserTabCards } from "../../lib/chat/browser-tab-preview.ts";
 import { storedChatOutboxScopeKey } from "../../lib/chat/outbox-store.ts";
 import { focusComposerInput } from "../../lib/composer-input.ts";
-import { projectPresentation } from "../../lib/reactive/presentation.ts";
 import { scopedAgentParamsForSession } from "../../lib/sessions/navigation.ts";
 import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-key.ts";
 import { resolveSessionWorkspace } from "../../lib/sessions/workspace.ts";
@@ -104,15 +103,12 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
       };
     };
     const [source, setSource] = createSignal<Awaited<ReturnType<typeof loadToolIcons>>>();
-    const transcript = { owner: this.element, isPresented: () => this.conversationPresented };
-    const conversation = createMemo(() => source() && projectPresentation(transcript));
-    const isPresented = () =>
-      this.presentation.documentVisible && (conversation()?.read() ?? this.conversationPresented);
-    const icons = createMemo(() => source()?.createChatToolIcons(readSource, isPresented));
+    const live = () => this.presentation.documentVisible && this.conversationPresented;
+    const icons = createMemo(() => source()?.createChatToolIcons(readSource, { pane: this, live }));
     const load = async (...args: Parameters<NonNullable<PluginToolIcons["open"]>>) => {
       const scope = this.captureConnectionScope();
       const { session } = readSource();
-      if (!scope || !session || !isPresented()) {
+      if (!scope || !session || !live()) {
         return;
       }
       const reader = gatewayPresentationScope(scope.context.gateway);
@@ -126,7 +122,7 @@ export abstract class ChatPaneLayoutRender extends ChatPaneHeaderLayout {
           gatewayPresentationScope(scope.context.gateway) === reader &&
           target?.sessionKey === session.sessionKey &&
           target.agentId === session.agentId &&
-          isPresented()
+          live()
         ) {
           artworkNames(...args).forEach((name) => icons()?.get(name, "open"));
         }
