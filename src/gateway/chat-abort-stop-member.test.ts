@@ -10,9 +10,16 @@ import { createProcessSessionFixture } from "../agents/bash-process-registry.tes
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  mergeCanonicalUserProfiles,
+} from "../state/user-profile-writes.js";
+import { useUserProfileCatalogForTest } from "../test-utils/user-profile-catalog.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
 import { createOpenClawIdRemovalEffects } from "./openclaw-id/removal-effects.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
+
+const prepareProfiles = useUserProfileCatalogForTest();
 
 afterEach(() => {
   resetProcessRegistryForTests();
@@ -25,6 +32,7 @@ it("asks a removed person's restored commands to stop even while another command
   state,
 }) => {
   state.applyEnv();
+  await prepareProfiles();
   const service = (id: string, extra: object) => {
     const session = createProcessSessionFixture({ id, backgrounded: true });
     const cancel = vi.fn(async () => {});
@@ -119,7 +127,11 @@ it("asks every computer to stop a removed person's commands even while one is sl
   await vi.waitFor(() => expect(asked).toEqual(["computer-slow", "computer-quick"]));
 });
 
-it("ends a removal's cleanup with an error when background commands can't be restored", async () => {
+it("ends a removal's cleanup with an error when background commands can't be restored", async ({
+  state,
+}) => {
+  state.applyEnv();
+  await prepareProfiles();
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
     resolveGatewayContext: () => undefined,
@@ -130,6 +142,20 @@ it("ends a removal's cleanup with an error when background commands can't be res
     context: () => context,
     log: { warn: vi.fn() },
   });
+  // Another command that never stops doesn't hide the failure.
+  addSession(
+    Object.assign(createProcessSessionFixture({ id: "stuck", backgrounded: true }), {
+      durable: { cancel: () => new Promise<void>(() => {}), observe: async () => {} },
+      accessLossOwners: [
+        createExecRequestOwner({
+          initiatingPersonalOperator: createTestOperatorAuthority({
+            profileId: "removed-person",
+            scopes: [],
+          }),
+        }),
+      ],
+    }),
+  );
   const waiting = effects.stopRemovedMember!("removed-person");
   failRestoringServices(new Error("unreadable"));
   await expect(waiting).rejects.toThrow("unreadable");
@@ -137,4 +163,34 @@ it("ends a removal's cleanup with an error when background commands can't be res
   const closing = effects.stopRemovedMember!("removed-person");
   resetRestoredServices();
   await expect(closing).rejects.toThrow("The Gateway closed");
+});
+
+it("stops a restored command of someone whose profile was merged after they started it", async ({
+  state,
+}) => {
+  state.applyEnv();
+  const before = await ensureCanonicalUserProfileForEmail("before@example.test");
+  const after = await ensureCanonicalUserProfileForEmail("after@example.test");
+  await mergeCanonicalUserProfiles(before.id, after.id);
+  const session = createProcessSessionFixture({ id: "merged", backgrounded: true });
+  const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
+  // SAFETY: stopping reads only the requester and these durable functions.
+  Object.assign(session, {
+    durable: { cancel, observe: async () => {} },
+    operatorSource: { kind: "gateway", snapshot: { profileId: before.id } },
+  });
+  addSession(session);
+  finishRestoringServices();
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  await effects.stopRemovedMember!(after.id);
+  expect(cancel).toHaveBeenCalledOnce();
 });

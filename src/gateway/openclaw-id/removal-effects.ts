@@ -8,6 +8,7 @@ import {
   listRpcSourceEntries,
   resolveRpcSourceSessionProgressState,
 } from "../../sessions/session-controller.rpc-sources.js";
+import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import { stopWorkStartedBy } from "../chat-abort-stop-work.js";
 import { reconcileRevokedDeviceWorker } from "../device-worker-revocation.js";
 import { clearRemovedNodeRuntimeState } from "../node-runtime-state.js";
@@ -48,6 +49,22 @@ function runOwnerConnections(): Set<string> {
   return owners;
 }
 
+/** Stops a person's restored commands, also those started under a profile merged into theirs since. */
+async function stopRestoredServicesOf(profileId: string) {
+  const profiles = await prepareUserProfileCatalog();
+  try {
+    await stopRestoredExecServices((source) => {
+      if (source.kind !== "gateway") {
+        return false;
+      }
+      const saved = source.snapshot.profileId;
+      return saved === profileId || profiles.readCurrentIdentity(saved)?.profileId === profileId;
+    });
+  } finally {
+    profiles.release();
+  }
+}
+
 export function createOpenClawIdRemovalEffects(params: {
   clients: () => Iterable<GatewayWsClient>;
   context: () => GatewayRequestContext;
@@ -82,7 +99,8 @@ export function createOpenClawIdRemovalEffects(params: {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
     async stopRemovedMember(profileId) {
-      const results = await Promise.allSettled([
+      // Each part runs to its end. The first that fails is reported at once, even while another hangs.
+      await Promise.all([
         stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }).then(
           (result) => {
             if (result.status === "unconfirmed") {
@@ -93,9 +111,7 @@ export function createOpenClawIdRemovalEffects(params: {
             }
           },
         ),
-        stopRestoredExecServices(
-          (source) => source.kind === "gateway" && source.snapshot.profileId === profileId,
-        ),
+        stopRestoredServicesOf(profileId),
         listServicesWithoutRequester().then((units) => {
           if (units.length > 0) {
             params
@@ -106,10 +122,6 @@ export function createOpenClawIdRemovalEffects(params: {
           }
         }),
       ]);
-      const failed = results.find((result) => result.status === "rejected");
-      if (failed) {
-        throw failed.reason;
-      }
     },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));
