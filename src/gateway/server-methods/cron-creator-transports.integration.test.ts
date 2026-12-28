@@ -367,32 +367,23 @@ it("edits the requester’s personal automations from any conversation without b
     ownerProfileId: alice,
     owner: original.owner,
   });
-  const edit = (profileId: string, session: typeof byAlice, job: object, scopes?: string[]) =>
-    turn(
-      profileId,
-      session,
-      async (tools) => {
-        await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: original.id, job });
-      },
-      "embedded",
-      false,
-      { scopes },
-    );
+  const edit = (profileId: string, job: object) =>
+    turn(profileId, byAlice, async (tools) => {
+      await tools.invoke(AUTOMATIONS_TOOL_NAME, { action: "update", jobId: original.id, job });
+    });
   const stored = async () =>
     expectDefined(
       (await fixture.read()).find((job) => job.id === original.id),
       "shared-chat watch",
     );
   const { source } = expectDefined((await stored()).operatorSource, "Alice's sign-in");
-  const admin = ["operator.admin", "operator.write"];
-  for (const [session, scopes, job] of [
-    [byAlice, undefined, { enabled: true }],
-    [byAlice, undefined, { schedule: { kind: "every", everyMs: 120_000 } }],
-    [byAlice, admin, { name: "Bob's label" }],
-    [byAlice, undefined, { enabled: false }],
-    [byBob, admin, { schedule: { kind: "every", everyMs: 180_000 } }],
-  ] as const) {
-    await edit(bob, session, job, scopes && [...scopes]);
+  for (const job of [
+    { enabled: true },
+    { schedule: { kind: "every", everyMs: 120_000 } },
+    { name: "Bob's label" },
+    { enabled: false },
+  ]) {
+    await edit(bob, job);
     const kept = await stored();
     expect(kept.operatorSource, JSON.stringify(job)).toEqual({
       source,
@@ -401,21 +392,23 @@ it("edits the requester’s personal automations from any conversation without b
   }
   expect(await stored()).toMatchObject({
     enabled: false,
-    schedule: { everyMs: 180_000 },
+    schedule: { everyMs: 120_000 },
     name: original.name,
     displayName: "Bob's label",
     sourceConversation: original.sourceConversation,
   });
-  const requester = async () => (await stored()).operatorSource?.source.snapshot.profileId;
-  await edit(bob, byAlice, { name: original.name, enabled: true });
+  await edit(bob, { name: original.name, enabled: false });
   expect((await stored()).displayName).toBeUndefined();
-  await edit(bob, byAlice, {
-    displayName: "Bob's label",
-    payload: { kind: "agentTurn", message: "Bob's instructions" },
-  });
-  expect(await requester()).toBe(bob);
-  await edit(alice, byAlice, { name: "Morning brief" });
-  expect(await requester()).toBe(alice);
+  const beforeRefusal = await stored();
+  await expect(
+    edit(bob, {
+      displayName: "Bob's label",
+      payload: { kind: "agentTurn", message: "Bob's instructions" },
+    }),
+  ).rejects.toThrow("Only the owner can change what this automation does");
+  expect(await stored()).toEqual(beforeRefusal);
+  await edit(alice, { name: "Morning brief" });
+  expect((await stored()).operatorSource?.source.snapshot.profileId).toBe(alice);
   expect(await stored()).toMatchObject({ name: "Morning brief" });
   expect((await stored()).displayName).toBeUndefined();
   await ensureMcpLoopbackServer();

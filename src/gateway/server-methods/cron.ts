@@ -549,11 +549,15 @@ export const cronHandlers: GatewayRequestHandlers = {
           nextJob.enabled = false;
         }
       }
+      const chatMember = Boolean(callerScope && !callerScope.manageAll);
       const keepsRequester =
+        chatMember &&
         !changingOwner &&
         !transferredCreator &&
-        !scriptExecutionChanged() &&
         editsAnotherRequesterCronJob(currentJob, editorProfileId);
+      if (keepsRequester && scriptExecutionChanged()) {
+        throw new AutomationEditError("owner");
+      }
       if (keepsRequester) {
         keepExecutionSource = true;
         if (nextJob.name !== currentJob.name) {
@@ -562,7 +566,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
       }
       if (
-        (callerScope || (keepsRequester && singleField)) &&
+        chatMember &&
         currentJob.displayName &&
         patch.name !== undefined &&
         definitionPatch.displayName === undefined
