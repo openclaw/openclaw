@@ -687,6 +687,9 @@ const toolSettlement = (["item", "terminal"] as const).flatMap((boundary) =>
       "live replaced",
       "live retained",
       "live reformatted",
+      "live fragmented reformatted",
+      "live fragmented completed",
+      "live whitespace resumed",
       "live resumed",
       "live completed",
       "live extended",
@@ -767,7 +770,8 @@ it.each([...crossSlotOrders, ...toolSettlement])(
             toolCase.mode === "preview retained" ||
             toolCase.mode === "preview after live" ||
             toolCase.mode === "live retained" ||
-            toolCase.mode === "live reformatted"
+            toolCase.mode === "live reformatted" ||
+            toolCase.mode.startsWith("live fragmented")
               ? draft
               : toolCase.mode === "retained"
                 ? opening
@@ -800,15 +804,25 @@ it.each([...crossSlotOrders, ...toolSettlement])(
           delta,
         });
         if (liveArgs) {
+          if (toolCase.mode === "live whitespace resumed") {
+            now = start + 25;
+            yield fragment(" ");
+          }
           now = start + 30;
-          yield fragment(toolCase.mode === "live extended" ? '{"q":"fi' : draft);
+          if (toolCase.mode.startsWith("live fragmented")) {
+            yield fragment('{"q": ');
+            now = start + 35;
+            yield fragment('"draft"}');
+          } else {
+            yield fragment(toolCase.mode === "live extended" ? '{"q":"fi' : draft);
+          }
           now = start + 50;
-          if (toolCase.mode === "live resumed") {
+          if (toolCase.mode.endsWith("resumed")) {
             yield revision(" ");
             now = start + 55;
             yield fragment('{"q":"final"}');
           } else if (
-            toolCase.mode !== "live completed" &&
+            !toolCase.mode.endsWith("completed") &&
             toolCase.mode !== "live replaced after text"
           ) {
             yield revision(
@@ -980,6 +994,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         const keepsDraft =
           toolCase.mode === "live retained" ||
           toolCase.mode === "live reformatted" ||
+          toolCase.mode.startsWith("live fragmented") ||
           (toolCase.mode === "live completed" && toolCase.boundary === "item");
         const args = { q: keepsDraft ? "draft" : "final" };
         expect(accepted).toEqual([args]);
@@ -991,7 +1006,7 @@ it.each([...crossSlotOrders, ...toolSettlement])(
         const first =
           keepsDraft || toolCase.mode === "live extended"
             ? 30
-            : toolCase.mode === "live resumed"
+            : toolCase.mode.endsWith("resumed")
               ? 55
               : toolCase.mode === "live replaced"
                 ? undefined
@@ -1559,10 +1574,13 @@ it.each(
     { schedule, buffered: 1, keep: true },
     { schedule, buffered: 2, keep: true },
     { schedule, buffered: 2, keep: false },
+    { schedule, buffered: 2, keep: false, partial: true },
   ]),
 )(
   "managed Completions retains the first surviving append: $schedule / buffered=$buffered / keep=$keep",
-  async ({ schedule, buffered, keep }) => {
+  async (row) => {
+    const { schedule, buffered, keep } = row;
+    const partial = "partial" in row && row.partial;
     const start = 1_800_000_000_000;
     let now = start;
     vi.spyOn(Date, "now").mockImplementation(() => now);
@@ -1601,7 +1619,7 @@ it.each(
         ...(buffered === 2
           ? ([
               [55, "DRAFT"],
-              [60, "DRAFT"],
+              [60, partial ? "Keep" : "DRAFT"],
             ] as const)
           : ([[60, "DRAFT"]] as const)),
         [70, "Ready"],
@@ -1623,13 +1641,15 @@ it.each(
     });
     finalizeTransportStream({ stream: source, output: message, terminalAt });
     while (await readDelta()) {}
-    const drafts = Array.from({ length: buffered === 2 ? 2 : 1 }, () => (keep ? "DRAFT" : ""));
+    const drafts = partial
+      ? ["", "Keep"]
+      : Array.from({ length: buffered === 2 ? 2 : 1 }, () => (keep ? "DRAFT" : ""));
     const text = drafts.join("") + "Ready!";
     expect(delivered).toEqual(schedule === "queued" ? [text] : [...drafts, "Ready", "!"]);
     expect((await stream.result()).content).toMatchObject([{ type: "text", text }]);
     expect(await exportedTiming()).toEqual(
-      keep
-        ? { first: undefined, generation: undefined, bound: buffered === 2 ? 55 : 60 }
+      keep || partial
+        ? { first: undefined, generation: undefined, bound: buffered === 2 && !partial ? 55 : 60 }
         : { first: 70, generation: 30, bound: undefined },
     );
   },

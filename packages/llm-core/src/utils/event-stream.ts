@@ -28,6 +28,7 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 type LiveAppend = {
   first: number;
   end: number;
+  buffered?: boolean;
   possibleEnd?: number;
   snapshotsSeen?: number;
   previous?: LiveAppend;
@@ -136,6 +137,7 @@ export function updateAssistantTextPrefix(
       if (end > start) {
         live = {
           first: part.first,
+          buffered: part.buffered,
           snapshotsSeen: part.snapshotsSeen,
           end,
           possibleEnd: latestEnd,
@@ -148,10 +150,15 @@ export function updateAssistantTextPrefix(
       assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
     } else {
       if (length === 0 && live) {
-        delete event.buffered;
+        if (live.buffered) {
+          markBuffered(event);
+        } else {
+          delete event.buffered;
+        }
       }
       assistantEventTimes.set(event, {
         ...times,
+        first: length === 0 && live ? live.first : times.first,
         pendingOutput: length ? times.pendingOutput : undefined,
         firstTextLength: length,
         liveAppend: live,
@@ -361,24 +368,23 @@ export class AssistantMessageEventStream
           markBuffered(combined);
         }
         if (start && end) {
-          const firstLive = start.trackTextAppends && previous.delta && !previous.buffered;
+          const firstTracked = start.trackTextAppends && previous.delta;
           const liveAppend =
-            (start.pendingOutput === "text" ||
-              start.liveAppend ||
-              firstLive ||
-              (previous.buffered && end.trackTextAppends)) &&
+            (start.pendingOutput === "text" || start.liveAppend || firstTracked) &&
             !end.pendingOutput &&
-            !event.buffered &&
+            (!event.buffered || end.trackTextAppends) &&
             event.delta
               ? {
                   first: end.first,
+                  buffered: event.buffered,
                   end: combined.delta.length,
                   snapshotsSeen: end.snapshotsSeen,
                   previous:
                     start.liveAppend ??
-                    (firstLive
+                    (firstTracked
                       ? {
                           first: start.first,
+                          buffered: previous.buffered,
                           end: previous.delta.length,
                           snapshotsSeen: start.snapshotsSeen,
                         }
@@ -390,7 +396,7 @@ export class AssistantMessageEventStream
             last: end.last,
             firstTextLength:
               liveAppend && !start.liveAppend
-                ? firstLive
+                ? firstTracked
                   ? 0
                   : previous.delta.length
                 : (start.firstTextLength ?? first.delta.length),

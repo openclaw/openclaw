@@ -271,7 +271,6 @@ export async function processCompletionsStream(
       recordAssistantEventSnapshot(outgoing, recoveredAt);
     } else if (
       outgoing.type === "text_delta" &&
-      !outgoing.buffered &&
       !directMode &&
       options?.trackTextAppends !== false
     ) {
