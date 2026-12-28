@@ -668,9 +668,15 @@ export async function verifyDockerReleaseProducer(
     "Docker producer attempt is not available.",
   );
   const { workflowPath, fullRef } = verifyDockerProducerRun(currentRun, manifest, currentAttempt);
+  const publishingOwnRun =
+    producer.runId === publisherRunId &&
+    currentAttempt === publisherRunAttempt &&
+    currentRun.head_sha === publisherSha;
+  const activeProducer =
+    currentRun.conclusion === null &&
+    (currentRun.status === "in_progress" || (publishingOwnRun && currentRun.status === "pending"));
   requireValue(
-    (currentRun.status === "completed" && currentRun.conclusion === "success") ||
-      (currentRun.status === "in_progress" && currentRun.conclusion === null),
+    (currentRun.status === "completed" && currentRun.conclusion === "success") || activeProducer,
     "Docker producer is neither active nor successfully completed.",
   );
   let preparedRun = currentRun;
@@ -682,10 +688,8 @@ export async function verifyDockerReleaseProducer(
     // Failed publication may reuse its own successful seal; unrelated publishers
     // still require a successful producer parent, even when that run is retried.
     const resumingOwnPublication =
-      producer.runId === publisherRunId &&
-      currentAttempt === publisherRunAttempt &&
-      currentRun.head_sha === publisherSha &&
-      currentRun.status === "in_progress" &&
+      publishingOwnRun &&
+      activeProducer &&
       preparedRun.status === "completed" &&
       ["failure", "cancelled", "timed_out"].includes(preparedRun.conclusion);
     requireValue(

@@ -752,12 +752,16 @@ describe("prepared Docker publication", () => {
     },
   );
 
-  it("reuses its successful preparation when retrying a timed-out publication attempt", async () => {
-    const fixture = await createPublicationRetry("timed_out");
-    expect((await verifyDockerReleaseProducer(fixture.manifest, fixture.publisher)).manifest).toBe(
-      fixture.manifest,
-    );
-  });
+  it.each(["in_progress", "pending"])(
+    "reuses its successful preparation when retrying a timed-out publication with a %s parent",
+    async (status) => {
+      const fixture = await createPublicationRetry("timed_out");
+      fixture.run.status = status;
+      expect(
+        (await verifyDockerReleaseProducer(fixture.manifest, fixture.publisher)).manifest,
+      ).toBe(fixture.manifest);
+    },
+  );
 
   it.each<[string, (fixture: PublicationRetry) => void]>([
     ["unrelated publisher", (f) => (f.publisher.publisherRunId = "200")],
@@ -791,6 +795,25 @@ describe("prepared Docker publication", () => {
         })
       ).manifest,
     ).toBe(fixture.manifest);
+    fixture.run.status = "pending";
+    const publisher = {
+      publisherSha: toolingSha,
+      publisherRunId: runId,
+      publisherRunAttempt: runAttempt,
+      readApi: fixture.readApi,
+    };
+    expect((await verifyDockerReleaseProducer(fixture.manifest, publisher)).manifest).toBe(
+      fixture.manifest,
+    );
+    for (const mismatch of [
+      { publisherRunId: "200" },
+      { publisherRunAttempt: "3" },
+      { publisherSha: sourceSha },
+    ]) {
+      await expect(
+        verifyDockerReleaseProducer(fixture.manifest, { ...publisher, ...mismatch }),
+      ).rejects.toThrow("Docker producer is neither active nor successfully completed.");
+    }
   });
 
   it("rejects supplied FRV without authenticated admission instead of using ancestry", async () => {
