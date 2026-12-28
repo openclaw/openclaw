@@ -31,6 +31,7 @@ import { matchRegisteredPluginCommand } from "../../plugins/plugin-command-match
 import { getPluginRegistryForContext } from "../../plugins/runtime/gateway-request-scope.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
 import type { ExecutionSkillWorkspace } from "../../skills/loading/workspace-skill-roots.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../../utils/message-channel-constants.js";
 
 export async function buildCommandsListResult(params: {
   sessionEntry?: Parameters<typeof prepareSkillCommandsForAgents>[0]["sessionEntry"];
@@ -58,11 +59,8 @@ export async function buildCommandsListResult(params: {
   const skillsByName = new Map(skillCommands.map((skill) => [skill.name, skill]));
   const gatewayRegistry = getPluginRegistryForContext();
   const textPluginCommands =
-    nameSurface === "text"
-      ? (gatewayRegistry?.commands ?? [])
-          .map(({ command }) => command)
-          .filter((command) => provider || !command.channels?.length)
-      : [];
+    nameSurface === "text" ? (gatewayRegistry?.commands ?? []).map(({ command }) => command) : [];
+  const textChannel = provider ?? INTERNAL_MESSAGE_CHANNEL;
 
   const commands: CommandEntry[] = [];
 
@@ -85,8 +83,8 @@ export async function buildCommandsListResult(params: {
       matchRegisteredPluginCommand({
         commands: textPluginCommands,
         commandBody: `/${skill.name} input`,
-        channel: provider,
-        aliasScope: { kind: "provider", provider: provider ?? "" },
+        channel: textChannel,
+        aliasScope: { kind: "provider", provider: textChannel },
       })
     ) {
       continue;

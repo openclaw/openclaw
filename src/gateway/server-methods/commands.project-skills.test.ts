@@ -307,6 +307,7 @@ test("bundle commands shadowed by a plugin command are listed only under /skill"
       await fs.mkdir(path.join(bundle, "commands"));
       await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
       await fs.writeFile(path.join(bundle, "commands", "voice.md"), "Brand voice: $ARGUMENTS");
+      await fs.writeFile(path.join(bundle, "commands", "recap.md"), "Summarize: $ARGUMENTS");
       const cfg = agentConfig(path.join(root, "workspace"));
       cfg.plugins = {
         allow: ["writer"],
@@ -320,6 +321,13 @@ test("bundle commands shadowed by a plugin command are listed only under /skill"
         acceptsArgs: true,
         handler: async () => ({ text: "ok" }),
       });
+      registerPluginCommand("webchat-recap", {
+        name: "recap",
+        description: "WebChat recap",
+        channels: ["webchat"],
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
       try {
         const result = await listCommands(cfg, {});
         expect(result.error).toBeUndefined();
@@ -327,7 +335,12 @@ test("bundle commands shadowed by a plugin command are listed only under /skill"
           .filter((command) => command.name === "voice")
           .map(({ source, description }) => ({ source, description }));
         expect(voices).toEqual([{ source: "plugin", description: "Talk voices" }]);
+        expect(skillCommands(result)).toEqual([]);
+        expect(skillCommands(await listCommands(cfg, { provider: "telegram" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
+        ]);
         expect(skillCommands(await listCommands(cfg, { scope: "both" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
           { name: "voice", description: "Brand voice: $ARGUMENTS" },
         ]);
         const invocation = resolveSkillCommandInvocation({
