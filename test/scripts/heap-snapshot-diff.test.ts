@@ -127,6 +127,9 @@ function run(
 
 it.each([
   { registryEdge: 2, expectedCount: "1", status: 0 },
+  { registryEdge: 2, expectedCount: "\u0085+０_١\u3000", status: 0 },
+  { registryEdge: 2, expectedCount: "𝟚", status: 1 },
+  { registryEdge: 2, expectedCount: "٠__١", status: 1 },
   { registryEdge: 1, expectedCount: "1", status: 1 },
   { registryEdge: 2, expectedCount: "0", status: 1 },
 ])(

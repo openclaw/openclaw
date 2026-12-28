@@ -79,6 +79,17 @@ function backingBytes(graph, marker) {
   return bytes;
 }
 
+function matchesExpectedCount(expected, markerCount) {
+  // The previous CLI accepted signed Unicode decimal digits and single
+  // underscores between digits. Numeric collation compares their values.
+  const parts = /^\p{White_Space}*([+-]?)(\p{Nd}(?:_?\p{Nd})*)\p{White_Space}*$/u.exec(expected);
+  return (
+    parts !== null &&
+    (parts[1] !== "-" || markerCount === 0) &&
+    parts[2].replaceAll("_", "").localeCompare(String(markerCount), "en", { numeric: true }) === 0
+  );
+}
+
 async function report(file, expected) {
   let graph;
   try {
@@ -113,11 +124,7 @@ async function report(file, expected) {
       (char) => "\\u" + char.charCodeAt(0).toString(16).padStart(4, "0"),
     ),
   );
-  if (
-    expected !== undefined &&
-    (!/^[+-]?\d(?:_?\d)*$/u.test(expected.trim()) ||
-      BigInt(expected.trim().replaceAll("_", "")) !== BigInt(markerCount))
-  ) {
+  if (expected !== undefined && !matchesExpectedCount(expected, markerCount)) {
     throw new Error("Marker count differs from the expected count");
   }
   if (markerCount && !path.length) {
