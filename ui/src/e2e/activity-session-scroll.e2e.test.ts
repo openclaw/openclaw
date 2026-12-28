@@ -484,7 +484,9 @@ suite.define(() => {
           } else {
             await closeDrawerWithBrowserBack(page);
             await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
-            await expect(page.locator(".agent-chat__composer-combobox textarea")).toBeVisible();
+            await page
+              .locator(".agent-chat__composer-combobox textarea")
+              .waitFor({ state: "visible" });
             await waitForControlUiRoute(page, {
               routeId: "chat",
               pathname: "/chat/main/activity-back-15",
