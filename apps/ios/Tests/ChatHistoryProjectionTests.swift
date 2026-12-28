@@ -419,11 +419,14 @@ final class ChatHistoryProjectionTests: XCTestCase {
         """#.utf8))
         let text = "Checking trains. \n\nReading the map\n\nArriving at noon"
         let decoded = await OpenClawChatViewModel.decodeMessages(history.messages ?? [])
-        enum HistoryArrival { case cached, beforeReply, afterReply, afterTools }
-        for arrival in [HistoryArrival.cached, .beforeReply, .afterReply, .afterTools] {
+        enum HistoryArrival: CaseIterable { case cached, beforeReply, afterReply, afterTools, partialCache }
+        for arrival in HistoryArrival.allCases {
             let model = self.model()
             defer { model.detachTransport() }
             if arrival == .cached { model.paintCachedTranscript(decoded, session: model.currentSessionSnapshot()) }
+            if arrival == .partialCache {
+                model.paintCachedTranscript(Array(decoded.prefix(2)), session: model.currentSessionSnapshot())
+            }
             let request = model.beginHistoryRequest()
             if arrival == .beforeReply {
                 model.applyInFlightRunSnapshot(history, for: request)
@@ -436,7 +439,7 @@ final class ChatHistoryProjectionTests: XCTestCase {
             model.handleTransportEvent(.agent(.init(runId: "route", seq: 5, stream: "assistant", ts: 5, data: [
                 "itemId": .init("cli-assistant:route"), "text": .init(text),
             ])))
-            if arrival == .afterTools {
+            if arrival == .afterTools || arrival == .partialCache {
                 model.handleTransportEvent(.agent(.init(runId: "route", seq: 6, stream: "tool", ts: 6, data: [
                     "phase": .init("start"), "name": .init("read"), "toolCallId": .init("schedule"),
                 ])))

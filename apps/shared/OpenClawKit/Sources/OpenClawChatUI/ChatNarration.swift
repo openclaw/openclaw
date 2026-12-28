@@ -10,7 +10,7 @@ struct ChatNarration {
         let followingCallID: String?
         let sequence: Int?
         var message: OpenClawChatMessage
-        var startsCLIReply = false
+        var cliUTF8End: Int?
     }
 
     private var segments: [Segment] = []
@@ -67,7 +67,7 @@ struct ChatNarration {
     }
 
     mutating func appendCLICommentary(
-        _ text: String, before tool: OpenClawChatPendingToolCall, runID: String, startsReply: Bool)
+        _ text: String, before tool: OpenClawChatPendingToolCall, runID: String, end: Int)
     {
         let message = OpenClawChatMessage(
             role: "assistant",
@@ -82,22 +82,30 @@ struct ChatNarration {
             followingCallID: tool.id,
             sequence: nil,
             message: message,
-            startsCLIReply: startsReply))
+            cliUTF8End: end))
     }
 
     mutating func reconcileCLICommentary(runID: String, saved: String) -> Bool {
-        guard let index = self.segments.firstIndex(where: { $0.runID == runID && $0.startsCLIReply }),
-              let note = self.segments[index].message.content.first?.text,
-              note.hasPrefix(saved) || saved.hasPrefix(note)
-        else { return false }
-        let remaining = note.dropFirst(saved.count).drop(while: \.isNewline)
-        if remaining.isEmpty {
-            self.segments.remove(at: index)
-        } else {
-            self.segments[index].message.content[0].text = String(remaining)
-            self.segments[index].startsCLIReply = false
+        var changed = false
+        for index in self.segments.indices.reversed() {
+            let segment = self.segments[index]
+            guard segment.runID == runID, let end = segment.cliUTF8End,
+                  let note = segment.message.content.first?.text else { continue }
+            let offset = end - note.utf8.count
+            guard offset >= 0, offset < saved.utf8.count else { continue }
+            let overlap = saved.utf8.dropFirst(offset)
+            if overlap.starts(with: note.utf8) {
+                self.segments.remove(at: index)
+            } else if note.utf8.starts(with: overlap) {
+                let boundary = note.utf8.index(note.startIndex, offsetBy: overlap.count)
+                guard let split = String.Index(boundary, within: note) else { continue }
+                self.segments[index].message.content[0].text = String(note[split...].drop(while: \.isNewline))
+            } else {
+                continue
+            }
+            changed = true
         }
-        return true
+        return changed
     }
 
     func projecting(_ messages: [OpenClawChatMessage]) -> [OpenClawChatMessage] {
@@ -188,7 +196,7 @@ extension OpenClawChatViewModel {
         else { return }
         if let visible = self.liveText(text), !visible.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             self.narration.appendCLICommentary(
-                visible, before: tool, runID: source.runID, startsReply: source.sealedPrefix.isEmpty)
+                visible, before: tool, runID: source.runID, end: source.text.utf8.count)
         }
         source.sealedPrefix = source.text
         self.cliAssistantStream = source
