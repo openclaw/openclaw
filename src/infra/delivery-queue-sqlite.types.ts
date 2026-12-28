@@ -1,6 +1,6 @@
 import { asPositiveSafeInteger } from "@openclaw/normalization-core/number-coercion";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CronRunDeliveryReceipt } from "../cron/store/run-receipt.types.js";
+import type { CronQueuedDeliveryReceipt } from "../cron/store/run-receipt.types.js";
 
 export type DeliveryQueueCompletionRetention =
   | "permanent"
@@ -90,7 +90,7 @@ export type DeliveryQueueEntryState = {
   producerClaimId?: string;
   attemptCount?: number;
   completionRetention?: DeliveryQueueCompletionRetention;
-  cronRunReceipt?: CronRunDeliveryReceipt;
+  cronRunReceipt?: CronQueuedDeliveryReceipt;
   retainOnFailure?: true;
   acknowledgedAt?: number;
   lastAttemptAt?: number;

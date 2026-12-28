@@ -213,6 +213,10 @@ async function transportFailureAlert(
   }
   void state.deps
     .sendCronFailureAlert({
+      failureAlert:
+        notificationId && runAtMs !== undefined && alertAtMs !== undefined
+          ? { storeKey: state.deps.storeKey, jobId, runAtMs, alertAtMs, notificationId }
+          : undefined,
       job: params.job,
       routing,
       payload: params.payload,

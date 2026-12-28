@@ -34,6 +34,7 @@ import * as notificationStore from "./service/store.js";
 import { executeJobCore } from "./service/timer-execution.js";
 import { finalizeCompletedCronRunOutcomes } from "./service/timer-outcome-finalization.js";
 import { loadCronStore, saveCronStore } from "./store.js";
+import { resolveCronStoreKeyAsync } from "./store/paths.js";
 import { recordCronRun } from "./store/run-history.js";
 import { readCronRunRecordsInDatabase } from "./store/run-history.kernel.js";
 import type { CronRunReceiptDatabase } from "./store/run-receipt-read.js";
@@ -42,6 +43,7 @@ import {
   finishCronRunReceiptAsync,
   receiptFenceForTest,
 } from "./store/run-receipt-store.test-support.js";
+import type { CronFailureAlertReceipt } from "./store/run-receipt.types.js";
 
 function connectionResetAfterWrite() {
   return Object.assign(new Error("Network request for 'sendMessage' failed!"), {
@@ -111,6 +113,7 @@ describe("automation results after an ambiguous transport failure", () => {
   const send = (
     completion: boolean,
     deliveryAttemptFence: CronCompletionDeliveryFence | null = null,
+    failureAlert?: CronFailureAlertReceipt,
   ) =>
     sendCronAnnouncePayloadStrict({
       deps: {},
@@ -122,6 +125,7 @@ describe("automation results after an ambiguous transport failure", () => {
       abortSignal: new AbortController().signal,
       onDeliveryReceipt,
       onDeliveryState,
+      failureAlert,
       ...(completion
         ? {
             completion: {
@@ -207,20 +211,70 @@ describe("automation results after an ambiguous transport failure", () => {
     ]);
   });
 
-  it("delivers a failure alert only once across direct retries and queue recovery", async () => {
-    const channel = register(1, connectionRefused);
-    const [initial] = await Promise.allSettled([withoutWaiting(send(false))]);
-    vi.setSystemTime(Date.now() + 600_001);
-    expect(await recover()).toMatchObject({ recovered: 1, failed: 0 });
-    expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
-    expect(initial).toMatchObject({
-      status: "rejected",
-      reason: { message: "connect ECONNREFUSED" },
-    });
-    expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
-    expect(channel.attempts()).toBe(2);
-    expect(await loadPendingDeliveries(fixtures.tmpDir())).toEqual([]);
-  });
+  it.each(["current", "replaced", "legacy", "unconfirmed"] as const)(
+    "settles only the confirmed failure alert after queue recovery: %s",
+    async (scenario) => {
+      const channel = register(1, connectionRefused, scenario === "unconfirmed");
+      job.enabled = false;
+      job.state = {
+        lastRunAtMs: 1000,
+        lastRunStatus: "error",
+        lastDeliveryStatus: "not-delivered",
+        lastFailureAlertAtMs: 1100,
+        lastFailureNotificationId: "alert-a",
+        lastFailureNotificationDeliveryStatus: "unknown",
+        lastFailureNotificationDeliveryError: "connect ECONNREFUSED",
+      };
+      await saveCronStore(storePath, { version: 1, jobs: [job] });
+      const alert =
+        scenario === "legacy"
+          ? undefined
+          : {
+              storeKey: await resolveCronStoreKeyAsync(storePath),
+              jobId: job.id,
+              runAtMs: 1000,
+              alertAtMs: 1100,
+              notificationId: "alert-a",
+            };
+      await expect(withoutWaiting(send(false, null, alert))).rejects.toThrow(
+        "connect ECONNREFUSED",
+      );
+      expect(onDeliveryState).toHaveBeenLastCalledWith("unknown");
+      if (scenario === "replaced") {
+        job.state.lastFailureNotificationId = "alert-b";
+        await saveCronStore(storePath, { version: 1, jobs: [job] }, { stateOnly: true });
+      }
+      const readState = async () =>
+        (await loadCronStore(storePath)).jobs.find((row) => row.id === job.id)?.state;
+      const before = await readState();
+      expect(before?.lastFailureNotificationDeliveryStatus).toBe("unknown");
+      vi.setSystemTime(Date.now() + 600_001);
+      const confirmed = scenario !== "unconfirmed";
+      expect(await recover()).toMatchObject(
+        confirmed ? { recovered: 1, failed: 0 } : { recovered: 0, failed: 1 },
+      );
+      expect(channel.visible).toEqual(["Backups finished: 3 of 3 hosts, 41 GB."]);
+      expect(channel.attempts()).toBe(2);
+      const pending = await loadPendingDeliveries(fixtures.tmpDir());
+      if (confirmed) {
+        expect(pending).toEqual([]);
+      } else {
+        expect(pending).toMatchObject([{ recoveryState: "unknown_after_send" }]);
+      }
+      const after = await readState();
+      if (scenario === "current") {
+        expect(after).toMatchObject({
+          lastRunStatus: "error",
+          lastDeliveryStatus: "not-delivered",
+          lastFailureNotificationDeliveryStatus: "delivered",
+          lastFailureNotificationDelivered: true,
+        });
+        expect(after?.lastFailureNotificationDeliveryError).toBeUndefined();
+      } else {
+        expect(after).toEqual(before);
+      }
+    },
+  );
 
   it("keeps every retry of a send that provably never left", async () => {
     const channel = register(3, connectionRefused);

@@ -11,10 +11,20 @@ import {
   scanJsonObjectFields,
 } from "../../state/json-predicate-fields.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
-import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
-import { rowToCronJob } from "./row-codec.js";
+import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
+import {
+  loadCronRows,
+  loadedCronStoreFromRows,
+  rowToCronJob,
+  updateCronRuntimeRow,
+} from "./row-codec.js";
 import type { CronRunReceiptDatabase } from "./run-receipt-read.js";
-import type { CronRunDeliveryReceipt, CronRunReceiptHandle } from "./run-receipt.types.js";
+import type {
+  CronFailureAlertReceipt,
+  CronRunDeliveryReceipt,
+  CronRunReceiptHandle,
+} from "./run-receipt.types.js";
+import type { CronRuntimeMutationInputs } from "./runtime-worker.types.js";
 import { getCronStoreKysely } from "./schema.js";
 
 function matchesCronDeliveryRevision(job: CronJob, receipt: CronRunDeliveryReceipt): boolean {
@@ -54,6 +64,50 @@ export function resolveCompletedCronDeliveryInDatabase(
   }
   const delivered = matchesCronDeliveryRevision(job, proof);
   return { delivered, status: delivered ? "delivered" : "unknown" };
+}
+
+export function recordFailureAlertDeliveryInDatabase(
+  db: EngineConnection,
+  job: CronStoredJob,
+  cycle: Omit<CronRuntimeMutationInputs["cron.recordFailureAlertOutcome"], "outcome">,
+  outcome: CronFailureNotificationDelivery,
+): boolean {
+  const state = job.state;
+  const ownsCycle =
+    (state.lastRunAtMs === cycle.runAtMs ||
+      (state.lastRunStatus === "skipped" &&
+        cycle.notificationId !== undefined &&
+        cycle.alertAtMs !== undefined)) &&
+    state.lastFailureAlertAtMs === cycle.alertAtMs &&
+    state.lastFailureNotificationId === cycle.notificationId &&
+    state.lastFailureNotificationDeliveryStatus === "unknown";
+  if (!ownsCycle) {
+    return false;
+  }
+  state.lastFailureNotificationDelivered = outcome.delivered;
+  state.lastFailureNotificationDeliveryStatus = outcome.status;
+  state.lastFailureNotificationDeliveryError = outcome.error;
+  updateCronRuntimeRow(db, cycle.storeKey, job);
+  return true;
+}
+
+export function settleRecoveredFailureAlertInDatabase(
+  db: EngineConnection,
+  receipt: CronFailureAlertReceipt,
+): string | undefined {
+  if (
+    !receipt.notificationId ||
+    !Number.isFinite(receipt.runAtMs) ||
+    !Number.isFinite(receipt.alertAtMs)
+  ) {
+    return undefined;
+  }
+  const rows = loadCronRows(db, receipt.storeKey, new Set([receipt.jobId]));
+  const job = loadedCronStoreFromRows(rows).store.jobs[0];
+  return job &&
+    recordFailureAlertDeliveryInDatabase(db, job, receipt, { delivered: true, status: "delivered" })
+    ? receipt.storeKey
+    : undefined;
 }
 
 export function settleCronDeliveryInDatabase(

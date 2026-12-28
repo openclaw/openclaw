@@ -37,6 +37,7 @@ import {
 } from "./isolated-agent/delivery-payload-normalization.js";
 import { createCronRunDiagnosticsFromError } from "./run-diagnostics.js";
 import { createCronExecutionId, DIRECT_CRON_DELIVERY_COMPLETION_RETENTION } from "./run-id.js";
+import type { CronFailureAlertReceipt } from "./store/run-receipt.types.js";
 import type {
   CronRunDiagnostics,
   CronDeliveryTrace,
@@ -74,6 +75,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
   onTranscriptDiagnostic?: (message: string) => void;
+  failureAlert?: CronFailureAlertReceipt;
   completion?: {
     job: CronJob;
     runStartedAt: number;
@@ -298,7 +300,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
             params.onDeliveryState?.("delivered");
           }
         },
-        cronRunReceipt,
+        cronRunReceipt ?? params.failureAlert,
       );
       if (durableMessageBatchMayHaveReachedRecipient(result)) {
         reachRecipient();

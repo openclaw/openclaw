@@ -23,6 +23,7 @@ import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronJobScratchState } from "../scratch-contract.js";
 import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
+import type { CronFailureAlertReceipt } from "../store/run-receipt.types.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
   CronWebhookDeliveryOutcome,
@@ -314,6 +315,7 @@ export type CronServiceDeps = {
     timeoutMs: number;
   }) => void | Promise<void>;
   sendCronFailureAlert?: (params: {
+    failureAlert?: CronFailureAlertReceipt;
     job: CronNotificationJob;
     routing: CronNotificationRouting;
     payload: ReplyPayload;

@@ -12,6 +12,7 @@ import {
   readCronRunRecordsInDatabase,
 } from "./run-history.kernel.js";
 import type { CronRunRecord } from "./run-history.types.js";
+import { recordFailureAlertDeliveryInDatabase } from "./run-receipt-delivery.js";
 import { readActiveCronRunReceiptsInDatabase } from "./run-receipt-read.js";
 import { listActiveCronRunReceiptJobIdsInDatabase } from "./run-receipt-store.js";
 import { prepareCronRunReceiptWriteSchema } from "./run-receipt-write-admission.js";
@@ -192,21 +193,7 @@ export function recordCronFailureAlertOutcomeInWorker(
         updateCronRuntimeRow(db, input.storeKey, job);
         return { outcome: { job } };
       }
-      const ownsCycle =
-        job !== undefined &&
-        (job.state.lastRunAtMs === input.runAtMs ||
-          (job.state.lastRunStatus === "skipped" &&
-            input.notificationId !== undefined &&
-            input.alertAtMs !== undefined)) &&
-        job.state.lastFailureAlertAtMs === input.alertAtMs &&
-        job.state.lastFailureNotificationId === input.notificationId &&
-        job.state.lastFailureNotificationDeliveryStatus === "unknown";
-      if (job && row && ownsCycle) {
-        job.state.lastFailureNotificationDelivered = input.outcome.delivered;
-        job.state.lastFailureNotificationDeliveryStatus = input.outcome.status;
-        job.state.lastFailureNotificationDeliveryError = input.outcome.error;
-        updateCronRuntimeRow(db, input.storeKey, job);
-      }
+      const ownsCycle = job && recordFailureAlertDeliveryInDatabase(db, job, input, input.outcome);
       return { outcome: { job: ownsCycle ? job : undefined } };
     },
     { database, path: database.path, env: getSqliteWorkerStateContext().environment },
