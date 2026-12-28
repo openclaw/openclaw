@@ -535,12 +535,14 @@ export function installEmbeddedAttemptStreamGuards(
       const resumed = context.messages.some(({ role }) => role === "assistant");
       if (!previousRequest && request.requestIndex === 1 && resumed) {
         const changes = request.changes?.map(({ code }) => code).join("+") || "none";
+        const check =
+          request.requestGapMs === undefined
+            ? "no earlier request in this process"
+            : `prefixUnchanged=${request.prefixUnchanged} minimumAnchorIndex=${request.minimumAnchorIndex} changes=${changes}`;
         log.info(
           `[context-pressure] provider count not reused: runId=${attempt.runId} ` +
             `estimated=${pressure.estimatedPromptTokens} messages=${context.messages.length} ` +
-            `prefixUnchanged=${request.prefixUnchanged} minimumAnchorIndex=${request.minimumAnchorIndex} ` +
-            `systemPromptSeries=${request.systemPromptSeries} changes=${changes} ` +
-            `tracked=${request.requestGapMs !== undefined}`,
+            `systemPromptSeries=${request.systemPromptSeries} ${check}`,
         );
       }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;
