@@ -159,28 +159,6 @@ function isUsageCostRefreshQueued(databasePath: string): boolean {
   return usageCostRefreshes.get(getAsyncWorkSignal())?.has(databasePath) === true;
 }
 
-function usageCostRefreshQueueSize(databasePath: string): number {
-  const state = usageCostRefreshes.get(getAsyncWorkSignal())?.get(databasePath);
-  if (!state) {
-    return 0;
-  }
-  const files = new Set<string>();
-  for (const [file, pending] of state.pendingSessionFiles) {
-    if (pending === null || !state.dirtySessionFiles.has(file)) {
-      files.add(file);
-    }
-  }
-  if (state.runningSessionFiles === "all") {
-    return Math.max(files.size, 1);
-  }
-  for (const file of state.runningSessionFiles) {
-    if (!state.dirtySessionFiles.has(file)) {
-      files.add(file);
-    }
-  }
-  return files.size + (state.fullRefreshRequested && files.size === 0 ? 1 : 0);
-}
-
 function collectMissingTranscripts() {
   const missing = new Set<string>();
   const record = (files: string[]) => {
@@ -470,6 +448,7 @@ async function readUsageProjection(
   deadline: number | undefined,
   operation: Extract<UsageCostWorkerOperation, { kind: "sessions" | "overview" | "overview-sql" }>,
   losses = collectMissingTranscripts(),
+  admitted?: Set<string>,
 ) {
   const result = await runUsageCostWorker(prepared, operation);
   if (
@@ -493,15 +472,18 @@ async function readUsageProjection(
   if (!sessionFiles.length) {
     return result;
   }
-  const refresh = enqueueUsageCostCacheRefresh({
-    ...prepared.location,
-    config: prepared.config,
-    sessionFiles,
-    rebuildRows:
-      "invalidRows" in result
-        ? result.invalidRows.filter((row) => !losses.missing.has(row.key))
-        : [],
-  });
+  const refresh = enqueueUsageCostCacheRefresh(
+    {
+      ...prepared.location,
+      config: prepared.config,
+      sessionFiles,
+      rebuildRows:
+        "invalidRows" in result
+          ? result.invalidRows.filter((row) => !losses.missing.has(row.key))
+          : [],
+    },
+    admitted,
+  );
   if (!refresh) {
     return result;
   }
@@ -522,7 +504,10 @@ async function readUsageProjection(
     failed = true;
   }
   const degraded = failed || sessionFiles.some((file) => losses.missing.has(file));
-  if (completed && !degraded) {
+  if (completed || failed) {
+    admitted?.clear();
+  }
+  if (completed && (!degraded || result.kind === "overview-sql")) {
     return runUsageCostWorker(prepared, operation);
   }
   const attempted = new Set(sessionFiles);
@@ -530,8 +515,10 @@ async function readUsageProjection(
   if ("invalidRows" in result) {
     result.invalidRows = result.invalidRows.filter((row) => !attempted.has(row.key));
   }
-  if (result.kind === "overview-sql" && degraded) {
-    result.report.pricingFiles = [];
+  if (
+    result.kind === "overview-sql" &&
+    (degraded || sessionFiles.some((file) => !admitted?.has(file)))
+  ) {
     result.report.pricingFailed = true;
   }
   if ("cacheStatus" in result) {
@@ -725,6 +712,7 @@ export type UsageOverviewSqlLoad =
     });
 
 export async function loadUsageOverviewSqlFromCache(params: {
+  publicationDeadline?: number;
   config?: OpenClawConfig;
   agentId: string;
   startMs: number;
@@ -740,21 +728,29 @@ export async function loadUsageOverviewSqlFromCache(params: {
   if (prepared.memory) {
     return { kind: "overview-sql", refusal: "private-sessions" };
   }
-  const result = await readUsageProjection(prepared, createUsageCostPublicationDeadline(), {
-    kind: "overview-sql",
-    pricingFingerprint: await resolveUsageCostPricingFingerprint(
-      prepared.config,
-      prepared.agentDir,
-    ),
-    startMs: params.startMs,
-    endMs: params.endMs,
-    dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
-    grouping: params.grouping,
-    page: params.page,
-    ...(params.viewer ? { viewer: params.viewer } : {}),
-    ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
-    ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
-  });
+  const admitted = new Set<string>();
+  const losses = collectMissingTranscripts();
+  const result = await readUsageProjection(
+    prepared,
+    params.publicationDeadline ?? createUsageCostPublicationDeadline(),
+    {
+      kind: "overview-sql",
+      pricingFingerprint: await resolveUsageCostPricingFingerprint(
+        prepared.config,
+        prepared.agentDir,
+      ),
+      startMs: params.startMs,
+      endMs: params.endMs,
+      dayBucket: resolveUsageCostWorkerDayBucket(params.dayBucket),
+      grouping: params.grouping,
+      page: params.page,
+      ...(params.viewer ? { viewer: params.viewer } : {}),
+      ...(params.creatorKeys ? { creatorKeys: params.creatorKeys } : {}),
+      ...(params.includeUntimestamped ? { includeUntimestamped: true } : {}),
+    },
+    losses,
+    admitted,
+  );
   if (result.kind !== "overview-sql") {
     throw new Error("Usage worker returned an invalid overview");
   }
@@ -762,37 +758,29 @@ export async function loadUsageOverviewSqlFromCache(params: {
     return result;
   }
   const { report } = result;
-  if (report.pricingFiles.length) {
-    const held = readUnreadableUsageSources(
-      memoryFailureKey(prepared.location.databasePath, prepared.location),
-      monotonicNow(),
-    );
-    if (report.pricingFiles.some((file) => held.has(file))) {
-      report.pricingFailed = true;
-      report.pricingFiles = report.pricingFiles.filter((file) => !held.has(file));
-      result.staleSessionFiles = result.staleSessionFiles.filter((file) => !held.has(file));
+  if (losses.missing.size) {
+    report.pricingFailed = true;
+    result.staleSessionFiles = result.staleSessionFiles.filter((file) => !losses.missing.has(file));
+    for (const file of losses.missing) {
+      admitted.delete(file);
     }
   }
   if (result.staleSessionFiles.length > 0) {
-    requestCostUsageCacheRefresh({
-      config: params.config,
-      agentId: params.agentId,
-      storePath: prepared.location.storePath,
-      databasePath: prepared.location.databasePath,
-      env: prepared.location.env,
-      sessionFiles: result.staleSessionFiles,
-      rebuildRows: [],
-    });
+    enqueueUsageCostCacheRefresh(
+      {
+        ...prepared.location,
+        config: params.config,
+        sessionFiles: result.staleSessionFiles,
+      },
+      admitted,
+    );
+    if (result.staleSessionFiles.some((file) => !admitted.has(file))) {
+      report.pricingFailed = true;
+      result.staleSessionFiles = result.staleSessionFiles.filter((file) => admitted.has(file));
+    }
   }
-  return {
-    ...result,
-    queued: Math.max(
-      result.report.pricingFiles.length,
-      params.page.creatorsOnly
-        ? result.staleSessionFiles.length
-        : usageCostRefreshQueueSize(prepared.location.databasePath),
-    ),
-  };
+  report.pricingFiles = report.pricingFiles.filter((file) => admitted.has(file));
+  return { ...result, queued: admitted.size };
 }
 
 export async function loadUsageLatencyFromCache(params: {
@@ -826,6 +814,7 @@ export function requestCostUsageCacheRefresh(params: UsageCostRefreshRequest): v
 
 function enqueueUsageCostCacheRefresh(
   params: UsageCostRefreshRequest,
+  admitted?: Set<string>,
 ): UsageCostRefreshState | undefined {
   const scopeSignal = getAsyncWorkSignal();
   if (scopeSignal?.aborted) {
@@ -852,6 +841,11 @@ function enqueueUsageCostCacheRefresh(
     !rebuildRows?.length
   ) {
     return undefined;
+  }
+  if (admitted) {
+    for (const file of sessionFiles ?? []) {
+      admitted.add(file);
+    }
   }
   const request = { ...params, sessionFiles, rebuildRows };
   const queueKey = databasePath;

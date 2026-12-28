@@ -1,5 +1,6 @@
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { createUsageCostPublicationDeadline } from "../../infra/session-cost-usage-cache-runtime.js";
 import { readUsageOverviewBatch } from "../../infra/session-cost-usage-overview-batch.js";
 import type {
   UsageOverviewSqlCreator,
@@ -86,6 +87,7 @@ export async function loadUsageOverviewSqlAgents({
 }): Promise<AgentOverview[] | undefined> {
   return readWithSessionStoreTopology(async () => {
     beginStoreRead?.();
+    const publicationDeadline = createUsageCostPublicationDeadline();
     const agentIds = params.agentId
       ? [normalizeAgentId(params.agentId)]
       : (await listGatewayAgentsBasic(params.config)).agents.map((agent) =>
@@ -95,7 +97,7 @@ export async function loadUsageOverviewSqlAgents({
       agentIds.map((agentId) => async () => {
         return {
           agentId,
-          result: await loadUsageOverviewSqlFromCache({ ...params, agentId }),
+          result: await loadUsageOverviewSqlFromCache({ ...params, agentId, publicationDeadline }),
         };
       }),
     );

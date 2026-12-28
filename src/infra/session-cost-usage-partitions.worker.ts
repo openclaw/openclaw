@@ -1,7 +1,6 @@
 import { isMainThread } from "node:worker_threads";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { ExpressionBuilder, SqlBool } from "kysely";
-import { sql } from "kysely";
+import { expressionBuilder, sql, type ExpressionBuilder } from "kysely";
 import { parseSqliteSessionFileMarker } from "../config/sessions/legacy-sqlite-marker.js";
 import { bindSessionUsageSourceFacts } from "../config/sessions/session-accessor.sqlite-session-row.js";
 import { normalizeAgentId } from "../routing/session-key.js";
@@ -707,18 +706,27 @@ export function usageSourceHasStalePricing(
   source: "s" | "session_usage_sources",
   pricingFingerprint: string | undefined,
 ) {
+  const eb = expressionBuilder<
+    Record<typeof source, UsageTablesDatabase["session_usage_sources"]>,
+    typeof source
+  >();
   if (pricingFingerprint === undefined) {
-    return sql<SqlBool>`FALSE`;
+    return eb.lit(false);
   }
-  const fingerprint = sql.ref<string>(`${source}.pricing_fingerprint`);
-  const facts = sql.ref<string>(`${source}.rollup_facts`);
-  const prior = jsonFirstStringValue(db, facts, ["pricingFingerprint"]);
-  const accepted = sql`(${pricingFingerprint}, ${USAGE_COST_UNPRICED_FINGERPRINT})`;
-  return sql<SqlBool>`CASE
-    WHEN ${fingerprint} != ${UNPRICED_ROWS_FINGERPRINT} THEN ${fingerprint} NOT IN ${accepted}
-    WHEN ${facts} IS NULL THEN FALSE
-    WHEN ${prior} IN ${accepted} THEN FALSE
-    ELSE TRUE END`;
+  const fingerprint = eb.ref(`${source}.pricing_fingerprint`);
+  const facts = eb.ref(`${source}.rollup_facts`);
+  const prior = jsonFirstStringValue(db, facts.$notNull(), ["pricingFingerprint"]);
+  const accepted = [pricingFingerprint, USAGE_COST_UNPRICED_FINGERPRINT];
+  return eb
+    .case()
+    .when(fingerprint, "!=", UNPRICED_ROWS_FINGERPRINT)
+    .then(eb(fingerprint, "not in", accepted))
+    .when(facts, "is", null)
+    .then(false)
+    .when(prior, "in", accepted)
+    .then(false)
+    .else(true)
+    .end();
 }
 
 export function readSessionUsageSourceRowsInDatabase(
@@ -772,9 +780,8 @@ export function readSessionUsageSourceRowsInDatabase(
   const hasStart = params.startMs !== undefined && Number.isFinite(params.startMs);
   const hasEnd = params.endMs !== undefined && Number.isFinite(params.endMs);
   const quarterFloor = hasStart ? Math.floor(params.startMs! / QUARTER_MS) * QUARTER_MS : undefined;
-  const inRange = (
-    eb: ExpressionBuilder<UsageTablesDatabase, (typeof USAGE_ROW_TABLES)[number]>,
-  ) => {
+  const inRange = (() => {
+    const eb = expressionBuilder<UsageTablesDatabase, (typeof USAGE_ROW_TABLES)[number]>();
     const timed = [
       ...(quarterFloor !== undefined ? [eb("quarter_time", ">=", quarterFloor)] : []),
       ...(hasEnd ? [eb("quarter_time", "<=", params.endMs!)] : []),
@@ -787,33 +794,51 @@ export function readSessionUsageSourceRowsInDatabase(
       return eb.or([eb("quarter_time", "=", UNTIMESTAMPED_USAGE_QUARTER), timedExpr]);
     }
     return eb.and([eb("quarter_time", ">=", 0), timedExpr]);
-  };
+  })();
   const useApplied =
     !isPostgresSqlConnection(db) &&
     params.pendingPricing !== undefined &&
     tableHasColumn(db, "session_usage_sources", "checkpoint_generation") &&
     tableHasColumn(db, "session_usage_sources", "applied_seq");
-  const quarters = kysely
+  const sourceExpr = expressionBuilder<
+    UsageTablesDatabase &
+      Pick<DB, "session_windows" | "transcript_rewrite_watermarks" | "transcript_events">,
+    "session_usage_sources"
+  >();
+  const quarters = sourceExpr
     .selectFrom("session_usage_quarters")
-    .select("source_id")
-    .where("source_id", "=", sql<number>`session_usage_sources.source_id`)
-    .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+    .select("session_usage_quarters.source_id")
+    .whereRef("session_usage_quarters.source_id", "=", "session_usage_sources.source_id")
+    .$if(hasStart || hasEnd, (q) => q.where(inRange!));
   const pendingPricing = useApplied
-    ? sql<SqlBool>`CASE
-        WHEN ${usageSourceHasStalePricing(db, "session_usage_sources", params.pricingFingerprint)} THEN EXISTS ${quarters}
-        WHEN session_usage_sources.pricing_fingerprint = ${UNPRICED_ROWS_FINGERPRINT} THEN EXISTS ${quarters.where("missing_cost_entries", ">", 0)}
-        ELSE FALSE END`
-    : sql<SqlBool>`FALSE`;
+    ? sourceExpr
+        .case()
+        .when(usageSourceHasStalePricing(db, "session_usage_sources", params.pricingFingerprint))
+        .then(sourceExpr.exists(quarters))
+        .when("pricing_fingerprint", "=", UNPRICED_ROWS_FINGERPRINT)
+        .then(sourceExpr.exists(quarters.where("missing_cost_entries", ">", 0)))
+        .else(false)
+        .end()
+    : sourceExpr.lit(false);
   const appliedAt = useApplied
-    ? sql<number | null>`(
-    SELECT w.transcript_updated_at FROM session_windows w
-    LEFT JOIN transcript_rewrite_watermarks rw ON rw.session_id = w.session_id
-    WHERE w.session_id = session_usage_sources.session_id
-      AND session_usage_sources.rollup_key LIKE 'sqlite:%'
-      AND session_usage_sources.checkpoint_generation IS NOT DISTINCT FROM rw.generation
-      AND session_usage_sources.applied_seq = (SELECT max(seq) FROM transcript_events WHERE session_id = w.session_id)
-  )`
-    : sql<null>`NULL`;
+    ? sourceExpr
+        .selectFrom("session_windows as w")
+        .leftJoin("transcript_rewrite_watermarks as rw", "rw.session_id", "w.session_id")
+        .select("w.transcript_updated_at")
+        .whereRef("w.session_id", "=", "session_usage_sources.session_id")
+        .where("session_usage_sources.rollup_key", "like", "sqlite:%")
+        .whereRef(
+          "session_usage_sources.checkpoint_generation",
+          "is not distinct from",
+          "rw.generation",
+        )
+        .where("session_usage_sources.applied_seq", "=", (q) =>
+          q
+            .selectFrom("transcript_events as e")
+            .select((event) => event.fn.max("e.seq").as("seq"))
+            .whereRef("e.session_id", "=", "w.session_id"),
+        )
+    : sourceExpr.lit(null);
   const bySourceId = new Map<number, SessionUsageSourceRowsEntry>();
   for (const keys of chunkItems([...new Set(params.rollupKeys)], 200)) {
     throwIfCancelled?.();
@@ -901,7 +926,7 @@ export function readSessionUsageSourceRowsInDatabase(
       .selectFrom("session_usage_quarters")
       .selectAll()
       .where("source_id", "in", ids)
-      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+      .$if(hasStart || hasEnd, (q) => q.where(inRange!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, quartersQuery)) {
       throwIfCancelled?.();
       chargeRow(source_id, 256)?.rows.quarters.push(row);
@@ -914,7 +939,7 @@ export function readSessionUsageSourceRowsInDatabase(
       .selectFrom("session_usage_models")
       .selectAll()
       .where("source_id", "in", liveAfterQuarters)
-      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+      .$if(hasStart || hasEnd, (q) => q.where(inRange!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, modelsQuery)) {
       throwIfCancelled?.();
       const bytes = 192 + 2 * ((row.provider?.length ?? 0) + (row.model?.length ?? 0));
@@ -928,7 +953,7 @@ export function readSessionUsageSourceRowsInDatabase(
       .selectFrom("session_usage_tools")
       .selectAll()
       .where("source_id", "in", liveAfterModels)
-      .$if(hasStart || hasEnd, (q) => q.where((eb) => inRange(eb)!));
+      .$if(hasStart || hasEnd, (q) => q.where(inRange!));
     for (const { source_id, ...row } of iterateSqliteQuerySync(db, toolsQuery)) {
       throwIfCancelled?.();
       const bytes = 96 + 2 * (row.tool?.length ?? 0);

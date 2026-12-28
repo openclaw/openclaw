@@ -14,6 +14,7 @@ import {
 } from "../../config/sessions/session-sharing-store.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import { refreshCostUsageCacheForAgent as refreshUsage } from "../../infra/session-cost-usage-aggregation.js";
+import * as cacheRuntime from "../../infra/session-cost-usage-cache-runtime.js";
 import { USAGE_COST_ROLLUP_VERSION } from "../../infra/session-cost-usage-rollup-codec.js";
 import * as usageWorkerRuntime from "../../infra/session-cost-usage-worker-runtime.js";
 import * as sessionCostUsage from "../../infra/session-cost-usage.js";
@@ -55,6 +56,31 @@ beforeEach(() => {
   const reader = createResidentSessionRowReader();
   sessionRows = reader;
   onTestFinished(() => reader.dispose());
+});
+
+it("shares one repricing deadline across Overview agent batches", async () => {
+  const entries = Object.fromEntries(
+    Array.from({ length: 13 }, (_, i) => [i ? `agent-${i}` : "main", {}]),
+  );
+  using deadline = vi
+    .spyOn(cacheRuntime, "createUsageCostPublicationDeadline")
+    .mockReturnValueOnce(10000)
+    .mockReturnValue(20000);
+  using load = vi
+    .spyOn(sessionCostUsage, "loadUsageOverviewSqlFromCache")
+    .mockResolvedValue({ kind: "overview-sql", refusal: "private-sessions" });
+  await usageOverviewSql.loadUsageOverviewSqlAgents({
+    config: { agents: { entries } },
+    startMs: 0,
+    endMs: 900_000 - 1,
+    grouping: "instance",
+    page: { size: 50, sort: "recent", ascending: false, selected: [] },
+  });
+  expect(load).toHaveBeenCalledTimes(13);
+  expect(deadline).toHaveBeenCalledTimes(1);
+  expect(load.mock.calls.map(([params]) => params.publicationDeadline)).toEqual(
+    Array(13).fill(10000),
+  );
 });
 
 function dashboardScope(sessionId: string, storePath: string) {

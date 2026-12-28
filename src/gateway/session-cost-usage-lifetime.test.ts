@@ -611,53 +611,80 @@ it.each(["overview", "status"])("repairs a masked estimate for %s across days", 
   });
 });
 
-it("reports partial pricing without queuing a held transcript after a price change", async () => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const config = { ...mainConfig(), plugins: { enabled: false } };
-    setRuntimeConfigSnapshot(config);
-    const held = seedUsage("held-price");
-    const overview = () =>
-      cacheRuntime.loadUsageOverviewSqlFromCache({
-        config,
-        agentId: held.agentId,
-        startMs: timestamp,
-        endMs: timestamp + 900_000 - 1,
-        grouping: "instance",
-        page: { size: 50, sort: "recent", ascending: false, selected: [] },
+it.each(["unreadable", "memory"] as const)(
+  "returns partial totals on price changes under %s holds",
+  async (failure) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const config = { ...mainConfig(), plugins: { enabled: false } };
+      setRuntimeConfigSnapshot(config);
+      const held = seedUsage("held-price");
+      const overview = (creatorsOnly = false) =>
+        cacheRuntime.loadUsageOverviewSqlFromCache({
+          config,
+          agentId: held.agentId,
+          startMs: timestamp,
+          endMs: timestamp + 900_000 - 1,
+          grouping: "instance",
+          page: { size: 50, sort: "recent", ascending: false, selected: [], creatorsOnly },
+        });
+      publishPrice(state.agentDir(), 10_000);
+      await writeUsage(held, state.workspaceDir, 100, timestamp, 0);
+      const healthy = seedUsage("healthy-price");
+      if (failure === "unreadable") {
+        await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
+      }
+      const refreshAgent = aggregation.refreshCostUsageCacheForAgent;
+      await refreshAgent({ config, agentId: held.agentId });
+      const refresh = vi
+        .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+        .mockImplementationOnce(async (params) => {
+          if (failure === "memory") {
+            throw Object.assign(new Error("worker exhausted"), {
+              code: "ERR_WORKER_OUT_OF_MEMORY",
+            });
+          }
+          const files = params.sessionFiles ?? [];
+          params.onUnreadableTranscripts?.(files.filter((file) => file.includes(":held-price:")));
+          return refreshAgent({
+            ...params,
+            sessionFiles: files.filter((file) => file.includes(":healthy-price:")),
+          });
+        });
+      publishPrice(state.agentDir(), 20_000);
+      expect(await overview()).toMatchObject({
+        report: { pricingFailed: true, tableTotals: { cost: failure === "memory" ? 1 : 5 } },
+        queued: 0,
       });
-    publishPrice(state.agentDir(), 10_000);
-    await writeUsage(held, state.workspaceDir, 100, timestamp, 0);
-    await aggregation.refreshCostUsageCacheForAgent({ config, agentId: held.agentId });
-    const refresh = vi
-      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
-      .mockImplementationOnce(async ({ onUnreadableTranscripts, sessionFiles }) => {
-        onUnreadableTranscripts?.(sessionFiles ?? []);
-        return "refreshed";
+      refresh.mockClear();
+      if (failure === "memory") {
+        await writeUsage(healthy, state.workspaceDir, 200, timestamp, 0);
+      }
+      publishPrice(state.agentDir(), 30_000);
+      expect.soft(await overview()).toMatchObject({
+        queued: 0,
+        report: { pricingFiles: [], pricingFailed: true, tableTotals: { cost: 7 } },
       });
-    publishPrice(state.agentDir(), 20_000);
-    expect(await overview()).toMatchObject({ report: { pricingFailed: true }, queued: 0 });
-    refresh.mockClear();
-    await writeUsage(seedUsage("healthy-price"), state.workspaceDir, 200, timestamp, 0);
-    publishPrice(state.agentDir(), 30_000);
-    expect.soft(await overview()).toMatchObject({
-      queued: 0,
-      report: { pricingFiles: [], pricingFailed: true, tableTotals: { cost: 7 } },
+      expect
+        .soft(
+          await readUsageReport(held, config, {
+            projection: "overview",
+            startDate: "2026-09-18",
+            endDate: "2026-09-18",
+          }),
+        )
+        .toMatchObject({ cacheStatus: { status: "partial" } });
+      await appendUsage(held, timestamp + 1, 10, "assistant", "file-only");
+      expect(await overview(true)).toMatchObject({
+        queued: 0,
+        report: { pricingFailed: true, pricingFiles: [], refresh: [held.sessionId] },
+      });
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([
+        expect.stringContaining(":healthy-price:"),
+      ]);
     });
-    expect
-      .soft(
-        await readUsageReport(held, config, {
-          projection: "overview",
-          startDate: "2026-09-18",
-          endDate: "2026-09-18",
-        }),
-      )
-      .toMatchObject({ cacheStatus: { status: "partial" } });
-    expect(refresh).toHaveBeenCalledTimes(1);
-    expect(refresh.mock.calls[0]?.[0].sessionFiles).toEqual([
-      expect.stringContaining(":healthy-price:"),
-    ]);
-  });
-});
+  },
+);
 
 it("keeps an empty usage window fresh after a local price change", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

@@ -224,7 +224,7 @@ try {
       pricingFingerprint,
       includeUntimestamped: true,
     }).get(key);
-    assert.ok(source, "Worker must persist the usage source");
+    assert.ok(source?.facts, "Worker must persist the usage source and checkpoint");
     const rollup = sessionUsageRollupFromRows(source.rows);
     const buckets = Object.values(rollup.buckets);
     assert.equal(buckets.length, 1);

@@ -33,8 +33,8 @@ it("isolates applied usage from PostgreSQL and uses boolean pricing predicates",
     postgres.mockReturnValue(true);
     const compiler = getNodeSqliteKysely(db);
     const compile = (price?: string) =>
-      usageSourceHasStalePricing(db, "s", price).compile(compiler).sql;
-    expect(compile()).toBe("FALSE");
+      compiler.selectNoFrom(usageSourceHasStalePricing(db, "s", price).as("stale")).compile().sql;
+    expect(compile()).toBe('select false as "stale"');
     expect(compile("current")).not.toMatch(/\b(?:THEN|ELSE)\s+[01]\b/iu);
     const pending = new Set<string>();
     expect(read(pending).size).toBe(0);
@@ -47,9 +47,11 @@ it("isolates applied usage from PostgreSQL and uses boolean pricing predicates",
       .map(([query]) => query)
       .filter((query) => query.includes('as "pendingPricing"'));
     expect(queries).toHaveLength(2);
-    expect.soft(queries[0]).toContain('FALSE as "pendingPricing"');
-    expect.soft(queries[1]).toContain("checkpoint_generation IS NOT DISTINCT FROM rw.generation");
-    expect(queries[1]).toContain('ELSE FALSE END as "pendingPricing"');
+    expect.soft(queries[0]).toContain('false as "pendingPricing"');
+    expect
+      .soft(queries[1])
+      .toContain('"checkpoint_generation" is not distinct from "rw"."generation"');
+    expect(queries[1]).toContain('else false end as "pendingPricing"');
   });
 });
 
