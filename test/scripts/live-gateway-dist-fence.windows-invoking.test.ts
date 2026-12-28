@@ -6,6 +6,7 @@ import { resolveLiveManagedGatewayDistFence } from "../../scripts/lib/live-gatew
 import * as inventory from "../../src/daemon/inspect.js";
 import { readManagedGatewayBindingState } from "../../src/daemon/managed-gateway-bindings.js";
 import { resolveStartupEntryPath } from "../../src/daemon/schtasks-layout.js";
+import * as taskProcess from "../../src/daemon/schtasks-process.js";
 import * as service from "../../src/daemon/service.js";
 import * as lock from "../../src/infra/gateway-lock.js";
 import * as roots from "../../src/infra/windows-install-roots.js";
@@ -230,6 +231,71 @@ it.each(["selected", "different"] as const)(
         }
       }
       expect(query).toHaveBeenCalledOnce();
+    });
+  },
+);
+
+it.each([1, 31_000])(
+  "reads installed invoking load and runtime with %i ms native connections",
+  async (latency) => {
+    await withMockedPlatform("win32", async () => {
+      const name = "Primary Gateway";
+      const exe = "C:\\Other\\openclaw.exe";
+      const env = { OPENCLAW_WINDOWS_TASK_NAME: name };
+      const query = vi.mocked(spawnSync);
+      query.mockReset();
+      const registration = nativeResult(
+        0,
+        JSON.stringify({
+          taskPath: name,
+          state: 3,
+          actions: [{ type: 0, path: exe, arguments: "gateway run", workingDirectory: "" }],
+        }),
+      );
+      const reads: string[] = [];
+      let elapsed = performance.now();
+      vi.spyOn(performance, "now").mockImplementation(() => elapsed);
+      query.mockImplementation((_exe, argv, opts) => {
+        const script = Buffer.from(String(argv?.at(-1)), "base64").toString("utf16le");
+        if (
+          !script.includes("$service.Connect()") ||
+          !script.includes(Buffer.from(name).toString("base64"))
+        ) {
+          throw new Error("Unexpected native query");
+        }
+        reads.push(name);
+        const budget = opts?.timeout ?? 60_000;
+        elapsed += Math.min(budget, latency);
+        if (budget < latency) {
+          throw Object.assign(new Error("connection timed out"), { code: "ETIMEDOUT" });
+        }
+        return registration;
+      });
+      vi.spyOn(roots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+      const processRead = vi
+        .spyOn(taskProcess, "readBoundedScheduledTaskProcess")
+        .mockResolvedValue({
+          command: { programArguments: [exe, "gateway", "run"] },
+          port: 18789,
+          pid: null,
+        });
+      const owner = vi.spyOn(lock, "readActiveGatewayLockIdentity").mockResolvedValue(undefined);
+      const state = readManagedGatewayBindingState({ env }, { verifyWindowsInvokingAbsence: true });
+      if (latency === 31_000) {
+        await expect(state).rejects.toThrow();
+        expect(reads).toEqual([name, name]);
+        expect(processRead).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(state).resolves.toMatchObject({
+        installed: true,
+        loadState: { status: "loaded" },
+        command: { programArguments: [exe, "gateway", "run"] },
+        runtime: { status: "stopped", state: "Ready" },
+      });
+      expect(reads).toEqual([name, name, name]);
+      expect(processRead).toHaveBeenCalledOnce();
+      expect(owner).toHaveBeenCalledOnce();
     });
   },
 );
