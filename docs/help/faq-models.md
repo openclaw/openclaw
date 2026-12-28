@@ -291,6 +291,7 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
 
     If the message names `anthropic` without a suffix, the agent is pinned to a profile that
     does not exist. [Stop the Gateway](/cli/models#running-gateway) before trying either fix.
+    For an installed service, run `openclaw gateway stop`.
 
     - To use Claude CLI, run `openclaw models auth login --provider anthropic
       --method cli --set-default` on the Gateway host.
@@ -300,6 +301,9 @@ Questions about models and auth profiles. For everything else, see the main [FAQ
       ```bash
       openclaw models auth order clear --provider anthropic
       ```
+
+    After either fix, start the Gateway again before retrying chat. For an installed service,
+    run `openclaw gateway start`.
 
   </Accordion>
 
@@ -364,7 +368,10 @@ See [OAuth](/concepts/oauth) for sign-in, token storage, and multi-account setup
 
     The [live check](/cli/models#live-checks) `openclaw models status --probe` also requires
     the Gateway to be stopped. A profile missing from an explicit order shows
-    `excluded_by_auth_order`. Start the Gateway again when you're done.
+    `excluded_by_auth_order`.
+
+    Start the Gateway again when you're done. For an installed service, run
+    `openclaw gateway start`.
 
   </Accordion>
 
