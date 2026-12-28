@@ -52,6 +52,7 @@ import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shar
 import { createOpenClawTools } from "../openclaw-tools.js";
 import {
   createDurableSessionsSendTestRun,
+  createSessionsSendTestCaller,
   setSessionsSendTestActiveRun,
 } from "../openclaw-tools.sessions-steering.test-support.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
@@ -317,6 +318,81 @@ describe("sessions_send dispatch admission", () => {
         grant.release();
         source.release();
         projection.dispose();
+      }
+    },
+  );
+
+  it.each([
+    { mode: undefined, available: true, expected: "steered" },
+    { mode: "steer", available: true, expected: "steered" },
+    { mode: undefined, available: false, expected: "forbidden" },
+    { mode: "steer", available: false, expected: "queued" },
+    { mode: "followup", available: true, expected: "forbidden" },
+  ] as const)(
+    "routes positive-timeout task sends once (mode=$mode, injection=$available)",
+    async ({ mode, available, expected }) => {
+      const cfg = {
+        ...config,
+        agents: { ...config.agents, defaults: { subagents: { maxConcurrentPerTask: 2 } } },
+      };
+      await putSession(targetSessionKey, {
+        sessionId: "target-session",
+        updatedAt: Date.now(),
+        spawnedBy: requesterSessionKey,
+        parentSessionId: "requester-session",
+        spawnDepth: 1,
+      });
+      const root = {
+        sessionKey: "agent:main:dashboard:root",
+        operationalRunInstance: { runId: "root", instanceId: "root" },
+      };
+      const caller = {
+        ...createSessionsSendTestCaller(requesterSessionKey),
+        operationalRunInstance: { runId: "parent", instanceId: "parent" },
+      };
+      using parent = prepareSubagentTaskLaunch(2, root.sessionKey, root);
+      parent?.bind("parent", requesterSessionKey, "requester-session");
+      const owner = resolveSubagentTaskExecution(
+        caller.operationalRunInstance,
+        requesterSessionKey,
+        "requester-session",
+      );
+      expect(owner).toBeDefined();
+      using child = prepareSubagentTaskLaunch(2, requesterSessionKey, caller);
+      child?.bind("active-child", targetSessionKey, "target-session");
+      const { handle, queueMessage } = createDurableSessionsSendTestRun("active-child");
+      if (!available) {
+        handle.messageInjectionV2 = undefined;
+      }
+      const close = await setSessionsSendTestActiveRun(
+        "target-session",
+        handle,
+        targetSessionKey,
+        requesterSessionKey,
+        cfg,
+      );
+      const callGateway = mockAgentGateway(async () => ({ runId }));
+      try {
+        const result = await withGatewayToolCallerIdentity(caller, () =>
+          execute(
+            createTool({ config: cfg, callGateway, completionOwner: "caller" }),
+            "steer-task",
+            { mode, timeoutSeconds: 2 },
+          ),
+        );
+        expect(result.details).toMatchObject(
+          expected === "forbidden"
+            ? { status: expected, error: expect.stringContaining("timeoutSeconds: 0") }
+            : { status: "accepted", targetDisposition: expected },
+        );
+        if (expected === "steered") {
+          expect(result.details).toMatchObject({ delivery: { status: "skipped" } });
+        }
+        expect(queueMessage).toHaveBeenCalledTimes(expected === "steered" ? 1 : 0);
+        expect(requestParams(callGateway, "agent")).toHaveLength(expected === "queued" ? 1 : 0);
+        expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
+      } finally {
+        await close();
       }
     },
   );

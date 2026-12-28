@@ -37,9 +37,13 @@ run makes its slot available for more work. This isn't a limit on total launches
 Visible and hidden native children share the limit. A later independent turn in
 the same chat starts a new task. Use [sessions_yield](/tools/subagents/tool-reference#tool-sessions_yield)
 to wait for child results: the turn ends, releasing its slot, and its continuation
-queues again under the same task. A sub-agent can't use a blocking `sessions_send`
-to wait for another active sub-agent sharing that budget. Send with
-`timeoutSeconds: 0` instead.
+queues again under the same task.
+
+A sub-agent with `sessions_send` can steer a running child in place without
+using another slot. A new turn for its persistent child needs a slot in the same
+task, even if the child is idle. If the send would wait for a reply from a run
+sharing that limit, OpenClaw refuses it before starting the run. Use
+`timeoutSeconds: 0`, then `sessions_yield` for pending child results.
 
 The limit applies within one running Gateway process. It doesn't coordinate
 separate processes or carry task budgets across restarts. ACP runs, Swarm
