@@ -900,6 +900,139 @@ describe("signal createSignalEventHandler inbound context", () => {
     expect(capture.ctx?.To).toBe("+15550002222");
   });
 
+  describe("messages deferred to an active run", () => {
+    const deferNext = (
+      mode: "steer" | "followup",
+      result: Partial<TestDispatchResult> = {},
+      beforeResult?: (params: DispatchInboundMessageMockParams) => Promise<unknown>,
+    ) =>
+      dispatchInboundMessageMock.mockImplementationOnce(async (params) => {
+        await beforeResult?.(params);
+        return {
+          queuedFinal: false,
+          counts: { tool: 0, block: 0, final: 0 },
+          deferredToActiveRun: mode,
+          ...result,
+        };
+      });
+    const settleReactions = async () => {
+      for (let tick = 0; tick < 5; tick += 1) {
+        await nextTimerTick();
+      }
+    };
+
+    it.each([undefined, "group-mentions"] as const)(
+      "marks a joined direct message with one 👍 (scope %s)",
+      async (ackReactionScope) => {
+        deferNext("steer");
+        await receiveDirectMessage(
+          createTestHandler({ cfg: createDirectConfig({ messages: { ackReactionScope } }) }),
+        );
+        await settleReactions();
+        expect(sendReactionSignalMock.mock.calls).toEqual([
+          ["+15550002222", 1700000000001, "👍", expect.not.objectContaining({ groupId: "g1" })],
+        ]);
+      },
+    );
+
+    it("marks a joined group message by author, timestamp and group", async () => {
+      deferNext("steer");
+      await receiveGroupMessage(createTestHandler({ cfg: createDirectConfig() }), "also this");
+      await settleReactions();
+      expect(sendReactionSignalMock.mock.calls).toEqual([
+        [
+          "",
+          1700000000000,
+          "👍",
+          expect.objectContaining({ groupId: "g1", targetAuthor: "+15550001111" }),
+        ],
+      ]);
+    });
+
+    it("marks the newest message of a joined debounced batch", async () => {
+      deferNext("steer");
+      const handler = createTestHandler({
+        cfg: createDirectConfig({ messages: { inbound: { debounceMs: 20 } } }),
+      });
+      await receiveDirectMessage(handler, { timestamp: 1700000000001 });
+      await receiveDirectMessage(handler, { timestamp: 1700000000002 });
+      await vi.waitFor(() => expect(sendReactionSignalMock).toHaveBeenCalled());
+      await settleReactions();
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      expect(sendReactionSignalMock.mock.calls.map((call) => [call[1], call[2]])).toEqual([
+        [1700000000002, "👍"],
+      ]);
+    });
+
+    it.each([
+      { name: "waits for its own turn", mode: "followup" as const },
+      { name: "has denied replies", result: { sendPolicyDenied: true } },
+      {
+        name: "gets replies only through the message tool",
+        result: { sourceReplyDeliveryMode: "message_tool_only" as const },
+      },
+      { name: "has acknowledgements off", messages: { ackReactionScope: "off" as const } },
+      { name: "has a direct scope", messages: { ackReactionScope: "direct" as const } },
+      { name: "has a group-all scope", messages: { ackReactionScope: "group-all" as const } },
+      { name: "has an all scope", messages: { ackReactionScope: "all" as const } },
+      { name: "has an empty ackReaction", messages: { ackReaction: "" } },
+      { name: "has account reactions off", signal: { reactionLevel: "off" as const } },
+      { name: "has no timestamp", timestamp: undefined },
+    ])("adds no 👍 when the message $name", async (testCase) => {
+      deferNext(testCase.mode ?? "steer", testCase.result);
+      const handler = createTestHandler({
+        cfg: createDirectConfig({
+          messages: testCase.messages,
+          signal: { accounts: { work: testCase.signal ?? {} } },
+        }),
+        accountId: "work",
+      });
+      await receiveDirectMessage(
+        handler,
+        "timestamp" in testCase ? { timestamp: testCase.timestamp } : {},
+      );
+      await settleReactions();
+      expect(dispatchInboundMessageMock).toHaveBeenCalledOnce();
+      expect(sendReactionSignalMock).not.toHaveBeenCalled();
+    });
+
+    it("keeps the status reaction on a joined message, even if a tool starts later", async () => {
+      let startTool: (() => unknown) | undefined;
+      deferNext("steer", {}, async (params) => {
+        startTool = () => params.replyOptions?.onToolStart?.({ name: "exec" });
+        await settleReactions();
+      });
+      const handler = createTestHandler({
+        cfg: createStatusReactionConfig({
+          messages: {
+            ackReactionScope: "group-mentions",
+            groupChat: { mentionPatterns: ["@bot"] },
+          },
+        }),
+      });
+      await receiveGroupMessage(handler, "@bot also this");
+      await settleReactions();
+      await startTool?.();
+      await settleReactions();
+      const emojis = sentReactionEmojis();
+      expect(emojis[0]).toBe("👀");
+      expect(emojis.at(-1)).toBe("👀");
+      expect(emojis).not.toContain("❌");
+      expect(emojis).not.toContain("👍");
+    });
+
+    it("finishes the turn when the 👍 cannot be sent", async () => {
+      deferNext("steer");
+      sendReactionSignalMock.mockRejectedValueOnce(new Error("reaction rejected"));
+      await receiveDirectMessage(createTestHandler({ cfg: createDirectConfig() }));
+      await settleReactions();
+      expect(sendReactionSignalMock).toHaveBeenCalledOnce();
+      expect(logVerboseMock).toHaveBeenCalledWith(
+        expect.stringContaining("joined reaction failed"),
+      );
+    });
+  });
+
   it("keeps pending group history structured while current text stays command-clean", async () => {
     const groupHistories = new Map([
       [

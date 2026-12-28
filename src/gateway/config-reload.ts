@@ -31,6 +31,7 @@ import {
   type PluginRuntimeApplication,
 } from "../plugins/lifecycle.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
+import type { PluginInstanceHandle } from "../plugins/plugin-instance-scope.js";
 import {
   runAfterPluginLifecycleCommit,
   runOutsidePluginLifecycleLease,
@@ -248,6 +249,7 @@ export function startGatewayConfigReloader(
     withPluginCache(createPluginCache(), loadInstalledPluginIndexInstallRecords);
   let currentPluginInstallRecords: PluginInstallRecords = {};
   let pluginDrainRetry: AbortController | undefined;
+  let drainedPluginInstances: GatewayReloadPlan["drainedPluginInstances"];
   let deferredPluginApplication:
     | {
         snapshot: ConfigFileSnapshot;
@@ -259,10 +261,12 @@ export function startGatewayConfigReloader(
   const clearDeferredPluginApplication = () => {
     pluginDrainRetry?.abort();
     pluginDrainRetry = undefined;
+    drainedPluginInstances = undefined;
     deferredPluginApplication = undefined;
   };
-  const retryAfterPluginDrain = () => {
+  const retryDeferredPlugins = (drained?: readonly PluginInstanceHandle[]) => {
     pluginDrainRetry = undefined;
+    drainedPluginInstances = drained && new Set(drained);
     deferredPluginApplication = undefined;
     acceptedSourceSnapshot = undefined;
     schedule();
@@ -648,6 +652,9 @@ export function startGatewayConfigReloader(
       return acceptSourceOnly(`config reload skipped by writer intent (${followUp.reason})`);
     }
     const plan = await buildPlan(pluginLifecycle);
+    if (!pluginLifecycle) {
+      plan.drainedPluginInstances = drainedPluginInstances;
+    }
     await checkpoint();
     if (nextSettings.mode === "off" && !pluginLifecycle) {
       return acceptSourceOnly("config reload disabled (gateway.reload.mode=off)");
@@ -997,7 +1004,8 @@ export function startGatewayConfigReloader(
           candidate: attemptedCandidate,
           retry: pluginDrainRetry,
           signal: lifecycle.signal,
-          onIdle: retryAfterPluginDrain,
+          onIdle: retryDeferredPlugins,
+          automatic: true,
           log: opts.log,
         });
       }
@@ -1219,13 +1227,13 @@ export function startGatewayConfigReloader(
             candidate,
             retry: pluginDrainRetry,
             signal: lifecycle.signal,
-            onIdle: retryAfterPluginDrain,
+            onIdle: retryDeferredPlugins,
             log: opts.log,
           });
         } else {
           settleCandidateApplications(candidate, "failed");
           if (earlierPending && !committed && !pluginDrainRetry && !reloadOff) {
-            retryAfterPluginDrain();
+            retryDeferredPlugins();
           }
         }
         if (error instanceof PluginRuntimeApplicationError) {

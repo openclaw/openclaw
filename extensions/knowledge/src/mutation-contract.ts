@@ -397,7 +397,7 @@ export const CorrectToolInput = Type.Object(
       {
         additionalProperties: true,
         description:
-          'With a source ID use {kind:"claim",body,evidence:[{source,start_line,end_line}]}. Otherwise use full citations. Include due_at for deadlines. Use {kind:"claim",userExcerpt} for the current user’s exact words. Add body to store a clean fact while retaining that quotation; repeating the same body and quotation reuses a compatible current fact. Use {kind:"claim",occurred_at} for event dates alone. Relationships use create fields without fences.',
+          'Quote the current user: {kind:"claim",userExcerpt}, including deadlines in fact text. Add body to store a clean fact while retaining that quotation; repeating the same body and quotation reuses a compatible current fact. Structured claim: {kind:"claim",body,evidence:[{source,start_line,end_line}]} or full citations; due_at only for commitments. Event date only: {kind:"claim",occurred_at}. Relationships use create fields without fences.',
       },
     ),
   },

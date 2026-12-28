@@ -15,7 +15,7 @@ import {
   shouldCreateEnvironmentOnlyQQBotConfig,
 } from "./legacy-config-migrations.qqbot-account.js";
 
-const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
+export const APPROVALS_DISABLED_SENTINEL = "openclaw:approval-disabled";
 
 type QQBotConfigMigrationParams = ReturnType<typeof listQQBotConfigEntries>[number] & {
   changes: string[];
@@ -53,7 +53,7 @@ function normalizeIds(value: unknown): string[] {
   );
 }
 
-function normalizeLegacyAllowFrom(value: unknown): string[] {
+export function normalizeLegacyAllowFrom(value: unknown): string[] {
   return uniqueStrings(
     normalizeIds(value).map((id) => {
       const unprefixed = id.replace(/^qqbot:/i, "");
@@ -70,7 +70,9 @@ function isUnusableAllowFrom(value: unknown): boolean {
   return value != null && !isEmptyList && normalizeIds(value).length === 0;
 }
 
-function resolveLegacyQQBotCommandsAllowFrom(raw: Record<string, unknown>): string[] | undefined {
+export function resolveLegacyQQBotCommandsAllowFrom(
+  raw: Record<string, unknown>,
+): string[] | undefined {
   const commands = getRecord(raw.commands);
   const allowFrom = getRecord(commands?.allowFrom);
   if (!allowFrom) {
