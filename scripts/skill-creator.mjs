@@ -142,6 +142,17 @@ async function validate(directory) {
   }
 }
 
+async function lstatIfPresent(file) {
+  try {
+    return await lstat(file);
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+}
+
 async function outputTarget(file) {
   // Resolve a dangling output symlink too. Repacking replaces its destination,
   // preserving an operator's link. realpath reports cycles and other failures.
@@ -152,12 +163,7 @@ async function outputTarget(file) {
       throw error;
     }
   }
-  const info = await lstat(file).catch((error) => {
-    if (error.code === "ENOENT") {
-      return null;
-    }
-    throw error;
-  });
+  const info = await lstatIfPresent(file);
   if (info?.isSymbolicLink()) {
     return outputTarget(path.resolve(path.dirname(file), await readlink(file)));
   }
@@ -264,12 +270,7 @@ async function packageSkill(directory, destination) {
   try {
     const archive = path.join(staging, path.basename(file));
     await writeArchive(root, staging, target, archive);
-    const previous = await lstat(target).catch((error) => {
-      if (error.code === "ENOENT") {
-        return null;
-      }
-      throw error;
-    });
+    const previous = await lstatIfPresent(target);
     if (previous) {
       await chmod(archive, previous.mode & 0o7777);
     }

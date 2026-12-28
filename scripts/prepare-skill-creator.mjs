@@ -66,11 +66,11 @@ async function prepare() {
     throw new Error("Usage: prepare-skill-creator.mjs [--check]");
   }
   const next = await standaloneCli();
-  const current = await readFile(output, "utf8").catch((error) => {
-    if (error.code !== "ENOENT") {
-      throw error;
+  const current = await readFile(output, "utf8").catch((/** @type {unknown} */ error) => {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return null;
     }
-    return null;
+    throw error;
   });
   if (current === next) {
     return;
