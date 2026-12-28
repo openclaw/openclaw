@@ -961,12 +961,16 @@ public final class OpenClawChatViewModel {
     }
 
     @discardableResult
-    public func startNewChatDraft(agentID: String? = nil, focusComposer: Bool = false) -> Bool {
+    public func startNewChatDraft(
+        agentID: String? = nil,
+        fallbackAgentID: String? = nil,
+        focusComposer: Bool = false) -> Bool
+    {
         let composer = agentID != nil && self.canCarryNewChatDraft ? self.newChatComposer : nil
         guard !self.isCreatingSession,
               composer != nil || self.canCreateSessionForImmediateSwitch() else { return false }
         let agentID = ChatPayloadDecoding.trimmedNonEmptyString(agentID)?.lowercased()
-            ?? self.selectedAgentID
+            ?? fallbackAgentID ?? self.selectedAgentID
         let key = self.generatedNewSessionKey(agentID: agentID)
         if composer?.excerpt != nil { self.clearReplyTarget() }
         let draft = NewChatDraft(key: key, agentID: agentID, requestsComposerFocus: focusComposer)

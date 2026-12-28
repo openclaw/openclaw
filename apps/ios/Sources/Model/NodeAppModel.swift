@@ -3982,9 +3982,7 @@ extension NodeAppModel {
         else { return false }
         let target = agentID ?? (self.operatorConnected ? self.activeAgentID : nil)
         if self.operatorConnected, !self.displayAgents.contains(where: { $0.id == target }) { return false }
-        let restart = agentID == nil && chat.isNewChatDraft &&
-            OpenClawChatSessionKey.agentID(from: chat.sessionKey) == target
-        guard chat.startNewChatDraft(agentID: restart ? nil : target, focusComposer: focusComposer)
+        guard chat.startNewChatDraft(agentID: agentID, fallbackAgentID: target, focusComposer: focusComposer)
         else { return false }
         if let agentID { self.setSelectedAgentId(agentID, preservingFocusedChatSession: true) }
         return true

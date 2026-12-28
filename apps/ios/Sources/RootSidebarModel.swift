@@ -769,7 +769,9 @@ final class RootSidebarModel {
             _ = try? await appModel.operatorSession.request(request, ifCurrentRoute: route)
         }
         self.sessionObserverSync = task
-        if opening { await appModel.refreshSidebarAgentRoster() }
+        if opening {
+            await Task { @MainActor in await appModel.refreshSidebarAgentRoster() }.value
+        }
         await task.value
     }
 

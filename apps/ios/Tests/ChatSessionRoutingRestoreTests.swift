@@ -256,7 +256,10 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.selectedAgentId == "charlie")
     }
 
-    @Test @MainActor func `session only operator can retry a failed roster and ignores late responses`() async throws {
+    @Test(arguments: [false, true])
+    @MainActor func `session only roster retry respects the route rather than drawer visibility`(
+        dismissDrawer: Bool) async throws
+    {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let gate = RoutingRestoreGate()
@@ -309,9 +312,21 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.mainSessionKey == "agent:bravo:main")
         #expect(app.chatSessionRoutingContract == "per-sender|main|alpha")
         #expect(app.canStartNewChat)
-        let refresh = Task { await app.refreshSidebarAgentRoster() }
+        let sidebar = RootSidebarModel()
+        let refresh = Task { await sidebar.setSessionObserverVisibility(appModel: app, visible: true) }
         await gate.waitUntilRead()
         #expect(!app.canStartNewChat)
+        if dismissDrawer {
+            refresh.cancel()
+            gate.release()
+            await refresh.value
+            await sidebar.setSessionObserverVisibility(appModel: app, visible: false)
+            #expect(!app.showsGatewayAgentRosterRetry)
+            #expect(app.canStartNewChat)
+            #expect(app.mainSessionKey == "agent:bravo:main")
+            await app.operatorSession.disconnect()
+            return
+        }
         app.apply(.dropped, to: .operator, route: nil)
         #expect(app.canStartNewChat)
         app.apply(.connected(GatewaySessionInfo()), to: .operator, route: nil)
@@ -322,7 +337,8 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
-    @Test @MainActor func `a restricted draft keeps its quote until an allowed picker choice is saved`() throws {
+    @Test(arguments: [false, true])
+    @MainActor func `only an explicit picker choice transfers a restricted draft`(usePicker: Bool) throws {
         let app = NodeAppModel()
         app.enterScreenshotFixtureMode()
         let gatewayID = "draft-" + UUID().uuidString
@@ -356,6 +372,15 @@ struct ChatSessionRoutingRestoreTests {
         app.gatewayAgents = [charlie]
         #expect(!app.allowsChatSubmission(in: draft))
         #expect(!app.startNewChatDraft(in: draft, selecting: "bravo"))
+        if !usePicker {
+            let original = draft.sessionKey
+            try #require(app.startNewChatDraft(in: draft))
+            #expect(draft.sessionKey != original)
+            #expect(OpenClawChatSessionKey.agentID(from: draft.sessionKey) == "charlie")
+            #expect(draft.input.isEmpty)
+            #expect(draft.replyTarget == nil)
+            return
+        }
         try #require(app.startNewChatDraft(in: draft, selecting: "charlie"))
         owner.sync(appModel: app)
         let chosen = try #require(owner.viewModel)
