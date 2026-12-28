@@ -15,12 +15,16 @@ internal fun unwrapToolCallForDisplay(
   name: String,
   args: JsonObject?,
 ): ToolDisplayCall {
-  val normalizedName = name.trim().lowercase()
-  val dispatcherName = normalizedName.removePrefix("mcp__openclaw__").removePrefix("mcp_openclaw_")
+  val dispatcherName =
+    name
+      .trim()
+      .lowercase()
+      .removePrefix("mcp__openclaw__")
+      .removePrefix("mcp_openclaw_")
   val id = (args?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
   if (dispatcherName !in dispatcherNames || id.isNullOrEmpty()) return ToolDisplayCall(name, args)
   return ToolDisplayCall(
-    name = if (normalizedName in dispatcherNames) catalogToolId.matchEntire(id)?.groupValues?.get(1) ?: id else name,
+    name = catalogToolId.matchEntire(id)?.groupValues?.get(1) ?: id,
     args = args["args"] as? JsonObject ?: JsonObject(emptyMap()),
   )
 }

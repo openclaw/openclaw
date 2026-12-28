@@ -33,17 +33,19 @@ class ChatUnifiedToolActivityTest {
 
   @Test fun dispatcherLiveRowsUnwrapWithoutRewritingPendingCallsOrKeys() {
     val args = Json.parseToJsonElement("""{"id":"web_search","args":{"query":"OpenClaw release notes October 2026"}}""").jsonObject
-    val call = first.copy(name = "tool_call", args = args)
-    val group = timeline(listOf(user), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
-    val tool = group.tools.single().activity
-    assertEquals("web_search", tool.name)
-    assertEquals("Web Search", completedToolDisplayName(tool.name))
-    assertEquals(args["args"], tool.arguments)
-    assertEquals(call.toolCallId, tool.toolCallId)
-    assertEquals(listOf("run:read"), group.tools.map { it.key })
-    assertEquals(call, group.liveTools.values.single())
-    assertEquals("tool_call", call.name)
-    assertEquals(args, call.args)
+    for (dispatcher in listOf("tool_call", "mcp__openclaw__dispatch_action", "mcp_openclaw_tool_call")) {
+      val call = first.copy(name = dispatcher, args = args)
+      val group = timeline(listOf(user), listOf(call)).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      val tool = group.tools.single().activity
+      assertEquals("web_search", tool.name)
+      assertEquals("Web Search", completedToolDisplayName(tool.name))
+      assertEquals(args["args"], tool.arguments)
+      assertEquals(call.toolCallId, tool.toolCallId)
+      assertEquals(listOf("run:read"), group.tools.map { it.key })
+      assertEquals(call, group.liveTools.values.single())
+      assertEquals(dispatcher, call.name)
+      assertEquals(args, call.args)
+    }
   }
 
   @Test fun liveDispatcherArgumentsFillMissingHistoryArguments() {

@@ -91,9 +91,9 @@ class ToolActivityIconsTest {
     val wrapped = Json.parseToJsonElement("""{"id":"progress_card","args":$inner}""").jsonObject
     for (name in listOf("mcp__openclaw__dispatch_action", "mcp_openclaw_tool_call")) {
       val call = unwrapToolCallForDisplay(name, wrapped)
-      assertEquals(name, call.name)
+      assertEquals("progress_card", call.name)
       assertEquals(inner, call.args)
-      assertEquals(CompletedToolKind.Other, completedToolKind(call.name))
+      assertEquals(CompletedToolKind.Progress, completedToolKind(call.name))
     }
     for (name in listOf("mcp__openclaw__progress_card", "mcp_openclaw_progress_card", "update_plan")) {
       val call = unwrapToolCallForDisplay(name, wrapped)

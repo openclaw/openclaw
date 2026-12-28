@@ -3047,14 +3047,15 @@ private fun ToolActivityItem(
   parentStableKey: String,
 ) {
   val kind = completedToolKind(tool.name)
-  if (kind == CompletedToolKind.Progress) {
+  val resultPresentation = completedToolResultPresentation(tool)
+  val routineProgress = tool.activity?.let { it.status == "completed" || it.status == "running" || (it.status == null && it.unpairedCall) } ?: !tool.hasFailedOutcome
+  if (kind == CompletedToolKind.Progress && (routineProgress || !resultPresentation.expandable)) {
     ProgressToolReceipt(tool)
     return
   }
   val context = LocalContext.current
   val toolDisplayConfig = remember(context) { (context.applicationContext as NodeApp).toolDisplayConfig }
   var expanded by rememberSaveable(parentStableKey, saveableKey) { mutableStateOf(false) }
-  val resultPresentation = completedToolResultPresentation(tool)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
   val preview =

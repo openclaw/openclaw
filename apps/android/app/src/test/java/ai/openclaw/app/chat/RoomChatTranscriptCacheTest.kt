@@ -183,7 +183,7 @@ class RoomChatTranscriptCacheTest {
       val controller =
         createChatController(transcriptCache = store, cacheScope = { ChatCacheScope("gateway-a", 1) }) { method, _ ->
           when (method) {
-            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"tool_call","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}}]}"""
+            "chat.history" -> """{"sessionId":"session-1","sessionInfo":{"key":"main"},"messages":[{"role":"assistant","content":"older","usage":{"output":123}},{"role":"assistant","provider":"openai","model":"gpt-5.2","content":[{"type":"toolCall","id":"read-1","name":"mcp__openclaw__dispatch_action","arguments":{"id":"web_search","args":{"query":"Android build notes"}}}],"__openclaw":{"id":"entry-2"}}]}"""
             "sessions.list" -> error("list unavailable")
             else -> emptyChatGatewayResponse(method)
           }
