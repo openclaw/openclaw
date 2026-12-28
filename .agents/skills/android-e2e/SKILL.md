@@ -30,22 +30,22 @@ Values used below. Shell variables do not persist between separate commands, so 
      { "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -read-only -no-snapshot -no-window -no-audio -no-boot-anim >"${TMPDIR:-/tmp}/android-e2e-emu-$port.log" 2>&1 </dev/null & emulator_pid=$!; } &&
      for try in $(seq 60); do
        kill -0 "$emulator_pid" || break
-       [ "$("$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && booted=1 && break
+       [ "$(perl -e 'alarm shift; exec @ARGV' 5 "$adb" -s "$serial" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && booted=1 && break
        sleep 2
      done &&
-     [ -n "$booted" ] && [ "$("$adb" -s "$serial" emu avd name | head -n 1 | tr -d '\r')" = "$avd" ] && kill -0 "$emulator_pid" && echo owned ||
-     { [ -n "$emulator_pid" ] && kill "$emulator_pid"; }
+     [ -n "$booted" ] && [ "$(perl -e 'alarm shift; exec @ARGV' 5 "$adb" -s "$serial" emu avd name | head -n 1 | tr -d '\r')" = "$avd" ] && kill -0 "$emulator_pid" && echo owned ||
+     { echo "boot failed" >&2; [ -n "$emulator_pid" ] && kill "$emulator_pid"; false; }
    ```
 
-   The wait gives up after about two minutes (60 tries, 2 s apart), or as soon as the emulator process exits; if the chain does not print `owned`, it stops the emulator this attempt started. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the chain prints `owned`.
+   The wait makes 60 tries, 2 s apart, and cuts off each `adb` probe after 5 s, so it ends within about seven minutes and normally well under one; it also stops as soon as the emulator process exits. A failed boot prints `boot failed`, stops the emulator this attempt started, and exits non-zero. The emulator's own log is in `${TMPDIR:-/tmp}/android-e2e-emu-$port.log`. If the checks block the launch, set `port` to the next even number (5582, 5584, …) and repeat. Nothing else may run against `$serial` until the chain prints `owned`.
 
    Turn off animations for stable screenshots: `"$adb" -s "$serial" shell settings put global window_animation_scale 0`, then the same for `transition_animation_scale` and `animator_duration_scale`.
 
-2. Build (phone Play debug, Wear and shared), select the phone APK, install it, clear the app's data, then launch once:
+2. Build the phone Play debug app in proof mode, which fails instead of skipping, then select the phone APK, install it, clear the app's data, and launch once:
 
    ```sh
    apk=
-   [ -n "$serial" ] && pnpm android:assemble &&
+   [ -n "$serial" ] && node --import ./scripts/tsx.mjs scripts/run-android-gradle.mts --proof :app:assemblePlayDebug &&
      set -- apps/android/app/build/outputs/apk/play/debug/openclaw-*-play-debug.apk && [ "$#" -eq 1 ] && [ -f "$1" ] && apk="$1" &&
      "$adb" -s "$serial" install -r "$apk" &&
      [ "$("$adb" -s "$serial" shell pm clear "$pkg" | tr -d '\r')" = Success ] &&
