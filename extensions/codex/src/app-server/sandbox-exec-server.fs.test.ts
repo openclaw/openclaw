@@ -293,6 +293,29 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
     socket.close();
   });
+  it.each(["unrestricted", "restricted"])(
+    "preserves the recreation remedy for %s listings",
+    async (mode) => {
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => "/workspace/reports",
+        runShellCommand: async () => {
+          throw Object.assign(new Error("private.example /secret/guest"), {
+            code: "SANDBOX_RUNTIME_REMOVING",
+          });
+        },
+      });
+      const options =
+        mode === "restricted"
+          ? { sandbox: makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" }) }
+          : {};
+      await expect(fileRpc(socket, "readDirectory", "reports", options)).rejects.toMatchObject({
+        code: -32603,
+        message:
+          "Sandbox runtime was removed or is being removed. Retry after sandbox recreation completes.",
+      });
+      socket.close();
+    },
+  );
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {

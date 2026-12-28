@@ -162,6 +162,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       );
     }
     switch ("sshFailure" in error ? error.sshFailure : error.code) {
+      case "SANDBOX_RUNTIME_REMOVING":
+        return new Error(
+          "Sandbox runtime was removed or is being removed. Retry after sandbox recreation completes.",
+          { cause: error },
+        );
       case "GATEWAY_STATE_OWNER_REQUIRED":
         return new Error(
           "Retry through the owning Gateway or ask the operator to resolve Gateway state ownership first.",
