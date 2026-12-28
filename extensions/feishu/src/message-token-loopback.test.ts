@@ -1,8 +1,9 @@
 import { text as readBody } from "node:stream/consumers";
+import { inspect } from "node:util";
 import { withUserAccessToken } from "@larksuiteoapi/node-sdk";
 import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import { withServer } from "openclaw/plugin-sdk/test-env";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { ClawdbotConfig } from "../runtime-api.js";
 import { createFeishuClient } from "./client.js";
 import { withFeishuSendContext } from "./send-context.js";
@@ -22,7 +23,7 @@ async function withMessages(
     ) => ReturnType<typeof sendMessageFeishu>;
     client: ReturnType<typeof createFeishuClient>;
   }) => Promise<void>,
-  onExchange?: (count: number) => string | void | Promise<string>,
+  onExchange?: (count: number) => string | void | Promise<string> | { status: number },
 ) {
   const messages: Message[] = [];
   const exchanges: string[] = [];
@@ -38,7 +39,12 @@ async function withMessages(
           const label = data.app_secret === "secondary-fixture" ? "secondary" : "primary";
           exchanges.push(label);
           const token = (await onExchange?.(exchanges.length)) ?? `${label}-${exchanges.length}`;
-          payload = { code: 0, tenant_access_token: token, expire: 7200 };
+          if (typeof token === "object") {
+            status = token.status;
+            payload = { code: 1, msg: "refresh failed" };
+          } else {
+            payload = { code: 0, tenant_access_token: token, expire: 7200 };
+          }
         } else if (
           path === "/open-apis/im/v1/messages" ||
           path === "/open-apis/im/v1/messages/om_parent/reply"
@@ -253,6 +259,26 @@ it("does not replace a caller-supplied credential even when identical to the cac
       expect(messages.map(({ bearer }) => bearer)).toEqual(Array(3).fill("Bearer primary-1"));
     },
   );
+});
+
+it("keeps request data out of SDK logs when the refresh endpoint fails", async () => {
+  const logged = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await withMessages(
+      () => ({ code: 99991663 }),
+      async ({ send, messages, exchanges }) => {
+        await expect(send()).rejects.toThrow(/400/);
+        expect(exchanges).toHaveLength(2);
+        expect(messages).toHaveLength(1);
+        expect(
+          logged.mock.calls.some((args) => inspect(args, { depth: 8 }).includes("primary-fixture")),
+        ).toBe(false);
+      },
+      (count) => (count === 2 ? { status: 400 } : undefined),
+    );
+  } finally {
+    logged.mockRestore();
+  }
 });
 
 it("does not dispatch the replay after cancellation during tenant refresh", async () => {

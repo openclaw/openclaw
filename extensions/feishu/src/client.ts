@@ -23,6 +23,15 @@ const pluginVersion = readPluginPackageVersion({ require });
 const FEISHU_USER_AGENT = `openclaw-feishu-builtin/${pluginVersion}/${process.platform}`;
 const FEISHU_SDK_ORIGIN = "https://open.feishu.cn";
 
+const ignoreSdkLog = () => undefined;
+const silentHttpLogger = {
+  error: ignoreSdkLog,
+  warn: ignoreSdkLog,
+  info: ignoreSdkLog,
+  debug: ignoreSdkLog,
+  trace: ignoreSdkLog,
+};
+
 const FEISHU_WS_CONFIG = {
   pingTimeout: 3,
 } as const;
@@ -416,6 +425,7 @@ export function createFeishuClient(creds: FeishuClientCredentials): Lark.Client 
 
   const tokenCache = sameCredentials ? cached.tokens : createSdkTokenCache(appId);
   const client = new Lark.Client({
+    logger: silentHttpLogger,
     cache: tokenCache.cache,
     appId,
     appSecret,
