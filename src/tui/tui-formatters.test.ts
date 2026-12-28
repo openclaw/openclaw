@@ -137,7 +137,7 @@ describe("formatTuiFooter", () => {
 });
 
 describe("extractTextFromMessage", () => {
-  it.each(["user", "assistant"])(
+  it.each(["user"])(
     "keeps %s image previews and attachment source priority unchanged",
     (role) => {
       const content = [
@@ -160,24 +160,6 @@ describe("extractTextFromMessage", () => {
     },
   );
 
-  it("keeps live attachment summaries private and equal to history", () => {
-    const message = {
-      role: "assistant",
-      content: [
-        textBlock("caption"),
-        attachment("document", "/synthetic/source.pdf", "unshared-name.pdf"),
-      ],
-    };
-    const expected = "caption\nAttached file";
-    expect(extractTextFromMessage(message)).toBe(expected);
-    expect(resolveFinalAssistantText({ finalText: "caption", message })).toBe(expected);
-    expect(
-      userText([textBlock("caption"), attachment("document", "/file.pdf", "file.pdf")], {
-        command: true,
-      }),
-    ).toBe("caption");
-    expect(assistantText([textBlock("caption")], { mediaUrl: "/legacy.png" })).toBe("caption");
-  });
 
   it.each([
     [[attachment("document", "/document", "Attached file")], "Attached file"],

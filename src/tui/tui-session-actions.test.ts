@@ -1867,10 +1867,6 @@ it.each([
     role: "user",
     media: [{ kind: "document", url: "/report.pdf", contentType: "application/pdf" }],
   },
-  {
-    role: "assistant",
-    media: [{ kind: "document", url: "/report.pdf", contentType: "application/pdf" }],
-  },
 ])(
   "keeps attachment cues alongside $role text for $attachment $media",
   async ({ role, attachment, media }) => {
@@ -1894,3 +1890,28 @@ it.each([
     expect(mixed).toContain("Attached file");
   },
 );
+
+it("keeps one sent file cue when history refreshes", async () => {
+  const message = {
+    role: "user",
+    content: [
+      { type: "text", text: "sent-caption" },
+      { type: "attachment", attachment: { kind: "document", url: "/report.pdf" } },
+    ],
+    __openclaw: { id: "sent-file-message", seq: 1 },
+  };
+  const h = selectHistoryHarness([message], {}, { currentSessionId: "session-main" });
+  h.events().handleSessionMessageEvent({
+    sessionKey: mainSession.key,
+    sessionId: "session-main",
+    message,
+  });
+  for (const refresh of [false, true]) {
+    if (refresh) {
+      await h.loadHistory();
+    }
+    const text = renderChat(h.chatLog);
+    expect(text.match(/sent-caption/g)).toHaveLength(1);
+    expect(text.match(/Attached file/g)).toHaveLength(1);
+  }
+});

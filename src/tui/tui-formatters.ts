@@ -219,10 +219,10 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
   const record = asMessageRecord(message);
   const content = record?.content;
   const failures: ReplyMediaFailure[] = [];
-  const contentAttachments: string[] = [];
+  const contentAttachments: string[] | undefined = contentText ? undefined : [];
   for (const block of Array.isArray(content) ? content : []) {
     const entry = asMessageRecord(block);
-    if (entry) {
+    if (contentAttachments && entry) {
       const kind = resolveTuiAttachmentBlockKind(entry);
       if (kind) {
         contentAttachments.push(`Attached ${kind}`);
@@ -242,13 +242,13 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
       failures.push({ code, kind, label: `${kind === "document" ? "file" : kind} attachment` });
     }
   }
-  let text = contentAttachments.join("\n");
+  let text = contentText || contentAttachments?.join("\n") || "";
   if (!text && record) {
     const persistedAttachments = (readPersistedMediaFacts(record) ?? [])
       .filter((fact) => fact.path || fact.url || fact.contentType || fact.kind)
       .map((fact) => `Attached ${resolvePersistedTuiAttachmentKind(fact)}`);
     text = persistedAttachments.join("\n");
-    if (!text && !contentText) {
+    if (!text) {
       const legacyMedia = [
         ...(typeof record.mediaUrl === "string" && record.mediaUrl.trim() ? [record.mediaUrl] : []),
         ...(Array.isArray(record.mediaUrls)
@@ -258,10 +258,7 @@ function formatTuiAssistantContent(message: unknown, contentText: string): strin
       text = legacyMedia.map(() => "Attached media").join("\n");
     }
   }
-  const parts = text.split("\n").filter((part) => !contentText || part !== "Attached image");
-  return (
-    appendReplyMediaFailures([contentText, ...parts].filter(Boolean).join("\n"), failures) ?? ""
-  );
+  return appendReplyMediaFailures(text, failures) ?? "";
 }
 
 function formatAssistantErrorFromRecord(record: Record<string, unknown>): string {
