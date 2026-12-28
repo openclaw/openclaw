@@ -36,9 +36,15 @@ import {
 installLauncherTest();
 afterEach(() => vi.restoreAllMocks());
 
-it.each([false, true])(
-  "binds and settles the worker executor initial turn at cap one (lost acknowledgement=%s)",
-  async (lost) => {
+it.each([
+  { refusal: "forbidden", lost: false },
+  { refusal: "forbidden", lost: true },
+  { refusal: "superseded", lost: false },
+  { refusal: "superseded", lost: true },
+  { refusal: "unavailable", lost: false },
+] as const)(
+  "binds and settles the worker executor initial turn at cap one ($refusal, lost acknowledgement=$lost)",
+  async ({ refusal, lost }) => {
     const cfg = {
       session: { store: sessionTarget.storePath },
       agents: {
@@ -123,10 +129,26 @@ it.each([false, true])(
           );
           return { key: params.key, sessionId, entry };
         });
+      const { PreparedModelRuntimePublicationSupersededError } =
+        await import("../../agents/prepared-model-runtime.errors.js");
+      const { createInternalAgentTurnFacade } = await import("../agent-turn/internal-facade.js");
+      const { createSyntheticPluginRuntimeClient } =
+        await import("../server-plugin-runtime-client.js");
+      const { createGatewayRequestContext } = await import("../server-request-context.js");
+      const { makeContextParams } = await import("../server-request-context.test-support.js");
+      const { resolveAgentRunAdmissionError } =
+        await import("../agent-turn/agent-run-admission-revalidation.js");
+      const context = createGatewayRequestContext(makeContextParams());
+      const loadRuntime = vi.fn(async () => {
+        throw new PreparedModelRuntimePublicationSupersededError();
+      });
+      context.loadReplyDispatchRuntime = loadRuntime;
+      const started = vi.fn();
+      const refusals: unknown[] = [];
       const observations: unknown[] = [];
       const send = vi
         .spyOn(gateway, "callAgentToolGatewayRequest")
-        .mockImplementation(async ({ method, params }) => {
+        .mockImplementation(async ({ method, params, agentRunTracking }) => {
           if (method !== "agent" || !isRecord(params) || typeof params.sessionKey !== "string") {
             throw new Error("unexpected worker dispatch");
           }
@@ -146,9 +168,34 @@ it.each([false, true])(
             throw new Error("acknowledgement lost");
           }
           if (observations.length <= 2) {
+            if (refusal === "superseded") {
+              assert(
+                typeof params.message === "string" && typeof params.idempotencyKey === "string",
+              );
+              const facade = createInternalAgentTurnFacade({
+                client: createSyntheticPluginRuntimeClient({ agentRunTracking }),
+                getContext: () => context,
+              });
+              const response = await facade.dispatchRaw(
+                { ...params, message: params.message, idempotencyKey: params.idempotencyKey },
+                { onExecutionStarted: started },
+              );
+              refusals.push({
+                ok: response.ok,
+                code: response.error?.code,
+                reason: response.error?.message,
+              });
+              return unwrapGatewayMethodDispatchResponse("agent", response);
+            }
             unwrapGatewayMethodDispatchResponse("agent", {
               ok: false,
-              error: { code: "FORBIDDEN", message: "initial turn refused" },
+              error:
+                refusal === "unavailable"
+                  ? resolveAgentRunAdmissionError(
+                      "UNAVAILABLE",
+                      new PreparedModelRuntimePublicationSupersededError(),
+                    )
+                  : { code: "FORBIDDEN", message: "initial turn refused" },
             });
           }
           return { status: "accepted", runId: params.idempotencyKey };
@@ -178,10 +225,18 @@ it.each([false, true])(
       assert(spawn);
       const invoke = (id: string) => spawn.execute(id, { task: "check" });
       const first = await invoke("first");
-      expect(first.details).toMatchObject({
-        status: "error",
-        error: expect.stringContaining("outcome is unknown"),
-      });
+      expect(first.details).toMatchObject({ status: "error" });
+      if (refusal === "superseded") {
+        expect(refusals).toEqual(
+          Array.from({ length: lost ? 1 : 2 }, () => ({
+            ok: false,
+            code: "UNAVAILABLE",
+            reason: "Model runtime changed before this turn started. Retry the request.",
+          })),
+        );
+        expect(loadRuntime).toHaveBeenCalledTimes(lost ? 1 : 2);
+        expect(started).not.toHaveBeenCalled();
+      }
       expect(holds).toEqual([[expect.any(String)]]);
       const origin = {
         taskId: runId,
@@ -196,19 +251,34 @@ it.each([false, true])(
         requests: holds[0],
       });
       expect(observations[1]).toEqual(observations[0]);
-      expect(requests()).toEqual(lost ? holds[0] : []);
+      const charged = lost || refusal === "unavailable";
+      const remaining = requests();
       expect(register).not.toHaveBeenCalled();
-      if (!lost) {
-        const retry = await invoke("retry");
-        expect(retry.details).toMatchObject({ status: "accepted" });
+      const retry = await invoke("retry");
+      const capped = {
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+      };
+      expect(retry.details).toMatchObject(charged ? capped : { status: "accepted" });
+      expect(remaining).toEqual(charged ? holds[0] : []);
+      if (!charged) {
+        expect((await invoke("extra")).details).toMatchObject(capped);
         expect(holds[1]).toEqual([expect.any(String)]);
         expect(holds[1]).not.toEqual(holds[0]);
         expect(observations[2]).toMatchObject({ origin, requests: holds[1] });
         expect(register).toHaveBeenCalledOnce();
         expect(requests()).toEqual(holds[1]);
       }
-      expect(create).toHaveBeenCalledTimes(lost ? 1 : 2);
-      expect(send).toHaveBeenCalledTimes(lost ? 2 : 3);
+      expect(first.details).toMatchObject(
+        refusal === "superseded" && !lost
+          ? {
+              initialTaskStatus: "not-sent",
+              error: expect.stringContaining("Model runtime changed"),
+            }
+          : { error: expect.stringContaining("outcome is unknown") },
+      );
+      expect(create).toHaveBeenCalledTimes(charged ? 1 : 2);
+      expect(send).toHaveBeenCalledTimes(charged ? 2 : 3);
     } finally {
       admission.close();
       await placements.closeWorkerTurnToolState(claim);

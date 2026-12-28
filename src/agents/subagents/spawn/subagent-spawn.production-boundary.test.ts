@@ -295,6 +295,140 @@ describe("recursive spawn production boundary", () => {
     }
   });
 
+  it("funds a fresh peer input before an exec resume after unrelated launch history pruning", async () => {
+    const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
+    const { prepareLaunchTurn, bindLaunchTurn, reserveTaskLaunch } =
+      await import("./subagent-launch-budget.js");
+    const { createSessionRowProjection } =
+      await import("../../../gateway/session-row-projection.js");
+    const { bindSessionRowProjection } =
+      await import("../../../gateway/session-row-projection-access.js");
+    await boundSpawnFixture.configure((cfg) => ({
+      ...cfg,
+      tools: { ...cfg.tools, sessions: { visibility: "agent" } },
+      agents: {
+        ...cfg.agents,
+        defaults: { ...cfg.agents?.defaults, subagents: { maxLaunchesPerTask: 1 } },
+      },
+    }));
+    const bound = await createSpawnBoundaryParent({
+      stateDir: boundSpawnFixture.stateDir(),
+      parentSessionKey: "agent:main:dashboard:peer",
+      parentRunId,
+    });
+    const { runtime, context } = await createBoundGateway(bound);
+    const target = {
+      agentId: "main",
+      sessionKey: "agent:main:dashboard:receiver",
+      sessionId: "receiver",
+      storePath: bound.storePath,
+    };
+    const child = { ...target, sessionKey: "agent:main:subagent:kept", sessionId: "kept" };
+    const input = "peer-initial";
+    const held = holdModelRun(bound, "received");
+    const failures: unknown[] = [];
+    const receipts = () =>
+      readSession(bound, target.sessionKey)?.subagentTaskLaunches?.map((row) => [
+        row.taskId,
+        row.requests.length,
+      ]);
+    try {
+      await upsertSessionEntryCore(target, {
+        sessionId: target.sessionId,
+        updatedAt: Date.now(),
+        subagentLaunchHistoryPruned: true,
+        subagentTaskLaunches: [{ taskId: "earlier", updatedAt: Date.now(), requests: ["spent"] }],
+      });
+      await upsertSessionEntryCore(child, {
+        sessionId: child.sessionId,
+        updatedAt: Date.now(),
+        parentSessionKey: target.sessionKey,
+        parentSessionId: target.sessionId,
+        spawnedBy: target.sessionKey,
+        spawnDepth: 1,
+      });
+      const projection = await createSessionRowProjection({ cfg: bound.cfg, modelCatalog: [] });
+      onTestFinished(() => projection.dispose());
+      bindSessionRowProjection(context, () => projection);
+      const caller = createAdmittedGatewayToolCallerIdentity({
+        agentId: "main",
+        sessionKey: bound.parentSessionKey,
+        admittedRunContext: bound.admitted,
+      });
+      const send = () =>
+        withPluginRuntimeGatewayRequestScope(
+          {
+            context,
+            resolveGatewayContext: bound.resolveGatewayContext,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(caller, () =>
+              createSessionsSendTool({
+                config: bound.cfg,
+                agentId: "main",
+                agentSessionKey: bound.parentSessionKey,
+                agentSessionId: "parent-session",
+                requesterTurnRunId: parentRunId,
+                completionOwner: "caller",
+                idempotencyKey: input,
+                callGateway: callAgentToolGatewayRequest,
+              }).execute("send", {
+                sessionKey: target.sessionKey,
+                message: "work",
+                mode: "followup",
+                timeoutSeconds: 0,
+              }),
+            ),
+        );
+      const first = await send();
+      expect(first.details).not.toHaveProperty("error");
+      expect(first.details).toMatchObject({ status: "accepted", runId: input });
+      await waitForEmbeddedRun(bound, input, held.started);
+      const live = expectDefined(getRpcSource(input), "peer input");
+      expect(receipts()).toEqual([
+        ["earlier", 1],
+        [input, 0],
+      ]);
+      held.finish();
+      await live.input.settlement.promise;
+      const origin = expectDefined(
+        await prepareLaunchTurn({ ...target, runId: "exec-wake" }, input),
+        "exec resume",
+      );
+      await bindLaunchTurn(origin, { ...child, runId: "delegated" });
+      const launch = (requestId: string) =>
+        reserveTaskLaunch({
+          ...child,
+          turnId: "delegated",
+          entry: readSession(bound, child.sessionKey),
+          requestId,
+          limit: 1,
+        });
+      const leaf = await launch("one");
+      if ("error" in leaf) {
+        throw new Error(leaf.error);
+      }
+      expect(leaf.origin.taskId).toBe(input);
+      leaf.dispatch();
+      expect((await send()).details).toMatchObject({ status: "accepted", runId: input });
+      expect(await launch("two")).toEqual({
+        error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+      });
+      expect(receipts()).toEqual([
+        ["earlier", 1],
+        [input, 1],
+      ]);
+      expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      held.finish();
+      failures.push(...(await closeBoundGateway(bound, runtime, input)));
+      throwBoundFailures(failures);
+    }
+  });
+
   it("retains a pinned worker follow-up only while its accepted child is live", async () => {
     const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
     const { executeWorkerSessionSend } =

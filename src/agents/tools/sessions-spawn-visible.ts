@@ -11,6 +11,7 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
+import { isSubagentLaunchRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-session-title.js";
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
@@ -544,6 +545,18 @@ export async function maybeSpawnVisibleSession(
               : createGatewayCall("sessions.create", createParams),
       );
     } catch (error) {
+      if (
+        taskLaunch &&
+        !taskLaunch.wasDispatched() &&
+        error instanceof Error &&
+        isSubagentLaunchRefusal(error.cause)
+      ) {
+        return {
+          status: "error",
+          initialTaskStatus: "not-sent",
+          error: summarizeVisibleSessionSpawnError(error.cause),
+        };
+      }
       const missingScope = readMissingScopeErrorDetails(
         error && typeof error === "object" && "details" in error ? error.details : undefined,
       );

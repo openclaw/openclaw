@@ -11,6 +11,7 @@ import {
 } from "../../../../packages/gateway-client/src/protocol-request.js";
 import { composeSessionSourceAssertion } from "../../../config/sessions/session-source-authority.js";
 import type { AgentRuntimeIdentity } from "../../../gateway/agent-runtime-identity-token.js";
+import { isSubagentLaunchRefusal } from "../../../gateway/agent-turn/agent-admission-refusal.js";
 import { withInProcessAgentRuntimeIdentity } from "../../../gateway/in-process-agent-runtime-identity.js";
 import {
   bindInProcessSessionRun,
@@ -350,7 +351,9 @@ function confirmedSubagentNonStart(error: unknown) {
   return (
     isGatewayProtocolResponseError(error) &&
     error.responsePayload == null &&
-    (error.gatewayCode === "FORBIDDEN" || error.gatewayCode === "INVALID_REQUEST")
+    (error.gatewayCode === "FORBIDDEN" ||
+      error.gatewayCode === "INVALID_REQUEST" ||
+      isSubagentLaunchRefusal(error))
   );
 }
 

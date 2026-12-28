@@ -12,6 +12,7 @@ import { registerDiagnosticToolExecutionDeadline } from "../infra/diagnostic-too
 import type { PluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.types.js";
 import { createDeferredCore, type Deferred } from "../shared/deferred.js";
 import { resolveSafeTimeoutDelayMs } from "../utils/timer-delay.js";
+import { retainSubagentLaunchRefusal } from "./agent-turn/agent-admission-refusal.js";
 import type { GatewayMethodRegistry } from "./methods/registry.js";
 import type { GatewayMethodDispatchResponse } from "./server-in-process-dispatch.types.js";
 import { bindInProcessRequestMutationAuthority } from "./server-methods/session-mutation-guards.js";
@@ -56,6 +57,14 @@ export function unwrapGatewayMethodDispatchResponse(
       retryAfterMs: response.error?.retryAfterMs,
     });
     retainGatewayResponsePayload(requestError, response.payload);
+    if (
+      method === "agent" &&
+      response.error &&
+      response.payload == null &&
+      !response.meta?.cached
+    ) {
+      retainSubagentLaunchRefusal(response.error, requestError);
+    }
     const cause = (response.error as (ErrorShape & { cause?: unknown }) | undefined)?.cause;
     if (cause !== undefined) {
       Object.defineProperty(requestError, "cause", { value: cause });

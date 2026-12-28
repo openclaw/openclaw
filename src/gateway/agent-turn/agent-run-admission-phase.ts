@@ -147,14 +147,27 @@ function waitForPendingAgentModel(
     .finally(unsubscribe);
 }
 
-function isFreshDirectAgentInput(
-  { client, request, freshChild, execApprovalFollowupApprovalId }: PrepareAgentRunDispatchParams,
+function isFreshLaunchTaskInput(
+  {
+    client,
+    request,
+    sessionEntry,
+    freshChild,
+    execApprovalFollowupApprovalId,
+  }: PrepareAgentRunDispatchParams,
   { recorder, inputProvenance }: PreparedAgentRunUserTurn,
+  peerDelivery: boolean,
 ) {
+  const independent = peerDelivery
+    ? inputProvenance?.kind === "inter_session" &&
+      inputProvenance.sourceTool === "sessions_send" &&
+      !sessionEntry?.spawnedBy &&
+      !sessionEntry?.parentSessionKey
+    : isDirectGatewayUserClient(client) &&
+      !client?.internal?.agentToolCaller &&
+      !isHostGeneratedInputProvenance(inputProvenance);
   return (
-    isDirectGatewayUserClient(client) &&
-    !client?.internal?.agentToolCaller &&
-    !isHostGeneratedInputProvenance(inputProvenance) &&
+    independent &&
     !freshChild &&
     request.lane?.trim() !== AGENT_LANE_SUBAGENT &&
     !request.internalEvents &&
@@ -172,6 +185,8 @@ export async function prepareAgentRunDispatch(
   params: PrepareAgentRunDispatchParams,
 ): Promise<PreparedAgentRunDispatch | undefined> {
   const assertRequesterCurrent = captureAgentTurnRequesterAuthority(params);
+  const trackTaskLaunches =
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined;
   const privateConversationWork =
     params.privateCompletion || isSubagentCoordinationInputProvenance(params.inputProvenance);
   const controlUiVisible = !params.suppressVisibleSessionEffects && !privateConversationWork;
@@ -360,10 +375,7 @@ export async function prepareAgentRunDispatch(
         activeRunAbort.entry.adapter.questionRequester = { agentId, sessionKey };
       }
       const entry: InternalSessionEntry | undefined = params.sessionEntry;
-      if (
-        params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-        entry?.sessionId === params.getAdmittedSessionId()
-      ) {
+      if (trackTaskLaunches && entry?.sessionId === params.getAdmittedSessionId()) {
         activeRunAbort.entry.adapter.subagentLaunchOrigin = entry.subagentLaunchTurns?.find(
           (turn) => turn.runId === params.runId,
         )?.origin;
@@ -472,7 +484,10 @@ export async function prepareAgentRunDispatch(
       }
     }
   };
-  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept);
+  const rejectPreaccept = createAgentPreacceptRefusal(params, cleanupPreaccept, {
+    trackSubagentLaunch:
+      trackTaskLaunches && params.client?.internal?.agentRunTracking === "native_subagent",
+  });
   const revalidateAdmission = createAgentRunAdmissionRevalidator({
     source: params,
     activeRunAbort,
@@ -719,13 +734,12 @@ export async function prepareAgentRunDispatch(
       params.onUserTurnMediaPersisted();
     }
     if (
-      params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
+      trackTaskLaunches &&
       params.resolvedSessionKey &&
       activeRunAbort.registered &&
-      !admittedRunContext?.replyOwnedByPeerSession &&
       !parentResume &&
       !followupCompletion &&
-      isFreshDirectAgentInput(params, userTurn)
+      isFreshLaunchTaskInput(params, userTurn, admittedRunContext?.replyOwnedByPeerSession === true)
     ) {
       const { prepareLaunchTurn } =
         await import("../../agents/subagents/spawn/subagent-launch-budget.js");
