@@ -291,7 +291,7 @@ function proxyDiagnosticReason(raw: string | ProxyDiagnostic, provider: string |
   if (!wrapper && (body.trimStart().startsWith("{") || body.trimStart().startsWith("["))) {
     return null;
   }
-  const info = wrapper ? apiErrorInfo(wrapper, status?.code, "rejection") : undefined;
+  const info = wrapper ? apiErrorInfo(wrapper, status?.code, "independent") : undefined;
   const serverStatus = status && status.code >= 500 && status.code < 600 ? status : undefined;
   const prose = info ? (info.proxy ?? info).message : (serverStatus?.rest ?? text);
   const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;

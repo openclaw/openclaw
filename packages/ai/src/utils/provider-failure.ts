@@ -333,6 +333,13 @@ export type ProxyDiagnostic = {
   type?: string;
 };
 
+// An empty list leaves an independent HTTP error's own status and fields
+// intact. A populated or unreadable list can hide another selected failure.
+function independentAttemptList(envelope: unknown) {
+  const attempts = providerAttemptList(envelope);
+  return Array.isArray(attempts) && attempts.length === 0 ? undefined : attempts;
+}
+
 // Only apiErrorInfo selects attempts. Following attempt lists here would
 // let a superseded failure turn a rejection into a retry.
 export function extractProviderFailureDetails(
@@ -396,7 +403,7 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       const status =
         selectFailureStatus([httpStatus, rejectionStatus(record), rejectionStatus(error)]) ??
         (isErrorStatus(providerCode) && providerCode >= 500 ? providerCode : undefined);
-      if ((!status || status >= 500) && !record.attempts && !error?.attempts) {
+      if ((!status || status >= 500) && !independentAttemptList(record)) {
         const code = readStringField(error, "code") ?? readStringField(record, "code");
         const type = readStringField(error, "type") ?? readStringField(record, "type");
         // A separate error can declare an outage without an HTTP status.
@@ -486,8 +493,9 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
 export function apiErrorInfo(
   initialPayload: ErrorPayload,
   status?: number,
-  purpose: ErrorDetailPurpose = "display",
+  source: ErrorDetailPurpose | "independent" = "display",
 ) {
+  const purpose = source === "independent" ? "rejection" : source;
   let payload = initialPayload;
   let selectedAttempt: ErrorPayload | undefined;
   const selectedPath: ErrorPayload[] = [];
@@ -501,7 +509,12 @@ export function apiErrorInfo(
       // the selected attempt. Ignore failures from superseded attempts.
       statuses.push(rejectionStatus(payload), rejectionStatus(error));
     }
-    const attempts = purpose === "rejection" ? providerAttemptList(payload) : error?.attempts;
+    const attempts =
+      purpose === "display"
+        ? error?.attempts
+        : source === "independent" && depth === 0
+          ? independentAttemptList(payload)
+          : providerAttemptList(payload);
     const finalAttempt = Array.isArray(attempts) ? asOptionalRecord(attempts.at(-1)) : undefined;
     if (!finalAttempt || depth === maxDepth) {
       // Display can use a wrapper. A retry cannot borrow its offer when
