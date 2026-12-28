@@ -39,7 +39,8 @@ describe("node inventory resolution", () => {
     callGateway.mockResolvedValueOnce(payload);
     await expect(callNodeDiagnosticsGatewayCli("node.list", {}, {})).rejects.toMatchObject({
       name: "ExpectedCliError",
-      message: "Invalid node.list response: expected a nodes array.",
+      message:
+        "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
     });
     expect(calledMethods()).toEqual(["node.list"]);
   });

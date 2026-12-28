@@ -133,7 +133,9 @@ export const callNodesGatewayCli = async (
   });
   callOpts?.signal?.throwIfAborted();
   if (method === "node.list" && (!isRecord(result) || !Array.isArray(result.nodes))) {
-    throwExpectedCliError("Invalid node.list response: expected a nodes array.");
+    throwExpectedCliError(
+      "Gateway returned an invalid node.list response (expected a nodes array). Retry, and if it persists, report the issue with the Gateway version.",
+    );
   }
   return result;
 };
