@@ -1307,6 +1307,28 @@ it("keeps the newest result under retry pressure even when a correction follows 
   expect(agent.state.messages.at(-2)).toMatchObject({ content: [{ text: log }] });
 });
 
+it.each([
+  { limit: 1, windowed: true },
+  { limit: 50, windowed: undefined },
+])("reports whether a history limit of $limit left turns out", async ({ limit, windowed }) => {
+  const { input, agent, messages, assertActive } = createFixture();
+  messages.splice(
+    0,
+    messages.length,
+    { role: "user", content: "first", timestamp: 1 },
+    createAssistantOutput(model),
+    { role: "user", content: "second", timestamp: 3 },
+  );
+  Object.assign(input.attempt, {
+    sessionKey: "agent:main:telegram:direct:reader",
+    sandboxSessionKey: "agent:main:telegram:direct:reader",
+    config: { ...input.attempt.config, channels: { telegram: { dmHistoryLimit: limit } } },
+  });
+  const prepared = await prepareEmbeddedAttemptHistory(input, assertActive);
+  expect(prepared.windowedHistory).toBe(windowed);
+  expect(JSON.stringify(agent.state.messages).includes('"first"')).toBe(!windowed);
+});
+
 it("keeps earlier history that fits beside the projected read on a compaction retry", async () => {
   const { input, agent, messages, assertActive } = retryFixture();
   const earlier = {
