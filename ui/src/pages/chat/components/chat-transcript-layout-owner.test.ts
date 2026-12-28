@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from "vitest";
 import type { MessageGroup } from "../../../lib/chat/chat-types.ts";
+import { getExpandedToolCards, setExpansionState } from "../chat-thread.ts";
 import {
   footprintLayout,
   mountedVirtualizer,
@@ -95,28 +96,44 @@ describe("transcript layout callbacks", () => {
   });
 });
 
-it("persists a work group height only when collapsed", () => {
-  const scheduled = scheduledCallbacks(true);
-  const { layout, writeRows } = footprintLayout();
-  const mounted = mountedVirtualizer(layout, 900);
-  try {
-    const group = document.createElement("div");
-    group.className = "chat-activity-group chat-work-group is-open";
-    mounted.instance.elementsCache.get("row")!.appendChild(group);
-    const persist = () => {
-      layout.persistRows(mounted.instance, false);
-      scheduled.takeFrame()();
-      scheduled.takeIdle()();
-    };
-    persist();
-    expect(writeRows).toHaveBeenLastCalledWith({});
+it("reserves work heights only when the row can restore its expansion", () => {
+  const work = { kind: "work-group" as const, key: "work", groups: [], durationMs: null };
+  const frame = {
+    kind: "agent-run-frame" as const,
+    key: "frame",
+    runId: "run",
+    boundaryId: "boundary",
+    outcome: { kind: "completed" as const, actionOwner: null },
+    parts: [work],
+  };
+  const interior = {
+    ...frame,
+    key: "interior",
+    fragment: {
+      source: frame,
+      first: false,
+      last: false,
+      firstAssistant: undefined,
+      representative: undefined,
+      firstBubbleKey: null,
+      work,
+    },
+  };
+  const shared = getExpandedToolCards("work-reservations");
+  const index = (reader?: Set<string>) =>
+    projectTranscriptIndex(
+      { transcriptItems: [frame, interior], continuations: new Map(), searchActive: false },
+      shared,
+      { assistantName: "Assistant" },
+      reader,
+    ).rows.map((row) => (row.kind === "item" ? row.revision : undefined));
 
-    group.classList.remove("is-open");
-    mounted.instance.resizeItem(0, 160);
-    persist();
-    expect(layout.rowMinimum(0, writeRows.mock.calls.at(-1)![0])).toBe(160);
-  } finally {
-    layout.disconnect();
-    mounted.dispose();
-  }
+  const collapsed = index();
+  expect(collapsed).toEqual([expect.any(String), expect.any(String)]);
+  const reader = new Set([work.key]);
+  expect(index(reader)).toEqual([undefined, collapsed[1]]);
+  setExpansionState(shared, work.key, false);
+  expect(index(reader)).toEqual(collapsed);
+  setExpansionState(shared, work.key, true);
+  expect(index(reader)).toEqual(collapsed);
 });

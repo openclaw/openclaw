@@ -170,7 +170,7 @@ export class TranscriptLayoutOwner {
         if (
           key &&
           !element.matches(
-            ":has(details[open], .chat-work-group.is-open, .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
+            ":has(details[open], .chat-tool-card__raw-toggle[aria-expanded='true'], .code-block-wrapper:is(.is-expanded, .is-wrapped, .is-json-raw))",
           )
         ) {
           heights[key] = size;

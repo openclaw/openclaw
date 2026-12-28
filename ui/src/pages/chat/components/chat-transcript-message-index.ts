@@ -544,6 +544,20 @@ export function projectTranscriptIndex(
       if (chain.continuations.has(item.key) || streaming) {
         return { kind: "item", key, item, streaming };
       }
+      // Reader-kept work is absent from the shared presentation key. Only inline
+      // details change this row's height. Fragments render them in separate rows.
+      if (
+        expandedToolCards !== sharedExpansion &&
+        item.kind === "agent-run-frame" &&
+        !item.fragment &&
+        item.parts.some(
+          (part) =>
+            part.kind === "work-group" &&
+            expandedToolCards.get(part.key) !== sharedExpansion.get(part.key),
+        )
+      ) {
+        return { kind: "item", key, item };
+      }
       const revision = rowRevisions(item, [key, messageReactions], () => {
         const messages = groups.flatMap<unknown>((group) =>
           group.compaction
