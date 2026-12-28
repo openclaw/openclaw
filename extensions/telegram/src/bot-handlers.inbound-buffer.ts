@@ -154,15 +154,24 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  const joinedKeys = new Set<string>();
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
+    // A long debounce must still end before the deadline, or a queued forward is never checked.
     maxWaitMs: (entry) =>
-      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
-    resolveAppendMaxWaitMs: (entry, pending) =>
-      entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default"
+      entry.debounceLane === "forward"
         ? FORWARD_BURST_MAX_WAIT_MS
-        : undefined,
+        : Math.max(fragmentGapMs * 5, resolveDebounceMs() + FORWARD_BURST_QUIET_MS),
+    resolveAppendMaxWaitMs: (entry, pending) => {
+      if (entry.debounceLane !== "forward" || pending.at(-1)?.debounceLane !== "default") {
+        return undefined;
+      }
+      if (entry.debounceKey) {
+        joinedKeys.add(entry.debounceKey);
+      }
+      return FORWARD_BURST_MAX_WAIT_MS;
+    },
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
@@ -215,8 +224,9 @@ export function createTelegramInboundBuffers({
           50_000
       );
     },
-    onFlush: (bufferedEntries, createFlush) =>
-      createFlush({
+    onFlush: (bufferedEntries, createFlush) => {
+      joinedKeys.delete(bufferedEntries[0]?.debounceKey ?? "");
+      return createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
@@ -323,7 +333,8 @@ export function createTelegramInboundBuffers({
             throw error;
           }
         },
-      }),
+      });
+    },
     onError: (error, items) => {
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
@@ -350,6 +361,7 @@ export function createTelegramInboundBuffers({
       }
     },
     onCancel: (items) => {
+      joinedKeys.delete(items[0]?.debounceKey ?? "");
       cancelledCount += items.length;
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
@@ -370,8 +382,21 @@ export function createTelegramInboundBuffers({
     return cancelledCount;
   };
 
+  // An album has its own buffer; without this it can overtake text that waits with a forward.
+  const flushJoinedTextAhead = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+    if (!senderId) {
+      return;
+    }
+    const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
+    const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
+    if (joinedKeys.has(key)) {
+      void inboundDebouncer.flushKey(key);
+    }
+  };
+
   return {
     cancelPending,
+    flushJoinedTextAhead,
     inboundDebouncer,
     resolveTelegramDebounceLane,
   };

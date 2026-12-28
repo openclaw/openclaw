@@ -80,7 +80,7 @@ export function createTelegramInboundPipeline({
     recordMessageForReplyChain,
   } = messageRuntime;
   const { authorizeInboundMessage } = authorizationRuntime;
-  const { cancelPending, inboundDebouncer, resolveTelegramDebounceLane } =
+  const { cancelPending, flushJoinedTextAhead, inboundDebouncer, resolveTelegramDebounceLane } =
     createTelegramInboundBuffers({ params: handlerParams, message: messageRuntime });
 
   const {
@@ -278,6 +278,10 @@ export function createTelegramInboundPipeline({
       const cancelledQueuedCount = (await abortControlAuthorized)
         ? cancelPending({ chatId, threadSpec, senderId })
         : 0;
+
+      if (normalizedMsg.media_group_id) {
+        flushJoinedTextAhead({ chatId, threadSpec, senderId });
+      }
 
       if (
         handleMediaGroup({

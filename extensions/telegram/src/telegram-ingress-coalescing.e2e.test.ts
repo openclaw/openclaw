@@ -35,7 +35,6 @@ import {
   textUpdate,
   voiceUpdate,
 } from "./telegram-ingress-coalescing.test-support.js";
-import { writeTelegramSpooledUpdate } from "./telegram-ingress-spool.test-support.js";
 
 const nativeSkillCommands = [
   { name: "buffer_skill", skillName: "buffer-skill", description: "Fixture skill" },
@@ -1083,6 +1082,65 @@ describe("Telegram durable ingress coalescing", () => {
       expect(turn.Body).toContain("Typed question");
       expect(turn).toMatchObject({ media: [{ path: "/tmp/photo-1.jpg", kind: "image" }] });
       await tombstones(1_501, 1_502);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
+  it("keeps a later album behind typed text that waits with a forward", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    const photo = photoUpdate({ updateId: 1_553, messageId: 3, caption: "Later album" });
+    monitor.start();
+    await monitor.admit(textUpdate({ updateId: 1_551, messageId: 1, text: "Typed question" }));
+    await monitor.waitForIdle();
+    await monitor.admit(
+      forwardedTextUpdate({ updateId: 1_552, messageId: 2, text: "Forwarded note" }),
+    );
+    await monitor.waitForIdle();
+    await monitor.admit(photo);
+    await monitor.waitForIdle();
+    await vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+    await monitor.waitForDeferredClaims();
+    const bodies = downstreamTurns.mock.calls.map(([turn]) => turn.Body);
+    expect(bodies[0]).toContain("Typed question");
+    expect(bodies[0]).toContain("Forwarded note");
+    expect(bodies[1]).toContain("Later album");
+    await tombstones(1_551, 1_552, 1_553);
+  });
+
+  it("holds typed text for a queued forward when the debounce exceeds the text cap", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 8_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(8_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_561, messageId: 1, text: "Typed question" }),
+        second: forwardedPhotoUpdate({ updateId: 1_562, messageId: 2 }),
+      });
+      flushHeldQuietWindow(quietTimers, 8_000);
+      monitor.start();
+      await monitor.waitForIdle();
+      const turn = await dispatched;
+      await monitor.waitForDeferredClaims();
+      expect(downstreamTurns).toHaveBeenCalledOnce();
+      expect(turn.Body).toContain("Typed question");
+      expect(turn).toMatchObject({ media: [{ path: "/tmp/photo-1.jpg", kind: "image" }] });
+      await tombstones(1_561, 1_562);
     } finally {
       quietTimers.mockRestore();
     }
