@@ -170,7 +170,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
   readCompletedTurn?: (
     card: WorkboardCard,
     now: number,
-  ) => Promise<WorkboardLifecycleSync | null | undefined>;
+  ) => Promise<{ input: WorkboardLifecycleSync; onMatched: () => Promise<void> } | undefined>;
 
   async prepareExecutionLaunch(
     id: string,
@@ -479,20 +479,12 @@ export class WorkboardStore extends WorkboardNotificationStore {
             now - runtimeStartedAt! > secondsToDurationMs(maxRuntimeSeconds!);
           const claimExpired = isWorkboardClaimReclaimable(claim, now);
           const retriesExhausted = retryBudgetExhausted(latest);
-          if (latest.status === "running" && claimExpired && !timedOut && this.readCompletedTurn) {
-            let completed: WorkboardLifecycleSync | null | undefined;
-            try {
-              completed = await this.readCompletedTurn(latest, now);
-            } catch (error) {
-              log.warn(`Workboard could not check expired card ${latest.id}: ${String(error)}`);
-              return;
-            }
-            if (completed === null) {
-              return;
-            }
-            if (completed) {
-              latest = (await this.applyLifecycle(latest.id, completed, latest.updatedAt)).card;
-            }
+          const completed =
+            latest.status === "running" && claimExpired && !timedOut
+              ? await this.readCompletedTurn?.(latest, now)
+              : undefined;
+          if (completed) {
+            latest = (await this.applyLifecycle(latest.id, completed.input, latest.updatedAt)).card;
           }
           if (latest.status === "running" && (timedOut || claimExpired)) {
             const reason = timedOut
@@ -515,6 +507,7 @@ export class WorkboardStore extends WorkboardNotificationStore {
               metadata: { ...latest.metadata, claim: undefined },
             });
             reclaimed.push(latest);
+            await completed?.onMatched();
           }
           if (
             !latest.metadata?.claim &&

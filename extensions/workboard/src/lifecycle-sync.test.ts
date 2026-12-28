@@ -607,8 +607,9 @@ describe("Workboard gateway lifecycle sync", () => {
 
 function managedService(
   readSessions: Parameters<typeof createWorkboardLifecycleService>[0]["readSessions"],
+  onMatched?: Parameters<typeof createWorkboardLifecycleService>[0]["onMatched"],
 ) {
-  const service = createWorkboardLifecycleService({ store, readSessions });
+  const service = createWorkboardLifecycleService({ store, readSessions, onMatched });
   cleanup.push(() => service.onGatewayStop());
   return service;
 }
@@ -934,23 +935,43 @@ describe("Workboard prepared launch restart recovery", () => {
     });
   });
 
-  it("recovers a finished turn when dispatch sees expiry before the next sweep", async () => {
-    const card = await read();
-    const expiresAt = card?.metadata?.claim?.expiresAt;
-    if (!expiresAt) {
-      throw new Error("expected a timed claim");
-    }
-    const service = managedService(async () =>
-      lifecycleSnapshot(lifecycleSession(canonicalSessionKey, "done", expiresAt - 1)),
-    );
-    await service.start(serviceContext());
-    const result = await store.dispatch(expiresAt + 5 * 60_000 + 1);
-    expect(result.blocked).toHaveLength(0);
-    expect(result.reclaimed).toMatchObject([{ status: "review", sessionKey: canonicalSessionKey }]);
-    const settled = await read();
-    expect(settled?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
-    expect(settled?.metadata?.claim).toBeUndefined();
-  });
+  it.each([false, true])(
+    "settles the expired claim when dispatch sees expiry first (ambiguous=%s)",
+    async (ambiguous) => {
+      const expiresAt = (await read())?.metadata?.claim?.expiresAt;
+      if (!expiresAt) {
+        throw new Error("expected a timed claim");
+      }
+      const sessions = [lifecycleSession(canonicalSessionKey, "done", expiresAt - 1)];
+      if (ambiguous) {
+        sessions.push(
+          lifecycleSession(`agent:other:${prepared.sessionKey}`, "done", expiresAt - 1),
+        );
+      }
+      await store.upsertBoard({ id: "default", automationJobId: "after-work" });
+      const enqueueRun = vi.fn().mockResolvedValue({ ok: true, queued: true });
+      const automation = createWorkboardAutomationNudgeService({ store });
+      cleanup.push(() => automation.stop());
+      await automation.start(nudgeContext(enqueueRun));
+      const service = managedService(async () => lifecycleSnapshot(...sessions), automation.nudge);
+      await service.start(serviceContext());
+      const result = await store.dispatch(expiresAt + 5 * 60_000 + 1);
+      const settled = await read();
+      expect(settled?.metadata?.claim).toBeUndefined();
+      expect(settled?.metadata?.attempts).toMatchObject([
+        { status: ambiguous ? "blocked" : "succeeded" },
+      ]);
+      if (ambiguous) {
+        expect(result.blocked).toMatchObject([{ status: "blocked" }]);
+        expect(enqueueRun).not.toHaveBeenCalled();
+      } else {
+        expect(result.reclaimed).toMatchObject([
+          { status: "review", sessionKey: canonicalSessionKey },
+        ]);
+        expect(enqueueRun).toHaveBeenCalledExactlyOnceWith("after-work", "if-enabled");
+      }
+    },
+  );
 
   it.each(["incomplete", "ambiguous"] as const)(
     "keeps a prepared launch running when the post-restart snapshot is %s",

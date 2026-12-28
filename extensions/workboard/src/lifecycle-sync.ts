@@ -527,23 +527,31 @@ export function createWorkboardLifecycleService(params: {
     start(ctx) {
       const owner = ++generation;
       const readSessions = AsyncResource.bind(params.readSessions);
-      readCompletedTurn = async (card, now) => {
-        const sessionKey = workboardCardSessionLookupKey(card);
-        const snapshot = await readSessions({ sessionKey });
-        const session = matchSession(snapshot, sessionKey);
-        if (!session) {
-          return session;
-        }
-        const input = sessionLifecycleInput(card, session, now);
-        return input.turnEnded && session.updatedAt !== undefined ? input : undefined;
-      };
-      params.store.readCompletedTurn = readCompletedTurn;
       let begun = false;
       const onMatched: WorkboardLifecycleMatchHandler = async (input) => {
         if (generation === owner) {
           await params.onMatched?.(input);
         }
       };
+      readCompletedTurn = async (card, now) => {
+        const sessionKey = workboardCardSessionLookupKey(card);
+        let snapshot: WorkboardLifecycleSessionSnapshot;
+        try {
+          snapshot = await readSessions({ sessionKey });
+        } catch (error) {
+          ctx.logger.warn(`Workboard could not check expired card ${card.id}: ${String(error)}`);
+          return undefined;
+        }
+        const session = matchSession(snapshot, sessionKey);
+        if (session?.updatedAt === undefined) {
+          return undefined;
+        }
+        const input = sessionLifecycleInput(card, session, now);
+        return input.turnEnded
+          ? { input, onMatched: () => onMatched({ cards: [card], sessionKey: session.key }) }
+          : undefined;
+      };
+      params.store.readCompletedTurn = readCompletedTurn;
       const reconcile = async () => {
         try {
           await params.store.runOperation(async () => {
