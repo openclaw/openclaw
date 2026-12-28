@@ -472,7 +472,7 @@ export async function resolveSlackThreadContextData(params: {
                 .toSpliced(
                   index,
                   retained ? 1 : 0,
-                  ...(include ? [text === historyMsg.text ? formatted : format(text)] : []),
+                  ...(include ? [text === starter?.text ? formatted : format(text)] : []),
                 )
                 .join("\n\n") || null
             );
