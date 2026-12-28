@@ -18,8 +18,10 @@ import {
   prefetchSessionKeyFromCall as sessionKeyFromCall,
   settleSessionPrefetch as settlePromises,
 } from "./session-prefetch.test-support.ts";
+import * as snapshotDatabase from "./session-snapshot-database.ts";
 import { clearStoredChatSnapshots } from "./session-snapshot-invalidation.ts";
 import { resolveChatSnapshotKey } from "./session-snapshot-key.ts";
+import { persist, snapshot as storedSnapshot } from "./session-snapshot-store.test-support.ts";
 import { SessionSnapshotStore } from "./session-snapshot-store.ts";
 const cacheKey = (sessionKey: string) => resolveChatSnapshotKey(snapshotHost, { sessionKey });
 describe("prefetch read retirement", () => {
@@ -147,6 +149,41 @@ describe("prefetch read retirement", () => {
     await settlePromises();
     await advancePrefetch(300);
     expect(request.mock.calls.map(sessionKeyFromCall)).toEqual([opened, next]);
+  });
+
+  it("fetches live history when the hovered chat's stored copy has expired", async () => {
+    const key = "agent:main:expired";
+    await persist(store, cacheKey(key), {
+      ...storedSnapshot("expired"),
+      deltaCursor: "expired-cursor",
+    });
+    cache.clear();
+    await store.loadSavedAtIndex();
+    vi.setSystemTime(NOW + 31 * 24 * 60 * 60 * 1000);
+    const stored = await snapshotDatabase.readStoredChatSnapshotRecord(cacheKey(key));
+    const read = createDeferred<unknown>();
+    vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord").mockReturnValue(read.promise);
+    const response = createDeferred<ReturnType<typeof historyResult>>();
+    let signal: AbortSignal | undefined;
+    const request = vi.fn(
+      (_method: string, _params: unknown, options?: { signal?: AbortSignal }) => {
+        signal = options?.signal;
+        return response.promise;
+      },
+    );
+    updatePrefetch(prefetchState(request, [row(key, Date.now() - 1)]));
+    fixture.intend(key);
+    await advancePrefetch(300);
+    read.resolve(stored);
+    await settlePromises();
+    expect(request).toHaveBeenCalledOnce();
+    expect(request.mock.calls[0]?.[1]).not.toHaveProperty("cursor");
+    expect(signal?.aborted).toBe(false);
+    response.resolve(historyResult(key));
+    await settlePromises();
+    expect(readChatSessionSnapshot(cache, snapshotHost, { sessionKey: key })?.messages).toEqual(
+      historyResult(key).messages,
+    );
   });
 
   it("does not retry a failed preload after its chat opens", async () => {

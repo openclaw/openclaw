@@ -38,6 +38,7 @@ import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME,
   CHAT_SNAPSHOT_STORE_NAME,
   debugSnapshotStore,
+  deleteSessionSnapshotEntries,
   openSessionSnapshotDatabase,
   readStoredChatSnapshotRecord,
   resetSessionSnapshotDatabase,
@@ -70,6 +71,15 @@ type SnapshotReadScope = {
 };
 
 const activeStores = new Set<SessionSnapshotStore>();
+const restoredSavedAt = new WeakMap<ChatSessionSnapshot, number>();
+
+function isExpired(savedAt: number): boolean {
+  return savedAt < Date.now() - SNAPSHOT_MAX_AGE_MS;
+}
+
+function unexpired(snapshot: ChatSessionSnapshot | null | undefined): ChatSessionSnapshot | null {
+  return snapshot && !isExpired(restoredSavedAt.get(snapshot) ?? Infinity) ? snapshot : null;
+}
 
 function readSharedPrewarm(
   entry: PrewarmedSnapshot,
@@ -119,11 +129,17 @@ async function readSnapshotRecord(
   if (!isCurrent()) {
     return null;
   }
-  if (!record || record.savedAt < Date.now() - SNAPSHOT_MAX_AGE_MS) {
-    debugSnapshotStore("discarding malformed or expired snapshot record");
+  if (!record) {
+    debugSnapshotStore("discarding malformed snapshot record");
     await deleteStoredChatSnapshot(sessionKey, "cache-eviction");
     return null;
   }
+  if (isExpired(record.savedAt)) {
+    debugSnapshotStore("removing expired snapshot record");
+    await deleteSessionSnapshotEntries(sessionKey, "key", "cache-eviction");
+    return null;
+  }
+  restoredSavedAt.set(record.snapshot, record.savedAt);
   return record.snapshot;
 }
 
@@ -204,10 +220,9 @@ async function writeSnapshotRecords(
     const oldestFirst = [...next.values()].toSorted((left, right) => left.savedAt - right.savedAt);
     let totalWeight = oldestFirst.reduce((sum, metadata) => sum + metadata.weight, 0);
     const evicted: string[] = [];
-    const expiredBefore = Date.now() - SNAPSHOT_MAX_AGE_MS;
     while (
       oldestFirst[0] &&
-      (totalWeight > MAX_CACHED_CHAT_WEIGHT || oldestFirst[0].savedAt < expiredBefore)
+      (totalWeight > MAX_CACHED_CHAT_WEIGHT || isExpired(oldestFirst[0].savedAt))
     ) {
       const oldest = oldestFirst.shift()!;
       totalWeight -= oldest.weight;
@@ -401,7 +416,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
       };
       this.warmed = warmed;
     }
-    return this.warmed.promise;
+    return this.warmed.promise.then(unexpired);
   }
 
   readReady(sessionKey: string): ChatSessionSnapshot | undefined {
@@ -409,12 +424,13 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     // A read still in flight stays for the pane's asynchronous hydration to adopt.
     if (warmed?.sessionKey === sessionKey && warmed.snapshot !== undefined) {
       this.warmed = undefined;
-      if (warmed.snapshot) {
-        return warmed.snapshot;
+      const snapshot = unexpired(warmed.snapshot);
+      if (snapshot) {
+        return snapshot;
       }
     }
     const entry = peekPrewarmedChatSnapshot();
-    const snapshot = entry?.prepared?.snapshot;
+    const snapshot = unexpired(entry?.prepared?.snapshot);
     if (entry?.cacheKey !== sessionKey || entry.cancelled || !snapshot) {
       return undefined;
     }
@@ -427,7 +443,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
     const warmed = this.warmed;
     if (warmed?.sessionKey === sessionKey) {
       this.warmed = undefined;
-      return warmed.promise;
+      return unexpired(await warmed.promise);
     }
     const scope = this.captureReadScope(sessionKey);
     try {
@@ -437,7 +453,7 @@ export class SessionSnapshotStore implements ChatCacheObserver {
           readSnapshotRecord(sessionKey, value, scope.isCurrent),
         );
       const prepared = prewarm ? readSharedPrewarm(prewarm, read) : undefined;
-      const snapshot = await (prepared?.promise ?? read());
+      const snapshot = unexpired(await (prepared?.promise ?? read()));
       if (!snapshot || !scope.isCurrent()) {
         return null;
       }
@@ -453,7 +469,8 @@ export class SessionSnapshotStore implements ChatCacheObserver {
   }
 
   readSavedAt(sessionKey: string): number | null {
-    return this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey) ?? null;
+    const savedAt = this.pending.get(sessionKey)?.savedAt ?? this.savedAtBySession.get(sessionKey);
+    return savedAt === undefined || isExpired(savedAt) ? null : savedAt;
   }
 
   write(sessionKey: string, snapshot: ChatSessionSnapshot, weight: number): void {

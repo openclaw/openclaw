@@ -365,6 +365,26 @@ describe("persistent chat session snapshots", () => {
     expect(await reading).toBeNull();
   });
 
+  it.each(["mount", "hydration"] as const)(
+    "refuses a warmed snapshot that expires before the pane's %s",
+    async (consumer) => {
+      let now = Date.now();
+      vi.spyOn(Date, "now").mockImplementation(() => now);
+      await seed(snapshot("expiring"));
+      const reader = new SessionSnapshotStore();
+      now += 30 * 24 * 60 * 60 * 1000;
+      expect(await reader.warm(sessionKey)).toEqual(snapshot("expiring"));
+      now += 1;
+      if (consumer === "mount") {
+        expect(reader.readReady(sessionKey)).toBeUndefined();
+      }
+      expect(await reader.read(sessionKey)).toBeNull();
+      expect(await reader.read(sessionKey)).toBeNull();
+      expect(await readRawRecord(sessionKey)).toBeUndefined();
+      expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+    },
+  );
+
   it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
     const reader = new SessionSnapshotStore();
     await reader.loadSavedAtIndex();
