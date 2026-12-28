@@ -182,9 +182,11 @@ internal fun PreparedChatHistory.buildTimeline(
   expandedWorkKeys: Set<String> = emptySet(),
   activeRunId: String? = null,
   subagentRunning: Boolean = false,
+  streamLive: Boolean = true,
+  replyPrompt: String? = null,
 ): ChatTimeline {
   val stream = streamingAssistantText?.trim()?.takeIf { it.isNotEmpty() }
-  val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || stream != null
+  val latestTurnLive = pendingRunCount > 0 || pendingToolCalls.any { !it.isComplete } || (stream != null && streamLive)
   val waitingForSubagents = subagentRunning && !latestTurnLive
   val sourceItems =
     buildList {
@@ -193,9 +195,10 @@ internal fun PreparedChatHistory.buildTimeline(
       outboxItems.asReversed().forEach { item -> add(ChatTimelineItem.OutboxCommand(item)) }
       recoveryOutboxItems.asReversed().forEach { item -> add(ChatTimelineItem.RecoveryOutboxCommand(item)) }
       if (recoveryOutboxItems.isNotEmpty()) add(ChatTimelineItem.OutboxRecoveryHeader(recoveryOutboxItems.size))
-      if (stream != null) add(ChatTimelineItem.StreamingAssistant(stream))
+      if (stream != null && streamLive) add(ChatTimelineItem.StreamingAssistant(stream))
       if (pendingRunCount > 0) add(ChatTimelineItem.Thinking)
       if (waitingForSubagents) add(ChatTimelineItem.SubagentWait)
+      val historyStart = size
       var rowIndex = rows.lastIndex
       var spanIndex = workSpans.lastIndex
       while (rowIndex >= 0) {
@@ -216,6 +219,15 @@ internal fun PreparedChatHistory.buildTimeline(
         } else {
           add(rows[rowIndex--])
         }
+      }
+      if (stream != null && !streamLive) {
+        val index =
+          if (replyPrompt == latestUserMessageId) {
+            historyStart
+          } else {
+            indexOfFirst { it is ChatTimelineItem.Message && it.message.id == replyPrompt }
+          }
+        if (index >= 0) add(index, ChatTimelineItem.StreamingAssistant(stream))
       }
     }
   val items = projectToolActivity(sourceItems, pendingToolCalls)

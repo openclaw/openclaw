@@ -7192,6 +7192,7 @@ class ChatController internal constructor(
             } else {
               null
             }
+          if (finalReply != null) refreshingRepliesState.update { it + finalReply }
           if (runId != null && !isPending) {
             clearLiveRunUi(runId)
             if (resolvesWithoutReply) terminalWithoutReplyRunIds.add(runId)
@@ -8443,7 +8444,6 @@ class ChatController internal constructor(
       )
       return
     }
-    if (finalReply != null) refreshingRepliesState.update { it + finalReply }
     val job = scope.launch { refresh() }
     if (finalReply != null) job.invokeOnCompletion { refreshingRepliesState.update { it - finalReply } }
   }
