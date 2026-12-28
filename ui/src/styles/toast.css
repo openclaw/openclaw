@@ -252,7 +252,7 @@
     --app-toast-shell-top: calc(var(--shell-content-top, var(--safe-area-top)) + 62px);
   }
 
-  &:not(.shell--merged-chat-chrome) .new-session-page {
+  &:not(.shell--merged-chat-chrome) main.content {
     margin-top: var(--update-strip-space);
   }
 
@@ -261,10 +261,14 @@
     margin-bottom: var(--update-strip-space);
   }
 
-  .mobile-header__notices {
+  .agent-chat__header--mobile .mobile-header__notices {
     position: static;
     flex-basis: 100%;
     margin-block: var(--update-strip-space) calc(-1 * var(--update-strip-space));
+  }
+
+  .topbar .mobile-header__notices {
+    margin-top: var(--update-strip-space);
   }
 
   .nav-drawer {

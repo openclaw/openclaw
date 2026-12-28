@@ -223,6 +223,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
         }
         this.#position.queueReconcile();
         if (!view.isScrolling) {
+          this.layout.settleStrip();
           this.#position.settle();
         }
       },
@@ -259,7 +260,10 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             releaseAnchor: () => this.#position.release(),
             pinMessage: ({ messageKey, rowKey, top }) =>
               this.#position.pinMessage(messageKey, rowKey, top),
-            motionSettled: () => this.#position.settle(),
+            motionSettled: () => {
+              this.layout.settleStrip();
+              this.#position.settle();
+            },
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,

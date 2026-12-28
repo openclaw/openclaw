@@ -110,7 +110,7 @@ export function ApplicationShell(props: {
           props.host.fitNavigationToContent(size.inlineSize);
           props.host.shellElement?.style.setProperty(
             "--shell-content-top",
-            `${content.getBoundingClientRect().top}px`,
+            `${content.getBoundingClientRect().top - Number.parseFloat(getComputedStyle(content).marginTop)}px`,
           );
         }
       },

@@ -40,7 +40,7 @@ export function ToastView(props: {
   return (
     <>
       <div ref={(element) => (lanes = element)} class="app-toast-lanes">
-        <Show when={props.toasts.some((entry) => entry.active && entry.options.updateRun)}>
+        <Show when={props.toasts.some((entry) => entry.options.updateRun)}>
           <UpdateStrip />
         </Show>
         <For each={TOAST_LANES}>
