@@ -2131,7 +2131,7 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
       3,
     ],
     ["pr-ci-sweeper", "sweep", "scripts/github/pr-ci-sweeper.mjs", "${{ github.sha }}", 1],
-    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.py", undefined, 1],
+    ["pr-ci-sweeper", "failure-clusters", "scripts/ci-failure-clusters.mjs", undefined, 1],
   ] as const)("loads %s / %s from its sparse trusted checkout", (name, job, entry, ref, count) => {
     const steps: WorkflowStep[] = readWorkflow(`.github/workflows/${name}.yml`).jobs[job].steps;
     const inputs = steps.find((step) => step.uses === CHECKOUT_V6)?.with;
@@ -2146,22 +2146,21 @@ process.exit(Number(process.env.TEST_EXIT ?? 0));
     const paths = String(inputs?.["sparse-checkout"]).trim().split("\n");
     expect(paths).toHaveLength(count);
     for (const pattern of paths) {
-      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.(?:mjs|py)$/u);
+      expect(pattern).toMatch(/^\/scripts\/(?:[\w-]+\/)*[\w-]+\.mjs$/u);
       const file = pattern.slice(1);
       const target = path.join(root, file);
       mkdirSync(path.dirname(target), { recursive: true });
       writeFileSync(target, readTrackedText(file));
     }
-    if (entry.endsWith(".py")) {
-      execFileSync(
-        "python3",
-        ["-IB", "-c", "import runpy, sys; runpy.run_path(sys.argv[1])", entry],
-        { cwd: root },
-      );
-    } else {
-      execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
-        cwd: root,
-      });
+    execFileSync(testNodeExecPath, ["--input-type=module", "-e", `await import("./${entry}")`], {
+      cwd: root,
+    });
+    if (job === "failure-clusters" && process.platform !== "win32") {
+      const alias = path.join(root, "report.mjs");
+      symlinkSync(path.join(root, entry), alias);
+      const invalid = spawnSync(testNodeExecPath, [alias, "invalid"], { encoding: "utf8" });
+      expect(invalid.status).toBe(1);
+      expect(invalid.stderr).toContain("usage: ci-failure-clusters.mjs");
     }
   });
 

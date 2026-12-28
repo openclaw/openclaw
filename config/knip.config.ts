@@ -37,6 +37,7 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/compare-release-evidence-zip.mjs!",
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
@@ -135,6 +136,8 @@ const repositoryScriptEntries = [
   "scripts/annotate-proof-image.mts!",
   "scripts/render-proof-video.mts!",
   "scripts/ci-shard-timings-refresh.mts!",
+  // PR CI Sweeper runs this report from a one-file sparse checkout.
+  "scripts/ci-failure-clusters.mjs!",
   "scripts/ci-test-observations.mjs!",
   "scripts/ci-adaptive-select.mjs!",
   "scripts/ci-adaptive-evaluate.mjs!",

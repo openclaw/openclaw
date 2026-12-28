@@ -11,25 +11,34 @@ import {
 import { enqueueFollowupRun } from "./enqueue.js";
 import { observe, queueFixture } from "./lifecycle.test-support.js";
 import { getExistingFollowupQueue } from "./state.js";
-import type { FollowupRun } from "./types.js";
+import type { FollowupRun, QueueSettings } from "./types.js";
 
 const queue = queueFixture("steer");
 const source = (prompt: string, messageId = prompt) => queue.source(prompt, messageId);
-function recordDelivery(count: number, active?: FollowupRun) {
+
+function reserveAfter(input: NonNullable<FollowupRun["controllerInput"]>, policy: QueueSettings) {
+  return reserveSessionControllerSource(queue.key, { target: input.mailbox.owner.target, policy });
+}
+
+function add(run: FollowupRun, settings: QueueSettings, wake: boolean) {
+  return enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
+}
+
+function recordDelivery(count: number, active?: { run: FollowupRun; wait: () => Promise<void> }) {
   const delivered: string[] = [];
   const done = createDeferred();
-  const activeGate = queue.gate();
   queue.runFollowup = async (run) => {
     delivered.push(run.prompt);
-    if (run === active) {
-      await activeGate.wait();
+    if (active && run === active.run) {
+      await active.wait();
     }
     if (delivered.length === count) {
       done.resolve();
     }
   };
-  return { delivered, drained: done.promise, gate: activeGate };
+  return { delivered, drained: done.promise };
 }
+
 it.each([true, false])(
   "retains the canonical receipt after acceptance=%s until outcome",
   async (accepted) => {
@@ -41,10 +50,7 @@ it.each([true, false])(
     const input = first.controllerInput!;
     const receipt = input.injection;
     const { called: receiptSettled } = observe(receipt!.settled);
-    const next = reserveSessionControllerSource(queue.key, {
-      target: input.mailbox.owner.target,
-      policy: queue.settings,
-    });
+    const next = reserveAfter(input, queue.settings);
     const nextInjection = beginSessionControllerSourceInjection(next);
     const { called: admittedNext, promise: nextAdmission } = observe(nextInjection.admit());
     reservation.accepted(accepted);
@@ -113,16 +119,11 @@ it.each([
       cap: 1,
       dropPolicy: "old" as const,
     };
-    const add = (run: FollowupRun, wake: boolean) =>
-      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
-    expect(add(older, false)).toBe(true);
-    const input = reserveSessionControllerSource(queue.key, {
-      target: older.controllerInput!.mailbox.owner.target,
-      policy: settings,
-    });
+    expect(add(older, settings, false)).toBe(true);
+    const input = reserveAfter(older.controllerInput!, settings);
     bindSessionControllerSource(input, newer);
     const hold = holdSessionControllerSourceWithdrawal(input);
-    expect(add(newer, true)).toBe(true);
+    expect(add(newer, settings, true)).toBe(true);
     if (removal === "accepted") {
       hold.commit(new Error("removed"));
     } else {
@@ -149,11 +150,9 @@ it.each([
     run.onQueueDisposition = (reason) => void outcomes.push(`${name} ${reason}`);
     return run;
   }) as [FollowupRun, FollowupRun];
-  const add = (run: FollowupRun, wake: boolean) =>
-    enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
-  expect(add(older, false)).toBe(true);
+  expect(add(older, settings, false)).toBe(true);
   const { mailbox } = older.controllerInput!;
-  expect(add(newer, false)).toBe(dropPolicy === "old");
+  expect(add(newer, settings, false)).toBe(dropPolicy === "old");
   mailbox.dispatchEnabled = true;
   mailbox.wake();
   await vi.waitFor(() => expect(outcomes).toHaveLength(2));
@@ -174,16 +173,11 @@ it.each(
     const message = source("message");
     const { delivered, drained } = recordDelivery(runs.length);
     const settings = { ...queue.settings, mode: "followup" as const };
-    const add = (run: FollowupRun, wake: boolean) =>
-      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, wake);
-    expect(add(followup, false)).toBe(true);
-    const input = reserveSessionControllerSource(queue.key, {
-      target: followup.controllerInput!.mailbox.owner.target,
-      policy: settings,
-    });
+    expect(add(followup, settings, false)).toBe(true);
+    const input = reserveAfter(followup.controllerInput!, settings);
     bindSessionControllerSource(input, message);
     const hold = holdSessionControllerSourceWithdrawal(input);
-    expect(add(message, false)).toBe(true);
+    expect(add(message, settings, false)).toBe(true);
     if (removal === "accepted") {
       hold.commit(new Error("removed"));
     } else {
@@ -221,17 +215,15 @@ it.each(
     const { delivered, drained } = recordDelivery(runs.length);
     const cap = Math.max(1, older.length);
     const settings = { ...queue.settings, mode: "followup" as const, cap, dropPolicy };
-    const add = (run: FollowupRun) =>
-      enqueueFollowupRun(queue.key, run, settings, "none", queue.runFollowup, false);
     for (const name of older) {
-      expect(add(source(name))).toBe(true);
+      expect(add(source(name), settings, false)).toBe(true);
     }
     const message = source("message");
     const input = submitSessionControllerInput(queue.key, message, settings);
     const { mailbox } = input;
     const hold = holdSessionControllerSourceWithdrawal(input);
-    expect(add(message)).toBe(true);
-    expect(add(source("later"))).toBe(true);
+    expect(add(message, settings, false)).toBe(true);
+    expect(add(source("later"), settings, false)).toBe(true);
     if (removal === "accepted") {
       hold.commit(new Error("removed"));
     } else {
@@ -333,7 +325,11 @@ it.each(["summarize", "new", "old"] as const)(
     const onAbandoned = vi.fn();
     const lifecycle = { onAdopted: () => undefined, onAbandoned, onSettled: vi.fn() };
     newer.turnAdoptionLifecycle = lifecycle;
-    const { gate, drained, delivered } = recordDelivery(dropPolicy === "summarize" ? 3 : 2, active);
+    const gate = queue.gate();
+    const { drained, delivered } = recordDelivery(dropPolicy === "summarize" ? 3 : 2, {
+      run: active,
+      wait: gate.wait,
+    });
     queue.enqueue(active);
     await gate.entered;
     try {
@@ -375,7 +371,8 @@ it("sheds ambient backlog after steering settles without evicting the active tur
   queue.settings = { ...queue.settings, cap: 2 };
   const active = source("active");
   active.currentInboundEventKind = "room_event";
-  const { gate, drained, delivered } = recordDelivery(3, active);
+  const gate = queue.gate();
+  const { drained, delivered } = recordDelivery(3, { run: active, wait: gate.wait });
   queue.enqueue(active);
   await gate.entered;
   try {

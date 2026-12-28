@@ -18,7 +18,7 @@ import {
 } from "../cron/agent-id.js";
 import { redactCronCommandSummaryForExternalDelivery } from "../cron/command-output-summary.js";
 import { isCronExecutionIdle } from "../cron/execution-idle.js";
-import { cronScriptFailureMetadata, formatCronScriptFailure } from "../cron/script-failure.js";
+import { cronScriptFailureMetadata, cronScriptFailureOutcome } from "../cron/script-failure.js";
 import { CronService } from "../cron/service.js";
 import { resolveCronSessionTargetSessionKey } from "../cron/session-target.js";
 import { createCronScriptRuntime } from "../cron/trigger-script.js";
@@ -580,11 +580,7 @@ export function buildGatewayCronService(params: {
       }
       const execution = await scriptRuntime.executePayload(request);
       if (execution.kind === "error") {
-        return {
-          status: "error",
-          error: formatCronScriptFailure("payload", execution.code, execution.error),
-          ...cronScriptFailureMetadata("payload", execution.code),
-        };
+        return cronScriptFailureOutcome("payload", execution);
       }
       if (execution.nextCheck && !job.pacing) {
         return {

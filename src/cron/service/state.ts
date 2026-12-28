@@ -16,6 +16,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { CronAgentAvailability } from "../agent-availability.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
+import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
@@ -24,6 +25,7 @@ import type { CronScheduledToolPolicy } from "../scheduled-tool-policy.js";
 import type { CronJobScratchState } from "../scratch-contract.js";
 import { cronStoreKey } from "../store/key.js";
 import { resolveCronStoreKeyAsync, resolveDefaultCronStorePath } from "../store/paths.js";
+import type { CronCreatorChannelCheck } from "../tools-allow.js";
 import type { QuarantinedCronConfigJob } from "../types-shared.js";
 import type {
   CronDeliveryTraceMessageTarget,
@@ -52,6 +54,7 @@ import type {
   CronNotificationIntent,
   CronNotificationJob,
   CronNotificationRouting,
+  CronSessionNotice,
   ResolvedFailureAlert,
 } from "./notification-intents.js";
 
@@ -60,6 +63,7 @@ export type { CronAddOptions } from "./job-options.types.js";
 type CronEventContext = {
   runNotStarted?: boolean;
   jobDeleted?: true;
+  onRenewalNoticeMissed?: () => Promise<void>;
   admissionDeferredReason?: "busy" | "active-hours";
   quietTrigger?: boolean;
   failureNotificationDetail?: CronFailureNotificationDetail;
@@ -176,13 +180,11 @@ export type CronServiceDeps = {
   runSchedulerOwned?: <T>(run: () => Promise<T>) => Promise<T>;
   enqueueSessionEvent?: (
     text: string,
-    opts?: {
+    opts?: CronSessionNotice & {
       agentId?: string;
       sessionKey?: string;
       contextKey?: string;
       deliver?: false;
-      skipRepairAfterPost?: true;
-      plainOnly?: true;
       requireExactSessionKey?: true;
       deliveryContext?: DeliveryContext;
       expectedTarget?: SessionEventTarget;
@@ -190,7 +192,7 @@ export type CronServiceDeps = {
       assertAcceptanceCurrent?: () => void;
       jobId?: string;
     },
-  ) => void | Promise<{ ok: true } | { ok: false; error: string }>;
+  ) => void | Promise<{ ok: true } | { ok: false; error: string; deliveryUnknown?: true }>;
   postScriptNotice?: (
     text: string,
     target: SessionEventTarget,
@@ -324,6 +326,8 @@ export type CronServiceDeps = {
   }) => void | Promise<void>;
   sendCronFailureAlert?: (params: {
     job: CronNotificationJob;
+    displayOnly?: true;
+    beforeOwnerPost?: () => Promise<boolean>;
     routing: CronNotificationRouting;
     payload: ReplyPayload;
     runAtMs?: number;
@@ -384,8 +388,10 @@ export type CronServiceState = {
     source: CronJob[] | undefined;
     rows?: CronServiceState["listSnapshotRows"];
     status: CronStatusSummary;
+    channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
     lists: {
       filteredJobs: CronJob[];
+      channelChecks: ReadonlyMap<string, CronCreatorChannelCheck>;
       sortBy: CronJobsSortBy;
       sortDir: CronSortDir;
       jobs: CronJob[];
@@ -686,4 +692,11 @@ export type CronRemoveOptions = CronCommitGuardOptions & {
   systemOwned?: boolean;
   expectedConfigRevision?: string;
 };
-export type CronUpdatePrecondition = (job: CronJob, nowMs: number) => void | Promise<void>;
+export type CronDeliveryReader = (
+  onChannelResolved?: (read: CronDeliveryChannelRead) => void,
+) => Promise<string | undefined>;
+
+export type CronUpdatePrecondition = (
+  job: CronJob,
+  nowMs: number,
+) => void | Promise<void> | { readDelivery: CronDeliveryReader };

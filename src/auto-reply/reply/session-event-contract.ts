@@ -87,6 +87,7 @@ export type SessionEventReceipt = {
 export type SessionEventTarget = {
   requiredQueuedStartScope?: "operator.write";
   capturedEmptyDefaultMain?: true;
+  privateParentCompletion?: true;
   assertCurrent?: () => void;
   deliver?: boolean;
   sessionId: string;
@@ -119,6 +120,11 @@ type RestartProgressTarget = {
   isCurrent: () => boolean;
 };
 
+export type ExecExitDelivery = Readonly<{
+  visibility: "parent" | "private";
+  reportRoute?: string;
+}>;
+
 export type SessionEventOptions = {
   agentId: string;
   sessionKey: string;
@@ -141,6 +147,7 @@ export type SessionEventOptions = {
   sourceRunId?: string;
   resumesRunId?: string;
   execResultStored?: boolean;
+  execDelivery?: ExecExitDelivery;
   completedToolCall?: InputProvenance["completedToolCall"];
   mcpTask?: true;
   handoffLane?: ReplyRunLane;
@@ -237,6 +244,8 @@ export type ScheduledSessionAutomation = {
 export type SessionEventExecution = {
   handoffLane?: ReplyRunLane;
   execCompletion?: true;
+  privateParentCompletion?: true;
+  replyOnExit?: true;
   execSourceRunId?: string;
   resumesRunId?: string;
   requiredQueuedStartScope?: SessionEventTarget["requiredQueuedStartScope"];

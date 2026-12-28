@@ -690,6 +690,45 @@ describe("packed config continuation", () => {
   });
 });
 
+describe("named target selection", () => {
+  const session = "test/vitest/vitest.contracts-channel-session.config.ts";
+  const surface = "test/vitest/vitest.contracts-channel-surface.config.ts";
+  const runWithFiles = async (configs: string[], file: string) => {
+    const { runTestProjects } = await import("../../scripts/test-projects-run.mts");
+    await runTestProjects(noExit, configs, {
+      ...testRunnerFixtureEnv(),
+      OPENCLAW_VITEST_INCLUDE_FILE: patternFiles.writePatternFile("include.json", [file]),
+    });
+  };
+
+  it("fails when the named config plans no runs", async () => {
+    await runWithFiles([session], "src/plugins/loader.test.ts");
+    expect(process.exitCode).toBe(1);
+    expect(commands.reader).not.toHaveBeenCalled();
+    expect(console.error).toHaveBeenCalledWith(
+      `[test] planned 0 test runs for ${session} (files: src/plugins/loader.test.ts)`,
+    );
+    expect(console.error).not.toHaveBeenCalledWith(expect.stringContaining("changed test targets"));
+  });
+
+  it("passes when one of two named configs owns the file", async () => {
+    await runWithFiles(
+      [session, surface],
+      "src/channels/plugins/contracts/session-key-artifact.contract.test.ts",
+    );
+    expect(process.exitCode).toBe(0);
+    expect(commands.reader).toHaveBeenCalledTimes(1);
+  });
+
+  it("runs the selected file with the every-file config", async () => {
+    const config = "test/vitest/vitest.every-file.config.ts";
+    await runWithFiles([config], "src/plugins/loader.test.ts");
+    expect(process.exitCode).toBe(0);
+    expect(commands.reader).toHaveBeenCalledTimes(1);
+    expect(commands.reader.mock.calls[0]?.[0].pnpmArgs).toContain(config);
+  });
+});
+
 describe("empty changed selection", () => {
   it.each([
     { paths: [], diagnostic: "[test] no changed test targets; skipping Vitest." },
