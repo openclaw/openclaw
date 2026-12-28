@@ -302,6 +302,7 @@ it.skipIf(process.platform !== "linux")(
     const bin = path.join(root, "runtime with spaces");
     await fs.mkdir(bin);
     const wrapper = path.join(bin, "node");
+    const family = process.versions.bun ? "bun" : "node";
     await fs.writeFile(
       wrapper,
       `#!/bin/sh\nexport OPENCLAW_WRAPPER_CONTROL=qualified\nexec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"\n`,
@@ -328,17 +329,21 @@ it.skipIf(process.platform !== "linux")(
     });
     const input = { ...f.input, implicitDefault: false };
     const admission = await admitSandboxSkillRuntime(input);
-    expect(admission).toMatchObject({ kind: "installed", family: "node", executable: wrapper });
+    expect(admission).toMatchObject({ kind: "installed", family, executable: wrapper });
     const requiredRuntime = {
       kind: "installed" as const,
-      family: "node" as const,
+      family,
       executable: wrapper,
     };
     expect(await admitSandboxSkillRuntime({ ...input, requiredRuntime })).toMatchObject(
       requiredRuntime,
     );
     const helper = 'process.exitCode=process.env.OPENCLAW_WRAPPER_CONTROL==="qualified"?0:9';
-    await expect(execute(wrapper, ["-e", helper], { env: { PATH: bin } })).resolves.toBeDefined();
+    await expect(
+      execute(wrapper, [...(family === "bun" ? ["--no-install"] : []), "-e", helper], {
+        env: { PATH: bin },
+      }),
+    ).resolves.toBeDefined();
     await expect(
       execute(process.execPath, ["-e", helper], { env: { PATH: bin } }),
     ).rejects.toMatchObject({ code: 9 });
