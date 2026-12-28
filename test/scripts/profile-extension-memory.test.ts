@@ -1028,7 +1028,6 @@ describe("scripts/profile-extension-memory", () => {
           },
           (error: unknown) => error,
         );
-        expect(failure).toBeInstanceOf(Error);
         if (!(failure instanceof Error)) {
           throw new Error("missing cleanup failure");
         }
