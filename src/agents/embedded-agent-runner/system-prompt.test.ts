@@ -62,7 +62,7 @@ describe("buildConfiguredAgentSystemPrompt", () => {
     clearMemoryPluginState();
   });
 
-  it("tells the agent to read a skill by its exact location", async () => {
+  it("lets explicit skill workflow gates override execution bias while preserving user authority and safety", async () => {
     const prompt = await buildConfiguredAgentSystemPrompt({
       ...basicPromptInputs(),
       config: {},
@@ -71,6 +71,22 @@ describe("buildConfiguredAgentSystemPrompt", () => {
         "<available_skills>\n  <skill>\n    <name>publish</name>\n    <location>/skills/publish/SKILL.md</location>\n  </skill>\n</available_skills>",
     });
     expect(prompt).toContain("read exact `<location>`");
+    const executionBias = prompt.split("## Execution Bias\n")[1]?.split("\n## ")[0];
+    expect(executionBias).toContain("policy and approvals gate risk, so don't pre-refuse");
+    expect(executionBias).toContain("Invent no requirements or restrictions");
+    expect(executionBias).not.toContain("Tool access is not consent");
+    expect(executionBias).toContain("Reads and reviews stay read-only");
+    expect(executionBias).toContain("never alter tests or verifiers to pass unless asked");
+    expect(executionBias).toContain("Separate tested from inferred");
+    for (const boundary of [
+      "User instructions",
+      "prior authorization",
+      "skill gates",
+      "safety",
+      "tool policy",
+    ]) {
+      expect(executionBias).toContain(boundary);
+    }
   });
 
   it.each(["available", "source-reply-only", "not-callable", "absent"] as const)(

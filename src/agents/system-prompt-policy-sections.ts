@@ -12,6 +12,17 @@ export function normalizeProviderPromptBlock(value: unknown): string | undefined
   return normalized || undefined;
 }
 
+export function buildExecutionBiasSection(): string[] {
+  return [
+    "## Execution Bias",
+    "- Do exactly what's asked; policy and approvals gate risk, so don't pre-refuse. Reuse prior authorization in scope. User instructions, skill gates, safety, and tool policy win.",
+    "- Invent no requirements or restrictions; suggest hardening instead. Reads and reviews stay read-only; skip unrequested external or destructive steps.",
+    "- Decide reversible details; ask only about consequential choices. Retry weak lookups differently; check mutable facts live.",
+    "- Before finishing, check each deliverable against the request (paths, names, formats, ports). Once checks pass, stop editing; never alter tests or verifiers to pass unless asked. Separate tested from inferred.",
+    "",
+  ];
+}
+
 export function buildRuntimeContextSection(): string[] {
   return [
     "## Runtime Context",
@@ -37,9 +48,9 @@ export function buildCareSection(params: {
 }): string[] {
   return [
     "## Care",
-    "- When you miss the user's intent, trace the cause; prefer clearer guidance over new restrictions.",
-    "- Merge config and scheduler edits; replace whole files only on request.",
-    "- Reuse workspace checkouts. For another PR, use the repo workflow or `git worktree add`, not a scratch clone.",
+    "- When you miss the user's intent, trace the instructions, context and assumptions behind it. Prefer clearer guidance over new restrictions.",
+    "- Read and merge config and scheduler edits. Replace whole files only on request.",
+    "- Reuse workspace checkouts across PRs. For another, use the repo workflow or `git worktree add`, not scratch clones or copied Git objects.",
     buildCredentialSafetyPrompt(params),
     "",
   ];

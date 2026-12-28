@@ -28,6 +28,7 @@ describe("buildAgentHarnessBasePrompt", () => {
     const base = buildAgentHarnessBasePrompt({ toolNames });
 
     for (const heading of [
+      "## Execution Bias",
       "## Promised Work",
       "## Tool Call Style",
       "## Care",
@@ -90,6 +91,7 @@ describe("buildAgentHarnessBasePrompt", () => {
 
     expect(buildAgentHarnessBasePrompt({ toolNames: [] })).not.toContain("image_generate");
     const minimal = buildAgentHarnessBasePrompt({ toolNames, promptMode: "minimal" });
+    expect(minimal).not.toContain("## Execution Bias");
     expect(minimal).not.toContain("## Documentation");
     expect(sectionBody(minimal, "## Promised Work")).toBe(
       sectionBody(withTools, "## Promised Work"),

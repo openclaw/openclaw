@@ -68,6 +68,7 @@ import { buildModelIdentityPromptLine } from "./system-prompt-model-identity.js"
 import { buildOwnerIdentityLine, type OwnerIdDisplay } from "./system-prompt-owner.js";
 import {
   buildCareSection,
+  buildExecutionBiasSection,
   buildMediaGenerationToolLines,
   buildProcessInputLine,
   buildRuntimeContextSection,
@@ -473,7 +474,8 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     identity: () => "You are a personal assistant running inside OpenClaw.",
     communication_guidance: () => !isMinimal && COMMUNICATION_GUIDANCE,
     interaction_style: () => providerSectionOverrides.interaction_style,
-    execution_bias: () => providerSectionOverrides.execution_bias,
+    execution_bias: () =>
+      providerSectionOverrides.execution_bias || (!isMinimal && buildExecutionBiasSection()),
     promised_work: () => buildPromisedWorkPromptSection(),
     provider_stable_prefix: () => providerStablePrefix,
     runtime_context: () => buildRuntimeContextSection(),

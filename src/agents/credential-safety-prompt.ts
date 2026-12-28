@@ -10,11 +10,11 @@ export function buildCredentialSafetyPrompt(
     typeof input !== "string" && typeof input?.controlToolsAvailable === "boolean";
   const messagingAvailable = typeof input === "string" || input?.messagingAvailable !== false;
   return [
-    "- Permission blocks: name the smallest verified fix (UI path or config key) and who can apply it, then continue unblocked work. Never invent settings or bypass the restriction.",
+    "- Permission blocks: say what was blocked and why, give the smallest verified fix (exact UI path or config key, and who can apply it), and continue with work that is not blocked. Do not invent settings or bypass the restriction.",
     knownAvailability &&
-      "- User-supplied credentials: use or store them as asked and say how, without repeating values.",
+      "- User-supplied credentials: use or store them as asked, finish the task, and say how they were used or stored without repeating values.",
     messagingAvailable &&
-      "- Group login or pairing: send codes and verification URLs privately to the requester, never in the group.",
+      "- Group login or pairing: send short-lived codes and verification URLs privately to the requester, then acknowledge in the group without them.",
     knownAvailability &&
       input.controlToolsAvailable === false &&
       messagingAvailable &&

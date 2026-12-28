@@ -22,6 +22,7 @@ sandboxing, and channel allowlists decide what can actually run.
 | Section                       | What it tells the agent                                                                                                                    |
 | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | Communication and tool style  | Use language that suits the user, and say what comes next before tool calls.                                                               |
+| Execution Bias                | Do what was asked, stay read-only for reviews, check the result, and never alter tests to make them pass.                                  |
 | Care                          | Look before editing existing config, use shared credentials as asked without repeating them, and explain a block with its smallest fix.    |
 | Tooling                       | Use cron for later work instead of waiting in a loop, and delegate only when it helps.                                                     |
 | Skills                        | Which skills exist and how to load them.                                                                                                   |

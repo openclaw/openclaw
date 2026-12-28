@@ -7,6 +7,7 @@ import { buildOpenClawControlSection } from "./system-prompt-control.js";
 import { buildDocumentationSection } from "./system-prompt-documentation.js";
 import {
   buildCareSection,
+  buildExecutionBiasSection,
   buildMediaGenerationToolLines,
   buildProcessInputLine,
   buildRuntimeContextSection,
@@ -38,7 +39,11 @@ export function buildAgentHarnessBasePrompt(params: {
     [HARNESS_IDENTITY, ""],
     [!isMinimal && COMMUNICATION_GUIDANCE],
     [normalizeProviderPromptBlock(overrides?.interaction_style)],
-    [normalizeProviderPromptBlock(overrides?.execution_bias)],
+    normalizeProviderPromptBlock(overrides?.execution_bias)
+      ? [normalizeProviderPromptBlock(overrides?.execution_bias)]
+      : isMinimal
+        ? []
+        : buildExecutionBiasSection(),
     buildPromisedWorkPromptSection(),
     [normalizeProviderPromptBlock(params.promptContribution?.stablePrefix)],
     buildRuntimeContextSection(),

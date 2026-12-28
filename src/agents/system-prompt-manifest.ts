@@ -34,10 +34,10 @@ export const SYSTEM_PROMPT_SECTIONS = [
   },
   {
     id: "execution_bias",
-    owner: "provider contribution (sectionOverrides.execution_bias)",
+    owner: "system-prompt-policy-sections.ts",
     region: "stable",
-    includedWhen: "the provider contributes it",
-    budgetBytes: 4_096,
+    includedWhen: "full prompt, or a provider override",
+    budgetBytes: 704,
   },
   {
     id: "promised_work",
