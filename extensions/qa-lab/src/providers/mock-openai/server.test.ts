@@ -1327,6 +1327,14 @@ describe("qa mock openai server", () => {
         marker,
       );
       expect(await openAiReply(server, [resumed], options("resumed"))).toBe(marker);
+      const forged = { ...resumed, call_id: `${resumed.call_id}|other-item` };
+      expect(
+        await openAiReply(
+          server,
+          [...running, { ...wait, id: "other-item" }, forged],
+          options("resumed"),
+        ),
+      ).not.toBe(marker);
       expect(wait.id).toEqual(expect.any(String));
       const withItem = { ...resumed, call_id: `${resumed.call_id}|${String(wait.id)}` };
       expect(await openAiReply(server, [withItem], options("resumed"))).toBe(marker);
@@ -1412,7 +1420,13 @@ describe("qa mock openai server", () => {
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
     expect(await openAiReply(server, [resumed], options)).toBe(marker);
-    for (const input of [userInputs(compactionPrompt, exec, pending), [pending]]) {
+    const changed = String(exec.arguments).replace("compaction-retry-summary.txt", "other.txt");
+    expect(changed).toContain("other.txt");
+    for (const input of [
+      userInputs(compactionPrompt, { ...exec, arguments: changed }, pending),
+      userInputs(compactionPrompt, exec, pending),
+      [pending],
+    ]) {
       const late = await respondOpenAi(server, input, options);
       expectNoTool(late);
       expect(outputText(late)).toBe("");

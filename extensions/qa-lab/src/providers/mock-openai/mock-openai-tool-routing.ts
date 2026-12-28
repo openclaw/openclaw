@@ -370,9 +370,9 @@ export function readScenarioToolCompletion(
   const rootCall = waitTarget ?? completedToolCall;
   const rootCallId = typeof rootCall?.call_id === "string" ? rootCall.call_id : toolOutputCallId;
   const completedTool = readScenarioCompletedTool(rootCall);
-  // Echoed arguments are authoritative. Result-only turns and partial wait
-  // chains still need the session plan to recover the original tool.
-  const plan = rootCallId ? findPlan?.(rootCallId) : undefined;
+  // The returned ID can include the response item ID. A matching echo
+  // describes the tool but cannot replace the session's own call identity.
+  const plan = toolOutputCallId ? findPlan?.(toolOutputCallId) : undefined;
   const recordedPlan = !rootCall || rootCall.name === "wait" ? plan : undefined;
   const hasCodeModeControlOutput =
     codeModeSurface !== null &&
@@ -440,7 +440,8 @@ export function readScenarioToolCompletion(
               : {}),
           }
         : undefined,
-    completedToolCallId: plan?.plannedToolCallId ?? (rootCall ? rootCallId : undefined),
+    completedToolCallId:
+      !waitTarget || rootCallId === plan?.plannedToolCallId ? plan?.plannedToolCallId : undefined,
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,

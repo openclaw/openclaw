@@ -1914,7 +1914,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
     const toolOutputCallId = extractToolOutputCallId(input);
-    const { completedToolCallId, echoedPlan, codeModeControlJson } = completion;
+    const { echoedPlan, codeModeControlJson } = completion;
     const canonicalWrite =
       !toolOutputStructuredError &&
       isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
@@ -1935,6 +1935,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         task.compactionRetryActive = !canonicalWrite;
       }
     }
+    const completedToolCallId = recovering
+      ? echoedPlan?.plannedToolCallId
+      : completion.completedToolCallId;
     const currentCompactionWrite =
       completedToolCallId !== undefined && completedToolCallId === task.write?.plannedToolCallId;
     const currentYield =
@@ -2039,8 +2042,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           hasCompletedYield: Boolean(currentYield),
           allowCodeModeWait:
             !toolOutputStructuredError &&
-            (!isCompactionRetryWrite(completion) ||
-              (currentCompactionWrite && task.compactionRetryActive)) &&
+            (currentCompactionWrite
+              ? task.compactionRetryActive && isCompactionRetryWrite(completion)
+              : !isCompactionRetryWrite(completion)) &&
             (completion.completedToolName !== "sessions_yield" || Boolean(currentYield)),
         });
       }
