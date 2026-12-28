@@ -46,6 +46,8 @@ class MainActivity : AppCompatActivity() {
   private val viewModel: MainViewModel by viewModels()
   private val permissionRequester: PermissionRequester
     get() = (application as NodeApp).permissionRequester
+  private val notificationLaunchStore: ConversationNotificationLaunchStore
+    get() = (application as NodeApp).conversationNotificationLaunchStore
   private var initializedViewModel: MainViewModel? = null
   private var foreground = false
   private val pendingIntentRouter = MainActivityPendingIntentRouter()
@@ -88,7 +90,7 @@ class MainActivity : AppCompatActivity() {
         } else if (recreated && restoredSessionKey == null && registry != null) {
           PreviousChatReader.read(registry)?.let { previous ->
             restoringChat = true
-            readyViewModel.restorePreviousChatReader(previous) { pendingIntentRouter.hasExplicitDestination }
+            readyViewModel.restorePreviousChatReader(previous) { pendingIntentRouter.hasExplicitDestination(notificationLaunchStore) }
             restoringChat = false
           }
         }
@@ -254,7 +256,7 @@ class MainActivity : AppCompatActivity() {
     }
     parseConversationNotificationLaunchIntent(
       intent = intent,
-      takeTarget = (application as NodeApp).conversationNotificationLaunchStore::take,
+      takeTarget = notificationLaunchStore::take,
     )?.let { target ->
       viewModel.openConversationNotification(target)
       return
@@ -282,11 +284,10 @@ internal class MainActivityPendingIntentRouter {
   private var pendingNonShareIntent: PendingLaunchIntent? = null
   private var shareOverflowCount = 0
 
-  val hasExplicitDestination: Boolean
-    get() {
-      val intent = pendingNonShareIntent?.intent ?: return false
-      return intent.action == actionConsumeConversationNotification || parseHomeDestinationIntent(intent) != null || parseAssistantLaunchIntent(intent) != null
-    }
+  fun hasExplicitDestination(notifications: ConversationNotificationLaunchStore): Boolean {
+    val intent = pendingNonShareIntent?.intent ?: return false
+    return notifications.hasPendingTarget(intent) || parseHomeDestinationIntent(intent) != null || parseAssistantLaunchIntent(intent) != null
+  }
 
   fun setInitialIntent(intent: Intent?) {
     if (!activated && intent != null) store(intent = intent, initial = true)

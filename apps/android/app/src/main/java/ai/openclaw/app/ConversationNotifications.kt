@@ -136,10 +136,11 @@ internal fun conversationNotificationMainIntent(
 internal fun parseConversationNotificationLaunchIntent(
   intent: Intent?,
   takeTarget: (String) -> ConversationNotificationTarget?,
-): ConversationNotificationTarget? {
+): ConversationNotificationTarget? = conversationNotificationLaunchToken(intent)?.let(takeTarget)
+
+private fun conversationNotificationLaunchToken(intent: Intent?): String? {
   if (intent?.action != actionConsumeConversationNotification) return null
-  val launchToken = intent.getStringExtra(extraLaunchToken).validLaunchToken() ?: return null
-  return takeTarget(launchToken)
+  return intent.getStringExtra(extraLaunchToken).validLaunchToken()
 }
 
 internal fun conversationNotificationReplyIntent(
@@ -258,6 +259,9 @@ internal class ConversationNotificationLaunchStore(
     targets[token] = target
     return token
   }
+
+  @Synchronized
+  fun hasPendingTarget(intent: Intent): Boolean = conversationNotificationLaunchToken(intent)?.let(targets::containsKey) == true
 
   @Synchronized
   fun take(token: String): ConversationNotificationTarget? = targets.remove(token)

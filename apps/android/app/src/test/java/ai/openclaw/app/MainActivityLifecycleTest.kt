@@ -282,18 +282,53 @@ class MainActivityLifecycleTest {
       val store = ConversationNotificationLaunchStore()
       val target = ConversationNotificationTarget(gateway, "scout", "agent:scout:dashboard:harbor", "arrival")
       router.setInitialIntent(Intent(Intent.ACTION_MAIN))
-      assertFalse(router.hasExplicitDestination)
+      assertFalse(router.hasExplicitDestination(store))
       router.onNewIntent(conversationNotificationMainIntent(app, store.put(target))) { error("not active") }
-      assertTrue(router.hasExplicitDestination)
+      assertFalse(router.hasExplicitDestination(ConversationNotificationLaunchStore()))
+      assertTrue(router.hasExplicitDestination(store))
       val saved = previousReader("$gateway|main|$session")
-      val attempt = model.viewModelScope.launch { model.restorePreviousChatReader(saved) { router.hasExplicitDestination } }
+      val attempt = model.viewModelScope.launch { model.restorePreviousChatReader(saved) { router.hasExplicitDestination(store) } }
       assertTrue(waitUntil { attempt.isCompleted })
       assertNull(model.requestedHomeDestination.value)
       assertNull(model.previousChatReaderFor(ChatComposerOwner(gateway, "main", session)))
       val routed = mutableListOf<ConversationNotificationTarget?>()
       assertTrue(router.activate { routed.add(parseConversationNotificationLaunchIntent(it, store::take)) })
       assertEquals(listOf(target), routed)
-      assertFalse(router.hasExplicitDestination)
+      assertFalse(router.hasExplicitDestination(store))
+    } finally {
+      models.clear()
+      closeNodeRuntimeTestFixture(runtime)
+      bindNodeRuntimeTestFixture(app, null)
+    }
+  }
+
+  @Test
+  @Config(shadows = [StartupApplication::class])
+  fun consumedNotificationDoesNotSuppressLegacyReaderRestoration() {
+    val app = RuntimeEnvironment.getApplication() as NodeApp
+    val gateway = "retained-gateway"
+    app.prefs.gatewayRegistry.upsert(GatewayRegistryEntry(gateway, GatewayRegistryEntryKind.DISCOVERED, "Harbor"))
+    app.prefs.gatewayRegistry.setActive(gateway)
+    app.prefs.setOnboardingCompleted(true)
+    val runtime = app.ensureRuntime()
+    val session = runtime.mainSessionKey.value
+    val model = MainViewModel(app, app.prefs, SavedStateHandle())
+    val models = ViewModelStore().apply { put("recreated", model) }
+    try {
+      val store = app.conversationNotificationLaunchStore
+      val target = ConversationNotificationTarget(gateway, "main", session, "arrival")
+      val launch = conversationNotificationMainIntent(app, store.put(target))
+      assertEquals(target, parseConversationNotificationLaunchIntent(launch, store::take))
+      val router = MainActivityPendingIntentRouter()
+      router.setInitialIntent(launch)
+      val saved = previousReader("$gateway|main|$session")
+      val restored = model.viewModelScope.launch { model.restorePreviousChatReader(saved) { router.hasExplicitDestination(store) } }
+      assertTrue(waitUntil { restored.isCompleted })
+      assertEquals(HomeDestination.Chat, model.requestedHomeDestination.value)
+      val reader = checkNotNull(model.previousChatReaderFor(ChatComposerOwner(gateway, "main", session)))
+      assertEquals("message:row-20", reader.state.readingItemKey)
+      assertEquals(23, reader.state.readingOffset)
+      assertTrue(router.activate { assertNull(parseConversationNotificationLaunchIntent(it, store::take)) })
     } finally {
       models.clear()
       closeNodeRuntimeTestFixture(runtime)
