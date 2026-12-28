@@ -63,6 +63,10 @@ suite.define(() => {
         await writeFile(path.join(suite.artifactDir, "picker.png"), frame.png);
         expect(await setup.textContent()).toContain("Set up a model");
         const composer = page.getByRole("textbox", { name: "Chat composer", exact: true });
+        await composer.fill("/model ollama/qwen3:1.7b");
+        await composer.press("Enter");
+        await page.locator(".chat-thread").getByText("Set up a model", { exact: true }).waitFor();
+        expect(await gateway.getRequests("sessions.patch")).toHaveLength(0);
         await composer.fill("Hello");
         await composer.press("Enter");
         expect((await composer.inputValue()).trimEnd()).toBe("Hello");

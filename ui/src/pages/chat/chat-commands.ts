@@ -40,6 +40,7 @@ export type ChatCommandHost = Parameters<typeof handleAbortChat>[0] &
   Parameters<typeof clearChatHistory>[0] & {
     sessions: SessionCapability;
     chatModelCatalog: ModelCatalogEntry[];
+    requiresModelSetup?: () => boolean;
     createChatSession?: (newCommandText?: string) => Promise<boolean>;
     forkChatSession?: (title?: string) => Promise<ChatCommandDispatchResult>;
     confirmConversationReset?: () => Promise<boolean>;

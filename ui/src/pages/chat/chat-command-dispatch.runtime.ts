@@ -83,6 +83,16 @@ export async function dispatchCapturedChatSlashCommand(
   requestOrder: ChatSubmissionOrder | undefined,
 ): Promise<ChatCommandDispatchResult> {
   switch (name) {
+    case "model":
+      if (target && args.trim() && host.requiresModelSetup?.()) {
+        injectCommandResult(
+          host,
+          `${t("modelSetup.required.action")}\n\n${t("modelSetup.required.body")}`,
+        );
+        scheduleChatScroll(host, false, false, { contentChanged: true });
+        return "completed";
+      }
+      break;
     case "new":
       if (!host.createChatSession) {
         setChatError(host, t("chat.commandResults.newUnavailable"));

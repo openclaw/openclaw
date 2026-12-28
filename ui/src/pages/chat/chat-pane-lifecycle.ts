@@ -33,6 +33,7 @@ import { syncSelectedSessionMessageSubscription } from "./chat-history-subscript
 import { loadChatHistory } from "./chat-history.ts";
 import type { InlineCommandPresentation } from "./chat-inline-command-presentation.ts";
 import { disposeChatLiveEvents } from "./chat-live-events.ts";
+import { requiresChatModelSetup } from "./chat-model-setup.ts";
 import {
   type ChatAttachmentGatewayOwner,
   ChatPaneComposerHandoff,
@@ -65,11 +66,12 @@ import { createPageState } from "./chat-state-page.ts";
 import {
   applyChatAgentOwnerTransition,
   applySelectedChatAgent,
+  readChatModelCatalogState,
   refreshChatModelAuthStatus,
   refreshChatMetadata,
   retireChatMetadataRequests,
 } from "./chat-state-refresh.ts";
-import { selectedChatSessionRow } from "./chat-state-route.ts";
+import { resolveChatAgentId, selectedChatSessionRow } from "./chat-state-route.ts";
 import { publishChatWorkContext } from "./chat-work-context.ts";
 import { resolveChatAttachmentLimits } from "./components/chat-attachment-admission.ts";
 import { getChatComposerState, resetChatComposerState } from "./components/chat-composer-state.ts";
@@ -395,6 +397,20 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     pageState.chatScrollToEnd = (options) => this.transcript.scrollToEnd(options);
     pageState.chatCancelScroll = () => this.transcript.cancelScroll();
     pageState.reviewQueuedMessageEdit = () => this.reviewQueuedMessageEdit(pageState);
+    pageState.requiresModelSetup = () => {
+      const agentId = resolveChatAgentId(pageState);
+      return requiresChatModelSetup({
+        catalog: parseCatalogSessionKey(pageState.sessionKey) !== null,
+        connected: pageState.connected,
+        activeSession: selectedChatSessionRow(pageState),
+        selectedAgent: this.context.agents.state.agentsList?.agents.find(
+          (agent) => agent.id === agentId,
+        ),
+        modelCatalogState: readChatModelCatalogState(pageState),
+        chatModelCatalog: pageState.chatModelCatalog,
+        modelAuthStatusResult: pageState.modelAuthStatusResult,
+      });
+    };
     pageState.createChatSession = (newCommandText) => this.createSession(undefined, newCommandText);
     pageState.forkChatSession = (title) => this.forkConversation(title);
     pageState.confirmConversationReset = () => this.confirmConversationReset();
