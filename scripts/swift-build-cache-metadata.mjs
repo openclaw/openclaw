@@ -191,19 +191,19 @@ function readMetadata(posix, directory) {
     return withFd(posix.openAt(directory, metadataName, inputFlags), (fd) => {
       const stat = fs.fstatSync(fd);
       if (!stat.isFile() || stat.nlink !== 1 || stat.size > maxMetadataBytes) {
-        return;
+        return null;
       }
       const bytes = Buffer.allocUnsafe(stat.size);
       let offset = 0;
       while (offset < bytes.length) {
         const count = fs.readSync(fd, bytes, offset, bytes.length - offset);
         if (!count) {
-          return;
+          return null;
         }
         offset += count;
       }
       if (fs.readSync(fd, Buffer.alloc(1)) !== 0) {
-        return;
+        return null;
       }
       const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
       const metadata = JSON.parse(text, (key, value, context) => {
@@ -227,11 +227,13 @@ function readMetadata(posix, directory) {
       ) {
         return metadata.files;
       }
+      return null;
     });
   } catch (error) {
     if (!error.code && !(error instanceof SyntaxError) && !(error instanceof RangeError)) {
       throw error;
     }
+    return null;
   }
 }
 
@@ -241,7 +243,7 @@ function writeMetadata(posix, directory, files) {
   try {
     withFd(fd, () => {
       const sorted = Object.fromEntries(
-        [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+        [...files].toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
       );
       fs.writeFileSync(
         fd,
