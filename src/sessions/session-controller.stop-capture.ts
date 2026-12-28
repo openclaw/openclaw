@@ -5,6 +5,7 @@ import { normalizeAgentId } from "../routing/session-key.js";
 import type {
   CancellableMutation,
   ReplyOperation,
+  SessionControllerEntry,
   SessionWorkRun,
 } from "./session-controller.contracts.js";
 import {
@@ -97,8 +98,36 @@ export function inputMatchesStopIncarnation(
   );
 }
 
+export function selectSessionStopMutations(params: {
+  owners: Iterable<SessionControllerEntry>;
+  target: SessionTarget;
+  matchesGateway: (owner: object) => boolean;
+  incarnation?: string;
+}) {
+  const byRun = new Map<string, CancellableMutation>();
+  for (const owner of params.owners) {
+    for (const { cancellation } of owner.lifecycle?.mutations ?? []) {
+      if (
+        cancellation &&
+        params.matchesGateway(cancellation) &&
+        cancellation.targets.some(
+          (bound) =>
+            sessionTargetOwnersMatch(bound, params.target) &&
+            (params.target.incarnation === undefined ||
+              params.target.incarnation === bound.incarnation) &&
+            (params.incarnation === undefined || params.incarnation === bound.incarnation),
+        )
+      ) {
+        byRun.set(cancellation.runId, cancellation);
+      }
+    }
+  }
+  return byRun;
+}
+
 export function captureSessionControllerStop(params: {
   mutations?: Iterable<CancellableMutation>;
+  mutationIncarnation?: string;
   inputs?: Iterable<SessionControllerInput>;
   operations?: Iterable<ReplyOperation | undefined>;
   effects?: Iterable<CapturedSessionControllerEffect>;
@@ -147,7 +176,23 @@ export function captureSessionControllerStop(params: {
         }
       }
     }
-    for (const owner of findSessionControllerEntries(target.sessionKey, target)) {
+    const owners = findSessionControllerEntries(target.sessionKey, target);
+    const scopedMutations = selectSessionStopMutations({
+      owners,
+      target,
+      matchesGateway,
+      incarnation: params.mutationIncarnation,
+    });
+    for (const cancellation of scopedMutations.values()) {
+      if (
+        cancellation.phase === "queued"
+          ? params.includeQueued !== false
+          : params.includeActive !== false
+      ) {
+        mutations.add(cancellation);
+      }
+    }
+    for (const owner of owners) {
       if (
         params.includeActive !== false &&
         owner.active &&
@@ -155,22 +200,6 @@ export function captureSessionControllerStop(params: {
         (target.incarnation === undefined || owner.active.hasOwnedSessionId(target.incarnation))
       ) {
         operations.add(owner.active);
-      }
-      for (const { cancellation } of owner.lifecycle?.mutations ?? []) {
-        if (
-          cancellation &&
-          matchesGateway(cancellation) &&
-          (cancellation.phase === "queued"
-            ? params.includeQueued !== false
-            : params.includeActive !== false) &&
-          cancellation.targets.some(
-            (bound) =>
-              sessionTargetOwnersMatch(bound, target) &&
-              (target.incarnation === undefined || target.incarnation === bound.incarnation),
-          )
-        ) {
-          mutations.add(cancellation);
-        }
       }
       for (const input of owner.mailbox?.entries ?? []) {
         if (

@@ -410,11 +410,21 @@ it("preserves a committed successor when secondary native dispatch never returns
     return { ...lease, snapshot: { ...lease.snapshot, pluginRegistry } };
   });
   const registered = registry.getRegisteredAgentHarness("codex")!.harness;
-  vi.mocked(selection.selectAgentHarness).mockReturnValue(registered);
-  vi.mocked(selection.selectAgentHarnessForPreparedModelProviders).mockReturnValue(registered);
-  vi.mocked(harness.maybeCompactAgentHarnessSession).mockImplementationOnce(
-    actual.maybeCompactAgentHarnessSession,
-  );
+  const select = vi.mocked(selection.selectAgentHarness);
+  const selectPrepared = vi.mocked(selection.selectAgentHarnessForPreparedModelProviders);
+  const previousSelect = select.getMockImplementation()!;
+  const previousSelectPrepared = selectPrepared.getMockImplementation()!;
+  onTestFinished(() => {
+    vi.useRealTimers();
+    select.mockImplementation(previousSelect);
+    selectPrepared.mockImplementation(previousSelectPrepared);
+  });
+  select.mockReturnValue(registered);
+  selectPrepared.mockReturnValue(registered);
+  vi.mocked(harness.maybeCompactAgentHarnessSession).mockImplementationOnce((params, options) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    return actual.maybeCompactAgentHarnessSession(params, options);
+  });
   const pending = compact({
     ...compactParams(),
     trigger: "manual",
@@ -427,6 +437,8 @@ it("preserves a committed successor when secondary native dispatch never returns
     "Secondary dispatch skipped",
   );
   expect(loadSessionEntry(target())).toMatchObject(successor);
+  expect(signal?.aborted).toBe(false);
+  await vi.advanceTimersByTimeAsync(3_000);
   await expect(pending).resolves.toMatchObject(success);
   expect(signal?.aborted).toBe(true);
   expect(maybeCompactAgentHarnessSessionMock).toHaveBeenCalledOnce();

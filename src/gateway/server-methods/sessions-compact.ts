@@ -350,7 +350,7 @@ export const sessionCompactHandlers: GatewayRequestHandlers = {
                   source:
                     options.sessionMutationAuthorization?.assertCurrent ??
                     requestAuthority.assertCurrent,
-                  assertHostCurrent: guard(stage),
+                  assertHostCurrent: () => stage?.throwIfAborted(),
                   onCommitted: () => {
                     freezeAbort();
                     reset();

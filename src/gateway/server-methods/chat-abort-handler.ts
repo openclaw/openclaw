@@ -26,6 +26,7 @@ import {
   isRpcSourceRegistered,
 } from "../../sessions/session-controller.rpc-sources.js";
 import { findSessionControllerEntries } from "../../sessions/session-controller.state.js";
+import { selectSessionStopMutations } from "../../sessions/session-controller.stop-capture.js";
 import {
   cancelCapturedSessionControllerSource,
   captureSessionControllerStop,
@@ -295,18 +296,16 @@ export async function handleChatAbortRequestWithLifecycle(
     : capturedStores.size === 1
       ? capturedStores.values().next().value
       : undefined;
+  const chatTarget = storePath
+    ? captureSessionTarget({
+        storeScope: storePath,
+        sessionKey: canonicalAbortSessionKey,
+        aliases: [rawSessionKey],
+        agentId: abortAgentId,
+      })
+    : undefined;
   const chatOwners = new Set(
-    storePath
-      ? findSessionControllerEntries(
-          canonicalAbortSessionKey,
-          captureSessionTarget({
-            storeScope: storePath,
-            sessionKey: canonicalAbortSessionKey,
-            aliases: [rawSessionKey],
-            agentId: abortAgentId,
-          }),
-        )
-      : [],
+    chatTarget ? findSessionControllerEntries(canonicalAbortSessionKey, chatTarget) : [],
   );
   const stopWithoutCapturedRun = (reason?: string, afterParent?: () => void) =>
     stopSession({
@@ -325,19 +324,13 @@ export async function handleChatAbortRequestWithLifecycle(
     return false;
   };
 
-  if (storePath && !discardPendingInput && !capturedSources.length && !reservedCandidate) {
-    const mutation = captureSessionControllerStop({
-      targets: [
-        captureSessionTarget({
-          storeScope: storePath,
-          sessionKey: canonicalAbortSessionKey,
-          aliases: [rawSessionKey],
-          agentId: abortAgentId,
-          incarnation: requiredSessionId ?? abortSessionEntry?.sessionId,
-        }),
-      ],
-      resolveGatewayContext,
-    }).mutations.find((candidate) => candidate.runId === runId);
+  if (chatTarget && !discardPendingInput && !capturedSources.length && !reservedCandidate) {
+    const mutation = selectSessionStopMutations({
+      owners: chatOwners,
+      target: chatTarget,
+      matchesGateway,
+      incarnation: requiredSessionId ?? abortSessionEntry?.sessionId,
+    }).get(runId);
     if (mutation) {
       if (!authorizeRunTarget(mutation)) {
         return;

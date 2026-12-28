@@ -185,6 +185,7 @@ export function prepareChatSessionAbort(
   const targetByInput = new Map(capturedTargets.map((target) => [target.entry.input, target]));
   const candidates = captureSessionControllerStop({
     targets,
+    mutationIncarnation: params.requiredSessionId,
     resolveGatewayContext,
     ...(keepQueued ? { includeQueued: false } : {}),
   });
@@ -243,11 +244,8 @@ export function prepareChatSessionAbort(
   const canCancelWorkerSession = !isLifecycleAbort || !hasProtectedLifecycleRuns;
   const controllerStop = captureSessionControllerStop({
     pendingCaptures: [candidates],
-    mutations: candidates.mutations.filter(
-      (mutation) =>
-        (params.requiredSessionId === undefined ||
-          mutation.targets.some((target) => target.incarnation === params.requiredSessionId)) &&
-        canRequesterAbortChatRun(mutation, requester),
+    mutations: candidates.mutations.filter((mutation) =>
+      canRequesterAbortChatRun(mutation, requester),
     ),
     inputs: candidateInputs.filter((input) => !refusedInputs.has(input)),
     operations: candidateOperations.filter((operation) => !refusedOperations.has(operation)),
@@ -317,9 +315,10 @@ export function prepareChatSessionAbort(
     }
   }
 
+  const mutationRunIds = stopCapture.mutations.map((mutation) => mutation.runId);
   const selectedRunIds = [
     ...new Set([
-      ...stopCapture.mutations.map((mutation) => mutation.runId),
+      ...mutationRunIds,
       ...capturedTargets.map(({ runId }) => runId),
       ...[...controllerRuns.values()].map(({ runId }) => runId),
       ...stopCapture.effects.flatMap((effect) => (effect.run?.runId ? [effect.run.runId] : [])),
@@ -496,8 +495,7 @@ export function prepareChatSessionAbort(
     return result;
   };
   const hasOtherWork =
-    stopCapture.mutations.some((mutation) => mutation.runId !== selectedRunId) ||
-    matchedActiveRunIds.some((runId) => runId !== selectedRunId) ||
+    [...mutationRunIds, ...matchedActiveRunIds].some((runId) => runId !== selectedRunId) ||
     queuedPlan.matchedRunIds.some((runId) => runId !== selectedRunId) ||
     stopCapture.effects.some((effect) => effect.run?.runId !== selectedRunId) ||
     (hasWorkerRun && (!selectedRunId || !workerCancellation?.runIds.includes(selectedRunId)));
