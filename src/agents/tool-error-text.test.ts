@@ -263,6 +263,37 @@ describe("embedded session delivery", () => {
     expect(JSON.stringify(logError.mock.calls)).not.toContain("detail");
   });
 
+  it.each([
+    { label: "successful", result: textResult(long, { status: "ok" }) },
+    { label: "failed", result: thrown },
+  ])("saves an oversized $label result only outside Incognito", async ({ result }) => {
+    const contextWindowTokens = 50_000;
+    const incognito = await deliver(result, {
+      sessionKey: "agent:main:dashboard:incognito-test",
+      contextWindowTokens,
+    });
+
+    expect(incognito.live.length).toBeLessThan(long.length);
+    expect(incognito.live).not.toContain("Full output:");
+    expect(save).not.toHaveBeenCalled();
+
+    expect((await deliver(result, { contextWindowTokens })).live).toContain(
+      "Full output: /saved/full.log",
+    );
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the link to a file the tool already saved in Incognito", async () => {
+    const details = { status: "ok", spill: { path: "/exec/output.log" } };
+    const { live } = await deliver(textResult(long, details), {
+      sessionKey: "agent:main:dashboard:incognito-test",
+      contextWindowTokens: 50_000,
+    });
+
+    expect(live).toContain("Full output: /exec/output.log");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("does not show or log a path supplied by a tool", async () => {
     const details = { status: "failed", error: long, spill: { path: "/tool/private.log" } };
     const { live } = await deliver({ content: thrown.content, details });
