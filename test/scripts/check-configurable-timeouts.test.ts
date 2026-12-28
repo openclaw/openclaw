@@ -3741,3 +3741,59 @@ it("checks explicitly bound timeout handlers without equating fresh functions", 
   expect.soft(findings.toSorted()).toEqual(expected(true));
   expect(warnings.toSorted()).toEqual(expected(false));
 });
+
+it("blocks request deadlines through expressions that always evaluate the terminating call", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const cases = [
+    ["() => req.destroy()", true],
+    ["() => void req.destroy()", true],
+    ["() => (req.abort())", true],
+    ["() => void (req.destroy satisfies Function)()", true],
+    ["() => { (req.destroy()! satisfies unknown); }", true],
+    ["() => { return <unknown>(void (void (req.abort() as unknown))); }", true],
+    ["() => void (flag && req.destroy())", false],
+    ["() => void (flag ? req.destroy() : notify())", false],
+    ["() => void req.destroy", false],
+    ["() => void queueMicrotask(() => req.destroy())", false],
+    ["() => void other.destroy()", false],
+    ["() => void req.destroy?.()", false],
+    ["() => void req?.destroy()", false],
+    ["() => void (req?.destroy)()", false],
+    ["() => (void req.destroy)()", false],
+    ["function* () { void req.destroy(); }", false],
+    ["() => void notify?.(req.destroy())", false],
+    ["async () => { await ready(); return void req.destroy(); }", false],
+    ["void (() => req.destroy())", false],
+  ] as const;
+  const rows = cases.flatMap(([callback, blocks]) => [
+    [
+      `const req = http.get(url, { timeout: 5000 }); req.once("timeout", ${callback});`,
+      "timeout",
+      blocks,
+    ] as const,
+    [
+      `const req = http.get(url); req.setTimeout(5000, ${callback});`,
+      "req.setTimeout",
+      blocks,
+    ] as const,
+  ]);
+  const file = "src/handlers.ts";
+  write(
+    file,
+    [
+      'import http from "node:http";',
+      ...rows.map(([body], i) => `function run${i}(other) { ${body} }`),
+    ].join("\n"),
+  );
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocking: boolean) =>
+    rows.flatMap(([, key, blocks], i) =>
+      blocks === blocking ? [`${file}:${i + 2} fixed ${key}: 5000`] : [],
+    );
+  expect.soft(findings).toEqual(expected(true));
+  expect(warnings).toEqual(expected(false));
+});

@@ -2391,6 +2391,10 @@ function fixedTimeouts(
         deadlineReceiver(member.expression) === receiver)
     );
   }
+  function unwrapRequestHandlerValue(expression: ts.Expression): ts.Expression {
+    const value = unwrapExpression(expression);
+    return ts.isSatisfiesExpression(value) ? unwrapRequestHandlerValue(value.expression) : value;
+  }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
     idle?: {
@@ -2465,6 +2469,7 @@ function fixedTimeouts(
         !ts.isFunctionExpression(handler) &&
         !ts.isFunctionDeclaration(handler)) ||
       !handler.body ||
+      (idle?.request && handler.asteriskToken) ||
       seen.has(handler)
     ) {
       return "delay";
@@ -2474,7 +2479,9 @@ function fixedTimeouts(
     const suspension = idle?.request && controlPoints.get(handler)?.find(suspends);
     seen.add(handler);
     let possible = false;
-    function provesDeadline(node: ts.Node): true | undefined {
+    const unwrapValue = idle?.request ? unwrapRequestHandlerValue : unwrapExpression;
+    function provesDeadline(input: ts.Node): true | undefined {
+      const node = idle?.request && ts.isExpression(input) ? unwrapValue(input) : input;
       if (ts.isFunctionLikeDeclaration(node)) {
         return undefined;
       }
@@ -2489,16 +2496,19 @@ function fixedTimeouts(
         }
         return undefined;
       }
+      if (idle?.request && ts.isVoidExpression(node)) {
+        return provesDeadline(node.expression);
+      }
+      const target = ts.isCallExpression(node) && unwrapValue(node.expression);
       if (
         idle?.request &&
         !ts.isExpressionStatement(node) &&
         !ts.isReturnStatement(node) &&
-        !ts.isCallExpression(node)
+        (!target || (node.flags | target.flags) & ts.NodeFlags.OptionalChain)
       ) {
         return undefined;
       }
-      if (ts.isCallExpression(node) && (!suspension || node.end < suspension.end)) {
-        const target = unwrapExpression(node.expression);
+      if (target && (!suspension || node.end < suspension.end)) {
         const intent = timerIntent(callbackIdentity(target), idle, seen);
         if (intent === "deadline") {
           return true;
