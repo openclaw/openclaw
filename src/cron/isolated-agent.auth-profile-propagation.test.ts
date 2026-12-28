@@ -563,9 +563,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["offline primary", [subscriptionId, backupId], "ok"],
     ["backup busy", [backupId], "error"],
     ["backup limited", [backupId], "error"],
+    ["provider timeout", [backupId], "error"],
   ] as const)("selects the renewal fallback (%s)", async (kind, ids, status) => {
     const cfg = config();
-    const capacity = kind === "backup busy" || kind === "backup limited";
+    const transient =
+      kind === "backup busy" || kind === "backup limited" || kind === "provider timeout";
     const resetAt = Date.now() + 120_000;
     const missingKey = kind === "missing key" || kind === "missing key after rate limit";
     const limited = kind === "backup limited" || kind === "missing key after rate limit";
@@ -580,7 +582,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     cfg.agents!.defaults!.model = {
       primary: "openai/gpt-4.1",
       fallbacks:
-        kind === "pinned" || kind === "both refused" || capacity
+        kind === "pinned" || kind === "both refused" || transient
           ? ["openai/gpt-4o"]
           : [`openai/gpt-4o@${platformId}`],
     };
@@ -607,7 +609,7 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       [subscriptionId]:
         kind === "already refused" ||
         kind === "promoted refused" ||
-        capacity ||
+        transient ||
         kind === "backup timeout"
           ? failedRenewal(subscriptionId)
           : kind === "expired grant" || kind === "promoted expired" || expiredBusy
@@ -619,6 +621,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       request.userTurnTranscriptRecorder?.markBlocked();
       if (kind === "backup timeout" && request.authProfileId === backupId) {
         throw refreshTimeout(backupId);
+      }
+      if (kind === "provider timeout" && request.authProfileId === backupId) {
+        throw new FailoverError("Request timed out", { reason: "timeout", profileId: backupId });
       }
       if (limited && request.authProfileId === backupId) {
         throw new FailoverError("429 Too Many Requests", {
@@ -656,6 +661,9 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     if (limited) {
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "rate_limit" });
       expect(result.rateLimitResetAt).toBe(resetAt);
+    }
+    if (kind === "provider timeout") {
+      expect(result.errorClassification).toEqual({ kind: "reason", reason: "timeout" });
     }
     if (kind === "backup busy" || kind === "missing key") {
       expect(result.errorClassification).toEqual({ kind: "reason", reason: "overloaded" });

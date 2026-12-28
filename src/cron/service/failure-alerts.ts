@@ -36,6 +36,7 @@ import { resolveCronDeliveryPlan, resolveFailureDestination } from "../delivery-
 import { isCronTimeoutErrorText } from "../execution-error-constants.js";
 import { cronFailureDetailLines } from "../failure-notification-text.js";
 import { cronRefusalHashInput } from "../operator-source-error.js";
+import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import { resolveCronAuthRecovery } from "../run-auth-recovery.js";
 import { SCHEDULED_PARENT_UNAVAILABLE_ERROR } from "../scheduled-occurrence.js";
 import { formatCronScriptFailure } from "../script-failure.js";
@@ -1010,6 +1011,8 @@ function maybeEmitFailureAlert(
     savedSubscription &&
     (signInFailure ||
       missingSubscription ||
+      resolveCronExecutionRetryHint({ classifiedReason: params.errorReason, error: undefined })
+        .retryable ||
       params.error?.includes(SAVED_ACCOUNT_ROUTE_UNAVAILABLE) ||
       Boolean(params.error && classifyOAuthRefreshFailure(params.error)));
   const missingCreatorChannel =

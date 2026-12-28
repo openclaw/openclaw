@@ -436,7 +436,7 @@ export async function prepareReplyRunAdmission(context: PreparedReplyRunContext)
       modelState.operatorModelOverride === true;
     const authSessionKey = shouldUseEphemeralSession ? (sessionKey ?? sessionIdFinal) : sessionKey;
     const authSessionEntry =
-      !subscriptionPin && preparedSessionState.sessionEntry
+      !resolveCronSubscriptionPin(job, provider) && preparedSessionState.sessionEntry
         ? { ...preparedSessionState.sessionEntry }
         : undefined;
     if (params.autoFallbackPrimaryProbe && authSessionEntry) {

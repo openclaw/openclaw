@@ -1087,7 +1087,7 @@ it("records failure diagnostics and keeps the job scheduled on its tenth consecu
 it.each(["missing", "replaced", "expired", "model-incompatible", "overloaded"])(
   "reports a %s saved subscription without starting a model turn",
   async (kind) => {
-    const skipped = kind === "model-incompatible" || kind === "overloaded";
+    const owner = kind === "model-incompatible" || kind === "overloaded";
     const reason = kind === "overloaded" ? "overloaded" : "route_unavailable";
     const enqueueSessionEvent = vi.fn();
     const { state, apply, deferredNotifications } = outcomeFixture(
@@ -1096,7 +1096,7 @@ it.each(["missing", "replaced", "expired", "model-incompatible", "overloaded"])(
         agentId: "main",
         delivery: { mode: "none" },
         ...(kind === "overloaded" ? { state: { consecutiveErrors: 3 } } : {}),
-        ...(skipped ? { owner: { sessionKey: "agent:main:dashboard:owner" } } : {}),
+        ...(owner ? { owner: { sessionKey: "agent:main:dashboard:owner" } } : {}),
         inferenceBinding: {
           source: "auto",
           provider: "openai",
@@ -1112,9 +1112,12 @@ it.each(["missing", "replaced", "expired", "model-incompatible", "overloaded"])(
         ? { error: normalizeCronRunErrorText(refuseMissingCronPinnedAccount(new Error())) }
         : kind === "replaced"
           ? { error: operatorRefusalText("automation-subscription-unavailable") }
-          : skipped
+          : owner
             ? {
-                error: `${kind === "overloaded" ? "Busy (overloaded) | " : ""}This model is unavailable with your saved accounts. Choose another model or account.`,
+                error:
+                  kind === "overloaded"
+                    ? "Busy"
+                    : "This model is unavailable with your saved accounts. Choose another model or account.",
                 errorClassification: { kind: "reason", reason } as const,
               }
             : {

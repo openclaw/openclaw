@@ -37,6 +37,7 @@ import {
 import { buildAgentHookContextChannelFields } from "../../plugins/hook-agent-context.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { resolveCronFallbackAuth, resolveCronSubscriptionPin } from "../inference-binding.js";
+import { resolveCronExecutionRetryHint } from "../retry-hint.js";
 import type { CronJob, CronStoredJob } from "../types.js";
 import { resolveCurrentChannelTarget } from "./channel-output-policy.js";
 import {
@@ -237,7 +238,7 @@ export function resolveCronFallbackPolicy(
   let substitute: string | undefined;
   let nextSubscription: (() => string | undefined) | undefined;
   let recovering = false;
-  let capacityFailure = false;
+  let transientFailure = false;
   let namedKeyRemaining = false;
   let requireNamedKey = false;
   let retryableRefresh: Error | undefined;
@@ -247,9 +248,12 @@ export function resolveCronFallbackPolicy(
   }
   return {
     onAttemptFailure(attempt, error, pin) {
-      const busy = attempt.reason === "overloaded" || attempt.reason === "rate_limit";
+      const { retryable } = resolveCronExecutionRetryHint({
+        classifiedReason: attempt.reason,
+        error: undefined,
+      });
       if (error !== undefined) {
-        capacityFailure = busy;
+        transientFailure = retryable;
       }
       const saved = resolveCronSubscriptionPin(job, attempt.provider);
       const renewal = classifyOAuthRefreshFailureError(error);
@@ -276,7 +280,7 @@ export function resolveCronFallbackPolicy(
         if (namedKeyRemaining) {
           return finishRecovery();
         }
-        if (busy) {
+        if (retryable) {
           if (error instanceof Error) {
             throw error;
           }
@@ -339,7 +343,7 @@ export function resolveCronFallbackPolicy(
         return null;
       }
       if (selected && failed && (!automatic || selected !== saved)) {
-        if (capacityFailure) {
+        if (transientFailure) {
           recovering = false;
           return null;
         }
@@ -363,7 +367,7 @@ export function resolveCronFallbackPolicy(
           (!original || original.type === "api_key" || expired));
       const blockedKey = credential?.type === "api_key" && selected === recorded;
       if (fallback && (blockedKey || (replacing && !credential))) {
-        if (!nextCandidate && !capacityFailure) {
+        if (!nextCandidate && !transientFailure) {
           throw retryableRefresh ?? unavailable(recorded);
         }
         return null;
@@ -432,7 +436,7 @@ export function resolveCronFallbackPolicy(
         if (substitute) {
           return substitute;
         }
-        if (capacityFailure) {
+        if (transientFailure) {
           return null;
         }
         if (
