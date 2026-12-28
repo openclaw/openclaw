@@ -1,5 +1,6 @@
 import {
   type AnyAgentTool,
+  formatToolExecutionErrorMessage,
   isToolResultError,
   runAgentHarnessAfterToolCallHook,
   sanitizeToolResult,
@@ -52,7 +53,8 @@ export async function deferCodexMcpTools(input: {
       const tool = call.tool as AnyAgentTool;
       const startedAt = Date.now();
       let args = call.input;
-      const report = (result: unknown, isError: boolean) => {
+      const report = (result: unknown, error?: string) => {
+        const isError = error !== undefined || isToolResultError(result);
         notifyAgentToolResult(params.onAgentToolResult, call.toolName, result, isError);
         void runAgentHarnessAfterToolCallHook({
           toolName: call.toolName,
@@ -63,7 +65,7 @@ export async function deferCodexMcpTools(input: {
           sessionKey: hookContext.sessionKey,
           channelId: hookContext.channelId,
           startArgs: asOptionalRecord(args) ?? {},
-          result,
+          ...(error === undefined ? { result } : { error }),
           startedAt,
         });
       };
@@ -72,11 +74,11 @@ export async function deferCodexMcpTools(input: {
         const result = await call.acceptResultBeforeProjection(
           await tool.execute(call.toolCallId, args, call.signal, call.onUpdate),
         );
-        const sanitized = sanitizeToolResult(result);
-        report(sanitized, isToolResultError(sanitized));
+        report(sanitizeToolResult(result));
         return result;
       } catch (error) {
-        report(failedToolResult(error instanceof Error ? error.message : String(error)), true);
+        const message = formatToolExecutionErrorMessage(error, "Tool execution failed.");
+        report(failedToolResult(message), message);
         throw error;
       }
     },

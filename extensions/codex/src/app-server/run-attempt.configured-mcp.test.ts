@@ -155,8 +155,13 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
   it("moves a large MCP catalog behind Tool Search in a restricted turn", async () => {
     const params = createMcpParams(["fake__*", "session_status"]);
     mcpMocks.useRealStaticMcp = true;
-    params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
     params.config!.mcp!.apps = { enabled: true };
+    let decision: "allow-once" | "deny" = "allow-once";
+    params.hostCapabilities = Object.freeze({
+      ...params.hostCapabilities,
+      requestApproval: async () => ({ id: "plugin:mcp-app" }),
+      waitForApproval: async () => ({ decision, terminalReason: "user" as const }),
+    });
     const progress = vi.fn();
     const observed = vi.fn();
     const after = vi.fn();
@@ -208,6 +213,13 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
       expect(completed?.[0].data.result).toMatchObject({
         details: { mcpAppPreview: { mcpApp: { viewId: expect.any(String) } } },
       });
+
+      decision = "deny";
+      const denied = await dispatch("call-denied", "fake__show");
+      expect(denied).toMatchObject({ success: false });
+      const failure = after.mock.calls.findLast(([e]) => e.toolName === "fake__show")?.[0];
+      expect(failure?.error).toContain("was not granted: denied");
+      expect(failure).not.toHaveProperty("result");
     } finally {
       await finish();
     }
