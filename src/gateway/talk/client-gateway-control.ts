@@ -39,7 +39,7 @@ import type {
 } from "./client-agent-consult.types.js";
 import { createTalkRealtimeRunControlOwner, createTalkRunCancel } from "./realtime-run-control.js";
 import { resolveOwnedActiveTalkRunTarget } from "./run-ownership.js";
-import { registerTalkConnectionCleanup } from "./session-registry.js";
+import { registerTalkConnectionCleanup, type TalkCleanupPhase } from "./session-registry.js";
 import type { PreparedTalkSessionTarget } from "./session-target.types.js";
 
 const owners = new Map<string, GatewayControlOwner>();
@@ -523,6 +523,9 @@ export function createTalkClientGatewayControlOwner(
       }
       closeProvider = nextCloseProvider;
       owner.assertOpen();
+      // Owners activated after the early scan need a fresh record so the final
+      // scan joins them at the existing shutdown boundary.
+      registerTalkConnectionCleanup(params.connId, "browser-control", closeConnectionOwners);
     },
     activate: () => {
       owner.assertOpen();
@@ -594,19 +597,28 @@ export function createTalkClientGatewayControlOwner(
   };
   owner.assertOpen();
   pendingOwners.add(owner);
-  registerTalkConnectionCleanup(params.connId, "browser-control", async () => {
+  // The early provider close runs at close intake, while an admitted create may
+  // still be awaiting provider adoption. Owners that have not adopted their
+  // provider yet must survive that scan and complete during restart-marker
+  // persistence; adoption re-registers this cleanup so the final scan joins the
+  // owners activated after intake. Disconnect and the singleton drain still close
+  // pending owners so nothing leaks.
+  const closeConnectionOwners = (phase: TalkCleanupPhase): Promise<void> => {
+    const targets =
+      phase === "early" ? [...owners.values()] : [...pendingOwners, ...owners.values()];
     const pendingCloses: Promise<void>[] = [];
-    for (const current of [...pendingOwners, ...owners.values()]) {
+    for (const current of targets) {
       if (current.connId === params.connId) {
         pendingCloses.push(
           current.close().catch((error: unknown) => {
-            warn(`talk disconnected Gateway control close failed: ${formatError(error)}`);
+            warn(`talk Gateway control owner close failed: ${formatError(error)}`);
           }),
         );
       }
     }
-    await Promise.all(pendingCloses);
-  });
+    return Promise.all(pendingCloses);
+  };
+  registerTalkConnectionCleanup(params.connId, "browser-control", closeConnectionOwners);
   return owner;
 }
 

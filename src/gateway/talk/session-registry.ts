@@ -37,8 +37,10 @@ const unifiedTalkSessions = resolveGlobalMap<string, UnifiedTalkSessionRecord>(
   Symbol.for("openclaw.unifiedTalkSessions"),
   "close-and-restart",
 );
+export type TalkCleanupPhase = "early" | "final" | "disconnect" | "direct";
+
 type TalkConnectionCleanup = {
-  run: () => void | Promise<void>;
+  run: (phase: TalkCleanupPhase) => void | Promise<void>;
   pending?: Promise<void>;
   failed: boolean;
 };
@@ -56,6 +58,7 @@ function runTalkConnectionCleanup(
   connId: string,
   kind: TalkConnectionCleanupKind,
   cleanup: TalkConnectionCleanup,
+  phase: TalkCleanupPhase,
 ): void | Promise<void> {
   if (cleanup.pending) {
     return cleanup.pending;
@@ -81,7 +84,7 @@ function runTalkConnectionCleanup(
   };
   try {
     const run = cleanup.run;
-    const result = run();
+    const result = run(phase);
     if (result) {
       cleanup.pending = Promise.resolve(result).then(completed, failed);
       return cleanup.pending;
@@ -95,7 +98,7 @@ function runTalkConnectionCleanup(
 export function registerTalkConnectionCleanup(
   connId: string,
   kind: TalkConnectionCleanupKind,
-  cleanup: () => void | Promise<void>,
+  cleanup: (phase: TalkCleanupPhase) => void | Promise<void>,
 ): void {
   const cleanups =
     talkConnectionCleanups.get(connId) ??
@@ -136,7 +139,7 @@ export function cleanupTalkConnection(
       );
     };
     try {
-      const pending = runTalkConnectionCleanup(connId, kind, cleanup);
+      const pending = runTalkConnectionCleanup(connId, kind, cleanup, "disconnect");
       if (pending) {
         void pending.catch(report);
       }
@@ -178,13 +181,14 @@ export function prepareTalkConnectionClose(
       kind: TalkConnectionCleanupKind;
       cleanup: TalkConnectionCleanup;
     }>,
-  ): Promise<void> => runSelectedTalkCleanups(selected);
-  const startProviderClose = () => {
+    phase: TalkCleanupPhase,
+  ): Promise<void> => runSelectedTalkCleanups(selected, phase);
+  const startProviderClose = (phase: TalkCleanupPhase) => {
     const connIds = Array.from(clients, (client) => client.connId);
     // Select unstarted callbacks BEFORE entering voice-session settlement: an empty
     // final scan must not enter (and fail on) the sealed state-read admission.
     const selected = selectUnstartedCleanups(connIds);
-    const cleanup = () => closeSelectedCleanups(selected);
+    const cleanup = () => closeSelectedCleanups(selected, phase);
     const pending =
       selected.length === 0
         ? Promise.resolve()
@@ -202,10 +206,10 @@ export function prepareTalkConnectionClose(
     return pending;
   };
   const beginProviderClose = () => {
-    early ??= startProviderClose();
+    early ??= startProviderClose("early");
   };
   const beginClose = () => {
-    final ??= startProviderClose();
+    final ??= startProviderClose("final");
     persistence.beginClose();
     return final;
   };
@@ -236,11 +240,12 @@ async function runSelectedTalkCleanups(
     kind: TalkConnectionCleanupKind;
     cleanup: TalkConnectionCleanup;
   }>,
+  phase: TalkCleanupPhase,
 ): Promise<void> {
   const pending: Promise<void>[] = [];
   for (const { connId, kind, cleanup } of selected) {
     try {
-      pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup)));
+      pending.push(Promise.resolve(runTalkConnectionCleanup(connId, kind, cleanup, phase)));
     } catch (error) {
       pending.push(Promise.reject(error instanceof Error ? error : new Error(String(error))));
     }
@@ -250,6 +255,7 @@ async function runSelectedTalkCleanups(
 }
 
 async function closeTalkConnections(connIds: Iterable<string>): Promise<void> {
+  const phase: TalkCleanupPhase = "direct";
   const selected: Array<{
     connId: string;
     kind: TalkConnectionCleanupKind;
@@ -260,7 +266,7 @@ async function closeTalkConnections(connIds: Iterable<string>): Promise<void> {
       selected.push({ connId, kind, cleanup });
     }
   }
-  return runSelectedTalkCleanups(selected);
+  return runSelectedTalkCleanups(selected, phase);
 }
 
 export function rememberUnifiedTalkSession(

@@ -1,6 +1,7 @@
 import { setImmediate as nextEventLoopTurn } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
+import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import {
   activate,
   controlOptions,
@@ -17,7 +18,10 @@ import {
   controlBridge,
 } from "./client-gateway-control.test-support.js";
 import { createTalkRealtimeRunControlOwner } from "./realtime-run-control.js";
-import { cleanupTalkConnection } from "./session-registry.js";
+import {
+  cleanupTalkConnection,
+  prepareTalkConnectionClose as prepareClose,
+} from "./session-registry.js";
 import {
   registerTalkVoiceSession,
   requestTalkVoiceChange,
@@ -44,6 +48,28 @@ function responseEvent(owner: ControlOwner, type: string, responseId: string) {
 }
 
 describe("Talk client Gateway control owner", () => {
+  it("keeps an admitted create pending across the early scan and joins it after adoption", async () => {
+    const log = { warn: vi.fn() };
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const { owner, closeProvider } = createControlFixture({
+        voiceSessionId: "pending-create",
+        connId: "pending-create-conn",
+      });
+      const close = prepareClose([{ connId: "pending-create-conn" }], log);
+      // Close intake runs the early scan while the create is still awaiting
+      // provider adoption: the owner must survive it, adopt during the marker
+      // window, and be joined by the final scan at the shutdown boundary.
+      close.beginProviderClose();
+      await nextEventLoopTurn();
+      expect(() => owner.assertOpen()).not.toThrow();
+      await activate(owner, closeProvider);
+      const draining = close.drain();
+      await draining;
+      expect(closeProvider).toHaveBeenCalledOnce();
+      expect(() => owner.assertOpen()).toThrow();
+    });
+  });
+
   it.each(["failed", "incomplete"] as const)(
     "keeps Gateway-controlled browser Talk reusable after a %s response",
     async (status) => {

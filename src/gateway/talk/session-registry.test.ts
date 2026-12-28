@@ -165,6 +165,25 @@ it("starts the Talk persistence grace period at close, not at early provider cle
     }
   }));
 
+it("passes the close phase to registered cleanup callbacks", () =>
+  withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const phases: string[] = [];
+    const close = prepareClose([{ connId: "phase-callback" }], log);
+    register("phase-callback", "browser-control", (phase) => {
+      phases.push(phase);
+    });
+    close.beginProviderClose();
+    await Promise.resolve();
+    expect(phases).toEqual(["early"]);
+    // A registration landing after the early scan is a fresh record for the
+    // final scan, which runs callbacks with the "final" phase.
+    register("phase-callback", "browser-control", (phase) => {
+      phases.push(phase);
+    });
+    await close.drain();
+    expect(phases).toEqual(["early", "final"]);
+  }));
+
 it("does not enter voice-session settlement for an empty final scan", () =>
   withOpenClawTestState({ scenario: "minimal" }, async () => {
     const early = vi.fn(() => Promise.resolve());
