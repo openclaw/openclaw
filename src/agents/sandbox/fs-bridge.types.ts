@@ -75,6 +75,8 @@ export type CopySourceAdmission = {
    * UTF-8, and keep this view aligned with `expectedPolicyPath` reads.
    */
   readDirectory(params: {
+    /** Restrict validation to these published names; membership never grants read access. */
+    publishedNames?: ReadonlySet<string>;
     filePath: string;
     cwd?: string;
     expectedPolicyPath: string;

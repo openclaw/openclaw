@@ -463,6 +463,39 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     },
   );
 
+  it.each([false, true])(
+    "reports an actionable mirror mismatch without naming the child (wrong type: %s)",
+    async (wrongType) => {
+      const mkdirp = vi.fn(async () => undefined);
+      const name = "private-report.txt";
+      const socket = await connect({
+        mkdirp,
+        copySourceAdmission: {
+          resolvePolicyPaths: async ({ filePath }) => [filePath],
+          readPublishedDirectory: async () => [{ name, isDirectory: false, isFile: true }],
+          readDirectory: async ({ publishedNames }) => {
+            expect(publishedNames).toEqual(new Set([name]));
+            return wrongType ? [{ name, isDirectory: true, isFile: false }] : [];
+          },
+        },
+        stat: async () => ({ type: "directory", size: 0, mtimeMs: 1 }),
+      });
+      const result = copy(socket, "public/dir", "public/backup", {
+        recursive: true,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      await expect(result).rejects.toThrow(
+        /published copy source could not be verified.*Retry after the mirror syncs or select another source/,
+      );
+      await expect(result).rejects.not.toThrow(name);
+      expect(mkdirp).not.toHaveBeenCalled();
+    },
+  );
+
   it("binds recursive copy listing to the admitted directory", async () => {
     const copyFile = vi.fn(async () => undefined);
     const mkdirp = vi.fn(async () => undefined);

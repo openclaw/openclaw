@@ -826,6 +826,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         );
       }
       const entries = await listMirrorAdmittedDirectory({
+        publishedNames: params.publishedNames,
         hostRoot: listingHostRoot,
         relativeDir: rootDirectory ? "" : relativeDir,
         rootDirectory,

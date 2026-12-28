@@ -710,6 +710,7 @@ export class CodexSandboxExecSession {
           throw new Error("Sandbox copy source lost authorization");
         }
         const listed = await readAdmittedDirectory({
+          ...(published ? { publishedNames: new Set(published.map((entry) => entry.name)) } : {}),
           filePath: params.sourcePath,
           expectedPolicyPath: refreshed.expectedPolicyPath,
           ...(refreshed.expectedPolicyPaths === undefined
@@ -721,7 +722,9 @@ export class CodexSandboxExecSession {
         for (const entry of published ?? []) {
           const match = admitted.get(entry.name);
           if (!match || match.isDirectory !== entry.isDirectory || match.isFile !== entry.isFile) {
-            throw new Error(`Cannot copy complete published directory: ${params.sourcePath}`);
+            throw new Error(
+              "The published copy source could not be verified. Retry after the mirror syncs or select another source.",
+            );
           }
         }
         entries = (published ?? listed).map((entry) => ({

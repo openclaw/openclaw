@@ -142,6 +142,7 @@ async function mirrorReadDirectoryNames(
 async function mirrorReadDirectoryNamesStrict(
   parentDir: string,
   directoryRemotePath: string,
+  publishedNames?: ReadonlySet<string>,
 ): Promise<string[]> {
   const bufferNames = await fs.readdir(parentDir, { encoding: "buffer" });
   const names: string[] = [];
@@ -150,8 +151,15 @@ async function mirrorReadDirectoryNamesStrict(
     : Buffer.from(`${parentDir}${path.sep}`);
   for (const nameBuffer of bufferNames) {
     const name = nameBuffer.toString("utf8");
+    if (publishedNames && !publishedNames.has(name)) {
+      continue;
+    }
     if (Buffer.from(name, "utf8").equals(nameBuffer)) {
       names.push(name);
+      continue;
+    }
+    // A lossy decode is never an exact match for a published UTF-8 name.
+    if (publishedNames) {
       continue;
     }
     const entryPath = Buffer.concat([parentPrefix, nameBuffer]);
@@ -364,6 +372,7 @@ export type MirrorAdmittedDirectoryEntry = {
 };
 
 export async function listMirrorAdmittedDirectory(params: {
+  publishedNames?: ReadonlySet<string>;
   hostRoot: string;
   relativeDir: string;
   rootDirectory: boolean;
@@ -389,7 +398,11 @@ export async function listMirrorAdmittedDirectory(params: {
         ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
         : [];
     for (const name of (
-      await mirrorReadDirectoryNamesStrict(params.directoryPath, params.directoryRemotePath)
+      await mirrorReadDirectoryNamesStrict(
+        params.directoryPath,
+        params.directoryRemotePath,
+        params.publishedNames,
+      )
     ).toSorted()) {
       if (await isExcluded(name)) {
         continue;
@@ -434,6 +447,9 @@ export async function listMirrorAdmittedDirectory(params: {
     nestedNames.add(relative.split("/")[0]!);
   }
   for (const name of [...nestedNames].toSorted()) {
+    if (params.publishedNames && !params.publishedNames.has(name)) {
+      continue;
+    }
     const existing = entries.find((entry) => entry.name === name);
     if (existing) {
       if (!existing.isDirectory) {

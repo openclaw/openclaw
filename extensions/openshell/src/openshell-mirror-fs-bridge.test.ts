@@ -788,6 +788,33 @@ it("excludes read-only skill mounts from published workspace listings", async ()
 });
 
 it.runIf(process.platform === "linux")(
+  "ignores unpublished invalid host names without confusing a published replacement character",
+  async () => {
+    const dir = path.join(agentDir(), "skills");
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(path.join(dir, "ok.txt"), "ok");
+    await fs.writeFile(path.join(dir, "bad-\uFFFD"), "published");
+    await fs.writeFile(
+      Buffer.concat([Buffer.from(dir + "/bad-"), Buffer.from([0xff])]),
+      "host only",
+    );
+    bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+    const filePath = "/sandbox/skills";
+    const paths = await bridge.copySourceAdmission.resolvePolicyPaths({
+      filePath,
+      recursive: true,
+    });
+    const entries = await bridge.copySourceAdmission.readDirectory({
+      filePath,
+      expectedPolicyPath: paths[0],
+      expectedPolicyPaths: paths,
+      publishedNames: new Set(["ok.txt", "bad-\uFFFD"]),
+    });
+    expect(entries.map((entry) => entry.name).toSorted()).toEqual(["bad-\uFFFD", "ok.txt"]);
+  },
+);
+
+it.runIf(process.platform === "linux")(
   "rejects admitted mirror listings that contain non-UTF-8 filenames",
   async () => {
     await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
