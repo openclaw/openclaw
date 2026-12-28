@@ -8,6 +8,7 @@ import {
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
 import { ToolPolicySchema } from "../../../config/zod-schema.agent-runtime.js";
+import { loadInstalledPluginIndexInstallRecordsSync } from "../../../plugins/installed-plugin-index-record-reader.js";
 import {
   listQQBotConfigEntries,
   migrateClientSecretFile,
@@ -84,12 +85,21 @@ export function resolveLegacyQQBotCommandsAllowFrom(
   return Array.isArray(allowFrom["*"]) ? normalizeLegacyAllowFrom(allowFrom["*"]) : undefined;
 }
 
+export function isQQBotMovedToTencent(): boolean {
+  try {
+    const records = loadInstalledPluginIndexInstallRecordsSync();
+    return Boolean(records["openclaw-qqbot"]) && !records.qqbot;
+  } catch {
+    return false;
+  }
+}
+
 function hasConfiguredFilter(value: unknown): boolean {
   return Array.isArray(value) ? value.length > 0 : value !== undefined;
 }
 
 function migrateExecApprovals(
-  params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[] },
+  params: QQBotConfigMigrationParams & { commandsAllowFrom?: string[]; converting?: boolean },
 ): void {
   const hasOwnLegacyConfig = Object.hasOwn(params.entry, "execApprovals");
   const hasLegacyConfig = hasOwnLegacyConfig || params.inheritedEntry?.execApprovals !== undefined;
@@ -126,7 +136,10 @@ function migrateExecApprovals(
     (dmPolicy === undefined && allowFromWasOpen) ||
     (dmPolicy === "allowlist" && existingAllowFrom.includes("*"));
   if (!hasLegacyConfig) {
-    if (params.commandsAllowFrom !== undefined) {
+    if (
+      params.commandsAllowFrom !== undefined &&
+      (params.converting || allowFromWasOpen || !isQQBotMovedToTencent())
+    ) {
       const commandApprovers = params.commandsAllowFrom.filter((id) => id !== "*");
       const restrictiveChatAllowFrom = new Set(existingAllowFrom.filter((id) => id !== "*"));
       const safeApprovers =
@@ -209,6 +222,9 @@ function migrateExecApprovals(
   params.changes.push(
     `Moved ${params.path}.execApprovals → ${params.path}.allowFrom; ${reason}. Review chat access before re-enabling broader approval access.`,
   );
+  if (params.commandsAllowFrom !== undefined) {
+    migrateExecApprovals({ ...params, converting: true, inheritedEntry: undefined });
+  }
 }
 
 function migrateAllowFrom(params: QQBotConfigMigrationParams): void {
@@ -437,6 +453,53 @@ function migrateGroupCommandLevels(params: QQBotConfigMigrationParams): void {
   );
 }
 
+function hasLegacyGroupTools(entry: Record<string, unknown>): boolean {
+  return someQQBotGroup(
+    entry,
+    (group) => Object.hasOwn(group, "tools") || Object.hasOwn(group, "toolsBySender"),
+  );
+}
+
+const PREVIOUS_ENTRY_RULES: Parameters<typeof qqbotEntryRule>[] = [
+  [
+    'QQBot allowFrom IDs must migrate to Tencent QQBot 2.0 uppercase OpenIDs. Run "openclaw doctor --fix".',
+    (entry) => {
+      const current = normalizeIds(entry.allowFrom);
+      const normalized = normalizeLegacyAllowFrom(entry.allowFrom);
+      return (
+        current.length !== normalized.length ||
+        current.some((id, index) => id !== normalized[index])
+      );
+    },
+  ],
+  [
+    'QQBot clientSecretFile must migrate to a file-backed SecretRef for Tencent QQBot 2.0. Run "openclaw doctor --fix".',
+    (entry) => Object.hasOwn(entry, "clientSecretFile"),
+  ],
+  [
+    'QQBot groups.*.commandLevel must migrate before Tencent QQBot 2.0 can safely handle group commands. Run "openclaw doctor --fix".',
+    (entry) => someQQBotGroup(entry, (group) => Object.hasOwn(group, "commandLevel")),
+  ],
+  [
+    'QQBot streaming.nativeTransport/c2cStreamApi must migrate to Tencent QQBot 2.0 streaming.mode. Run "openclaw doctor --fix".',
+    hasLegacyStreamingTransport,
+  ],
+  [
+    'QQBot execApprovals must migrate to Tencent QQBot 2.0 allowFrom semantics. Run "openclaw doctor --fix".',
+    (entry) => Object.hasOwn(entry, "execApprovals"),
+  ],
+  [
+    'QQBot group tools policies must migrate to Tencent QQBot 2.0 toolPolicy. Run "openclaw doctor --fix".',
+    hasLegacyGroupTools,
+  ],
+];
+
+function hasDefaultAccountFields(value: unknown): boolean {
+  const qqbot = getRecord(value) ?? {};
+  const defaultAccount = getRecord(getRecord(qqbot.accounts)?.default);
+  return Object.hasOwn(qqbot, "defaultAccount") || defaultAccount !== null;
+}
+
 export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
   {
     id: "qqbot.tencent-2.0-compatibility",
@@ -451,19 +514,8 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
         path: ["channels", "qqbot"],
         message:
           'QQBot defaultAccount/accounts.default must migrate to Tencent QQBot 2.0 account selection. Run "openclaw doctor --fix".',
-        match: (value) => {
-          const qqbot = getRecord(value);
-          return Boolean(
-            qqbot &&
-            (Object.hasOwn(qqbot, "defaultAccount") ||
-              getRecord(getRecord(qqbot.accounts)?.default)),
-          );
-        },
+        match: hasDefaultAccountFields,
       },
-      qqbotEntryRule(
-        'QQBot clientSecretFile must migrate to a file-backed SecretRef for Tencent QQBot 2.0. Run "openclaw doctor --fix".',
-        (entry) => Object.hasOwn(entry, "clientSecretFile"),
-      ),
       qqbotEntryRule(
         'QQBot wildcard/empty allowFrom must be separated from Tencent QQBot 2.0 native approval access. Run "openclaw doctor --fix".',
         (entry, inheritedEntry) => {
@@ -496,41 +548,11 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
             const allowFrom = normalizeLegacyAllowFrom(
               Object.hasOwn(entry, "allowFrom") ? entry.allowFrom : inheritedEntry?.allowFrom,
             ).filter((id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL);
-            return allowFrom.some((id) => !commandApprovers.has(id));
+            return allowFrom.some((id) => !commandApprovers.has(id)) && !isQQBotMovedToTencent();
           });
         },
       },
-      qqbotEntryRule(
-        'QQBot groups.*.commandLevel must migrate before Tencent QQBot 2.0 can safely handle group commands. Run "openclaw doctor --fix".',
-        (entry) => someQQBotGroup(entry, (group) => Object.hasOwn(group, "commandLevel")),
-      ),
-      qqbotEntryRule(
-        'QQBot streaming.nativeTransport/c2cStreamApi must migrate to Tencent QQBot 2.0 streaming.mode. Run "openclaw doctor --fix".',
-        hasLegacyStreamingTransport,
-      ),
-      qqbotEntryRule(
-        'QQBot allowFrom IDs must migrate to Tencent QQBot 2.0 uppercase OpenIDs. Run "openclaw doctor --fix".',
-        (entry) => {
-          const current = normalizeIds(entry.allowFrom);
-          const normalized = normalizeLegacyAllowFrom(entry.allowFrom);
-          return (
-            current.length !== normalized.length ||
-            current.some((id, index) => id !== normalized[index])
-          );
-        },
-      ),
-      qqbotEntryRule(
-        'QQBot execApprovals must migrate to Tencent QQBot 2.0 allowFrom semantics. Run "openclaw doctor --fix".',
-        (entry) => Object.hasOwn(entry, "execApprovals"),
-      ),
-      qqbotEntryRule(
-        'QQBot group tools policies must migrate to Tencent QQBot 2.0 toolPolicy. Run "openclaw doctor --fix".',
-        (entry) =>
-          someQQBotGroup(
-            entry,
-            (group) => Object.hasOwn(group, "tools") || Object.hasOwn(group, "toolsBySender"),
-          ),
-      ),
+      ...PREVIOUS_ENTRY_RULES.map((rule) => qqbotEntryRule(...rule)),
     ],
     apply: (raw, changes) => {
       let channels = getRecord(raw.channels);
@@ -553,16 +575,39 @@ export const LEGACY_CONFIG_MIGRATIONS_QQBOT: LegacyConfigMigrationSpec[] = [
       }
       const rootGroups = structuredClone(getRecord(qqbot.groups)) ?? {};
       const singleAccount = Object.keys(getRecord(qqbot.accounts) ?? {}).length === 1;
+      const selectedAccount =
+        typeof qqbot.defaultAccount === "string" ? qqbot.defaultAccount.trim().toLowerCase() : "";
+      const defaultAccountIds = new Set(
+        hasDefaultAccountFields(qqbot) ? [undefined, "default", selectedAccount] : [],
+      );
+      let listed = normalizeLegacyAllowFrom(qqbot.allowFrom);
       migrateDefaultAccount(qqbot, changes);
       const commandsAllowFrom = resolveLegacyQQBotCommandsAllowFrom(raw);
       for (const item of listQQBotConfigEntries(qqbot)) {
+        const own = getRecord(item.entry.groups);
+        const usesRootGroups =
+          item.aliasSuffix !== undefined &&
+          (!own || (singleAccount && Object.keys(own).length === 0));
+        const converting =
+          PREVIOUS_ENTRY_RULES.some(([, matches]) => matches(item.entry)) ||
+          defaultAccountIds.has(item.aliasSuffix) ||
+          (usesRootGroups && hasLegacyGroupTools({ groups: rootGroups }));
         migrateClientSecretFile({ raw, changes, ...item });
-        migrateExecApprovals({ changes, commandsAllowFrom, ...item });
+        listed = uniqueStrings([...listed, ...normalizeLegacyAllowFrom(item.entry.allowFrom)]);
+        migrateExecApprovals({ changes, commandsAllowFrom, converting, ...item });
+        const kept = normalizeLegacyAllowFrom(item.entry.allowFrom);
+        const ignored = new Set(["*", APPROVALS_DISABLED_SENTINEL, ...kept]);
+        const removed = listed.filter((id) => !ignored.has(id));
+        listed = [];
+        if (removed.length > 0) {
+          changes.push(
+            `Removed from ${item.path}.allowFrom: ${removed.join(", ")}. In QQBot 2, everyone listed there can also approve actions and run admin commands. To give them these rights, add them there again after the update.`,
+          );
+        }
         migrateAllowFrom({ changes, ...item });
         migrateStreamingTransport({ changes, ...item });
         migrateGroupCommandLevels({ changes, ...item });
-        const own = getRecord(item.entry.groups);
-        if (item.aliasSuffix && (!own || (singleAccount && Object.keys(own).length === 0))) {
+        if (usesRootGroups) {
           copyRootGroupTools({ changes, ...item }, rootGroups);
         }
         migrateGroupTools({ changes, ...item });

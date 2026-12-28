@@ -30,6 +30,7 @@ import { listQQBotConfigEntries } from "./doctor/shared/legacy-config-migrations
 import {
   APPROVALS_DISABLED_SENTINEL,
   normalizeLegacyAllowFrom,
+  isQQBotMovedToTencent,
   resolveLegacyQQBotCommandsAllowFrom,
 } from "./doctor/shared/legacy-config-migrations.qqbot.js";
 import { createDoctorModelRefResolver } from "./doctor/shared/model-reference-resolver.js";
@@ -310,12 +311,21 @@ function noteQQBotSilentAccounts(cfg: OpenClawConfig): void {
     note(sanitizeDoctorNote(text), "QQBot");
     return;
   }
-  const limited = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  const operators = resolveLegacyQQBotCommandsAllowFrom(getRecord(cfg) ?? {});
+  const moved = operators !== undefined && isQQBotMovedToTencent();
   for (const { entry, path: entryPath } of accounts) {
-    const [first, second] = normalizeLegacyAllowFrom(entry.allowFrom);
+    const people = normalizeLegacyAllowFrom(entry.allowFrom);
+    const [first, second] = people;
+    const extra = people.filter(
+      (id) => id !== "*" && id !== APPROVALS_DISABLED_SENTINEL && !operators?.includes(id),
+    );
+    if (moved && !operators.includes("*") && extra.length > 0) {
+      const text = `These people can use the QQBot admin commands, including approvals, although commands.allowFrom doesn't name them: ${extra.join(", ")}. To stop that, remove them from ${entryPath}.allowFrom, and if that leaves no one, put "openclaw:approval-disabled" there instead. They can still chat where dmPolicy or groupPolicy is "open".`;
+      note(sanitizeDoctorNote(text), "QQBot");
+    }
     const locked = first === APPROVALS_DISABLED_SENTINEL && !second;
     if (locked && (entry.dmPolicy ?? "allowlist") === "allowlist") {
-      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${limited ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
+      const text = `${entryPath}.allowFrom names no one. Add the QQ user IDs that should get answers.${operators && !moved ? ` Doctor removes them again if commands.allowFrom doesn't name them for QQBot. If they're missing there, add them to commands.allowFrom.qqbot; if that list doesn't exist yet, first copy the entries of commands.allowFrom["*"] into it.` : ""} They can then also use the admin commands, including changing approvals.`;
       note(sanitizeDoctorNote(text), "QQBot");
     }
   }

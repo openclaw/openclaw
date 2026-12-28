@@ -138,9 +138,10 @@ Notes:
 - `openclaw channels add --channel qqbot --token-file ...` sets the AppSecret
   only; set `appId` in the config too. Run
   `openclaw doctor --fix` afterward.
+- After `openclaw channels add`, check who is in `allowFrom`.
 - `clientSecret` accepts plaintext or an environment-, file-, exec-, or
   store-backed SecretRef. `openclaw doctor --fix` converts an old
-  `clientSecretFile` setting.
+  `clientSecretFile` setting. Check its output for changes to `allowFrom`.
 - Named accounts need their own `appId` and `clientSecret`.
 
 ### Streaming
@@ -150,17 +151,17 @@ Notes:
   channels: {
     qqbot: {
       streaming: {
-        mode: "partial", // block streaming: "partial" (default) or "off"
-        nativeTransport: true, // use QQ's official C2C stream_messages API for DMs
+        mode: "partial", // "partial" or "off"
       },
     },
   },
 }
 ```
 
-- `streaming.nativeTransport` affects only DMs.
-- Legacy `streaming: true|false` scalars and the `streaming.c2cStreamApi` key
-  migrate to this shape via `openclaw doctor --fix`.
+- Streaming works only in DMs. Setup turns it on; without a `streaming` setting,
+  it's off.
+- `openclaw doctor --fix` moves older streaming settings to `streaming.mode`.
+  Check its output for changes to `allowFrom`.
 - `/bot-streaming on|off` toggles the same config from a DM.
 
 ### Access policy
@@ -381,8 +382,7 @@ group-issued commands, falling back to `allowFrom`). A wildcard
 `allowFrom: ["*"]` permits chat but not these commands.
 
 Native exec approvals are enabled by default, and approval buttons follow the same
-allowlist. To let someone approve without giving them these commands, set
-`channels.qqbot.execApprovals.approvers`.
+allowlist. Everyone it names can approve and use these commands.
 
 ## Media and storage
 
