@@ -58,8 +58,9 @@ export function formatAgentHarnessUserInputPrompt(
 ): string {
   const formatText = options.formatText ?? ((text: string) => text);
   const lines = [options.intro ?? "Agent needs input:"];
+  const labelWord = questionLabelWord(questions);
   questions.forEach((question, index) => {
-    const prefix = questions.length > 1 ? `Question ${index + 1}: ` : "";
+    const prefix = questions.length > 1 ? `${labelWord} ${index + 1}: ` : "";
     lines.push(
       "",
       `${prefix}${formatText(question.header)}`,
@@ -316,77 +317,77 @@ function readUserInputAnswers(
   return { answers };
 }
 
-const NUMBER_PREFIX = /^\s*(?:question \d+(?:[:.]|\s*$)|\d+\.\s)/i;
+function questionLabelWord(
+  questions: readonly AgentHarnessUserInputQuestion[],
+  word = "Question",
+): string {
+  const taken = new RegExp(`^\\s*${word}\\s+\\d`, "i");
+  return authoredTexts(questions).some((text) => taken.test(text))
+    ? questionLabelWord(questions, `Numbered ${word.toLowerCase()}`)
+    : word;
+}
+
+function authoredTexts(questions: readonly AgentHarnessUserInputQuestion[]): string[] {
+  return questions.flatMap(({ id, header, question, options }) => [
+    id,
+    header,
+    question,
+    ...(options ?? []).flatMap(({ label, value }) => [label, value ?? ""]),
+  ]);
+}
 
 function readNumberedReply(
   questions: readonly AgentHarnessUserInputQuestion[],
   inputText: string,
   readAnswer: (answer: string, question: AgentHarnessUserInputQuestion) => string[],
 ): string[][] | undefined {
-  const names = questions.flatMap(({ id, header, question }) => [id, header, question]);
-  const labels = questions.flatMap(
-    ({ options }) => options?.flatMap(({ label, value }) => [label, value ?? ""]) ?? [],
-  );
-  if (
-    questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty) ||
-    names.some((name) => /^\s*\d+\s*$/.test(name)) ||
-    [...names, ...labels].some((text) => NUMBER_PREFIX.test(text))
-  ) {
+  if (questions.some(({ presentation, allowEmpty }) => presentation === "form" || allowEmpty)) {
     return undefined;
   }
+  const dotsAuthored =
+    authoredTexts(questions).some((text) => /^\s*\d+\.\s/.test(text)) ||
+    questions.some(({ id, header, question }) =>
+      [id, header, question].some((name) => /^\s*\d+\s*$/.test(name)),
+    );
+  const labelWord = questionLabelWord(questions);
+  const linePattern = new RegExp(`^(?:${labelWord} (\\d+)[:.]\\s*|(\\d+)\\.\\s+)(.+)$`, "i");
+  const read = (text: string, question: AgentHarnessUserInputQuestion) => {
+    const copied = question.options?.find(
+      ({ label, description }) =>
+        description && `${label} - ${description}`.toLowerCase() === text.toLowerCase(),
+    );
+    return copied ? [copied.value ?? copied.label] : readAnswer(text, question);
+  };
 
-  const lines: Array<{
-    labeled: boolean;
-    target: number;
-    question: AgentHarnessUserInputQuestion;
-    text: string;
-  }> = [];
-  for (const line of inputText.split(/\r?\n/).filter((entry) => entry.trim())) {
-    const match = line.trim().match(/^(?:question (\d+)[:.]\s*|(\d+)\.\s+)(.+)$/i);
+  const byNumber: string[][] = questions.map(() => []);
+  const byOption: string[][] = questions.map(() => []);
+  const lines = inputText.split(/\r?\n/).filter((line) => line.trim());
+  for (const [position, line] of lines.entries()) {
+    const match = line.trim().match(linePattern);
     const target = Number(match?.[1] ?? match?.[2]) - 1;
     const question = questions[target];
-    if (!match?.[3] || !question) {
+    if (!match?.[3] || !question || (match[2] && dotsAuthored)) {
       return undefined;
     }
-    lines.push({ labeled: match[1] !== undefined, target, question, text: match[3] });
+    byNumber[target] = read(match[3], question);
+    const asked = questions[position];
+    const option = match[2] ? asked?.options?.[target] : undefined;
+    if (asked && option) {
+      const values = read(match[3], asked);
+      if (values.length === 1 && values[0] === (option.value ?? option.label)) {
+        byOption[position] = values;
+      }
+    }
   }
 
-  const answers: string[][] = questions.map(() => []);
-  const copied = lines.map(({ labeled, target, text }, position) => {
-    const question = questions[position];
-    const option = question?.options?.[target];
-    if (labeled || !question || !option) {
-      return undefined;
-    }
-    const shown = `${option.label} - ${option.description ?? ""}`.toLowerCase();
-    const values = readAnswer(text.toLowerCase() === shown ? option.label : text, question);
-    return values.length === 1 && values[0] === (option.value ?? option.label) ? values : undefined;
-  });
-  if (copied.includes(undefined)) {
-    for (const { target, question, text } of lines) {
-      answers[target] = readAnswer(text, question);
-    }
-    return answers;
+  const isComplete = (answers: string[][]) => answers.every((values) => values.length > 0);
+  if (lines.length !== questions.length || !isComplete(byOption)) {
+    return byNumber;
   }
-  const answersNumbers = lines.every(({ question, text }) => {
-    const values = readAnswer(text, question);
-    return (
-      values.length > 0 &&
-      values.every((value) =>
-        question.options?.some((option) => (option.value ?? option.label) === value),
-      )
-    );
-  });
-  copied.forEach((values, position) => {
-    answers[position] = values ?? [];
-  });
-  for (const [position, { target }] of lines.entries()) {
-    if (answersNumbers && target !== position) {
-      answers[position] = [];
-      answers[target] = [];
-    }
+  if (!isComplete(byNumber) || JSON.stringify(byNumber) === JSON.stringify(byOption)) {
+    return byOption;
   }
-  return answers;
+  return questions.map(() => []);
 }
 
 function normalizeAgentHarnessUserInputAnswers(

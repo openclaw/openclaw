@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildAgentHarnessUserInputAnswers, buildAskUserAnswers } from "./user-input-bridge.js";
+import {
+  buildAgentHarnessUserInputAnswers,
+  buildAskUserAnswers,
+  formatAgentHarnessUserInputPrompt,
+} from "./user-input-bridge.js";
 import type { AgentHarnessUserInputQuestion } from "./user-input-types.js";
 
 const question = (
@@ -22,6 +26,17 @@ const decision = [
 const yesNo = [
   question("first", "First", ["Yes", "No"]),
   question("second", "Second", ["Yes", "No"]),
+];
+
+const described = [
+  {
+    ...question("deploy", "Deploy"),
+    options: [{ label: "Staging", description: "Safe" }, { label: "Production" }],
+  },
+  {
+    ...question("checks", "Checks"),
+    options: [{ label: "Unit" }, { label: "Lint", description: "Quick" }],
+  },
 ];
 
 const multi = (id: string, header: string, labels: string[]) => ({
@@ -89,8 +104,14 @@ describe.each([
       expected: { ruling: ["Deny"], authorization: ["Approved"] },
     },
     {
-      name: "keeps copied options on their questions",
+      name: "asks again when copied options also fit by number",
       questions: decision,
+      reply: "2. Allow\n1. Approved",
+      expected: { ruling: [], authorization: [] },
+    },
+    {
+      name: "keeps copied fixed options on their questions",
+      questions: decision.map((entry) => ({ ...entry, isOther: false })),
       reply: "2. Allow\n1. Approved",
       expected: { ruling: ["Allow"], authorization: ["Approved"] },
     },
@@ -99,12 +120,25 @@ describe.each([
       questions: [
         {
           ...question("deploy", "Deploy"),
+          isOther: false,
           options: [{ label: "Staging" }, { label: "Production", description: "Ship to users" }],
         },
-        question("checks", "Checks", ["Unit", "Lint"]),
+        { ...question("checks", "Checks", ["Unit", "Lint"]), isOther: false },
       ],
       reply: "2. Production - Ship to users\n1. Unit",
       expected: { deploy: ["Production"], checks: ["Unit"] },
+    },
+    {
+      name: "reads option descriptions in order",
+      questions: described,
+      reply: "1. Staging - Safe\n2. Lint - Quick",
+      expected: { deploy: ["Staging"], checks: ["Lint"] },
+    },
+    {
+      name: "reads option descriptions by question number",
+      questions: described,
+      reply: "2. Lint - Quick\n1. Staging - Safe",
+      expected: { deploy: ["Staging"], checks: ["Lint"] },
     },
     {
       name: "reads copied recommended options",
@@ -132,6 +166,15 @@ describe.each([
       questions: yesNo,
       reply: "2. No\n1. Yes",
       expected: { first: [], second: [] },
+    },
+    {
+      name: "accepts two readings with equal answers",
+      questions: [
+        question("first", "First", ["Yes", "No"]),
+        question("second", "Second", ["No", "Yes"]),
+      ],
+      reply: "2. No\n1. No",
+      expected: { first: ["No"], second: ["No"] },
     },
     {
       name: "uses the last line for a number",
@@ -251,6 +294,15 @@ describe.each([
       expected: { data: ["2. Drop"], logs: ["1. Drop"] },
     },
     {
+      name: "reads question labels before numbered options",
+      questions: [
+        question("data", "Data", ["1. Keep", "2. Drop"]),
+        question("logs", "Logs", ["1. Drop", "2. Keep"]),
+      ],
+      reply: "Question 2: 1. Drop\nQuestion 1: 2. Drop",
+      expected: { data: ["2. Drop"], logs: ["1. Drop"] },
+    },
+    {
       name: "keeps several numbered options",
       questions: [
         multi("checks", "Checks", ["1. Unit", "2. Lint"]),
@@ -285,6 +337,30 @@ describe.each([
     expect(buildAnswers(questions, reply).answers).toEqual(
       Object.fromEntries(Object.entries(expected).map(([id, answers]) => [id, { answers }])),
     );
+  });
+
+  it.each([
+    ["Question 2", "Checks"],
+    ["Question 2", "Question 1"],
+    ["Question 2", "Numbered question 1"],
+  ])("binds shown labels with headers %s and %s", (first, second) => {
+    const questions = [
+      question("first", first, ["Yes", "No"]),
+      question("second", second, ["Yes", "No"]),
+    ];
+    const labels = formatAgentHarnessUserInputPrompt(questions)
+      .split("\n")
+      .flatMap((line) => line.match(/^([^:]+ \d+): /)?.[1] ?? []);
+
+    expect(labels).toHaveLength(2);
+    expect(buildAnswers(questions, `${labels.toReversed().join(": Yes\n")}: No`).answers).toEqual({
+      first: { answers: ["No"] },
+      second: { answers: ["Yes"] },
+    });
+    expect(buildAnswers(questions, `${first}: Yes\n${second}: No`).answers).toEqual({
+      first: { answers: ["Yes"] },
+      second: { answers: ["No"] },
+    });
   });
 });
 
