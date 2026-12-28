@@ -144,6 +144,7 @@ function resolveIMessageIngressNonRetryableFailure(error: unknown) {
 
 export function createIMessageDurableIngress(options: {
   accountId: string;
+  abortSignal?: AbortSignal;
   queue?: ChannelIngressQueue<IMessageIngressPayload>;
   dispatch: IMessageIngressDispatch;
   groupHistory?: ReturnType<typeof createIMessageGroupHistory>;
@@ -165,6 +166,10 @@ export function createIMessageDurableIngress(options: {
     IMessageIngressPayload
   >({
     queue,
+    abortSignal: options.abortSignal,
+    // A debounce timer can start delivery after enqueue returns. Keep the
+    // claim owner alive until that batch has settled, even during shutdown.
+    deferredClaims: "wait-on-stop",
     inspect: (event, context) => {
       try {
         return inspectIMessageIngress(event.raw);

@@ -126,7 +126,15 @@ it.each([false, true])("retries startup timeouts with bounded failure: %s", asyn
       },
     });
   const failingClient = failSubscribe();
-  const readyClient = createRpcClient();
+  const readyClient = createRpcClient({
+    waitForClose: async () => {
+      // Even a late terminal signal belongs only to the failed transport.
+      createClient.mock.calls[0]?.[0]?.onClose?.();
+      expect(vi.mocked(createIMessageDurableIngress).mock.calls[0]?.[0].abortSignal?.aborted).toBe(
+        false,
+      );
+    },
+  });
   createClient.mockImplementation(async () => (exhausted ? failSubscribe() : readyClient));
   createClient.mockResolvedValueOnce(failingClient);
   const monitorPromise = runMonitor({ statusSink }).catch((error: unknown) => error);

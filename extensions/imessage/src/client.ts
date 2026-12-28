@@ -50,6 +50,7 @@ type IMessageRpcClientOptions = {
   remoteHost?: string;
   runtime?: RuntimeEnv;
   onNotification?: (msg: IMessageRpcNotification) => void;
+  onClose?: () => void;
 };
 
 export class IMessageRpcRequestError extends Error {
@@ -146,6 +147,7 @@ export class IMessageRpcClient {
   private readonly remoteHost?: string;
   private readonly runtime?: RuntimeEnv;
   private readonly onNotification?: (msg: IMessageRpcNotification) => void;
+  private readonly onClose?: () => void;
   private readonly pending = new Map<string, PendingRequest>();
   private readonly terminal: Promise<Error>;
   private terminalResolve: ((error: Error) => void) | null = null;
@@ -166,6 +168,7 @@ export class IMessageRpcClient {
     this.dbPath = dbPath ? (this.remoteHost ? dbPath : resolveUserPath(dbPath)) : undefined;
     this.runtime = opts.runtime;
     this.onNotification = opts.onNotification;
+    this.onClose = opts.onClose;
     this.terminal = new Promise((resolve) => {
       this.terminalResolve = resolve;
     });
@@ -471,6 +474,9 @@ export class IMessageRpcClient {
       this.pending.delete(key);
     }
     resolve(err);
+    // Notify in this turn, before rejected lookups resume and mistake transport
+    // loss for a missing conversation. The child may still need reaping.
+    this.onClose?.();
     return true;
   }
 }

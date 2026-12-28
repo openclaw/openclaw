@@ -306,8 +306,9 @@ describe("IMessageRpcClient child stream error handling", () => {
     },
   );
 
-  it("rejects in-flight requests when an errored stdout closes without an error event", async () => {
-    const client = await startClient({ cliPath: "imsg" });
+  it("signals closure once before pending RPCs resume, even before the child exits", async () => {
+    const onClose = vi.fn();
+    const client = await startClient({ cliPath: "imsg", onClose });
 
     const pending = client.request("ping", {}, { timeoutMs: 0 });
     pending.catch(() => {});
@@ -316,8 +317,11 @@ describe("IMessageRpcClient child stream error handling", () => {
     child.stdout.errored = streamError;
     expect(() => child.stdout.emit("close")).not.toThrow();
     expect(child.kill).toHaveBeenCalledExactlyOnceWith("SIGTERM");
+    expect(onClose).toHaveBeenCalledTimes(1);
     await expect(pending).rejects.toThrow("stdout broke");
     await expect(client.waitForClose()).rejects.toThrow("stdout broke");
+    child.emit("close", 1, null);
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 
   it("propagates a synchronous stdin write failure as a terminal transport error", async () => {

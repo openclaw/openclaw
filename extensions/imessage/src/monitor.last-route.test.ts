@@ -1,9 +1,6 @@
 import path from "node:path";
 import * as channelInbound from "openclaw/plugin-sdk/channel-inbound";
-import {
-  createPluginRuntimeMock,
-  createTestInboundDebounceFlush,
-} from "openclaw/plugin-sdk/channel-test-helpers";
+import { createPluginRuntimeMock } from "openclaw/plugin-sdk/channel-test-helpers";
 import {
   recordInboundSession,
   type ensureConfiguredBindingRouteReady,
@@ -81,37 +78,6 @@ const dispatchReplyWithBufferedBlockDispatcherMock = vi.hoisted(() =>
     counts: { tool: 0, block: 0, final: 0 },
   })),
 );
-const debouncerControl = vi.hoisted(() => ({
-  holdEntries: false,
-  entries: [] as unknown[],
-  reset() {
-    this.holdEntries = false;
-    this.entries = [];
-  },
-}));
-const createChannelInboundDebouncerMock = vi.hoisted(() =>
-  vi.fn(
-    (opts: {
-      onFlush: (
-        entries: unknown[],
-        createFlush: typeof createTestInboundDebounceFlush,
-      ) => { completion: Promise<void> };
-    }) => ({
-      debouncer: {
-        enqueue: async (entry: unknown) => {
-          if (!debouncerControl.holdEntries) {
-            await opts.onFlush([entry], createTestInboundDebounceFlush).completion;
-            return;
-          }
-          debouncerControl.entries.push(entry);
-        },
-        flushKey: async () => {},
-        cancelKey: () => false,
-        drain: async () => {},
-      },
-    }),
-  ),
-);
 
 vi.mock("openclaw/plugin-sdk/transport-ready-runtime", () => ({
   waitForTransportReady: waitForTransportReadyMock,
@@ -127,14 +93,9 @@ vi.mock("openclaw/plugin-sdk/conversation-runtime", async (importOriginal) => {
   };
 });
 
-vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>();
-  return {
-    ...actual,
-    createChannelInboundDebouncer: createChannelInboundDebouncerMock,
-    shouldDebounceTextInbound: vi.fn(() => false),
-  };
-});
+vi.mock("openclaw/plugin-sdk/channel-inbound", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-inbound")>()),
+}));
 
 vi.mock("./client.js", () => ({
   createIMessageRpcClient: createIMessageRpcClientMock,
@@ -211,8 +172,6 @@ describe("iMessage monitor last-route updates", () => {
     readChannelAllowFromStoreMock.mockReset().mockResolvedValue([]);
     ensureConfiguredBindingRouteReadyMock.mockReset().mockResolvedValue({ ok: true });
     dispatchReplyWithBufferedBlockDispatcherMock.mockClear();
-    createChannelInboundDebouncerMock.mockClear();
-    debouncerControl.reset();
     expireCachedPrivateApiStatus();
   });
 
@@ -427,6 +386,12 @@ describe("iMessage monitor last-route updates", () => {
     });
   }
 
+  function signalWatchFailure() {
+    createIMessageRpcClientMock.mock.calls
+      .findLast(([opts]) => opts?.onNotification)?.[0]
+      ?.onClose?.();
+  }
+
   async function closeDuringDispatch(signal: AbortSignal, release: () => void) {
     const watching = runIMessageMonitor();
     try {
@@ -441,18 +406,17 @@ describe("iMessage monitor last-route updates", () => {
     "keeps an unanchored message pending if the watch closes during %s lookup",
     async (lane, { signal }) => {
       const text = lane === "dispatchPriority" ? "/approve" : "hello";
-      const { notification } = createAnchorlessDirectPair(102, text, false);
+      const { notification, history } = createAnchorlessDirectPair(102, text, false);
       const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
       const entered = createDeferred<void>();
-      const release = createDeferred<void>();
+      const lookup = createDeferred<void>();
       createIMessageWatchClient({
-        closeDuringDispatch: true,
         requests: {
           "watch.subscribe": { subscription: 1 },
           "chats.list": async () => {
             entered.resolve();
-            await release.promise;
-            return { chats: [] };
+            await lookup.promise;
+            throw new Error("imsg rpc closed");
           },
         },
         onClose: async (notify) => {
@@ -462,20 +426,39 @@ describe("iMessage monitor last-route updates", () => {
           }
           const dispatch = vi.spyOn(owner, lane);
           notify(notification);
-          await withinTest(entered.promise, signal);
-          const current = dispatch.mock.calls.at(-1)?.[1];
-          if (!current || current.abortSignal.aborted) {
-            throw new Error("Expected a live ingress claim during chat lookup");
+          try {
+            await withinTest(entered.promise, signal);
+            const claim = dispatch.mock.calls.at(-1)?.[1];
+            expect(claim?.abortSignal.aborted).toBe(false);
+            // The bridge fails the lookup and announces closure together.
+            // The child has not exited and stop() cannot have run yet.
+            lookup.resolve();
+            signalWatchFailure();
+            expect(claim?.abortSignal.aborted).toBe(true);
+            await withinTest(currentIngress().waitForIdle(), signal);
+            expect(await queue.listPending({ limit: "all" })).toMatchObject([
+              { id: notification.guid, attempts: 0 },
+            ]);
+          } finally {
+            lookup.resolve();
           }
-          current.abortSignal.addEventListener("abort", () => release.resolve(), { once: true });
         },
       });
-      await closeDuringDispatch(signal, () => release.resolve());
+      await runIMessageMonitor();
       expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
       expect(await queue.listClaims()).toEqual([]);
-      expect(await queue.listPending({ limit: "all" })).toMatchObject([
-        { id: notification.guid, attempts: 0 },
-      ]);
+      expect((await queue.listPending({ limit: "all" }))[0]?.lastError).toBeUndefined();
+      await runMessageCase({
+        requests: {
+          "watch.subscribe": { subscription: 1 },
+          "chats.list": { chats: [{ id: 42 }] },
+          "messages.history": { messages: [history] },
+        },
+        monitor: { imessage: { allowFrom: [history.sender] } },
+      });
+      expect(dispatchReplyWithBufferedBlockDispatcherMock).toHaveBeenCalledTimes(1);
+      expect(await queue.listPending({ limit: "all" })).toEqual([]);
+      expect(await queue.listClaims()).toEqual([]);
     },
   );
 
@@ -678,6 +661,57 @@ describe("iMessage monitor last-route updates", () => {
     expect(ensureConfiguredBindingRouteReadyMock.mock.invocationCallOrder[0]).toBeLessThan(
       dispatchReplyWithBufferedBlockDispatcherMock.mock.invocationCallOrder[0]!,
     );
+  });
+
+  it("joins a running debounce batch even if stopping the watch fails", async ({ signal }) => {
+    const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
+    const entered = createDeferred<void>();
+    const release = createDeferred<void>();
+    const reaping = createDeferred<void>();
+    const cleanupFailure = new Error("watch cleanup failed");
+    const message = createInboundMessage({
+      id: 83,
+      guid: "acp-debounced",
+      text: "start the agent",
+    });
+    ensureConfiguredBindingRouteReadyMock.mockImplementationOnce(async () => {
+      entered.resolve();
+      await release.promise;
+      return { ok: false, error: "ACP backend unavailable" };
+    });
+    const client = createIMessageWatchClient({
+      closeDuringDispatch: true,
+      onClose: async (notify) => {
+        notify(message);
+        await withinTest(entered.promise, signal);
+        signalWatchFailure();
+      },
+    });
+    client.stop.mockImplementationOnce(async () => {
+      reaping.resolve();
+      throw cleanupFailure;
+    });
+    let finished = false;
+    const watching = runIMessageMonitor(
+      createConfiguredBindingMonitor({ messages: { inbound: { debounceMs: 1 } } }),
+    )
+      .catch((err: unknown) => err)
+      .finally(() => {
+        finished = true;
+      });
+    try {
+      await withinTest(reaping.promise, signal);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(finished).toBe(false);
+      expect(await queue.listClaims()).toMatchObject([{ id: message.guid }]);
+    } finally {
+      release.resolve();
+      await watching;
+    }
+    expect(await watching).toBe(cleanupFailure);
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toEqual([]);
   });
 
   it("drops unavailable configured ACP messages before typing, reads, media, history, or dispatch", async () => {
@@ -1132,7 +1166,7 @@ describe("iMessage monitor last-route updates", () => {
   });
 
   it("advances the recovery cursor after durable enqueue before dispatch", async () => {
-    debouncerControl.holdEntries = true;
+    const queue = getIMessageRuntime().state.openChannelIngressQueue({ accountId: "default" });
     const dbPath = await createRecoveryChatDb("openclaw-imsg-recovery-failed-", 4990);
     const thirtyMinAgo = new Date(Date.now() - 30 * 60 * 1000).toISOString();
 
@@ -1145,13 +1179,16 @@ describe("iMessage monitor last-route updates", () => {
           created_at: thirtyMinAgo,
         }),
       ),
-      monitor: { imessage: { dbPath } },
+      monitor: { imessage: { dbPath }, messages: { inbound: { debounceMs: 60_000 } } },
     });
 
     expectWatchSubscription(client, 4990);
-    await vi.waitFor(() => {
-      expect(debouncerControl.entries).toHaveLength(2);
-    });
+    expect(dispatchReplyWithBufferedBlockDispatcherMock).not.toHaveBeenCalled();
+    expect(await queue.listClaims()).toEqual([]);
+    expect(await queue.listPending({ limit: "all" })).toMatchObject([
+      { id: "FAILED-REPLAY-GUID-4995", attempts: 0 },
+      { id: "FAILED-REPLAY-GUID-4996", attempts: 0 },
+    ]);
     expect(await loadRecoveryCursor(dbPath)).toBe(4996);
   });
 
