@@ -25,14 +25,16 @@ unavailable, use the CLI:
 openclaw plugins search "notion"
 ```
 
-## Offer an install
+## Installs and updates
 
-Never install a plugin or skill yourself, with a tool or a shell command. When
-the user requests a specific release, an external install-only reference, or a
-skill shared by all agents (even the latest version), follow the exact handoff
-below instead of offering a card for the current agent.
-Otherwise, offer it with the `message` tool and let them install it. Omit
-channel and target:
+For explicit update requests, use the installed package's supported update
+command. Preserve settings and get user approval before granting new capabilities.
+If an update requires a reinstall, give the user the command to review and run.
+
+For new plugins and skills, offer a card so the user can review capabilities
+and install. Use the [exact handoff](#exact-handoff) for a specific release,
+an external install-only reference, or a skill shared by all agents, even at
+the latest version. For cards, use `message` without `channel` or `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.
@@ -42,20 +44,17 @@ channel and target:
 - A skill: `clawhub: {query: "postgres backups", kind: "skill"}`, or
   `clawhub: {skill: "@owner/slug"}` for an exact reference.
 
-Control UI chat shows cards. Other channels get links to the Control UI, where
-an administrator installs. The outcome goes to the chat. Omit `message` unless
-you have other information to share; don't guess or repeat the lookup result.
+Control UI chat shows cards. Other channels get Control UI links for an
+administrator to install. The result appears in chat. Reserve `message` text
+for additional context.
 
-Official packages come first. Community packages appear only when nothing
-official matches or the user names one, with a note to review before
-installing. For an app, a plugin is offered only when its **title** names the
-app: “Gmail for OpenClaw” qualifies, but a different plugin that mentions Gmail
-only in its description doesn't. Don't substitute a broad search hit or guess a
-package name.
+Prefer official packages. Offer community packages only when the user names one
+or no official package matches. Ask the user to review them before installing.
+Use verified package names. For an app, match its name in the plugin **title**
+(“Gmail for OpenClaw”), not just the description.
 
-If an installed plugin needs its own sign-in, use the existing plugin card in this chat.
-If there is no card, show that plugin's exact package card once. Do not ask for app
-consent before provider sign-in succeeds.
+For plugin sign-in, reuse its card in this chat or show the exact package card
+once. Ask for app consent only after provider sign-in succeeds.
 
 ## Discover skills (explicit requests)
 
@@ -83,8 +82,7 @@ command, tell the operator to run it on the Gateway host using the Gateway's
 profile. Skill commands write to the local workspace or shared skills directory.
 Have the operator confirm their CLI uses the Gateway's ClawHub registry.
 Don't print private registry settings. If they can't confirm a match, stop.
-Give the user the matching command to review and run themselves; never run it
-for them. For example:
+Give the user the matching command to review and run. For example:
 
 - After `openclaw skills verify @owner/my-skill --version 1.2.3 --agent research`,
   give the user `openclaw skills install @owner/my-skill --version 1.2.3 --agent research`.
@@ -118,10 +116,9 @@ categories and representative entries with package names and short descriptions;
 distinguish category filters from categories with published entries. Discovery
 is read-only; the `plugins` tool searches plugins, not Templates.
 
-Never add a Template yourself. For a named Template, link the exact published
-package. For a search, show only official matches if any exist. Otherwise say
-there was no official match and label community results. Ask the user to review
-any community package before adding it.
+Link the exact named Template for the user to review and add. For searches,
+show only official matches when available. Otherwise, say no official package
+matched and label community results for review.
 
 In Control UI chat, encode the full package name as one path segment. For an
 unpinned request link the preview, e.g. `[Peterbot](/templates/packages/%40steipete%2Fpeterbot)`.
