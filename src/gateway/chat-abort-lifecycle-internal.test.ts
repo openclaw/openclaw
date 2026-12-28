@@ -369,6 +369,42 @@ it("warns before resending when a queued Stop rolls back with a cleanup failure"
   });
 });
 
+it.each(["saved", "refused"] as const)(
+  "waits for a %s queued Stop after terminal projection fails",
+  async (outcome) => {
+    const { entry } = registeredRun();
+    const projection = new Error("terminal projection failed");
+    const cancellation = createDeferred();
+    entry.adapter.projectSessionTerminalPersistence = Promise.reject(projection);
+    entry.adapter.pendingInputCancellation = cancellation.promise;
+    const observed = vi.fn();
+    const waiter = waitForChatAbortTerminalPersistence(entry).then(
+      () => observed(undefined),
+      (error: unknown) => observed(error),
+    );
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve);
+    });
+    const respondedEarly = observed.mock.calls.length > 0;
+    if (outcome === "saved") {
+      cancellation.resolve();
+    } else {
+      cancellation.reject(fullDisk);
+    }
+    await Promise.allSettled([waiter, cancellation.promise]);
+    expect(observed).toHaveBeenCalledOnce();
+    const failure: unknown = observed.mock.calls[0]?.[0];
+    if (outcome === "saved") {
+      expect(failure).toBe(projection);
+    } else {
+      const response = errorShapeFromError("UNAVAILABLE", failure, { retryable: true });
+      expect(response.retryable).toBe(false);
+      expect(response.message).toMatch(/disk is full.*may still run/i);
+    }
+    expect(respondedEarly).toBe(false);
+  },
+);
+
 it("joins accepted dispatch before reporting an already-rejected prepared write", async ({
   signal,
 }) => {
