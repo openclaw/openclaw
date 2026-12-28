@@ -1,9 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { AgentRunTerminalNoticeError } from "../../agents/agent-run-terminal-notice-error.js";
-import {
-  createCliExitFailoverError,
-  resolveCliRunError,
-} from "../../agents/cli-runner/exit-error.js";
+import { createCliExitFailoverError } from "../../agents/cli-runner/exit-error.js";
 import { coerceToFailoverError, FailoverError } from "../../agents/failover-error.js";
 import { AUTH_PROFILE_COOLDOWN_ERROR_CODE } from "../../agents/failover/error.js";
 import { ContextPreparationTimeoutError } from "../../agents/failover/local-preparation-error.js";
@@ -55,15 +52,27 @@ const knownReply = (err: unknown, sessionCtx: TemplateContext = directContext) =
   buildKnownAgentRunFailureReplyPayload({ err, sessionCtx, resolvedVerboseLevel: "off" });
 
 it("explains a broken CLI input pipe when no backup answers", () => {
-  const error = resolveCliRunError(
-    Object.assign(new Error("write EPIPE: private diagnostic"), {
-      code: "EPIPE",
-      syscall: "write",
-    }),
-    { provider: "local-cli", model: "primary" },
-  );
+  const error = new FailoverError("private diagnostic", {
+    reason: "unknown",
+    code: "cli_input_closed",
+    cause: new Error("write EPIPE: private diagnostic"),
+  });
   expect(knownReply(error)?.text).toBe(
     "The local CLI input pipe closed. Check the CLI configuration or choose another model.",
+  );
+});
+
+it("keeps both attempted models in the returned error reply used by agent.wait", () => {
+  const error = new FailoverError("private diagnostic", {
+    reason: "unknown",
+    code: "cli_input_closed",
+    attempts: [
+      { provider: "primary", model: "first", reason: "rate_limit", error: "private diagnostic" },
+      { provider: "backup", model: "second", reason: "unknown", code: "cli_input_closed" },
+    ],
+  });
+  expect(externalReply(error).text).toBe(
+    "All models failed (2): primary/first: rate limit | backup/second: local CLI input pipe closed",
   );
 });
 

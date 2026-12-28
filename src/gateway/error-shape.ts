@@ -3,7 +3,7 @@ import { ErrorCodes, errorShape } from "../../packages/gateway-protocol/src/inde
 import { renderStorageFailureSummary } from "../agents/failover/assistant-request-failure-copy.js";
 import {
   CLI_INPUT_CLOSED_CODE,
-  CLI_INPUT_CLOSED_TEXT,
+  renderCliInputClosedFailure,
   isFailoverError,
 } from "../agents/failover/error.js";
 import { isSandboxProvisioningError } from "../agents/sandbox/provisioning-error.js";
@@ -31,8 +31,8 @@ function readFailoverDisplayMessage(candidates: unknown[]): string | undefined {
     if (!isFailoverError(candidate)) {
       continue;
     }
-    if (candidate.code === CLI_INPUT_CLOSED_CODE && !candidate.attempts?.length) {
-      return CLI_INPUT_CLOSED_TEXT;
+    if (candidate.code === CLI_INPUT_CLOSED_CODE) {
+      return renderCliInputClosedFailure(candidate.attempts);
     }
     // The first FailoverError owns the presentation decision (PR #209947): an unmarked
     // fallback summary keeps the whole-chain failure instead of a nested leg's copy.

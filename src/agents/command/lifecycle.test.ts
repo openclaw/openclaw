@@ -525,7 +525,9 @@ describe("createAgentCommandLifecycle", () => {
 
     createLifecycle().emitBasicError(error);
 
-    expect(emittedEvent().data.error).toBe(message);
+    expect(emittedEvent().data.error).toBe(
+      "All models failed (2): pipe-cli/primary: local CLI input pipe closed | backup-cli/secondary: local CLI input pipe closed",
+    );
   });
 
   it("publishes bounded selected-profile recovery from basic lifecycle errors", () => {
