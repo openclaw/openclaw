@@ -185,6 +185,58 @@ describe("sandbox effective filesystem mounts", () => {
   );
 
   it.runIf(process.platform !== "win32")(
+    "preserves backend refusals at alias verification after successful directory lookup",
+    async () => {
+      await withTempDir("directory-refusal-", async (root) => {
+        const source = await fs.realpath(root);
+        const docs = path.join(source, "docs");
+        await fs.mkdir(docs);
+        for (const fields of [
+          { code: "GATEWAY_STATE_OWNER_REQUIRED" },
+          { code: "SANDBOX_RUNTIME_REMOVING" },
+          { code: "INVALID_CONFIG", engineId: "docker" },
+          { code: "INVALID_CONFIG", engineId: "podman" },
+        ]) {
+          const refusal = Object.assign(new Error("private backend details"), fields);
+          let lookupSucceeded = false;
+          const guard = new SandboxFsPathGuard({
+            mountsByContainer: [
+              { hostRoot: source, containerRoot: source, source: "workspace", writable: true },
+              {
+                hostRoot: docs,
+                containerRoot: path.join(source, "alias"),
+                source: "bind",
+                writable: false,
+              },
+            ],
+            runCommand: async (script, options) => {
+              if (script.includes(" -ef ")) {
+                expect(lookupSucceeded).toBe(true);
+                throw refusal;
+              }
+              const { stdout } = await promisify(execFile)(
+                "/bin/sh",
+                ["-c", script, "guest", ...(options?.args ?? [])],
+                { encoding: "buffer" },
+              );
+              lookupSucceeded = true;
+              return { stdout };
+            },
+          });
+          await expect(
+            guard.resolveDirectoryReadPolicyPath({
+              containerPath: docs,
+              hostPath: docs,
+              relativePath: "docs",
+              writable: true,
+            }),
+          ).rejects.toBe(refusal);
+        }
+      });
+    },
+  );
+
+  it.runIf(process.platform !== "win32")(
     "checks missing host bind names in the guest and fails closed on uncertain results",
     async () => {
       await withTempDir("directory-detached-", async (root) => {

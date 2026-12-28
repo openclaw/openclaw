@@ -427,6 +427,17 @@ export class SandboxFsPathGuard {
       );
     } catch (error) {
       signal?.throwIfAborted();
+      if (
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "GATEWAY_STATE_OWNER_REQUIRED" ||
+          error.code === "SANDBOX_RUNTIME_REMOVING" ||
+          (error.code === "INVALID_CONFIG" &&
+            "engineId" in error &&
+            (error.engineId === "docker" || error.engineId === "podman")))
+      ) {
+        throw error;
+      }
       throw new Error("Cannot verify directory identity", { cause: error });
     }
     const matches = result.stdout.toString("utf8");
