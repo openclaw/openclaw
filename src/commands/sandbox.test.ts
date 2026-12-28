@@ -154,6 +154,8 @@ describe("sandboxRecreateCommand", () => {
       "Choose only one sandbox scope: --all, --runtime, --session, or --agent.",
       undefined,
     ],
+    [{ all: true, runtime: "", force: true }, "--runtime requires a non-empty name.", undefined],
+    [{ runtime: "  ", force: true }, "--runtime requires a non-empty name.", undefined],
   ] as const)("rejects invalid scopes: %j", async (options, message, advice) => {
     await recreate(options);
     expectOutput("error", message);

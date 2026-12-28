@@ -110,6 +110,11 @@ export async function sandboxRecreateCommand(
   },
   runtime: RuntimeEnv,
 ): Promise<void> {
+  if (opts.runtime !== undefined && !opts.runtime.trim()) {
+    runtime.error("--runtime requires a non-empty name.");
+    runtime.exit(1);
+    return;
+  }
   if (!opts.all && !opts.runtime && !opts.session && !opts.agent) {
     runtime.error(
       `Choose the sandbox scope: --all, --runtime <name>, --session <key>, or --agent <id>. Run ${formatCliCommand(`openclaw sandbox list${opts.browser ? " --browser" : ""}`)} to inspect active runtimes first.`,
