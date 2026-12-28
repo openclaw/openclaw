@@ -163,15 +163,13 @@ export function bindPostgresSearch(
     searchText: SearchText,
   ): RawBuilder<boolean> => {
     if (query.kind === "all" && query.clauses.some((clause) => clause.kind === "any")) {
-      const groups = query.clauses.map((clause) =>
-        completePhraseMatch(
-          vector,
-          source,
-          clause.kind === "any" ? clause : { kind: "all", clauses: [clause] },
-          searchText,
-        ),
-      );
-      return /* kysely-allow-raw: Each alternative group keeps its own positional recheck. */ sql<boolean>`(${sql.join(groups, sql` AND `)})`;
+      const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
+      const groups = query.clauses.map((clause) => {
+        const group: TextQuery =
+          clause.kind === "any" ? clause : { kind: "all", clauses: [clause] };
+        return /* kysely-allow-raw: A clause the parser empties stays optional, as in the combined query. */ sql<boolean>`(numnode(${tsquery(group, config, searchText)}) = 0 OR ${completePhraseMatch(vector, source, group, searchText)})`;
+      });
+      return /* kysely-allow-raw: Each alternative group keeps its own positional recheck. */ sql<boolean>`(${sql.join([indexed, ...groups], sql` AND `)})`;
     }
     const indexed = /* kysely-allow-raw: Native positional predicate. */ sql<boolean>`${vector} @@ ${tsquery(query, config, searchText)}`;
     const clauses = checkedPhrases(query);

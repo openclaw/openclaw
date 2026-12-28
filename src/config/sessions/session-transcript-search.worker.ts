@@ -553,17 +553,18 @@ function* readSessionTranscriptSearch(
         const focusText = row.substring_text;
         const focusPosition = row.substring_focus;
         const [typed, composed] = searchSpellings(substringTerms[0]!);
-        const focusStart =
-          composed === undefined
-            ? 0
-            : Array.from(focusText)
-                .slice(0, focusPosition - 1)
-                .join("").length;
+        let focusStart = 0;
+        if (composed !== undefined) {
+          for (let scalar = 1; scalar < focusPosition && focusStart < focusText.length; scalar++) {
+            focusStart += focusText.codePointAt(focusStart)! > 0xffff ? 2 : 1;
+          }
+        }
         const literal = boundSessionTranscriptSearchSnippet(focusText, {
           scalarPosition: focusPosition,
           term:
             composed !== undefined &&
-            focusText.slice(focusStart).toLowerCase().startsWith(composed.toLowerCase())
+            focusText.slice(focusStart, focusStart + composed.length).toLowerCase() ===
+              composed.toLowerCase()
               ? composed
               : typed!,
         });

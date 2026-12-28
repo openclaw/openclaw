@@ -384,7 +384,13 @@ describe.skipIf(!connection)("PostgreSQL session search product flow", () => {
     expect(ranked.hits.map((hit) => hit.messageId)).toEqual(["phrase-hit", "scattered-hit"]);
     expect(ranked.hits[0]!.score).toBeGreaterThan(ranked.hits[1]!.score);
     expect((await search("cafe copp", { match: "prefix" })).hits).toHaveLength(2);
-    for (const query of ["cafe & copper", "cafe | copper", "cafe ! copper", "cafe ( copper )"]) {
+    for (const query of [
+      "cafe & copper",
+      "cafe | copper",
+      "cafe ! copper",
+      "cafe ( copper )",
+      "cafe\u0301 ! copper",
+    ]) {
       expect(await hitIds(query)).toEqual(["phrase-hit", "scattered-hit"]);
     }
     expect((await search("& | ! ()")).hits).toEqual([]);
