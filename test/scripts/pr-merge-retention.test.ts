@@ -223,6 +223,8 @@ describePosix("native merge resource retention", () => {
     sharedRetained = undefined;
     const state = f.state();
     const { dev, ino } = lstatSync(f.worktree);
+    const gitDir = () => f.git(["-C", f.worktree, "rev-parse", "--absolute-git-dir"]);
+    const originalGitDir = gitDir();
     expect(f.record()).toMatchObject({
       version: 2,
       phase: "retained",
@@ -237,7 +239,10 @@ describePosix("native merge resource retention", () => {
       expect(f.git(["for-each-ref", "--format=%(refname)", lockRef])).toBe("");
       expect(f.state()).toMatchObject({ mutations: 1, posts: 1 });
       expect(lstatSync(f.worktree)).toMatchObject({ dev, ino });
-      expect(f.git(["-C", f.worktree, "symbolic-ref", "HEAD"])).toBe("refs/heads/pr-123-prep");
+      expect(gitDir()).toBe(originalGitDir);
+      expect(f.git(["worktree", "list", "--porcelain", "-z"]).split("\0\0")).toContain(
+        `worktree ${f.worktree}\0HEAD ${f.head}\0branch refs/heads/pr-123-prep`,
+      );
       expect(f.git(["rev-parse", outcomeRef])).toBe(outcome);
       expect(f.git(["rev-parse", bindingRef])).toBe(binding);
       expect(f.git(["rev-parse", "pr-123-prep"])).toBe(f.head);
