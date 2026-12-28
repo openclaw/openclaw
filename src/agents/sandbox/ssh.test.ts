@@ -177,6 +177,21 @@ it("tags a missing SSH client only on managed probes", async () => {
     sshFailure: "SANDBOX_SSH_LAUNCH",
   });
 });
+it.each([
+  ["ENOSPC", "SANDBOX_SSH_TEMP_STORAGE"],
+  ["EACCES", "SANDBOX_SSH_TEMP_ACCESS"],
+  ["EPERM", "SANDBOX_SSH_TEMP_ACCESS"],
+])("retains the original SSH temporary config error for %s", async (code, sshFailure) => {
+  const original = Object.assign(new Error("private /secret/config"), { code });
+  const temp = vi.spyOn(fs, "mkdtemp").mockRejectedValueOnce(original);
+  try {
+    await expect(createSession({})).rejects.toBe(original);
+    expect(original).toMatchObject({ code, sshFailure });
+  } finally {
+    temp.mockRestore();
+  }
+});
+
 async function createSession(settings: Partial<SshSandboxSettings>) {
   const session = await createSshSandboxSessionFromSettings({
     command: "ssh",

@@ -162,6 +162,21 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       );
     }
     switch ("sshFailure" in error ? error.sshFailure : error.code) {
+      case "GATEWAY_STATE_OWNER_REQUIRED":
+        return new Error(
+          "Retry through the owning Gateway or ask the operator to resolve Gateway state ownership first.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_TEMP_STORAGE":
+        return new Error(
+          "SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+          { cause: error },
+        );
+      case "SANDBOX_SSH_TEMP_ACCESS":
+        return new Error(
+          "SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
+          { cause: error },
+        );
       case "SANDBOX_CONTAINER_ONLY":
         return directoryFailure("Sandbox path is container-only:", filePath);
       case "SANDBOX_OUTSIDE_ROOT":

@@ -82,58 +82,70 @@ export async function createSshSandboxSessionFromSettings(
     throw new Error(`Invalid sandbox SSH target: ${settings.target}`);
   }
 
-  return await createSshSandboxSession(
-    settings.command.trim() || "ssh",
-    "openclaw-sandbox",
-    async (configDir) => {
-      const materializedIdentity = settings.identityData
-        ? await writeSecretMaterial(configDir, "identity", settings.identityData)
-        : undefined;
-      const materializedCertificate = settings.certificateData
-        ? await writeSecretMaterial(configDir, "certificate.pub", settings.certificateData)
-        : undefined;
-      const materializedKnownHosts = settings.knownHostsData
-        ? await writeSecretMaterial(configDir, "known_hosts", settings.knownHostsData)
-        : undefined;
-      const identityFile = materializedIdentity ?? resolveOptionalLocalPath(settings.identityFile);
-      const certificateFile =
-        materializedCertificate ?? resolveOptionalLocalPath(settings.certificateFile);
-      const knownHostsFile =
-        materializedKnownHosts ?? resolveOptionalLocalPath(settings.knownHostsFile);
-      assertSshConfigLineValue(identityFile, "identityFile");
-      assertSshConfigLineValue(certificateFile, "certificateFile");
-      assertSshConfigLineValue(knownHostsFile, "knownHostsFile");
-      const lines = [
-        "Host openclaw-sandbox",
-        `  HostName ${parsed.host}`,
-        `  Port ${parsed.port}`,
-        "  BatchMode yes",
-        "  ConnectTimeout 5",
-        "  ServerAliveInterval 15",
-        "  ServerAliveCountMax 3",
-        `  StrictHostKeyChecking ${settings.strictHostKeyChecking ? "yes" : "no"}`,
-        `  UpdateHostKeys ${settings.updateHostKeys ? "yes" : "no"}`,
-      ];
-      if (parsed.user) {
-        lines.push(`  User ${parsed.user}`);
+  try {
+    return await createSshSandboxSession(
+      settings.command.trim() || "ssh",
+      "openclaw-sandbox",
+      async (configDir) => {
+        const materializedIdentity = settings.identityData
+          ? await writeSecretMaterial(configDir, "identity", settings.identityData)
+          : undefined;
+        const materializedCertificate = settings.certificateData
+          ? await writeSecretMaterial(configDir, "certificate.pub", settings.certificateData)
+          : undefined;
+        const materializedKnownHosts = settings.knownHostsData
+          ? await writeSecretMaterial(configDir, "known_hosts", settings.knownHostsData)
+          : undefined;
+        const identityFile =
+          materializedIdentity ?? resolveOptionalLocalPath(settings.identityFile);
+        const certificateFile =
+          materializedCertificate ?? resolveOptionalLocalPath(settings.certificateFile);
+        const knownHostsFile =
+          materializedKnownHosts ?? resolveOptionalLocalPath(settings.knownHostsFile);
+        assertSshConfigLineValue(identityFile, "identityFile");
+        assertSshConfigLineValue(certificateFile, "certificateFile");
+        assertSshConfigLineValue(knownHostsFile, "knownHostsFile");
+        const lines = [
+          "Host openclaw-sandbox",
+          `  HostName ${parsed.host}`,
+          `  Port ${parsed.port}`,
+          "  BatchMode yes",
+          "  ConnectTimeout 5",
+          "  ServerAliveInterval 15",
+          "  ServerAliveCountMax 3",
+          `  StrictHostKeyChecking ${settings.strictHostKeyChecking ? "yes" : "no"}`,
+          `  UpdateHostKeys ${settings.updateHostKeys ? "yes" : "no"}`,
+        ];
+        if (parsed.user) {
+          lines.push(`  User ${parsed.user}`);
+        }
+        if (knownHostsFile) {
+          lines.push(`  UserKnownHostsFile ${quoteSshConfigPath(knownHostsFile)}`);
+        } else if (!settings.strictHostKeyChecking) {
+          lines.push("  UserKnownHostsFile /dev/null");
+        }
+        if (identityFile) {
+          lines.push(`  IdentityFile ${quoteSshConfigPath(identityFile)}`);
+        }
+        if (certificateFile) {
+          lines.push(`  CertificateFile ${quoteSshConfigPath(certificateFile)}`);
+        }
+        if (identityFile || certificateFile) {
+          lines.push("  IdentitiesOnly yes");
+        }
+        return `${lines.join("\n")}\n`;
+      },
+    );
+  } catch (error) {
+    if (error instanceof Error && "code" in error) {
+      if (error.code === "ENOSPC") {
+        Object.assign(error, { sshFailure: "SANDBOX_SSH_TEMP_STORAGE" });
+      } else if (error.code === "EACCES" || error.code === "EPERM") {
+        Object.assign(error, { sshFailure: "SANDBOX_SSH_TEMP_ACCESS" });
       }
-      if (knownHostsFile) {
-        lines.push(`  UserKnownHostsFile ${quoteSshConfigPath(knownHostsFile)}`);
-      } else if (!settings.strictHostKeyChecking) {
-        lines.push("  UserKnownHostsFile /dev/null");
-      }
-      if (identityFile) {
-        lines.push(`  IdentityFile ${quoteSshConfigPath(identityFile)}`);
-      }
-      if (certificateFile) {
-        lines.push(`  CertificateFile ${quoteSshConfigPath(certificateFile)}`);
-      }
-      if (identityFile || certificateFile) {
-        lines.push("  IdentitiesOnly yes");
-      }
-      return `${lines.join("\n")}\n`;
-    },
-  );
+    }
+    throw error;
+  }
 }
 
 export async function disposeSshSandboxSession(session: SshSandboxSession): Promise<void> {

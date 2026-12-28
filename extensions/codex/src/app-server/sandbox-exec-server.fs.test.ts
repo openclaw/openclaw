@@ -267,6 +267,32 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
+  it.each([
+    [
+      { code: "GATEWAY_STATE_OWNER_REQUIRED" },
+      "Retry through the owning Gateway or ask the operator to resolve Gateway state ownership first.",
+    ],
+    [
+      { code: "ENOSPC", sshFailure: "SANDBOX_SSH_TEMP_STORAGE" },
+      "SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
+    ],
+    [
+      { code: "EACCES", sshFailure: "SANDBOX_SSH_TEMP_ACCESS" },
+      "SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
+    ],
+  ])("redacts listing startup failures %j", async (fields, message) => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw Object.assign(new Error("private.example /secret/guest"), fields);
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message,
+    });
+    socket.close();
+  });
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {
