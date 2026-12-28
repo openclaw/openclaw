@@ -4,6 +4,7 @@ import { APIError } from "openai/core/error";
 import type { AssistantMessage } from "openclaw/plugin-sdk/llm";
 import { describe, expect, it } from "vitest";
 import { loadBundledProviderPlugin } from "../../test/helpers/media-generation/bundled-provider-builders.js";
+import { isRetryableAssistantError } from "../llm/utils/retry.js";
 import { maskToken } from "../logging/redact-mask.js";
 import {
   captureApiRejection,
@@ -768,6 +769,8 @@ describe("formatAssistantErrorText", () => {
     [false, 503, { code: "unknown_parameter" }, {}, "format"],
     [true, 503, { code: "unknown_parameter" }, {}, "format"],
     [true, 503, {}, { code: "unknown_parameter" }, "format"],
+    [false, 503, {}, { message: "Invalid request format", param: "mode" }, "format"],
+    [true, 503, {}, { message: "Invalid request format", param: "mode" }, "format"],
     [true, 503, {}, {}, "server_error"],
     [false, 400, {}, {}, "format"],
     [true, 400, {}, {}, "format"],
@@ -786,7 +789,9 @@ describe("formatAssistantErrorText", () => {
         ],
       };
       const projected = projectProviderError({ status: 502, code: "502", message, error });
-      const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+      const assistant = makeAssistantMessageFixture(projected);
+      const signal = buildAssistantFailoverSignal(assistant);
+      expect(isRetryableAssistantError(assistant)).toBe(reason === "server_error");
       expect(projected.errorBody?.endsWith("[truncated]")).toBe(clipped);
       expect(projected.errorCode).toBe("502");
       const classification = classifyFailoverSignalCore(signal);
@@ -813,8 +818,26 @@ describe("formatAssistantErrorText", () => {
       };
       const error = new APIError(429, body, undefined, new Headers({ "retry-after": "2" }));
       const expected = withInfo ? 12000 : 2000;
+      const preview = (length: number) =>
+        projectProviderError(
+          new APIError(
+            429,
+            { ...body, tail: "x".repeat(length) },
+            undefined,
+            new Headers({ "retry-after": "2" }),
+          ),
+        );
+      const clipped = preview(800);
+      const longMessage = preview(5000);
+      expect(clipped.errorBody).toContain("[truncated]");
+      expect(longMessage.errorMessage).toContain("[truncated]");
+      expect(clipped.retryAfterMs).toBe(expected);
       for (const failure of [
         projectProviderError(error),
+        clipped,
+        structuredClone(clipped),
+        longMessage,
+        structuredClone(longMessage),
         {
           errorMessage: "429 Too many requests",
           retryAfterMs: 2000,
@@ -823,6 +846,7 @@ describe("formatAssistantErrorText", () => {
       ]) {
         const assistant = makeAssistantMessageFixture(failure);
         expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(expected);
+        expect(isRetryableAssistantError(assistant)).toBe(true);
         expect(assistant.errorBody).toContain("75s");
       }
     },

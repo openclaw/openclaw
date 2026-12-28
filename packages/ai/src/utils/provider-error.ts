@@ -11,6 +11,7 @@ import {
 import {
   apiErrorInfo,
   captureApiRejection,
+  PROVIDER_TRUNCATION_SUFFIX,
   rejectionStatus,
   replayedProviderFailure,
   rememberProviderFailure,
@@ -109,7 +110,9 @@ function readCauseCode(error: Record<string, unknown>, specificOnly = false): st
 }
 
 function truncateField(text: string, maxLength: number): string {
-  return text.length <= maxLength ? text : `${truncateUtf16Safe(text, maxLength)}... [truncated]`;
+  return text.length <= maxLength
+    ? text
+    : `${truncateUtf16Safe(text, maxLength)}${PROVIDER_TRUNCATION_SUFFIX}`;
 }
 
 function stringifyField(value: unknown, maxLength?: number): string | undefined {
@@ -287,7 +290,12 @@ export function projectProviderError(
         projection.retryAfterMs = null;
       }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
-      projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+      const limit = 4096 - suffix.length;
+      const message = projection.errorMessage;
+      projection.errorMessage =
+        (message.length <= limit
+          ? message
+          : truncateField(message, limit - PROVIDER_TRUNCATION_SUFFIX.length)) + suffix;
     }
     return rememberProviderFailure(projection, failure);
   } catch {

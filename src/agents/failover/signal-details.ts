@@ -1,19 +1,18 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  PROVIDER_TRUNCATION_SUFFIX,
   readProviderFailure,
   REJECTED_LABEL,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
 import type { FailoverSignal } from "./signal.js";
 
-const CLIPPED_SUFFIX = "... [truncated]";
-
 function cleanDetail(detail: string, rejected?: readonly string[]) {
-  if (rejected?.length && detail.endsWith(CLIPPED_SUFFIX)) {
+  if (rejected?.length && detail.endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
     const start = detail.search(REJECTED_LABEL);
     if (start >= 0) {
-      const prefix = detail.slice(start, -CLIPPED_SUFFIX.length);
+      const prefix = detail.slice(start, -PROVIDER_TRUNCATION_SUFFIX.length);
       if (
         rejected.some(
           (text) => text.startsWith(prefix) || JSON.stringify(text).startsWith(prefix, 1),
@@ -28,14 +27,12 @@ function cleanDetail(detail: string, rejected?: readonly string[]) {
 
 export function classificationSignal(input: FailoverSignal) {
   const previews: string[] | undefined = input.details?.some((text) =>
-    text.endsWith(CLIPPED_SUFFIX),
+    text.endsWith(PROVIDER_TRUNCATION_SUFFIX),
   )
     ? []
     : undefined;
   const message = input.message && withoutRejectedInput(input.message, 0, previews);
   if (previews && input.message) {
-    // A generic SDK headline may omit the quoted text from the selected attempt.
-    // Only a complete match can identify the clipped copy in this message.
     const selected = readProviderFailure(input, input.message)?.rejection?.message;
     if (selected && selected !== input.message) {
       withoutRejectedInput(selected, 0, previews);

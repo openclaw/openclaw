@@ -6,7 +6,10 @@ import {
 } from "@openclaw/normalization-core/string-coerce";
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
-import { readProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
+import {
+  readProviderFailure,
+  withoutRejectedInput,
+} from "../../../packages/ai/src/utils/provider-failure.js";
 import { inspectTlsCertificateError } from "../../infra/tls-certificate-errors.js";
 import {
   extractLeadingHttpStatus,
@@ -268,6 +271,17 @@ function selectedProxyServerStatus(
         .map((text) => parseApiErrorInfo(text, "rejection"))
         .find((info) => info?.proxy);
   if (!selected?.proxy || selected.proxy.status < 500) {
+    return undefined;
+  }
+  if (
+    selected.message &&
+    failoverReasonFromClassification(
+      classifyFailoverClassificationFromMessage(
+        withoutRejectedInput(selected.message),
+        signal.provider,
+      ),
+    ) === "format"
+  ) {
     return undefined;
   }
   const labels = [

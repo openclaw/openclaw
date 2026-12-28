@@ -5,7 +5,10 @@ import {
   parseRetryAfterTextSeconds,
 } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { withoutRejectedInput } from "../../../packages/ai/src/utils/provider-failure.js";
+import {
+  PROVIDER_TRUNCATION_SUFFIX,
+  withoutRejectedInput,
+} from "../../../packages/ai/src/utils/provider-failure.js";
 import {
   formatZonedTimestamp,
   resolveReportedTimeZone,
@@ -17,6 +20,7 @@ import {
   extractLeadingHttpStatus,
   extractProviderWrappedHttpStatus,
   parseApiErrorInfo,
+  stripRetryTiming,
 } from "../../shared/assistant-error-format.js";
 import { CLAUDE_LIMIT_RESET_RE } from "../../shared/claude-cli-usage-limit.js";
 import { classifyFailoverReasonFromCode } from "./classification-rules.js";
@@ -175,10 +179,19 @@ function claudeResetSeconds(message: string | undefined, nowMs: number): number 
   return undefined;
 }
 
+function diagnosticRetryDelaySeconds(value: unknown) {
+  // A clipped fragment cannot distinguish RetryInfo from a rejected input.
+  // The SDK already projected the delay from the complete response.
+  if (typeof value === "string" && stripRetryTiming(value).endsWith(PROVIDER_TRUNCATION_SUFFIX)) {
+    return undefined;
+  }
+  return parseGoogleRetryDelaySeconds(value, withoutRejectedInput);
+}
+
 function retryTextSeconds(raw: string | undefined, nowMs: number): number | undefined {
   const message = raw && withoutRejectedInput(raw);
   return maxDefined(
-    parseGoogleRetryDelaySeconds(message),
+    diagnosticRetryDelaySeconds(raw),
     proseRetrySeconds(message, nowMs),
     claudeResetSeconds(message, nowMs),
   );
@@ -195,7 +208,7 @@ export function resolveRetryAfterMs(
     maxDefined(
       headers?.explicitSeconds,
       retryTextSeconds(message, nowMs),
-      parseGoogleRetryDelaySeconds(errorBody, withoutRejectedInput),
+      diagnosticRetryDelaySeconds(errorBody),
     ) ?? headers?.resetSeconds;
   return seconds === undefined ? undefined : Math.ceil(seconds * 1000);
 }

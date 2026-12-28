@@ -7,6 +7,7 @@ import {
   REASONING_DISABLED_ERROR_CODE,
 } from "@openclaw/llm-core/diagnostics";
 import { TOOL_REPEAT_LIMIT_CODE } from "../../../packages/agent-core/src/tool-repeat-guard.js";
+import { copyProviderFailure } from "../../../packages/ai/src/utils/provider-failure.js";
 import { classifyFailoverSignal } from "../../agents/failover/classify.js";
 import {
   extractFailoverHttpStatus,
@@ -79,6 +80,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     details: extractFailoverSignalDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };
+  copyProviderFailure(signal, message);
   const classification = classifyFailoverSignal(signal);
   return shouldRetryFailoverSignal({ classification, signal });
 }
