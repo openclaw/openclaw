@@ -11,6 +11,7 @@ import { ReasoningEffort$inboundSchema } from "@mistralai/mistralai/models/compo
 import { Chat } from "@mistralai/mistralai/sdk/chat";
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
 import { appendAssistantThinking } from "@openclaw/llm-core/event-stream";
+import { racePromiseWithAbortSignal } from "../../../retry/src/index.js";
 import { getAiTransportHost } from "../host.js";
 import { isImageWithMediaPayload } from "../media-payload.js";
 import { calculateCost, clampThinkingLevel } from "../model-utils.js";
@@ -29,8 +30,11 @@ import {
   assignTransportErrorDetails,
   finalizeTerminalToolCallArguments,
   finalizeTransportStream,
+  iterateModelStream,
   mergeTransportHeaders,
   notifyProviderHttpResponse,
+  throwIfModelStreamAborted,
+  transportAbortError,
 } from "../transports/transport-stream-shared.js";
 import type {
   Message,
@@ -223,16 +227,25 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         headers: omitNullRequestHeaders(headers),
         signal: options?.signal,
       });
+      const signal = options?.signal;
+      const cancelMistralStream = (reason?: unknown) =>
+        typeof mistralStream.cancel === "function" && !mistralStream.locked
+          ? mistralStream.cancel(reason)
+          : undefined;
       if (mistralResponse && mistralResponse !== reportedResponse) {
         await notifyProviderHttpResponse({
           options,
           response: mistralResponse,
           model,
-          cancelStream: (reason) => mistralStream.cancel(reason),
+          cancelStream: cancelMistralStream,
         });
       }
+      if (signal?.aborted) {
+        const abortError = transportAbortError(signal);
+        await settleMistralCleanup(() => cancelMistralStream(abortError), signal, true);
+        throw abortError;
+      }
       stream.push({ type: "start", partial: output });
-      const signal = options?.signal;
       let currentBlock: TextContent | ThinkingContent | null = null;
       let terminalFinishReason: string | undefined;
       const blocks = output.content;
@@ -361,7 +374,8 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         });
       };
 
-      for await (const event of mistralStream) {
+      for await (const event of iterateMistralStream(mistralStream, signal)) {
+        throwIfModelStreamAborted(signal);
         notifyLlmRequestActivity(signal);
         const chunk = event.data;
         output.responseId ||= chunk.id;
@@ -430,21 +444,29 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         }
 
         const delta = choice.delta;
+        let emittedInFrame = false;
         if (delta.content !== null && delta.content !== undefined) {
           const contentItems = typeof delta.content === "string" ? [delta.content] : delta.content;
           for (const item of contentItems) {
+            if (emittedInFrame) {
+              await yieldMistralAbortBoundary(signal);
+            }
+            throwIfModelStreamAborted(signal);
             if (typeof item === "string") {
               appendContentDelta("text", item);
+              emittedInFrame = true;
               continue;
             }
 
             if (item.type === "thinking") {
-              appendContentDelta(
-                "thinking",
-                item.thinking.map((part) => ("text" in part ? part.text : "")).join(""),
-              );
+              const thinkingText = item.thinking
+                .map((part) => ("text" in part ? part.text : ""))
+                .join("");
+              appendContentDelta("thinking", thinkingText);
+              emittedInFrame = emittedInFrame || Boolean(sanitizeSurrogates(thinkingText));
             } else if (item.type === "text") {
               appendContentDelta("text", item.text);
+              emittedInFrame = true;
             }
           }
         }
@@ -452,6 +474,10 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         const toolCalls = delta.toolCalls || [];
         const usedToolBlockIndexes = new Set<number>();
         for (const toolCall of toolCalls) {
+          if (emittedInFrame) {
+            await yieldMistralAbortBoundary(signal);
+          }
+          throwIfModelStreamAborted(signal);
           if (currentBlock) {
             finishCurrentBlock();
             currentBlock = null;
@@ -522,9 +548,11 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
             delta: argsDelta,
             partial: output,
           });
+          emittedInFrame = true;
         }
       }
 
+      throwIfModelStreamAborted(signal);
       finishCurrentBlock();
       if (!terminalFinishReason || output.stopReason !== "toolUse") {
         blocks.splice(0, blocks.length, ...blocks.filter((block) => block.type !== "toolCall"));
@@ -554,6 +582,118 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
 
   return stream;
 };
+
+async function settleMistralCleanup(
+  cleanup: () => unknown,
+  signal: AbortSignal | undefined,
+  detach = false,
+): Promise<void> {
+  let pending: Promise<unknown>;
+  try {
+    pending = Promise.resolve(cleanup());
+  } catch {
+    return;
+  }
+  const settled = pending.then(
+    () => undefined,
+    () => undefined,
+  );
+  if (!detach && !signal?.aborted) {
+    try {
+      await racePromiseWithAbortSignal(settled, signal, transportAbortError);
+      return;
+    } catch {}
+  }
+  getAiTransportHost().observePendingProviderWork?.(settled);
+}
+
+async function yieldMistralAbortBoundary(signal?: AbortSignal): Promise<void> {
+  if (!signal) {
+    return;
+  }
+  for (let turn = 0; turn < 8; turn++) {
+    throwIfModelStreamAborted(signal);
+    await Promise.resolve();
+  }
+  throwIfModelStreamAborted(signal);
+}
+
+async function* iterateMistralStream<T>(
+  source: AsyncIterable<T> & { getReader?: () => ReadableStreamDefaultReader<T> },
+  signal?: AbortSignal,
+): AsyncGenerator<T> {
+  const reader = typeof source.getReader === "function" ? source.getReader() : undefined;
+  const iterator = reader ? undefined : source[Symbol.asyncIterator]();
+  let done = false;
+  let reading = false;
+  let scheduling = false;
+  const readRaw = (): Promise<IteratorResult<T, unknown>> => {
+    reading = true;
+    let raw: Promise<IteratorResult<T, unknown>>;
+    try {
+      raw = reader
+        ? reader.read()
+        : (iterator?.next() ?? Promise.resolve({ done: true, value: undefined }));
+    } catch (error) {
+      reading = false;
+      throw error;
+    }
+    const pending = raw.finally(() => {
+      reading = false;
+    });
+    void pending.catch(() => {});
+    return pending;
+  };
+  const scheduled = iterateModelStream<T>(
+    {
+      [Symbol.asyncIterator]: () => ({
+        next: async (): Promise<IteratorResult<T, undefined>> => {
+          throwIfModelStreamAborted(signal);
+          const step = await racePromiseWithAbortSignal(readRaw, signal, transportAbortError);
+          if (step.done) {
+            done = true;
+            return { done: true, value: undefined };
+          }
+          throwIfModelStreamAborted(signal);
+          return { done: false, value: step.value };
+        },
+      }),
+    },
+    signal,
+  );
+  const readScheduled = (): Promise<IteratorResult<T, unknown>> => {
+    scheduling = true;
+    const pending = scheduled.next().finally(() => {
+      scheduling = false;
+    });
+    void pending.catch(() => {});
+    return pending;
+  };
+  try {
+    for (;;) {
+      throwIfModelStreamAborted(signal);
+      const step = await racePromiseWithAbortSignal(readScheduled, signal, transportAbortError);
+      if (step.done) {
+        return;
+      }
+      throwIfModelStreamAborted(signal);
+      yield step.value;
+    }
+  } finally {
+    if (!done && !scheduling) {
+      void scheduled.return(undefined).catch(() => {});
+    }
+    if (reader) {
+      if (!done) {
+        const reason = signal?.aborted ? transportAbortError(signal) : undefined;
+        await settleMistralCleanup(() => reader.cancel(reason), signal);
+      }
+      reader.releaseLock();
+    } else if (!done && iterator?.return) {
+      await settleMistralCleanup(() => iterator.return?.(), signal, reading);
+    }
+  }
+}
 
 export const streamSimpleMistral: StreamFunction<"mistral-conversations", SimpleStreamOptions> = (
   model,

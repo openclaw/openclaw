@@ -1,7 +1,8 @@
 import http from "node:http";
-import { assert, describe, expect, it } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import * as httpFixtures from "../../../../test/helpers/gateway-integration-fixtures.js";
-import { withinTest } from "../../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../../test/helpers/promise.js";
+import { configureAiTransportHost } from "../host.js";
 import { createBoundedMistralFetcher, streamMistral } from "./mistral.js";
 import { makeProviderModel } from "./provider-model.test-support.js";
 import { makeStallingStream, serializeSse } from "./provider-stream.test-support.js";
@@ -235,5 +236,195 @@ describe("Mistral terminal ownership through the installed SDK and real HTTP/SSE
       expect.objectContaining({ type: "toolCall", arguments: { target: "9223372036854775807" } }),
     );
     expect(events).toContain("toolcall_end");
+  });
+});
+
+describe("Mistral abort cancellation", () => {
+  const sse = (deltas: Record<string, unknown>[], finish?: string) =>
+    serializeSse(
+      deltas.map((delta, i) => ({
+        id: "m",
+        model: "mistral-large-latest",
+        choices: [
+          { index: 0, delta, finish_reason: i === deltas.length - 1 ? (finish ?? null) : null },
+        ],
+      })),
+    ) + (finish ? "data: [DONE]\n\n" : "");
+  const textSse = sse([{ content: "first" }, { content: "late" }], "stop");
+  const thinkSse = sse(
+    [
+      { content: [{ type: "thinking", thinking: [{ type: "text", text: "t1" }] }] },
+      { content: [{ type: "thinking", thinking: [{ type: "text", text: "late" }] }] },
+    ],
+    "stop",
+  );
+  const tool = (a: string) => ({
+    content: null,
+    tool_calls: [{ index: 0, id: "c1", type: "function", function: { name: "f", arguments: a } }],
+  });
+  const toolSse = sse([tool('{"a":'), tool("1}")], "tool_calls");
+  const stalledSse = sse([{ content: "first" }]);
+  const firstText = [{ type: "text", text: "first" }];
+  const firstThink = [{ type: "thinking", thinking: "t1" }];
+  const textEvs = "start text_start text_delta error";
+  const thinkEvs = "start thinking_start thinking_delta error";
+  const toolEvs = "start toolcall_start toolcall_delta error";
+  const runAbort = async (
+    baseUrl: string,
+    abort: AbortController,
+    abortOn: string,
+    sig?: AbortSignal,
+  ) => {
+    const model = makeProviderModel("mistral-conversations", "mistral", "mistral-large-latest", {
+      baseUrl,
+      reasoning: false,
+    });
+    const stream = streamMistral(
+      model,
+      { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+      { apiKey: "k", signal: abort.signal },
+    );
+    const events: string[] = [];
+    const loop = (async () => {
+      for await (const event of stream) {
+        events.push(event.type);
+        if (event.type === abortOn) {
+          abort.abort(new Error(`aborted ${abortOn}`));
+        }
+      }
+    })();
+    await (sig ? withinTest(loop, sig) : loop);
+    return { result: await stream.result(), events };
+  };
+
+  afterEach(() => configureAiTransportHost({}));
+
+  it.for([
+    ["before-consumption", false, textSse, "error", []],
+    ["start", false, textSse, "start error", []],
+    ["text_delta", false, textSse, textEvs, firstText],
+    ["thinking_delta", false, thinkSse, thinkEvs, firstThink],
+    ["toolcall_delta", false, toolSse, toolEvs, []],
+    ["text_delta", true, stalledSse, textEvs, firstText],
+  ] as const)(
+    "stops buffered SSE and cancels stream when aborted on %s (stalled=%s)",
+    async ([abortOn, hang, frames, evs, content], { signal }) => {
+      const abort = new AbortController();
+      let cancels = 0;
+      const body = makeStallingStream([new TextEncoder().encode(frames)], () => {
+        cancels += 1;
+        return hang ? new Promise<void>(() => {}) : undefined;
+      });
+      configureAiTransportHost({
+        buildModelFetch: () => async () => {
+          const res = new Response(body, {
+            status: 200,
+            headers: { "content-type": "text/event-stream" },
+          });
+          if (abortOn === "before-consumption") {
+            abort.abort(new Error("aborted before consumption"));
+          }
+          return res;
+        },
+      });
+      const { result, events } = await runAbort("https://api.mistral.ai", abort, abortOn, signal);
+      expect(result).toMatchObject({ stopReason: "aborted", content });
+      expect(events).toEqual(evs.split(" "));
+      expect(cancels).toBe(1);
+    },
+  );
+
+  it("drops buffered SSE frames after abort over loopback HTTP", async () => {
+    const sameFrameText = sse(
+      [
+        {
+          content: [
+            { type: "text", text: "first" },
+            { type: "text", text: "late" },
+          ],
+        },
+      ],
+      "stop",
+    );
+    const sameFrameThink = sse(
+      [
+        {
+          content: [
+            { type: "thinking", thinking: [{ type: "text", text: "t1" }] },
+            { type: "text", text: "late" },
+          ],
+        },
+      ],
+      "stop",
+    );
+    const sameFrameTool = sse(
+      [{ content: "first", tool_calls: tool('{"a":1}').tool_calls }],
+      "tool_calls",
+    );
+    for (const [frames, abortOn, evs, content] of [
+      [textSse, "text_delta", textEvs, firstText],
+      [sameFrameText, "text_delta", textEvs, firstText],
+      [sameFrameThink, "thinking_delta", thinkEvs, firstThink],
+      [sameFrameTool, "text_delta", textEvs, firstText],
+    ] as const) {
+      await withServer(
+        (req, res) => {
+          req.resume();
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(frames);
+        },
+        async (baseUrl) => {
+          const { result, events } = await runAbort(baseUrl, new AbortController(), abortOn);
+          expect(result).toMatchObject({ stopReason: "aborted", content });
+          expect(events).toEqual(evs.split(" "));
+        },
+      );
+    }
+  });
+
+  it("aborts immediately at the 64-frame scheduler boundary under fake timers", async () => {
+    vi.useFakeTimers();
+    try {
+      const frames = sse(Array.from({ length: 65 }, (_, i) => ({ content: `f${i}` })));
+      let cancels = 0;
+      const body = makeStallingStream([new TextEncoder().encode(frames)], () => {
+        cancels += 1;
+      });
+      configureAiTransportHost({
+        buildModelFetch: () => async () =>
+          new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }),
+      });
+      const abort = new AbortController();
+      const model = makeProviderModel("mistral-conversations", "mistral", "mistral-large-latest", {
+        baseUrl: "https://api.mistral.ai",
+        reasoning: false,
+      });
+      const stream = streamMistral(
+        model,
+        { messages: [{ role: "user", content: "hi", timestamp: 1 }] },
+        { apiKey: "k", signal: abort.signal },
+      );
+      let deltas = 0;
+      const reached = createDeferred<void>();
+      const consuming = (async () => {
+        for await (const event of stream) {
+          if (event.type === "text_delta" && ++deltas === 64) {
+            reached.resolve();
+          }
+        }
+        return await stream.result();
+      })();
+      await reached.promise;
+      for (let i = 0; i < 8; i += 1) {
+        await Promise.resolve();
+      }
+      expect([deltas, cancels]).toEqual([64, 0]);
+      abort.abort(new Error("aborted at scheduler boundary"));
+      expect(await consuming).toMatchObject({ stopReason: "aborted" });
+      expect(cancels).toBe(1);
+    } finally {
+      vi.runOnlyPendingTimers();
+      vi.useRealTimers();
+    }
   });
 });

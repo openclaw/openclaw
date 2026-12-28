@@ -661,4 +661,155 @@ describe("Mistral provider", () => {
     expect(handoff).not.toHaveBeenCalled();
     expect(payload().messages).toEqual([{ role: "user", content: "hello" }]);
   });
+
+  it("handles hanging, late-aborted, and non-abort error cleanup across reader and fallback streams", async () => {
+    const observed: Promise<unknown>[] = [];
+    const host = { observePendingProviderWork: (work: Promise<unknown>) => observed.push(work) };
+    configureAiTransportHost(host);
+    const makeIterable = <T>(
+      next: () => Promise<IteratorResult<T, undefined>>,
+      onReturn: () => Promise<unknown>,
+    ) => ({
+      [Symbol.asyncIterator]: () => ({
+        next,
+        return: () => onReturn().then(() => ({ done: true as const, value: undefined })),
+      }),
+    });
+    const arrayNext = <T>(items: T[]) => {
+      let i = 0;
+      return async (): Promise<IteratorResult<T, undefined>> => {
+        const value = items[i++];
+        return value !== undefined ? { done: false, value } : { done: true, value: undefined };
+      };
+    };
+
+    let returnCalls = 0;
+    const pausedAbort = new AbortController();
+    mistralMockState.streamResult = makeIterable(
+      arrayNext([
+        mistralEvent("first", { choices: [{ finishReason: null, delta: { content: "first" } }] }),
+        mistralEvent("late"),
+      ]),
+      () => {
+        returnCalls += 1;
+        return new Promise(() => {});
+      },
+    );
+    const pausedStream = streamMistral(makeMistralModel(), context, {
+      apiKey: "fixture",
+      signal: pausedAbort.signal,
+    });
+    const pausedEvents: string[] = [];
+    for await (const event of pausedStream) {
+      pausedEvents.push(event.type);
+      if (event.type === "text_delta") {
+        pausedAbort.abort();
+      }
+    }
+    expect(await pausedStream.result()).toMatchObject({
+      stopReason: "aborted",
+      content: [{ type: "text", text: "first" }],
+    });
+    expect([pausedEvents, returnCalls]).toEqual([
+      ["start", "text_start", "text_delta", "error"],
+      1,
+    ]);
+
+    let cancelCalls = 0;
+    const preAbort = new AbortController();
+    mistralMockState.requestThroughHttpClient = true;
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async () => {
+        preAbort.abort();
+        return new Response("", { status: 200 });
+      },
+    });
+    mistralMockState.streamResult = {
+      locked: false,
+      cancel: () => {
+        cancelCalls += 1;
+        return new Promise(() => {});
+      },
+      async *[Symbol.asyncIterator]() {},
+    };
+    expect(await runMistralFixture(context, { signal: preAbort.signal })).toMatchObject({
+      stopReason: "aborted",
+      content: [],
+    });
+    expect([cancelCalls, observed.length]).toEqual([1, 2]);
+
+    mistralMockState.requestThroughHttpClient = false;
+    const conflict = (name: string) =>
+      mistralEvent(null, {
+        choices: [
+          {
+            finishReason: null,
+            delta: {
+              content: null,
+              toolCalls: [parseMistralToolCall(wireTool(name, '{"a":', { id: "c1", index: 0 }))],
+            },
+          },
+        ],
+      });
+    const conflictEvents = [conflict("alpha"), conflict("beta")];
+    const deferGate = () => {
+      const started = createDeferred<void>();
+      const gate = createDeferred<void>();
+      return {
+        started: started.promise,
+        release: () => gate.resolve(),
+        run: () => {
+          started.resolve();
+          return gate.promise;
+        },
+      };
+    };
+
+    const readerCleanup = deferGate();
+    const readerAbort = new AbortController();
+    let readerIdx = 0;
+    const readerStream = new ReadableStream({
+      pull: (c) =>
+        readerIdx < conflictEvents.length ? c.enqueue(conflictEvents[readerIdx++]) : undefined,
+      cancel: readerCleanup.run,
+    });
+    mistralMockState.streamResult = readerStream;
+    const readerResult = runMistralFixture(context, { signal: readerAbort.signal });
+    await readerCleanup.started;
+    expect(readerStream.locked).toBe(true);
+    readerAbort.abort();
+    expect(await readerResult).toMatchObject({ stopReason: "aborted" });
+    expect([readerStream.locked, observed.length]).toEqual([false, 3]);
+    readerCleanup.release();
+
+    const fallbackCleanup = deferGate();
+    const fallbackAbort = new AbortController();
+    mistralMockState.streamResult = makeIterable(arrayNext(conflictEvents), fallbackCleanup.run);
+    const fallbackResult = runMistralFixture(context, { signal: fallbackAbort.signal });
+    await fallbackCleanup.started;
+    fallbackAbort.abort();
+    expect(await fallbackResult).toMatchObject({ stopReason: "aborted" });
+    expect(observed).toHaveLength(4);
+    fallbackCleanup.release();
+
+    const errorCleanup = deferGate();
+    let settledEarly = false;
+    mistralMockState.streamResult = makeIterable(async () => {
+      throw new Error("socket reset");
+    }, errorCleanup.run);
+    const errorResult = runMistralFixture(context, { signal: new AbortController().signal }).then(
+      (r) => {
+        settledEarly = true;
+        return r;
+      },
+    );
+    await errorCleanup.started;
+    await Promise.resolve();
+    await Promise.resolve();
+    expect([settledEarly, observed.length]).toEqual([false, 4]);
+    errorCleanup.release();
+    expect(await errorResult).toMatchObject({ stopReason: "error", errorMessage: "socket reset" });
+    expect(observed).toHaveLength(4);
+  });
 });
