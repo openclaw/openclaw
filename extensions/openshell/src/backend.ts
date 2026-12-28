@@ -104,6 +104,7 @@ function originalStartupFailure(error: unknown): unknown {
     switch (error.code) {
       case "SANDBOX_BACKEND_SETUP":
       case "SANDBOX_SSH_LAUNCH":
+      case "SANDBOX_POLICY_WRITE_ACCESS":
       case "SANDBOX_POLICY_STORAGE":
       case "SANDBOX_SETUP_STORAGE":
       case "SANDBOX_SSH_CONFIG":
@@ -132,7 +133,8 @@ function isSshFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "SANDBOX_OPENSHELL_CLI_MISSING" ||
+    (error.code === "SANDBOX_OPENSHELL_TIMEOUT" ||
+      error.code === "SANDBOX_OPENSHELL_CLI_MISSING" ||
       error.code === "SANDBOX_OPENSHELL_LAUNCH" ||
       error.code === "SANDBOX_SSH_CONFIG_PROVIDER" ||
       error.code === "SANDBOX_BACKEND_SETUP" ||

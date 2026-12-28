@@ -995,6 +995,46 @@ describe("openshell backend manager", () => {
     expect(sandboxMocks.runSshSandboxCommand.mock.calls[0]?.[0]?.allowFailure).toBeUndefined();
   });
 
+  it.each(["ssh-config", "upload"])(
+    "preserves managed startup timeout during %s",
+    async (phase) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      await fs.writeFile(path.join(workspace.dir, "note"), "test");
+      const ok = { code: 0, stdout: trustedOpenShellRuntimeOutput(), stderr: "" };
+      cliMocks.runOpenShellCli.mockResolvedValue(ok);
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "remote",
+      });
+      if (phase === "ssh-config") {
+        cliMocks.createOpenShellSshSession.mockRejectedValueOnce(
+          Object.assign(new Error("private /config"), { code: "SANDBOX_OPENSHELL_TIMEOUT" }),
+        );
+      } else {
+        cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+          if (args[1] === "get") {
+            return { code: 1, stdout: "", stderr: "sandbox not found" };
+          }
+          if (args[1] === "upload") {
+            return {
+              code: 1,
+              stdout: "",
+              stderr: "command timed out after 200ms",
+              launchFailure: "SANDBOX_OPENSHELL_TIMEOUT" as const,
+            };
+          }
+          return ok;
+        });
+      }
+      await expect(
+        backend.runRemoteShellScript!({
+          script: "true",
+          allowFailure: true,
+          diagnoseTransport: true,
+        }),
+      ).rejects.toMatchObject({ code: "SANDBOX_OPENSHELL_TIMEOUT" });
+    },
+  );
   it("classifies remote initial workspace publication before listing", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({

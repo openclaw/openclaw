@@ -38,6 +38,8 @@ function resolveSandboxCreationGuidance(code: unknown): string | undefined {
       return "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.";
     case "SANDBOX_LOCAL_IMAGE_UNSUPPORTED":
       return "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.";
+    case "SANDBOX_POLICY_WRITE_ACCESS":
+      return "OpenShell policy staging failed. Ask the operator to restore Gateway write access to the temporary directory and retry.";
     case "SANDBOX_POLICY_STORAGE":
       return "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.";
     default:
@@ -282,6 +284,14 @@ export async function withOpenShellCreationSource<T>(params: {
       },
     );
   } catch (cause) {
+    if (
+      staging &&
+      cause instanceof Error &&
+      "code" in cause &&
+      (cause.code === "EACCES" || cause.code === "EPERM")
+    ) {
+      throw publicCreationFailure("SANDBOX_POLICY_WRITE_ACCESS", cause);
+    }
     if (staging && cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
       throw publicCreationFailure(
         "SANDBOX_POLICY_STORAGE",
