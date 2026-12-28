@@ -6,7 +6,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combined-store-gateway.native.js";
 import {
   createHeldFormerDatabaseMatcher,
-  createUpdateHeldFormerDatabaseMatcher,
   createProtectedFormerOwnerResolver,
   createUpdateHeldFormerDatabaseMatcher,
   readArchivedSessionKeys,
