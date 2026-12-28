@@ -124,8 +124,12 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
         });
         const sttLog = path.join(state.root, "stt-runs");
         const script = `echo run >> '${sttLog}'; ${options.script ?? 'printf "spoken words"'}`;
+        const address = server.listener.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Expected a TCP listener");
+        }
         const provider = (id: string, ogg: Mode | null) => ({
-          baseUrl: `http://127.0.0.1:${server.claim.port}/${id}/v1`,
+          baseUrl: `http://${address.address}:${address.port}/${id}/v1`,
           apiKey: "synthetic-key",
           agentRuntime: { id: "openclaw" },
           api: "openai-responses" as const,
