@@ -673,7 +673,12 @@ async function loadOggVoiceNote(
   budget: { remaining: number },
 ): Promise<ModelInputContent[]> {
   const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-  if (!uri || fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+  if (
+    !uri ||
+    fact.source ||
+    fact.hydrationSuppressed ||
+    normalizeMimeType(fact.contentType) !== "audio/ogg"
+  ) {
     return [];
   }
   const loaded = await loadMediaFromRef(
@@ -819,11 +824,6 @@ async function materializePromptMediaMessages(
       ) {
         projected.push(unsupportedAudio);
       }
-      if (options.sendOggVoiceNotes && index === activeUserIndex) {
-        for (const fact of resolvedMedia) {
-          projected.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
-        }
-      }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];
       }
@@ -866,6 +866,12 @@ async function materializePromptMediaMessages(
         ? projected.filter((part) => part.type !== "text" || part.text.trim())
         : projected;
     })();
+    if (options.sendOggVoiceNotes && index === activeUserIndex) {
+      // Recordings that were already accepted as model input use the size limit first.
+      for (const fact of resolvedMedia) {
+        projectedContent.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+      }
+    }
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {
         options.onCurrentTurnImageFailure?.(result.failedMediaCount);

@@ -41,7 +41,15 @@ type Options = {
   fallbackInput?: ("text" | "audio")[];
   bytes?: Buffer;
   source?: "quote";
-  audio?: { enabled?: boolean; scope?: { default: "deny" } };
+  audio?: {
+    enabled?: boolean;
+    scope?: {
+      default?: "deny";
+      rules?: Array<{ action: "deny"; match: { channel: string } }>;
+    };
+  };
+  from?: string;
+  clip?: Buffer;
 };
 
 async function requestsFor(options: Options): Promise<string[]> {
@@ -152,8 +160,8 @@ async function requestsFor(options: Options): Promise<string[]> {
               CommandBody: text,
               From: "telegram:123",
               To: "telegram:123",
-              Provider: "telegram",
-              Surface: "telegram",
+              Provider: options.from ?? "telegram",
+              Surface: options.from ?? "telegram",
               OriginatingChannel: "telegram",
               OriginatingTo: "telegram:123",
               SenderId: "123",
@@ -175,8 +183,14 @@ async function requestsFor(options: Options): Promise<string[]> {
           kind: "audio",
           source: options.source,
         };
+        const clips: object[] = [];
+        if (options.clip) {
+          const clip = path.join(inbound, "clip.wav");
+          await fs.writeFile(clip, options.clip);
+          clips.push({ path: clip, contentType: "audio/wav", kind: "audio", nativeAudio: true });
+        }
         for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
-          await send(text, String(index), index === 0 ? [note] : []);
+          await send(text, String(index), index === 0 ? [note, ...clips] : []);
           await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
         }
         return requests;
@@ -230,7 +244,25 @@ it.each([
   { reason: "the file is not Ogg", bytes: Buffer.alloc(4096, 0x7f) },
   { reason: "the note was quoted", source: "quote" as const },
   { reason: "audio is denied for the chat", audio: { scope: { default: "deny" as const } } },
+  {
+    reason: "audio is denied where the note came from but not where the reply goes",
+    from: "webchat",
+    audio: { scope: { rules: [{ action: "deny" as const, match: { channel: "webchat" } }] } },
+  },
 ])("does not send the recording when $reason", async ({ reason: _reason, ...options }) => {
   const [request] = await requestsFor({ ogg: true, ...options });
+  expect(request).not.toContain("audio/ogg;base64");
+});
+
+it("leaves the size limit to recordings the model already accepts", async () => {
+  const megabytes = (count: number, header: Buffer) =>
+    Buffer.concat([header, Buffer.alloc(count * 1024 * 1024 - header.length)]);
+  const wavHeader = Buffer.from("RIFF\0\0\0\0WAVEfmt ", "latin1");
+  const [request] = await requestsFor({
+    ogg: true,
+    bytes: megabytes(8, voiceNote),
+    clip: megabytes(9, wavHeader),
+  });
+  expect(request).toContain(wavHeader.toString("base64").slice(0, 20));
   expect(request).not.toContain("audio/ogg;base64");
 });
