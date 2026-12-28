@@ -1,6 +1,5 @@
 import { execFile } from "node:child_process";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { parsePermissiveBooleanToken } from "../../scripts/lib/arg-utils.mts";
@@ -8,6 +7,7 @@ import { preparePluginToolExecutionCapabilities } from "../../src/agents/plugin-
 import { createConfig } from "../../src/agents/sandbox/context-custody.test-support.js";
 import { resolveSandboxContext } from "../../src/agents/sandbox/context.js";
 import { useSandboxRegistryState } from "../../src/agents/sandbox/registry.test-support.js";
+import { prepareMxcGitProbe } from "../fixtures/mxc-autoreview-git-probe.mts";
 import {
   base,
   registerGitProbeBackend,
@@ -48,17 +48,7 @@ it.runIf(parsePermissiveBooleanToken(process.env.OPENCLAW_E2E_MXC_AUTOREVIEW_GIT
     const native = path.join(prefix, "bin", "git.exe");
     const version = (await promisify(execFile)(native, ["--version"])).stdout.trim();
     expect(version).toMatch(/^git version [0-9][0-9a-z.-]*$/iu);
-    const helper = path.join(sandbox.workspaceDir, "git-capture-probe.exe");
-    const source = fileURLToPath(new URL("../fixtures/mxc-autoreview-git.rs", import.meta.url));
-    const arch = process.arch === "arm64" ? "aarch64" : "x86_64";
-    await promisify(execFile)("rustc", [
-      "--edition=2021",
-      "--target",
-      `${arch}-pc-windows-msvc`,
-      source,
-      "-o",
-      helper,
-    ]);
+    const helper = await prepareMxcGitProbe(sandbox.workspaceDir);
     const host = await promisify(execFile)(helper, ["--host-owner"], {
       cwd: sandbox.workspaceDir,
       maxBuffer: 1_024,
