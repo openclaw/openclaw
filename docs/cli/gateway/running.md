@@ -88,9 +88,14 @@ terminal, `--force` does stop a Gateway on the target port if it uses a differen
 state directory.
 
 To replace a running Gateway, run `openclaw gateway restart` with the same profile,
-state directory, and config file. If you started that Gateway with `--profile`,
-`OPENCLAW_STATE_DIR`, or `OPENCLAW_CONFIG_PATH`, use the same values. If it uses a
-custom state directory, `--profile` alone can restart a different Gateway.
+state directory, and config file. Repeat the `--profile` option and any `OPENCLAW_`
+environment variables you started that Gateway with. If it uses a custom state
+directory, `--profile` alone can restart a different Gateway.
+
+If you started the Gateway with `openclaw --dev gateway`, it uses the `dev` profile.
+Restart it with `openclaw --dev gateway restart`. If you started it with
+`openclaw gateway --dev`, run `openclaw gateway restart`, because `--dev` after
+`gateway` does not select a profile.
 
 For `--bind custom`, set `gateway.customBindHost` to an IPv4 address. Unless it is
 `0.0.0.0`, the Gateway also needs `127.0.0.1` on the same port and fails to start
