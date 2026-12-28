@@ -129,6 +129,20 @@ export function createAgentDatabaseNativeGeneration(
       retiring.delete(writer);
     }
   };
+  const pendingStorePreparation = (): Promise<void> | undefined => {
+    const pending = [...writers.values()]
+      .map((writer) => writer.getPendingPreparation())
+      .filter((opening) => opening !== undefined);
+    if (!pending.length) {
+      return undefined;
+    }
+    for (const writer of writers.values()) {
+      if (!retiring.has(writer) && !writer.failure() && writer.isPrepared()) {
+        return undefined;
+      }
+    }
+    return Promise.race(pending).then(pendingStorePreparation);
+  };
   return {
     ownsRetiringWriter: (writer) => retiring.has(writer) && [...writers.values()].includes(writer),
     retireWriter,
@@ -143,12 +157,7 @@ export function createAgentDatabaseNativeGeneration(
     },
     getPendingNativeOpen: () =>
       creator?.getPendingNativeOpen() ?? writers.get(currentWriterIndex())?.getPendingNativeOpen(),
-    getPendingPreparation() {
-      const pending = [...writers.values()]
-        .map((writer) => writer.getPendingPreparation())
-        .filter((opening) => opening !== undefined);
-      return pending.length ? Promise.all(pending).then(() => {}) : undefined;
-    },
+    getPendingPreparation: pendingStorePreparation,
     captureClaim(assertBorrowed, previous) {
       if (previous?.postgresWriter === undefined) {
         return current().captureClaim(assertBorrowed);

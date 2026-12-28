@@ -5,7 +5,7 @@ import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { Client } from "pg";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
-import { getRuntimeConfig } from "../../config/config.js";
+import { captureRuntimeConfigAsyncReader, getRuntimeConfig } from "../../config/config.js";
 import { formatSqliteSessionFileMarker } from "../../config/sessions/legacy-sqlite-marker.js";
 import { stageSessionPendingInput as stage } from "../../config/sessions/session-accessor.pending-inputs.js";
 import { persistCompactionBoundaryWithSessionEntryAsync as compact } from "../../config/sessions/session-accessor.sqlite-compaction-runtime.js";
@@ -42,6 +42,7 @@ import { createSqliteTrajectoryRuntimeSink as sink } from "../../trajectory/runt
 import { createTrajectoryEvent } from "../../trajectory/runtime-store.test-support.js";
 import { startGatewayEventSubscriptions } from "../server-runtime-subscriptions.js";
 import { createSubscriptionTestFixture } from "../server-runtime-subscriptions.test-support.js";
+import { prepareSessionMutationFacts } from "../session-sharing-preparation.js";
 import { handleChatAbortRequestWithLifecycle as handler } from "./chat-abort-handler.js";
 import { appendInjectedAssistantMessageToTranscript } from "./chat-transcript-inject.js";
 import * as rpc from "./chat.abort.test-helpers.js";
@@ -198,12 +199,29 @@ describe.skipIf(!connection)("PostgreSQL chat writers", () => {
     }
   });
   it("does not retire an admitted writer when a peer fails to open", async () => {
+    const cfg = await captureRuntimeConfigAsyncReader()();
     const [a, b] = pair("peer", "peer");
     await using owner = await claimFor(a.scope);
     using _ = await reserve(a);
     using open = vi.spyOn(SqliteWorkerBroker.prototype, "open");
-    open.mockRejectedValueOnce(new Error("peer refused"));
-    await expect(admit(b.scope)).rejects.toThrow("peer refused");
+    const peerGate = Promise.withResolvers<never>();
+    open.mockImplementationOnce(() => peerGate.promise);
+    const peer = expect(admit(b.scope)).rejects.toThrow("peer refused");
+    try {
+      await poll(() => open.mock.calls.length).toBe(1);
+      const read = async () => {
+        const facts = await prepareSessionMutationFacts({ ...a.scope, cfg });
+        try {
+          return facts.readCurrent(cfg).target.entry.sessionId;
+        } finally {
+          facts.release();
+        }
+      };
+      expect(await inTime(read())).toBe(a.scope.sessionId);
+    } finally {
+      peerGate.reject(new Error("peer refused"));
+      await peer;
+    }
     owner.check();
     await (await admit(b.scope)).databaseClaim.release();
     expect(open).toHaveBeenCalledTimes(2);
