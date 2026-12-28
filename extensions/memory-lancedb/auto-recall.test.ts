@@ -4,7 +4,6 @@ import { createTestPluginApi } from "openclaw/plugin-sdk/plugin-test-api";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import memoryPlugin from "./index.js";
 import { MemoryDB } from "./lancedb-store.js";
-import { withOwnerChat } from "./test-helpers.js";
 
 const embed = vi.hoisted(() => vi.fn(async () => [0.1, 0.2, 0.3]));
 vi.mock("./embeddings.js", async (importOriginal) => ({
@@ -41,7 +40,7 @@ describe("automatic memory recall privacy", () => {
     await expect(
       hook(
         { prompt: "SYNTHETIC_INCOGNITO_EMBEDDING_SENTINEL", messages: [] },
-        withOwnerChat({
+        {
           agentId: "main",
           sessionKey,
           toolAuthority: {
@@ -49,7 +48,7 @@ describe("automatic memory recall privacy", () => {
             allows: (toolName: string) => toolName === "memory_recall",
             assertActive: () => undefined,
           },
-        }),
+        },
       ),
     ).resolves.toBeUndefined();
     expect(embed).toHaveBeenCalledTimes(expectedCalls);
@@ -144,28 +143,44 @@ async function runTurn(
 
 describe("stored memory access by session audience", () => {
   test.each([
-    { name: "the owner's direct chat", audience: ownerChat, expected: allowed },
-    { name: "a group chat", audience: groupChat, expected: refused },
-    { name: "a session with no audience", audience: undefined, expected: refused },
+    { name: "the default allows a group chat", audience: groupChat, expected: allowed },
     {
-      name: "another agent's owner chat",
-      audience: { kind: "owner-private", agentId: "other" },
+      name: "the default allows a session with no audience",
+      audience: undefined,
+      expected: allowed,
+    },
+    {
+      name: "ownerOnly allows the owner's direct chat",
+      ownerOnly: true,
+      audience: ownerChat,
+      expected: allowed,
+    },
+    {
+      name: "ownerOnly refuses a group chat",
+      ownerOnly: true,
+      audience: groupChat,
       expected: refused,
     },
     {
-      name: "a group chat with ownerOnly off",
-      audience: groupChat,
-      ownerOnly: false,
-      expected: allowed,
+      name: "ownerOnly refuses a session with no audience",
+      ownerOnly: true,
+      audience: undefined,
+      expected: refused,
     },
-  ])("recall, forget and automatic recall in $name", async (row) => {
+    {
+      name: "ownerOnly refuses another agent's owner chat",
+      ownerOnly: true,
+      audience: { kind: "owner-private", agentId: "other" },
+      expected: refused,
+    },
+  ])("$name", async (row) => {
     const turn = await runTurn(registerMemoryPlugin({ ownerOnly: row.ownerOnly }), row.audience);
 
     expect(turn.summary).toEqual(row.expected);
   });
 
-  test("a refused tool call gets the Gateway's owner-private memory refusal", async () => {
-    const turn = await runTurn(registerMemoryPlugin({}), groupChat);
+  test("ownerOnly refuses in the Gateway's words", async () => {
+    const turn = await runTurn(registerMemoryPlugin({ ownerOnly: true }), groupChat);
 
     expect([resultText(turn.recall), resultText(turn.forget)]).toEqual([
       operatorRefusalText("owner-private-memory", "search stored memories"),
@@ -178,7 +193,7 @@ describe("stored memory access by session audience", () => {
   test.each([
     { change: "turned on", registered: false, live: true, expected: allowed },
     { change: "turned off", registered: true, live: false, expected: refused },
-  ])("ownerOnly $change after a turn's tools are prepared", async (row) => {
+  ])("ownerOnly $change leaves a prepared turn alone", async (row) => {
     let live: boolean | undefined;
     const plugin = registerMemoryPlugin({ ownerOnly: row.registered, live: () => live });
 
@@ -189,9 +204,12 @@ describe("stored memory access by session audience", () => {
     expect(turn.summary).toEqual(row.expected);
   });
 
-  test("automatic recall neither embeds nor searches once the audience is stale", async () => {
+  test.each([
+    { name: "ownerOnly stops auto-recall on a stale audience", ownerOnly: true, calls: 0 },
+    { name: "the default recalls whatever the audience", ownerOnly: undefined, calls: 1 },
+  ])("$name", async ({ ownerOnly, calls }) => {
     const search = vi.spyOn(MemoryDB.prototype, "search").mockResolvedValue([]);
-    const { hook } = registerMemoryPlugin({});
+    const { hook } = registerMemoryPlugin({ ownerOnly });
 
     const result = await hook(
       { prompt: "what tea do I like?", messages: [] },
@@ -209,8 +227,8 @@ describe("stored memory access by session audience", () => {
     expect({ result, embeds: embed.mock.calls.length, searches: search.mock.calls.length }).toEqual(
       {
         result: undefined,
-        embeds: 0,
-        searches: 0,
+        embeds: calls,
+        searches: calls,
       },
     );
   });

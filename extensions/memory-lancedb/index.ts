@@ -143,7 +143,7 @@ export default definePluginEntry({
     const disabledHookCfg = { ...cfg, autoCapture: false, autoRecall: false };
     // Bound at registration, never read live: changing it reloads this plugin, so a turn
     // keeps the rule its tools were prepared with and the next turn gets the new one.
-    const ownerOnly = cfg.ownerOnly !== false;
+    const { ownerOnly } = cfg;
 
     const vectorDim = dimensions ?? vectorDimsForModel(model);
     const db = new MemoryDB(resolvedDbPath, vectorDim, cfg.storageOptions);
@@ -553,7 +553,9 @@ export default definePluginEntry({
             return undefined;
           }
           toolAuthority.assertActive();
-          ctx.assertMemoryAudienceCurrent?.();
+          if (ownerOnly) {
+            ctx.assertMemoryAudienceCurrent?.();
+          }
           const recallOperation = startMemoryRecall({
             timeoutMs: AUTO_RECALL_TIMEOUT_MS,
             embed: (timeoutMs) =>

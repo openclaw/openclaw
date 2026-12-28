@@ -26,13 +26,13 @@ export function resolveSessionMemoryDenial(
 /**
  * Why a turn's memory tools and automatic recall may not use stored memories, or undefined
  * when they may. Both inputs are fixed for the turn: the audience the host minted when it
- * admitted the turn, and `ownerOnly` as the plugin registered it. `false` opens stored
- * memories to every session, as before this rule.
+ * admitted the turn, and `ownerOnly` as the plugin registered it. Off, the default, leaves
+ * stored memories open to every session of the agent.
  */
 export function resolveStoredMemoryDenial(
   audience: MemoryAudience,
   agentId: string,
-  ownerOnly: boolean,
+  ownerOnly: boolean | undefined,
 ): string | undefined {
   return ownerOnly ? resolveSessionMemoryDenial(audience, agentId) : undefined;
 }

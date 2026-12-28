@@ -218,7 +218,7 @@ export const memoryConfigSchema = {
       autoCapture: cfg.autoCapture === true,
       autoRecall: cfg.autoRecall !== false,
       captureMaxChars,
-      ownerOnly: cfg.ownerOnly !== false,
+      ownerOnly: cfg.ownerOnly === true,
       ...(customTriggers ? { customTriggers } : {}),
       recallMaxChars,
       ...(storageOptions ? { storageOptions } : {}),

@@ -66,7 +66,7 @@ the Control UI Memory overview report it as the memory provider. It answers the
 Gateway methods `memory.status`, `memory.search` with `version: 2`, and
 `memory.get`. Operators and owner-private sessions can read that agent's memories.
 Other sessions receive no stored hits. The plugin's own tools and
-automatic recall follow the same rule; see
+automatic recall follow that rule only with `ownerOnly` on; see
 [Who can read stored memories](#who-can-read-stored-memories).
 
 The Control UI Memories tab cannot search or open LanceDB memories. Use
@@ -85,14 +85,37 @@ secret-provider failure, run `openclaw secrets reload`, and retry memory search.
 
 ## Who can read stored memories
 
-Stored memories belong to the agent's owner. `memory_recall`, `memory_forget`,
-and automatic recall use them only in sessions the Gateway gives an
-owner-private memory audience for that agent: the owner's direct chats, the
-sessions spawned from them, and scheduled runs linked to one of them. The owner
-is whoever `commands.ownerAllowFrom` lists, plus Control UI and local WebChat
-clients with `operator.admin`. A channel's `allowFrom` or a pairing approval
-lets someone talk to the agent but does not make them the owner. If no owner is
-configured yet, you can
+By default, an agent's stored memories are open to its group chats, channels, and
+direct chats with anyone. People there can get your memories in a reply and can
+have the agent delete them.
+
+Turn on `ownerOnly` if your bot is in group chats or channels, or if anyone but
+you can message it:
+
+```json5
+{
+  plugins: {
+    entries: {
+      "memory-lancedb": {
+        config: {
+          ownerOnly: true,
+        },
+      },
+    },
+  },
+}
+```
+
+With it on, `memory_recall`, `memory_forget`, and automatic recall work only in
+sessions the Gateway gives an owner-private memory audience for that agent: the
+owner's direct chats, the sessions spawned from them, and scheduled runs linked
+to one of them. The owner is whoever `commands.ownerAllowFrom` lists, plus
+Control UI and local WebChat clients with `operator.admin`. A channel's
+`allowFrom` or a pairing approval lets someone talk to the agent but does not
+make them the owner.
+
+Set an owner before you turn it on, or your own channel chats are refused too. If
+none is configured yet, you can
 [make a sender the first owner](/channels/pairing#approve-from-the-cli) when you
 approve their pairing request. `openclaw doctor` warns when no owner is
 configured.
@@ -110,26 +133,6 @@ from the audience the Gateway gave the session.
 policy allows it, and automatic capture also needs `autoCapture`. Neither saves
 from incognito sessions. Operators can still list and search the store with
 `openclaw ltm`.
-
-To let every session recall and forget the agent's memories, as before, turn off
-`ownerOnly`:
-
-```json5
-{
-  plugins: {
-    entries: {
-      "memory-lancedb": {
-        config: {
-          ownerOnly: false,
-        },
-      },
-    },
-  },
-}
-```
-
-Replies in a group are visible to everyone in it, so this shares whatever the
-agent recalls there with the whole group.
 
 Changing `ownerOnly` reloads the plugin without a Gateway restart. Turns that
 start after the reload use the new setting; a turn already running keeps the
