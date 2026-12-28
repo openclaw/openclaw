@@ -190,10 +190,53 @@ read set. SQL schemas are executable inputs too: the generator passes them to
 SQLite. To renew an audit, trace the root/workspace hooks and allowed dependency
 builds, update the read set, then set `auditSha256` to SHA-256 of the selected
 `git ls-tree -r -z <revision>` rows (without the final NUL).
-The current audit qualifies Darwin arm64 and its recorded Node ABI; other
-platforms retain full-tree isolation until their dependency builds are audited.
+The audit records Darwin arm64 and a Node ABI. Reuse requires both the recorded
+runtime and input digest to match. Other runtime combinations retain full-tree
+isolation until their dependency builds are audited.
+
+When a frozen installation must be created, its existing install message names
+the key scope. `audited-inputs` permits reuse across source-only revisions.
+`full-tree` keeps each source tree isolated. The full-tree reason distinguishes
+`audit-missing`, `runtime-mismatch`, `audit-inputs-changed`, and `tracked-dist`.
+Installation validation remains required. A tracked `dist/` tree keeps full-tree
+isolation. Use an audited source-only installation for cross-revision reuse.
+Cache hits and direct tooling-root reuse do not add a diagnostic.
+
+Repeated full-tree installations can consume more disk as source revisions
+advance. Before renewing the audit, trace the complete lifecycle read set,
+including child generators, runtime loaders, data files, workspace hooks, and
+allowed dependency builds. For example, a prepare hook that starts a protocol
+validator generator also brings that generator's inputs and TSX loader into the
+audit. Updating only the digest does not prove that the read set is complete.
+Keep full-tree isolation until that review and runtime qualification are complete.
+
+Cold dependency preparation requires at least 8 GiB available on the destination
+volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowance
+and 4 GiB reserve. Frozen installs check before exporting a stage and again
+immediately before pnpm. At each checkpoint the wrapper first tries to hold
+the matching entry under the metadata lock. If another wrapper published it
+during export, the caller discards its own stage and uses the held entry.
+Shared-tooling replacements check before creating their checkout and again
+before pnpm. After qualifying the staging checkout, the resolver checks the
+keyed and numbered installations again. If a peer published a matching
+installation, the resolver uses it and removes only its own staging checkout.
+If either capacity check refuses a new install, the resolver checks once
+more for a matching publication before reporting the refusal.
+Matching installed donors and existing cache hits skip both capacity checks.
+Unavailable or invalid capacity readings refuse a new installation.
+A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
+reports the retained path for inspection.
+
+Each check measures the space available at that moment. Another writer can still
+consume space afterward. Lifecycle hooks and a pnpm store on another volume can
+also require additional space. Collection limits, dependency keys, and cache
+ownership remain unchanged.
+
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
+If the authenticated helper predates capacity checks, the launcher measures
+available space itself on a miss at either checkpoint. It never loads an
+alternate helper from the calling checkout.
 
 Each acquisition records an anchor hold in SQLite and marks the installation
 unsettled. Additive tables in the same ledger record operation lifetimes and
@@ -203,16 +246,81 @@ installation, and hold identities before releasing that anchor's holds in SQLite
 The installation becomes settled only when no holds remain. Failed settlement
 retains the recorded holds even if the anchor is already absent.
 
-By default, each ordinary invocation collects before acquiring dependencies, including when
-an installed checkout can supply them. Discovery and explicit recovery commands
+By default, ordinary wrappers collect once per Bash process. Frozen dependency
+bootstrap excludes its requested installation from idle eviction and acquires its
+hold under the same metadata lock. Interrupted transitions can finish first, and
+an older matching install remains reusable when space is too low for a new one.
+If the authenticated helper cannot collect and hold together, the wrapper
+reports its revision when available and skips collection before checking any
+existing projection, installed donor, or private installation. Ordinary holds and
+cold installs still work, but interrupted records cannot be replayed safely
+with that helper. If they block reuse, refresh the owner's qualified
+`origin/main` to a revision supporting safe replay and start a fresh
+invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
+
+The launcher checks a retained workflow's collection policy before preparing
+dependencies. A qualified parent can still replay an interrupted publication
+and hold the requested installation. When the selected helper lacks combined
+collection and hold, automatic deferral starts at dispatch and continues through
+supervised children. Explicit operator deferral also covers the parent.
+Six authenticated legacy helper blobs from
+`7ea78eb47719` through `7f961d1da26f` honor that flag. Six earlier helper
+versions starting at `39b3d94413ba` require a materialized workflow even when
+the canonical checkout matches. These workflows call the authenticated parent
+bootstrap before any local collection. The launcher verifies that the bootstrap
+supports deferral and passes the flag through supervised reentry. It keeps the
+original workflow binding, dependency pins and holds.
+
+The launcher checks the selected Git inventory and extracted bytes directly so
+shallow checkouts need no extra history. A workflow predating the helper can
+still run. Missing expected helpers, shadow files and unknown legacy collectors
+fail verification. If the bootstrap lacks deferral support, keep the binding,
+refresh the owner's qualified `origin/main` and retry from a current trusted
+wrapper. Remove these compatibility checks once retained workflows all support
+combined collection and hold.
+
+Installed checkouts and matching donors also collect. Same-process anchor handoff
+keeps the collection marker. Supervised reentry uses its own process marker while
+the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used
 settled installations with no holds. Reuse order comes from the ledger's
 sequence, not filesystem modification times. Held or unsettled installations
 remain protected until their lifetime evidence permits settlement. Collection
-retires at most four anchor, stage, or entry directories per invocation; subsequent
-invocations drain a larger backlog. This bounds deletion count, not the time to
-inspect or remove one directory. It rechecks physical identities and never follows
-aliases. The metadata critical section also has an inherited kernel lock, so a
+retires at most four anchor, stage, or entry directories per sweep. Subsequent
+sweeps drain a larger backlog.
+
+If an interrupted rename leaves the requested directory without an installation
+record, the collector prioritizes its recorded transition, including any publisher
+lifetimes and competing stages for that key. Recovery can use all four slots.
+It retires eligible competing stages before resolving an interrupted publication,
+regardless of filename order. The installer receives a stage only after its
+directory identity is recorded. An intent with no recorded identity, no stage
+and a verified lease cannot own a published directory or block its recovery.
+The collector clears that intent only after its lease settles. If the private
+stage already exists, it must also be empty. A nonempty stage triggers a
+warning and retains its lease and transition. The collector leaves any
+competing publication in place and continues unrelated evictions.
+
+Lookup and standalone collection recheck ownership under the lock after
+settlement. A failed installer can remove its stage, so exactly one missing
+stage must match a published directory. The collector clears other recorded
+stages only after verifying distinct identities and settled leases. A stale
+eviction cannot claim a pending publication even if an inode was reused.
+If only an interrupted eviction matches, it can detach the old directory
+without claiming a different installer's stage or a legacy record.
+Ambiguous identities and live publishers still protect their directories.
+When more than four settled, unheld, noncurrent installations are eligible at
+the start and recovery leaves a slot, the collector reserves one for eviction.
+It reselects under the same lock after settlement to preserve the four newest
+eligible installations and the requested entry.
+
+After successful lock release, the collector rechecks and removes directories
+whose detach completed, even when a later transition or removal failed.
+Failed unlocks and identity changes retain the affected directories. The
+collector reports cleanup failures without masking a refused hold.
+Reclaimed bytes and removal time depend on the selected entries.
+The collector rechecks physical identities and never follows aliases.
+The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
 
 Stage intent commits before directory creation. Publication keeps that intent
