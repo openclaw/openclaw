@@ -261,20 +261,12 @@
     margin-bottom: var(--update-strip-space);
   }
 
-  &.shell--connection-notice .chat-thread-viewport {
-    --update-connection-space: 44px;
+  .chat-pane-primary-column {
+    padding-top: var(--update-strip-space);
   }
 
-  .chat-thread-viewport {
-    --update-strip-space: calc(
-      var(--update-strip-height, 0px) + var(--update-connection-space, 0px)
-    );
-    padding-top: calc(var(--chat-thread-padding-top) + var(--update-strip-space));
-    clip-path: inset(var(--update-strip-space) 0 0);
-  }
-
-  .chat-thread {
-    scroll-padding-top: var(--update-strip-space);
+  &.shell--connection-notice .chat-pane-primary-column {
+    padding-top: calc(var(--update-strip-space) + 44px);
   }
 
   .agent-chat__header--mobile .mobile-header__notices {

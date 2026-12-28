@@ -83,7 +83,9 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
     this.#endAnchor.recordLayoutCorrection(before, after);
     this.#scheduleEndReconcile();
   };
-  readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection);
+  readonly layout = new TranscriptLayoutOwner(this.#recordEndLayoutCorrection, (delta) =>
+    this.#position.moveReader(delta),
+  );
   readonly #followEnd = (behavior = this.offsetState.scrollCommand?.behavior ?? "auto") =>
     this.scrollToEnd({ source: "auto", behavior });
   readonly #reconcilePosition = () => {

@@ -295,12 +295,7 @@ it.each([
   const column = rows[0]!.parentElement!;
   const state = position["host"].offsetState;
   state.touching = input !== "Home";
-  const { layout } = position["host"];
-  layout.stripHeight = Math.max(0, -shift);
-  viewport.style.paddingTop = `${layout.stripHeight}px`;
-  position.capture();
-  layout.stripHeight += shift;
-  viewport.style.paddingTop = `${layout.stripHeight}px`;
+  position.moveReader(shift);
   state.nativeInputActive = input === "Home";
   state.inputTargetsStart = input === "Home";
   if (input === "near") {

@@ -1,4 +1,3 @@
-import { isMobileNavLayout } from "../app/mobile-nav-layout.ts";
 import type { AgentIdentity } from "./identity-avatar-view.ts";
 import { acquireNativeOverlayCutouts } from "./native-overlay-occlusion.ts";
 import { listen } from "./reactive/listener.ts";
@@ -206,14 +205,25 @@ class ToastOwner {
     const homeLayer = this.homeLayer;
     if (inModal && homeLayer) {
       const syncPlacement = () => {
-        this.host.toggleAttribute("data-mobile-update", isMobileNavLayout());
+        this.host.toggleAttribute(
+          "data-mobile-update",
+          Boolean(this.updateShell?.matches(".shell--mobile-nav[data-update-strip]")),
+        );
         this.host.style.setProperty(
           "--app-toast-shell-top",
           getComputedStyle(homeLayer).getPropertyValue("--app-toast-shell-top"),
         );
       };
       syncPlacement();
-      this.stopPlacementSync = listen(window, "resize", syncPlacement);
+      const observer = new MutationObserver(syncPlacement);
+      observer.observe(this.updateShell ?? homeLayer, {
+        attributeFilter: ["class", "style", "data-update-strip"],
+      });
+      const stop = listen(window, "resize", syncPlacement);
+      this.stopPlacementSync = () => {
+        stop();
+        observer.disconnect();
+      };
     } else {
       this.host.removeAttribute("data-mobile-update");
       this.host.style.removeProperty("--app-toast-shell-top");
@@ -243,11 +253,17 @@ class ToastOwner {
     this.stopPlacementSync = undefined;
     this.stopModalWatch?.();
     this.stopModalWatch = undefined;
+    const inOverlay = Boolean(this.stopModalHandoff);
     this.stopModalHandoff?.();
     this.stopModalHandoff = undefined;
     connectedHosts.delete(this.host);
     this.releaseCutouts?.();
     this.releaseCutouts = undefined;
+    if (inOverlay && this.homeLayer?.isConnected) {
+      this.homeLayer.append(this.host);
+      queueMicrotask(() => this.moveToActiveModal());
+      return;
+    }
     if (this.host.closest("openclaw-modal-dialog") && this.restorePresentationLayer()) {
       return;
     }
@@ -274,7 +290,7 @@ class ToastOwner {
   }
 
   moveToActiveModal(
-    updateRun = this.live.some((entry) => entry.options.updateRun && !entry.options.dismissible),
+    updateRun = this.live.every((entry) => entry.options.updateRun && !entry.options.dismissible),
   ): boolean {
     const modal = activeModalToastLayer();
     if (
