@@ -70,15 +70,19 @@ OpenClaw or restore a compatible backup. See
 ## Former agent databases
 
 A database registered to a configured agent can remain in another agent's default
-folder, for example after the agent was renamed or moved. `openclaw doctor --fix`,
-including the Doctor run during an update, moves that folder's `agent/` and
+folder, for example after the agent was renamed or moved.
+
+An update does not move anything. It warns about the database, and the Gateway
+starts without reading it, so **its chats are not shown**. The warning names the
+agent and the database. Run `openclaw doctor --fix` yourself to archive it.
+
+`openclaw doctor --fix` moves that folder's `agent/` and
 `sessions/` directories to `database-archive/<number>/` inside that same folder
 and removes the database from the agent database registry. **The chats
 in it are no longer shown.** Other files in the folder stay where they are.
 
-After an update that archived such a folder, those chats are missing from the chat
-list. This is expected. Doctor's report names the agent, the database, the reason,
-and the archive folder.
+Archiving does not add these chats to the chat list. Doctor's report names the
+agent, the database, the reason, and the archive folder.
 
 If the folder still has a `sessions/` directory, Doctor first runs the session
 import on it under the recorded owner, including transcripts that have no

@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import "../flows/doctor-health.test-support.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combined-store-gateway.native.js";
+import { createHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -910,6 +911,41 @@ it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
 );
 
+it("only warns during an update and hides the former database from readers", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    const env = { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
+    await closeOpenClawAgentDatabasesAsync();
+    const maintenance = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent: () => {},
+    });
+    const result = await maintenance.run(() =>
+      archiveFormerAgentDatabases(config({ scribe: {} }), env),
+    );
+    await maintenance.close();
+    expect(result.warnings.join("\n")).toContain("openclaw doctor --fix");
+    expect(fs.existsSync(former)).toBe(true);
+    expect(fs.existsSync(archiveOf(stateDir, 1))).toBe(false);
+    expect(registeredPaths()).toContain(former);
+    const held = createHeldFormerDatabaseMatcher(config({ scribe: {} }), env);
+    expect(held(former)).toBe(true);
+    expect(held(databaseAt(stateDir, "scribe"))).toBe(false);
+  });
+});
+
+it("never hides a former folder that the agent is configured to use", async () => {
+  await withFormerStore(async ({ former }) => {
+    const agentDir = path.dirname(former);
+    const held = createHeldFormerDatabaseMatcher(config({ scribe: { agentDir } }), process.env);
+    expect(held(former)).toBe(false);
+    const overridden = createHeldFormerDatabaseMatcher(config({ scribe: {} }), {
+      ...process.env,
+      OPENCLAW_AGENT_DIR: agentDir,
+    });
+    expect(overridden(former)).toBe(false);
+  });
+});
+
 it("reports an outdated archived database as pending work outside updates", async () => {
   await withFormerStore(async ({ stateDir }) => {
     await archive(config({ scribe: {} }));
@@ -965,18 +1001,15 @@ it("repairs a former store after an earlier Doctor upgraded only the files", asy
   });
 });
 
-it.each([{}, { OPENCLAW_UPDATE_IN_PROGRESS: "1" }])(
-  "archives a former store that still has an older schema (%o)",
-  async (env) => {
-    await withFormerStore(async ({ stateDir, former }) => {
-      await closeOpenClawAgentDatabasesAsync();
-      setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
-      await withEnvAsync(env, () => archive(config({ scribe: {} })));
-      expect(fs.existsSync(former)).toBe(false);
-      expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "archive.json"))).toBe(true);
-    });
-  },
-);
+it("archives a former store that still has an older schema", async () => {
+  await withFormerStore(async ({ stateDir, former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(former)).toBe(false);
+    expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "archive.json"))).toBe(true);
+  });
+});
 
 it("leaves an older former store that records another owner", async () => {
   await withFormerStore(async ({ former }) => {

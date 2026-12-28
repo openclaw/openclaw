@@ -15,6 +15,7 @@ import type { DB as OpenClawStateKyselyDatabase } from "../../state/openclaw-sta
 import { runOpenClawStateWriteTransaction } from "../../state/openclaw-state-db.js";
 import { resolveStateDir } from "../paths.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
+import { createHeldFormerDatabaseMatcher } from "./held-former-database.js";
 import {
   inspectSessionStorePath,
   resolveMissingPhysicalPath,
@@ -452,11 +453,12 @@ async function migrateLegacyMainSessionKeysInternal(
       `session: deferred legacy-main session migration for JSON store ${pathname}; run openclaw doctor --fix`,
     );
   }
+  const isHeldFormer = createHeldFormerDatabaseMatcher(cfg, env);
   const scanParams = {
     env,
     legacyAgentId,
     ownerAgentId,
-    stores: resolved.stores,
+    stores: resolved.stores.filter((store) => !isHeldFormer(store.path)),
     onUnreadable: (store: PhysicalStore, error: unknown) => {
       if (params.mode === "doctor-fix") {
         throw new Error(`cannot read legacy session store ${store.path}: ${String(error)}`, {

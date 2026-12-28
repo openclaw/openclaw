@@ -20,6 +20,7 @@ import { resolveSessionStoreCompatibilityAgentId } from "../legacy.default-agent
 import { resolveStateDir } from "../state-dir.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import type { GatewaySessionStoreDiscovery } from "./combined-store.types.js";
+import { createHeldFormerDatabaseMatcher } from "./held-former-database.js";
 import { resolveSessionStorePathCore } from "./paths.js";
 import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import { resolvePersistedSessionStoreOwner } from "./session-store-owner.js";
@@ -143,11 +144,18 @@ export function gatewayDiscoveryReadOptions(
 ) {
   const excluded = createGatewayRetainedStoreMatcher(cfg, discovery);
   const unavailable = discovery?.recoveryExclusions;
+  const { env, registeredDatabases } = discoveryReadOptions(discovery);
+  const isHeldFormer = createHeldFormerDatabaseMatcher(
+    cfg,
+    env ?? process.env,
+    registeredDatabases,
+  );
   return {
     ...discoveryReadOptions(discovery),
     excludeTarget: (target: SessionStoreTarget) => {
       const databasePath = resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path;
       return (
+        isHeldFormer(databasePath) ||
         unavailable?.agentIds.includes(target.agentId) === true ||
         unavailable?.storePaths.includes(target.storePath) === true ||
         unavailable?.databasePaths.includes(databasePath) === true ||

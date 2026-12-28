@@ -1,0 +1,50 @@
+import path from "node:path";
+import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
+import { listAgentIds } from "../../agents/agent-roster.js";
+import { isPathInside } from "../../infra/path-guards.js";
+import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
+import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
+import { resolveUserPath } from "../../utils.js";
+import { resolveStateDir } from "../paths.js";
+import type { OpenClawConfig } from "../types.openclaw.js";
+import type { SessionStoreRegistryRead } from "./session-sqlite-target.js";
+import { resolveConfiguredAgentDatabaseCandidatePaths } from "./targets.js";
+
+export function createHeldFormerDatabaseMatcher(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registered?: SessionStoreRegistryRead,
+) {
+  const agentIds = new Set(listAgentIds(cfg).map((id) => normalizeAgentId(id)));
+  const rows = Array.isArray(registered)
+    ? registered
+    : listOpenClawRegisteredAgentDatabases({ env, includeIncompatibleSchemaVersions: true });
+  const former = rows.filter((row) => {
+    const folder = path.basename(path.dirname(path.dirname(row.path)));
+    const directory = normalizeAgentId(folder);
+    return (
+      agentIds.has(row.agentId) &&
+      !agentIds.has(directory) &&
+      directory !== "main" &&
+      isSameOpenClawAgentDatabasePath(
+        row.path,
+        path.join(resolveStateDir(env), "agents", folder, "agent", "openclaw-agent.sqlite"),
+      )
+    );
+  });
+  if (former.length === 0) {
+    return () => false;
+  }
+  const configured = resolveConfiguredAgentDatabaseCandidatePaths(cfg, { env });
+  const overrides = ["OPENCLAW_AGENT_DIR", "PI_CODING_AGENT_DIR"].flatMap((name) => {
+    const value = env[name]?.trim();
+    return value ? [resolveUserPath(value, env)] : [];
+  });
+  const held = former.filter(
+    (row) =>
+      !configured.some((pathname) => isSameOpenClawAgentDatabasePath(pathname, row.path)) &&
+      !overrides.some((directory) => isPathInside(directory, row.path)),
+  );
+  return (databasePath: string) =>
+    held.some((row) => isSameOpenClawAgentDatabasePath(row.path, databasePath));
+}

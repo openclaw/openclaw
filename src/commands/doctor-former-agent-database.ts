@@ -579,6 +579,14 @@ export async function archiveFormerAgentDatabases(cfg: OpenClawConfig, env: Node
   if (!maintenance?.ownsSchemaMaintenance) {
     return { changes, warnings, notices };
   }
+  if (isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)) {
+    for (const candidate of candidates) {
+      warnings.push(
+        `Former agent database ${candidate.path} belongs to agent ${candidate.agentId}; its chats are not shown. Run "openclaw doctor --fix" to archive it.`,
+      );
+    }
+    candidates.length = 0;
+  }
   for (const candidate of candidates) {
     maintenance.assertAdmission();
     const agentRoot = path.dirname(path.dirname(candidate.path));
