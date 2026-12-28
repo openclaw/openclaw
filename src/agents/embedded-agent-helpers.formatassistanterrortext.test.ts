@@ -1385,6 +1385,34 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it("preserves a selected outage when a different diagnostic quotes input", () => {
+    const message = "Invalid request format";
+    for (const [labels, wrapper, reason] of [
+      [{ code: "server_error" }, {}, "server_error"],
+      [{ type: "server_error" }, {}, "server_error"],
+      [{ code: "unknown_parameter" }, {}, "format"],
+      [{ code: "server_error" }, { code: "unknown_parameter" }, "format"],
+      [{}, {}, "format"],
+    ] as const) {
+      const error = {
+        message,
+        ...wrapper,
+        attempts: [
+          { status: 503, details: { error: { message: "Dependency incident.", ...labels } } },
+        ],
+        detail: 'Invalid value for mode: "ordinary"',
+      };
+      const assistant = makeAssistantMessageFixture(
+        projectProviderError({ status: 502, message, body: { error } }),
+      );
+      const signal = buildAssistantFailoverSignal(assistant);
+      const classification = classifyFailoverSignalCore(signal);
+      expect(classification).toMatchObject({ reason });
+      expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason === "server_error");
+      expect(isRetryableAssistantError(assistant)).toBe(reason === "server_error");
+    }
+  });
+
   it("retains explicit field validation on the selected attempt after filtering a wrapper", () => {
     for (const typed of [false, true]) {
       const rejection = {
@@ -1503,25 +1531,30 @@ describe("formatAssistantErrorText", () => {
     });
     for (const [attempts, detail, expected] of [
       [[], {}, 2000],
+      [[{}], {}, 2000],
       [[wait(95), {}], {}, 2000],
       [[wait(95), wait(12)], {}, 12000],
       [[wait(95), wait(12)], wait(75), 75000],
       [[wait(95), wait(75)], wait(12), 75000],
     ] as const) {
       for (const padding of ["", "x".repeat(800)]) {
-        const body = { padding, attempts: [wait(85)], error: { attempts }, detail };
-        const text = JSON.stringify(body);
-        for (const fields of [{ body }, { body: text }, { message: text }]) {
-          const projected = projectProviderError({
-            status: 429,
-            message: "Too many requests",
-            headers: { "retry-after": "2" },
-            ...fields,
-          });
-          expect(projected.retryAfterMs).toBe(expected);
-          const assistant = makeAssistantMessageFixture(structuredClone(projected));
-          expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(expected);
-          expect(isRetryableAssistantError(assistant)).toBe(expected <= 60000);
+        for (const body of [
+          { padding, attempts: [wait(85)], error: { attempts }, detail },
+          { padding, error: { attempts, error: { attempts: [wait(85)] }, detail } },
+        ]) {
+          const text = JSON.stringify(body);
+          for (const fields of [{ body }, { body: text }, { message: text }]) {
+            const projected = projectProviderError({
+              status: 429,
+              message: "Too many requests",
+              headers: { "retry-after": "2" },
+              ...fields,
+            });
+            expect(projected.retryAfterMs).toBe(expected);
+            const assistant = makeAssistantMessageFixture(structuredClone(projected));
+            expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(expected);
+            expect(isRetryableAssistantError(assistant)).toBe(expected <= 60000);
+          }
         }
       }
     }

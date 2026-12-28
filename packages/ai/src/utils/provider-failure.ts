@@ -80,9 +80,13 @@ function cleanDiagnostic(
     return prose;
   };
   try {
+    const histories = timing ? new Set<unknown>() : undefined;
     const cleaned = JSON.stringify(envelope, function (this: unknown, key, field: unknown) {
-      if (timing && key === "attempts" && Array.isArray(field)) {
-        if (providerAttemptList(this) !== field) {
+      if (histories && asOptionalRecord(field)) {
+        histories.add(providerAttemptList(field, key));
+      }
+      if (histories && key === "attempts" && Array.isArray(field)) {
+        if (!histories.has(field)) {
           changed = true;
           return undefined;
         }

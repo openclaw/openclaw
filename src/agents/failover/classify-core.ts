@@ -370,9 +370,24 @@ function classifySelectedProxyFailure(
     ? classifyFailoverClassificationFromMessage(text, signal.provider)
     : null;
   const echoedValue = !classification && text && text !== selected.message;
-  // Revisit an overload only when the selected attempt merely echoed input.
-  // A separate overload on the selected attempt keeps its existing precedence.
-  if (currentReason === "overloaded" && !echoedValue) {
+  const labels = [
+    signal.code,
+    signal.errorType,
+    selected.proxy.code,
+    selected.proxy.type,
+    selected.code,
+    selected.type,
+    ...(selected.additionalLabels ?? []),
+  ];
+  if (
+    failoverReasonFromClassification(classification) === "format" ||
+    labels.some((label) => classifyFailoverReasonFromCode(label) === "format")
+  ) {
+    return toReasonClassification("format");
+  }
+  // Filtering an unrelated diagnostic must not let a wrapper's generic
+  // headline displace the selected attempt's independent outage.
+  if (isServerFailure(currentReason) && !echoedValue) {
     return null;
   }
   const diagnosticReason = (raw: string | ProxyDiagnostic) =>
@@ -384,20 +399,11 @@ function classifySelectedProxyFailure(
   const wrapperReason =
     (message && diagnosticReason(message)) ??
     (selected.proxy.message && diagnosticReason(selected.proxy.message));
-  if (wrapperReason === "format" || failoverReasonFromClassification(classification) === "format") {
+  if (wrapperReason === "format") {
     return toReasonClassification("format");
   }
-  const labels = [
-    signal.code,
-    signal.errorType,
-    selected.proxy.code,
-    selected.proxy.type,
-    selected.code,
-    selected.type,
-    ...(selected.additionalLabels ?? []),
-  ];
   // An echoed value alone cannot override a separate connection failure,
-  // timeout or overload. Explicit parameter codes still win below.
+  // timeout or overload.
   let outage: FailoverReason | null = null;
   if (echoedValue) {
     outage =
@@ -417,9 +423,6 @@ function classifySelectedProxyFailure(
     if (!outage) {
       return toReasonClassification("format");
     }
-  }
-  if (labels.some((label) => classifyFailoverReasonFromCode(label) === "format")) {
-    return toReasonClassification("format");
   }
   if (labels.some(hasUnreadableLabel)) {
     return null;
