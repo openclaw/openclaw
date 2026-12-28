@@ -4,12 +4,14 @@ import { describe, expect, it } from "vitest";
 import { createEveryFileTestMatrix } from "../../scripts/ci-scheduled-test-plan.mts";
 import { decodeNodeTestGroups } from "../../scripts/lib/ci-node-test-groups-codec.mts";
 import { SCHEDULED_COVERAGE_EXCEPTIONS } from "../../scripts/lib/ci-node-test-inventory.mts";
+import { createNodeTestShards } from "../../scripts/lib/ci-node-test-plan.mts";
 import {
   listScheduledTestFiles,
   listUnscheduledTestFiles,
 } from "../../scripts/lib/ci-scheduled-coverage.mts";
 import { spawnNodeEvalSync } from "../../src/test-utils/node-process.js";
 import { listGitTrackedFiles } from "../../src/test-utils/repo-files.js";
+import { tuiPtyTestFiles } from "../vitest/vitest.test-shards.mjs";
 
 function listTrackedTests(): string[] {
   const files = listGitTrackedFiles({ pathspecs: "." });
@@ -80,6 +82,32 @@ describe("scheduled test coverage", () => {
 
     expect(actual.toSorted()).toEqual(listUnscheduledTestFiles().toSorted());
     expect(new Set(actual).size).toBe(actual.length);
+  });
+
+  it("does not count a planned group as covered when CI starts no job for it", () => {
+    const planned = createNodeTestShards({
+      includeProofTests: true,
+      includeReleaseOnlyRuntimeTests: true,
+    });
+    expect(planned.map((shard) => shard.shardName)).toContain("core-runtime-tui-pty");
+    const covered = new Set(listScheduledTestFiles());
+    expect(tuiPtyTestFiles.filter((file) => covered.has(file))).toEqual([]);
+  });
+
+  it("runs the terminal tests in one nightly row with a built CLI", () => {
+    const rows = createEveryFileTestMatrix().include.filter(
+      (row) => row.shard_name === "scheduled-terminal",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.pretest_build_mode).toBe("private-qa");
+    const groups = decodeNodeTestGroups(rows[0]!.groups_gzip_base64);
+    expect(groups).toEqual([
+      expect.objectContaining({
+        configs: ["test/vitest/vitest.tui-pty.config.ts"],
+        includePatterns: tuiPtyTestFiles.toSorted(),
+        env: expect.objectContaining({ OPENCLAW_TUI_PTY_USE_BUILT_CLI: "1" }),
+      }),
+    ]);
   });
 
   it("keeps live and non-Vitest tests out of the secretless every-file lane", () => {

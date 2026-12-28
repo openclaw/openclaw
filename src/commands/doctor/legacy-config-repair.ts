@@ -1,6 +1,5 @@
 import { readConfigFileSnapshot, replaceConfigFile } from "../../config/config.js";
 import { getDeferredPluginMigrationConfigFacts } from "../../config/deferred-plugin-migration-config.js";
-import { canRepairMainConfig } from "../../config/include-write-boundary.js";
 import type { ConfigWriteOptions } from "../../config/io.types.js";
 import { resolveConfigIncludeWriteBoundary } from "../../config/mutate.js";
 import type { ConfigValidationIssue, OpenClawConfig } from "../../config/types.openclaw.js";
@@ -15,7 +14,10 @@ import {
   prepareDoctorConfigReferenceSource,
   restoreDoctorConfigReferences,
 } from "./shared/config-flow-steps.js";
-import { containsAuthoredInclude } from "./shared/include-migration-ownership.js";
+import {
+  canRepairMainConfig,
+  containsAuthoredInclude,
+} from "./shared/include-migration-ownership.js";
 import { migrateLegacyConfig } from "./shared/legacy-config-migrate.js";
 
 type ConfigSnapshot = Awaited<ReturnType<typeof readConfigFileSnapshot>>;

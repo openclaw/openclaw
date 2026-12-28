@@ -191,6 +191,7 @@ async function loadAgentTurnOperations() {
   return {
     "session.turn.prepare": turn.prepareSessionTurn,
     "session.turn.commit": turn.commitSessionTurn,
+    "session.turn.commitGroup": turn.commitSessionTurnGroup,
   } satisfies Handlers;
 }
 
@@ -605,6 +606,7 @@ export function createAgentWorkerOperationLoaders(
     "session.entry.patch.commit": loadAgentEntryPatchOperations,
     "session.turn.prepare": loadAgentTurnOperations,
     "session.turn.commit": loadAgentTurnOperations,
+    "session.turn.commitGroup": loadAgentTurnOperations,
     "session.lifecycle.reset": async () => ({
       "session.lifecycle.reset": (await import("../config/sessions/session-reset.worker.js"))
         .commitSessionReset,

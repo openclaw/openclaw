@@ -2,13 +2,17 @@ import {
   normalizeUniqueSingleOrTrimmedStringList,
   uniqueStrings,
 } from "@openclaw/normalization-core/string-normalization";
-import { getLoadedChannelPlugin } from "../channels/plugins/index.js";
 import { getLoadedChannelPluginEntryById } from "../channels/plugins/registry-loaded.js";
 import { resolveSessionConversation } from "../channels/plugins/session-conversation.js";
+import {
+  getToolPolicyChannelPlugin,
+  scheduledAccountStatus,
+} from "../channels/tool-policy-account.js";
 import { resolveChannelGroupToolsPolicy } from "../config/group-policy.js";
 import type { SessionConversationScope } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { AgentToolsConfig } from "../config/types.tools.js";
+import { MissingCronCreatorChannelError } from "../cron/scheduled-tool-policy.js";
 import { logWarn } from "../logger.js";
 import { getPluginRuntimeGatewayRequestScope } from "../plugins/runtime/gateway-request-scope.js";
 import { DEFAULT_ACCOUNT_ID, normalizeAccountId } from "../routing/account-id.js";
@@ -399,25 +403,6 @@ export function resolveEffectiveToolPolicy(params: {
   return { ...effectivePolicy, gatewayManagementActionsAllowed };
 }
 
-function scheduledAccountStatus(
-  plugin: ReturnType<typeof getLoadedChannelPlugin> | null,
-  config: OpenClawConfig,
-  accountId: string,
-) {
-  if (plugin === null) {
-    return "lookup failed";
-  }
-  try {
-    const matchesAccount = (id: string) => normalizeAccountId(id) === accountId;
-    if (plugin?.config.listAccountIds(config).some(matchesAccount) === true) {
-      return "account listed";
-    }
-    return plugin ? "account not listed" : "plugin not loaded";
-  } catch {
-    return "account list unreadable";
-  }
-}
-
 export function resolveGroupToolPolicy(params: {
   config?: OpenClawConfig;
   sessionKey?: string;
@@ -458,18 +443,11 @@ export function resolveGroupToolPolicy(params: {
   const accountId = normalizeAccountId(params.accountId);
   if (!channel) {
     if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
-      throw new Error(
-        `Scheduled account "${accountId}" is unavailable: the job has no recorded creator channel, so its scheduled authority cannot be resolved. Re-save the job's tool cap from the creator's authenticated turn to record it, or recreate the automation from the intended account.`,
-      );
+      throw new MissingCronCreatorChannelError(accountId);
     }
     return undefined;
   }
-  let plugin;
-  try {
-    plugin = getLoadedChannelPlugin(channel);
-  } catch {
-    plugin = null;
-  }
+  const plugin = getToolPolicyChannelPlugin(channel);
   if (params.requireConfiguredAccount && accountId !== DEFAULT_ACCOUNT_ID) {
     const processStatus = scheduledAccountStatus(plugin, params.config, accountId);
     if (processStatus !== "account listed") {

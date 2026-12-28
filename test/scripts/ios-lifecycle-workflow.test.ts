@@ -72,7 +72,7 @@ function runSimulatorStep(
   for (const file of [
     "lib/swift-toolchain.sh",
     "lib/ci-ios-smoke-plan.mjs",
-    "ci-xcodebuild.py",
+    "ci-xcodebuild.mjs",
     "swift-build-cache-metadata.py",
     "ci-collect-checks.sh",
   ]) {
@@ -317,6 +317,7 @@ it.skipIf(process.platform === "win32")(
 describe("iOS simulator owner selection", () => {
   it.each([
     "apps/swabble/Sources/SwabbleKit/Speech.swift",
+    "scripts/ci-xcodebuild.mjs",
     "scripts/lib/swift-toolchain.sh",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer.swift",
     "apps/shared/OpenClawKit/Sources/OpenClawChatUI/ChatComposer+CleanControls.swift",

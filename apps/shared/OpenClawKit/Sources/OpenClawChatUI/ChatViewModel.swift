@@ -51,6 +51,7 @@ public final class OpenClawChatViewModel {
     }
 
     var newChatDraft: NewChatDraft?
+    var startedChatTitle: (key: String, title: String)?
     /// Host preference for follow-ups. Explicit per-message choices take precedence.
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
@@ -244,6 +245,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var preparedProgressCardTarget: (session: SessionSnapshot, generation: UInt64, target: OpenClawChatSessionTarget)?
     @ObservationIgnored
+    var loadedProgressCardTarget: (generation: UInt64, pendingRuns: Set<String>, target: OpenClawChatSessionTarget)?
+    @ObservationIgnored
     var lastIssuedProgressCardRequestID: UInt64 = 0
     @ObservationIgnored
     var legacyProgressCardRevision = 0
@@ -388,6 +391,8 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var swarmEnabled = false
     @ObservationIgnored
+    var knownSwarmSupport: (agentID: String, enabled: Bool)?
+    @ObservationIgnored
     var swarmRefreshTask: Task<Void, Never>?
 
     public internal(set) var contextUsageFraction: Double?
@@ -464,7 +469,17 @@ public final class OpenClawChatViewModel {
     @ObservationIgnored
     var isOutboxFlushRequestedWhileActive = false
     @ObservationIgnored
+    var wakeActiveOutboxFlush: (() -> Void)?
+    @ObservationIgnored
     var reconciledOutboxBranchScopes: Set<OpenClawChatOutboxScope> = []
+    @ObservationIgnored
+    var outboxReconciliationTask: Task<Void, Never>?
+    @ObservationIgnored
+    var heldOutboxScopes: [OpenClawChatOutboxScope: ContinuousClock.Instant] = [:]
+    @ObservationIgnored
+    var startingChatChecks: [OpenClawChatOutboxScope: Int] = [:]
+    @ObservationIgnored
+    var outboxFirstSendDates: [String: Date] = [:]
     @ObservationIgnored
     var outboxBranchConnectionGeneration: UInt64 = 0
     @ObservationIgnored
@@ -898,6 +913,7 @@ public final class OpenClawChatViewModel {
         self.pendingCachedSelection = nil
         self.swarmRefreshTask?.cancel()
         self.outboxRetryTask?.cancel()
+        self.outboxReconciliationTask?.cancel()
         self.outboxChangesTask?.cancel()
         self.activeSessionRunIndicatorTimeoutTask?.cancel()
         for task in self.pendingRunOwnerTasks.values {
@@ -1192,6 +1208,7 @@ extension OpenClawChatViewModel {
         }
         let sessionKey = requestedSessionKey ?? self.sessionKey
         guard !self.isTransportDetached, sessionKey == self.sessionKey else { return }
+        if requestedSessionKey == nil { self.knownSwarmSupport = nil }
         if self.swarmSessionKey != sessionKey {
             self.swarmEnabled = false
             self.resetSwarmProgress()
@@ -1269,7 +1286,7 @@ extension OpenClawChatViewModel {
         guard self.isCurrentBootstrap(context) else { return }
 
         Task { [weak self] in await self?.refreshQuestions() }
-        Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session) }
+        Task { [weak self] in await self?.refreshSwarmCapability(sessionSnapshot: context.session, reusesAnswer: true) }
 
         let history = await self.refreshHistoryOnOpen(
             request: request,

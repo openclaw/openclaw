@@ -309,17 +309,29 @@ test("exports linked success, recovery and MCP tool spans from real qa-channel r
       { id: "qa-mcp-parent", kind: "direct" },
     );
     expect(parents).toHaveLength(1);
-    const exported = await waitFor(
-      () =>
-        activeReceiver.capturedSpans.find(
+    const { tool: toolSpan, request: requestSpan } = await waitFor(
+      () => {
+        const spans = activeReceiver.capturedSpans;
+        const tool = spans.find(
           (span) =>
             span.name === "openclaw.tool.execution" &&
             span.attributes["openclaw.tool.source"] === "mcp",
-        ),
+        );
+        const request = spans.find(
+          (span) =>
+            span.name === "tools/call" &&
+            span.attributes["openclaw.mcp.server"] === "fixture" &&
+            span.attributes["openclaw.mcp.transport"] === "streamable-http",
+        );
+        return tool && request ? { tool, request } : undefined;
+      },
       45_000,
       () => activeReceiver.recentTraceSummary(),
     );
-    expect(parents).toEqual([`00-${exported.traceId}-${exported.spanId}-01`]);
+    expect(toolSpan.spanId).toBeTruthy();
+    expect(requestSpan.traceId).toBe(toolSpan.traceId);
+    expect(requestSpan.parentSpanId).toBe(toolSpan.spanId);
+    expect(parents).toEqual([`00-${requestSpan.traceId}-${requestSpan.spanId}-01`]);
     const exportedBodies = Object.values(activeReceiver.capturedBodyText).flat().join("\n");
     expect(exportedBodies).not.toContain("qa-plugin-usage-secret-sentinel");
   } finally {

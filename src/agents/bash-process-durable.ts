@@ -30,6 +30,11 @@ import {
   createDurableProcessStore,
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
+import {
+  failRestoringServices,
+  finishRestoringServices,
+  resetRestoredServices,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
 import {
@@ -325,6 +330,18 @@ export async function initializeDurableProcesses(
     { observationSignal: options.observationSignal },
   );
   store = current;
+  try {
+    await restoreDurableProcesses(current, options.crashWindows);
+  } catch (error) {
+    failRestoringServices(error);
+    throw error;
+  }
+}
+
+async function restoreDurableProcesses(
+  current: DurableProcessStore,
+  crashWindows: GatewayRestartResumeWindows | undefined,
+) {
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
   const taskCleanup = records.some(
@@ -339,7 +356,7 @@ export async function initializeDurableProcesses(
       if (canWakeRestoredChat(record)) {
         pendingRestartWakes.add(record);
       }
-      void settleLostOrdinaryProcess(record, options.crashWindows)
+      void settleLostOrdinaryProcess(record, crashWindows)
         .catch(() => logWarn("exec: could not report a background command the last Gateway lost."))
         .finally(() => {
           pendingRestartWakes.delete(record);
@@ -447,7 +464,11 @@ export async function initializeDurableProcesses(
         restoredResult.resolve();
       });
     }
+    if (!record.operatorSource) {
+      session.unitWithoutRequester = record.unitName;
+    }
   }
+  finishRestoringServices();
   await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
   for (const reconcile of restoredTasks.values()) {
@@ -467,6 +488,7 @@ export async function disposeDurableProcesses() {
       .map(waitForExecSession),
   );
   store = undefined;
+  resetRestoredServices();
 }
 
 export async function canStartDurableExecProcess(
@@ -503,7 +525,11 @@ function durableProcessTitle(session: ProcessSession): string {
 export async function startDurableExecProcess(
   session: ProcessSession,
   input: SpawnInput,
-  notification: { notifyOnExit?: boolean; notifyOnExitEmptySuccess?: boolean } = {},
+  notification: {
+    notifyOnExit?: boolean;
+    notifyOnExitEmptySuccess?: boolean;
+    operatorSource?: ProcessSession["operatorSource"];
+  } = {},
   spillOwner?: SpillOwner,
 ): Promise<ManagedRun> {
   if (!store || !session.agentId || !session.sessionKey || input.mode !== "child") {
@@ -534,7 +560,12 @@ export async function startDurableExecProcess(
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
     execDelivery: session.execDelivery,
-    operatorSource: captureExecRequesterSource(session.notifySessionTarget),
+    // A record without this field is from a version that didn't always save who asked.
+    operatorSource: notification.operatorSource ??
+      captureExecRequesterSource(session.notifySessionTarget) ?? {
+        kind: "unavailable",
+        reason: "no-source",
+      },
   };
   const assertCurrent = () => {
     persistence.assertCurrent();

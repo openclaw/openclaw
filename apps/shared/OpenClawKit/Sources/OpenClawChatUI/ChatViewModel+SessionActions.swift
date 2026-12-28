@@ -1274,6 +1274,7 @@ extension OpenClawChatViewModel {
         let agentID: String?
         var settings = OpenClawChatSessionSettingsPatch()
         var settingsApplied = false
+        var title: String?
         var requestsComposerFocus = false
 
         var entry: OpenClawChatSessionEntry {
@@ -1284,17 +1285,39 @@ extension OpenClawChatViewModel {
                 thinkingLevel: self.settings.thinkingLevel.flatMap(\.self),
                 verboseLevel: self.settings.verboseLevel.flatMap(\.self),
                 model: self.settings.model.flatMap(\.self))
+            entry.derivedTitle = self.title
             entry.fastMode = self.settings.fastMode.flatMap(\.self)
             entry.effectiveFastMode = entry.fastMode
             entry.permissionMode = self.settings.permissionMode.flatMap(\.self)
             entry.toolOverrides = self.settings.toolOverrides.flatMap(\.self)
             return entry
         }
+
+        static func title(text: String, attachmentName: String?) -> String? {
+            text.split(whereSeparator: \.isNewline).lazy
+                .map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? attachmentName
+        }
     }
 
     public var isNewChatDraft: Bool {
         self.newChatDraft?.key == self.sessionKey &&
             !self.messages.contains(where: { $0.role == "user" })
+    }
+
+    func unappliedNewChatDraft(for session: SessionSnapshot) -> NewChatDraft? {
+        self.newChatDraft.flatMap { $0.key == session.key && !$0.settingsApplied ? $0 : nil }
+    }
+
+    func restoreQueuedNewChatDraft(from commands: [OpenClawChatOutboxCommand]) {
+        guard self.newChatDraft == nil,
+              let command = commands.first(where: { $0.newChatSettings != nil && $0.status != .awaitingConfirmation }),
+              let settings = command.newChatSettings, command.sessionKey == self.sessionKey else { return }
+        self.newChatDraft = NewChatDraft(
+            key: command.sessionKey,
+            agentID: command.agentID,
+            settings: settings,
+            settingsApplied: true,
+            title: NewChatDraft.title(text: command.text, attachmentName: command.attachments.first?.fileName))
     }
 
     func newChatDraftSettingsLease(for target: ModelPatchTarget) -> OpenClawChatSessionSettingsRouteLease? {
@@ -1357,6 +1380,7 @@ extension OpenClawChatViewModel {
         }
         guard self.isCurrentSession(session) else { return false }
         guard self.healthOK else {
+            guard self.outbox == nil else { return true }
             self.errorText = String(localized: "Connect to send with these chat settings.")
             return false
         }
