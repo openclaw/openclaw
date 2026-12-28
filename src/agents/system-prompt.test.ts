@@ -585,7 +585,7 @@ describe("buildAgentSystemPrompt", () => {
       skillsPrompt: SKILLS,
       ...params,
     });
-    expect(prompt.split("## Skills\n")[1]).toContain(
+    expect(prompt.split("## Skills\n")[1]?.split("\n## ")[0]).toContain(
       "\nReuse complete skill text still in context; reread if missing, truncated or changed.\n",
     );
   });

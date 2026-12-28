@@ -410,8 +410,9 @@ The agent reuses skill instructions it already read in the conversation. After y
 to read it again or start a new session.
 
 OpenClaw looks for changes when you install, update, remove, or edit a skill, change skill config, or start the
-Gateway. With `skills.load.watch` enabled (the default), it also watches the skill files. To reload at once,
-open Skills in the Control UI and choose Refresh.
+Gateway. With `skills.load.watch` enabled (the default), it also watches the skill files. To reload the skill
+list at once, open Skills in the Control UI and choose Refresh. Refresh does not make the agent reread
+instructions already in the conversation.
 
 **Remote macOS nodes:** if the Gateway runs on Linux and a **macOS node** is connected with
 `system.run` allowed, macOS-only skills can be eligible when the node has the required
