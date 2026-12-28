@@ -277,7 +277,8 @@ function proxyProseReason(raw: string, provider: string | undefined) {
   // A clipped JSON envelope can still contain a superseded attempt.
   const prose = wrapper
     ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
-      readStringField(wrapper, "message"))
+      readStringField(wrapper, "message") ??
+      readStringField(wrapper, "error"))
     : body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
       ? undefined
       : text;
