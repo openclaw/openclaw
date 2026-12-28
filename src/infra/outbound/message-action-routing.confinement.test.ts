@@ -5,7 +5,9 @@ import type {
   ChannelThreadingToolContext,
 } from "../../channels/plugins/types.public.js";
 import type { OpenClawConfig } from "../../config/config.js";
+import { createTestPluginRegistry } from "../../plugins/registry-runtime.test-helpers.js";
 import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { createPluginRecord } from "../../plugins/status.test-fixtures.js";
 import { loadBundledPluginFacade } from "../../test-utils/bundled-plugin-public-surface.js";
 import { createOutboundTestPlugin, createTestRegistry } from "../../test-utils/channel-plugins.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
@@ -23,6 +25,17 @@ function registerPlugin(plugin: ChannelPlugin) {
   setActivePluginRegistry(
     createTestRegistry([{ pluginId: plugin.id, plugin, source: "test", origin: "bundled" }]),
   );
+}
+
+/** Registers through the plugin API, which grants the read authority a `read` checks. */
+function registerReadablePlugin(plugin: ChannelPlugin) {
+  const owner = createTestPluginRegistry();
+  const record = createPluginRecord({ id: plugin.id, origin: "bundled" });
+  owner.registry.plugins.push(record);
+  owner
+    .createApi(record, { config: {}, registrationMode: "full" })
+    .registerChannel({ plugin: { ...plugin, status: undefined } });
+  setActivePluginRegistry(owner.registry);
 }
 
 async function decide(call: {
@@ -104,6 +117,67 @@ describe("confineChatTypes", () => {
     expect(outcome).toContain(refused ? "confineChatTypes keeps group turns" : "delivered");
     expect(sendMedia).toHaveBeenCalledTimes(refused ? 0 : 1);
     expect(sendText).not.toHaveBeenCalled();
+  });
+
+  // The plugin places replies itself and reports no inherited thread, as Feishu does.
+  it.each([
+    { name: "a reply tag", message: "[[reply_to:M9]] probe", reply: "M9", refused: true },
+    {
+      name: "a reply tag that citation cleanup completes",
+      message: "[[reply_\uE200cite\uE202x\uE201to:M9]] probe",
+      reply: "M9",
+      refused: true,
+    },
+    { name: "an implicit reply", message: "probe", reply: "M1", refused: false },
+  ])("a thread turn's send with $name", async ({ message, reply, refused }) => {
+    const run = async (confine: boolean) => {
+      const sent: unknown[] = [];
+      registerPlugin({
+        ...createOutboundTestPlugin({
+          id: "testchat",
+          outbound: {
+            deliveryMode: "direct",
+            sendText: async ({ threadId, replyToId }) => {
+              sent.push({ threadId, replyToId: replyToId ?? undefined });
+              return { channel: "testchat", messageId: "m1" };
+            },
+          },
+        }),
+        threading: {
+          resolveReplyTransport: ({ threadId, replyToId }) => ({ threadId, replyToId }),
+        },
+      });
+      const outcome = await runMessageAction({
+        cfg: {
+          channels: { testchat: { enabled: true } },
+          tools: { message: { crossContext: confine ? { confineChatTypes: ["group"] } : {} } },
+        } as OpenClawConfig,
+        action: "send",
+        params: { channel: "testchat", target: "channel:C1", threadId: "T1", message },
+        toolContext: {
+          currentChannelProvider: "testchat",
+          currentChannelId: "channel:C1",
+          currentChatType: "group",
+          currentThreadTs: "T1",
+          currentMessageId: "M1",
+          replyToMode: "all",
+          skipCrossContextDecoration: true,
+        },
+        dryRun: false,
+      }).then(
+        () => "delivered",
+        (error: unknown) => (error instanceof MessageActionDeniedError ? "denied" : String(error)),
+      );
+      return { outcome, sent };
+    };
+    expect(await run(false)).toEqual({
+      outcome: "delivered",
+      sent: [{ threadId: "T1", replyToId: reply }],
+    });
+    expect(await run(true)).toEqual({
+      outcome: refused ? "denied" : "delivered",
+      sent: refused ? [] : [{ threadId: "T1", replyToId: undefined }],
+    });
   });
 
   const chat = "-1001234567890";
@@ -359,6 +433,16 @@ describe("confineChatTypes", () => {
       params: { replyTo: "not-a-ts" },
       confined: "allowed",
     },
+    {
+      name: "a reply tag naming the root",
+      params: { message: `[[reply_to:${root}]] probe` },
+      confined: "allowed",
+    },
+    {
+      name: "a reply tag naming another thread",
+      params: { message: `[[reply_to:${elsewhere}]] probe` },
+      confined: "denied",
+    },
     // An upload takes them the other way round.
     {
       name: "an upload to the thread beside a reply elsewhere",
@@ -454,8 +538,19 @@ describe("confineChatTypes", () => {
     ).toEqual({ unset: "allowed", strict: "allowed", confined });
   });
 
-  it.each<Request>([
+  it.each<Request & { topLevelTurn?: true; replyToMode?: "all" }>([
     { name: "a send inheriting the thread", params: {}, confined: "allowed" },
+    {
+      name: "a send with an implicit reply",
+      params: {},
+      replyToMode: "all",
+      confined: "allowed",
+    },
+    {
+      name: "a reply tag naming an unknown event",
+      params: { message: "[[reply_to:$other]] probe" },
+      confined: "denied",
+    },
     { name: "a send to another thread", params: { threadId: "$other" }, confined: "denied" },
     { name: "a send to the timeline", params: { threadId: null }, confined: "denied" },
     { name: "a reply to an unknown event", params: { replyTo: "$other" }, confined: "denied" },
@@ -473,12 +568,25 @@ describe("confineChatTypes", () => {
       params: { roomId: "!other:example.org", pollId: "$current", pollOptionId: "a1" },
       confined: "denied",
     },
-  ])("judges a Matrix thread turn: $name", async ({ action = "send", params, confined }) => {
+    {
+      name: "a read with a leftover thread_id",
+      action: "read",
+      params: { threadId: "$root", thread_id: "$other" },
+      confined: "allowed",
+    },
+    // Matrix sends the reply and the thread it names independently.
+    {
+      name: "a top-level turn's reply to its own event beside another thread",
+      params: { replyTo: "$current", threadId: "$other" },
+      topLevelTurn: true,
+      confined: "denied",
+    },
+  ])("judges a Matrix turn: $name", async ({ action = "send", params, confined, ...turn }) => {
     const { matrixPlugin } = await loadBundledPluginFacade<{ matrixPlugin: ChannelPlugin }>({
       pluginId: "matrix",
       artifactBasename: "channel-plugin-api.ts",
     });
-    registerPlugin(matrixPlugin);
+    registerReadablePlugin(matrixPlugin);
     const cfg: OpenClawConfig = {
       channels: {
         matrix: {
@@ -496,8 +604,12 @@ describe("confineChatTypes", () => {
         toolContext: {
           ...matrixPlugin.threading?.buildToolContext?.({
             cfg,
-            context: { To: "room:!abc:example.org", MessageThreadId: "$root" },
+            context: {
+              To: "room:!abc:example.org",
+              ...(turn.topLevelTurn ? {} : { MessageThreadId: "$root" }),
+            },
           }),
+          replyToMode: turn.replyToMode,
           currentChannelProvider: "matrix",
           currentMessageId: "$current",
         },
@@ -545,12 +657,38 @@ describe("confineChatTypes", () => {
   );
 
   // Feishu posts a reply into the chat that holds the answered message, whatever the target says,
-  // and picks that message the same way for stickers.
-  it.each<Request & { topLevelTurn?: true }>([
-    { name: "a reply to the topic's root", params: { replyTo: "om_root" }, confined: "allowed" },
+  // and picks that message the same way for stickers. It can post a send without a thread id, or a
+  // reply whose message was withdrawn, outside the topic.
+  it.each<Request & { topLevelTurn?: true; replyToMode?: "all" }>([
+    { name: "a send to the topic's thread", params: { threadId: "om_root" }, confined: "allowed" },
     {
-      name: "a reply to the root beside an unused sibling thread",
-      params: { replyTo: "om_root", threadId: "om_other" },
+      name: "a send to the topic's thread with an implicit reply",
+      params: { threadId: "om_root" },
+      replyToMode: "all",
+      confined: "allowed",
+    },
+    {
+      name: "a reply tag naming a sibling",
+      params: { threadId: "om_root", message: "[[reply_to:om_other]] probe" },
+      confined: "denied",
+    },
+    {
+      name: "a top-level turn's reply tag naming another message",
+      params: { message: "[[reply_to:om_other]] probe" },
+      topLevelTurn: true,
+      confined: "denied",
+    },
+    { name: "a send without a thread id", params: {}, confined: "denied" },
+    { name: "a reply to the topic's root", params: { replyTo: "om_root" }, confined: "denied" },
+    {
+      name: "a reply to the root beside the topic's thread id",
+      params: { replyTo: "om_root", threadId: "om_root" },
+      confined: "denied",
+    },
+    {
+      name: "a thread-reply to the topic's root",
+      action: "thread-reply",
+      params: { messageId: "om_root" },
       confined: "allowed",
     },
     { name: "a reply to a sibling", params: { replyTo: "om_other" }, confined: "denied" },
@@ -562,7 +700,7 @@ describe("confineChatTypes", () => {
     {
       name: "a sticker in the topic",
       action: "sticker",
-      params: {},
+      params: { threadId: "om_root" },
       confined: "allowed",
     },
     {
@@ -578,10 +716,16 @@ describe("confineChatTypes", () => {
       confined: "denied",
     },
     {
-      name: "a top-level turn's reply to its own message beside an unused thread",
-      params: { replyTo: "om_trigger", threadId: "om_other" },
+      name: "a top-level turn's reply to its own message",
+      params: { replyTo: "om_trigger" },
       topLevelTurn: true,
       confined: "allowed",
+    },
+    {
+      name: "a top-level turn's reply to its own message beside another thread",
+      params: { replyTo: "om_trigger", threadId: "om_other" },
+      topLevelTurn: true,
+      confined: "denied",
     },
     {
       name: "a top-level turn's reply to another message",
@@ -602,7 +746,7 @@ describe("confineChatTypes", () => {
       topLevelTurn: true,
       confined: "denied",
     },
-  ])("judges a Feishu turn: $name", async ({ action = "send", params, topLevelTurn, confined }) => {
+  ])("judges a Feishu turn: $name", async ({ action = "send", params, confined, ...turn }) => {
     const { feishuPlugin } = await loadBundledPluginFacade<{ feishuPlugin: ChannelPlugin }>({
       pluginId: "feishu",
       artifactBasename: "channel-plugin-api.ts",
@@ -628,9 +772,10 @@ describe("confineChatTypes", () => {
               To: "chat:oc_group",
               ChatType: "group",
               CurrentMessageId: "om_trigger",
-              ...(topLevelTurn ? {} : { MessageThreadId: "om_root" }),
+              ...(turn.topLevelTurn ? {} : { MessageThreadId: "om_root" }),
             },
           }),
+          replyToMode: turn.replyToMode,
           currentChannelProvider: "feishu",
         },
         chatType: "group",

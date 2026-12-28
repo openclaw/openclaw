@@ -74,6 +74,7 @@ import {
   resolveAndApplyOutboundReplyToId,
   resolveAndApplyOutboundThreadId,
 } from "./message-action-threading.js";
+import { settleCrossContextReply } from "./outbound-policy.js";
 import {
   executeSendAction,
   hasCorePresentationDelivery,
@@ -403,6 +404,16 @@ export async function executeMessageSend(
     agentId,
   });
 
+  const replyToolContext = settleCrossContextReply({
+    channel,
+    action,
+    args: params,
+    text: sendPayload.message,
+    toolContext: input.toolContext,
+    cfg,
+    agentId,
+  });
+
   const responsePrefix = resolveResponsePrefixTemplate(
     resolveResponsePrefix(cfg, agentId ?? "", {
       channel,
@@ -436,7 +447,7 @@ export async function executeMessageSend(
 
   const initialReply = resolveAndApplyOutboundReplyToId(params, {
     channel,
-    toolContext: input.toolContext,
+    toolContext: replyToolContext,
     matchesToolContextTarget: channelPlugin.threading?.matchesToolContextTarget,
   });
   const resolvedThreadId = resolveAndApplyOutboundThreadId(params, {

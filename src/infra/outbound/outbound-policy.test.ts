@@ -258,6 +258,7 @@ describe("outbound policy helpers", () => {
     { action: "unpin", args: { pinnedMessageId: "M3" }, expected: /message="M3"/ },
     { action: "send", args: { replyTo: "M3" }, expected: /reply to message="M3"/ },
     { action: "send", args: { replyTo: "M2" }, expected: "allow" },
+    { action: "send", args: {}, expected: /needs threadId="M1"/ },
     { action: "thread-reply", args: { messageId: "M3" }, expected: /reply to message="M3"/ },
   ] as const)("judges a thread turn's $action with $args", ({ action, args, expected }) => {
     const call = (crossContext: CrossContextConfig) => ({

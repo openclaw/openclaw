@@ -88,6 +88,7 @@ For a confined turn:
 
 - **Threads and topics:** a turn inside one stays in it. The top level and sibling threads are other conversations. A turn at the top level of a Slack channel can still use the threads in that channel.
 - **Replies:** a reply to another message can land wherever that message is. A turn inside a thread, and any turn on a channel other than Telegram, Discord, or Slack, may answer only the message that started it or its thread's root. On Slack, a thread turn names the root. Leave the reply id out to answer normally.
+- **Feishu topics:** a send from inside a topic must pass the topic's `threadId`, and no reply id. Feishu can post in the group instead when the thread is missing or the message a reply names was withdrawn.
 - **Edits, deletes, pins, reactions, unsends, and poll votes:** a turn inside a thread or topic may change only its thread's root and the message that started it, not its own earlier replies.
 - **`/tools/invoke`:** a call bound to a conversation by its headers is confined too. If the headers do not show whether that conversation is a DM, any listed type confines it.
 

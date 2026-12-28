@@ -15,6 +15,7 @@ import type { InternalChannelThreadingToolContext } from "../../channels/threadi
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import type { MessageToolsConfig } from "../../config/types.tools.js";
 import { readBooleanParam } from "../../plugin-sdk/boolean-param.js";
+import { parseInlineDirectives } from "../../utils/directive-tags.js";
 import { stripTargetProviderPrefix } from "./channel-target-prefix.js";
 import { MessageActionDeniedError } from "./message-action-denial.js";
 import { resolveActionDeliveryTargetAlias } from "./message-action-spec.js";
@@ -62,11 +63,19 @@ const THREAD_DELIVERY_ACTIONS: ReadonlySet<ChannelMessageActionName> = new Set([
 ]);
 
 export function resolveConfinementReason(
+  action: ChannelMessageActionName,
   crossContext: MessageToolsConfig["crossContext"],
   toolContext: InternalChannelThreadingToolContext | undefined,
 ): string | undefined {
   const confinedTypes = crossContext?.confineChatTypes;
   if (!confinedTypes?.length) {
+    return undefined;
+  }
+  // Reactions and unsends reach other chats too; the `allow*` settings do not cover them.
+  if (
+    !MESSAGE_CHANGE_ACTIONS.has(action) &&
+    !resolveChannelMessageActionFacts(action)?.crossContext
+  ) {
     return undefined;
   }
   const sourceType = toolContext?.currentChatType;
@@ -125,9 +134,28 @@ function keepsThreadsApart(channel: ChannelId): boolean {
   return !threading?.resolveCurrentChannelId && threading?.threadAddressing !== "message";
 }
 
+/**
+ * A channel that places replies itself but reports no inherited thread. Feishu then posts in the
+ * group when the message a reply names was withdrawn.
+ */
+function replyCanLeaveThread(
+  channel: ChannelId,
+  toolContext: ChannelThreadingToolContext | undefined,
+): boolean {
+  const threading = getChannelPlugin(channel)?.threading;
+  return (
+    keepsThreadsApart(channel) &&
+    Boolean(threading?.resolveReplyTransport) &&
+    !threading?.resolveAutoThreadId &&
+    resolveSource(channel, toolContext).thread !== undefined
+  );
+}
+
 /** Runs before targets are resolved, so policy, delivery and the provider act on the same ids. */
-export function settleConfinedIds(params: ConfinedAction): Record<string, unknown> {
-  const { action, channel } = params;
+export function settleConfinedIds(
+  params: Pick<ConfinedAction, "action" | "args">,
+): Record<string, unknown> {
+  const { action } = params;
   const args = { ...params.args };
   for (const key of ["target", "to", "channelId", "channel_id", "threadId", "thread_id"]) {
     const value = args[key];
@@ -148,21 +176,6 @@ export function settleConfinedIds(params: ConfinedAction): Record<string, unknow
     }
     args.threadId = alias;
     delete args.thread_id;
-  }
-  // Feishu ignores a thread id beside a reply, so drop it instead of refusing a known reply.
-  const source = resolveSource(channel, params.toolContext);
-  const known = new Set([source.message, source.thread]);
-  const anchors = readReplyAnchors(action, args);
-  const threadId = normalizeOptionalString(args.threadId);
-  if (
-    threadId &&
-    !known.has(threadId) &&
-    anchors.length > 0 &&
-    anchors.every((anchor) => known.has(anchor)) &&
-    resolveChannelMessageActionFacts(action)?.crossContext === "marker" &&
-    keepsThreadsApart(channel)
-  ) {
-    delete args.threadId;
   }
   return args;
 }
@@ -295,12 +308,21 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
   }
 
   if (!messageAddressed) {
-    const anchor = findOutside(readReplyAnchors(action, args));
+    const anchors = readReplyAnchors(action, args);
+    const anchor = findOutside(anchors);
     if (anchor) {
       return `reply to message="${anchor}"`;
     }
     if (!threadsApart) {
       return undefined;
+    }
+    if (anchors.length > 0) {
+      if (action !== "thread-reply" && replyCanLeaveThread(channel, toolContext)) {
+        return `needs threadId="${source.thread}" and no reply id`;
+      }
+    } else if (source.thread && !threadId && !threading?.resolveAutoThreadId) {
+      // Nothing says which thread this send inherits, and Feishu can post it in the group.
+      return `needs threadId="${source.thread}"`;
     }
     if (threadId) {
       return threadId === (source.thread ?? source.message) ? undefined : `thread="${threadId}"`;
@@ -310,7 +332,7 @@ function describeOutsidePlacement(params: ConfinedAction, to: string): string | 
     }
     const optsOut = args.topLevel === true || args.threadId === null;
     // A channel that names the thread a send inherits reports none only for a top-level post (a
-    // Teams route with the top-level reply style). Others thread the send themselves (Feishu).
+    // Teams route with the top-level reply style).
     const inherited = resolveDelivery(params, to).threadId;
     if (optsOut || (!inherited && threading?.resolveAutoThreadId)) {
       return "at the top level";
@@ -358,13 +380,6 @@ function resolveThreadedContext(
 
 export function enforceConversationConfinement(params: ConfinedAction & { reason: string }): void {
   const { action, args, channel, reason, toolContext } = params;
-  // Reactions and unsends reach other chats too; the `allow*` settings do not cover them.
-  if (
-    !MESSAGE_CHANGE_ACTIONS.has(action) &&
-    !resolveChannelMessageActionFacts(action)?.crossContext
-  ) {
-    return;
-  }
   const currentProvider = toolContext?.currentChannelProvider;
   if (currentProvider && currentProvider !== channel) {
     throw new MessageActionDeniedError(
@@ -416,4 +431,23 @@ export function enforceConversationConfinement(params: ConfinedAction & { reason
     "message_cross_context_denied",
     "message-cross-context:target",
   );
+}
+
+/**
+ * Judges the reply ids a send's text names, once they are parsed. Returns the context to thread the
+ * send with, which adds no implicit reply where a reply id can take the send out of its thread.
+ */
+export function settleConfinedReply(
+  params: ConfinedAction & { reason: string; text: string },
+): InternalChannelThreadingToolContext | undefined {
+  const { args, channel, text, toolContext } = params;
+  enforceConversationConfinement(params);
+  // Core delivery reads the text again, and cleanup can leave a new tag in it.
+  const replyTo = parseInlineDirectives(text).replyToId;
+  if (replyTo) {
+    enforceConversationConfinement({ ...params, args: { ...args, replyTo } });
+  }
+  return replyCanLeaveThread(channel, toolContext)
+    ? { ...toolContext, replyToMode: "off" }
+    : toolContext;
 }
