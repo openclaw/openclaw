@@ -76,6 +76,20 @@ which otherwise comes from the file name.
 If a file is rejected as not valid UTF-8, save it as UTF-8 and retry. Ingest waits up
 to five minutes when the vault is busy.
 
+`--batch <file>` ingests several files and compiles the vault once, after the last
+one. Each line of `<file>` is a path, optionally followed by a tab and a title; blank
+lines and lines starting with `#` are skipped. Relative paths resolve against the
+current directory. `--batch` cannot be combined with `<path>` or `--title`.
+
+```bash
+openclaw wiki ingest --batch ./chapters.tsv
+```
+
+The batch stops at the first file that fails. The files before it are still saved and
+compiled, and the command exits with a non-zero status; with `--json` it lists them
+under `results`. A long batch releases the vault every 30 seconds so that other
+writers can take a turn.
+
 ### `wiki okf import <path>`
 
 Import an unpacked Open Knowledge Format (OKF) bundle as pages under `concepts/`,
