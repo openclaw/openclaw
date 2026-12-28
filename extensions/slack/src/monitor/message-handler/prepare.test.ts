@@ -1661,7 +1661,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       setRuntimeConfigSnapshot(ctx.cfg);
       const history: Array<{ text: string; ts: string; bot_id?: string; user?: string }> = [root];
       replies.mockImplementation(async (params: { limit?: number }) =>
-        slackReply(params.limit === 1 ? [root] : [...history]),
+        slackReply(history.slice(0, params.limit === 1 ? 1 : history.length)),
       );
       for (const [index, text] of ["Change that to Sunday", "Keep the same time"].entries()) {
         const ts = ((now + index * 1_000) / 1_000).toFixed(6);
