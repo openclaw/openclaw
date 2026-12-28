@@ -775,6 +775,11 @@
             }
           ]
         },
+        "FunctionCallOutputKind": {
+          "description": "How the sender classifies a tool output for display. This grants no authority.",
+          "enum": ["toolResult", "delegation", "automation"],
+          "type": "string"
+        },
         "GitInfo": {
           "properties": {
             "branch": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
@@ -901,6 +906,24 @@
             "path": { "type": "string" }
           },
           "required": ["lineEnd", "lineStart", "note", "path"],
+          "type": "object"
+        },
+        "MessageFileEnvironment": {
+          "description": "Environment selected for resolving file links when an assistant message was written. These paths describe the originating computer and confer no access to its files.",
+          "properties": {
+            "cwd": {
+              "anyOf": [{ "$ref": "#/definitions/LegacyAppPathString" }, { "type": "null" }],
+              "default": null,
+              "description": "Working directory of the originating step, used to resolve relative links. Earlier messages may contain only workspace roots."
+            },
+            "environmentId": { "type": "string" },
+            "workspaceRoots": {
+              "description": "Absolute workspace roots in the originating computer's native path format.",
+              "items": { "$ref": "#/definitions/LegacyAppPathString" },
+              "type": "array"
+            }
+          },
+          "required": ["environmentId", "workspaceRoots"],
           "type": "object"
         },
         "MessagePhase": {
@@ -1476,11 +1499,11 @@
             "daybreakProgramPropagationEnrolled": {
               "anyOf": [
                 {
-                  "description": "Whether the live thread joined the Daybreak propagation experiment at startup. Null when only stored metadata is available. Older servers can omit this field.",
+                  "description": "For older clients, whether Daybreak propagation was enabled at session startup. Null when only stored metadata is available. Older servers can omit this field.",
                   "type": "boolean"
                 },
                 {
-                  "description": "Whether the live thread joined the Daybreak propagation experiment at startup. Null when only stored metadata is available. Older servers can omit this field.",
+                  "description": "For older clients, whether Daybreak propagation was enabled at session startup. Null when only stored metadata is available. Older servers can omit this field.",
                   "type": "null"
                 }
               ]
@@ -1746,6 +1769,11 @@
                   "anyOf": [{ "$ref": "#/definitions/AgentMessageDelivery" }, { "type": "null" }],
                   "default": null
                 },
+                "fileEnvironment": {
+                  "anyOf": [{ "$ref": "#/definitions/MessageFileEnvironment" }, { "type": "null" }],
+                  "default": null,
+                  "description": "File location captured with this message. Older history may lack this information."
+                },
                 "id": { "type": "string" },
                 "memoryCitation": {
                   "anyOf": [{ "$ref": "#/definitions/MemoryCitation" }, { "type": "null" }],
@@ -1787,6 +1815,14 @@
             {
               "properties": {
                 "id": { "type": "string" },
+                "isSteer": {
+                  "description": "A delivery to an active turn can be a prompt, but cannot open its summary.",
+                  "type": "boolean"
+                },
+                "kind": {
+                  "anyOf": [{ "$ref": "#/definitions/FunctionCallOutputKind" }, { "type": "null" }],
+                  "description": "Sender-provided classification. Absent or null for unclassified outputs."
+                },
                 "name": { "type": "string" },
                 "namespace": { "anyOf": [{ "type": "string" }, { "type": "null" }] },
                 "output": { "$ref": "#/definitions/FunctionCallOutputBody" },

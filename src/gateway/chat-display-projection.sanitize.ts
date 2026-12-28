@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_CHAT_HISTORY_TEXT_MAX_CHARS,
   hasTranscriptMediaFacts,
+  isAssistantInternalReasoningContentType,
   isAssistantTextContentType,
   isChatHistoryToolActivityBlock,
   isProjectedForwardedMessage,
@@ -327,6 +328,10 @@ function sanitizeNumericMetadata(
       projected[key] = value;
     }
   }
+  if (fields === COST_FIELDS && (record.status === "partial" || record.status === "unavailable")) {
+    // Clients must not show a known subtotal as the whole price.
+    projected.status = record.status;
+  }
   if (fields === USAGE_FIELDS) {
     const generationRate = asPositiveFiniteNumber(record.generationTokensPerSecond);
     if (generationRate !== undefined) {
@@ -614,9 +619,14 @@ export function sanitizeChatHistoryMessage(
         updated ??= content.slice();
         updated[index] = sanitized.block;
       }
-      const activity = isChatHistoryToolActivityBlock(content[index]);
-      activityTruncated ||= activity && sanitized.truncated;
-      truncated ||= !activity && sanitized.truncated;
+      if (sanitized.truncated) {
+        const activity =
+          isChatHistoryToolActivityBlock(content[index]) ||
+          (role === "assistant" &&
+            isAssistantInternalReasoningContentType(readRecord(content[index])?.type));
+        activityTruncated ||= activity;
+        truncated ||= !activity;
+      }
     }
     if (updated) {
       entry.content = commentary ? updated.filter((block) => block !== undefined) : updated;
@@ -696,6 +706,17 @@ export function shouldDropAssistantHistoryMessage(message: unknown): boolean {
     : isSilentAssistantTranscriptMessage(message);
 }
 
+export const UNDELIVERED_SEND_NOTICE_SOURCE = "restart-undelivered-send";
+
+function isUndeliveredSendNotice(message: unknown): boolean {
+  const entry = readObjectRecord(message);
+  return (
+    entry?.role === "custom" &&
+    entry.customType === "openclaw.system-note" &&
+    readObjectRecord(entry.details)?.source === UNDELIVERED_SEND_NOTICE_SOURCE
+  );
+}
+
 type ChatHistorySanitizeOptions = {
   includeCommentaryFallbacks?: boolean;
   includeCommentaryLineRanges?: boolean;
@@ -743,7 +764,7 @@ export function sanitizeChatHistoryMessages(
         next.push(projected.message);
       }
     }
-    if (shouldDropAssistantHistoryMessage(message)) {
+    if (shouldDropAssistantHistoryMessage(message) || isUndeliveredSendNotice(message)) {
       changed = true;
       continue;
     }

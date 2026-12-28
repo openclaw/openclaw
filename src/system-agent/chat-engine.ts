@@ -4,6 +4,7 @@ import type {
   WizardAnswer,
 } from "../../packages/gateway-protocol/src/index.js";
 import { runOutsidePreparedModelRuntimePluginGenerationScope } from "../agents/prepared-model-runtime-generation-scope.js";
+import { formatErrorMessage } from "../infra/errors.js";
 import type { RuntimeEnv } from "../runtime.js";
 import {
   cleanupSystemAgentSession,
@@ -13,12 +14,18 @@ import {
   type SystemAgentTurnRunner,
 } from "./agent-turn.js";
 import type { SystemAgentAssistantTurn } from "./assistant.js";
+import { reviewChannelBotSetting } from "./channel-bot-setting.js";
 import { SystemAgentChatHistory } from "./chat-history.js";
 import {
   ChatWizardHost,
   type ChatWizardResult,
   type SystemAgentChatReply,
 } from "./chat-wizard-host.js";
+import {
+  describeSystemAgentConfigApproval,
+  formatSystemAgentConfigApprovalRefusal,
+  isSystemAgentSensitiveConfigValue,
+} from "./config-redaction.js";
 import {
   applyTurnDirective,
   agentHandoffReturnHint,
@@ -81,6 +88,7 @@ export { SystemAgentWizardAnswerError } from "./chat-wizard-host.js";
 export type SystemAgentChatTurnOptions = {
   uiContext?: SystemAgentChatParams["context"];
   askWorker?: (message: string) => Promise<string>;
+  assertCurrent?: () => void;
 };
 
 export type SystemAgentChatEngineOptions = {
@@ -433,7 +441,10 @@ export class SystemAgentChatEngine {
         : await this.runOperation(configCommand, true);
     }
     const typed = parseSystemAgentOperation(text);
-    if (!options?.askWorker && isSystemAgentNavigationOperation(typed)) {
+    if (
+      !options?.askWorker &&
+      (typed.kind === "model-setup" || isSystemAgentNavigationOperation(typed))
+    ) {
       return await this.runOperation(typed);
     }
 
@@ -443,7 +454,7 @@ export class SystemAgentChatEngine {
         if (!this.pendingExactConfig) {
           await this.requireVerifiedInference();
         }
-        return await this.applyPendingProposal(this.pending);
+        return await this.applyPendingProposal(this.pending, options?.assertCurrent);
       }
     }
     if (intent === "decline") {
@@ -473,11 +484,18 @@ export class SystemAgentChatEngine {
     return hasProposal ? classifySystemAgentApprovalText(text) : "other";
   }
 
-  private async applyPendingProposal(pending: SystemAgentOperation): Promise<SystemAgentChatReply> {
+  private async applyPendingProposal(
+    pending: SystemAgentOperation,
+    assertCurrent?: PersistentApplyGuard,
+  ): Promise<SystemAgentChatReply> {
     const exactConfig = this.pendingExactConfig;
     this.clearPendingProposals();
     this.proposalResolution = "approved";
-    return await this.applyApprovedPersistentOperation(pending, undefined, exactConfig);
+    return await this.applyApprovedPersistentOperation(
+      pending,
+      pending.kind === "channel-bot-setting" ? assertCurrent : undefined,
+      exactConfig,
+    );
   }
 
   private async applyApprovedPersistentOperation(
@@ -539,7 +557,7 @@ export class SystemAgentChatEngine {
         session: this.inferenceRuntime.session,
       });
     const requesterAgentId = this.options.requesterAgentId?.trim();
-    const loopReply =
+    let loopReply =
       requesterAgentId &&
       requesterAgentId !== this.inferenceRuntime.session.verifiedInference.execution.agentId
         ? await runOutsidePreparedModelRuntimePluginGenerationScope(runTurn)
@@ -548,6 +566,17 @@ export class SystemAgentChatEngine {
       throw new SystemAgentInferenceUnavailableError("agent-turn");
     }
     this.proposalResolution = undefined;
+    await this.requireVerifiedInference();
+    if (approvalArmed && loopReply.directive?.kind !== "approved-operation") {
+      return {
+        text: this.getPendingOperatorProposal()
+          ? "The change you approved wasn't applied. Choose Yes to try again or No to cancel."
+          : "The change you approved wasn't applied. Ask for a new proposal.",
+        action: "none",
+        applied: false,
+      };
+    }
+    const proposed = this.inferenceRuntime.session.proposalRef.operation;
     if (loopReply.directive) {
       this.clearPendingProposals();
     } else if (this.inferenceRuntime.session.proposalRef.current !== undefined) {
@@ -555,7 +584,38 @@ export class SystemAgentChatEngine {
       this.pendingExactConfig = false;
       this.pendingDescription = undefined;
     }
-    await this.requireVerifiedInference();
+    if (
+      (proposed?.kind === "config-set" &&
+        isSystemAgentSensitiveConfigValue(proposed.path, proposed.value)) ||
+      (proposed?.kind === "config-set-ref" && proposed.secret === undefined)
+    ) {
+      const review = describeSystemAgentConfigApproval(proposed);
+      if (!review || "unavailable" in review) {
+        if (this.options.operatorApprovalOnly) {
+          return {
+            text: "The Gateway will check this proposed configuration change.",
+            action: "none",
+          };
+        }
+        this.clearPendingProposals();
+        this.proposalResolution = "declined";
+        const refusal = formatSystemAgentConfigApprovalRefusal(proposed, review?.retry);
+        if (!loopReply.directive) {
+          return { text: refusal, action: "none", applied: false };
+        }
+        loopReply = { ...loopReply, text: refusal };
+      } else if (!this.options.operatorApprovalOnly && !loopReply.directive) {
+        this.pendingDescription = review.description;
+      }
+    }
+    if (!loopReply.directive && proposed?.kind === "channel-bot-setting") {
+      this.clearPendingProposals();
+      try {
+        this.pending = await reviewChannelBotSetting(proposed, this.options.deps);
+      } catch (error) {
+        return { text: `No change was made. ${formatErrorMessage(error)}`, action: "none" };
+      }
+    }
     const reply = await applyTurnDirective({
       loopReply,
       runOperation: (operation) => this.runOperation(operation),
@@ -632,7 +692,9 @@ export class SystemAgentChatEngine {
       return await this.startWizard(this.wizard.startMemoryImport());
     }
     if (recordedOperation.kind === "model-setup") {
-      this.clearPendingProposals();
+      if (!recordedOperation.provider) {
+        this.clearPendingProposals();
+      }
       const capture = createCaptureRuntime();
       await executeSystemAgentOperation(recordedOperation, capture);
       return { text: capture.read(), action: "none" };

@@ -315,6 +315,7 @@ async function runSetupWizardOnce(
       formatQuickstartGatewaySummary(
         quickstartGateway,
         quickstartGateway.hasExisting && !hasExplicitQuickstartGatewayOverrides,
+        opts.gatewayBindDisplay,
       ),
       "QuickStart",
     );

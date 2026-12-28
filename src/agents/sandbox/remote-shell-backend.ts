@@ -14,7 +14,9 @@ import {
 } from "./remote-fs-bridge.js";
 import {
   ADMIT_REMOTE_WORKSPACE_ROOT,
+  PUBLISH_REMOTE_SKILLS,
   PUBLISH_REMOTE_WORKSPACE,
+  CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
 } from "./remote-shell-bootstrap-python.js";
 import {
@@ -28,6 +30,7 @@ import type { RemoteShellSandboxSession } from "./remote-shell-transport.js";
 type PendingExec = { session: RemoteShellSandboxSession; cleanup: () => Promise<void> };
 
 const remoteSkillsRefreshTails = new Map<string, Promise<void>>();
+const REMOTE_SKILLS_CLEANUP_TIMEOUT_MS = 5_000;
 
 type PreprovisionedRemoteWorkdir = { runtimeId: string; remoteWorkspaceDir: string };
 type ResolvedRemoteRuntimePaths = {
@@ -252,17 +255,7 @@ class RemoteShellSandboxBackendImpl {
       stagingRoot = undefined;
     } finally {
       if (stagingRoot) {
-        await session
-          .runCommand({
-            remoteCommand: buildRemoteCommand([
-              "python3",
-              "-c",
-              CLEANUP_REMOTE_WORKSPACE_STAGE,
-              stagingRoot,
-            ]),
-            allowFailure: true,
-          })
-          .catch(() => undefined);
+        await this.cleanupRemoteStage(session, CLEANUP_REMOTE_WORKSPACE_STAGE, [stagingRoot]);
       }
       await session.dispose();
     }
@@ -345,41 +338,69 @@ class RemoteShellSandboxBackendImpl {
       ]),
       signal,
       task: async () => {
-        await this.clearRemoteDirectory(session, remoteSkillsWorkspaceDir, signal);
         const hasSkills = await isExistingDirectory(skillsWorkspaceDir);
         signal?.throwIfAborted();
-        if (!hasSkills) {
-          return;
-        }
         this.params.createParams.assertRuntimeCurrent?.();
-        await session.uploadDirectory({
-          localDir: skillsWorkspaceDir,
-          remoteDir: remoteSkillsWorkspaceDir,
-          remoteRootDir: runtimeRootDir,
+        const stageName = `upload-${randomUUID()}`;
+        const stagingDir = path.posix.join(remoteSkillsWorkspaceDir, ".staging", stageName);
+        const scriptArgs = [runtimeRootDir, remoteSkillsWorkspaceDir, stageName];
+        if (hasSkills) {
+          try {
+            await session.uploadDirectory({
+              localDir: skillsWorkspaceDir,
+              remoteDir: stagingDir,
+              remoteRootDir: runtimeRootDir,
+              signal,
+            });
+          } catch (error) {
+            await this.cleanupRemoteStage(
+              session,
+              CLEANUP_REMOTE_SKILLS_STAGE,
+              scriptArgs,
+              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
+            );
+            throw error;
+          }
+        }
+        signal?.throwIfAborted();
+        this.params.createParams.assertRuntimeCurrent?.();
+        await session.runCommand({
+          remoteCommand: buildRemoteCommand([
+            "/bin/sh",
+            "-c",
+            [
+              ...(hasSkills
+                ? ['[ -d "$1" ] || { echo "uploaded skills are missing: $1" >&2; exit 1; }']
+                : []),
+              ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT,
+              'script="$3"; shift 3',
+              'exec python3 -c "$script" "$@"',
+            ].join("\n"),
+            "openclaw-sandbox-skills-publish",
+            stagingDir,
+            runtimeRootDir,
+            PUBLISH_REMOTE_SKILLS,
+            ...scriptArgs,
+          ]),
           signal,
         });
       },
     });
   }
 
-  private async clearRemoteDirectory(
+  private async cleanupRemoteStage(
     session: RemoteShellSandboxSession,
-    remoteDir: string,
+    script: string,
+    args: string[],
     signal?: AbortSignal,
   ): Promise<void> {
-    signal?.throwIfAborted();
-    this.params.createParams.assertRuntimeCurrent?.();
-    await session.runCommand({
-      remoteCommand: buildRemoteCommand([
-        "/bin/sh",
-        "-c",
-        `${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
-        "openclaw-sandbox-clear",
-        remoteDir,
-        this.params.runtimePaths.runtimeRootDir,
-      ]),
-      signal,
-    });
+    await session
+      .runCommand({
+        remoteCommand: buildRemoteCommand(["python3", "-c", script, ...args]),
+        allowFailure: true,
+        signal,
+      })
+      .catch(() => undefined);
   }
 
   async runRemoteShellScript(

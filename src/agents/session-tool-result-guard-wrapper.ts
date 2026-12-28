@@ -37,6 +37,7 @@ import type {
   CompactionAppendPersistenceAsync,
 } from "./sessions/session-compaction-persistence.js";
 import { setSessionToolResultPreparer } from "./sessions/session-tool-result-preparation.js";
+import { presentToolErrorResult } from "./tool-error-text.js";
 import { sanitizeTranscriptMessage } from "./transcript-sanitize.js";
 
 type GuardedSessionManager = SessionManager &
@@ -220,6 +221,7 @@ function createTranscriptRunContext(
     const projectedMessage = projectAgentHarnessTranscriptMessageForDisplay({
       runId,
       hidden,
+      privateCompletion,
       inputProvenance,
       message,
     });
@@ -293,8 +295,12 @@ function createTranscriptRunContext(
       runtimeUserMessageByPersistedMessage.delete(message);
       publishPersistedUserEnvelope(runtimeMessage, persistence.persistedMessage);
       const recorder = takeRuntimeUserTurnTranscriptRecorder(message);
+      const target = persistence.anchor
+        ? undefined
+        : (persistence.sessionTarget ?? sessionManager.getSessionTarget());
       recorder?.markRuntimePersisted(persistence.persistedMessage, persistence.anchor, {
         appended: persistence.appended,
+        ...(target ? { committed: { entryId: persistence.entryId, target } } : {}),
       });
       advanceMessageActionPrompt({
         runId,
@@ -392,7 +398,12 @@ export function guardSessionManager(
     captureMessageContext: () => context,
   });
   setSessionToolResultPreparer(guardedSessionManager, {
-    bound: (result, spill) => boundToolResult(result, contextWindowTokens, spill),
+    bound: async (result, spill) =>
+      presentToolErrorResult(
+        result,
+        { toolName: result.toolName ?? "tool", toolCallId: result.toolCallId },
+        await boundToolResult(result, contextWindowTokens, spill),
+      ),
   });
   guardedSessionManager.hasPendingToolResults = guard.hasPendingToolResults;
   guardedSessionManager.flushPendingToolResults = guard.flushPendingToolResults;

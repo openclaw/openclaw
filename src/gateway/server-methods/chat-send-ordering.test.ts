@@ -29,7 +29,7 @@ vi.mock("../../auto-reply/reply/agent-runner-execution.js", async (importOrigina
 }));
 
 installGatewayTestHooks();
-const createFixture = useBrowserFollowupFixture();
+const createFixture = useBrowserFollowupFixture({ gatewayScope: true });
 
 it("settles internal run registration before ACK and dispatch", async ({ signal }) => {
   const fixture = await createFixture({ active: false });

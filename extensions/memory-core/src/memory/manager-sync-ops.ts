@@ -24,6 +24,7 @@ import { MemoryManagerReindexOps } from "./manager-reindex-ops.js";
 import {
   canRepairIndexConfiguration,
   canUpgradeMemoryIndexProviderKey,
+  isScopeOnlyMismatch,
   resolveConfiguredSourcesForMeta,
   resolveMemoryIndexIdentityState,
 } from "./manager-reindex-state.js";
@@ -180,6 +181,8 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
     const progress = params?.progress ? this.createSyncProgress(params.progress) : undefined;
     let hasTargetArchiveFiles = hasTargetSessionRequest;
     let recoveringSessionFullRetry = false;
+    const sessionsPaused =
+      !this.sources.has("sessions") && this.settings.sources.includes("sessions");
     let syncingSources = false;
     const cacheWrittenSince = this.cacheRetireSince ?? Date.now();
     let memoryPublished = false;
@@ -199,6 +202,16 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         });
         for (const row of excluded) {
           await this.deleteIndexedFile(row.path, "sessions", row.hash);
+        }
+      } else if (!this.sources.has("sessions") && params?.reason === "reconcile") {
+        const rows = await this.database.readSourceState({ source: "sessions" });
+        if (rows.length > 0) {
+          const entries = await this.listSessionCorpusEntries();
+          const retained = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+          if (this.database.facts.hasVectorTable) {
+            await this.ensureVectorReady();
+          }
+          await this.deleteStaleSourceFiles("sessions", rows, retained);
         }
       }
       this.assertFtsOnlySyncAllowed();
@@ -248,7 +261,7 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
             : undefined
           : this.providerRuntime?.indexRebuildFrom,
         documentPrefix: this.settings.inputFormat?.document,
-        configuredSources: resolveConfiguredSourcesForMeta(this.sources),
+        configuredSources: resolveConfiguredSourcesForMeta(this.settings.sources),
         configuredScopeHash: this.resolveConfiguredMemoryScopeHash(),
         chunkTokens: this.settings.chunking.tokens,
         chunkOverlap: this.settings.chunking.overlap,
@@ -364,7 +377,10 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         if (params?.reason !== "cli") {
           this.recordAutomaticRebuild();
         }
-        await this.runInPlaceReindex(progress);
+        const preserveSessions =
+          sessionsPaused &&
+          (indexIdentity.status === "valid" || isScopeOnlyMismatch(indexIdentity));
+        await this.runInPlaceReindex(progress, preserveSessions);
         return;
       }
 
@@ -407,6 +423,13 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
       const shouldFallback = isMemoryEmbeddingOperationError(err);
       if (shouldFallback) {
         this.endSyncProviderGeneration();
+        if (
+          sessionsPaused &&
+          this.settings.fallback !== "none" &&
+          (await this.database.readSourceState({ source: "sessions" })).length > 0
+        ) {
+          throw err;
+        }
       }
       const activated = shouldFallback && (await this.activateFallbackProvider(reason));
       if (activated) {

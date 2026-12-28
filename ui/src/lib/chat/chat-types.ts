@@ -12,7 +12,10 @@ import type { extractCanvasFromText } from "../../../../src/chat/canvas-render.j
 import type { ExternalReplyReference } from "../../../../src/chat/external-reply.js";
 import type { MessageClientSource } from "../../../../src/chat/message-client-source.js";
 import type { ClawHubRecommendation } from "../../../../src/shared/clawhub-recommendations.js";
-import type { RunFailureNotice } from "../../../../src/shared/run-failure-notice.js";
+import type {
+  RunFailureCause,
+  RunFailureNotice,
+} from "../../../../src/shared/run-failure-notice.js";
 import type { SkillWorkshopChangeNotice } from "../../../../src/shared/skill-workshop-change-notice.js";
 import type { WidgetInputPreview } from "../../../../src/shared/widget-input-preview.js";
 import type { CyberAccessProgram } from "../../api/types.ts";
@@ -21,6 +24,19 @@ import type { IconName } from "../../components/icon-data.ts";
 import type { SenderIdentity } from "./sender-label.ts";
 
 export type { HumanMention };
+
+export type ChatRunError = {
+  kind?:
+    | "auth_refresh"
+    | "state_contention"
+    | "stop"
+    | "chatgpt_business_usage_limit"
+    | "chatgpt_consumer_usage_limit";
+  summary: string;
+  provider?: string;
+  failureCause?: RunFailureCause;
+  runId?: string;
+};
 
 export type BrowserAnnotationAttachment = {
   modelContext: string;
@@ -55,6 +71,7 @@ export type ChatAttachment = {
   recordingRevision?: string;
   fileName?: string;
   sizeBytes?: number;
+  imageSize?: { width: number; height: number };
   browserAnnotation?: BrowserAnnotationAttachment;
   selectionAnnotation?: ChatSelectionAnnotation;
   workContext?: ChatWorkContext;
@@ -62,7 +79,7 @@ export type ChatAttachment = {
 
 export type DurableComposerDraftAttachment = Omit<
   ChatAttachment,
-  "id" | "dataUrl" | "previewUrl"
+  "id" | "dataUrl" | "previewUrl" | "imageSize"
 > & {
   blob: Blob;
 };
@@ -280,10 +297,11 @@ export type ChatItem =
       failure?: true;
       files?: string;
       runError?: RunFailureNotice;
+      fallbackRunError?: ChatRunError;
       repeatCount?: number;
       permissionMissing?: NodePermissionRequest;
       helperSessionKey?: string;
-      retiredPendingInput?: { id: string; preview: string };
+      retiredPendingInput?: { id: string; preview?: string };
     }
   | {
       kind: "divider";

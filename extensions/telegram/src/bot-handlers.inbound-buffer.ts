@@ -105,6 +105,7 @@ export function createTelegramInboundBuffers({
       ? Math.max(10, Math.floor(opts.testTimings.textFragmentGapMs))
       : 1500;
   const isNearLimit = (entry: TelegramDebounceEntry) => (entry.msg.text?.length ?? 0) >= 4000;
+  const textStartedAt = new WeakMap<TelegramDebounceEntry, number>();
   const resolveTelegramDebounceEntryMs = (
     entry: TelegramDebounceEntry,
     pending?: readonly TelegramDebounceEntry[],
@@ -113,12 +114,24 @@ export function createTelegramInboundBuffers({
       return FORWARD_BURST_QUIET_MS;
     }
     const debounceMs = resolveDebounceMs();
-    return isNearLimit(entry) || (debounceMs === 0 && pending?.some(isNearLimit))
-      ? Math.max(debounceMs, fragmentGapMs)
-      : debounceMs;
+    const quietMs =
+      isNearLimit(entry) || (debounceMs === 0 && pending?.some(isNearLimit))
+        ? Math.max(debounceMs, fragmentGapMs)
+        : debounceMs;
+    const first = pending?.[0];
+    if (!first) {
+      textStartedAt.set(entry, performance.now());
+      return quietMs;
+    }
+    const startedAt = textStartedAt.get(first);
+    if (quietMs <= 0 || startedAt === undefined) {
+      return quietMs;
+    }
+    const textDeadlineAt = startedAt + Math.max(fragmentGapMs * 5, debounceMs);
+    return Math.max(1, Math.min(quietMs, textDeadlineAt - performance.now()));
   };
   const sentWithinTextWindow = (text: Message, forwardDate: number) =>
-    (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
+    forwardDate >= text.date && (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
@@ -141,7 +154,7 @@ export function createTelegramInboundBuffers({
     entries: readonly TelegramDebounceEntry[],
     participants: readonly TelegramSpooledReplayDeferredParticipant[],
   ): Promise<TelegramDebounceEntry[]> => {
-    const mediaRuntime = resolveMediaRuntime(
+    using mediaRuntime = resolveMediaRuntime(
       ...participants.map((participant) => participant.abortSignal),
     );
     const hydrated: TelegramDebounceEntry[] = [];
@@ -154,11 +167,12 @@ export function createTelegramInboundBuffers({
     }
     return hydrated;
   };
+  const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
   const joinedKeys = new Set<string>();
+  const admittingJoined = new Map<string, Promise<void>>();
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    // A long debounce must still end before the deadline, or a queued forward is never checked.
     maxWaitMs: (entry) =>
       entry.debounceLane === "forward"
         ? FORWARD_BURST_MAX_WAIT_MS
@@ -225,8 +239,8 @@ export function createTelegramInboundBuffers({
       );
     },
     onFlush: (bufferedEntries, createFlush) => {
-      joinedKeys.delete(bufferedEntries[0]?.debounceKey ?? "");
-      return createFlush({
+      const key = bufferedEntries[0]?.debounceKey ?? "";
+      const flush = createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
           try {
@@ -334,6 +348,17 @@ export function createTelegramInboundBuffers({
           }
         },
       });
+      if (joinedKeys.delete(key)) {
+        const admitted: Promise<void> = flush.admission
+          .catch(() => undefined)
+          .then(() => {
+            if (admittingJoined.get(key) === admitted) {
+              admittingJoined.delete(key);
+            }
+          });
+        admittingJoined.set(key, admitted);
+      }
+      return flush;
     },
     onError: (error, items) => {
       releaseDispatchDedupeClaims(
@@ -370,33 +395,57 @@ export function createTelegramInboundBuffers({
     },
   });
 
-  const cancelPending = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+  const cancelPending = ({
+    chatId,
+    threadSpec,
+    senderId,
+    stopUpdateId,
+  }: TelegramPendingInboundTarget) => {
     if (!senderId) {
       return 0;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     cancelledCount = 0;
-    inboundDebouncer.cancelKey(
+    let lastCancelled: TelegramDebounceEntry | undefined;
+    inboundDebouncer.cancelKeyWhere(
       buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId }),
+      (entry) => {
+        const continuesCancelled =
+          lastCancelled !== undefined &&
+          isNearLimit(lastCancelled) &&
+          lastCancelled.debounceLane === "default" &&
+          entry.debounceLane === "default" &&
+          entry.msg.message_id === lastCancelled.msg.message_id + 1 &&
+          entry.msg.date - lastCancelled.msg.date <= 1;
+        if (updateIdOf(entry) > (stopUpdateId ?? Infinity) && !continuesCancelled) {
+          return false;
+        }
+        lastCancelled = entry;
+        return true;
+      },
     );
     return cancelledCount;
   };
 
-  // An album has its own buffer; without this it can overtake text that waits with a forward.
-  const flushJoinedTextAhead = ({ chatId, threadSpec, senderId }: TelegramPendingInboundTarget) => {
+  const waitForJoinedTextAhead = ({
+    chatId,
+    threadSpec,
+    senderId,
+  }: Omit<TelegramPendingInboundTarget, "stopUpdateId">): Promise<void> | undefined => {
     if (!senderId) {
-      return;
+      return undefined;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
     if (joinedKeys.has(key)) {
-      void inboundDebouncer.flushKey(key);
+      return inboundDebouncer.flushKey(key).then(() => admittingJoined.get(key));
     }
+    return admittingJoined.get(key);
   };
 
   return {
     cancelPending,
-    flushJoinedTextAhead,
+    waitForJoinedTextAhead,
     inboundDebouncer,
     resolveTelegramDebounceLane,
   };

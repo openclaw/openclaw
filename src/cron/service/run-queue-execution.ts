@@ -4,7 +4,11 @@ import { waitForSessionRunIdle } from "../../sessions/session-controller.wait.js
 import type { createDeferredCore } from "../../shared/deferred.js";
 import type { OpenClawStateWorkerContext } from "../../state/openclaw-state-worker-context.types.js";
 import { runOpenClawStateWorkerOperation } from "../../state/openclaw-state-worker-store.js";
-import { clearCronJobActive, isCronActiveJobMarkerCurrent } from "../active-jobs.js";
+import {
+  clearCronJobActive,
+  isCronActiveJobMarkerCurrent,
+  noteActiveCronJobOperator,
+} from "../active-jobs.js";
 import { describeUnavailableCronAgent } from "../agent-availability.js";
 import { cronEventPayload } from "../event-source.js";
 import { CRON_QUEUED_JOB_REMOVED } from "../execution-error-constants.js";
@@ -41,6 +45,7 @@ import { noticeExposureThroughMs, preparesCronSessionEvents } from "./timer-sess
 export type CronLaunchContext = {
   job: CronQueuedRun["job"];
   receipt: CronQueuedRun["runReceipt"];
+  releasedRetryAtMs?: number;
   context: OpenClawStateWorkerContext;
   options: RunOptions;
   generation: number;
@@ -63,6 +68,7 @@ async function takeRunSlot(
     onGranted: (extra: boolean) => void;
   },
 ): Promise<ConditionFiredRunSlot> {
+  noteActiveCronJobOperator(run.job.id, undefined);
   const { context } = pending;
   const signal = wait.signal ?? new AbortController().signal;
   const ended = () =>
@@ -361,6 +367,7 @@ export async function launchCronRun(
       {
         ...result,
         manualRun: options.source === "manual" && !options.event,
+        ifEnabledRun: options.mode === "if-enabled",
         unreadNoticeThroughMs: activeJobMarker?.unreadNoticeThroughMs,
         exposedNoticeThroughMs: activeJobMarker?.exposedNoticeThroughMs,
         jobId: entry.job.id,
@@ -379,6 +386,7 @@ export async function launchCronRun(
                 onExitWatcherCompletion: options.onExit !== undefined,
                 scheduleOwnershipAtMs:
                   options.scheduleOwnershipAtMs ?? entry.runReceipt.startedAtMs,
+                releasedRetryAtMs: pending.releasedRetryAtMs,
                 runId: options.runId,
                 terminalTracker: options.runId ? options.terminalTracker : undefined,
               },

@@ -468,7 +468,7 @@ If no model is configured, automatic setup checks these sources in order:
 4. `OPENAI_API_KEY`, then `ANTHROPIC_API_KEY`.
 5. Eligible local models in Llama, Ollama, LM Studio, or llama.cpp.
 
-It tries at most four detected connections and saves the first model that
+It tries at most three detected connections and saves the first model that
 passes a live completion test. Apple Foundation Models is a utility option,
 never the primary model.
 

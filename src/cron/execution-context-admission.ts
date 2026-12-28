@@ -1,4 +1,3 @@
-import { access } from "node:fs/promises";
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { resolveSandboxConfigForAgent } from "../agents/sandbox/config.js";
 import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-policy.js";
@@ -20,6 +19,7 @@ import { admitScheduledRequesterGrant } from "../gateway/operator-admission.js";
 import { chatRef } from "../sessions/chat-ref.js";
 import type { ToolGrant } from "../shared/tool-grant.js";
 import { hasExternalDeliveryTarget } from "../utils/delivery-context.shared.js";
+import { noteActiveCronJobOperator } from "./active-jobs.js";
 import { resolveCronCreatorActor } from "./creator-actor.js";
 import { bindScheduledExecutionContext } from "./execution-context-registry.js";
 import {
@@ -73,17 +73,10 @@ async function readParent(cfg: OpenClawConfig, parent: { agentId: string; sessio
     readConsistency: "latest",
     projection: "list",
   });
-  const worktreePath = entry?.worktree ? entry.spawnedCwd : undefined;
-  const worktreeExists = worktreePath
-    ? await access(worktreePath).then(
-        () => true,
-        () => false,
-      )
-    : false;
   return {
     entry,
     ref: chatRef({ ...parent, storePath }),
-    row: parentRowFactsFromEntry(entry, worktreeExists),
+    row: parentRowFactsFromEntry(entry),
   };
 }
 
@@ -101,7 +94,6 @@ type ParentEntry = Pick<
 
 export function parentRowFactsFromEntry(
   entry: ParentEntry | undefined,
-  worktreeExists: boolean,
 ): NonNullable<ScheduledAdmissionFacts["parentRow"]> {
   if (!entry?.sessionId) {
     return { missing: true };
@@ -118,7 +110,7 @@ export function parentRowFactsFromEntry(
     archived: typeof entry.archivedAt === "number",
     ...(workspaceDir ? { workspaceDir } : {}),
     ...(entry.spawnedCwd ? { cwd: entry.spawnedCwd } : {}),
-    ...(worktreePath ? { worktree: { path: worktreePath, exists: worktreeExists } } : {}),
+    ...(worktreePath ? { worktree: { path: worktreePath } } : {}),
     sandboxRequired: entry.sandbox === "required",
   };
 }
@@ -206,10 +198,8 @@ export async function admitScheduledOccurrence(
       const parentSessionKey = principal.parent.sessionKey;
       if (typeof live === "string") {
         pause = { reason: live, parentSessionKey };
-      } else if (live.worktree && !live.worktree.exists) {
-        pause = { reason: "worktree-missing", parentSessionKey, worktreePath: live.worktree.path };
       }
-      if (typeof live !== "string" && !pause && ownRunSession && parent.entry) {
+      if (typeof live !== "string" && ownRunSession && parent.entry) {
         const entry = parent.entry;
         childParent = {
           ...(live.workspaceDir || live.cwd || live.worktree
@@ -246,24 +236,37 @@ export async function admitScheduledOccurrence(
   }
   const operatorSourceRequester =
     params.trigger === "cron" && !("error" in principal) && job.operatorSource !== undefined;
+  const admitRequester = async (run: Parameters<ScheduledOccurrence["admitRequester"]>[0]) => {
+    if (
+      operatorSourceRequester ||
+      run.operatorAuthority ||
+      (requester?.kind !== "channel" && requester?.kind !== "profile")
+    ) {
+      return undefined;
+    }
+    const admission = await admitScheduledRequesterGrant(
+      await captureRuntimeConfigAsyncReader()(),
+      run.agentId,
+      requester,
+    );
+    noteActiveCronJobOperator(
+      job.id,
+      admission?.principal.kind === "profile" ? admission.principal.profileId : undefined,
+    );
+    return admission;
+  };
   return {
     ...(pause ? { pause } : {}),
     ...(childParent ? { childParent } : {}),
+    async admitRequester(run) {
+      await admitRequester(run);
+    },
     async mint(run) {
       let result: ScheduledExecutionContextResult;
       let telegramPostingRestrictions: TelegramPostingRestriction[] | undefined;
       let requesterCeiling: ScheduledExecutionContext["requesterCeiling"];
       try {
-        const requesterAdmission =
-          !operatorSourceRequester &&
-          !run.operatorAuthority &&
-          (requester?.kind === "channel" || requester?.kind === "profile")
-            ? await admitScheduledRequesterGrant(
-                await captureRuntimeConfigAsyncReader()(),
-                run.agentId,
-                requester,
-              )
-            : undefined;
+        const requesterAdmission = await admitRequester(run);
         if (
           requesterAdmission?.ceiling &&
           (job.payload.kind === "script" || job.trigger !== undefined)

@@ -27,6 +27,9 @@ export type TestDispatchResult = {
     >;
     anyVisibleDelivered: boolean;
   };
+  deferredToActiveRun?: "steer" | "followup";
+  sendPolicyDenied?: boolean;
+  sourceReplyDeliveryMode?: "automatic" | "message_tool_only";
 };
 
 export function createBaseSignalEventHandlerDeps(

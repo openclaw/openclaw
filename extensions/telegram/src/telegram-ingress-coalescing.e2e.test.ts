@@ -1132,7 +1132,9 @@ describe("Telegram durable ingress coalescing", () => {
         first: textUpdate({ updateId: 1_561, messageId: 1, text: "Typed question" }),
         second: forwardedPhotoUpdate({ updateId: 1_562, messageId: 2 }),
       });
+      vi.advanceTimersByTime(8_000);
       flushHeldQuietWindow(quietTimers, 8_000);
+      expect(downstreamTurns).not.toHaveBeenCalled();
       monitor.start();
       await monitor.waitForIdle();
       const turn = await dispatched;
