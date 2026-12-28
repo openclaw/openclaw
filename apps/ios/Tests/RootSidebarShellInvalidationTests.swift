@@ -188,7 +188,10 @@ struct RootSidebarShellInvalidationTests {
         #expect(try (316 - RootSideRail.coveredCardOverlap...316).contains(#require(positions.leading.last)))
 
         presentation.isPresented = false
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(presentation.isSettledPresented)
         try await Task.sleep(for: .seconds(1))
+        #expect(!presentation.isSettledPresented)
 
         #expect(positions.leading.contains { $0 > 0 && $0 < 316 })
         #expect(try abs(#require(positions.leading.last)) < 0.1)
