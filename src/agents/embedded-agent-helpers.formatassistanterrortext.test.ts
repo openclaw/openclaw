@@ -736,6 +736,12 @@ describe("formatAssistantErrorText", () => {
       "format",
     ],
     [503, {}, { code: "unknown_parameter" }, "format"],
+    [
+      502,
+      {},
+      { details: { error: { message: 'Invalid value for mode: "unsupported"' } } },
+      "format",
+    ],
     [502, {}, { details: { code: "unknown_parameter" } }, "format"],
     [502, {}, { code: maskToken("unknown_parameter") }, "format"],
     [503, {}, { code: maskToken("OPENAI_ACCESS_PROGRAM_UNAVAILABLE") }, "format"],
@@ -771,6 +777,7 @@ describe("formatAssistantErrorText", () => {
     [true, 503, {}, { code: "unknown_parameter" }, "format"],
     [false, 503, {}, { message: "Invalid request format", param: "mode" }, "format"],
     [true, 503, {}, { message: "Invalid request format", param: "mode" }, "format"],
+    [true, 503, {}, { message: 'Invalid value for mode: "unsupported"' }, "format"],
     [true, 503, {}, {}, "server_error"],
     [false, 400, {}, {}, "format"],
     [true, 400, {}, {}, "format"],
@@ -779,13 +786,14 @@ describe("formatAssistantErrorText", () => {
     (clipped, status, wrapper, final, reason) => {
       const message = 'Invalid value for mode: "ordinary"';
       const type = "invalid_request_error";
+      const detail = "message" in final ? final : { type, message: "Request rejected", ...final };
       const error = {
         message,
         type,
         ...wrapper,
         attempts: [
           { status: 400, details: clipped ? "x".repeat(800) : "" },
-          { status, details: { error: { type, message: "Request rejected", ...final } } },
+          { status, details: { error: detail } },
         ],
       };
       const projected = projectProviderError({ status: 502, code: "502", message, error });

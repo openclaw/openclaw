@@ -260,11 +260,8 @@ function hasIndependentTransientMessage(
   );
 }
 
-function selectedProxyServerStatus(
-  input: FailoverSignal,
-  signal: FailoverSignal,
-): number | undefined {
-  const captured = readProviderFailure(input, input.message ?? "");
+function selectedProxyServerStatus(signal: FailoverSignal): number | undefined {
+  const captured = readProviderFailure(signal, signal.message ?? "");
   const selected = captured?.proxy
     ? { ...captured.rejection, proxy: captured.proxy }
     : [signal.message, ...(signal.details ?? [])]
@@ -273,16 +270,15 @@ function selectedProxyServerStatus(
   if (!selected?.proxy || selected.proxy.status < 500) {
     return undefined;
   }
-  if (
-    selected.message &&
-    failoverReasonFromClassification(
-      classifyFailoverClassificationFromMessage(
-        withoutRejectedInput(selected.message),
-        signal.provider,
-      ),
-    ) === "format"
-  ) {
-    return undefined;
+  if (selected.message) {
+    const text = withoutRejectedInput(selected.message);
+    const classification = classifyFailoverClassificationFromMessage(text, signal.provider);
+    const validation = classification
+      ? failoverReasonFromClassification(classification) === "format"
+      : text !== selected.message;
+    if (validation) {
+      return undefined;
+    }
   }
   const labels = [
     signal.code,
@@ -439,7 +435,7 @@ export function classifyFailoverSignalCore(
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
     inferredStatus < 600
-      ? selectedProxyServerStatus(input, signal)
+      ? selectedProxyServerStatus(input)
       : undefined;
   const statusClassification = classifyFailoverClassificationFromHttpStatus(
     proxyStatus ?? inferredStatus,
