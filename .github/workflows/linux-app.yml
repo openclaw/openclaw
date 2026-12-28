@@ -133,7 +133,8 @@ jobs:
             apps/linux/scripts/test-native-control-auth.mjs \
             apps/linux/scripts/test-runtime-boundary.mjs \
             apps/linux/scripts/test-stage-runtime.mjs \
-            apps/linux/scripts/test-stage-package.mjs
+            apps/linux/scripts/test-stage-package.mjs \
+            apps/linux/tests/test-stage-onboarding-runtime.mjs
 
       - name: Test packaged runtime ABI scanner
         run: |
@@ -168,7 +169,7 @@ jobs:
         run: |
           node ../scripts/stage-runtime.mjs --runtime-only
           # The native fixture supplies its CLI at the same build-time boundary.
-          python3 ../tests/stage_onboarding_runtime.py target/desktop-runtime
+          node ../tests/stage-onboarding-runtime.mjs target/desktop-runtime
           cargo +stable build --locked
 
       - name: Test native inline browser
