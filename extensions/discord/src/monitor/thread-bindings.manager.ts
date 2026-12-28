@@ -60,6 +60,7 @@ import {
   resolveThreadBindingMaxAgeMs,
   THREAD_BINDING_TOUCH_PERSIST_MIN_INTERVAL_MS,
   THREAD_BINDINGS_STATE,
+  type ThreadBindingOwner,
   shouldDefaultPersist,
 } from "./thread-bindings.state.js";
 import {
@@ -83,7 +84,7 @@ function touchBindingRecord(record: ThreadBindingRecord, at: number): ThreadBind
   return { ...record, lastActivityAt: Math.max(record.lastActivityAt || 0, at) };
 }
 
-export async function createThreadBindingManager(input: {
+type ThreadBindingManagerInput = {
   accountId?: string;
   token?: string;
   cfg: OpenClawConfig;
@@ -91,51 +92,48 @@ export async function createThreadBindingManager(input: {
   enableSweeper?: boolean;
   idleTimeoutMs?: number;
   maxAgeMs?: number;
-}): Promise<ThreadBindingManager> {
-  const params = { ...input };
-  await ensureBindingsLoadedAsync();
-  const manager = await runThreadBindingMutation(async () =>
-    createLoadedThreadBindingManager(params),
-  );
-  if (manager.isStopping()) {
-    await manager.stop();
-    return await createThreadBindingManager(params);
-  }
-  return leaseThreadBindingManager(manager);
-}
+};
 
-// Overlapping provider lifetimes (a restart after a timed-out channel stop) share one account
-// manager. Each caller gets its own handle; stopping a handle releases only that caller's lease,
-// so an obsolete lifetime cannot retire the adapter its replacement still uses. Everything but
-// stop() reads and writes through to the shared manager.
-function leaseThreadBindingManager(manager: ThreadBindingManager): ThreadBindingManager {
-  const leases = (THREAD_BINDINGS_STATE.managerLeases ??= new WeakMap());
-  leases.set(manager, (leases.get(manager) ?? 0) + 1);
-  let released: Promise<void> | undefined;
-  const stop = () => {
-    if (!released) {
-      const remaining = (leases.get(manager) ?? 1) - 1;
-      leases.set(manager, remaining);
-      released = remaining > 0 ? Promise.resolve() : manager.stop();
+type ProviderStartup = { abortSignal?: AbortSignal };
+
+export function createThreadBindingManager(
+  input: ThreadBindingManagerInput,
+  provider: ProviderStartup,
+): Promise<ThreadBindingManager | undefined>;
+export function createThreadBindingManager(
+  input: ThreadBindingManagerInput,
+): Promise<ThreadBindingManager>;
+export async function createThreadBindingManager(
+  input: ThreadBindingManagerInput,
+  provider?: ProviderStartup,
+): Promise<ThreadBindingManager | undefined> {
+  const params = { ...input };
+  const accountId = normalizeAccountId(params.accountId);
+  await ensureBindingsLoadedAsync();
+  for (;;) {
+    const result = await runThreadBindingMutation(async () => {
+      if (provider?.abortSignal?.aborted) {
+        return;
+      }
+      const current = MANAGERS_BY_ACCOUNT_ID.get(accountId);
+      if (current?.isStopping()) {
+        return { retiring: current };
+      }
+      rememberThreadBindingToken({ accountId, token: params.token });
+      const owner = current ?? createLoadedThreadBindingManager(params, accountId);
+      return { lease: owner.acquireLease(provider !== undefined) };
+    });
+    if (!result?.retiring) {
+      return result?.lease;
     }
-    return released;
-  };
-  return new Proxy(manager, {
-    get: (target, property, receiver) =>
-      property === "stop" ? stop : Reflect.get(target, property, receiver),
-  });
+    await result.retiring.stop();
+  }
 }
 
 function createLoadedThreadBindingManager(
-  params: Parameters<typeof createThreadBindingManager>[0],
-): ThreadBindingManager {
-  const accountId = normalizeAccountId(params.accountId);
-  const existing = MANAGERS_BY_ACCOUNT_ID.get(accountId);
-  rememberThreadBindingToken({ accountId, token: params.token });
-  if (existing) {
-    return existing;
-  }
-
+  params: ThreadBindingManagerInput,
+  accountId: string,
+): ThreadBindingOwner {
   THREAD_BINDINGS_STATE.ownerRuntime =
     getOptionalDiscordRuntime() ?? THREAD_BINDINGS_STATE.ownerRuntime;
   const persist = params.persist ?? shouldDefaultPersist();
@@ -308,9 +306,33 @@ function createLoadedThreadBindingManager(
     return existingLocal;
   };
 
-  const manager: ThreadBindingManager = {
+  let leases = 0;
+  const manager: ThreadBindingOwner = {
     accountId,
     isStopping: () => stopping,
+    acquireLease: (provider) => {
+      if (provider && leases > 0) {
+        unregisterSessionBindingAdapter({
+          channel: "discord",
+          accountId,
+          adapter: sessionBindingAdapter,
+        });
+        registerSessionBindingAdapterV2(sessionBindingAdapter);
+      }
+      leases++;
+      let released: Promise<void> | undefined;
+      const stop = () => {
+        if (!released) {
+          leases--;
+          released = leases > 0 ? Promise.resolve() : manager.stop();
+        }
+        return released;
+      };
+      return new Proxy(manager, {
+        get: (target, property, receiver) =>
+          property === "stop" ? stop : Reflect.get(target, property, receiver),
+      });
+    },
     notifyUnbound: (removed, notification) => {
       refreshUnboundThreadWebhookIdentity(removed);
       if (notification.sendFarewell !== false) {

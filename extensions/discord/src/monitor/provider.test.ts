@@ -192,6 +192,24 @@ describe("monitorDiscordProvider", () => {
     },
   );
 
+  it.each([false, true])(
+    "skips adapter registration when a probe outlives startup (bindings=%s)",
+    async (enabled) => {
+      const controller = new AbortController();
+      configureAccount({ threadBindings: { enabled } }, "unparseable.token");
+      probeDiscordApplicationIdMock.mockImplementationOnce(async () => {
+        controller.abort();
+        return { kind: "resolved", applicationId: "app-1" };
+      });
+
+      await runProvider({ abortSignal: controller.signal });
+
+      expect(probeDiscordApplicationIdMock).toHaveBeenCalledOnce();
+      expect(createdBindingManagers).toHaveLength(0);
+      expect(monitorLifecycleMock).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["binding restoration", false],
     ["binding restoration", true],
@@ -215,6 +233,9 @@ describe("monitorDiscordProvider", () => {
     const monitor = runProvider({ abortSignal: controller.signal });
     try {
       await gate.entered;
+      expect(createThreadBindingManagerMock).toHaveBeenCalledWith(expect.anything(), {
+        abortSignal: controller.signal,
+      });
       if (cancel) {
         controller.abort();
       }

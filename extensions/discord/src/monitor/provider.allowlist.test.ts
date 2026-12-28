@@ -124,6 +124,45 @@ it.each(["unresolved", "failed", "removed"])(
   },
 );
 
+it.each(["resolved", "unresolved", "failed"])(
+  "keeps the replacement provider's mappings when an aborted lookup finishes (%s)",
+  async (outcome) => {
+    const controller = new AbortController();
+    const lookup = Promise.withResolvers<channels.DiscordChannelResolution[]>();
+    vi.mocked(channels.resolveDiscordChannelAllowlist)
+      .mockReturnValueOnce(lookup.promise)
+      .mockResolvedValueOnce([resolvedChannel("ops/general")]);
+    const earlier = resolve({
+      abortSignal: controller.signal,
+      guildEntries: { previous: { channels: { general: {} } } },
+    });
+    const guilds = { ops: { channels: { general: { tools: allowRead } } } };
+    try {
+      expect(channels.resolveDiscordChannelAllowlist).toHaveBeenCalledOnce();
+      controller.abort();
+      await resolve({ guildEntries: guilds });
+    } finally {
+      if (outcome === "failed") {
+        lookup.reject(new Error("synthetic lookup failure"));
+      } else {
+        lookup.resolve(outcome === "resolved" ? [resolvedChannel("previous/general")] : []);
+      }
+      await earlier;
+    }
+
+    expect(findDiscordGuildPolicyKey("default", "145")).toBe("ops");
+    expect(getDiscordChannelPolicyBinding("default", "ops", "general")).toBe("246");
+    expect(
+      resolveDiscordGroupToolPolicy({
+        accountId: "default",
+        groupSpace: "145",
+        groupId: "246",
+        cfg: { channels: { discord: { guilds } } },
+      }),
+    ).toEqual(allowRead);
+  },
+);
+
 it.each(["general", "246", undefined])(
   "resolves channel %s and tool policy without enabling user name matching",
   async (channelKey) => {

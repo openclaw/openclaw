@@ -1,13 +1,16 @@
+import assert from "node:assert/strict";
 import {
   getSessionBindingService,
   testing as sessionBindingTesting,
 } from "openclaw/plugin-sdk/conversation-runtime";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { EMPTY_DISCORD_TEST_CONFIG } from "../test-support/config.js";
 import {
   createTestThreadBindingManager,
   installThreadBindingLifecycleTestHooks,
 } from "./thread-bindings.lifecycle.test-support.js";
-import { getThreadBindingManager } from "./thread-bindings.manager.js";
+import { createThreadBindingManager, getThreadBindingManager } from "./thread-bindings.manager.js";
+import { createNoopThreadBindingManager } from "./thread-bindings.session-adapter.js";
 import { resetThreadBindingsForTests } from "./thread-bindings.test-support.js";
 
 const service = getSessionBindingService();
@@ -35,8 +38,6 @@ async function expectLiveAdapter() {
   });
 }
 
-// Two provider lifetimes overlap when a channel stop times out and a restart begins before the
-// aborted attempt settles. Whichever lifetime cleans up first must not retire the other's adapter.
 it.each([
   ["an aborted start that acquires after the replacement", "late"],
   ["the previous lifetime finishing cleanup after the replacement started", "previous"],
@@ -55,6 +56,31 @@ it.each([
   expect(getThreadBindingManager("default")).toBeNull();
   expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
 });
+
+it.each([false, true])(
+  "restores bindings before either prior provider drains (disabled stops first=%s)",
+  async (disabledFirst) => {
+    const first = await createTestThreadBindingManager();
+    const disabled = createNoopThreadBindingManager(scope.accountId);
+    const auxiliary = await createTestThreadBindingManager();
+    expect(service.getCapabilities(scope).bindSupported).toBe(false);
+    await auxiliary.stop();
+
+    const replacement = await createThreadBindingManager(
+      { accountId: scope.accountId, cfg: EMPTY_DISCORD_TEST_CONFIG },
+      { abortSignal: new AbortController().signal },
+    );
+    assert(replacement);
+    await expectLiveAdapter();
+    const [older, other] = disabledFirst ? [disabled, first] : [first, disabled];
+    await older.stop();
+    expect(service.getCapabilities(scope).bindSupported).toBe(true);
+    await other.stop();
+    expect(service.getCapabilities(scope).bindSupported).toBe(true);
+    await replacement.stop();
+    expect(service.getCapabilities(scope).adapterAvailable).toBe(false);
+  },
+);
 
 it("starts a fresh manager once every overlapping lifetime has stopped", async () => {
   const first = await createTestThreadBindingManager();
