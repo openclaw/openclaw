@@ -1,10 +1,12 @@
 import { buildChannelInboundEventContext } from "openclaw/plugin-sdk/channel-inbound";
+import { createDeferred } from "openclaw/plugin-sdk/concurrency-runtime";
 import {
   clearPluginInteractiveHandlers,
   registerPluginInteractiveHandler,
 } from "openclaw/plugin-sdk/plugin-runtime";
 import { createOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { getOrCreateAccountThrottler, releaseAccountThrottler } from "./account-throttler.js";
 import { makeTelegramConfig } from "./bot.config.test-support.js";
 import { telegramBotInfoForTest } from "./bot.create-telegram-bot.test-support.js";
 import { createTelegramCallbackContext } from "./bot.test-helpers.js";
@@ -174,14 +176,22 @@ it.each([
     chatId: -1004205,
     message: { date: 0 },
   },
+  {
+    name: "keeps a refused tap for retry when an inaccessible private-topic card has no topic",
+    chatId: 4206,
+    message: { date: 0 },
+  },
 ])("$name", async ({ chatId, message, lookupFails, sendError, reason, sent }) => {
   getLoadConfigMock().mockReturnValue(
     makeTelegramConfig({
+      dmPolicy: "open",
+      allowFrom: ["*"],
       groupPolicy: "open",
       groups: { "*": { requireMention: false } },
       execApprovals: { enabled: true, approvers: ["9"] },
     }),
   );
+  const isPrivate = chatId > 0;
   if (lookupFails) {
     getChatSpy.mockRejectedValue(new Error("getChat failed"));
   } else {
@@ -202,11 +212,12 @@ it.each([
   const context = createTelegramCallbackContext({
     id: "restart-required",
     data: "tga1:e:o:req-1",
-    message: { chat: { id: chatId, type: "supergroup" }, ...message },
+    message: { chat: { id: chatId, type: isPrivate ? "private" : "supergroup" }, ...message },
   });
+  const me = { username: "openclaw_bot", has_topics_enabled: isPrivate };
   const update = { update_id: 405, callback_query: context.callbackQuery };
   const failure: unknown = await runWithTelegramSpooledReplayUpdate(update, () =>
-    getOnHandler("callback_query")({ ...context, update }),
+    getOnHandler("callback_query")({ ...context, me, update }),
   ).then(
     async ({ deferredWork }) => {
       const result = await deferredWork?.task;
@@ -215,7 +226,7 @@ it.each([
     (error: unknown) => error,
   );
 
-  expect(getChatSpy).toHaveBeenCalledWith(chatId);
+  expect(getChatSpy).toHaveBeenCalledTimes(isPrivate ? 0 : 1);
   expect(sendMessageSpy.mock.calls).toEqual(
     sent ? [[chatId, expect.stringContaining("tap the button again"), sent]] : [],
   );
@@ -225,4 +236,59 @@ it.each([
   if (reason !== "session-restart-required") {
     expect(failure).toBe(sendError ?? refusal);
   }
+});
+
+it("does not send a queued restart notice after its ingress owner stops", async ({
+  onTestFinished,
+}) => {
+  getLoadConfigMock().mockReturnValue(
+    makeTelegramConfig({
+      dmPolicy: "open",
+      allowFrom: ["*"],
+      execApprovals: { enabled: true, approvers: ["9"] },
+    }),
+  );
+  resolveExecApprovalSpy.mockRejectedValueOnce(
+    Object.assign(new Error("Session access facts are unavailable"), {
+      name: "SessionSharingAuthorityUnknownError",
+    }),
+  );
+  const token = "queued-restart-notice";
+  onTestFinished(async () => {
+    await releaseAccountThrottler(token);
+  });
+  const { transformer } = getOrCreateAccountThrottler(token);
+  const queue = createDeferred();
+  const network = vi.fn().mockResolvedValue({ ok: true, result: { message_id: 11 } });
+  sendMessageSpy.mockImplementationOnce(async () => {
+    await queue.promise;
+    return await transformer(network, "sendMessage", { chat_id: 1234, text: "notice" });
+  });
+  await createTelegramBotCore({
+    buildContext: buildChannelInboundEventContext,
+    token: "tok",
+    botInfo: telegramBotInfoForTest,
+  });
+  const context = createTelegramCallbackContext({ id: "stopped", data: "tga1:e:o:req-1" });
+  const update = { update_id: 406, callback_query: context.callbackQuery };
+  const owner = new AbortController();
+  const { deferredWork } = await runWithTelegramSpooledReplayUpdate(
+    update,
+    () => getOnHandler("callback_query")({ ...context, update }),
+    {
+      abortSignal: owner.signal,
+      onAdopted: vi.fn(),
+      onDeferred: vi.fn(),
+      onAdoptionFinalizing: vi.fn(),
+      onAbandoned: vi.fn(),
+    },
+  );
+  expect(sendMessageSpy).toHaveBeenCalledOnce();
+
+  const stopped = new Error("ingress stopped");
+  owner.abort(stopped);
+  queue.resolve();
+  await expect(sendMessageSpy.mock.results[0]?.value).rejects.toBe(stopped);
+  expect(network).not.toHaveBeenCalled();
+  expect(await deferredWork?.task).toEqual({ kind: "failed-retryable", error: stopped });
 });

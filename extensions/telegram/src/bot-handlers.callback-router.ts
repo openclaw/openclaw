@@ -22,6 +22,7 @@ import { danger, logVerbose } from "openclaw/plugin-sdk/runtime-env";
 import { resolveStorePath } from "openclaw/plugin-sdk/session-store-runtime";
 import { recordDeliveredCommandExchange } from "openclaw/plugin-sdk/session-transcript-runtime";
 import { prepareSkillCommandsForAgents } from "openclaw/plugin-sdk/skill-commands-runtime";
+import { runAuthorizedTelegramRequest } from "./account-throttler.js";
 import { withTelegramApiErrorLogging } from "./api-logging.js";
 import {
   hasTelegramApprovalCallbackPrefix,
@@ -253,7 +254,10 @@ export function createTelegramCallbackRouter({
         logVerbose("telegram: restart notice not sent (sender or forum topic unconfirmed)");
         return false;
       }
-      void sendRestartNotice()
+      void runAuthorizedTelegramRequest(
+        () => participant.abortSignal.throwIfAborted(),
+        sendRestartNotice,
+      )
         .then(
           () => new TelegramCallbackRestartRequiredError(cause),
           (sendError: unknown) => sendError,
@@ -411,12 +415,14 @@ export function createTelegramCallbackRouter({
       if (!senderIngress) {
         return;
       }
-      const forumFlag =
-        callbackMessage.chat.type === "supergroup" ? getCachedTelegramForumFlag(chatId) : false;
+      const hasTopics =
+        callbackMessage.chat.type === "supergroup"
+          ? getCachedTelegramForumFlag(chatId)
+          : callbackMessage.chat.type === "private" && resolveTelegramBotHasTopicsEnabled(ctx.me);
       const topicUnresolved =
         callbackMessage.message_thread_id === undefined
-          ? callbackMessage.date === 0 && forumFlag !== false
-          : forumFlag === undefined;
+          ? callbackMessage.date === 0 && hasTopics !== false
+          : hasTopics === undefined;
       if (!topicUnresolved) {
         sendRestartNotice = () => actions.replyToCallbackChat(RESTART_REQUIRED_TEXT);
       }
