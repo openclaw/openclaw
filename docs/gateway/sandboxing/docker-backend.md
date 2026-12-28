@@ -134,13 +134,24 @@ To move the NuGet caches out of the workspace, set `NUGET_HTTP_CACHE_PATH` and
 
 ### Docker daemon
 
-OpenClaw uses the Docker CLI's current context. To choose another daemon, set `DOCKER_HOST` or
+OpenClaw uses the Docker CLI's current context. Each Docker sandbox stays tied to its
+original local daemon. If you switched by mistake, restore the original connection.
+
+Before switching, run `openclaw sandbox list` and save any files you need that exist
+only in the containers. While the original daemon is reachable,
+[recreate each Docker sandbox](/cli/sandbox#openclaw-sandbox-recreate) on that daemon
+using its full key from the list. This removes the container so OpenClaw can rebuild
+it on the new daemon when you next use it.
+
+If you run the [Gateway in Docker](#gateway-in-docker), you can
+[recreate sandboxes while the Gateway runs](/cli/sandbox#recreate-while-the-gateway-runs).
+Then move the Gateway to the new daemon. Mount the new daemon's Docker socket and
+keep the existing bind mounts for the state directory and workspace.
+
+If the Gateway runs directly on the host, set `DOCKER_HOST` or
 `DOCKER_CONTEXT` (not both) in the [Gateway service environment](/help/environment) and
 restart the Gateway. For rootless Docker, use
 `DOCKER_HOST=unix:///run/user/<uid>/docker.sock`.
-
-OpenClaw does not reuse a sandbox from a different local daemon. Restore the original
-connection, or recreate the sandbox while its daemon is reachable.
 
 #### AppArmor blocks sandbox startup
 
@@ -157,10 +168,8 @@ on the Docker host. Look for `apparmor="DENIED"` and `info="no new privs"` in th
 entry. With Docker installed via Snap, AppArmor can block the switch from
 `snap.docker.dockerd` to `docker-default`.
 
-If you confirm this denial, keep sandboxing enabled and choose a daemon that passes the check.
-If `openclaw sandbox list` still shows the affected sandbox,
-[recreate it](/cli/sandbox#openclaw-sandbox-recreate) on the original daemon before
-[switching daemons](#docker-daemon). This removes files stored only in the container.
+If you confirm this denial, keep sandboxing enabled and
+[switch to a Docker daemon](#docker-daemon) that passes the check.
 
 ### Sandboxed browser
 
