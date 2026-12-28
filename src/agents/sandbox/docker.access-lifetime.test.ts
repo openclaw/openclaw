@@ -10,6 +10,7 @@ import {
 } from "./container-lifecycle.js";
 import { createDockerSandboxBackend } from "./docker-backend.js";
 import { DOCKER_SANDBOX_ENGINE, ensureSandboxContainer } from "./docker.js";
+import { getSandboxSurvivors } from "./process-survivors.js";
 import type { SandboxRegistryEntry } from "./registry.types.js";
 
 type Container = { id: string; name: string; hash: string; running: boolean; generation: number };
@@ -505,6 +506,24 @@ it("discards stopped custody when the generation was restarted outside its owner
   await ensure(next);
   await revoke(next, containerName);
   expectProtected(containerName, 1);
+});
+
+it("returns running then empty survivor probes without inspecting the container", async () => {
+  const owner = source();
+  const backend = await createDockerSandboxBackend(provision(owner), owner.authority);
+  const survivors = getSandboxSurvivors(backend.prepareProcessCleanup!({}))!;
+  const priorInspections = calls("inspect").length;
+  fixture.inspectState = async () => {
+    throw new Error("engine connection refused");
+  };
+  vi.mocked(execContainerRaw)
+    .mockResolvedValueOnce({ code: 0, stdout: Buffer.from("running"), stderr: Buffer.alloc(0) })
+    .mockResolvedValueOnce({ code: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+
+  await expect(survivors.probe()).resolves.toBe(true);
+  await expect(survivors.probe()).resolves.toBe(false);
+  expect(execContainerRaw).toHaveBeenCalledTimes(2);
+  expect(calls("inspect")).toHaveLength(priorInspections);
 });
 
 it("settles old targeted cleanup from its own termination receipt after same-ID restart", async () => {

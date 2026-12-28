@@ -54,7 +54,7 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
     await expect(cleanup[sandboxSurvivors]!.probe()).resolves.toBe(true);
     await expect(cleanup.interrupt(1_000)).resolves.toBe(true);
     await expect(cleanup.terminate()).resolves.toBeUndefined();
-    expect(signals).toEqual(["-INT 123", "-TERM 123", "-KILL 123"]);
+    expect(signals).toEqual(["running", "-INT 123", "-TERM 123", "-KILL 123"]);
   });
 
   it("confirms an empty group despite an unreadable entry", async () => {

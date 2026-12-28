@@ -53,19 +53,21 @@ export function createSandboxProcessCleanup(
     [sandboxSurvivors]: {
       probe: async () => {
         const result = await runTermination({
-          script: `${SANDBOX_REMOTE_SCAN}\n[ -z "$owned" ] || exit ${SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE}`,
+          // Nonzero exits trigger the container adapter's stopped-container fallback.
+          script: `${SANDBOX_REMOTE_SCAN}\n[ -z "$owned" ] || printf running`,
           args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
           allowFailure: true,
           signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
         });
-        if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
-          return true;
-        }
         checkScanCapability(result);
         if (result.code !== 0) {
           throw new Error("Could not check sandbox process completion");
         }
-        return false;
+        const verdict = result.stdout.toString("utf8").trim();
+        if (verdict && verdict !== "running") {
+          throw new Error("Unexpected sandbox process scan result");
+        }
+        return verdict === "running";
       },
     },
     interrupt: async (timeoutMs) => {
@@ -85,12 +87,20 @@ export function createSandboxProcessCleanup(
       return true;
     },
     terminate: async () => {
-      const result = await runTermination({
-        script: SANDBOX_REMOTE_TERMINATE_SCRIPT,
-        args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
-        allowFailure: true,
-        signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
-      });
+      const signal = AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS);
+      let result;
+      try {
+        result = await runTermination({
+          script: SANDBOX_REMOTE_TERMINATE_SCRIPT,
+          args: [`${SANDBOX_EXEC_MARKER}=${marker}`],
+          allowFailure: true,
+          signal,
+        });
+      } catch (error) {
+        // Transports may replace the deadline's TimeoutError with a generic AbortError.
+        signal.throwIfAborted();
+        throw error;
+      }
       checkScanCapability(result);
       if (result.code !== 0) {
         const detail =

@@ -5,6 +5,33 @@ import { deleteSession } from "./bash-process-registry.js";
 import { createProcessSessionFixture } from "./bash-process-registry.test-helpers.js";
 import { createProcessTool } from "./bash-tools.process.js";
 import { hasActiveContainerUsage } from "./sandbox/container-usage.js";
+import { createSandboxProcessCleanup } from "./sandbox/process-cleanup.js";
+
+it("reports the cleanup deadline when Stop receives a generic transport abort", async () => {
+  const deadline = new AbortController();
+  const cleanup = createSandboxProcessCleanup(async ({ signal }) => {
+    expect(signal).toBe(deadline.signal);
+    deadline.abort(new DOMException("Deadline exceeded", "TimeoutError"));
+    throw new DOMException("Aborted", "AbortError");
+  }, {});
+  const group = adoptSandboxGroup(
+    createProcessSessionFixture({ id: "parent" }),
+    async () => true,
+    vi.fn(async () => {}).mockImplementationOnce(cleanup.terminate),
+    vi.fn(),
+  );
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
+  try {
+    await expect(group.adopted!.stop()).resolves.toEqual({
+      status: "uncertain",
+      reason: expect.stringContaining("sandbox cleanup timed out"),
+    });
+  } finally {
+    timeout.mockRestore();
+    await group.adopted!.stop();
+    deleteSession(group.id);
+  }
+});
 
 it("keeps a failed Processes panel Stop actionable on the same row", async () => {
   const scope = { scopeKeys: ["agent:main:panel"], agentId: "main" };
