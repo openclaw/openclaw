@@ -241,7 +241,10 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   pair.push(createToolResultBlock("gust", "gust", "Brief", { parentToolCallId: "wind", runId }));
   const result = { role: "tool", runId, content: [{ type: "text", text: "Forecast" }, ...pair] };
   const direct = createAssistantMessage([call("sun")], { runId, toolCallId: "sun" });
-  const entries = [message, result, direct].map((item, i) => createMessageEntry(String(i), item));
+  const note = (id: string) =>
+    createToolResultMessage(id, "progress_card", "Progress card cleared");
+  const items = [message, result, direct, note("one"), note("two")];
+  const entries = items.map((item, i) => createMessageEntry(String(i), item));
   const groups = [createToolGroup("nested", entries)];
   const expanded = new Set<string>();
   const toggle = (id: string) => (expanded.has(id) ? expanded.delete(id) : expanded.add(id));

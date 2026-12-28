@@ -13,7 +13,7 @@ type IconTarget = string | ActivityOperationProps | ActivitySegment | ToolMessag
 const receipt = (name: string) => name.trim().toLowerCase() === "progress_card";
 export function artworkNames(target: IconTarget, childrenOnly = false): string[] {
   if (typeof target === "string") {
-    return [target];
+    return receipt(target) ? [] : [target];
   }
   const names: string[] = [];
   if ("group" in target) {
@@ -35,8 +35,7 @@ export function artworkNames(target: IconTarget, childrenOnly = false): string[]
   if ("toolCards" in target) {
     return target.toolCards.flatMap((card) => {
       const op = target.toolRenderOptions.toolCardOverrides?.get(card);
-      const { name } = unwrapToolCallForDisplay(card);
-      return op === null || (!op && receipt(name)) ? [] : artworkNames(op ?? name);
+      return op === null ? [] : artworkNames(op ?? unwrapToolCallForDisplay(card).name);
     });
   }
   const { options } = target.context;
@@ -51,9 +50,8 @@ export function artworkNames(target: IconTarget, childrenOnly = false): string[]
     const rendered = prepareChatMessageRender(group.messages[0]!.message);
     const opts = { ...options, isStreaming: group.isStreaming, toolCardOverrides: overrides };
     const row = prepareGroupedMessage(rendered, key, opts);
-    if (row.onlyToolCards || (row.toolMessageExpanded && !row.expandsSingleToolCard)) {
-      return artworkNames(row);
-    }
-    return row.singleToolCard ? unwrapToolCallForDisplay(row.singleToolCard).name : [];
+    return row.onlyToolCards || row.singleToolCard || row.toolMessageExpanded
+      ? artworkNames(row)
+      : [];
   });
 }
