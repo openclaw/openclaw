@@ -25,6 +25,7 @@ import { loadPendingSessionDeliveries } from "../infra/session-delivery-queue-st
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
 import { createSubsystemLogger } from "../logging/subsystem.js";
 import { WEBCHAT_LOCAL_MEDIA_MAX_BYTES } from "../media/configured-max-bytes.js";
+import { isAllowedHostReadEpub } from "../media/host-read-epub.js";
 import type { OutboundMediaAccess } from "../media/load-options.js";
 import { readLocalMediaFile } from "../media/local-media-access.js";
 import { resolveLocalMediaPath } from "../media/local-media-path.js";
@@ -1110,6 +1111,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
       let insertedRecord: ManagedImageRecord | undefined;
       let explicitDigest: string | undefined;
       let failureCode: ReplyMediaFailureCode = "delivery-failed";
+      let failureReason: ReplyMediaFailureReason | undefined;
       try {
         params.assertCurrent?.();
         const parsedDataUrl = parseMediaDataUrl(mediaUrl, fallbackLabel, limits);
@@ -1177,6 +1179,18 @@ export async function createManagedOutgoingMediaBlocks(params: {
         }
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
+        }
+        if (normalizedContentType === "application/epub+zip") {
+          const epubBytes = await readLocalMediaFile(
+            savedOriginal.path,
+            [path.dirname(savedOriginal.path)],
+            { maxBytes: savedOriginal.size },
+          );
+          if (!(await isAllowedHostReadEpub(epubBytes))) {
+            failureCode = "unsupported-format";
+            failureReason = "epub-invalid";
+            throw new Error("Managed EPUB attachment failed archive validation");
+          }
         }
         const mediaKind = resolveManagedMediaKind(savedOriginalContentType, {
           allowEpub: allowLocalEpub,
@@ -1355,6 +1369,7 @@ export async function createManagedOutgoingMediaBlocks(params: {
               kind: hintedKind,
               label,
               mimeType: item.mimeType ?? mimeTypeFromFilePath(localMediaPath ?? mediaUrl),
+              ...(failureReason ? { reason: failureReason } : {}),
             }),
           );
           params.onPrepareError?.(sanitizedError);
