@@ -31,10 +31,12 @@ import {
   type ScopedMcpOAuthConfig,
 } from "./mcp-oauth-strict-scope.test-support.js";
 import {
+  clearMcpOAuthCredentials,
   completeMcpOAuthAuthorization,
   countMcpOAuthPrincipals,
   readMcpOAuthCredentialsStatus,
   readMcpOAuthCredentialsStatuses,
+  recordMcpOAuthAuthorizationRequired,
   resolveMcpOAuthAccessToken,
   startMcpOAuthAuthorization,
 } from "./mcp-oauth.js";
@@ -673,15 +675,72 @@ it("does not widen a refresh or a sign-in because of an older challenge", async 
   expect((await startSignIn(READ_ONLY)).get("scope")).toBe("docs.read");
 });
 
-it("retires event authority for a saved grant outside the limit", async () => {
+const retired = new McpConnectionAuthorityError("retired");
+async function captureEvents(resources: DisposableStack, config: ScopedMcpOAuthConfig) {
+  const authority = await captureMcpOAuthAuthorization({
+    identity: operator(),
+    config,
+    assertCurrent() {},
+  });
+  return resources.adopt(authority, (handle) => handle.dispose());
+}
+
+it("keeps an event scope refusal local to the connection with the narrower limit", async () => {
+  using resources = new DisposableStack();
   seedGrant("docs.read docs.write");
-  await expect(
-    captureMcpOAuthAuthorization({
-      identity: operator(),
-      config: READ_ONLY,
-      assertCurrent() {},
-    }),
-  ).rejects.toThrow(new McpConnectionAuthorityError("retired"));
+  const saved = await readStore();
+  await expect(captureEvents(resources, READ_ONLY)).rejects.toThrow(retired);
+  expect(await readStore()).toEqual(saved);
+
+  const wide = await captureEvents(resources, READ_WRITE);
+  await expect(captureEvents(resources, READ_ONLY)).rejects.toThrow(retired);
+  expect(wide.assertCurrent).not.toThrow();
+  await wide.revalidate();
+  expect(await accessToken(READ_WRITE)).toBe("fixture-saved");
+
+  const { authorizationId } = wide;
+  seedGrant("docs.read", { authorizationId });
+  const narrow = await captureEvents(resources, READ_ONLY);
+  seedGrant("docs.read docs.write", { authorizationId });
+  await expect(narrow.revalidate()).rejects.toThrow(retired);
+  expect(narrow.assertCurrent).toThrow(retired);
+  await wide.revalidate();
+  expect(wide.assertCurrent).not.toThrow();
+  seedGrant("docs.read", { authorizationId });
+  await expect(narrow.revalidate()).rejects.toThrow(retired);
+});
+
+it.each([
+  { event: "a sign-out", retire: () => clearMcpOAuthCredentials(operator()) },
+  {
+    event: "a replaced sign-in",
+    retire: () =>
+      withMcpOAuthProviderForTest(
+        { identity: operator(), replaceAuthorization: true },
+        async (provider) =>
+          provider.saveTokens({ access_token: "fixture-new", token_type: "Bearer" }),
+      ),
+  },
+  {
+    event: "a rejected token",
+    retire: () =>
+      recordMcpOAuthAuthorizationRequired({
+        identity: operator(),
+        rejectedAccessToken: "fixture-saved",
+      }),
+  },
+])("retires every event connection after $event", async ({ retire }) => {
+  using resources = new DisposableStack();
+  seedGrant("docs.read");
+  const connections = [
+    await captureEvents(resources, READ_ONLY),
+    await captureEvents(resources, READ_WRITE),
+    await captureEvents(resources, { scope: "docs.read" }),
+  ];
+  await retire();
+  for (const connection of connections) {
+    expect(connection.assertCurrent).toThrow(retired);
+  }
 });
 
 it("checks each requester's grant separately", async () => {

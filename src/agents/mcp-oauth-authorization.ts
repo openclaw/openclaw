@@ -8,7 +8,7 @@ import {
 } from "./mcp-oauth-authorization-facts.js";
 import type { McpOAuthIdentity } from "./mcp-oauth-identity.js";
 import type { McpOAuthConfig } from "./mcp-oauth-provider.js";
-import { applyMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import { isWithinMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import { retainMcpOAuthAuthorizationState } from "./mcp-oauth-store.authorization.js";
 import { mutateMcpOAuthStore, readMcpOAuthStoreReadOnly } from "./mcp-oauth-store.js";
 
@@ -32,21 +32,29 @@ export async function captureMcpOAuthAuthorization(params: {
   };
   assertSource();
   const owner = retainMcpOAuthAuthorizationState(context.admission, storeKey);
+  let withinScopeLimit = false;
   const readCanonical = async () => {
     assertSource();
     const publish = owner.prepareRead();
-    const saved = await readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
+    const store = await readMcpOAuthStoreReadOnly(storeKey, context).catch(() => {
       assertSource();
       throw new McpConnectionAuthorityError("unavailable");
     });
-    const store = applyMcpOAuthScopeLimit(saved, scopeLimit);
     assertSource();
     publish(projectMcpOAuthAuthorization(store));
+    withinScopeLimit = isWithinMcpOAuthScopeLimit(scopeLimit, store.tokens?.scope);
     return store;
+  };
+  const assertAuthorization = (authorizationId: string) => {
+    owner.assertAuthorization(authorizationId);
+    if (!withinScopeLimit) {
+      throw new McpConnectionAuthorityError("retired");
+    }
   };
   try {
     let store = await readCanonical();
     if (
+      !withinScopeLimit ||
       !hasMcpOAuthAuthorization(store) ||
       (!store.tokens?.refresh_token &&
         store.tokenExpiresAt !== undefined &&
@@ -74,7 +82,7 @@ export async function captureMcpOAuthAuthorization(params: {
     let observation: "ready" | "pending" | "unavailable" = "ready";
     const assertCurrent = () => {
       assertSource();
-      owner.assertAuthorization(authorizationId);
+      assertAuthorization(authorizationId);
       if (observation !== "ready") {
         throw new McpConnectionAuthorityError("unavailable");
       }
@@ -85,7 +93,7 @@ export async function captureMcpOAuthAuthorization(params: {
       assertCurrent,
       async revalidate() {
         assertSource();
-        owner.assertAuthorization(authorizationId);
+        assertAuthorization(authorizationId);
         if (observation === "pending") {
           throw new McpConnectionAuthorityError("unavailable");
         }
@@ -93,7 +101,7 @@ export async function captureMcpOAuthAuthorization(params: {
         try {
           await readCanonical();
           assertSource();
-          owner.assertAuthorization(authorizationId);
+          assertAuthorization(authorizationId);
           observation = "ready";
         } catch (error) {
           observation = "unavailable";
