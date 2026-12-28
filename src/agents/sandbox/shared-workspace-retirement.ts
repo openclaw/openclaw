@@ -138,6 +138,7 @@ async function listShared(selected: Engine, signal: AbortSignal) {
       return {
         id,
         name,
+        configHash: marker,
         current: marker?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX),
         streamStore,
         streamParent,
@@ -321,6 +322,7 @@ export async function retireLegacySharedSandboxes(
     );
   };
   const engines = new Map<string, Engine>();
+  const unpinned: Runtime[] = [];
   const add = (engine: SandboxContainerEngine, target: SandboxContainerEngineTarget) => {
     const key = JSON.stringify([engine.id, target.key]);
     let selected = engines.get(key);
@@ -375,14 +377,68 @@ export async function retireLegacySharedSandboxes(
           throw new Error("The original Podman target is missing.");
         }
         selected = add(bindPodmanSandboxEngine(target), target);
+      } else if (target) {
+        selected = add(
+          bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target)),
+          target,
+        );
       } else {
-        selected = target
-          ? add(bindDockerPersistentTarget(dockerPersistentTargetFromEngineTarget(target)), target)
-          : await currentDocker();
+        unpinned.push(runtime);
+        continue;
       }
       selected.owners.set(runtime.entry.containerName, runtime);
     } catch (error) {
       throw recovery(runtime, error);
+    }
+  }
+  const readInventory = async (selected: Engine) => {
+    try {
+      if (selected.engine.id === "docker") {
+        await validateEngine(selected, signal);
+      }
+      return await listShared(selected, signal);
+    } catch (error) {
+      return inventoryFailure(selected.engine.id, selected.owners.values(), error);
+    }
+  };
+  const dockerInventories = new Map<Engine, Awaited<ReturnType<typeof listShared>>>();
+  if (unpinned.length) {
+    const selectDocker = () =>
+      currentDocker().catch((error: unknown) => inventoryFailure("docker", unpinned, error));
+    const dockerEngines = [...engines.values()].filter(({ engine }) => engine.id === "docker");
+    const fallback = (docker ? await selectDocker() : dockerEngines[0]) ?? (await selectDocker());
+    for (const runtime of unpinned) {
+      fallback.owners.set(runtime.entry.containerName, runtime);
+    }
+    if (dockerEngines.length > 1 || !docker) {
+      for (const selected of dockerEngines) {
+        assertCurrent();
+        dockerInventories.set(selected, await readInventory(selected));
+      }
+      const matching = ({ entry }: Runtime) =>
+        [...dockerInventories].filter(([, rows]) =>
+          rows.some(
+            (row) => row.name === entry.containerName && row.configHash === entry.configHash,
+          ),
+        );
+      if (!docker && unpinned.some((runtime) => !matching(runtime).length)) {
+        const selected = await selectDocker();
+        if (!dockerInventories.has(selected)) {
+          dockerInventories.set(selected, await readInventory(selected));
+        }
+      }
+      const active = docker ? await selectDocker() : fallback;
+      for (const runtime of unpinned) {
+        const matches = matching(runtime);
+        if (matches.length > 1) {
+          throw recovery(
+            runtime,
+            new Error("The registered runtime matches multiple Docker daemons."),
+          );
+        }
+        fallback.owners.delete(runtime.entry.containerName);
+        (matches[0]?.[0] ?? active).owners.set(runtime.entry.containerName, runtime);
+      }
     }
   }
   for (const runtime of runtimes) {
@@ -400,17 +456,7 @@ export async function retireLegacySharedSandboxes(
   }
   for (const selected of engines.values()) {
     assertCurrent();
-    const readInventory = async () => {
-      try {
-        if (selected.engine.id === "docker") {
-          await validateEngine(selected, signal);
-        }
-        return await listShared(selected, signal);
-      } catch (error) {
-        return inventoryFailure(selected.engine.id, selected.owners.values(), error);
-      }
-    };
-    let listed = await readInventory();
+    let listed = dockerInventories.get(selected) ?? (await readInventory(selected));
     for (const { id, name, current } of listed) {
       const owner = selected.owners.get(name);
       if (current || !owner) {
@@ -473,7 +519,7 @@ export async function retireLegacySharedSandboxes(
           { cause: error },
         );
       }
-      listed = await readInventory();
+      listed = await readInventory(selected);
     }
     const unknown = listed.find(unregistered);
     if (unknown) {

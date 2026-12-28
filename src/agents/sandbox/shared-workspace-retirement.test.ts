@@ -474,6 +474,91 @@ it("checks a current registry owner against a previous runtime on the selected e
   expect(running).toBe(true);
 });
 
+it.each([
+  ["browser", "docker", "previous"],
+  ["container", "docker", "previous"],
+  ["browser", "podman", "previous"],
+  ["browser", "podman", "ambient"],
+] as const)(
+  "finds an unpinned registered %s with %s configured on the %s Docker daemon",
+  async (kind, backend, placement) => {
+    config.agents!.defaults!.sandbox!.backend = backend;
+    const previous = {
+      key: "docker:previous",
+      globalArgs: ["--host", "unix:///tmp/previous.sock"],
+    };
+    await updateRegistry({
+      ...legacy(),
+      containerName: "previous-parent",
+      backendTarget: previous,
+    });
+    const runtimeName = kind === "browser" ? "old-browser-shared" : name;
+    const unpinned = { ...legacy(), containerName: runtimeName, backendTarget: undefined };
+    if (kind === "browser") {
+      await updateBrowserRegistry({ ...unpinned, cdpPort: 0 });
+    } else {
+      await updateRegistry(unpinned);
+    }
+    running = false;
+    restart = "no";
+    let duplicate = false;
+    const original = vi.mocked(execContainer).getMockImplementation()!;
+    vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+      if (engine.id === "podman") {
+        return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+      }
+      const onPrevious = engine.globalArgs?.[1] === previous.globalArgs[1];
+      const ownsRuntime = onPrevious === (placement === "previous");
+      if (backend === "podman" && placement === "previous" && !onPrevious && !duplicate) {
+        throw new Error("unconfigured Docker daemon unavailable");
+      }
+      if (args[0] === "info" && onPrevious) {
+        return result("previous");
+      }
+      if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
+        return result(
+          ownsRuntime || duplicate
+            ? `${ownsRuntime ? id : "b".repeat(64)}\t${runtimeName}\t${hash}\n`
+            : "",
+        );
+      }
+      if (args[0] === "inspect") {
+        if (args.at(-1) !== id) {
+          return { stdout: "", stderr: `No such container: ${args.at(-1)}`, code: 1 };
+        }
+        if (args[2]?.includes("RestartPolicy")) {
+          return result(
+            JSON.stringify({
+              Name: "/" + runtimeName,
+              AutoRemove: false,
+              RestartPolicy: { Name: "no" },
+            }),
+          );
+        }
+      }
+      return original(engine, args, options);
+    });
+    await expect(prepare()).resolves.toBeDefined();
+    expect(
+      vi
+        .mocked(execContainer)
+        .mock.calls.some(
+          ([engine, args]) =>
+            engine.globalArgs?.[1] ===
+              (placement === "previous" ? previous : target).globalArgs[1] &&
+            args[0] === "inspect" &&
+            args.at(-1) === id,
+        ),
+    ).toBe(true);
+    duplicate = true;
+    if (backend === "podman") {
+      await updateRegistry({ ...legacy(), containerName: "ambient-parent" });
+    }
+    config.agents!.defaults!.sandbox!.docker!.containerPrefix = "new-";
+    await expect(prepare()).rejects.toThrow(/multiple Docker daemons/u);
+  },
+);
+
 it.each(["unregistered", "different configuration", "automatic removal"] as const)(
   "keeps workspace admission closed for a previous shared runtime with %s",
   async (problem) => {
