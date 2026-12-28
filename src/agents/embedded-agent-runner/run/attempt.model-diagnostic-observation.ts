@@ -42,11 +42,7 @@ type ModelCallObservationState = {
   pendingSnapshotAtMs?: number;
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
-  pendingTool?: {
-    acceptance: { confirmed?: boolean };
-    timeToFirstTokenMs?: number;
-    timeToFirstTokenUpperBoundMs?: number;
-  };
+  pendingTools?: Map<{ confirmed?: boolean }, { elapsed: number; buffered: boolean }>;
   timeToFirstTokenMs?: number;
   timeToFirstTokenUpperBoundMs?: number;
   providerProcessingMs?: number;
@@ -336,14 +332,13 @@ function observeModelResponse(
         typeof text === "string" &&
         text.trim()
       ) {
-        state.pendingOutputBoundMs ??= elapsed;
         if (typeof timing.pendingOutput === "object") {
-          state.pendingTool ??= {
-            acceptance: timing.pendingOutput,
-            ...(value.buffered === true
-              ? { timeToFirstTokenUpperBoundMs: elapsed }
-              : { timeToFirstTokenMs: elapsed }),
-          };
+          const tools = (state.pendingTools ??= new Map());
+          if (!tools.has(timing.pendingOutput)) {
+            tools.set(timing.pendingOutput, { elapsed, buffered: value.buffered === true });
+          }
+        } else {
+          state.pendingOutputBoundMs ??= elapsed;
         }
       }
     } else {
@@ -540,18 +535,26 @@ export function createModelObserver(params: {
     },
     terminalFields(startedAt: number, completed: boolean) {
       const settled = completed && state.terminalSucceeded;
-      const { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs } =
-        settled && state.pendingTool?.acceptance.confirmed ? state.pendingTool : state;
+      let { timeToFirstTokenMs, timeToFirstTokenUpperBoundMs } = state;
+      let interruptedOutput = settled ? undefined : state.pendingOutputBoundMs;
+      for (const [acceptance, candidate] of state.pendingTools ?? []) {
+        if (acceptance.confirmed === false) {
+          continue;
+        }
+        if (!settled) {
+          interruptedOutput ??= candidate.elapsed;
+        } else if (acceptance.confirmed) {
+          timeToFirstTokenMs = candidate.buffered ? undefined : candidate.elapsed;
+          timeToFirstTokenUpperBoundMs = candidate.buffered ? candidate.elapsed : undefined;
+        }
+        break;
+      }
       const snapshot =
         settled && request.retainedTextEndAt !== undefined
           ? { kind: "subsequent", timestamp: request.retainedTextEndAt, projected: true }
           : settled || !request.snapshot?.projected
             ? request.snapshot
             : undefined;
-      const interruptedOutput =
-        settled || state.pendingTool?.acceptance.confirmed === false
-          ? undefined
-          : state.pendingOutputBoundMs;
       const snapshotBeforeLive =
         request.snapshotOrdinal !== undefined && state.snapshotsAtFirstLive !== undefined
           ? request.snapshotOrdinal <= state.snapshotsAtFirstLive

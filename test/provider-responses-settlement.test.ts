@@ -8,6 +8,7 @@ import {
   installRealOtelSdkTestHarness,
   startOtelService,
 } from "../extensions/diagnostics-otel/test-api.js";
+import { finalizeOpenAICompletionsToolCalls } from "../packages/ai/src/providers/openai-completions-tool-calls.js";
 import { processCompletionsStream } from "../packages/ai/src/transports/openai-completions-stream.js";
 import {
   createAssistantOutput,
@@ -16,6 +17,10 @@ import {
   openRouterModel,
 } from "../packages/ai/src/transports/openai-completions.test-support.js";
 import { processResponsesStream } from "../packages/ai/src/transports/openai-responses-stream-internal.js";
+import {
+  failTransportStream,
+  finalizeTransportStream,
+} from "../packages/ai/src/transports/transport-stream-shared.js";
 import { wrapStreamFnPromoteStandaloneTextToolCalls } from "../src/agents/embedded-agent-runner/run/attempt-tool-call-text-promotion.js";
 import { wrapStreamFnWithDiagnosticModelCallEvents } from "../src/agents/embedded-agent-runner/run/attempt.model-diagnostic-events.js";
 import { wrapStreamFnTextTransforms } from "../src/agents/plugin-text-transforms.js";
@@ -1104,6 +1109,12 @@ it.each([
   { order: "native replay truncated", buffered: true, stop: "length" },
   { order: "native invalid set", finish: "tool_calls", stop: "error" },
   { order: "native invalid replay", finish: "tool_calls", stop: "error", buffered: true },
+  { order: "native null at finish", finish: "tool_calls", stop: "error" },
+  { order: "native null at EOF", stop: "error" },
+  { order: "native interrupted", stop: "error", bound: 60 },
+  { order: "recovered before name only", finish: "tool_calls", stop: "error" },
+  { order: "recovered before null", finish: "tool_calls", stop: "error" },
+  { order: "recovered interrupted", stop: "error", bound: 60 },
   { order: "native after text", stop: "length", first: 40 },
   { order: "native before text", stop: "stop", bound: 100 },
   { order: "native with text", first: 60 },
@@ -1112,6 +1123,8 @@ it.each([
   async (row) => {
     const { order, stop = "toolUse", finish = stop === "toolUse" ? "tool_calls" : stop } = row;
     const nativeOnly = order.startsWith("native");
+    const interrupted = order.endsWith("interrupted");
+    const malformed = order.includes("null");
     const text = { content: "Answer" };
     const start = 1_800_000_000_000;
     let now = start;
@@ -1134,30 +1147,48 @@ it.each([
       }
       if (stop === "error") {
         now = start + 80;
+        if (interrupted) {
+          throw new Error("wire interrupted");
+        }
+        const invalid = malformed
+          ? { name: "read", arguments: null }
+          : order.endsWith("name only")
+            ? { name: "read" }
+            : { name: "", arguments: "{}" };
         yield makeCompletionsChunk({
-          tool_calls: [
-            { index: 1, id: "second", type: "function", function: { name: "", arguments: "{}" } },
-          ],
+          tool_calls: [{ index: 1, id: "second", type: "function", function: invalid }],
         });
       }
       now = start + 100;
-      yield makeCompletionsChunk({}, finish);
+      if (!order.endsWith("EOF")) {
+        yield makeCompletionsChunk({}, finish);
+      }
     }
     const source = createAssistantMessageEventStream();
     const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
       async () => {
         const message = createAssistantOutput(openRouterModel);
-        const at = await processCompletionsStream(wire(), message, openRouterModel, source, {
-          mode: "managed",
-          bufferedChunkCount: "buffered" in row ? 1 : 0,
-        });
-        source.push(
-          stop === "error"
-            ? { type: "error", reason: "error", error: message }
-            : { type: "done", reason: stop, message },
-          at,
-        );
-        source.end(message);
+        try {
+          const terminalAt = await processCompletionsStream(
+            wire(),
+            message,
+            openRouterModel,
+            source,
+            {
+              mode: "managed",
+              bufferedChunkCount: "buffered" in row ? 1 : 0,
+            },
+          );
+          finalizeTransportStream({ stream: source, output: message, terminalAt });
+        } catch (error) {
+          failTransportStream({
+            stream: source,
+            output: message,
+            error,
+            cleanup: () =>
+              finalizeOpenAICompletionsToolCalls(message, { allowSilentToolCallPromotion: false }),
+          });
+        }
         return source;
       },
       {
@@ -1198,12 +1229,18 @@ it.each([
     ]);
     expect(result.stopReason).toBe(stop);
     if (stop === "error") {
-      expect(result.errorMessage).toContain("incomplete or malformed tool call");
+      expect(result.errorMessage).toContain(
+        interrupted
+          ? "wire interrupted"
+          : malformed
+            ? "malformed JSON arguments"
+            : "incomplete or malformed tool call",
+      );
     }
     if (nativeOnly) {
       expect(previews).toEqual("buffered" in row ? ['{"path":"native.md"}'] : []);
     }
-    if (order === "after" || order === "retained") {
+    if (order === "after" || order === "retained" || order.startsWith("recovered ")) {
       expect(previews).toEqual(['{"path":"recovered.md"}']);
     }
     const first = "first" in row ? row.first : undefined;
@@ -1216,6 +1253,8 @@ it.each([
 );
 
 const liveRewrites = [
+  { prefix: "live retained regex", from: /colour/g, to: "color", expected: "color", exact: true },
+  { prefix: "live replaced regex", from: /colour/g, to: "paint", expected: "paint", exact: false },
   { prefix: "live retained literal", from: "colour", to: "color", expected: "color", exact: true },
   { prefix: "live replaced literal", from: "colour", to: "paint", expected: "paint", exact: false },
   { prefix: "live negative lookahead", from: /A(?!B)/, to: "", expected: "AB", exact: false },
@@ -1278,7 +1317,7 @@ it.each(replaySchedules)(
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const live = liveRewrites.find((rule) => rule.prefix === prefix);
     const [early, late] =
-      typeof live?.from === "string"
+      live?.expected === "color" || live?.expected === "paint"
         ? ["col", "our"]
         : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
     const context = prefix.startsWith("context");

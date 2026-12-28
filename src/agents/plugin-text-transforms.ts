@@ -122,15 +122,13 @@ function replacementWidth(
   return { retained, partial: false, prefixEnd, suffixStart };
 }
 
-function retainedMatchPrefix(from: string | RegExp, to: string, width: number) {
+function retainedMatchPrefix(text: string, start: number, width: number, to: string) {
   if (to.startsWith("$&")) {
     return width;
   }
   let length = 0;
-  if (typeof from === "string") {
-    while (length < width && to[length] !== "$" && from[length] === to[length]) {
-      length++;
-    }
+  while (length < width && to[length] !== "$" && text[start + length] === to[length]) {
+    length++;
   }
   return length;
 }
@@ -152,7 +150,7 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     retained += start - cursor;
     const standalone = initial?.next();
     if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
-      return retained + retainedMatchPrefix(from, to, Math.min(end, length) - start);
+      return retained + retainedMatchPrefix(text, start, Math.min(end, length) - start, to);
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
@@ -394,7 +392,7 @@ function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, 
       ? replacementWidth(spans, spans, text.length, text.length, to)
       : undefined;
     const width = replacement?.retained ?? to.length;
-    const preserved = retainedMatchPrefix(from, to, end - start);
+    const preserved = retainedMatchPrefix(text, start, end - start, to);
     for (const side of [0, 1]) {
       let index = cursors[side]!;
       while (index < lengthIndex) {

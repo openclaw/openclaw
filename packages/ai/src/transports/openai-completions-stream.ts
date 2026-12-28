@@ -222,6 +222,23 @@ export async function processCompletionsStream(
   let terminalAt: number | undefined;
   let sawNativeToolCallDelta = false;
   const nativeToolAcceptance: { confirmed?: boolean } = {};
+  const recoveredToolAcceptance: { confirmed?: boolean } = {};
+  const validateToolDeltas = (
+    delta?: ChatCompletionChunk.Choice.Delta,
+    reason: ChatCompletionChunk.Choice["finish_reason"] = null,
+  ) => {
+    try {
+      if (delta) {
+        return normalizeToolCallDeltas(delta, reason);
+      }
+      normalizeToolCallDeltas.settle();
+      return [];
+    } catch (error) {
+      nativeToolAcceptance.confirmed = false;
+      recoveredToolAcceptance.confirmed = false;
+      throw error;
+    }
+  };
   let chunkPushedEvent = false;
   let bufferedOutput = false;
   const replayBufferedOutput = (emit: () => void) => {
@@ -239,11 +256,15 @@ export async function processCompletionsStream(
       event.buffered = true;
     }
     const outgoing = detachPartialSnapshot(event);
-    if (outgoing.type === "toolcall_delta" && recoveredAt === undefined) {
-      recordAssistantEventSnapshot(outgoing, undefined, true, nativeToolAcceptance);
+    if (outgoing.type === "toolcall_delta") {
+      recordAssistantEventSnapshot(
+        outgoing,
+        recoveredAt,
+        true,
+        recoveredAt === undefined ? nativeToolAcceptance : recoveredToolAcceptance,
+      );
     } else if (recoveredAt !== undefined) {
-      const preview = event.type === "toolcall_delta";
-      recordAssistantEventSnapshot(outgoing, recoveredAt, preview, preview ? "tool" : undefined);
+      recordAssistantEventSnapshot(outgoing, recoveredAt);
     }
     stream.push(outgoing);
   };
@@ -576,7 +597,7 @@ export async function processCompletionsStream(
       emitReasoningUsageActivity(hasReasoningUsageActivity);
       continue;
     }
-    for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
+    for (const normalizedDelta of validateToolDeltas(rawChoiceDelta, choice.finish_reason)) {
       bufferedOutput = replayed || !choice.delta || normalizedDelta.buffered === true;
       const choiceDelta = normalizedDelta.delta;
       const deltaFields = choiceDelta as Record<string, unknown>;
@@ -714,7 +735,7 @@ export async function processCompletionsStream(
   }
   // Managed streams can end on a clean [DONE] without a finish_reason; settle
   // there too so a call that only ever carried `null` keeps its typed error.
-  normalizeToolCallDeltas.settle();
+  validateToolDeltas();
   replayBufferedOutput(() => {
     flushGemmaToolCallRecoverer();
     flushReasoningTagTextPartitioner();
@@ -736,6 +757,8 @@ export async function processCompletionsStream(
       const recoveredAt = recoveredToolCallBlocks.get(block);
       if (recoveredAt === undefined) {
         nativeToolAcceptance.confirmed = true;
+      } else {
+        recoveredToolAcceptance.confirmed = true;
       }
       if (directMode) {
         return;
@@ -752,6 +775,7 @@ export async function processCompletionsStream(
     },
   });
   nativeToolAcceptance.confirmed ??= false;
+  recoveredToolAcceptance.confirmed ??= false;
   if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {
     const holder = output.content.find((block) => block.type === "thinking");
     const thinkingSignature = JSON.stringify({
