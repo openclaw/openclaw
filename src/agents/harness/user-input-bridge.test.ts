@@ -19,6 +19,16 @@ const decision = [
   question("authorization", "Authorization", ["Approved", "Deferred"]),
 ];
 
+const yesNo = [
+  question("first", "First", ["Yes", "No"]),
+  question("second", "Second", ["Yes", "No"]),
+];
+
+const multi = (id: string, header: string, labels: string[]) => ({
+  ...question(id, header, labels),
+  multiSelect: true,
+});
+
 describe.each([
   { reader: "shared questions", buildAnswers: buildAgentHarnessUserInputAnswers },
   { reader: "ask_user", buildAnswers: buildAskUserAnswers },
@@ -49,6 +59,24 @@ describe.each([
       expected: { ruling: ["Deny"], authorization: ["Approved"] },
     },
     {
+      name: "gives a label to the header it equals",
+      questions: [question("plan", "Question 2"), question("checks", "Checks")],
+      reply: "Question 2: Run them",
+      expected: { plan: ["Run them"], checks: [] },
+    },
+    {
+      name: "gives a number to the header it equals",
+      questions: [question("shift", "2"), question("site", "Site")],
+      reply: "2: Night\nBoston",
+      expected: { shift: ["Night"], site: ["Boston"] },
+    },
+    {
+      name: "leaves a bare number unanswered",
+      questions: decision,
+      reply: "1.\n2. Approved",
+      expected: { ruling: [], authorization: ["Approved"] },
+    },
+    {
       name: "leaves the second question unanswered for a lone option number",
       questions: decision,
       reply: "2",
@@ -66,6 +94,125 @@ describe.each([
       reply: "U.S. region: East\nNode.js: 22",
       expected: { runtime: ["22"], region: ["East"] },
     },
+    {
+      name: "reads reversed question numbers",
+      questions: decision,
+      reply: "2. Approved\n1. Deny",
+      expected: { ruling: ["Deny"], authorization: ["Approved"] },
+    },
+    {
+      name: "keeps copied options on their questions",
+      questions: decision,
+      reply: "2. Allow\n1. Approved",
+      expected: { ruling: ["Allow"], authorization: ["Approved"] },
+    },
+    {
+      name: "reads a copied option description",
+      questions: [
+        {
+          ...question("deploy", "Deploy"),
+          options: [{ label: "Staging" }, { label: "Production", description: "Ship to users" }],
+        },
+        question("checks", "Checks", ["Unit", "Lint"]),
+      ],
+      reply: "2. Production - Ship to users\n1. Unit",
+      expected: { deploy: ["Production"], checks: ["Unit"] },
+    },
+    {
+      name: "reads copied recommended options",
+      questions: [
+        question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
+        question("checks", "Checks", ["Unit (Recommended)", "Lint"]),
+      ],
+      reply: "1. Staging\n1. Unit",
+      expected: { deploy: ["Staging (Recommended)"], checks: ["Unit (Recommended)"] },
+    },
+    {
+      name: "reads an option past the question count",
+      questions: [
+        question("checks", "Checks", ["Unit", "E2E", "Lint"]),
+        question("when", "When", ["Now", "Later"]),
+      ],
+      reply: "3. Lint\n1. Now",
+      expected: { checks: ["Lint"], when: ["Now"] },
+    },
+    {
+      name: "reads equal options in order",
+      questions: yesNo,
+      reply: "1. Yes\n2. No",
+      expected: { first: ["Yes"], second: ["No"] },
+    },
+    {
+      name: "reads swapped equal options by number",
+      questions: yesNo,
+      reply: "2. Yes\n1. No",
+      expected: { first: ["No"], second: ["Yes"] },
+    },
+    {
+      name: "asks again for matching equal options",
+      questions: yesNo,
+      reply: "2. No\n1. Yes",
+      expected: { first: [], second: [] },
+    },
+    {
+      name: "asks again after a changed answer",
+      questions: yesNo,
+      reply: "1. No\n1. Yes\n2. No",
+      expected: { first: [], second: ["No"] },
+    },
+    {
+      name: "asks again for shifted option lines",
+      questions: decision,
+      reply: "Here you go:\n2. Allow\n1. Approved",
+      expected: { ruling: [], authorization: [] },
+    },
+    // Replies that already worked before question numbers were read.
+    {
+      name: "keeps a header starting with a number",
+      questions: [question("region", "1. Region"), question("mode", "Mode")],
+      reply: "1. Region: East\nMode: Fast",
+      expected: { region: ["East"], mode: ["Fast"] },
+    },
+    {
+      name: "keeps an option starting with a number",
+      questions: [
+        question("data", "Data", ["1. Keep", "2. Drop"]),
+        question("logs", "Logs", ["1. Drop", "2. Keep"]),
+      ],
+      reply: "2. Drop\n1. Drop",
+      expected: { data: ["2. Drop"], logs: ["1. Drop"] },
+    },
+    {
+      name: "keeps several numbered options",
+      questions: [
+        multi("checks", "Checks", ["1. Unit", "2. Lint"]),
+        question("when", "When", ["Now", "Later"]),
+      ],
+      reply: "1. Unit, 2. Lint\nLater",
+      expected: { checks: ["1. Unit", "2. Lint"], when: ["Later"] },
+    },
+    {
+      name: "keeps text that looks like a number key",
+      questions: [question("length", "Length"), question("size", "Size")],
+      reply: "2-day\nsize: large",
+      expected: { length: ["2-day"], size: ["large"] },
+    },
+    {
+      name: "keeps ids, headers and colon numbers",
+      questions: [
+        question("region", "Location"),
+        question("mode", "Mode"),
+        question("note", "Note"),
+      ],
+      reply: "3: none\nMODE = Fast\nregion - East",
+      expected: { region: ["East"], mode: ["Fast"], note: ["none"] },
+    },
+    {
+      name: "keeps skipped lines",
+      questions: decision,
+      reply: "\n Approved ",
+      expected: { ruling: [], authorization: ["Approved"] },
+    },
   ])("$name", ({ questions, reply, expected }) => {
     expect(buildAnswers(questions, reply).answers).toEqual(
       Object.fromEntries(Object.entries(expected).map(([id, answers]) => [id, { answers }])),
@@ -76,7 +223,7 @@ describe.each([
 it("reads option names without (Recommended) after ask_user question numbers", () => {
   const questions = [
     question("deploy", "Deploy", ["Staging (Recommended)", "Production"]),
-    { ...question("checks", "Checks", ["Unit (Recommended)", "E2E", "Lint"]), multiSelect: true },
+    multi("checks", "Checks", ["Unit (Recommended)", "E2E", "Lint"]),
   ];
 
   expect(buildAskUserAnswers(questions, "2. unit, Lint\n1. Staging").answers).toEqual({

@@ -17,12 +17,16 @@ type TelegramPresentation = {
   buttons?: Array<Array<{ text: string; url?: string; callback_data?: string }>>;
 };
 
-async function renderButtons(payload: ReturnType<typeof buildAgentHarnessQuestionPromptPayload>) {
-  const rendered = await telegramOutbound.renderPresentation?.({
+async function renderCard(payload: ReturnType<typeof buildAgentHarnessQuestionPromptPayload>) {
+  return await telegramOutbound.renderPresentation?.({
     payload,
     presentation: expectDefined(payload.presentation, "portable question presentation"),
     ctx: { cfg: {}, to: "42", text: payload.text, payload },
   });
+}
+
+async function renderButtons(payload: ReturnType<typeof buildAgentHarnessQuestionPromptPayload>) {
+  const rendered = await renderCard(payload);
   return (rendered?.channelData?.telegram as TelegramPresentation | undefined)?.buttons;
 }
 
@@ -99,6 +103,32 @@ it("keeps each question's option numbers in a multi-question Telegram prompt", (
     "3. Lint",
   ]);
   expect(lines).toEqual(expect.arrayContaining(["Question 1: Deploy", "Question 2: Checks"]));
+});
+
+const listQuestion = {
+  id: "target",
+  header: "Target",
+  question: "Where should this go after these steps?\n1. Review the diff\n2. Check the tests",
+  options: [{ label: "Staging" }, { label: "Production" }],
+  isOther: true,
+};
+const numberedLines = (text: string | undefined) =>
+  markdownToTelegramHtml(text ?? "")
+    .split("\n")
+    .filter((line) => /^\d+\. /.test(line));
+const listThenOptions = ["1. Review the diff", "2. Check the tests", "1. Staging", "2. Production"];
+
+it("restarts option numbers in a prompt", () => {
+  const payload = buildAgentHarnessQuestionPromptPayload({
+    questionId,
+    questions: [listQuestion, { id: "note", header: "Note", question: "Any note?", isOther: true }],
+  });
+  expect(numberedLines(payload.text)).toEqual(listThenOptions);
+});
+
+it("restarts option numbers on a card", async () => {
+  const payload = buildAgentHarnessQuestionPromptPayload({ questionId, questions: [listQuestion] });
+  expect(numberedLines((await renderCard(payload))?.text)).toEqual(listThenOptions);
 });
 
 it("resolves canonical option C when rendered option A repeats across blocks", async () => {
