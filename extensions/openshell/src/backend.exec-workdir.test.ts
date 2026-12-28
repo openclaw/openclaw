@@ -1383,6 +1383,7 @@ it("matches publisher eligibility when the legacy host skills tree contains an o
   await writeFiles(skillsWorkspaceDir, {
     "skills/demo/SKILL.md": "# Owned\n",
     "skills/.openclaw-mirror-stage/.openclaw-mirror-owner/.git": "",
+    "skills/renamed-recovery/.openclaw-mirror-owner/.git": "",
     "skills/.openclaw-mirror-incomplete/.openclaw-mirror-owner/keep.txt": "keep",
     "skills/demo/.git /nested.txt": "nested",
     "hooks /skip.txt": "skip",
@@ -1430,6 +1431,10 @@ it("matches publisher eligibility when the legacy host skills tree contains an o
     ownedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
   ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
   expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
+  const inspections = () => sshCalls("python3 -c").length;
+  expect(inspections()).toBe(1);
+  await ownedAdmission.resolvePolicyPaths({ filePath: rootPath + "/skills/demo/SKILL.md" });
+  expect(inspections()).toBe(1);
 });
 
 it("classifies a legacy clear-only empty root before copy-source stat", async () => {

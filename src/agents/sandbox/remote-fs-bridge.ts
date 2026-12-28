@@ -905,7 +905,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
     const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
     const mounts = this.getMounts();
     const input = this.mirrorListing ? params.filePath : params.filePath.trim();
-    const inputPosix = input.replace(/\\/g, "/");
+    const inputPosix = this.mirrorListing ? input : input.replace(/\\/g, "/");
     const maybeContainerMount = path.posix.isAbsolute(inputPosix)
       ? resolveRemoteMountByContainerPath(mounts, normalizeContainerPath(inputPosix))
       : null;

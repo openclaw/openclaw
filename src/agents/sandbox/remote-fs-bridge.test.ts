@@ -588,7 +588,7 @@ describe("remote sandbox fs bridge", () => {
         runtime: fixture.runtime,
         mirrorListing: true,
       });
-      const siblings = ["reports", "reports ", " reports"];
+      const siblings = ["reports", "reports ", " reports", "archive\\2026", "archive/2026"];
       for (const [index, dir] of siblings.entries()) {
         await fixture.put(dir + "/" + index + ".txt", "published");
       }

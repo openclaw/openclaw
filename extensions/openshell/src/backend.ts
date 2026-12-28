@@ -202,11 +202,7 @@ async function hostSkillsPublicationEntries(
       const key = `${child.isDirectory() ? "d" : "f"}:${rel}`;
       try {
         if (!guestKeys.has(key)) {
-          if (
-            !child.isDirectory() ||
-            !name.startsWith(".openclaw-mirror-") ||
-            !(await isOwnedMirrorStage(full))
-          ) {
+          if (!child.isDirectory() || !(await isOwnedMirrorStage(full))) {
             hasUnpublished = true;
           }
           continue;
@@ -806,10 +802,11 @@ class OpenShellSandboxBackendImpl {
           if (!guest.copySourceAdmission) {
             throw new Error("OpenShell guest directory admission is unavailable");
           }
+          const containerPath = bridge.resolvePath({ filePath }).containerPath;
           const entries = await guest.copySourceAdmission.readDirectory({
-            filePath,
+            filePath: containerPath,
             signal,
-            expectedPolicyPath: bridge.resolvePath({ filePath }).containerPath,
+            expectedPolicyPath: containerPath,
           });
           return bridge.eligiblePublishedEntries(filePath, entries);
         },
