@@ -1228,14 +1228,46 @@ describe("Telegram durable ingress coalescing", () => {
         update: forwardedTextUpdate({ updateId: 1_613, messageId: 3, text: "Forwarded note" }),
       });
       flushHeldQuietWindow(quietTimers, 1_000);
-      monitor.start();
       const turn = await dispatched;
       expect(turn.RawBody).toBe("Typed question");
       const later = captureNextDownstreamTurn();
+      monitor.start();
       await monitor.waitForIdle();
       await runQuietTimersUntil(quietTimers, 1_000, later);
       await monitor.waitForDeferredClaims();
       await tombstones(1_611, 1_612, 1_613);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
+  it("does not hold typed text for a queued forward it cannot buffer", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    const forward = forwardedTextUpdate({ updateId: 1_622, messageId: 2, text: "" });
+    const forwardedLocation = {
+      ...forward,
+      message: { ...forward.message, location: { latitude: 1, longitude: 2 } },
+    };
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_621, messageId: 1, text: "Typed question" }),
+        second: forwardedLocation,
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      expect(turn.RawBody).toBe("Typed question");
     } finally {
       quietTimers.mockRestore();
     }

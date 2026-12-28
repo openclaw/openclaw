@@ -1912,6 +1912,45 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("keeps a forward sent before the question out of its mixed turn", async () => {
+    configureOpenDm({ debounceMs: 3_000, userTimezone: "UTC" });
+    const work: Promise<unknown>[] = [];
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const messageHandler = getMessageHandler();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    try {
+      for (const [index, { text, date, forwarded }] of [
+        { text: "what is this?", date: 1736380810 },
+        { text: "new post", date: 1736380810, forwarded: true },
+        { text: "old post", date: 1736380809, forwarded: true },
+      ].entries()) {
+        const replay = await dispatchSpooledPrivateText(messageHandler, {
+          updateId: 8781 + index,
+          messageId: 8781 + index,
+          text,
+          date,
+          replayUpdate: "full",
+          message: forwarded
+            ? {
+                forward_origin: { type: "hidden_user", date: 500, sender_user_name: "Original A" },
+              }
+            : {},
+        });
+        work.push(requireValue(replay.deferredWork, "buffered participant").task);
+      }
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      vi.useRealTimers();
+      await Promise.all(work);
+
+      expect(replySpy).toHaveBeenCalledTimes(2);
+      expect(replySpy.mock.calls[0]?.[0].BodyForAgent).not.toContain("old post");
+    } finally {
+      vi.useRealTimers();
+      await Promise.allSettled(work);
+    }
+  });
+
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);
     const chatId = nextForumCacheChatId();

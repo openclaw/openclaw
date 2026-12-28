@@ -76,6 +76,28 @@ const spooledReplayParticipants = (entries: readonly TelegramDebounceEntry[]) =>
     entry.spooledReplayParticipant ? [entry.spooledReplayParticipant] : [],
   );
 
+function readQueuedContentLength(msg: Record<string, unknown>): number | undefined {
+  const text = [msg.text, msg.caption].find(
+    (value): value is string => typeof value === "string" && value.trim() !== "",
+  );
+  if (text !== undefined) {
+    return text.length;
+  }
+  const buffered = [
+    msg.photo,
+    msg.video,
+    msg.video_note,
+    msg.document,
+    msg.animation,
+    msg.audio,
+    msg.voice,
+    msg.sticker,
+    msg.contact,
+    msg.poll,
+  ].some((value) => isRecord(value) || Array.isArray(value));
+  return buffered ? 0 : undefined;
+}
+
 export function createTelegramInboundBuffers({
   params: { cfg, accountId, bot, runtime, opts },
   message,
@@ -206,11 +228,15 @@ export function createTelegramInboundBuffers({
     return batch;
   };
   const quietClosed = new WeakSet<TelegramDebounceEntry>();
-  const fitsBatch = (pending: readonly TelegramDebounceEntry[], msg: Message) =>
+  const fitsBatch = (pending: readonly TelegramDebounceEntry[], textLength: number) =>
     pending.length < 12 &&
     pending.reduce((total, item) => total + getTelegramTextParts(item.msg).text.length, 0) +
-      getTelegramTextParts(msg).text.length <=
+      textLength <=
       50_000;
+  const followsTypedText = (pending: readonly TelegramDebounceEntry[], forwardDate: number) => {
+    const typed = pending.findLast((item) => item.debounceLane === "default");
+    return !typed || forwardDate >= typed.msg.date;
+  };
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
@@ -249,34 +275,43 @@ export function createTelegramInboundBuffers({
       if (!forwardPending) {
         quietClosed.add(last);
       }
-      const limited = entries.some((entry) => entry.debounceLane === "default");
       const participant = entries.findLast(
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      return updates.some((update) => {
-        const msg = isRecord(update) ? (update.message ?? update.channel_post) : undefined;
-        return (
-          isRecord(msg) &&
-          msg.forward_origin != null &&
-          msg.media_group_id == null &&
-          isRecord(msg.chat) &&
-          msg.chat.id === first.msg.chat.id &&
-          isRecord(msg.from) &&
-          msg.from.id === first.msg.from?.id &&
-          (!limited || fitsBatch(entries, msg as unknown as Message)) &&
-          (forwardPending ||
-            (typeof msg.date === "number" && sentWithinTextWindow(last.msg, msg.date)))
+      const next = updates
+        .map((update) => (isRecord(update) ? (update.message ?? update.channel_post) : undefined))
+        .find(
+          (msg) =>
+            isRecord(msg) &&
+            isRecord(msg.chat) &&
+            msg.chat.id === first.msg.chat.id &&
+            isRecord(msg.from) &&
+            msg.from.id === first.msg.from?.id,
         );
-      });
+      if (!isRecord(next) || next.forward_origin == null || next.media_group_id != null) {
+        return false;
+      }
+      const textLength = readQueuedContentLength(next);
+      if (textLength === undefined || typeof next.date !== "number") {
+        return false;
+      }
+      const mixed = entries.some((entry) => entry.debounceLane === "default");
+      if (mixed && !(fitsBatch(entries, textLength) && followsTypedText(entries, next.date))) {
+        return false;
+      }
+      return forwardPending || sentWithinTextWindow(last.msg, next.date);
     },
     canAppend: (entry, pending) => {
       const previous = pending.at(-1);
       const followsForward = previous?.debounceLane === "forward";
-      const withinLimits = () => fitsBatch(pending, entry.msg);
+      const withinLimits = () => fitsBatch(pending, getTelegramTextParts(entry.msg).text.length);
       if (entry.debounceLane === "forward") {
         if (followsForward) {
-          return !pending.some((item) => item.debounceLane === "default") || withinLimits();
+          return (
+            !pending.some((item) => item.debounceLane === "default") ||
+            (followsTypedText(pending, entry.msg.date) && withinLimits())
+          );
         }
         return (
           !pending.some(isNearLimit) &&
