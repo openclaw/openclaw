@@ -17,6 +17,7 @@ function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), "telegram-recorder-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const client = new EventEmitter();
+  client.isClosed = () => false;
   client.iterUpdates = () => {
     const updates = on(client, "update");
     return {
@@ -56,6 +57,20 @@ const message = (id, text, extra = {}) => ({
 });
 
 const pending = (id) => message(id, "", { sending_state: { _: "messageSendingStatePending" } });
+
+test("an already closed client cannot publish readiness or a completed recording", async (t) => {
+  const options = fixture(t);
+  options.client.isClosed = () => true;
+  await assert.rejects(
+    recordSelectedChat({ ...options, requireDmPeer: false }),
+    /closed before recording began/u,
+  );
+  for (const path of [options.readyPath, options.recordPath, options.outputPath]) {
+    assert.equal(existsSync(path), false);
+  }
+  assert.equal(options.client.listenerCount("update"), 0);
+  assert.equal(options.client.listenerCount("close"), 0);
+});
 const success = (oldId, finalId) => ({
   _: "updateMessageSendSucceeded",
   old_message_id: oldId,

@@ -218,6 +218,8 @@ class TelegramRecorder {
   events = [];
 
   constructor({ client, chatId, sutUserId, recordPath, signal, clock = Date.now }) {
+    // tdl does not replay close to a listener registered after shutdown.
+    if (client.isClosed()) throw new Error("TDLib closed before recording began");
     this.#client = client;
     this.#signal = signal;
     this.#chatId = chatId;
