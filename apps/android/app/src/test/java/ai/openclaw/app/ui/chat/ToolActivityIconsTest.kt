@@ -47,6 +47,8 @@ class ToolActivityIconsTest {
     val cases =
       mapOf(
         "exec" to Icons.Default.Terminal,
+        "mcp__openclaw__exec" to Icons.Default.Terminal,
+        "mcp_openclaw_exec" to Icons.Default.Terminal,
         "read_file" to Icons.Default.Description,
         "edit" to Icons.Default.Edit,
         "notebook_edit" to Icons.Default.Edit,

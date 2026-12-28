@@ -796,13 +796,47 @@ class ChatCompletedWorkLayoutTest {
     composeRule.onNodeWithText(OUTPUT).assertIsDisplayed()
     composeRule.onNodeWithText(FINAL).assertIsDisplayed()
     capture("tool-only-command-output")
-    for ((id, payload, label) in listOf(
-      Triple("terminal-read", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"terminal-read","name":"terminal","arguments":{"action":"read","sessionId":"example-terminal"}}],"timestamp":1783555002000,"__openclaw":{"id":"terminal-read-start"}},{"role":"toolResult","toolCallId":"terminal-read","toolName":"terminal","content":"Retained terminal buffer.","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"terminal-read-result"}}],"activity":[{"messageId":"terminal-read-start","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]},{"messageId":"terminal-read-result","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]}]}""", "Terminal"),
-      Triple("titled-script", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"titled-script","name":"exec","arguments":{"title":"Inspect saved report","description":"Check the saved report","input":"console.log(\"report-ready\")"}}],"timestamp":1783555002000,"__openclaw":{"id":"titled-script-start"}},{"role":"toolResult","toolCallId":"titled-script","toolName":"exec","content":"report-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"titled-script-result"}}],"activity":[{"messageId":"titled-script-start","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"titled-script-result","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "Inspect saved report"),
-      Triple("actual-command", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"actual-command","name":"exec","arguments":{"title":"Inspect saved report","command":"/bin/sh -lc '\nprintf command-ready\nprintf tail-ready'"}}],"timestamp":1783555002000,"__openclaw":{"id":"actual-command-start"}},{"role":"toolResult","toolCallId":"actual-command","toolName":"exec","content":"command-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"actual-command-result"}}],"activity":[{"messageId":"actual-command-start","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"actual-command-result","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "printf command-ready"),
-    )) {
+    val detailCases =
+      listOf(
+        Triple("terminal-read", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"terminal-read","name":"terminal","arguments":{"action":"read","sessionId":"example-terminal"}}],"timestamp":1783555002000,"__openclaw":{"id":"terminal-read-start"}},{"role":"toolResult","toolCallId":"terminal-read","toolName":"terminal","content":"Retained terminal buffer.","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"terminal-read-result"}}],"activity":[{"messageId":"terminal-read-start","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]},{"messageId":"terminal-read-result","items":[{"itemId":"tool:terminal-read","toolCallId":"terminal-read","name":"terminal","kind":"tool","phase":"end","title":"Terminal","status":"completed","meta":"action read, session id example-terminal","commandBearing":false}]}]}""", "Terminal"),
+        Triple("titled-script", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"titled-script","name":"exec","arguments":{"title":"Inspect saved report","description":"Check the saved report","input":"console.log(\"report-ready\")"}}],"timestamp":1783555002000,"__openclaw":{"id":"titled-script-start"}},{"role":"toolResult","toolCallId":"titled-script","toolName":"exec","content":"report-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"titled-script-result"}}],"activity":[{"messageId":"titled-script-start","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"titled-script-result","items":[{"itemId":"tool:titled-script","toolCallId":"titled-script","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "Inspect saved report"),
+        Triple("actual-command", """{"messages":[{"role":"assistant","content":[{"type":"toolCall","id":"actual-command","name":"exec","arguments":{"title":"Inspect saved report","command":"/bin/sh -lc '\nprintf command-ready\nprintf tail-ready'"}}],"timestamp":1783555002000,"__openclaw":{"id":"actual-command-start"}},{"role":"toolResult","toolCallId":"actual-command","toolName":"exec","content":"command-ready","isError":false,"timestamp":1783555002500,"__openclaw":{"id":"actual-command-result"}}],"activity":[{"messageId":"actual-command-start","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]},{"messageId":"actual-command-result","items":[{"itemId":"tool:actual-command","toolCallId":"actual-command","name":"exec","kind":"tool","phase":"end","title":"Exec","status":"completed","meta":"Inspect saved report","commandBearing":true}]}]}""", "printf command-ready"),
+      )
+    val importedDetails =
+      listOf(detailCases[1] to "mcp__openclaw__exec", detailCases[2] to "mcp_openclaw_exec").map { (original, name) ->
+        val (id, payload, label) = original
+        Triple(
+          "imported-$id",
+          payload.replaceFirst("\"name\":\"exec\"", "\"name\":\"$name\"").replace("\"toolName\":\"exec\"", "\"toolName\":\"$name\"").replace(id, "imported-$id"),
+          label,
+        )
+      }
+    for ((id, payload, label) in detailCases + importedDetails) {
+      val isTitled = id.endsWith("titled-script")
+      val isCommand = id.endsWith("actual-command")
       val record = Json.parseToJsonElement(payload).jsonObject
       showToolResults(record.getValue("messages").jsonArray.map { it.jsonObject }, record.getValue("activity").jsonArray)
+      if (id.startsWith("imported-")) {
+        composeRule.runOnIdle {
+          val retained =
+            checkNotNull(
+              model.chatMessages.value
+                .first()
+                .content
+                .single()
+                .toolActivity,
+            )
+          assertEquals(if (isTitled) "mcp__openclaw__exec" else "mcp_openclaw_exec", retained.name)
+          assertEquals(id, retained.toolCallId)
+          assertEquals(
+            "Inspect saved report",
+            retained.arguments
+              ?.get("title")
+              ?.jsonPrimitive
+              ?.content,
+          )
+        }
+      }
       val details = toolGroup()
       if (details.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Expanded")) details.performClick()
       details.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, nativeString("Collapsed")))
@@ -811,23 +845,23 @@ class ChatCompletedWorkLayoutTest {
       details.performClick()
       capture("detail-$id-expanded")
       assertions.checkSucceeds { composeRule.onNode(hasText(label) and hasClickAction() and hasText(nativeString("Tool activity")).not()).assertIsDisplayed() }
-      if (id != "actual-command") assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
-      val row = composeRule.onNode((hasText(label) or hasText("Check the saved report") or hasText(nativeString("$"))) and hasClickAction() and hasText(nativeString("Tool activity")).not())
+      if (!isCommand) assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
+      val row = composeRule.onNode((hasText(label) or hasText("Mcp Openclaw Exec", substring = true) or hasText("Check the saved report") or hasText(nativeString("$"))) and hasClickAction() and hasText(nativeString("Tool activity")).not())
       row.performClick()
       val output =
         if (id == "terminal-read") {
           "Retained terminal buffer."
-        } else if (id == "titled-script") {
+        } else if (isTitled) {
           "report-ready"
         } else {
           "command-ready"
         }
       composeRule.onNodeWithText(output).assertIsDisplayed()
       capture("detail-$id-output")
-      if (id == "actual-command") assertions.checkSucceeds { composeRule.onNodeWithText("\nprintf command-ready\nprintf tail-ready").assertIsDisplayed() }
-      if (id == "titled-script") assertions.checkSucceeds { composeRule.onNodeWithText("description: Check the saved report").assertIsDisplayed() }
-      if (id != "actual-command") assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
-      if (id == "titled-script") {
+      if (isCommand) assertions.checkSucceeds { composeRule.onNodeWithText("\nprintf command-ready\nprintf tail-ready").assertIsDisplayed() }
+      if (isTitled) assertions.checkSucceeds { composeRule.onNodeWithText("description: Check the saved report").assertIsDisplayed() }
+      if (!isCommand) assertions.checkSucceeds { composeRule.onNodeWithText(nativeString("\$"), useUnmergedTree = true).assertDoesNotExist() }
+      if (isTitled) {
         val restored = reloadCachedHistory()
         assertions.checkSucceeds {
           assertEquals(
@@ -843,10 +877,10 @@ class ChatCompletedWorkLayoutTest {
         val cachedDetails = toolGroup()
         if (cachedDetails.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) cachedDetails.performClick()
         assertions.checkSucceeds { composeRule.onNode(hasText(label) and hasClickAction() and hasText(nativeString("Tool activity")).not()).assertIsDisplayed() }
-        val cachedRow = composeRule.onNode((hasText(label) or hasText("Check the saved report") or hasText(nativeString("$"))) and hasClickAction() and hasText(nativeString("Tool activity")).not())
+        val cachedRow = composeRule.onNode((hasText(label) or hasText("Mcp Openclaw Exec", substring = true) or hasText("Check the saved report") or hasText(nativeString("$"))) and hasClickAction() and hasText(nativeString("Tool activity")).not())
         if (cachedRow.fetchSemanticsNode().config[SemanticsProperties.StateDescription] == nativeString("Collapsed")) cachedRow.performClick()
         composeRule.onNodeWithText(output).assertIsDisplayed()
-        capture("detail-title-offline-output")
+        capture(if (id.startsWith("imported-")) "detail-$id-offline-output" else "detail-title-offline-output")
       }
     }
   }

@@ -52,7 +52,7 @@ private fun summaryToolKind(
 }
 
 internal fun completedToolKind(name: String): CompletedToolKind =
-  when (name.trim().lowercase()) {
+  when (normalizedToolName(name)) {
     "bash", "exec", "shell", "run_command", "run_terminal_cmd", "terminal", "exec_command" -> CompletedToolKind.Command
     "read", "read_file", "readfile", "notebookread", "notebook_read" -> CompletedToolKind.Read
     "edit", "edit_file", "multiedit", "multi_edit", "notebookedit", "notebook_edit", "apply_patch", "applypatch", "patch" -> CompletedToolKind.Edit
