@@ -213,6 +213,12 @@ in the unit's `OPENCLAW_STATE_DIR`. Run the update as root:
 sudo openclaw update --yes
 ```
 
+If several system services run this package, name the one to restart:
+
+```bash
+sudo env OPENCLAW_SYSTEMD_UNIT=my-gateway.service openclaw update --yes
+```
+
 Root replaces only the package and restarts the unit. The service then migrates its own
 state when it starts. Run plugin maintenance and Doctor as the service account with the
 unit's profile and state settings, **never as root**. Updates by another non-root account

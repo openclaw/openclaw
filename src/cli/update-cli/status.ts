@@ -419,7 +419,7 @@ async function inspectUpdateStatus(
   const newer = update.installKind === "package" && updateAvailability.latestVersion;
   const automaticUpdateHint =
     packageNotWritable && !releaseStatus?.releaseOwner
-      ? `Automatic core updates cannot apply: the package is not writable by this account. ${(newer && (await inspect("system service", () => systemServiceUpdateAdvice(process.env, packageRoot, ` --yes --tag ${newer}`), undefined))) || `When an update is available, ${formatRecoveryCommand("openclaw update")} shows the steps for this installation.`}`
+      ? `Automatic core updates cannot apply: the package is not writable by this account. ${(newer && (await inspect("system service", () => systemServiceUpdateAdvice(process.env, packageRoot), undefined))) || `When an update is available, ${formatRecoveryCommand("openclaw update")} shows the steps for this installation.`}`
       : null;
 
   const displayedRun = activeRun ?? ("lastRun" in runStatus ? runStatus.lastRun : undefined);

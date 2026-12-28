@@ -97,16 +97,24 @@ export async function findSystemServicePackageUnit(env: NodeJS.ProcessEnv, root:
   return unit?.serviceUser && !["root", "0"].includes(unit.serviceUser) ? unit : undefined;
 }
 
-export async function systemServiceUpdateAdvice(env: NodeJS.ProcessEnv, root: string, args = "") {
-  const own: Array<GatewayServiceCommandConfig | null> = [];
+export async function systemServiceUpdateAdvice(
+  env: NodeJS.ProcessEnv,
+  root: string,
+  restart = true,
+) {
+  const own: Array<{ command: GatewayServiceCommandConfig | null; unitName: string }> = [];
   const other = await findSystemServiceAccountMismatch({
     env,
     root,
-    onOwnCommand: (command) => own.push(command),
+    onOwnCommand: (command, unitName) => own.push({ command, unitName }),
   });
-  const unit = env.OPENCLAW_SYSTEMD_UNIT?.trim();
-  return other || (own[0] && (await gatewayServiceCommandMatchesRoot(root, own[0])))
-    ? `Run: sudo ${unit ? `env OPENCLAW_SYSTEMD_UNIT=${quoteCliArg(unit)} ` : ""}${formatRecoveryCommand(`openclaw update${args}`, env)}`
+  const unit =
+    other?.unitName ??
+    (own[0] && (await gatewayServiceCommandMatchesRoot(root, own[0].command))
+      ? own[0].unitName
+      : undefined);
+  return unit
+    ? `System service ${unit} runs the package at ${root}. Update that package as root${restart ? " and restart the service" : ""}. Steps: ${SYSTEM_SERVICE_UPDATE_DOCS}`
     : undefined;
 }
 
@@ -116,17 +124,12 @@ export async function unwritablePackageAdvice(
   spec: string | undefined,
   restart = true,
 ) {
-  const tag = spec?.match(/^openclaw@([\w.-]+)$/u)?.[1];
-  if (!tag) {
+  if (!spec || !/^openclaw@[\w.-]+$/u.test(spec)) {
     return "Get write access to it for this account, then retry the same update.";
   }
-  const sudo = await systemServiceUpdateAdvice(
-    env,
-    root,
-    ` --yes --tag ${tag}${restart ? "" : " --no-restart"}`,
-  );
-  if (sudo) {
-    return sudo;
+  const systemService = await systemServiceUpdateAdvice(env, root, restart);
+  if (systemService) {
+    return systemService;
   }
   const manager = await detectGlobalInstallManagerForRoot(
     runCommandWithTimeout,
@@ -146,7 +149,7 @@ export async function unwritablePackageAdvice(
 async function findSystemServiceAccountMismatch(params: {
   env: NodeJS.ProcessEnv;
   root: string;
-  onOwnCommand?: (command: GatewayServiceCommandConfig | null) => void;
+  onOwnCommand?: (command: GatewayServiceCommandConfig | null, unitName: string) => void;
 }): Promise<SystemdServiceAccountMismatch | undefined> {
   if (process.platform !== "linux") {
     return undefined;
@@ -164,7 +167,7 @@ async function findSystemServiceAccountMismatch(params: {
         requireEffective: true,
         timeoutMs: INSPECTION_TIMEOUT_MS,
       });
-      params.onOwnCommand?.(command);
+      params.onOwnCommand?.(command, target.unitName);
     } else if (!target) {
       candidates.push(...skipped);
     }

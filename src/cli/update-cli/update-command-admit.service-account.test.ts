@@ -354,7 +354,8 @@ describe("candidate admission for a system unit run by another account", () => {
 
 describe("advice for an unwritable package", () => {
   const spec = "openclaw@2026.12.23";
-  const sudo = "Run: sudo openclaw update --yes --tag 2026.12.23";
+  const systemService = () =>
+    `System service openclaw-gateway.service runs the package at ${root}. Update that package as root and restart the service.`;
   const npm = () =>
     `run npm install -g --prefix ${path.join(home, "prefix")} ${spec} --allow-scripts=openclaw`;
   const command = (entry: string) => ({ programArguments: ["/usr/bin/node", entry, "gateway"] });
@@ -365,33 +366,26 @@ describe("advice for an unwritable package", () => {
   });
 
   it.each([
-    ["the same account", () => command(path.join(root, "dist", "index.js")), sudo],
-    ["another account", () => Promise.reject(mismatch()), sudo],
-    ["another installation", () => command(otherInstall[1]!), undefined],
+    ["the same account", () => command(path.join(root, "dist", "index.js")), systemService],
+    ["another account", () => Promise.reject(mismatch()), systemService],
+    ["another installation", () => command(otherInstall[1]!), npm],
     [
       "another account and installation",
       () => Promise.reject(mismatch({ programArguments: otherInstall })),
-      undefined,
+      npm,
     ],
   ])("matches a system service of %s to this package", async (_label, read, expected) => {
     systemd.readCommand.mockImplementation(async () => await read());
     const advice = await unwritablePackageAdvice(process.env, root, spec);
-    expect(advice).toContain(expected ?? npm());
-    expect(advice.includes("sudo openclaw update")).toBe(expected === sudo);
+    expect(advice).toContain(expected());
+    expect(advice.includes("System service")).toBe(expected === systemService);
+    expect(advice).not.toContain("sudo openclaw");
   });
 
-  it("keeps the selected profile and restart choice", async () => {
-    vi.stubEnv("OPENCLAW_PROFILE", "work");
-    expect(await unwritablePackageAdvice(process.env, root, spec)).toBe(
-      "Run: sudo openclaw --profile work update --yes --tag 2026.12.23",
-    );
-    expect(await unwritablePackageAdvice(process.env, root, spec, false)).toBe(
-      "Run: sudo openclaw --profile work update --yes --tag 2026.12.23 --no-restart",
-    );
-    vi.stubEnv("OPENCLAW_SYSTEMD_UNIT", "my-gateway.service");
-    expect(await unwritablePackageAdvice(process.env, root, spec)).toBe(
-      "Run: sudo env OPENCLAW_SYSTEMD_UNIT=my-gateway.service openclaw --profile work update --yes --tag 2026.12.23",
-    );
+  it("does not ask for a restart that the update was told to skip", async () => {
+    systemd.readCommand.mockRejectedValue(mismatch());
+    const advice = await unwritablePackageAdvice(process.env, root, spec, false);
+    expect(advice).toContain("Update that package as root. Steps: ");
   });
 
   it.each([
