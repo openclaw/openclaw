@@ -45,7 +45,7 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
   private warmSession: DiscordRealtimeSpeakerSession | undefined;
   private nextSessionId = 0;
   private closed = false;
-  private recordingCapture: DiscordVoiceTranscriptCapture | undefined;
+  private readonly recordingCaptures = new Set<DiscordVoiceTranscriptCapture>();
   private textFallback = false;
   private readonly closingSpeakers = new Set<Promise<void>>();
   private closeCompletion: Promise<void> | undefined;
@@ -127,10 +127,11 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     this.candidates.clear();
     this.speakers.clear();
     this.sessions.clear();
-    const accepted = this.recordingCapture?.recordingDrains;
-    if (this.closingSpeakers.size > 0 || accepted?.size) {
+    const drains = () =>
+      Array.from(this.recordingCaptures, (capture) => Array.from(capture.recordingDrains)).flat();
+    if (this.closingSpeakers.size > 0 || drains().length > 0) {
       this.closeCompletion = Promise.allSettled(this.closingSpeakers).then(async () => {
-        await Promise.all([...(accepted ?? [])].map((drain) => drain()));
+        await Promise.all(drains().map((drain) => drain()));
       });
     }
     return this.closeCompletion;
@@ -158,7 +159,9 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
     const transcripts = recordingInput?.initialReceipt
       ? recordingInput.initialReceipt.capture
       : this.params.entry.transcripts;
-    this.recordingCapture = transcripts ?? this.recordingCapture;
+    if (transcripts) {
+      this.recordingCaptures.add(transcripts);
+    }
     if (speaker && speaker.transcripts !== transcripts) {
       this.speakers.delete(userId);
       speaker.session.drain();

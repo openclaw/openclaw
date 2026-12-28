@@ -5,10 +5,24 @@ import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 
 function meeting() {
   const saved: string[] = [];
-  const storage = createDeferred<void>();
+  let gate = createDeferred<void>();
+  const storage = {
+    attempts: 0,
+    failures: 0,
+    fail: () => {
+      gate.reject(new Error("storage failed"));
+      gate = createDeferred<void>();
+    },
+  };
   let active = true;
   const save = async ({ text }: { text: string }) => {
-    await storage.promise;
+    storage.attempts += 1;
+    try {
+      await gate.promise;
+    } catch (error) {
+      storage.failures += 1;
+      throw error;
+    }
     saved.push(text);
   };
   const capture: DiscordVoiceTranscriptCapture = {
@@ -40,10 +54,10 @@ function meeting() {
   const stop = async () => {
     active = false;
     const drains = Promise.all([...capture.recordingDrains].map((drain) => drain()));
-    storage.resolve();
+    gate.resolve();
     await drains;
   };
-  return { saved, session, speak, stop };
+  return { saved, session, speak, stop, storage };
 }
 
 it("saves questions and replies accepted before stop in order", async () => {
@@ -58,7 +72,20 @@ it("saves questions and replies accepted before stop in order", async () => {
   expect(saved).toEqual(["First question?", "First answer.", "Second question?"]);
 });
 
-it("saves a replayed answer once and a new answer with the same words", async () => {
+it("saves a question accepted before stop when someone is speaking again", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const recording = session();
+  speak(recording);
+  recording.reply("Welcome.");
+  await Promise.resolve();
+  await Promise.resolve();
+  recording.transcript("First question?");
+  speak(recording, false);
+  await stop();
+  expect(saved).toEqual(["Welcome.", "First question?"]);
+});
+
+it("saves a replayed answer once", async () => {
   const { saved, session, speak, stop } = meeting();
   const before = session();
   speak(before);
@@ -66,10 +93,36 @@ it("saves a replayed answer once and a new answer with the same words", async ()
   const after = session();
   after.carryRepliesFrom(before, ["Thursday at two."]);
   after.reply("Thursday at two.");
+  await stop();
+  expect(saved).toEqual(["Thursday at two."]);
+});
+
+it("saves a new answer with the same words when the replay had no final", async () => {
+  const { saved, session, speak, stop } = meeting();
+  const before = session();
+  speak(before);
+  before.reply("Thursday at two.");
+  const after = session();
+  after.carryRepliesFrom(before, ["Thursday at two."]);
   speak(after);
   after.reply("Thursday at two.");
   await stop();
   expect(saved).toEqual(["Thursday at two.", "Thursday at two."]);
+});
+
+it("saves the replay when storing the first answer failed", async () => {
+  const { saved, session, speak, stop, storage } = meeting();
+  const before = session();
+  speak(before);
+  before.reply("Thursday at two.");
+  await vi.waitFor(() => expect(storage.attempts).toBe(1));
+  storage.fail();
+  await vi.waitFor(() => expect(storage.failures).toBe(1));
+  const after = session();
+  after.carryRepliesFrom(before, ["Thursday at two."]);
+  after.reply("Thursday at two.");
+  await stop();
+  expect(saved).toEqual(["Thursday at two."]);
 });
 
 it("saves a new answer that repeats one the voice change did not move", async () => {
