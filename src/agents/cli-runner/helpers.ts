@@ -281,7 +281,7 @@ function formatAtPathReference(filePath: string): string {
   if (process.platform === "win32") {
     return /[\s&()[\]{}^=;!'+,`~%$@#]/.test(filePath) ? `@"${filePath}"` : `@${filePath}`;
   }
-  return `@${filePath.replace(/([\s,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
+  return `@${filePath.replace(/([ \t,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
 }
 
 function appendImagePathsToPrompt(prompt: string, paths: string[], atReferences: boolean): string {
