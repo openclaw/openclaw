@@ -400,12 +400,17 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
 
       let later: Promise<unknown>[] = [];
       await whileWaiting(
-        // The second save of chat a starts a later group, which feedback could overtake.
-        () => [save(chats.a, "a2"), save(chats.a, "a3"), save(chats.b, "b3"), save(chats.d, "d1")],
+        // One group per save of the first chat: feedback has time to overtake the save of chat d.
+        () => [
+          save(chats.a, "a2"),
+          save(chats.b, "b3"),
+          ...Array.from({ length: 40 }, (_, index) => save(first, `queued-${index}`)),
+          save(chats.d, "d1"),
+        ],
         () => {
           const message = (content: string) => ({ message: { role: "assistant", content } });
           later = [
-            persistSessionTranscriptTurn(chats.a, { messages: [message("a4")] }),
+            persistSessionTranscriptTurn(chats.a, { messages: [message("a3")] }),
             persistSessionTranscriptTurn(chats.b, {
               expectedSessionId: chats.b.sessionId,
               messages: [message("b4")],
@@ -424,7 +429,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       off();
     }
     expect(Object.values(chats).map(contents)).toEqual([
-      ["a1", "a2", "a3", "a4"],
+      ["a1", "a2", "a3"],
       ["b1", "b2", "b3", "b4"],
       ["c1"],
       ["d1"],
