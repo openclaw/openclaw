@@ -1924,7 +1924,7 @@ class MainViewModel internal constructor(
         ?.contextPath
         .orEmpty()
 
-  fun openLinkedChatSession(link: String): Unit = ensureRuntime().openLinkedChatSession(sessionReferenceKey(link, sessionLinkBasePath()))
+  fun openLinkedChatSession(link: String): Unit = ensureRuntime().openLinkedChatSession(sessionReferenceKey(link, gatewaySourcePreviewConfig.value?.basePath))
 
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
 
