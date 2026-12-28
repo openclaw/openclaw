@@ -155,6 +155,12 @@ export async function preparePendingInputStore(
     },
     close: drain,
   });
+  const releaseRetiredCustody = () => {
+    if (retiring) {
+      revokeCustody();
+      unregister();
+    }
+  };
   const assertLifetimeCurrent = () => {
     if (revoked) {
       throw new Error("Pending input database owner has closed");
@@ -395,6 +401,10 @@ export async function preparePendingInputStore(
             }
             return receipt;
           }
+          const userStop =
+            input.kind === "finish" &&
+            input.disposition === "cancelled" &&
+            input.endCause === "user-stop";
           let cancellation: SessionWorkerReceiptAdmission | undefined;
           let admitted: SessionWorkerReceiptAdmission | undefined;
           let committedFacts: PendingInputCustodyGrant | undefined;
@@ -415,22 +425,19 @@ export async function preparePendingInputStore(
             identity?.key.slice(5),
             assertMutationOpen,
             async (execution, source) => {
-              const mutationSource: typeof source =
-                input.kind === "finish" &&
-                input.disposition === "cancelled" &&
-                input.endCause === "user-stop"
-                  ? {
-                      ...source,
-                      createAdmission(binding) {
-                        const create = source.createAdmission(binding);
-                        return (retained) => {
-                          const owner = create(retained);
-                          cancellation = { admission: owner.admission, retained };
-                          return owner;
-                        };
-                      },
-                    }
-                  : source;
+              const mutationSource: typeof source = userStop
+                ? {
+                    ...source,
+                    createAdmission(binding) {
+                      const create = source.createAdmission(binding);
+                      return (retained) => {
+                        const owner = create(retained);
+                        cancellation = { admission: owner.admission, retained };
+                        return owner;
+                      };
+                    },
+                  }
+                : source;
               const result = await execution.runExisting(mutationSource, async (worker) => {
                 cancellation = undefined;
                 const receipt = await settleSessionWorkerReceipt(
@@ -467,123 +474,125 @@ export async function preparePendingInputStore(
             undefined,
             (facts) => checkGrant("transaction", facts),
           ).catch(async (error: unknown) => {
-            if (!cancellation || !hasSqliteWorkerErrorCode(error, "outcome-unknown")) {
+            if (
+              !userStop ||
+              input.legacyOwedOutput ||
+              !hasSqliteWorkerErrorCode(error, "outcome-unknown")
+            ) {
               throw error;
             }
-            const { admission, retained } = cancellation;
-            const settlement = await retained.settled;
+            const settlement = await cancellation?.retained.settled;
             const retired =
+              cancellation &&
               !(error instanceof AggregateError) &&
-              settlement.kind === "unknown" &&
+              settlement?.kind === "unknown" &&
               settlement.nativeStopped &&
-              !admission.committed &&
-              !admission.cleanupFailures.length &&
-              admission.failureSource !== "protocol";
-            if (admitted) {
-              if (
-                admitted.admission !== admission ||
-                input.kind !== "finish" ||
-                input.legacyOwedOutput ||
-                committedFacts?.receipt.withdrawnInputId !== input.inputId
-              ) {
-                throw error;
-              }
-              const original = committedFacts.candidate;
-              if (!original || original.state !== "queued" || original.consumed_event_id !== null) {
-                throw error;
-              }
-              const canRetry = Boolean(retired) && !getDatabaseEngineInput("agent");
-              let unresolved = !canRetry;
-              throw new PendingStopReconciliationError(
-                error,
-                canRetry,
-                async (assertRecoveryCurrent, ownsInput) => {
+              !cancellation.admission.committed &&
+              !cancellation.admission.cleanupFailures.length &&
+              cancellation.admission.failureSource !== "protocol";
+            if (!admitted && retired) {
+              throw wrapSqliteWorkerError(
+                "Database worker stopped without saving the cancellation",
+                "unavailable",
+                hasSqliteWorkerOutcomeUnknown(settlement.error) ? undefined : settlement.error,
+              );
+            }
+            const original = committedFacts?.candidate;
+            if (
+              admitted &&
+              (admitted.admission !== cancellation?.admission ||
+                committedFacts?.receipt.withdrawnInputId !== input.inputId ||
+                !original ||
+                original.state !== "queued" ||
+                original.consumed_event_id !== null)
+            ) {
+              throw error;
+            }
+            const canRetry = Boolean(admitted && retired) && !getDatabaseEngineInput("agent");
+            let unresolved = !canRetry;
+            throw new PendingStopReconciliationError(
+              error,
+              canRetry,
+              async (assertRecoveryCurrent, ownsInput) => {
+                assertRecoveryCurrent();
+                const refreshed = await readTarget.preparePendingSettlement(prepareExistingWorker);
+                const verify = () => {
                   assertRecoveryCurrent();
-                  const refreshed =
-                    await readTarget.preparePendingSettlement(prepareExistingWorker);
-                  const verify = () => {
-                    assertRecoveryCurrent();
-                    assertLifetimeCurrent();
-                    (refreshed ?? assertMutationOpen)();
-                  };
-                  const snapshot = await readInput(
-                    {
-                      kind: "source",
-                      pendingOnly: true,
-                      sessionKey: input.sessionKey,
-                      sessionId: input.sessionId,
-                      idempotencyKey: input.idempotencyKey,
-                    },
-                    verify,
-                  );
-                  verify();
-                  if (snapshot?.kind !== "source") {
-                    throw error;
-                  }
-                  if (!snapshot.current) {
-                    return;
-                  }
-                  const row = snapshot.pending;
+                  assertLifetimeCurrent();
+                  (refreshed ?? assertMutationOpen)();
+                };
+                const snapshot = await readInput(
+                  {
+                    kind: "source",
+                    pendingOnly: true,
+                    sessionKey: input.sessionKey,
+                    sessionId: input.sessionId,
+                    idempotencyKey: input.idempotencyKey,
+                  },
+                  verify,
+                );
+                verify();
+                if (snapshot?.kind !== "source") {
+                  throw error;
+                }
+                if (!snapshot.current) {
+                  releaseRetiredCustody();
+                  return;
+                }
+                const row = snapshot.pending;
+                if (
+                  !row ||
+                  (original && row.seq !== original.seq) ||
+                  row.input_id !== input.inputId ||
+                  row.run_id !== input.runId ||
+                  row.request_hash !== input.requestHash ||
+                  row.lifecycle_generation !== input.lifecycleGeneration ||
+                  row.consumed_event_id !== null ||
+                  (row.state !== "queued" &&
+                    !(
+                      row.state === "cancelled" &&
+                      (row.end_cause === "user-stop" || row.end_cause === "delete")
+                    ))
+                ) {
+                  throw error;
+                }
+                if (row.state === "queued") {
                   if (
-                    !row ||
-                    row.seq !== original.seq ||
-                    row.input_id !== input.inputId ||
-                    row.run_id !== input.runId ||
-                    row.request_hash !== input.requestHash ||
-                    row.lifecycle_generation !== input.lifecycleGeneration ||
-                    row.consumed_event_id !== null ||
-                    (row.state !== "queued" &&
-                      !(
-                        row.state === "cancelled" &&
-                        (row.end_cause === "user-stop" || row.end_cause === "delete")
-                      ))
+                    !original ||
+                    unresolved ||
+                    getDatabaseEngineInput("agent") ||
+                    ownsInput?.(row)
                   ) {
                     throw error;
                   }
-                  if (row.state === "queued") {
-                    if (unresolved || getDatabaseEngineInput("agent") || ownsInput?.(row)) {
-                      throw error;
-                    }
-                    const retry = await store
-                      .mutate(input, (stage, facts, current) => {
-                        assertRecoveryCurrent();
-                        current();
-                        if (
-                          facts.candidate?.seq !== original.seq ||
-                          facts.candidate.state !== "queued" ||
-                          facts.candidate.consumed_event_id !== null
-                        ) {
-                          throw error;
-                        }
-                        guard(stage, facts, current);
-                      })
-                      .catch((failure: unknown) => {
-                        unresolved =
-                          hasSqliteWorkerOutcomeUnknown(failure) &&
-                          !(
-                            failure instanceof PendingStopReconciliationError &&
-                            failure.canRetryAfterVerification
-                          );
-                        throw failure;
-                      });
-                    if (retry.withdrawnInputId !== input.inputId) {
-                      throw error;
-                    }
+                  const retry = await store
+                    .mutate(input, (stage, facts, current) => {
+                      assertRecoveryCurrent();
+                      current();
+                      if (
+                        facts.candidate?.seq !== original.seq ||
+                        facts.candidate.state !== "queued" ||
+                        facts.candidate.consumed_event_id !== null
+                      ) {
+                        throw error;
+                      }
+                      guard(stage, facts, current);
+                    })
+                    .catch((failure: unknown) => {
+                      unresolved =
+                        hasSqliteWorkerOutcomeUnknown(failure) &&
+                        !(
+                          failure instanceof PendingStopReconciliationError &&
+                          failure.canRetryAfterVerification
+                        );
+                      throw failure;
+                    });
+                  if (retry.withdrawnInputId !== input.inputId) {
+                    throw error;
                   }
-                  if (retiring) {
-                    revokeCustody();
-                    unregister();
-                  }
-                },
-              );
-            }
-            if (!retired) {
-              throw error;
-            }
-            throw wrapSqliteWorkerError(
-              "Database worker stopped without saving the cancellation",
-              "unavailable",
-              hasSqliteWorkerOutcomeUnknown(settlement.error) ? undefined : settlement.error,
+                }
+                releaseRetiredCustody();
+              },
             );
           });
         })(),

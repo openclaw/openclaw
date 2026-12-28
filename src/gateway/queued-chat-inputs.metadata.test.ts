@@ -793,6 +793,17 @@ it("publishes a retained human mention once as its freshly admitted queued princ
   }
 });
 
+async function expectUnconfirmedStop(request: Promise<unknown>, reason: string) {
+  await expect(request).rejects.toSatisfy((error: unknown) => {
+    const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+    expect(result.retryable).toBe(false);
+    expect(result.message).toMatch(/may still run.*check.*before resending or restarting/i);
+    expect(result.message).not.toContain(reason);
+    expect(error).toMatchObject({ cause: { message: expect.stringContaining(reason) } });
+    return true;
+  });
+}
+
 function stopRecoveringInput(fixture: Fixture, respond: RespondFn, id: string, remove = false) {
   const params = {
     sessionKey: fixture.scope.sessionKey,
@@ -886,7 +897,7 @@ it.for(["stop", "remove", "refuse", "dismiss"] as const)(
           });
           expect(lost.finishes).toBe(1);
         } else if (scenario === "refuse") {
-          await expect(stop).rejects.toThrow(/finish refused/);
+          await expectUnconfirmedStop(stop, "finish refused");
           expect(respond).not.toHaveBeenCalled();
         } else {
           await stop;
@@ -1037,6 +1048,7 @@ it.for(["slash", "refusal"] as const)(
       });
     using dispatch = vi.spyOn(inProcess, "dispatchGatewayRequestInProcess");
     const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
+    let refused: Promise<unknown> | undefined;
     try {
       await entered.waitBefore(replay, "Did not start replay preparation", signal);
       expect(preparation).toHaveBeenCalledOnce();
@@ -1061,9 +1073,8 @@ it.for(["slash", "refusal"] as const)(
           message: "recovery cancellation refused",
         });
         const respond = vi.fn<RespondFn>();
-        await expect(stopRecoveringInput(fixture, respond, "refuse-stop")).rejects.toThrow(
-          /recovery cancellation refused/,
-        );
+        refused = stopRecoveringInput(fixture, respond, "refuse-stop");
+        await Promise.allSettled([refused]);
         expect(respond).not.toHaveBeenCalled();
       }
     } finally {
@@ -1106,6 +1117,10 @@ it.for(["slash", "refusal"] as const)(
       await fixture.finishDispatch();
       expect(sentRunIds()).toEqual([runId, later]);
       expect(dispatchInboundMessageMock).toHaveBeenCalledTimes(1);
+      await expectUnconfirmedStop(
+        expectDefined(refused, "Missing Stop request"),
+        "recovery cancellation refused",
+      );
     } else {
       expect(await replay).toBeUndefined();
       expect(dispatchInboundMessageMock).not.toHaveBeenCalled();
@@ -1268,7 +1283,7 @@ it.for([
           });
           await expectDefined(stopped, "Stop did not reach the worker commit");
         } else {
-          await expect(request).rejects.toThrow(/idle write refused/);
+          await expectUnconfirmedStop(request, "idle write refused");
         }
         expect(respond).not.toHaveBeenCalled();
       }
@@ -1377,8 +1392,10 @@ function prepareRecoveredDispatch(fixture: Fixture, preparingLater: boolean, del
   return queued;
 }
 
-function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
+function loseStopReceipt(runId: string, outcome: "queued" | "committed", wrapped = false) {
   const lostReply = wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
+  let omitSource = false;
+  let omittedInput: string | undefined;
   let finishes = 0;
   let restore: (() => void) | undefined;
   const hook = interceptPendingInputWorker((worker, context) => {
@@ -1397,7 +1414,21 @@ function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
           command.input.kind === "finish" &&
           command.input.runId === runId;
         if (!finishing) {
-          return worker.execute(command, options);
+          const result = await worker.execute(command, options);
+          if (
+            omitSource &&
+            command.type === "session.pendingInputs.read" &&
+            isRecord(result) &&
+            result.kind === "source" &&
+            isRecord(result.pending) &&
+            result.pending.run_id === runId &&
+            result.pending.state === "queued"
+          ) {
+            omitSource = false;
+            omittedInput = String(result.pending.input_id);
+            return { ...result, pending: undefined };
+          }
+          return result;
         }
         finishes++;
         if (outcome === "committed") {
@@ -1409,13 +1440,19 @@ function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
             .mockReturnValue({ ...receipt.settlement, kind: "unknown" });
           restore = () => spy.mockRestore();
         }
-        throw lostReply;
+        throw wrapped ? new Error("Lost worker reply", { cause: lostReply }) : lostReply;
       },
     };
   });
 
   return {
     lostReply,
+    omitNextSource() {
+      omitSource = true;
+    },
+    get omittedInput() {
+      return omittedInput;
+    },
     get finishes() {
       return finishes;
     },
@@ -1430,6 +1467,7 @@ it.for([
   { outcome: "queued", stage: "first" },
   { outcome: "committed", stage: "first" },
   { outcome: "queued", stage: "restore" },
+  { outcome: "queued", stage: "wrapped" },
   { outcome: "queued", stage: "replacement" },
   { outcome: "committed", stage: "replacement" },
   { outcome: "committed", stage: "restore" },
@@ -1532,7 +1570,7 @@ it.for([
     const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
     using prep =
-      stage === "restore" || stage === "cleanup" || stage === "replacement"
+      stage === "restore" || stage === "cleanup" || stage === "replacement" || stage === "wrapped"
         ? vi
             .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
             .mockImplementationOnce(recover)
@@ -1555,7 +1593,7 @@ it.for([
     const sent = () =>
       dispatch.mock.calls.map(([, p]) => (isRecord(p) ? p.idempotencyKey : undefined));
     const queued = prepareRecoveredDispatch(fixture, preparingLater, delivered);
-    using fault = loseStopReceipt(runId, outcome);
+    using fault = loseStopReceipt(runId, outcome, stage === "wrapped");
     const lifetime = new AbortController();
     const replay = continueSessionQueuedInputs(replayContext, retained.target, {
       ...retained,
@@ -1650,10 +1688,10 @@ it.for([
             session_key: fixture.scope.sessionKey,
             session_id: fixture.scope.sessionId,
           }),
-        ).toBe(true);
+        ).toBe(false);
         return;
       }
-      if (stage === "restore" && outcome === "queued") {
+      if (stage === "wrapped") {
         using missing = vi
           .spyOn(inputHistory, "readSessionPendingInput")
           .mockResolvedValueOnce(undefined);
@@ -1662,6 +1700,14 @@ it.for([
           expect.objectContaining({ sessionId: scope.sessionId }),
           id,
         );
+        expect(blocked.retryInBackground).toBe(true);
+        expect(delivered).toEqual([]);
+        expect(fault.finishes).toBe(1);
+      }
+      if (stage === "restore" && outcome === "queued") {
+        fault.omitNextSource();
+        await expect(blocked.resume()).rejects.toBe(fault.lostReply);
+        expect(fault.omittedInput).toBe(id);
         expect(blocked.retryInBackground).toBe(true);
         expect(delivered).toEqual([]);
         expect(fault.finishes).toBe(1);
@@ -1833,9 +1879,9 @@ it.for(["restore", "before adoption", "younger failure", "two Stops"] as const)(
         void second.catch(() => {});
         await cancelling.waitBefore(second, "Later input was not stopped", signal);
         refused.resolve();
-        await expect(second).rejects.toThrow("write unavailable");
+        await expectUnconfirmedStop(second, "write unavailable");
       }
-      await expect(first).rejects.toThrow("write unavailable");
+      await expectUnconfirmedStop(first, "write unavailable");
       expect(respond).not.toHaveBeenCalled();
       active.complete();
       const rows = await listSessionPendingInputs(scope);
