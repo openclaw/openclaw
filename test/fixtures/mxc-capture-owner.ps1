@@ -27,13 +27,14 @@ try {
         $known = $owners
     }
 
-    if ($request.mode -notin @('holders','leaf-holder') -or $request.files.Count -ne 2) { exit 1 }
-    $db, $journal = $request.files
-    if (![IO.Path]::IsPathFullyQualified($db) -or [IO.Path]::GetFileName($db) -cne 'owner.sqlite' -or
-        $journal -cne ($db + '-journal')) { exit 1 }
+    if ($request.mode -cne 'prepare') {
+        if ($request.mode -notin @('holders','leaf-holder') -or $request.files.Count -ne 2) { exit 1 }
+        $db, $journal = $request.files
+        if (![IO.Path]::IsPathFullyQualified($db) -or [IO.Path]::GetFileName($db) -cne 'owner.sqlite' -or
+            $journal -cne ($db + '-journal')) { exit 1 }
+    }
 
-    [Console]::Error.WriteLine('ocx native-compile')
-    Add-Type -TypeDefinition @'
+    $definition = @'
 using System;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -91,13 +92,33 @@ public static class CaptureOwnerQuery {
     }
 }
 '@
+    if ($request.mode -ceq 'prepare') {
+        $target = [string]$request.output
+        if (![IO.Path]::IsPathFullyQualified($target) -or [IO.Path]::GetFileName($target) -cne 'capture-reader.dll' -or
+            [IO.File]::Exists($target) -or [IO.Directory]::Exists($target)) { exit 1 }
+        [Console]::Error.WriteLine('ocx native-compile')
+        Add-Type -TypeDefinition $definition -OutputAssembly $target
+        [Console]::WriteLine('{"compiled":true}')
+        exit 0
+    }
+    if ($request.mode -ceq 'leaf-holder') {
+        [Console]::Error.WriteLine('ocx native-load')
+        if ($request.assembly -isnot [string] -or $request.assembly.Length -gt 87384) { exit 1 }
+        $bytes = [Convert]::FromBase64String($request.assembly)
+        $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes)).ToLowerInvariant()
+        if ($bytes.Length -lt 1 -or $bytes.Length -gt 65536 -or $digest -cne $request.digest) { exit 1 }
+        $reader = [Reflection.Assembly]::Load($bytes).GetType('CaptureOwnerQuery', $true)
+    } else {
+        Add-Type -TypeDefinition $definition
+        $reader = [CaptureOwnerQuery]
+    }
     $files = [string[]]@($db, $journal)
     if ($request.mode -eq 'leaf-holder') {
         if ($request.leaf -ceq 'database') { $files = [string[]]@($db) }
         elseif ($request.leaf -ceq 'journal') { $files = [string[]]@($journal) }
         else { exit 1 }
     }
-    $owners = @(foreach ($processKey in [CaptureOwnerQuery]::List($files)) {
+    $owners = @(foreach ($processKey in $reader::List($files)) {
         [ordered]@{ pid = $processKey.Pid; born = [string]$processKey.Birth }
     })
     if ($request.mode -eq 'leaf-holder') {

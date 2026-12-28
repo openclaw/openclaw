@@ -249,6 +249,7 @@ export async function agentExecCommand(
         captureWitness = await import("./agent-exec-capture-holder-qualification.js")
           .then((fixture) => fixture.observeExecCaptureHolder(owned))
           .catch(() => undefined);
+        await captureWitness?.prepare();
       }
       const { createOpenClawDatabaseMaintenanceScope } =
         await import("../state/openclaw-state-db-async-lifecycle.js");

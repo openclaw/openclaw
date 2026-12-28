@@ -1,10 +1,16 @@
+import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { promisify } from "node:util";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { retainPluginSourceCaptureInstance } from "../plugins/plugin-source-capture-directory.js";
-import { observeExecCaptureHolder } from "./agent-exec-capture-holder-qualification.js";
+import {
+  observeExecCaptureHolder,
+  prepareOwnedCaptureAssembly,
+} from "./agent-exec-capture-holder-qualification.js";
 import {
   markExecCaptureHolder,
   observeExecCleanup,
@@ -17,6 +23,58 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 const born = "133014551234567890";
+
+it("retains only the emitted bytes after the preparation child exits and its directory is removed", async () => {
+  const root = await fs.realpath(dirs.make("exec-capture-prepare-"));
+  const bytes = Buffer.from("case-owned output");
+  let compiledFile: string | undefined;
+  const prepared = await prepareOwnedCaptureAssembly(
+    root,
+    async (target) => {
+      compiledFile = target;
+      await promisify(execFile)(
+        process.execPath,
+        [
+          "-e",
+          "require('node:fs').writeFileSync(process.argv[1], Buffer.from(process.argv[2],'base64'),{flag:'wx'})",
+          target,
+          bytes.toString("base64"),
+        ],
+        { timeout: 5_000 },
+      );
+    },
+    () => {},
+  );
+  expect(prepared).toEqual({
+    assembly: bytes.toString("base64"),
+    digest: createHash("sha256").update(bytes).digest("hex"),
+  });
+  expect(compiledFile).toBeDefined();
+  expect(await fs.readdir(root)).toEqual([]);
+});
+
+it("refuses an oversized compiler output and never unlinks an unrelated linked artifact", async () => {
+  const root = await fs.realpath(dirs.make("exec-capture-output-"));
+  await expect(
+    prepareOwnedCaptureAssembly(
+      root,
+      (target) => fs.writeFile(target, Buffer.alloc(65_537)),
+      () => {},
+    ),
+  ).rejects.toThrow();
+  expect(await fs.readdir(root)).toEqual([]);
+  const outside = path.join(root, "untouched");
+  await fs.writeFile(outside, "sentinel");
+  await expect(
+    prepareOwnedCaptureAssembly(
+      root,
+      (target) => fs.link(outside, target),
+      () => {},
+    ),
+  ).rejects.toThrow();
+  expect(await fs.readFile(outside, "utf8")).toBe("sentinel");
+  expect((await fs.lstat(outside)).nlink).toBe(2);
+});
 
 it("binds one busy leaf to the still-live capture and separates a reused process ID", async () => {
   const root = await fs.realpath(dirs.make("exec-capture-holder-"));

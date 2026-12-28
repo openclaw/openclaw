@@ -1,12 +1,14 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
+import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { raceWithTimeout } from "@openclaw/retry";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
+import { queryWindowsRegistryValue } from "../infra/windows-install-roots.js";
 import type { PluginCache } from "../plugins/plugin-cache.types.js";
 import { observeNativeCaptureOwnerForTest } from "../plugins/plugin-capture-native-resource.client.js";
 import { observeAdmissionBindingsForTest } from "../plugins/plugin-native-admission-state.js";
@@ -46,35 +48,71 @@ type NativeQuery = (
   stage: (stage: Stage) => void,
 ) => Promise<unknown>;
 class ChangedCaptureIdentity extends Error {}
+class UnsettledCaptureChild extends Error {}
 const childStages = [
   "native-input",
   "native-compile",
+  "native-load",
   "rm-start",
   "rm-register",
   "rm-list",
   "rm-end",
   "native-exit",
 ] as const;
-async function query(input: object, deadline: number, stage: (value: Stage) => void) {
-  stage("loader");
-  const repo = await resolveOpenClawPackageRoot({
-    argv1: process.argv[1],
-    moduleUrl: import.meta.url,
-  });
-  if (!repo) {
-    throw new Error("Holder fixture unavailable");
+type PinnedFixture = {
+  executable: string;
+  executableId: string;
+  toolDigest: string;
+  encoded: string;
+};
+const hash = (bytes: string | Buffer) => createHash("sha256").update(bytes).digest("hex");
+
+async function readBoundFile(target: string, expected: string, limit: number) {
+  const file = await fs.open(target, "r");
+  try {
+    const stat = await file.stat({ bigint: true });
+    if (
+      stat.size < 1n ||
+      stat.size > BigInt(limit) ||
+      !stat.isFile() ||
+      stat.nlink !== 1n ||
+      [stat.dev, stat.ino, stat.birthtimeNs].join(":") !== expected
+    ) {
+      throw new ChangedCaptureIdentity();
+    }
+    const bytes = Buffer.alloc(Number(stat.size));
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await file.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) {
+        throw new ChangedCaptureIdentity();
+      }
+      offset += bytesRead;
+    }
+    if (
+      (await file.stat({ bigint: true })).size !== stat.size ||
+      (await identity(target, false)) !== expected
+    ) {
+      throw new ChangedCaptureIdentity();
+    }
+    return bytes;
+  } finally {
+    await file.close();
   }
-  stage("fixture-read");
-  const script = await fs.readFile(path.join(repo, "test/fixtures/mxc-capture-owner.ps1"), "utf8");
-  const source = script.replaceAll("\r\n", "\n");
-  // Run only the inspected fixture bytes. Its native calls register only the failed leaf,
-  // list processes and end the read-only session.
-  stage("fixture-hash");
+}
+
+async function runFixture(
+  tool: PinnedFixture,
+  input: object,
+  deadline: number,
+  stage: (value: Stage) => void,
+): Promise<unknown> {
+  stage("tool-identity");
   if (
-    createHash("sha256").update(source).digest("hex") !==
-    "b8cf38515e34711fabd820e0e07e0abe5213344966407426d3d7d25bdd821ad9"
+    hash(await readBoundFile(tool.executable, tool.executableId, 16 * 1024 * 1024)) !==
+    tool.toolDigest
   ) {
-    throw new Error("Holder fixture changed");
+    throw new ChangedCaptureIdentity();
   }
   const remaining = deadline - Date.now();
   if (remaining < 1) {
@@ -82,16 +120,11 @@ async function query(input: object, deadline: number, stage: (value: Stage) => v
   }
   stage("native-spawn");
   const run = promisify(execFile)(
-    "pwsh.exe",
-    [
-      "-NoLogo",
-      "-NoProfile",
-      "-NonInteractive",
-      "-EncodedCommand",
-      Buffer.from(source, "utf16le").toString("base64"),
-    ],
+    tool.executable,
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", tool.encoded],
     { timeout: remaining, maxBuffer: 16_384, windowsHide: true, encoding: "utf8" },
   );
+  const closed = new Promise<void>((resolve) => run.child.once("close", () => resolve()));
   let tail = "";
   run.child.stderr?.on("data", (chunk: string | Buffer) => {
     const lines = (tail + chunk.toString()).split("\n");
@@ -105,9 +138,137 @@ async function query(input: object, deadline: number, stage: (value: Stage) => v
   });
   run.child.stdin?.on("error", () => {});
   run.child.stdin?.end(JSON.stringify(input));
-  const { stdout } = await run;
+  let stdout: string;
+  try {
+    ({ stdout } = await run);
+  } finally {
+    await raceWithTimeout(
+      () => closed,
+      1_000,
+      () => {
+        throw new UnsettledCaptureChild();
+      },
+    );
+  }
   stage("native-reply");
   return JSON.parse(stdout) as unknown;
+}
+
+export async function prepareOwnedCaptureAssembly(
+  parentDir: string,
+  compile: (target: string) => Promise<void>,
+  stage: (value: Stage) => void,
+) {
+  const directory = await fs.mkdtemp(path.join(await fs.realpath(parentDir), "ocx-compile-"));
+  const target = path.join(directory, "capture-reader.dll");
+  const original = await identity(directory, true);
+  let produced: string | undefined;
+  let settled = true;
+  try {
+    try {
+      await compile(target);
+    } catch (error) {
+      settled = !(error instanceof UnsettledCaptureChild);
+      throw error;
+    }
+    stage("artifact");
+    if ((await identity(directory, true)) !== original) {
+      throw new ChangedCaptureIdentity();
+    }
+    produced = await identity(target, false);
+    const bytes = await readBoundFile(target, produced, 65_536);
+    return { assembly: bytes.toString("base64"), digest: hash(bytes) };
+  } finally {
+    try {
+      if (!settled) {
+        throw new UnsettledCaptureChild();
+      }
+      if ((await identity(directory, true)) !== original) {
+        throw new ChangedCaptureIdentity();
+      }
+      try {
+        const current = await identity(target, false);
+        if (produced && current !== produced) {
+          throw new ChangedCaptureIdentity();
+        }
+        await fs.unlink(target);
+      } catch (error) {
+        if (!isRecord(error) || error.code !== "ENOENT") {
+          throw error;
+        }
+      }
+      await fs.rmdir(directory);
+    } catch (error) {
+      stage("compile-cleanup");
+      throw error;
+    }
+  }
+}
+
+async function prepareNativeCaptureQuery(
+  deadline: number,
+  stage: (value: Stage) => void,
+): Promise<NativeQuery> {
+  stage("tool-identity");
+  const executable = process.env.OPENCLAW_TEST_CAPTURE_PWSH;
+  const toolDigest = process.env.OPENCLAW_TEST_CAPTURE_PWSH_SHA256;
+  if (!executable || !toolDigest || !/^[a-f0-9]{64}$/u.test(toolDigest)) {
+    throw new Error("Unverified capture tool");
+  }
+  const installRoot = queryWindowsRegistryValue(
+    "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion",
+    "ProgramFilesDir",
+    performance.now() + Math.max(0, deadline - Date.now()),
+  );
+  if (
+    !installRoot ||
+    path.win32.join(installRoot, "PowerShell", "7", "pwsh.exe").toLowerCase() !==
+      executable.toLowerCase()
+  ) {
+    throw new ChangedCaptureIdentity();
+  }
+  const executableId = await identity(executable, false);
+  stage("loader");
+  const repo = await resolveOpenClawPackageRoot({
+    argv1: process.argv[1],
+    moduleUrl: import.meta.url,
+  });
+  if (!repo) {
+    throw new Error("Holder fixture unavailable");
+  }
+  stage("fixture-read");
+  const source = (
+    await fs.readFile(path.join(repo, "test/fixtures/mxc-capture-owner.ps1"), "utf8")
+  ).replaceAll("\r\n", "\n");
+  stage("fixture-hash");
+  if (hash(source) !== "5aac85a858bf4dd0eaa2c8ae99de01db7024f455e6c3014bbc6deaac3439d0a7") {
+    throw new ChangedCaptureIdentity();
+  }
+  const tool = {
+    executable,
+    executableId,
+    toolDigest,
+    encoded: Buffer.from(source, "utf16le").toString("base64"),
+  };
+  if (Date.now() >= deadline) {
+    throw new Error("Capture preparation deadline");
+  }
+  const assembly = await prepareOwnedCaptureAssembly(
+    os.tmpdir(),
+    async (target) => {
+      const result = await runFixture(tool, { mode: "prepare", output: target }, deadline, stage);
+      if (!isRecord(result) || result.compiled !== true) {
+        throw new Error("Compiler did not settle");
+      }
+    },
+    stage,
+  );
+  if (Date.now() >= deadline) {
+    throw new Error("Capture compiler deadline");
+  }
+  // Only bytes emitted by the verified compiler survive preparation. The live reader
+  // receives them in memory after its file identity checks and never opens the DLL path.
+  return (input, until, progress) => runFixture(tool, { ...input, ...assembly }, until, progress);
 }
 
 function rows(value: unknown, limit: number): Array<{ pid: number; born: string }> {
@@ -131,8 +292,45 @@ function rows(value: unknown, limit: number): Array<{ pid: number; born: string 
 
 export function observeExecCaptureHolder(
   { physicalRoot, initial }: Awaited<ReturnType<typeof witnessExecCaptureRoot>>,
-  native: NativeQuery = query,
+  native?: NativeQuery,
 ) {
+  let prepStage: Stage = "tool-identity";
+  let prepReason: CaptureHolder["reason"] = "failed";
+  let preparation: Promise<boolean> | undefined;
+  function prepare() {
+    if (native) {
+      return Promise.resolve(true);
+    }
+    if (!preparation) {
+      const deadline = Date.now() + 30_000;
+      const pending = prepareNativeCaptureQuery(deadline, (stage) => {
+        prepStage = stage;
+      });
+      preparation = raceWithTimeout(
+        () => pending,
+        Math.max(1, deadline - Date.now()),
+        () => undefined,
+      )
+        .then((query) => {
+          if (!query || Date.now() >= deadline) {
+            prepReason = "deadline";
+            return false;
+          }
+          native = query;
+          return true;
+        })
+        .catch((error: unknown) => {
+          prepReason =
+            Date.now() >= deadline
+              ? "deadline"
+              : error instanceof ChangedCaptureIdentity
+                ? "changed"
+                : "failed";
+          return false;
+        });
+    }
+    return preparation;
+  }
   const bindings = new Map<AdmissionState, Map<object, PluginCache>>();
   const loaded = new Set<string>();
   const retained = new Set<string>();
@@ -301,6 +499,9 @@ export function observeExecCaptureHolder(
       }
       let known, holders;
       try {
+        if (!native) {
+          return { ...result, status: "unavailable", stage: prepStage, reason: prepReason };
+        }
         result.stage = "native-spawn";
         const reply = await native(
           { mode: "leaf-holder", leaf, files, pids: [process.pid, ...active.map((b) => b.pid)] },
@@ -372,6 +573,8 @@ export function observeExecCaptureHolder(
     }
   }
   return {
+    prepare,
+    preparationFailure: () => ({ stage: prepStage, reason: prepReason }),
     close() {
       sealed = true;
       resources.dispose();

@@ -21,6 +21,9 @@ async function check() {
   try {
     const root = await fs.realpath(created);
     observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root));
+    if (!(await observer.prepare())) {
+      return { status: "preparation-unavailable", ...observer.preparationFailure() };
+    }
     token = retainPluginSourceCaptureInstance(root, "state");
     const capture = token.createDirectory();
     const generation = path.dirname(path.dirname(capture));
