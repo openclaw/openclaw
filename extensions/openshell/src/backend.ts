@@ -255,6 +255,28 @@ class OpenShellSandboxBackendImpl {
     }
   }
 
+  private async ensureSkillsWorkspacePublication(): Promise<unknown> {
+    if (
+      this.params.createParams.cfg.workspaceAccess !== "rw" ||
+      !this.params.createParams.skillsWorkspaceDir ||
+      this.getSkillsWorkspacePublication() !== undefined
+    ) {
+      return undefined;
+    }
+    try {
+      await this.ensureSandboxExists();
+      if (this.getSkillsWorkspacePublication() === undefined) {
+        await this.syncSkillsWorkspaceToRemote();
+      }
+      return undefined;
+    } catch (error) {
+      if (this.getSkillsWorkspacePublication() === undefined) {
+        this.setSkillsWorkspacePublication("incomplete");
+      }
+      return error;
+    }
+  }
+
   constructor(
     private readonly params: {
       config: OpenClawConfig;
@@ -318,6 +340,7 @@ class OpenShellSandboxBackendImpl {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
+      ensureSkillsWorkspacePublication: () => this.ensureSkillsWorkspacePublication(),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),

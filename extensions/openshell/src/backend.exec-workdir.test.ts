@@ -859,8 +859,8 @@ it("keeps the last settled skills publication through failed staging and upload"
     );
     await expect(
       otherRuntimeAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).rejects.toThrow("publication is incomplete");
-    expect(seedUploadCalls().length).toBe(uploadsBeforeOtherRuntime);
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
+    expect(seedUploadCalls().length).toBeGreaterThan(uploadsBeforeOtherRuntime);
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
@@ -920,7 +920,7 @@ it("keeps the last settled skills publication through failed staging and upload"
   }
 });
 
-it("fails skills copies closed without recorded publication while ordinary copies stay independent", async () => {
+it("recovers missing skills publication on demand and sanitizes recovery failures", async () => {
   const workspaceDir = await createWorkspace();
   await writeFiles(workspaceDir, { "workspace-note.txt": "note" });
   const skillsWorkspaceDir = await createWorkspace("skills-recovery-failure");
@@ -941,28 +941,50 @@ it("fails skills copies closed without recorded publication while ordinary copie
       workspaceAccess: "rw",
     },
   });
-  const bridge = expectDefined(
-    backend.createFsBridge?.({ sandbox }),
-    "missing skills publication state bridge",
-  );
-  const admission = expectDefined(bridge.copySourceAdmission, "missing publication admission");
-  const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
-    const result = bridge.statCopySource?.(params);
-    if (!result) {
-      throw new Error("copy source stat is required");
+  const defaultCliImplementation = cliMocks.runOpenShellCli.getMockImplementation();
+  cliMocks.runOpenShellCli.mockImplementation(async ({ args }: { args: string[] }) => {
+    if (args[1] === "upload" && args.some((arg) => arg.includes(".openclaw/sandbox-skills"))) {
+      throw Object.assign(
+        new Error("EACCES: permission denied, open '/gateway/host/secret/skills'"),
+        { code: "EACCES" },
+      );
     }
-    return result;
-  };
-  const ordinaryPath = "/sandbox/workspace-note.txt";
-  await expect(statCopySource({ filePath: ordinaryPath })).resolves.toMatchObject({
-    type: "file",
+    return cliResult();
   });
-  await expect(
-    bridge.readFile({ filePath: ordinaryPath, expectedPolicyPath: ordinaryPath }),
-  ).resolves.toEqual(Buffer.from("note"));
-  const rootPath = "/sandbox/.openclaw/sandbox-skills";
-  await expect(admission.resolvePolicyPaths({ filePath: rootPath })).rejects.toThrow(
-    /publication is incomplete.*\/sandbox\/\.openclaw\/sandbox-skills/,
-  );
-  expect(seedUploadCalls()).toHaveLength(0);
+  try {
+    const bridge = expectDefined(
+      backend.createFsBridge?.({ sandbox }),
+      "missing skills publication state bridge",
+    );
+    const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
+      const result = bridge.statCopySource?.(params);
+      if (!result) {
+        throw new Error("copy source stat is required");
+      }
+      return result;
+    };
+    const ordinaryPath = "/sandbox/workspace-note.txt";
+    await expect(statCopySource({ filePath: ordinaryPath })).resolves.toMatchObject({
+      type: "file",
+    });
+    await expect(
+      bridge.readFile({ filePath: ordinaryPath, expectedPolicyPath: ordinaryPath }),
+    ).resolves.toEqual(Buffer.from("note"));
+    expect(seedUploadCalls()).toHaveLength(0);
+    const rootPath = "/sandbox/.openclaw/sandbox-skills";
+    let error: Error | undefined;
+    try {
+      await statCopySource({ filePath: rootPath });
+    } catch (caught) {
+      error = caught instanceof Error ? caught : new Error(String(caught));
+    }
+    expect(error?.message).toContain("mirror skills publication recovery failed");
+    expect(error?.message).toContain(rootPath);
+    expect(error?.message).not.toContain("/gateway/host/secret");
+    expect(seedUploadCalls().length).toBeGreaterThan(0);
+  } finally {
+    cliMocks.runOpenShellCli.mockImplementation(
+      defaultCliImplementation ?? (async () => cliResult()),
+    );
+  }
 });
