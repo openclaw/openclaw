@@ -1014,10 +1014,10 @@ function dataTransform(callee: ts.Expression, checker: Checker) {
   return undefined;
 }
 
-type OptionsForm = "options" | "spread" | "entries" | "json";
+type OptionsForm = "options" | "overload" | "spread" | "entries" | "json";
 
 function isObjectForm(form: OptionsForm) {
-  return form === "options" || form === "spread";
+  return form === "options" || form === "overload" || form === "spread";
 }
 
 type SpreadResult = ts.Expression | boolean | null;
@@ -1443,37 +1443,28 @@ function fixedTimeouts(
   const deadlineField = /^(?:timeout|[a-z]\w*Timeout)(?:Ms|Seconds)?$/u;
   const replacements = new Map<ts.Identifier, ts.BinaryExpression[]>();
   function resolveObjectInitializer(binding: ts.Identifier) {
-    const seen = new Set<string>();
-    let value: ts.Expression = binding;
-    while (ts.isIdentifier(value)) {
-      const initial = constantAt(value, constants, checker);
-      if (!initial) {
-        const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
-        if (
-          !declaration ||
-          (!ts.isParameterDeclaration(declaration) && !ts.isBindingElement(declaration)) ||
-          !declaration.name ||
-          !ts.isIdentifier(declaration.name)
-        ) {
-          return undefined;
-        }
-        const latest = replacements
-          .get(declaration.name)
-          ?.findLast(
-            (write) =>
-              write.end < value.pos &&
-              write.parent.parent.pos <= value.pos &&
-              write.parent.parent.end >= value.end,
-          );
-        return latest?.right ?? declaration.name;
-      }
-      if (seen.has(value.text)) {
-        return undefined;
-      }
-      seen.add(value.text);
-      value = unwrapExpression(initial);
+    const { value } = reference(binding, false);
+    if (!ts.isIdentifier(value)) {
+      return value;
     }
-    return value;
+    const declaration = checker.getSymbolAtLocation(value)?.valueDeclaration?.resolve();
+    if (
+      !declaration ||
+      (!ts.isParameterDeclaration(declaration) && !ts.isBindingElement(declaration)) ||
+      !declaration.name ||
+      !ts.isIdentifier(declaration.name)
+    ) {
+      return undefined;
+    }
+    const latest = replacements
+      .get(declaration.name)
+      ?.findLast(
+        (write) =>
+          write.end < value.pos &&
+          write.parent.parent.pos <= value.pos &&
+          write.parent.parent.end >= value.end,
+      );
+    return latest?.right ?? declaration.name;
   }
   const reassigned = new Set<ts.Node>();
   const replacedResolverGroups = new Set<ts.Expression>();
@@ -1623,13 +1614,12 @@ function fixedTimeouts(
     return unknownEntry;
   }
   const boundSpreadResults = new Map<ts.Expression, SpreadResult[]>();
-  function spreadResults(value: ts.Expression): SpreadResult[] {
-    const node = unwrapExpression(value);
+  function branchResults(node: ts.Expression, expand: (branch: ts.Expression) => SpreadResult[]) {
     if (ts.isConditionalExpression(node)) {
       const condition = spreadResults(node.condition);
       return [
-        ...(condition.some(Boolean) ? spreadResults(node.whenTrue) : []),
-        ...(condition.some((result) => !result) ? spreadResults(node.whenFalse) : []),
+        ...(condition.some(Boolean) ? expand(node.whenTrue) : []),
+        ...(condition.some((result) => !result) ? expand(node.whenFalse) : []),
       ];
     }
     if (ts.isBinaryExpression(node)) {
@@ -1641,10 +1631,16 @@ function fixedTimeouts(
             ? result !== null
             : Boolean(result) === (operator === ts.SyntaxKind.BarBarToken),
         );
-        return returned.length === left.length
-          ? returned
-          : returned.concat(spreadResults(node.right));
+        return returned.length === left.length ? returned : returned.concat(expand(node.right));
       }
+    }
+    return undefined;
+  }
+  function spreadResults(value: ts.Expression): SpreadResult[] {
+    const node = unwrapExpression(value);
+    const branches = branchResults(node, spreadResults);
+    if (branches) {
+      return branches;
     }
     if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
       return spreadResults(node.operand).map((result) => !result);
@@ -1707,7 +1703,7 @@ function fixedTimeouts(
     },
     include?: EntryFilter,
     form: OptionsForm = "options",
-  ) {
+  ): boolean {
     const node = unwrapExpression(value);
     function supply(key: string, next: OptionClaim) {
       const later = keys.get(key);
@@ -1764,23 +1760,26 @@ function fixedTimeouts(
       }
     }
     if (seen.has(node)) {
-      return;
+      return false;
     }
     seen.add(node);
     const results =
       form === "spread"
         ? spreadResults(node)
-        : ts.isConditionalExpression(node)
-          ? [node.whenTrue, node.whenFalse]
-          : undefined;
+        : form === "overload"
+          ? branchResults(node, (branch) => [branch])
+          : ts.isConditionalExpression(node)
+            ? [node.whenTrue, node.whenFalse]
+            : undefined;
     if (results && !results.includes(node)) {
       const branches = [
         ...new Set(results.map((result) => (typeof result === "object" ? result : null))),
       ];
+      let allObjects = true;
       const states = branches.map((branch, i) => {
         const state = i === branches.length - 1 ? keys : new Map(keys);
-        if (branch) {
-          collectOptions(branch, state, new Set(seen), deadlineKeys, include, form);
+        if (!branch || !collectOptions(branch, state, new Set(seen), deadlineKeys, include, form)) {
+          allObjects = false;
         }
         return state;
       });
@@ -1797,7 +1796,7 @@ function fixedTimeouts(
           });
         }
       }
-      return;
+      return allObjects;
     }
     if (ts.isIdentifier(node)) {
       const initializer = resolveObjectInitializer(node);
@@ -1844,7 +1843,7 @@ function fixedTimeouts(
         if (initializer === node) {
           uncertain();
         } else {
-          collectOptions(initializer, keys, seen, deadlineKeys, include, form);
+          return collectOptions(initializer, keys, seen, deadlineKeys, include, form);
         }
       } else if (!isNullish(node, checker)) {
         uncertain();
@@ -1860,7 +1859,7 @@ function fixedTimeouts(
         const selected = input.open ? include : intersectFilters(input.include, include);
         if (!input.plain) {
           uncertain(selected);
-          return;
+          return false;
         }
         const serialized = new Map(keys);
         collectOptions(
@@ -1876,6 +1875,7 @@ function fixedTimeouts(
             keys.set(key, field);
           }
         }
+        return true;
       } else if (first && typeof input === "string") {
         if (include && form === "entries" && (input === "options" || ts.isNewExpression(node))) {
           const materialized = new Map(keys);
@@ -1894,7 +1894,8 @@ function fixedTimeouts(
             claim(key, field.value, field);
           }
         } else {
-          collectOptions(first, keys, seen, inputKeys, include, input);
+          const object = collectOptions(first, keys, seen, inputKeys, include, input);
+          return (isObjectForm(form) && input === "entries") || object;
         }
       } else if (form === "entries" && ts.isPropertyAccessExpression(node.expression)) {
         const filtering = node.expression.name.text === "filter";
@@ -1919,7 +1920,7 @@ function fixedTimeouts(
         uncertain();
       }
     } else if (ts.isSatisfiesExpression(node)) {
-      collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
+      return collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
@@ -1948,6 +1949,7 @@ function fixedTimeouts(
           }
         }
       }
+      return true;
     } else if (
       !isObjectForm(form) ||
       (!ts.isArrayLiteralExpression(node) &&
@@ -1959,6 +1961,7 @@ function fixedTimeouts(
     ) {
       uncertain();
     }
+    return false;
   }
   for (const statement of source.statements) {
     if (!ts.isImportDeclaration(statement) || !ts.isStringLiteral(statement.moduleSpecifier)) {
@@ -1983,7 +1986,7 @@ function fixedTimeouts(
       }
     }
   }
-  function reference(expression: ts.Expression) {
+  function reference(expression: ts.Expression, preserveImport = true) {
     let value = unwrapExpression(expression);
     const seen = new Set<ts.Node>();
     while (ts.isIdentifier(value)) {
@@ -1996,7 +1999,7 @@ function fixedTimeouts(
         break;
       }
       if (
-        imports.has(binding) ||
+        (preserveImport && imports.has(binding)) ||
         !ts.isVariableDeclaration(binding) ||
         !binding.initializer ||
         !(binding.parent.flags & ts.NodeFlags.Const)
@@ -2555,7 +2558,10 @@ function fixedTimeouts(
       ? declaration
       : undefined;
   }
-  function optionSlots(node: ts.CallExpression | ts.NewExpression, api: string): number[] {
+  function optionSlots(
+    node: ts.CallExpression | ts.NewExpression,
+    api: string,
+  ): number[] | "overload" {
     const callee = unwrapExpression(node.expression);
     if (isNodeRequest(node, api)) {
       const [first, second] = node.arguments ?? [];
@@ -2571,14 +2577,10 @@ function fixedTimeouts(
       const handler = callbackIdentity(second);
       const callback =
         handler && typeof handler !== "string" && ts.isFunctionLikeDeclaration(handler);
-      if (url) {
-        return second && !callback ? [1] : [];
+      if (!second || callback) {
+        return url ? [] : [0];
       }
-      const firstOptions =
-        ts.isObjectLiteralExpression(input) ||
-        writes.has(input) ||
-        (ts.isCallExpression(input) && inputForm(input, "options", checker, namedList));
-      return !second || callback || firstOptions ? [0] : [1];
+      return node.arguments?.length === 2 ? "overload" : [1];
     }
     if (ts.isNewExpression(node)) {
       if (gatewayClientOwner.test(api)) {
@@ -2693,7 +2695,7 @@ function fixedTimeouts(
   function collectRequestObjects(node: ts.Node): void {
     if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
       const api = optionMember(node.expression)?.api ?? "";
-      const slots = optionSlots(node, api);
+      let slots = optionSlots(node, api);
       const request = isNodeRequest(node, api);
       const keys =
         api === "src/gateway/call.js.callGateway"
@@ -2702,14 +2704,27 @@ function fixedTimeouts(
             ? ["requestTimeoutMs", "connectChallengeTimeoutMs", "preauthHandshakeTimeoutMs"]
             : ["timeout"];
       for (const [position, argument] of (node.arguments ?? []).entries()) {
-        const fields = slots.includes(position) ? keys : [];
+        const fields = slots === "overload" || slots.includes(position) ? keys : [];
         const claimed = new Map<string, OptionClaim>();
         const candidates = new Map<ts.Node, string>();
-        collectOptions(argument, claimed, new Set(), {
-          possible: request && fields.length ? [...fields, "signal"] : fields,
-          blocking: (key) => fields.includes(key),
-          candidates,
-        });
+        const object = collectOptions(
+          argument,
+          claimed,
+          new Set(),
+          {
+            possible: request && fields.length ? [...fields, "signal"] : fields,
+            blocking: (key) => fields.includes(key),
+            candidates,
+          },
+          undefined,
+          slots === "overload" ? "overload" : "options",
+        );
+        if (slots === "overload") {
+          if (!object) {
+            continue;
+          }
+          slots = [];
+        }
         const signal = request && fields.length ? claimed.get("signal") : undefined;
         if (signal?.value && !signal.optional) {
           const part = memberOrigin(signal.value);

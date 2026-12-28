@@ -2656,6 +2656,91 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
   }
 });
 
+it("selects the proven options argument of an overloaded Node request", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const options = "flag ? { timeout: 5000 } : { timeout: 10000 }";
+  const stop = "() => req.destroy()";
+  const cases = [
+    ["", `request(${options}, imported)`, stop, [5000, 10000], []],
+    [
+      "const chosen = flag ? { timeout: 5111 } : { timeout: 5222 }; const alias = chosen;",
+      "request(alias, imported)",
+      stop,
+      [5111, 5222],
+      [],
+    ],
+    [
+      "const chosen = flag ? new URL(url) : { timeout: 5333 }; const alias = chosen;",
+      "request(alias, imported)",
+      stop,
+      [],
+      [5333],
+    ],
+    [
+      "const chosen = flag ? Object.freeze({ ...input, timeout: 5100 }) : structuredClone({ timeout: 5200 }); const alias = chosen;",
+      "https.get(alias satisfies Options, onResponse)",
+      stop,
+      [5100, 5200],
+      [],
+    ],
+    [
+      "",
+      'http.get(flag ? Object.fromEntries([["timeout", 5300]]) : JSON.parse(JSON.stringify({ timeout: 5400 })), onResponse)',
+      stop,
+      [5300, 5400],
+      [],
+    ],
+    [
+      "const candidate = flag ? null : { timeout: 5500 };",
+      "https.request(candidate ?? { timeout: 5600 }, onResponse)",
+      stop,
+      [5500, 5600],
+      [],
+    ],
+    ["", `request(new URL(url), ${options}, imported)`, stop, [5000, 10000], []],
+    ["", `request("http://example.test", ${options})`, stop, [5000, 10000], []],
+    ["", "request(flag ? new URL(url) : { timeout: 5700 }, imported)", stop, [], [5700]],
+    ["", "request(flag ? { timeout: 5800 } : input, onResponse)", stop, [], [5800]],
+    [
+      "",
+      'request(Object.freeze(flag ? { timeout: 5900 } : "http://example.test"), imported)',
+      stop,
+      [],
+      [5900],
+    ],
+    ["", "request(flag ? { timeout: 6000, ...input } : {}, onResponse)", stop, [], [6000]],
+    ["", `request(${options}, onResponse)`, "notify", [], [5000, 10000]],
+    [
+      "onResponse.timeout = 6100;",
+      `request(${options}, onResponse).end(JSON.stringify({ timeout: 6200 }))`,
+      stop,
+      [5000, 10000],
+      [6100, 6200],
+    ],
+    ["onResponse.timeout = 6300;", "https.get(new URL(url), onResponse)", stop, [], [6300]],
+  ] as const;
+  const file = "src/overloads.ts";
+  write(
+    file,
+    [
+      'import http, { request } from "node:http"; import https from "node:https"; import { onResponse as imported } from "./callbacks.js";',
+      ...cases.map(
+        ([setup, call, listener], i) =>
+          `function run${i}(onResponse, input) { ${setup} const req = ${call}; req.once("timeout", ${listener}); }`,
+      ),
+    ].join("\n"),
+  );
+  const advisories: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    advisories.push(message),
+  );
+  const expected = (column: 3 | 4) =>
+    cases.flatMap((row, i) => row[column].map((ms) => `${file}:${i + 2} fixed timeout: ${ms}`));
+  expect.soft(findings).toEqual(expected(3));
+  expect(advisories).toEqual(expected(4));
+});
+
 it("only blocks final timeout options after ordered spreads", async () => {
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
