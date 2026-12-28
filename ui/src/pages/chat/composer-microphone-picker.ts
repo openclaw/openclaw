@@ -19,7 +19,6 @@ import {
   type RealtimeTalkInputDevice,
 } from "./talk/input.ts";
 
-const READINESS_REFRESH_MS = 30_000;
 const sharedRefreshAt = new WeakMap<Promise<TalkCatalogResult>, number>();
 
 type VoiceApiKeyProviders = Partial<Record<"talk" | "dictation" | "speech", string>>;
@@ -290,6 +289,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
     const readyVoice = readyVoiceByAgent(client);
     this.#automaticRead = automatic || managed ? readyVoice : undefined;
     this.#failed = false;
+    this.#refreshAt = 0;
     let cold = false;
     readyVoice.delete(agentId);
     if (this.catalogRead === null) {
@@ -377,7 +377,7 @@ export class ComposerMicrophoneOwner extends EventTarget {
       if (request === this.catalogRequest) {
         this.#automaticRead = undefined;
         if (this.catalogRead != null) {
-          this.#refreshAt = this.#failed || cold ? 0 : Date.now() + READINESS_REFRESH_MS;
+          this.#refreshAt = this.#failed || cold ? 0 : Date.now() + 30_000;
           sharedRefreshAt.set(this.catalogRead, this.#refreshAt);
         }
         this.notify();
