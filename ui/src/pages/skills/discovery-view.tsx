@@ -5,12 +5,12 @@ import {
   CatalogDiscoveryChip,
   CatalogDiscoveryChips,
   CatalogDiscoverySection,
-  CatalogDiscoverySearch,
 } from "../../components/solid/catalog-discovery.tsx";
 import { CatalogPageSentinel } from "../../components/solid/catalog-page-sentinel.tsx";
 import { Icon } from "../../components/solid/icon.tsx";
 import { InlineAlert } from "../../components/solid/inline-alert.tsx";
 import { registryCategoryIcon } from "../../components/solid/registry-category-icon.tsx";
+import { SearchField } from "../../components/solid/search-field.tsx";
 import { SettingsEmpty, SettingsGroup } from "../../components/solid/settings-ui.tsx";
 import { registerSkillsBrowserEnglish } from "../../i18n/locales/en-skills-browser.ts";
 import { formatUiError } from "../../lib/format-error.ts";
@@ -355,28 +355,23 @@ export function SkillDiscovery(props: SkillsProps) {
       class="plugin-catalog-results plugin-catalog-results--rows skill-discovery"
       aria-label={t("skillsPage.title")}
     >
-      <CatalogDiscoverySearch>
-        <input
-          type="search"
-          class="settings-input"
-          name="skills-search"
-          autocomplete="off"
-          aria-label={t("skillDiscovery.search")}
-          placeholder={t("skillDiscovery.search")}
-          value={props.state.clawhubSearchQuery}
-          onInput={(event) => {
-            props.onClawHubQueryChange(event.currentTarget.value);
-            if (event.inputType === "insertFromPaste") {
-              props.onClawHubQuerySubmit?.();
-            }
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Enter" && !event.isComposing) {
-              props.onClawHubQuerySubmit?.();
-            }
-          }}
-        />
-      </CatalogDiscoverySearch>
+      <SearchField
+        class="catalog-search"
+        label={t("skillDiscovery.search")}
+        query={props.state.clawhubSearchQuery}
+        inputProps={{ name: "skills-search" }}
+        onQueryChange={props.onClawHubQueryChange}
+        onInput={(event) => {
+          if (event.inputType === "insertFromPaste") {
+            props.onClawHubQuerySubmit?.();
+          }
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") {
+            props.onClawHubQuerySubmit?.();
+          }
+        }}
+      />
       {props.error && (
         <InlineAlert tone="danger" role="alert">
           {props.error}

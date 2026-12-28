@@ -957,7 +957,8 @@ openclaw-appearance-background .settings-background-preview .session-background_
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-input,
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-secret,
 .settings-row:not(.settings-row--stacked) .settings-row__control > .settings-phone-presentation,
-.settings-row:not(.settings-row--stacked) .settings-row__control > .settings-input-with-hint {
+.settings-row:not(.settings-row--stacked) .settings-row__control > .settings-input-with-hint,
+.settings-row:not(.settings-row--stacked) .settings-row__control > .search-field {
   width: 340px;
 }
 
@@ -1353,6 +1354,10 @@ openclaw-device-permissions-page .settings-page {
     font-size: max(16px, var(--control-ui-touch-input-size, 1em));
   }
 
+  .search-field {
+    --field-font-size: max(16px, var(--control-ui-touch-input-size, 1em));
+  }
+
   .settings-secret__toggle {
     right: 0;
   }
@@ -1380,6 +1385,10 @@ openclaw-device-permissions-page .settings-page {
     :is(input, select, textarea),
     .settings-select .picker-select__trigger {
       font-size: max(16px, var(--control-ui-touch-input-size, 1em));
+    }
+
+    .search-field {
+      --field-font-size: max(16px, var(--control-ui-touch-input-size, 1em));
     }
 
     .settings-secret__toggle {
