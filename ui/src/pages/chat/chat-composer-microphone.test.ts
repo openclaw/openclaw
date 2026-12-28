@@ -394,15 +394,8 @@ function scopedVoice() {
   const change = (agentId: string) => emit("chat.metadata.changed", { agentId, authChanged: true });
   const props = { gatewayClient: client, sessionKey: "agent:main:test", contextGateway: gateway };
   const focus = () => Promise.resolve(window.dispatchEvent(new Event("focus")));
-  return {
-    props,
-    request,
-    emit,
-    change,
-    listen: vi.spyOn(gateway, "subscribeEvents"),
-    focus,
-    update,
-  };
+  const listen = vi.spyOn(gateway, "subscribeEvents");
+  return { props, request, emit, change, listen, focus, update };
 }
 
 type Picker = Awaited<ReturnType<typeof mountPicker>>;
@@ -439,6 +432,24 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   await focus();
   expect(v.all(".chat-send-btn--talk-idle")).toHaveLength(0);
   expect(request).toHaveBeenCalledTimes(2);
+});
+
+it.each([false, true])("refreshes mixed metadata on demand (pending: %s)", async (pending) => {
+  const { props, request, emit, focus } = scopedVoice();
+  const first = createDeferred<Awaited<ReturnType<typeof request>>>();
+  if (pending) {
+    request.mockReturnValueOnce(first.promise);
+  }
+  const v = await mountPicker(props);
+  const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
+  await expectEventually(state, [Number(!pending), 2]);
+  const publication = { agentId: "main", authChanged: true, modelCatalogChanged: true };
+  emit("chat.metadata.changed", publication);
+  first.resolve(await catalogClient(true, true).request("talk.catalog"));
+  await expectEventually(state, [1, 2]);
+  request.mockImplementation(catalogClient(false, false).request);
+  await (pending ? v.open() : focus());
+  await expectEventually(state, [0, 4]);
 });
 
 it("rechecks unavailable automatic Talk after its original deadline", async () => {
