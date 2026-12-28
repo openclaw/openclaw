@@ -76,9 +76,10 @@ openclaw --update
 
 There is no `--verbose` flag. For Gateway verbosity, see [Gateway logging](/gateway/logging).
 
-**Older versions need confirmation.** A target that is older than the installed version,
-or whose version is unknown, asks for confirmation or needs `--yes`. `--dry-run --json`
-shows `currentVersion`, `targetVersion`, and `downgradeRisk` (`null` means unknown).
+**Older versions need confirmation.** An older or unknown target version asks for
+confirmation or needs `--yes`. `--dry-run --json` shows `currentVersion`,
+`targetVersion`, and `downgradeRisk` (`null` means unknown). Chat and the Control UI
+refuse older npm releases and show the command.
 
 **On a Git checkout,** `--tag v2026.12.7` selects that release tag; the `v` is optional.
 `--sha <commit>` selects an exact commit and cannot be combined with
@@ -104,7 +105,7 @@ Older versions can break configuration and cannot always read newer databases. R
 | Nix                                          | Refused. Update the flake input.                                                                                                                                                                                                    |
 | Immutable release layout                     | Needs explicit adoption first. See [Immutable release installations](#immutable-release-installations).                                                                                                                             |
 
-A skipped install exits successfully and prints what to do instead.
+A skipped install exits successfully and prints what to do.
 
 If an older updater cannot find your npm prefix, run
 `NPM_CONFIG_PREFIX="$(npm prefix -g)" openclaw update`. To update without the updater,
@@ -115,10 +116,10 @@ use the [manual procedure](/install/updating/update-methods#alternative-manual-n
 **Windows.** A Gateway task for your own account updates from a normal terminal. A task
 for another account (including SYSTEM), or one that needs the highest privileges, needs
 **Run as administrator**; otherwise you get `windows-task-elevation-required`. If the
-package folder is locked, close the processes that use it and retry.
+package folder is locked, close processes using it and retry.
 
 **Gateway stop.** `gateway-stop-unverified` means OpenClaw cannot check the service that
-runs the Gateway. Stop the Gateway yourself, then rerun the update.
+runs the Gateway. Stop it yourself, then retry.
 
 **Temp directories.** If OpenClaw warns that a temp directory is unsafe, run
 `chmod +t` on a shared one or `chmod go-w` on a private one.
