@@ -1818,7 +1818,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
     expect(queuedBody?.includes(root.text) ?? false).toBe(testCase.repeated);
   });
 
-  it.each(["before queueing", "while queued"] as const)(
+  it.each(["before queueing", "while queued", "batched before queueing"] as const)(
     "refreshes a DM opener answered %s and then edited",
     async (answered) => {
       const { storePath } = storeFixture.makeTmpStorePath();
@@ -1836,20 +1836,31 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           lastInteractionAt: now,
         },
       });
-      const threadNumber = answered === "before queueing" ? 700 : 710;
+      const batched = answered === "batched before queueing";
+      const answeredBeforeQueue = answered !== "while queued";
+      const threadNumber = batched ? 715 : answeredBeforeQueue ? 700 : 710;
       const root = {
         text: "the service uses port 3000",
         user: "U1",
         ts: `${threadNumber}.000`,
       };
+      const sibling = batched
+        ? { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` }
+        : undefined;
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
         message: {
           role: "user",
-          content: root.text,
+          content: sibling ? `${root.text}\n${sibling.text}` : root.text,
           timestamp: now,
-          __openclaw: { transport: { channel: "slack", messageId: root.ts } },
+          __openclaw: {
+            transport: {
+              channel: "slack",
+              messageId: sibling?.ts ?? root.ts,
+              ...(sibling ? { messageIds: [root.ts, sibling.ts] } : {}),
+            },
+          },
         },
       });
       const answer = () =>
@@ -1861,7 +1872,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
             stopReason: "stop",
           },
         });
-      if (answered === "before queueing") {
+      if (answeredBeforeQueue) {
         await answer();
       }
       const replies = vi
@@ -1870,7 +1881,8 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         .mockResolvedValueOnce(
           slackReply([
             root,
-            ...(answered === "before queueing"
+            ...(sibling ? [sibling] : []),
+            ...(answeredBeforeQueue
               ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
               : []),
             { text: "which port?", user: "U1", ts: replyTs },
@@ -1890,11 +1902,12 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       expect(prepared.ctxPayload.ThreadHistoryBody).toContain(root.text);
       const read = prepared.readQueuedThreadStarter;
       assert(read, "queued opener refresh");
-      if (answered === "before queueing") {
+      if (answeredBeforeQueue) {
         expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toEqual({
           sessionKey: target.sessionKey,
           body: "",
         });
+        expect((await read(new AbortController().signal))?.body ?? null).toBeNull();
       } else {
         expect(prepared.ctxPayload.ThreadHistoryBodyForReusedSession).toBeUndefined();
         const unfinished = await read(new AbortController().signal);
@@ -1912,9 +1925,15 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       });
       replies.mockResolvedValue(slackReply([{ ...root, text: "the service uses port 4000" }]));
       const latest = await read(new AbortController().signal);
-      expect(latest?.body).toBe(
-        prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
-      );
+      if (sibling) {
+        expect(latest?.body).toContain("the service uses port 4000");
+        expect(latest?.body).not.toContain("port 3000");
+        expect(latest?.body).not.toContain(sibling.text);
+      } else {
+        expect(latest?.body).toBe(
+          prepared.ctxPayload.ThreadHistoryBody?.replace("port 3000", "port 4000"),
+        );
+      }
     },
   );
 

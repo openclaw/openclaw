@@ -469,7 +469,12 @@ export async function resolveSlackThreadContextData(params: {
           renderQueuedHistory = async (text) => {
             const include =
               text !== null &&
-              (hasMedia || (await filterAnsweredHistory([historyMsg], () => text)).length > 0);
+              (hasMedia ||
+                (
+                  await filterAnsweredHistory(visibleThreadHistory, (entry) =>
+                    entry.ts === historyMsg.ts ? text : historyBody(entry),
+                  )
+                ).some((entry) => entry.messageId === historyMsg.ts));
             return (
               reusedHistoryParts
                 .toSpliced(
