@@ -52,6 +52,7 @@ import {
 } from "../test-utils/openclaw-test-state.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
+  beginRestoringServices,
   captureExecRequestCancellation,
   stopSessionExecProcesses,
   stopRestoredExecServices,
@@ -571,6 +572,64 @@ void it("stops a service after a restart only for the person who started it", as
     await stop("someone-else");
     assert.equal(getSession(id)?.exited, false);
     await stop("removed-person");
+    assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
+  });
+});
+
+void it("stops a service that is restored after its person was removed", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    const { id } = await launch(state, true);
+    const store = createDurableProcessStore();
+    const [record] = await store.list();
+    assert.ok(record);
+    await disposeDurableProcesses();
+    resetProcessRegistryForTests();
+    await store.upsert({
+      ...record,
+      operatorSource: {
+        kind: "gateway",
+        snapshot: {
+          profileId: "removed-person",
+          openclawIdPrincipal: {
+            kind: "owner",
+            peerKey: `iroh:${"aa".repeat(32)}`,
+            authority: {
+              v: 2,
+              clawId: "synthetic-claw",
+              generation: "synthetic-generation",
+              grantId: "synthetic-grant",
+            },
+          },
+          scopes: ["operator.admin"],
+          assignedRole: null,
+          githubLogin: null,
+          grant: null,
+          aliasBindingIds: [],
+          authPolicy: {
+            generation: "",
+            grantGeneration: "synthetic",
+            role: "operator",
+            authMethod: "trusted-proxy",
+          },
+          controlUiAdmin: true,
+          localOperator: false,
+          sourceIngress: "control-ui",
+        },
+      },
+    });
+    // The Gateway accepts changes to members before it has restored every service.
+    beginRestoringServices();
+    await stopRestoredExecServices(
+      (source) => source.kind === "gateway" && source.snapshot.profileId === "removed-person",
+    );
+    await initializeDurableProcesses();
+    const deadline = Date.now() + 10_000;
+    while (!getFinishedSession(id) && Date.now() < deadline) {
+      await new Promise((resolve) => {
+        setTimeout(resolve, 20);
+      });
+    }
     assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
   });
 });

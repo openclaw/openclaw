@@ -1,8 +1,5 @@
 import type { AdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
-import {
-  captureExecRequestCancellation,
-  stopRestoredExecServices,
-} from "../agents/bash-process-control.js";
+import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
 import { abortControlledSubagents } from "../agents/subagents/cancel-descendants.js";
 import { isSessionDeliveryGenerationRevokedError } from "../config/sessions/session-delivery-generation-errors.js";
 import type { TranscriptPin } from "../config/sessions/session-delivery-generation.types.js";
@@ -179,18 +176,16 @@ async function stopOperatorWork(
   context.sessionActivitySummaries?.stopMatching(startedBy);
   commands.cancel(undefined, createChatAbortSignalReason(params.stopReason, "authority-revoked"));
   const settlementFailures: unknown[] = [];
-  // Requested before waiting for anything else, so one stuck command can't keep these running.
-  const restoredStop =
-    "profileId" in params && !selectedSession && !params.lostWriteAccess
-      ? stopRestoredExecServices(
-          (source) => source.kind === "gateway" && source.snapshot.profileId === params.profileId,
-        ).catch((error: unknown) => {
-          settlementFailures.push(error);
-          context.logGateway.warn(
-            `Restored commands stopped after access loss: ${formatErrorMessage(error)}`,
-          );
-        })
-      : undefined;
+  // Asked before waiting for anything else, so one command that won't stop can't keep these running.
+  const workers = stopWorkerProcessesStartedBy(context, params).catch(
+    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
+      settlementFailures.push(error);
+      context.logGateway.warn(
+        `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
+      );
+      return { unconfirmed: true, workerIds: [] };
+    },
+  );
   const stopped = await Promise.all(
     [
       ...runs.map(([runId, active]) => ({ runId, active, rpc: true })),
@@ -209,16 +204,7 @@ async function stopOperatorWork(
     settlementFailures.push(error);
     context.logGateway.warn(`Commands stopped after access loss: ${formatErrorMessage(error)}`);
   });
-  await restoredStop;
-  const workerResult = await stopWorkerProcessesStartedBy(context, params).catch(
-    (error: unknown): Awaited<ReturnType<typeof stopWorkerProcessesStartedBy>> => {
-      settlementFailures.push(error);
-      context.logGateway.warn(
-        `Worker commands stopped after access loss: ${formatErrorMessage(error)}`,
-      );
-      return { unconfirmed: true, workerIds: [] };
-    },
-  );
+  const workerResult = await workers;
   const { workerIds, runningProcesses } = workerResult;
   const bySession = new Map<
     string,

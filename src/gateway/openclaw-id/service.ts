@@ -66,6 +66,7 @@ export type OpenClawIdEffects = {
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: RootLineage) => Promise<OperatorStopResult>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
+  stopRemovedMember?: (profileId: string) => Promise<void>;
   closeConnections: (
     connectionIds: readonly string[],
     cause?: OpenClawIdConnectionCloseCause,
@@ -274,14 +275,14 @@ export function createOpenClawIdService(params: {
     browserEffects = await getEffects();
   };
 
-  /** The access change is already saved, so stopping work never delays or fails it. */
-  const stopProfileWork = (profileId: string) => {
+  /** The removal is already saved, so stopping the member's work never delays or fails it. */
+  const stopRemovedMember = (profileId: string) => {
     const warn = (reason: string) =>
-      params.log.warn(`openclaw-id: work of someone who lost access may still run: ${reason}`);
+      params.log.warn(`openclaw-id: work of a removed member may still run: ${reason}`);
     const overdue = setTimeout(() => warn("it has not stopped yet"), WORK_STOP_WARN_MS);
     overdue.unref?.();
     void Promise.resolve(getEffects())
-      .then((effects) => effects?.cancelProfileWork?.(profileId))
+      .then((effects) => effects?.stopRemovedMember?.(profileId))
       .catch((error: unknown) => warn(String(error)))
       .finally(() => clearTimeout(overdue));
   };
@@ -295,7 +296,12 @@ export function createOpenClawIdService(params: {
     if (authority) {
       return authority;
     }
-    const onReduced = async (profileId: string) => stopProfileWork(profileId);
+    const onReduced = async (profileId: string, removed?: "removed") => {
+      if (removed) {
+        return stopRemovedMember(profileId);
+      }
+      await (await getEffects())?.cancelProfileWork?.(profileId);
+    };
     const active = () => !lifetime.aborted && enabled();
     const scheduler = () => (closed ? undefined : params.resetScheduler?.());
     loadingAuthority ??=

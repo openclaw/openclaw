@@ -266,10 +266,30 @@ export async function stopSessionExecProcesses(
   );
 }
 
-/** Stops services restored after a restart, whose requester is known only from their saved record. */
-export async function stopRestoredExecServices(
-  startedBy: (source: NonNullable<ProcessSession["operatorSource"]>) => boolean,
-): Promise<void> {
+type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
+/** Stops asked for while services were still being restored. Undefined once all of them are. */
+let stopsWhileRestoring: RestoredRequester[] | undefined = [];
+
+export function beginRestoringServices(): void {
+  stopsWhileRestoring ??= [];
+}
+
+export function finishRestoringServices(): void {
+  stopsWhileRestoring = undefined;
+}
+
+/** Whether a service restored just now belongs to someone whose services were already stopped. */
+export function isStoppedWhileRestoring(session: ProcessSession): boolean {
+  const source = session.operatorSource;
+  return Boolean(source && stopsWhileRestoring?.some((startedBy) => startedBy(source)));
+}
+
+/**
+ * Stops services restored after a restart, whose requester is known only from their saved record. One
+ * that is restored later is stopped then.
+ */
+export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<void> {
+  stopsWhileRestoring?.push(startedBy);
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>

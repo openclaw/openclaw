@@ -153,7 +153,7 @@ export function createLiveMembership(owner: {
   ) => Promise<void>;
   source?: ClientRecoveryTrustSource;
   profiles: OpenClawIdMemberProfiles;
-  onReduced?: (profileId: string) => Promise<void>;
+  onReduced?: (profileId: string, removed?: "removed") => Promise<void>;
 }) {
   const registered = registrationForRun(owner.source);
   async function state(guard: () => void) {
@@ -642,7 +642,7 @@ export function createLiveMembership(owner: {
           changedRoles,
         );
         if (removedProfile) {
-          await owner.onReduced?.(removedProfile);
+          await owner.onReduced?.(removedProfile, "removed");
         }
         return { ok: true };
       });

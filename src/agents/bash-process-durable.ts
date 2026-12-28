@@ -30,6 +30,11 @@ import {
   createDurableProcessStore,
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
+import {
+  beginRestoringServices,
+  finishRestoringServices,
+  isStoppedWhileRestoring,
+} from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
 import {
@@ -324,6 +329,7 @@ export async function initializeDurableProcesses(
     { observationSignal: options.observationSignal },
   );
   store = current;
+  beginRestoringServices();
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
   const taskCleanup = records.some(
@@ -446,7 +452,11 @@ export async function initializeDurableProcesses(
         restoredResult.resolve();
       });
     }
+    if (isStoppedWhileRestoring(session)) {
+      void session.durable!.cancel().catch(warn);
+    }
   }
+  finishRestoringServices();
   await Promise.all(restoredResults);
   setDurableProcessObserver(observe);
   for (const reconcile of restoredTasks.values()) {

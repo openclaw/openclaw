@@ -6,6 +6,7 @@ import { resetProcessRegistryForTests } from "../agents/bash-process-registry.te
 import { createExecRequestOwner } from "../infra/exec-request-context.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
 import { stopWorkStartedBy } from "./chat-abort-stop-work.js";
+import { createOpenClawIdRemovalEffects } from "./openclaw-id/removal-effects.js";
 import type { GatewayRequestContext } from "./server-methods/types.js";
 
 afterEach(() => {
@@ -45,14 +46,19 @@ it("asks a removed person's restored commands to stop even while another command
     resolveGatewayContext: () => undefined,
     logGateway: { warn: vi.fn(), info: vi.fn() },
   } as unknown as GatewayRequestContext;
-  const stopping = stopWorkStartedBy(context, {
-    profileId: "removed-person",
-    stopReason: "access-removed",
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
   });
+  const stopping = effects.stopRemovedMember!("removed-person");
   await vi.waitFor(() => expect(removed.cancel).toHaveBeenCalledOnce());
   for (const { session } of [stuck, removed]) {
     markExited(session, null, "SIGTERM", "killed");
   }
   await stopping;
+  expect(other.cancel).not.toHaveBeenCalled();
+  // Lowering a role doesn't touch restored commands.
+  await stopWorkStartedBy(context, { profileId: "someone-else", stopReason: "access-reduced" });
   expect(other.cancel).not.toHaveBeenCalled();
 });

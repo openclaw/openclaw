@@ -1,3 +1,4 @@
+import { stopRestoredExecServices } from "../../agents/bash-process-control.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import {
   getRpcSourceIdentity,
@@ -76,6 +77,18 @@ export function createOpenClawIdRemovalEffects(params: {
       stopWorkStartedBy(params.context(), { openclawIdLineage, stopReason: "access-removed" }),
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
+    },
+    async stopRemovedMember(profileId) {
+      const results = await Promise.allSettled([
+        stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }),
+        stopRestoredExecServices(
+          (source) => source.kind === "gateway" && source.snapshot.profileId === profileId,
+        ),
+      ]);
+      const failed = results.find((result) => result.status === "rejected");
+      if (failed) {
+        throw failed.reason;
+      }
     },
     async removeNodePairings(peerKeys) {
       await clearRemovedNodes(await removeNodePairings(peerKeys));
