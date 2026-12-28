@@ -1554,6 +1554,16 @@ function fixedTimeouts(
         markChangedMember(member.owner, member.name + ".bind");
       }
     }
+    if (key === undefined || key === "then") {
+      const member = memberOrigin(owner);
+      if (member?.name === "prototype" && globalPromise(member.owner)) {
+        replacedGlobals.add("Promise.prototype.then");
+      }
+      markChangedMember(thenOwner(owner), "then");
+    }
+    if ((key === undefined || key === "withResolvers") && globalPromise(reference(owner).value)) {
+      replacedGlobals.add("Promise.withResolvers");
+    }
     if (!ts.isIdentifier(owner)) {
       return;
     }
@@ -1574,10 +1584,8 @@ function fixedTimeouts(
       markChangedMember(owner, key);
     }
     if (
-      value &&
-      key &&
       object &&
-      /^(?:promise|resolve|reject)$/u.test(key) &&
+      (key === undefined || /^(?:promise|resolve|reject)$/u.test(key)) &&
       ts.isCallExpression(object) &&
       promiseMethod(object.expression, "withResolvers")
     ) {
@@ -2316,8 +2324,13 @@ function fixedTimeouts(
       }
     }
   }
+  function thenOwner(value: ts.Expression) {
+    const part = resolverPart(value);
+    return part?.name === "promise" ? part.group : boundValue(value);
+  }
   function observesWait(
     promise: ts.CallExpression | ts.NewExpression,
+    rejects: boolean,
     site: ts.Expression = promise,
     block = blockOf(site),
   ) {
@@ -2328,7 +2341,29 @@ function fixedTimeouts(
       if (!read || read.end < site.end || !inSequence(read, block, site.end)) {
         return false;
       }
-      const wait = boundValue(ts.isAwaitExpression(read) ? read.expression : read);
+      let wait = boundValue(ts.isAwaitExpression(read) ? read.expression : read);
+      const seen = new Set<ts.CallExpression>();
+      while (
+        ts.isCallExpression(wait) &&
+        ts.isPropertyAccessExpression(wait.expression) &&
+        wait.expression.name.text === "then"
+      ) {
+        const receiver = boundValue(wait.expression.expression);
+        if (
+          !rejects ||
+          seen.has(wait) ||
+          (wait.flags | receiver.flags | promise.flags) & ts.NodeFlags.OptionalChain ||
+          wait.arguments.length > 1 ||
+          wait.arguments.some(ts.isSpreadElement) ||
+          changedMember(thenOwner(receiver), "then") ||
+          replacedGlobal("Promise.prototype.then") ||
+          (ts.isCallExpression(promise) && replacedGlobal("Promise.withResolvers"))
+        ) {
+          return false;
+        }
+        seen.add(wait);
+        wait = receiver;
+      }
       if (ts.isNewExpression(promise)) {
         return wait === promise;
       }
@@ -2343,7 +2378,10 @@ function fixedTimeouts(
   ) {
     const part = resolverPart(value);
     if (part) {
-      if (request && !observesWait(part.group, request.site, blockOf(request.receiver))) {
+      if (
+        request &&
+        !observesWait(part.group, part.name === "reject", request.site, blockOf(request.receiver))
+      ) {
         return undefined;
       }
       return part.name === "reject" ||
@@ -2357,8 +2395,9 @@ function fixedTimeouts(
       return undefined;
     }
     const promise = inlinePromise(parameter.parent);
-    if (promise && (!request || observesWait(promise.call))) {
-      return parameter === promise.executor.parameters[1] ||
+    const rejects = parameter === promise?.executor.parameters[1];
+    if (promise && (!request || observesWait(promise.call, rejects))) {
+      return rejects ||
         (parameter === promise.executor.parameters[0] && (onIdle || raced.has(promise.call)))
         ? "deadline"
         : "delay";
