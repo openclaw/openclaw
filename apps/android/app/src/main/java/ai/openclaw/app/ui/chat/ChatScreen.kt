@@ -378,7 +378,7 @@ internal fun ChatScreen(
   allowDesktopHandoffPresentation: Boolean = true,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
-  shellOfflineNotice: ChatOfflineNoticeKind? = null,
+  offlineNotice: ChatOfflineNoticeKind,
 ) {
   var liveCameraTarget by remember { mutableStateOf<SelectedTalkTarget?>(null) }
   var talkStarting by remember { mutableStateOf(false) }
@@ -510,7 +510,6 @@ internal fun ChatScreen(
   val gatewayProblemMessage = gatewayConnectionDisplay.problem?.message?.takeIf { it.isNotBlank() }
   val offlineStatus = gatewayConnectionStatusForDisplay(gatewayProblemMessage ?: gatewayConnectionDisplay.statusText)
   val gatewayOffline = !gatewayConnectionDisplay.isConnected
-  val offlineNotice = shellOfflineNotice ?: key(activeGatewayStableId) { rememberChatOfflineNotice(gatewayConnectionDisplay) }
   val effectiveGatewayDefaultAgentId =
     resolveGatewayDefaultAgentId(activeGatewayStableId, gatewayDefaultAgentId, gatewayComposerDefaultAgentOwner)
   val sessionAgentId = resolveAgentIdFromMainSessionKey(sessionKey) ?: sessionOwnerAgentId ?: effectiveGatewayDefaultAgentId ?: "main"
@@ -3816,9 +3815,20 @@ private fun ChatComposer(
               Icon(Icons.Default.Add, contentDescription = nativeString("Add attachment"), tint = ClawTheme.colors.textMuted, modifier = Modifier.size(24.dp))
             }
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
-              // Details hides the notices on short screens. Reuse the picker space so the
-              // retry hint cannot squeeze the draft field or the primary actions above the IME.
-              if (compactHeight && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
+              if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Panel) {
+                TextButton(
+                  onClick = onOpenDetails,
+                  contentPadding = PaddingValues(horizontal = 4.dp),
+                ) {
+                  Text(
+                    text = nativeString("Gateway offline"),
+                    style = ClawTheme.type.caption,
+                    color = ClawTheme.colors.warning,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                }
+              } else if (onOpenDetails != null && !detailsExpanded && offlineNotice == ChatOfflineNoticeKind.Reconnecting) {
                 Text(
                   text = nativeString("Reconnecting…"),
                   style = ClawTheme.type.caption,

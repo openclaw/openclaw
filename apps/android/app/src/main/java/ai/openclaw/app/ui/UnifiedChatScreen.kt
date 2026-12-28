@@ -26,7 +26,7 @@ internal fun UnifiedChatShellScreen(
   allowDesktopHandoffPresentation: Boolean,
   tabletopPanes: TabletopPaneBounds? = null,
   features: List<DisplayFeature> = emptyList(),
-  offlineNotice: ChatOfflineNoticeKind? = null,
+  offlineNotice: ChatOfflineNoticeKind,
 ) {
   val talkModeEnabled by viewModel.talkModeEnabled.collectAsState()
   val startTalk = rememberChatRealtimeTalkLauncher(viewModel)
@@ -38,7 +38,7 @@ internal fun UnifiedChatShellScreen(
   ) {
     ChatScreen(
       viewModel = viewModel,
-      shellOfflineNotice = offlineNotice,
+      offlineNotice = offlineNotice,
       talkActive = talkModeEnabled,
       showSidebarButton = showSidebarButton,
       onOpenSidebar = onOpenSidebar,
