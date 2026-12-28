@@ -16,6 +16,7 @@ export type TurnAudio = {
 };
 
 type TurnAudioGrant = TurnAudio & {
+  ctx: MsgContext;
   provider: string;
   model: string;
   /** The first account that may receive the recordings. */
@@ -89,7 +90,7 @@ export function grantTurnAudio(
   recorder: UserTurnTranscriptRecorder,
   params: { cfg: OpenClawConfig; ctx: MsgContext; provider: string; model: string },
 ): void {
-  const { provider, model } = params;
+  const { ctx, provider, model } = params;
   const permitted = selectTurnAudio(params);
   const send = permitted?.clips ?? [];
   const deferred = deferredTurns.get(params.ctx);
@@ -100,8 +101,24 @@ export function grantTurnAudio(
       ? send
       : [];
   if (send.length || transcribe.length) {
-    grants.set(recorder, { provider, model, send, transcribe });
+    grants.set(recorder, { ctx, provider, model, send, transcribe });
   }
+}
+
+/** A turn can wait in the queue. The policy current at its start can only withdraw originals. */
+export function admitTurnAudio(
+  recorder: UserTurnTranscriptRecorder | undefined,
+  cfg: OpenClawConfig,
+): void {
+  const grant = recorder && grants.get(recorder);
+  if (!grant) {
+    return;
+  }
+  const { ctx, provider, model } = grant;
+  const allowed = new Set(
+    selectTurnAudio({ cfg, ctx, provider, model })?.clips.map((fact) => fact.path ?? fact.url),
+  );
+  grant.send = grant.send.filter((fact) => allowed.has(fact.path ?? fact.url));
 }
 
 /** Text-only steering cannot carry this turn's recording, even alongside a transcript. */

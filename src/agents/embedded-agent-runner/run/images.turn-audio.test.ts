@@ -101,3 +101,35 @@ it.each([
     }),
   ).toEqual(sent);
 });
+
+it("gives the current original its share before retained audio history", async () => {
+  const dir = tempDirs.make("turn-audio-history-", resolvePreferredOpenClawTmpDir());
+  const history = await recording(dir, "earlier.wav", 9 * MiB);
+  const note = await recording(dir, "note.ogg", 9 * MiB);
+  const message = (text: string, fact: object, timestamp: number) =>
+    ({
+      role: "user",
+      content: text,
+      timestamp,
+      __openclaw: { media: [fact] },
+    }) as unknown as AgentMessage;
+  const request = await materializeProviderContext({
+    context: {
+      messages: convertToLlm([
+        message("earlier", { ...history, nativeAudio: true }, 1),
+        message("now", note, 2),
+      ]),
+    },
+    turnAudio: { send: [note], transcribe: [] },
+    // Persistent thinking retains earlier recordings.
+    preserveAudioHistory: true,
+    supportsNativeAudio: true,
+    workspaceDir: dir,
+  });
+  const received = request.messages.map((entry) =>
+    (Array.isArray(entry.content) ? entry.content : []).flatMap((block) =>
+      block.type === "audio" ? [block.mimeType] : [],
+    ),
+  );
+  expect(received).toEqual([[], ["audio/ogg"]]);
+});

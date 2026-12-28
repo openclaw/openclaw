@@ -7,6 +7,7 @@ import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deferTurnTranscription, selectTurnAudio } from "../../media-understanding/turn-audio.js";
+import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
 import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { resolveTranscriptMediaPath } from "../../sessions/user-turn-transcript.message.js";
 import type { MsgContext } from "../templating.js";
@@ -44,6 +45,7 @@ export async function deferTranscriptionForOriginalAudio(params: {
     sessionEntry?.modelOverride ||
     sessionEntry?.agentRuntimeOverride ||
     cfg.channels?.modelByChannel ||
+    getGlobalHookRunner()?.hasHooks("before_model_resolve") ||
     /(^|\s)\//.test(ctx.CommandBody ?? ctx.RawBody ?? "")
   ) {
     return false;

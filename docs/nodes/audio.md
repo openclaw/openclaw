@@ -24,10 +24,16 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
   models: {
     providers: {
       myprovider: {
+        baseUrl: "https://api.example.com/v1",
         api: "openai-responses",
         agentRuntime: { id: "openclaw" },
         models: [
-          { id: "my-model", input: ["text", "audio"], mediaInput: { audio: { ogg: "original" } } },
+          {
+            id: "my-model",
+            name: "My model",
+            input: ["text", "audio"],
+            mediaInput: { audio: { ogg: "original" } },
+          },
         ],
       },
     },
@@ -45,7 +51,7 @@ With `"original"`, OpenClaw skips automatic transcription for an eligible turn. 
 
 For `"original"`, set `agentRuntime.id` to `"openclaw"` as shown above. If the runtime cannot be confirmed before transcription, OpenClaw keeps the normal transcription path. If the channel already transcribed the note, the reply model receives only that text. For example, Telegram can transcribe an uncaptioned private voice note before selecting the reply model.
 
-It also transcribes as usual when the session is busy, has a model or runtime override, `channels.modelByChannel` is set, the message contains a `/` command, a clip is over the size limit, or the model or a fallback does not use the `openclaw` runtime. If that transcription yields no text, the recording can still be sent.
+It also transcribes as usual when the session is busy, has a model or runtime override, `channels.modelByChannel` is set, a plugin has a `before_model_resolve` hook, the message contains a `/` command, a clip is over the size limit, or the model or a fallback does not use the `openclaw` runtime. If that transcription yields no text, the recording can still be sent.
 
 In both modes:
 
@@ -55,6 +61,7 @@ In both modes:
 - Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
 - The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.
 - Quoted voice notes, `tools.media.audio.enabled: false`, and a denying `scope` send nothing.
+- A queued note follows the config current when its turn starts.
 
 The original shares the 16 MiB native audio limit of the request with other recordings. It takes its share before older recordings, and a clip that does not fit is not sent.
 

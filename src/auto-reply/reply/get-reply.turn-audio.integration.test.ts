@@ -9,6 +9,13 @@ import { providerResponse } from "../../agents/embedded-agent-runner.wire.test-s
 import { resetPreparedModelRuntimeSnapshotsForTest } from "../../agents/prepared-model-runtime.test-support.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import {
+  initializeGlobalHookRunner,
+  resetGlobalHookRunner,
+} from "../../plugins/hook-runner-global.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { setActivePluginRegistry } from "../../plugins/runtime.js";
+import { getSessionControllerOperation } from "../../sessions/session-controller.state.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
 import * as preprocessing from "./get-reply-preprocessing.js";
@@ -18,6 +25,7 @@ beforeEach(bindSessionMcpRuntimeTestScheduler);
 afterEach(async () => {
   await disposeAllSessionMcpRuntimes();
   await resetPreparedModelRuntimeSnapshotsForTest();
+  resetGlobalHookRunner();
   vi.restoreAllMocks();
 });
 
@@ -59,8 +67,15 @@ type Options = {
   runs?: string[];
   /** An earlier turn takes the session while the voice note is preprocessed. */
   busy?: "steer" | "collect";
+  /** The operator changes the config while the voice note waits in the queue. */
+  revoke?: (cfg: OpenClawConfig) => void;
+  /** A before_model_resolve hook replaces the fallbacks with a CLI runtime; collects its input. */
+  cliFallback?: string[];
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
+
+// Queued work can outlive its test, so every run gets its own session.
+let sessionSerial = 0;
 
 /** Runs channel turns in one session and returns each turn's last request as URL plus body. */
 async function converse(turns: Turn[], options: Options = {}): Promise<string[]> {
@@ -77,6 +92,11 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
     async (state) => {
       installPrivateUpdateHandoffStore(state.root);
       let bodies: string[] = [];
+      const sessionKey = `agent:main:telegram:${(sessionSerial += 1)}`;
+      const turnContext = (text: string, messageId: string) => ({
+        ...buildContext(text, messageId),
+        SessionKey: sessionKey,
+      });
       let release = () => {};
       const released = new Promise<void>((resolve) => {
         release = resolve;
@@ -87,7 +107,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           createServer((request, reply) => {
             const chunks: Buffer[] = [];
             request.on("data", (chunk: Buffer) => chunks.push(chunk));
-            request.on("end", async () => {
+            request.on("end", () => {
               bodies.push(`${request.url}\n${Buffer.concat(chunks).toString("utf8")}`);
               if (options.fallback && request.url?.startsWith("/optin/")) {
                 reply.writeHead(401, { "content-type": "application/json" });
@@ -103,10 +123,10 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
                 calls: [],
               });
               reply.writeHead(200, { "content-type": "text/event-stream" });
-              if (options.busy && bodies.at(-1)?.includes("keep working")) {
-                await released;
-              }
-              void response.text().then((body) => reply.end(body));
+              const held = options.busy && bodies.at(-1)?.includes("keep working");
+              void Promise.resolve(held ? released : undefined)
+                .then(() => response.text())
+                .then((body) => reply.end(body));
             });
           }),
       });
@@ -181,15 +201,49 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             },
           },
         };
+        const cliLog = path.join(state.root, "cli-input");
+        if (options.cliFallback) {
+          cfg.agents!.defaults!.models!["testcli/voice"] = { agentRuntime: { id: "test-cli" } };
+          const registry = createEmptyPluginRegistry();
+          registry.typedHooks.push({
+            pluginId: "test-routing",
+            hookName: "before_model_resolve",
+            source: "test",
+            handler: () => ({ fallbacksOverride: ["testcli/voice"] }),
+          });
+          registry.cliBackends.push({
+            pluginId: "test-routing",
+            source: "test",
+            backend: {
+              id: "test-cli",
+              modelProvider: "testcli",
+              bundleMcp: false,
+              config: {
+                command: "sh",
+                args: ["-c", `cat >> '${cliLog}'; printf ok`],
+                input: "stdin",
+                output: "text",
+                serialize: true,
+              },
+            },
+          });
+          setActivePluginRegistry(registry);
+          initializeGlobalHookRunner(registry);
+        }
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
         const inbound = path.join(state.stateDir, "media", "inbound");
         await fs.mkdir(inbound, { recursive: true });
         const sent: string[] = [];
         for (const [index, turn] of turns.entries()) {
+          // A reply returns before its session is released; a turn sent then counts as busy.
+          await vi.waitFor(
+            () => expect(getSessionControllerOperation(sessionKey)).toBeUndefined(),
+            30_000,
+          );
           if (turn.model) {
             await getReplyFromConfig(
-              buildContext(`/model ${turn.model}`, `${index}-model`),
+              turnContext(`/model ${turn.model}`, `${index}-model`),
               {},
               cfg,
             );
@@ -209,7 +263,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           // Channels put their own transcript in the message body.
           const text = turn.preflight ? `${turn.text}\nchannel words` : turn.text;
           const context = {
-            ...buildContext(text, `${index}`),
+            ...turnContext(text, `${index}`),
             ...(media.length ? { media } : {}),
             ...(turn.preflight ? { Transcript: "channel words" } : {}),
           };
@@ -232,7 +286,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             const first = hold();
             const running = getReplyFromConfig(
               {
-                ...buildContext("keep working", "busy"),
+                ...turnContext("keep working", "busy"),
                 media: [{ path: earlier, contentType: "audio/ogg", kind: "audio" as const }],
               },
               {},
@@ -251,8 +305,13 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             // A steered input settles only after the running turn reaches its next model call.
             const unblock = setTimeout(release, 8_000);
             await late;
+            if (options.revoke) {
+              const next = structuredClone(cfg);
+              options.revoke(next);
+              setRuntimeConfigSnapshot(next);
+            }
             // A second queued input gives "collect" something to merge.
-            await getReplyFromConfig(buildContext("one more thing", "extra"), {}, cfg);
+            await getReplyFromConfig(turnContext("one more thing", "extra"), {}, cfg);
             clearTimeout(unblock);
             release();
             await running;
@@ -269,6 +328,12 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             continue;
           }
           await getReplyFromConfig(context, {}, cfg);
+          // A turn can still be queued behind the previous one and run after the call returns.
+          await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(0), 30_000);
+          if (options.cliFallback) {
+            await vi.waitFor(() => fs.stat(cliLog), 30_000);
+            options.cliFallback.push(await fs.readFile(cliLog, "utf8"));
+          }
           expect(bodies.length).toBeGreaterThan(0);
           sent.push(bodies.at(-1) ?? "");
         }
@@ -379,6 +444,52 @@ describe("channel voice notes from the reply entry to the provider request", () 
       script: "exit 1",
     });
     expect(originals(voice!)).toEqual([original(0)]);
+  });
+
+  it.each([
+    {
+      name: "audio scope",
+      mode: "original" as const,
+      revoke: (cfg: OpenClawConfig) => {
+        cfg.tools!.media!.audio = { scope: { default: "deny" } };
+      },
+    },
+    {
+      name: "audio scope",
+      mode: "with-transcript" as const,
+      revoke: (cfg: OpenClawConfig) => {
+        cfg.tools!.media!.audio = { scope: { default: "deny" } };
+      },
+    },
+    {
+      name: "model opt-in",
+      mode: "original" as const,
+      revoke: (cfg: OpenClawConfig) => {
+        delete cfg.models!.providers!.optin!.models[0]!.mediaInput;
+      },
+    },
+  ])(
+    "applies the current $name when a queued $mode note starts",
+    async ({ name, mode, revoke }) => {
+      const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], {
+        busy: "steer",
+        mode,
+        revoke,
+      });
+      expect(voice).toContain("listen to this");
+      expect(originals(voice!)).toEqual([]);
+      // Audio understanding stays allowed, so the skipped transcript comes back.
+      if (name === "model opt-in") {
+        expect(voice).toContain("spoken words");
+      }
+    },
+  );
+
+  it("keeps the words when a model hook moves the fallback to a CLI runtime", async () => {
+    const cli: string[] = [];
+    await converse(note.slice(0, 1), { fallback: true, cliFallback: cli });
+    expect(cli[0]).toContain("listen to this");
+    expect(cli[0]).toContain("spoken words");
   });
 
   it("transcribes as usual when a channel model override could move the turn", async () => {

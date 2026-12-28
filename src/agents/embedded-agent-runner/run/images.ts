@@ -729,9 +729,11 @@ async function materializeVideoFact(
 async function materializePromptMediaMessages(
   messages: AgentMessage[],
   options: PromptMediaOptions,
-  reserveCurrentAudio?: (budget: { remaining: number }) => Promise<void>,
+  reserveReadAudio?: (budget: { remaining: number }) => void,
+  reserveTurnAudio?: (budget: { remaining: number }) => Promise<void>,
 ): Promise<AgentMessage[]> {
-  let beforeHistory = reserveCurrentAudio;
+  let beforeHistory = reserveReadAudio;
+  let beforeEarlierTurns = reserveTurnAudio;
   let hydrated: AgentMessage[] | undefined;
   const videoBudget = { remaining: MAX_VIDEO_BYTES };
   const audioBudget = { remaining: MAX_AUDIO_BYTES };
@@ -740,8 +742,13 @@ async function materializePromptMediaMessages(
   for (let offset = 0; offset < messages.length; offset++) {
     const index = newestFirst ? messages.length - 1 - offset : offset;
     if (beforeHistory && !options.preserveAudioHistory && index < activeUserIndex) {
-      await beforeHistory(audioBudget);
+      beforeHistory(audioBudget);
       beforeHistory = undefined;
+    }
+    // Retained history never takes the share of this turn's original.
+    if (beforeEarlierTurns && index < activeUserIndex) {
+      await beforeEarlierTurns(audioBudget);
+      beforeEarlierTurns = undefined;
     }
     const message = messages[index];
     if (message?.role !== "user") {
@@ -886,7 +893,8 @@ async function materializePromptMediaMessages(
     }
     hydrated[index] = hydratedMessage;
   }
-  await beforeHistory?.(audioBudget);
+  beforeHistory?.(audioBudget);
+  await beforeEarlierTurns?.(audioBudget);
   return hydrated ?? messages;
 }
 
@@ -964,17 +972,18 @@ export async function materializeProviderContext(
       model: { input: ["text", "image"] },
       provider: true,
     },
-    // Current-turn audio shares one request budget and takes its share before history.
+    owner
+      ? (budget) => {
+          insertions = projectReadAudio(
+            params.context,
+            owner,
+            budget,
+            params.inputTransforms,
+            params.preserveAudioHistory,
+          );
+        }
+      : undefined,
     async (budget) => {
-      if (owner) {
-        insertions = projectReadAudio(
-          params.context,
-          owner,
-          budget,
-          params.inputTransforms,
-          params.preserveAudioHistory,
-        );
-      }
       for (const fact of turnIndex >= 0 && params.supportsNativeAudio ? send : []) {
         // Optional: an unreadable or oversized original leaves the request without it.
         const block = await materializeAudioFact(
