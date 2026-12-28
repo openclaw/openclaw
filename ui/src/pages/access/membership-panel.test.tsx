@@ -1193,3 +1193,42 @@ it("retires a link when the claw shortens its deadline, even if the next refresh
     { timeout: 4_000 },
   );
 });
+
+it.each([
+  ["approved", "Codes match, approve"],
+  ["denied", "Deny"],
+])(
+  "retires a link once its request is %s, even if the list can't refresh",
+  async (_name, action) => {
+    const view = setup(false, { view: "invite" });
+    const { container, inventory, emit, list, mutate } = view;
+    await createInvite(view);
+    await waitForSolid(() =>
+      expect(container.textContent).toContain("https://claw.example.test/invite"),
+    );
+    Object.assign(
+      inventory.invites.find((invite) => invite.inviteId === "inv-new")!,
+      {
+        pending: {
+          code: "WXYZ-6789",
+          request: { target: { role: "member", accountId: "acct-new", label: "Web browser" } },
+        },
+      },
+    );
+    emit();
+    const review = () =>
+      container.querySelector<HTMLElement>('[aria-label="Review: new@example.test"]');
+    await waitForSolid(() => expect(review()).not.toBeNull());
+    review()!.click();
+    await waitForSolid(() => expect(button(container, action)).toBeDefined());
+    list.mockRejectedValue(new Error("unavailable"));
+    button(container, action)!.click();
+    await waitForSolid(() => expect(mutate).toHaveBeenCalledTimes(2));
+    await waitForSolid(() =>
+      expect(container.querySelector(".access-page__messages .success")).not.toBeNull(),
+    );
+    container.querySelector<HTMLElement>('.access-page__list a[href*="view=invite"]')!.click();
+    await waitForSolid(() => expect(container.querySelector('input[type="email"]')).not.toBeNull());
+    expect(container.textContent).not.toContain("https://claw.example.test/invite");
+  },
+);

@@ -416,10 +416,7 @@ export function MembershipPanel(props: {
           if (leaveTo && explicit() === from) {
             page.go(leaveTo, { replace: true });
           }
-          if (
-            (change.action === "revokeInvite" || change.action === "approve") &&
-            change.inviteId === created()?.invite.inviteId
-          ) {
+          if ("inviteId" in change && change.inviteId === created()?.invite.inviteId) {
             setCreated(undefined);
           }
           setNotice(message);
