@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
-import { assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
+import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
@@ -105,6 +106,11 @@ import { resumeMarkedSessions } from "./session-restart-resume.js";
 
 const owner = { channelId: "discord", accountId: "default", senderId: "111" };
 const ownerConfig = { commands: { ownerAllowFrom: ["discord:111"] } };
+let backoffSleep: ReturnType<typeof spyOnScaledBackoffSleep> | undefined;
+beforeEach(() => {
+  backoffSleep = spyOnScaledBackoffSleep();
+});
+afterEach(() => backoffSleep?.restore());
 
 const woken = (
   target: Parameters<typeof readSessionEventTargetOperatorAuthority>[0] | undefined,
@@ -1347,6 +1353,7 @@ describe("a running command's result", () => {
         turns: () => number;
       }) => Promise<void>,
     ) {
+      backoffSleep?.restore();
       await withOpenClawTestState({ scenario: "minimal" }, async ({ stateDir }) => {
         const authorize = vi.fn<PluginGatewayAccessPolicy["authorize"]>(() =>
           granted(randomUUID()),
@@ -1601,6 +1608,7 @@ describe("a running command's result", () => {
           const saved: ReturnType<typeof rows>[] = [];
           authorize.mockImplementationOnce(() => {
             saved.push(rows(exec));
+            backoffSleep?.waitBeforeNextRetry(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
@@ -1928,6 +1936,7 @@ describe("a running command's result", () => {
                 .listSessionPendingInputs(exec.target)
                 .then(({ items }) => items.map(({ state }) => state)),
             );
+            backoffSleep?.waitBeforeNextRetry(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
