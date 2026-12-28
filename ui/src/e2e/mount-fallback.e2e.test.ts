@@ -120,7 +120,7 @@ async function exhaustMountRecovery(page: Page): Promise<void> {
   await page.clock.runFor(12_001);
   await page.getByRole("heading", { name: "OpenClaw didn’t start" }).waitFor();
   expect(await page.locator("#openclaw-mount-fallback-summary").textContent()).toContain(
-    "Close OpenClaw or this tab completely, then open it again",
+    "The app didn’t load in this tab",
   );
   await page.clock.runFor(60_000);
   expect(await counter(page, loadCountKey)).toBe("4");

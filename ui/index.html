@@ -1815,7 +1815,6 @@
           recoveryController = undefined;
           if (bootSettled) return;
           setSummary("Couldn’t reach OpenClaw to reload this page. Trying again automatically.");
-          if (recoveryAttempt > 1 && recoveryActions) recoveryActions.style.display = "";
           scheduleRecovery();
         }
 
@@ -1827,7 +1826,7 @@
 
         // Safari remembers a failed import across reloads until the file is fetched past its cache.
         // The names carry their build, so fresh copies never mix two builds.
-        function reloadFresh() {
+        function reloadFresh(manual) {
           var files = new Set(failedImport);
           // An app that is only slow keeps the connection for its own download.
           (failedImport
@@ -1846,17 +1845,23 @@
             if (recoveryController !== controller || controller.signal.aborted) return;
             window.clearTimeout(recoveryTimer);
             controller.abort();
-            window.location.replace(recoveryUrl());
+            if (manual) window.location.reload();
+            else window.location.replace(recoveryUrl());
           }
-          // A file that stalls or fails must not keep the page from reloading, but it sets a slower pace.
-          recoveryTimer = window.setTimeout(navigate, delay);
+          // Files of a replaced build never arrive, so a new page is still due if OpenClaw answers.
+          recoveryTimer = window.setTimeout(function () {
+            if (manual) return navigate();
+            cancelRecovery();
+            failedImport = null;
+            retryCurrentDocument();
+          }, delay);
           Promise.all(
             [...files].map((file) =>
               fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
                 response.ok ? response.arrayBuffer() : Promise.reject(),
               ),
             ),
-          ).then(navigate, () => {});
+          ).then(navigate, manual ? navigate : () => {});
         }
 
         function retryCurrentDocument() {
@@ -1868,10 +1873,11 @@
           }
           if (recoveryNavigation >= maxRecoveryNavigations) {
             setManualRecovery(true);
-            setSummary("Close OpenClaw or this tab completely, then open it again.");
+            setSummary("The app didn’t load in this tab.");
             return;
           }
-          if (++recoveryAttempt < 3) setManualRecovery(false);
+          setManualRecovery(false);
+          recoveryAttempt += 1;
           var controller = new AbortController();
           recoveryController = controller;
           var requestTimer = window.setTimeout(function () {
@@ -1987,10 +1993,7 @@
 
         retry.addEventListener("click", function () {
           cancelRecovery();
-          // Only the browser guidance failed to load, and it has no recovery of its own.
-          if (bootSettled) return window.location.reload();
-          recoveryNavigation = 0;
-          retryCurrentDocument();
+          reloadFresh(true);
         });
       })();
     </script>

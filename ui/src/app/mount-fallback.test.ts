@@ -51,9 +51,12 @@ function installShell(window: TestWindow, marker = "openclaw-mount-fallback"): v
     throw new Error(`Expected inline ${marker} script in index.html`);
   }
   // A test window can't navigate, so tests that need it count the calls.
-  const navigate = "window.location.replace(";
   const counted = "(window.testNavigations ??= []).push(";
-  window.eval(script.textContent.replace(navigate, counted));
+  window.eval(
+    script.textContent
+      .replace("window.location.replace(", counted)
+      .replace("window.location.reload(", `${counted}"reload"`),
+  );
 }
 
 const navigations = (win: TestWindow) =>
@@ -408,48 +411,57 @@ describe("Control UI mount fallback", () => {
     // A slow navigation isn't started again.
     await vi.advanceTimersByTimeAsync(60_000);
     expect(navigations(win)).toHaveLength(1);
-    expect(fetch.mock.calls.length).toBe(before);
+    // After a stall it checks again that OpenClaw answers.
+    expect(fetch.mock.calls.length).toBe(outcome === "stall" ? before + 1 : before);
   });
 
-  it("stays and keeps trying when Reload is pressed offline, then refreshes and reloads", async () => {
-    let online = false;
-    const fetch = vi.fn((_url: string, _init?: RequestInit) =>
-      online ? Promise.resolve(new Response("ok")) : Promise.reject(new Error("offline")),
-    );
+  it.each(["arrive", "fail"])(
+    "reloads when Reload is pressed and its files %s",
+    async (outcome) => {
+      const fetch = vi.fn((_url: string, _init?: RequestInit) =>
+        outcome === "arrive"
+          ? Promise.resolve(new Response("fresh"))
+          : Promise.resolve(new Response("", { status: 401 })),
+      );
+      const win = boot(
+        fetch as never,
+        "http://localhost:3000/?openclaw_mount_recovery=3",
+        "complete",
+      );
+      win.dispatchEvent(
+        new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+      );
+      expect(navigations(win)).toEqual([]);
+      expect(fetch).not.toHaveBeenCalled();
+      win.document.getElementById("openclaw-mount-retry")!.click();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetch.mock.calls.map(([url]) => url)).toContain("/a.js");
+      expect(fetch.mock.calls.every(([, init]) => init!.cache === "reload")).toBe(true);
+      // A failure still leaves the page, so the browser can show a proxy's sign-in.
+      expect(navigations(win)).toEqual(["reload"]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(navigations(win)).toEqual(["reload"]);
+    },
+  );
+
+  it("stays while the connection is gone after a failed refresh, and reloads once it's back", async () => {
+    let online = true;
+    const fetch = vi.fn((url: string, _init?: RequestInit) => {
+      const answers = online && url.includes("openclaw_mount_recovery=");
+      return answers ? Promise.resolve(new Response("ok")) : Promise.reject(new Error("offline"));
+    });
     const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
-    const reload = win.document.getElementById("openclaw-mount-retry")!;
-    const shown = () => reload.parentElement!.style.display !== "none";
-    win.dispatchEvent(new win.CustomEvent("openclaw-control-ui-import-failed", { detail: null }));
+    win.dispatchEvent(
+      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+    );
     await vi.advanceTimersByTimeAsync(0);
-    expect(shown()).toBe(false);
-    await vi.advanceTimersByTimeAsync(3_000);
-    expect(shown()).toBe(true);
-    const preload = win.document.createElement("link");
-    preload.rel = "modulepreload";
-    preload.href = "http://localhost:3000/assets/main.runtime-12345678.js";
-    win.document.head.append(preload);
-    reload.click();
-    await vi.advanceTimersByTimeAsync(0);
+    online = false;
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs + 20_000);
     expect(navigations(win)).toEqual([]);
-    expect(shown()).toBe(true);
+    expect(fallbackElement(win).textContent).toContain("Trying again automatically.");
     online = true;
-    fetch.mockClear();
     await vi.advanceTimersByTimeAsync(15_000);
-    expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
-    const [[check], ...files] = fetch.mock.calls as [string, RequestInit][];
-    expect(check).toContain("openclaw_mount_recovery=1");
-    expect(files.map(([url]) => url)).toContain(preload.href);
-    expect(files.every(([, init]) => init.cache === "reload")).toBe(true);
-  });
-
-  it("starts over when Reload is pressed after the last automatic reload", async () => {
-    const fetch = vi.fn().mockResolvedValue(new Response("ok"));
-    const win = boot(fetch, "http://localhost:3000/?openclaw_mount_recovery=3", "complete");
-    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
-    expect(navigations(win)).toEqual([]);
-    win.document.getElementById("openclaw-mount-retry")!.click();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
+    expect(navigations(win)).toHaveLength(1);
   });
 
   it.each([
@@ -481,37 +493,24 @@ describe("Control UI mount fallback", () => {
     expect(navigations(win)).toHaveLength(1);
   });
 
-  it("keeps Reload on screen while a later check stalls", async () => {
-    let checks = 0;
-    const fetch = vi.fn(() =>
-      ++checks < 3 ? Promise.reject(new Error("offline")) : new Promise<Response>(() => {}),
-    );
-    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
-    const reload = () =>
-      win.document.querySelector<HTMLElement>(".mount-fallback__actions")!.style.display;
-    win.dispatchEvent(
-      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
-    );
-    expect(reload()).toBe("none");
-    await vi.advanceTimersByTimeAsync(3000);
-    expect(checks).toBe(3);
-    expect(reload()).toBe("");
-    await vi.advanceTimersByTimeAsync(5000);
-    expect(checks).toBe(3);
-    expect(reload()).toBe("");
-  });
-
   it("leaves an app that started after all alone when Reload was pressed", async () => {
     const files = Promise.withResolvers<Response>();
     const fetch = vi.fn((_url: string, _init?: RequestInit) => files.promise);
-    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    const win = boot(
+      fetch as never,
+      "http://localhost:3000/?openclaw_mount_recovery=3",
+      "complete",
+    );
+    win.dispatchEvent(
+      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+    );
     win.document.getElementById("openclaw-mount-retry")!.click();
     const signal = fetch.mock.calls[0]![1]!.signal!;
     rendered(win);
     expect(signal.aborted).toBe(true);
   });
 
-  it("ends with a way out after its last reload", async () => {
+  it("stops and offers Reload after its last automatic reload", async () => {
     const fetch = vi.fn();
     const win = boot(
       fetch as never,
@@ -519,9 +518,7 @@ describe("Control UI mount fallback", () => {
       "complete",
     );
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
-    expect(fallbackElement(win).textContent).toContain(
-      "Close OpenClaw or this tab completely, then open it again.",
-    );
+    expect(fallbackElement(win).textContent).toContain("The app didn’t load in this tab.");
     expect(fetch).not.toHaveBeenCalled();
   });
 
