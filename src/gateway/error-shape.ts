@@ -17,6 +17,7 @@ import {
 import {
   classifyGatewayStorageFailure,
   findMaskedStorageDiagnosis,
+  type GatewayStorageFailure,
   isSqliteLockError,
 } from "../infra/sqlite-error-diagnostics.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-contract.js";
@@ -45,6 +46,33 @@ function readProviderAuthoredDisplayMessage(candidates: unknown[]): string | und
   return undefined;
 }
 
+function selectQueuedStopFailure(candidates: readonly unknown[]) {
+  let selected:
+    | {
+        error: UnconfirmedQueuedStopError;
+        failure: GatewayStorageFailure | undefined;
+        diagnosis: GatewayStorageFailure | undefined;
+      }
+    | undefined;
+  for (const error of candidates) {
+    if (!(error instanceof UnconfirmedQueuedStopError)) {
+      continue;
+    }
+    const failure = classifyGatewayStorageFailure(error);
+    const diagnosis =
+      failure === "session_actor_reconciliation" || failure === "unavailable"
+        ? findMaskedStorageDiagnosis(error)
+        : failure;
+    if (diagnosis === "SQLITE_FULL") {
+      return { error, failure, diagnosis };
+    }
+    if (!selected || (!selected.diagnosis && (diagnosis || !selected.failure))) {
+      selected = { error, failure, diagnosis };
+    }
+  }
+  return selected;
+}
+
 export function errorShapeFromError(
   code: Parameters<typeof errorShape>[0],
   error: unknown,
@@ -61,7 +89,12 @@ export function errorShapeFromError(
   );
   const ended = candidates.find((candidate) => candidate instanceof IncognitoSessionEndedError);
   const held = candidates.find(isStateDatabaseAdmissionRefusal);
-  const storageFailure = classifyGatewayStorageFailure(error);
+  const queuedStop = selectQueuedStopFailure(candidates);
+  const storageFailure = queuedStop
+    ? outcomeUnknown
+      ? "session_actor_reconciliation"
+      : queuedStop.failure
+    : classifyGatewayStorageFailure(error);
   const storageMessage =
     storageFailure === "unavailable" ||
     storageFailure === "SQLITE_FULL" ||
@@ -115,16 +148,10 @@ export function errorShapeFromError(
                     formatErrorMessageWithCode(error)),
               metadata,
             );
-  const queuedStop = candidates.find(
-    (candidate) => candidate instanceof UnconfirmedQueuedStopError,
-  );
   if (queuedStop) {
-    const diagnosis =
-      storageFailure === "session_actor_reconciliation" || storageFailure === "unavailable"
-        ? findMaskedStorageDiagnosis(queuedStop)
-        : storageFailure;
+    const { diagnosis } = queuedStop;
     const contention = diagnosis === "SQLITE_BUSY" || diagnosis === "SQLITE_LOCKED";
-    if (contention && !outcomeUnknown && isSqliteLockError(queuedStop.cause)) {
+    if (contention && !outcomeUnknown && isSqliteLockError(queuedStop.error.cause)) {
       shape.details = { errorKind: "state_contention" };
     }
     const guidance =
@@ -136,8 +163,8 @@ export function errorShapeFromError(
     shape.message = contention
       ? "The server is busy. The queued message may still run.\n\nCheck its status before resending or restarting OpenClaw."
       : guidance
-        ? [guidance, queuedStop.message].join(" ")
-        : queuedStop.message;
+        ? [guidance, queuedStop.error.message].join(" ")
+        : queuedStop.error.message;
   }
   if (outcomeUnknown || queuedStop) {
     shape.retryable = false;
