@@ -80,24 +80,27 @@ export async function prepareModelCatalogDecisions(
     return withCurrentReadAuthority(authority, () => createModelCatalogDecisions(params));
   }
   const context = captureOpenClawStateReadWorkerContext();
-  const linksAreCurrent =
+  const linkAuthority =
     "requesterProfileId" in selection
       ? captureUserProfileModelAccountLinksAuthority(
           context.admission,
           selection.requesterProfileId,
         )
       : undefined;
+  const linksAreCurrent = bindAccountLinks ? linkAuthority?.selectionCurrent : linkAuthority;
   if (linksAreCurrent) {
-    bindAccountLinks?.(linksAreCurrent.selectionCurrent);
+    bindAccountLinks?.(linksAreCurrent);
   }
-  const isCurrent = () => {
-    try {
-      context.admission.assertCurrent();
-      return linksAreCurrent?.() !== false;
-    } catch {
-      return false;
-    }
-  };
+  const isCurrent =
+    linksAreCurrent ??
+    (() => {
+      try {
+        context.admission.assertCurrent();
+        return true;
+      } catch {
+        return false;
+      }
+    });
   const assertPreparedCurrent = () => {
     if (!isCurrent() || params.isCurrent?.() === false) {
       throw new PreparedModelRuntimePublicationSupersededError(

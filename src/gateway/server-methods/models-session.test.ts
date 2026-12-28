@@ -1,6 +1,7 @@
 import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
 import { expect, it as baseIt, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as personalCatalogReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import { resolvePublishedModelCatalogOwner } from "../../agents/prepared-model-catalog-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -328,6 +329,35 @@ it.each([
       }
     } finally {
       await harness.runtime.stop();
+    }
+  },
+);
+
+it.each([
+  ["fallback", "role", false],
+  ["explicit refresh", "role", true],
+  ["explicit refresh", "unlink", true],
+] as const)(
+  "guards %s during an account read with a concurrent %s change",
+  async ([, change, refresh], f) => {
+    const read = personalCatalogReads.readPersonalCatalogProfiles;
+    using lookup = vi
+      .spyOn(personalCatalogReads, "readPersonalCatalogProfiles")
+      .mockImplementationOnce(async (...args) => {
+        const profiles = await read(...args);
+        if (change === "role") {
+          await setCanonicalUserProfileRole(f.person.id, "reader");
+        } else {
+          clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+        }
+        return profiles;
+      });
+    const response = await f.request({ agentId: "main", view: "configured", refresh });
+    expect(lookup).toHaveBeenCalledOnce();
+    if (change === "role") {
+      expectModels(response, true);
+    } else {
+      expectError(response, { code: "UNAVAILABLE", retryable: true });
     }
   },
 );
