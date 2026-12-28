@@ -390,6 +390,22 @@ describe("Telegram setup", () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
     expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("shared-token");
   });
+  it("keeps the named account as default when the channel has a name", () => {
+    const cfg: OpenClawConfig = {
+      channels: { telegram: { name: "Work Bot", accounts: { work: { botToken: "work-token" } } } },
+    };
+    const next = telegramSetupContract.applyAccountConfig({
+      cfg: moveSingleAccountChannelSectionToDefaultAccount({
+        cfg,
+        channelKey: "telegram",
+        setupSurface: telegramSetupContract,
+      }),
+      accountId: "ops",
+      input: { token: "ops-token" },
+    });
+    expect(Object.keys(next.channels?.telegram?.accounts ?? {})).toEqual(["work", "ops"]);
+    expect(next.channels?.telegram?.accounts?.work?.name).toBe("Work Bot");
+  });
   it("asks for a token when the account name is written differently", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
     const { prompter } = createQueuedWizardPrompter({ textValues: ["new-token"] });
