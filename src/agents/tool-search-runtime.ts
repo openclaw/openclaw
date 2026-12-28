@@ -231,7 +231,7 @@ export class ToolSearchRuntime {
     const { agentId, sessionId, sessionKey, runId } = ctx;
     this.resultBudget = resolveToolResultBudget(ctx.modelContextWindowTokens);
     this.applyToolResultMiddleware = createAgentToolResultMiddlewareApplier({
-      runtime: "openclaw",
+      runtime: ctx.toolResultMiddlewareRuntime ?? "openclaw",
       agentId,
       sessionId,
       sessionKey,

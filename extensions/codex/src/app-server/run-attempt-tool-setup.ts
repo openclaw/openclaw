@@ -27,6 +27,7 @@ import {
   shouldRequireCodexSandboxExecServerEnvironment,
   shouldWarnCodexDynamicToolBuildStageSummary,
 } from "./dynamic-tool-build.js";
+import { createCodexDynamicToolSpecs, projectCodexDynamicTools } from "./dynamic-tool-catalog.js";
 import { resolveGatewayOnlySkillDirs } from "./dynamic-tool-content.js";
 import {
   resolveCodexDynamicToolsLoading,
@@ -64,6 +65,7 @@ import {
   resolveScheduledCodexAppCreatorCaptureDecision,
 } from "./scheduled-app-authority.js";
 import { releaseCodexProbeClient } from "./shared-client.js";
+import { codexDynamicToolsFingerprint } from "./thread-fingerprints.js";
 import { resolveCodexAppServerThreadModelSelection } from "./thread-model-selection.js";
 import { isCodexWebSocketOpenFailure } from "./transport-websocket.js";
 
@@ -574,6 +576,25 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
         ? await deferCodexMcpTools({
             params,
             tools: scopedExecutable,
+            excluded: pluginConfig.codexDynamicToolsExclude,
+            matchesSavedDirectCatalog: () => {
+              const binding = mutable.startupBinding;
+              if (!binding?.restrictedThreadConfigFingerprint || !binding.dynamicToolsFingerprint) {
+                return false;
+              }
+              const direct = [...registeredTools, ...scopedAdvertised];
+              const specs = createCodexDynamicToolSpecs({
+                entries: projectCodexDynamicTools(direct, { config: params.config }).tools,
+                loading: "direct",
+                functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
+                directToolNames: resolveCodexDynamicToolDirectNames(
+                  params,
+                  direct,
+                  isHostScopedAgentToolActive("openclaw"),
+                ),
+              });
+              return codexDynamicToolsFingerprint(specs) === binding.dynamicToolsFingerprint;
+            },
             modelId: effectiveRuntimeModelId,
             agentId: sessionAgentId,
             cwd: effectiveCwd ?? effectiveWorkspace,

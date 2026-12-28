@@ -26,7 +26,8 @@ This applies to every policy source: global, provider, agent, group, sender, san
 In a restricted turn:
 
 - Codex has no native shell, file tools, Code Mode, MCP servers, native hooks, or subagents.
-- OpenClaw supplies the tools your policy allows, including configured MCP tools. When the allowed MCP tool schemas exceed 8 KiB, the model gets OpenClaw [Tool Search](/tools/tool-search) (`tool_search`, `tool_describe`, `dispatch_action`) and finds those MCP tools when it needs them. Set `tools.toolSearch: false` to send them directly.
+- OpenClaw supplies the tools your policy allows, including configured MCP tools. New threads use [Tool Search](/tools/tool-search) when the allowed MCP schemas exceed 8 KiB. Existing threads keep their direct tools while the catalog matches.
+- To send MCP tools directly, set `tools.toolSearch: false`. OpenClaw also sends them directly if `codexDynamicToolsExclude` excludes `tool_search`, `tool_describe`, or `dispatch_action`.
 - The workspace `AGENTS.md` still applies.
 - A restriction on the whole conversation keeps the same thread. A temporary one uses a temporary thread, and the conversation resumes its normal thread afterward.
 - A helper started with `sessions_spawn` from an ordinary chat turn can return its result in the conversation's thread, so the prompt cache is kept. Its limits still apply to OpenClaw tools. The result uses a temporary thread instead, with a cache miss, when the helper was started from a turn with a temporary restriction, saved limits the conversation doesn't share now (including an allowlist captured while native tools were off), or when the conversation's tools changed while it ran.

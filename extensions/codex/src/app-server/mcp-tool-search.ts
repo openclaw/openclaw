@@ -4,10 +4,14 @@ import {
   runAgentHarnessAfterToolCallHook,
   sanitizeToolResult,
 } from "openclaw/plugin-sdk/agent-harness-runtime";
-import { createAgentHarnessToolSurfaceRuntimeAsync } from "openclaw/plugin-sdk/agent-harness-tool-runtime";
+import {
+  applyGatewayToolPolicy,
+  createAgentHarnessToolSurfaceRuntimeAsync,
+} from "openclaw/plugin-sdk/agent-harness-tool-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { CodexRunAttemptParams } from "./attempt-params.js";
 import type { CodexDynamicToolHookContextBase } from "./dynamic-tool-executable-projection.js";
+import { normalizeCodexDynamicToolName } from "./dynamic-tool-profile.js";
 import { failedToolResult } from "./dynamic-tool-response-state.js";
 import { notifyAgentToolResult } from "./dynamic-tools.js";
 
@@ -19,19 +23,22 @@ const TEXT_RESULT_NOTE =
 export async function deferCodexMcpTools(input: {
   params: CodexRunAttemptParams;
   tools: AnyAgentTool[];
+  excluded?: readonly string[];
+  matchesSavedDirectCatalog: () => boolean;
   modelId: string;
   agentId: string;
   cwd: string;
   signal: AbortSignal;
   hookContext: CodexDynamicToolHookContextBase & { channelId?: string };
 }) {
-  const { params, tools, hookContext } = input;
+  const { params, hookContext } = input;
+  const tools = applyGatewayToolPolicy(input.tools, params.config);
   const schemaBytes = tools.reduce(
     (bytes, { name, description, parameters }) =>
       bytes + Buffer.byteLength(JSON.stringify({ name, description, parameters })),
     0,
   );
-  if (schemaBytes <= MAX_DIRECT_MCP_SCHEMA_BYTES) {
+  if (schemaBytes <= MAX_DIRECT_MCP_SCHEMA_BYTES || input.matchesSavedDirectCatalog()) {
     return undefined;
   }
   const runtime = await createAgentHarnessToolSurfaceRuntimeAsync({
@@ -39,6 +46,7 @@ export async function deferCodexMcpTools(input: {
     agentId: input.agentId,
     config: params.config,
     codeModeOverride: false,
+    toolResultMiddlewareRuntime: "codex",
     executeTool: async (call) => {
       // SAFETY: only MCP tools are catalogued here; client tool definitions never reach this surface.
       const tool = call.tool as AnyAgentTool;
@@ -85,12 +93,13 @@ export async function deferCodexMcpTools(input: {
     const compacted = runtime.compactTools(tools, { hookContext, localModelLeanApplied: true });
     const direct = new Set(compacted.tools.map((tool) => tool.name));
     const deferred = tools.filter((tool) => !direct.has(tool.name));
-    if (deferred.length === 0) {
+    const source = new Set(tools.map((tool) => tool.name));
+    const controls = compacted.tools.filter((tool) => !source.has(tool.name));
+    const excluded = input.excluded?.map(normalizeCodexDynamicToolName);
+    if (!deferred.length || controls.some((tool) => excluded?.includes(tool.name))) {
       runtime.cleanup();
       return undefined;
     }
-    const source = new Set(tools.map((tool) => tool.name));
-    const controls = compacted.tools.filter((tool) => !source.has(tool.name));
     const directory = (compacted.promptToolPolicy.apply().toolSchemaDirectoryPrompt ?? "")
       .split("\n\n")
       .filter((block) => block !== NO_DEFERRED_TOOLS)
