@@ -3,7 +3,7 @@ import { expect, onTestFinished, vi } from "vitest";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
-import * as attachmentVideoPoster from "./attachment-video-poster.ts";
+import * as attachmentPayloadStore from "./attachment-payload-store.ts";
 import { renderChatView } from "./chat-view.test-helpers.ts";
 import * as attachmentTextReader from "./components/chat-attachment-text-reader.ts";
 import type { SidebarContent } from "./components/chat-sidebar-content-types.ts";
@@ -56,7 +56,7 @@ export async function renderSettledPastedTextAttachment(
 }
 
 export function selectFile(input: HTMLInputElement, file: File) {
-  const poster = vi.spyOn(attachmentVideoPoster, "getChatAttachmentVideoPosterUrl");
+  const poster = vi.spyOn(attachmentPayloadStore, "getChatAttachmentVideoPosterUrl");
   poster.mockReturnValue(null);
   onTestFinished(() => poster.mockRestore());
   Object.defineProperty(input, "files", { configurable: true, value: [file] });

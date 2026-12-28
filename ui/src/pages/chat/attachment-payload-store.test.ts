@@ -14,10 +14,10 @@ import {
   cloneChatAttachmentsForIndependentOwner,
   getChatAttachmentDataUrl,
   getChatAttachmentPreviewUrl,
+  getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { getChatAttachmentVideoPosterUrl } from "./attachment-video-poster.ts";
 import { restoreChatEditorDraft } from "./chat-history-actions.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
 import type { ChatWorkContext } from "./chat-work-context.ts";

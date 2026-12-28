@@ -5,10 +5,10 @@ import { createDeferred } from "../../../../test/helpers/promise.ts";
 import type { ChatAttachment } from "../../lib/chat/chat-types.ts";
 import {
   getChatAttachmentBlob,
+  getChatAttachmentVideoPosterUrl,
   registerChatAttachmentPayload,
   releaseChatAttachmentPayloads,
 } from "./attachment-payload-store.ts";
-import { getChatAttachmentVideoPosterUrl } from "./attachment-video-poster.ts";
 
 type VideoPosterModule = typeof import("../../lib/media/video-poster.ts");
 
