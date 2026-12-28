@@ -151,18 +151,6 @@ test("keeps thinking defaults separate for distinct literal model IDs", async ()
     expect(await thinking("custom/model")).toBe("medium");
   }));
 
-const metadataSnapshot = createPluginMetadataSnapshotFixture({
-  plugins: [
-    {
-      id: "fixture",
-      providers: ["custom"],
-      modelIdNormalization: {
-        providers: { custom: { aliases: { latest: "middle", middle: "final" } } },
-      },
-    },
-  ],
-});
-
 type SelectionOptions = {
   allow?: string[];
   raw?: boolean;
@@ -234,6 +222,17 @@ test.each<[string, string, string, SelectionOptions]>([
     const entries = ["default", "model", "custom/model", "middle", "final", "scheduled"].map(
       (id) => ({ provider: "custom", id, name: id }),
     );
+    const metadataSnapshot = createPluginMetadataSnapshotFixture({
+      plugins: [
+        {
+          id: "fixture",
+          providers: ["custom"],
+          modelIdNormalization: {
+            providers: { custom: { aliases: { latest: "middle", middle: "final" } } },
+          },
+        },
+      ],
+    });
     await withPluginRuntimeGenerationScope(
       { metadataSnapshot, pluginRegistry: registry },
       async () => {
