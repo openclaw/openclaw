@@ -5,7 +5,8 @@ import { redactToolDetail } from "../../lib/browser-redact.ts";
 import { canCallGatewayMethod } from "../../lib/gateway-methods.ts";
 import { openOwnerInboxAction } from "../../lib/openclaw-id/open-browser-approval.ts";
 import { normalizeSessionKeyForUiComparison } from "../../lib/sessions/session-key.ts";
-import { accessPageHref, accessSearch, type AccessParams } from "./access-location.ts";
+import { accessPageHref, type AccessParams } from "./access-location.ts";
+import { accessSearch } from "./access-params.ts";
 
 type SessionRow = {
   key: string;
@@ -76,7 +77,7 @@ export function createAccessHost(context: ApplicationContext, signal: AbortSigna
   return {
     signal,
     redact: redactToolDetail,
-    pageHref: (params) => accessPageHref(context.basePath, params),
+    pageHref: (params = {}) => accessPageHref(context.basePath) + accessSearch(params),
     navigate: (params, options) => {
       const target = { search: accessSearch(params) };
       if (options?.replace) {

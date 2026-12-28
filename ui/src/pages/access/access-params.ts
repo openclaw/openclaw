@@ -38,3 +38,14 @@ export function accessParamsFromSearch(search: string): AccessParams {
   }
   return params;
 }
+
+export function accessSearch(params: AccessParams): string {
+  const search = new URLSearchParams();
+  for (const name of PARAM_NAMES) {
+    const value = params[name];
+    if (value) {
+      search.set(name, value);
+    }
+  }
+  return search.size ? `?${search}` : "";
+}

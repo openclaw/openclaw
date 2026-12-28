@@ -12,17 +12,18 @@ export type AccessParams = {
   view?: AccessView;
 };
 
-export function accessSearch(params: AccessParams): string {
+const PARAM_NAMES = ["member", "device", "request"] as const;
+
+function accessSearch(params: AccessParams): string {
   const search = new URLSearchParams();
-  for (const [name, value] of Object.entries(params)) {
+  for (const name of PARAM_NAMES) {
+    const value = params[name];
     if (value) {
       search.set(name, value);
     }
   }
   return search.size ? `?${search}` : "";
 }
-
-export const accessPageBack: { go?: () => void } = {};
 
 export function accessPageHref(basePath: string, params: AccessParams = {}): string {
   return `${pathForRoute("access", basePath)}${accessSearch(params)}`;
@@ -37,7 +38,7 @@ export function retiredAccessPluginLocation(
     return null;
   }
   const params: AccessParams = {};
-  for (const name of ["member", "device", "request"] as const) {
+  for (const name of PARAM_NAMES) {
     params[name] = search.get(`p.${name}`) ?? undefined;
   }
   return {
@@ -46,3 +47,5 @@ export function retiredAccessPluginLocation(
     search: accessSearch(params),
   };
 }
+
+export const accessPageBack: { go?: () => void } = {};
