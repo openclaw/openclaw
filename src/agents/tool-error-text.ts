@@ -22,15 +22,13 @@ export function shortenLoggedToolError(params: {
   toolCallId?: string;
   text: string;
   error?: unknown;
-  maxChars?: number;
 }): string {
-  if (!isOversizedToolErrorText(params.text, params.maxChars)) {
+  if (!isOversizedToolErrorText(params.text)) {
     return params.text;
   }
   return shortenToolErrorText(
     withErrorIdentity(params.text, params.error),
     `Full error is in the OpenClaw log: "${toolFailureLabel(params.toolName, params.toolCallId)}".`,
-    params.maxChars,
   );
 }
 
@@ -63,21 +61,20 @@ export function presentToolErrorPayload(payload: unknown): unknown {
     return payload;
   }
   const plain: unknown = JSON.parse(encoded);
-  if (!isRecord(plain)) {
-    return payload;
-  }
+  const fields = isRecord(plain) ? plain : {};
+  const identity = Object.entries(fields).filter(
+    ([key, value]) =>
+      ["code", "name", "status", "type"].includes(key) &&
+      (typeof value === "number" || (typeof value === "string" && value.length <= 100)),
+  );
   logError(`${toolFailureLabel(toolName)}: ${encoded}`);
-  const texts = Object.values(plain).filter((value) => typeof value === "string");
-  const maxChars = Math.floor(MAX_TOOL_ERROR_TEXT_CHARS / Math.max(1, texts.length));
+  const text = typeof fields.message === "string" ? fields.message : encoded;
+  const note = `Full error is in the OpenClaw log: "${toolFailureLabel(toolName)}".`;
   return {
     ...payload,
-    error: Object.fromEntries(
-      Object.entries(plain).map(([key, value]) => [
-        key,
-        typeof value === "string"
-          ? shortenLoggedToolError({ toolName, text: value, maxChars })
-          : value,
-      ]),
-    ),
+    error: {
+      ...Object.fromEntries(identity),
+      message: shortenToolErrorText(text, note, encoded.length),
+    },
   };
 }

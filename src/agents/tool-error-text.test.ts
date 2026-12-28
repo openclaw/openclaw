@@ -93,6 +93,24 @@ describe("jsonResult error payloads", () => {
     expect(logError).toHaveBeenCalledOnce();
   });
 
+  it("bounds long text nested inside a structured error", () => {
+    const error = {
+      code: "E_NESTED",
+      message: "search is down",
+      details: { traceback: "frame ".repeat(10_000) },
+    };
+    const text = shown({ status: "error", tool: "search", error });
+
+    expect(text.length).toBeLessThanOrEqual(2_200);
+    expect(JSON.parse(text).error.code).toBe("E_NESTED");
+    expect(JSON.parse(text).error.message).toBe(
+      `search is down\n[Shortened from ${JSON.stringify(error).length} characters. Full error is in the OpenClaw log: "[tools] search failed".]`,
+    );
+    expect(logError).toHaveBeenCalledExactlyOnceWith(
+      `[tools] search failed: ${JSON.stringify(error)}`,
+    );
+  });
+
   it.each([
     { status: "error", error: { code: "E_SHORT", message: "short" } },
     { status: "ok", error: { message: "x".repeat(60_000) } },

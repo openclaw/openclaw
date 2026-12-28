@@ -89,13 +89,9 @@ function dropStackFrames(text: string): string {
   return kept.join("\n");
 }
 
-export function shortenToolErrorText(
-  text: string,
-  note = "",
-  maxChars = MAX_TOOL_ERROR_TEXT_CHARS,
-): string {
-  const footer = `\n[Shortened from ${text.length} characters.${note ? ` ${note}` : ""}]`;
-  const budget = Math.max(0, maxChars - encodedLength(footer));
+export function shortenToolErrorText(text: string, note = "", originalChars = text.length): string {
+  const footer = `\n[Shortened from ${originalChars} characters.${note ? ` ${note}` : ""}]`;
+  const budget = Math.max(0, MAX_TOOL_ERROR_TEXT_CHARS - encodedLength(footer));
   const core = dropStackFrames(text).trimEnd() || text;
   if (!isOversizedToolErrorText(core, budget)) {
     return `${core}${footer}`;
