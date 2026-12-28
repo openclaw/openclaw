@@ -151,7 +151,10 @@ function parseErrorJson(text: string): object | undefined {
 
 function shortenJsonText(text: string, note: string, maxChars: number): string {
   for (let limit = maxChars; limit >= 100; limit = Math.floor(limit / 2)) {
-    const shown = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"/gsu, (token) => {
+    const shown = text.replace(/"[^"\\]*(?:\\.[^"\\]*)*"(\s*:)?/gsu, (token, colon?: string) => {
+      if (colon) {
+        return token;
+      }
       const item: unknown = JSON.parse(token);
       return typeof item === "string" && encodedLength(item) > limit + note.length
         ? JSON.stringify(shortenToolErrorText(item, note, limit + note.length))
@@ -223,18 +226,22 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const savedPath = bounded === raw ? undefined : getToolResultSpillDetails(bounded)?.path;
   const savedNote = savedPath ? formatFullOutputFooter(savedPath) : "";
   const note = savedNote && joinText(bounded.content).includes(savedNote) ? savedNote : "";
-  const blocks = raw.content.flatMap((block, index) =>
-    isTextBlock(block)
-      ? [
-          {
-            index,
-            text: block.text,
-            json: parseErrorJson(block.text),
-            size: encodedLength(block.text),
-          },
-        ]
-      : [],
-  );
+  const blocks: Array<{ index: number; text: string; json?: object }> = [];
+  const merged = new Set<number>();
+  for (const [index, block] of raw.content.entries()) {
+    if (!isTextBlock(block)) {
+      continue;
+    }
+    const json = parseErrorJson(block.text);
+    const previous = blocks.at(-1);
+    const follows = index === 0 ? false : isTextBlock(raw.content[index - 1]);
+    if (!json && previous && !previous.json && follows) {
+      previous.text += `\n${block.text}`;
+      merged.add(index);
+    } else {
+      blocks.push({ index, text: block.text, json });
+    }
+  }
   const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
   if (plainText && details.status !== "error" && details.error !== plainText) {
     return bounded;
@@ -242,19 +249,22 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const whole = typeof details.mcpServer === "string";
   const shown = new Map<number, string>();
   let remaining = MAX_TOOL_ERROR_TEXT_CHARS;
-  for (const [position, { index, text, json, size }] of blocks
-    .toSorted((left, right) => left.size - right.size)
+  for (const [position, { index, text, json }] of blocks
+    .toSorted((left, right) => encodedLength(left.text) - encodedLength(right.text))
     .entries()) {
     const maxChars = Math.floor(remaining / (blocks.length - position));
     const shortened = json
       ? shortenErrorJson(text, json, { whole, note, maxChars })
-      : size > maxChars
+      : isOversizedToolErrorText(text, maxChars)
         ? shortenToolErrorText(text, note, maxChars)
         : text;
     shown.set(index, shortened);
     remaining -= Math.min(maxChars, encodedLength(shortened));
   }
   const content = raw.content.flatMap((block, index): unknown[] => {
+    if (merged.has(index)) {
+      return [];
+    }
     const text = shown.get(index);
     return text !== undefined
       ? [{ ...(isRecord(block) ? block : {}), text }]

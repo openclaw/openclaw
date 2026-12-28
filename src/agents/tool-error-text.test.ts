@@ -211,6 +211,33 @@ describe("presentToolErrorResult", () => {
     expect(shown[2]).toMatchObject({ text: "Sign in again." });
   });
 
+  it("keeps long property names in MCP error JSON", () => {
+    const key = `resource/${"k".repeat(1_300)}`;
+    const text = JSON.stringify({ [key]: "missing", message: long });
+    const result = projectMcpCallToolResult(
+      { content: [{ type: "text", text }], isError: true },
+      { mcpServer: "docs" },
+    );
+
+    expect(JSON.parse(textOf(presentToolErrorResult(result, source)))[key]).toBe("missing");
+  });
+
+  it("reads a stack trace across neighbouring text blocks", () => {
+    const parts = [
+      "Traceback (most recent call last):",
+      `  File "a.py", line 1\n    ${"source; ".repeat(1_000)}`,
+      "ValueError: bad input",
+    ];
+    const result = projectMcpCallToolResult(
+      { content: parts.map((text) => ({ type: "text", text })), isError: true },
+      { mcpServer: "docs" },
+    );
+
+    expect(textOf(presentToolErrorResult(result, source))).toMatch(
+      /^ValueError: bad input\n\[Shortened/u,
+    );
+  });
+
   it("gives a long error the room that many short blocks leave", () => {
     const notes = Array.from({ length: 30 }, (_, index) => ({
       type: "text" as const,

@@ -50,7 +50,7 @@ export function readMcpTaskHandle(result: CallToolResult): McpTask | undefined {
 }
 
 function taskFailure(task: McpTask): Error {
-  const reasons = new Set([task.error?.message, task.statusMessage].filter(Boolean));
+  const reasons = new Set([task.statusMessage, task.error?.message].filter(Boolean));
   return new Error(`The MCP task failed: ${[...reasons].join("\n") || "no reason given"}`);
 }
 

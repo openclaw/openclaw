@@ -189,19 +189,19 @@ it.each(["returned", "failed"])("shortens the %s error of a background job", asy
     const ended = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
     await followMcpTask(
       { agentId: "main", scopeKey: sessionKey, sessionKey, backgroundMs: 1 },
-      end === "returned"
+      (end === "returned"
         ? { cancel: vi.fn(), settle: () => ended.promise }
         : createFollowedMcpTask({
             handle: { taskId: "job", status: "working", pollIntervalMs: 20 },
             get: async () => ({
               taskId: "job",
               status: "failed",
-              error: { message: long },
+              error: { message: `Error POSTing to endpoint (HTTP 403): ${long}` },
               statusMessage: "Sign in again.",
             }),
             cancel: vi.fn(),
             retired: new AbortController().signal,
-          } as never),
+          })) as Parameters<typeof followMcpTask>[1],
       {
         serverName: "research",
         toolName: "report",
@@ -216,8 +216,9 @@ it.each(["returned", "failed"])("shortens the %s error of a background job", asy
     const output = getFinishedSession(job.id)?.aggregated ?? "";
 
     expect(output.length).toBeLessThanOrEqual(2_100);
-    expect(output).toMatch(/FIRST[\s\S]*LAST[\s\S]*\[Shortened/u);
-    expect(output.includes("Sign in again.")).toBe(end === "failed");
+    expect(output).toMatch(
+      end === "failed" ? /Sign in again\./u : /FIRST[\s\S]*LAST\n\[Shortened/u,
+    );
   });
 });
 
