@@ -1,3 +1,7 @@
+import { buildDeliveryResult } from "../../command/delivery-result.js";
+import { buildTraceToolSummary } from "../../embedded-agent-runner/run/run-attempt-result.js";
+import type { EmbeddedAgentRunResult } from "../../embedded-agent-runner/types.js";
+
 const privateSourceTarget = {
   tool: "message",
   provider: "discord",
@@ -10,6 +14,14 @@ const privateSourceFinal = {
   didSendViaMessagingTool: true,
   messagingToolSentTargets: [privateSourceTarget],
 };
+
+/** Results built by the host's own projections, so these rows use the fields a real turn has. */
+const buildHostResult = (result: EmbeddedAgentRunResult) =>
+  buildDeliveryResult({ payloads: [], meta: result.meta, result });
+const ranTool = (toolName: string): EmbeddedAgentRunResult["meta"] => ({
+  durationMs: 1,
+  toolSummary: buildTraceToolSummary({ toolMetas: [{ toolName }] }),
+});
 
 export const privateCompletionCases = [
   {
@@ -28,7 +40,6 @@ export const privateCompletionCases = [
       ...privateSourceFinal,
       messagingToolSentTargets: [{ ...privateSourceTarget, sourceReplyFinal: false }],
     },
-    recordsVisibleFinal: false,
   },
 
   {
@@ -37,6 +48,14 @@ export const privateCompletionCases = [
       ...privateSourceFinal,
       messagingToolSentTargets: [{ ...privateSourceTarget, to: "dm:OTHER" }],
     },
+  },
+  {
+    name: "private text after a reaction",
+    result: buildHostResult({ meta: ranTool("message") }),
+  },
+  {
+    name: "private text after other tools",
+    result: buildHostResult({ meta: ranTool("read") }),
     recordsVisibleFinal: false,
   },
   {
@@ -67,6 +86,14 @@ export const privateCompletionCases = [
     name: "source final without captured channel",
     result: privateSourceFinal,
     params: { origin: { to: "dm:U123", accountId: "acct-1" } },
+  },
+  {
+    name: "source reply without captured target",
+    result: buildHostResult({
+      meta: { durationMs: 1 },
+      didDeliverSourceReplyViaMessageTool: true,
+    }),
+    params: { origin: { channel: "discord", accountId: "acct-1" } },
   },
   {
     name: "source final without captured target",

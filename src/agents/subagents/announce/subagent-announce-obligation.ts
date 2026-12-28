@@ -35,6 +35,7 @@ import {
   hasVisibleCompletionResult,
 } from "../../internal-event-contract.js";
 import type { ReplyExpectation } from "../../reply-completion.js";
+import { stripOpenClawMcpToolPrefix } from "../../tool-display-call.js";
 import {
   failedBeforeVisibleReply,
   summarizeDeliveryError,
@@ -148,7 +149,7 @@ export function resolveDirectAnnounceResponse(
       !hasFinalMessagingToolDelivery &&
       !automaticFinalDelivered &&
       !automaticEvidence.mayHaveSent &&
-      rulesOutSourceFinal(directAnnounceResult, context.deliveryTarget)
+      sentNothing(directAnnounceResult)
     ) {
       delivered.requesterVisibleFinalDelivered = false;
     }
@@ -365,22 +366,34 @@ export function resolvePrivateCompletionDeliveryResult(
       hasMessagingToolDeliveryToSource(result, origin, { requireFinalReply: true });
     if (sentFinal) {
       delivery.requesterVisibleFinalDelivered = true;
-    } else if (rulesOutSourceFinal(result, origin)) {
+    } else if (sentNothing(result)) {
       delivery.requesterVisibleFinalDelivered = false;
     }
   }
   return delivery;
 }
 
-/** For a processed turn with no matched final: whether every send is accounted for as not one. */
-function rulesOutSourceFinal(
-  result: NonNullable<ReturnType<typeof getGatewayAgentResult>>,
-  target: { channel?: string; to?: string } | undefined,
-): boolean {
-  return target?.channel && target.to
-    ? !hasUnaccountedMessagingToolAggregateEvidence(result)
-    : // Without a source route, any send could have been the final.
-      !hasCommittedSourceReplyDeliveryEvidence(result) && !hasMessagingToolDeliveryEvidence(result);
+/** No recorded send and no `message` call: a reaction, for one, leaves no send evidence. */
+function sentNothing(result: {
+  didDeliverSourceReplyViaMessageTool?: unknown;
+  didSendViaMessagingTool?: unknown;
+  messagingToolSentMediaUrls?: unknown;
+  messagingToolSentTargets?: unknown;
+  messagingToolSentTexts?: unknown;
+  messagingToolSourceReplyPayloads?: unknown;
+  meta?: { toolSummary?: { calls?: unknown; tools?: unknown } };
+}): boolean {
+  const tools = result.meta?.toolSummary?.tools;
+  return (
+    !hasCommittedSourceReplyDeliveryEvidence(result) &&
+    !hasMessagingToolDeliveryEvidence(result) &&
+    !(
+      Array.isArray(tools) &&
+      tools.some(
+        (tool) => typeof tool === "string" && stripOpenClawMcpToolPrefix(tool) === "message",
+      )
+    )
+  );
 }
 
 function buildRequesterCompletionDeliveryResult(

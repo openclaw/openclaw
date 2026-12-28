@@ -223,10 +223,7 @@ export function ensureDeliveryState(entry: SubagentRunRecord): SubagentCompletio
   return entry.delivery;
 }
 
-/**
- * Claims private consumption only when the consuming parent turn is known to have sent no visible
- * final. Without that evidence the result stays plainly delivered.
- */
+/** Only a known silent turn (false) is private; missing evidence stays plainly delivered. */
 export function recordPrivateConsumption(
   entry: SubagentRunRecord,
   visibleFinalDelivered: boolean | undefined,
@@ -236,7 +233,6 @@ export function recordPrivateConsumption(
   }
 }
 
-/** Settlement records when a private parent turn consumed the result without user delivery. */
 export function resolveSubagentDeliveryStatus(entry: SubagentRunRecord) {
   return entry.delivery?.status === "delivered" && entry.delivery.consumedPrivately
     ? "consumed_privately"

@@ -128,7 +128,6 @@ function markDelivered(subagent: SubagentRunRecord, deliveredAt: number): void {
   clearSubagentPendingDelivery(subagent);
 }
 
-/** A batch member still owed its result has it in requester history: delivered. */
 export function settleRequesterBatchMemberDelivery(
   subagent: SubagentRunRecord,
   at: number,

@@ -69,9 +69,9 @@ work. OpenClaw does not send the child result, the parent's final reply, or
 generated media to a channel. The parent can still send a message with its own
 permitted tools. After the parent turn that processes the result finishes, the
 `subagents` tool and later parent turns show `consumed_privately` when OpenClaw
-knows that turn sent no final reply to the source conversation. Otherwise they
-show `delivered`. That includes a result saved only to the parent's history, and
-a turn cut short by Stop or a Gateway restart.
+knows that turn sent nothing. Otherwise they show `delivered`. That includes a
+turn that used the `message` tool, a result saved only to the parent's history,
+and a turn whose outcome was lost to Stop or a Gateway restart.
 
 The parent's final reply in a private turn stays on record, but OpenClaw leaves it
 out of the history it builds for later turns. They see the child result and the

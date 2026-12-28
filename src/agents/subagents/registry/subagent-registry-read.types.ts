@@ -47,7 +47,7 @@ export type SubagentCompletionDeliveryState = {
     blockingRunId?: string;
   };
   requesterVisibleFinal?: { requesterTurnRunId: string; batchRunIds: string[] };
-  /** The private parent turn that consumed this result is known to have sent no visible final. */
+  /** The private parent turn that consumed this result is known to have sent nothing. */
   consumedPrivately?: true;
   lastAttemptAt?: number;
   attemptCount?: number;
