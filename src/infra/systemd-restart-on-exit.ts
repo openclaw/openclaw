@@ -22,6 +22,7 @@ const UNIT_PROPERTIES = [
   "ExitType",
   "ExecStop",
   "ExecStopPost",
+  "BoundBy",
 ].join(",");
 
 function systemctlUser(args: string[]) {
@@ -56,7 +57,8 @@ function restartOwnSystemdUserUnit(): void {
     unit.remainafterexit !== "no" ||
     (unit.exittype ?? "main") !== "main" ||
     Boolean(unit.execstop) ||
-    Boolean(unit.execstoppost)
+    Boolean(unit.execstoppost) ||
+    Boolean(unit.boundby)
   ) {
     return;
   }
