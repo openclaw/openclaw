@@ -244,7 +244,11 @@ it.each([
     3,
     "3 background commands are still running. OpenClaw can’t tell who started them, so ending remote access didn’t stop them. How to check and stop them",
   ],
-])("says that %i unknown commands are still running after the reset", async (count, text) => {
+  [
+    null,
+    "Background commands may still be running. OpenClaw couldn’t check them. Restart the Gateway, then check them. How to check and stop them",
+  ],
+])("says that %s unknown commands are still running after the reset", async (count, text) => {
   open({ state: "published", unknownCommands: { count, endedAtMs: 1 } });
   const notice = await waitForSolid(() => {
     const element = document.querySelector(".id-reset .callout.warning");

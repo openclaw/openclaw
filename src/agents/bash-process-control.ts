@@ -269,6 +269,7 @@ export async function stopSessionExecProcesses(
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
 let restoration = newRestoration();
+let restorationFailed = false;
 
 function newRestoration() {
   const next = createDeferredCore();
@@ -281,14 +282,22 @@ export function finishRestoringServices(): void {
   restoration.resolve();
 }
 
-export function failRestoringServices(error: unknown): void {
+/** With `closing`, they're restored at the next start instead. */
+export function failRestoringServices(error: unknown, closing = false): void {
+  restorationFailed ||= !closing;
   restoration.reject(error);
+}
+
+/** This Gateway can't tell which background commands of the last one still run. */
+export function couldNotRestoreServices(): boolean {
+  return restorationFailed;
 }
 
 /** The next Gateway in this process restores its services again. */
 export function resetRestoredServices(): void {
   restoration.reject(new Error("The Gateway closed before its background commands were restored."));
   restoration = newRestoration();
+  restorationFailed = false;
 }
 
 /**

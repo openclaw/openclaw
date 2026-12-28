@@ -68,8 +68,8 @@ export type OpenClawIdEffects = {
   captureConnections: (peerKeys: readonly string[]) => string[];
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: ScheduleLineage) => Promise<OperatorStopResult>;
-  /** Running commands with no record of who started them. */
-  countUnknownCommands?: () => Promise<number>;
+  /** Running commands with no record of who started them, or null if this Gateway can't tell. */
+  countUnknownCommands?: (startedBefore: number) => Promise<number | null>;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
@@ -1724,8 +1724,8 @@ export function createOpenClawIdService(params: {
       if (endedAtMs === undefined) {
         return undefined;
       }
-      const count = await (await getEffects())?.countUnknownCommands?.();
-      return count ? { count, endedAtMs } : undefined;
+      const count = await (await getEffects())?.countUnknownCommands?.(endedAtMs);
+      return count === 0 || count === undefined ? undefined : { count, endedAtMs };
     },
 
     async resetImpact(channel: Channel | undefined) {

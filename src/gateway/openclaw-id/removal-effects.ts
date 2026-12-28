@@ -1,4 +1,5 @@
 import {
+  couldNotRestoreServices,
   listServicesWithoutRequester,
   stopRestoredExecServices,
 } from "../../agents/bash-process-control.js";
@@ -18,6 +19,7 @@ import type { GatewayRequestContext } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { invalidateGatewayPolicyClient } from "../server/ws-policy-close.js";
 import type { GatewayWsClient } from "../server/ws-types.js";
+import { countWorkerProcesses } from "../worker-environments/stop-requester-processes.js";
 import { removeNodePairings, reconcileNodePairings } from "./node-pairing.js";
 import { sameScheduleLineage, type GenerationLineage } from "./schedule-lineage.js";
 import type { OpenClawIdConnectionCloseCause, OpenClawIdEffects } from "./service.js";
@@ -147,15 +149,22 @@ export function createOpenClawIdRemovalEffects(params: {
             params.log.warn(
               `openclaw-id: restored background commands may still run after remote access ended: ${formatErrorMessage(error)}`,
             );
-            return false;
+            return couldNotRestoreServices();
           },
         ),
         warnAboutServicesWithoutRequester("remote access ended"),
       ]);
       return restored ? result : { ...result, status: "unconfirmed" };
     },
-    async countUnknownCommands() {
-      return (await listServicesWithoutRequester()).length;
+    async countUnknownCommands(startedBefore) {
+      if (couldNotRestoreServices()) {
+        return null;
+      }
+      const [services, onWorkers] = await Promise.all([
+        listServicesWithoutRequester(),
+        countWorkerProcesses(params.context(), startedBefore),
+      ]);
+      return services.length + onWorkers;
     },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });

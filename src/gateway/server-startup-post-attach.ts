@@ -137,7 +137,10 @@ export async function startGatewayPostAttachRuntime(params: {
               { inheritRequestScope: false },
             );
           })().catch(async (error: unknown) => {
-            (await import("../agents/bash-process-control.js")).failRestoringServices(error);
+            (await import("../agents/bash-process-control.js")).failRestoringServices(
+              error,
+              signal.aborted || durableStopped || params.isClosing?.() === true,
+            );
             throw error;
           });
           return durableStartup;
@@ -483,6 +486,7 @@ export async function startGatewayPostAttachRuntime(params: {
         if (startDurableProcesses && !durableStartup && !durableStopped) {
           (await import("../agents/bash-process-control.js")).failRestoringServices(
             new Error("Background commands were not restored when the Gateway started."),
+            signal.aborted || params.isClosing?.() === true,
           );
         }
       }

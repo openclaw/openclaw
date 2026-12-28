@@ -9,8 +9,11 @@ export type ResetImpact = {
   scheduledWork: { suspended: number; retained: number } | null;
 };
 
-/** Running commands that a reset or unlink didn't stop, because nothing shows who started them. */
-export type UnknownCommands = { count: number; endedAtMs: number };
+/**
+ * Running commands that a reset or unlink didn't stop, because nothing shows who started them.
+ * The count is null if the Gateway couldn't check.
+ */
+export type UnknownCommands = { count: number | null; endedAtMs: number };
 
 type ResetApproval = { code: string; approveUrl: string; expiresAtMs: number };
 

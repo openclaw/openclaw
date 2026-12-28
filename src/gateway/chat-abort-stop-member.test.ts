@@ -343,3 +343,85 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(unknownCancel).not.toHaveBeenCalled();
   },
 );
+
+it("doesn't hold up a reset for commands on workers, and counts those from before it", async () => {
+  const placement = (sessionId: string) => ({
+    state: "active",
+    executionMode: "worker-turn",
+    agentId: "main",
+    sessionKey: `agent:main:${sessionId}`,
+    sessionId,
+    environmentId: `worker-${sessionId}`,
+    activeOwnerEpoch: 1,
+    generation: 1,
+  });
+  const placements = [placement("reachable"), placement("offline")];
+  const row = (processId: string, status: string, startedAt: number) => ({
+    processId,
+    status,
+    startedAt,
+  });
+  const observeProcesses = vi.fn(async ({ sessionId }: { sessionId: string }) => {
+    if (sessionId === "offline") {
+      throw new Error("Worker process runner is offline; reconnect it and retry.");
+    }
+    return {
+      processes: [
+        row("before", "running", 1),
+        row("after", "running", 9),
+        row("ended", "killed", 1),
+      ],
+      truncated: false,
+    };
+  });
+  // SAFETY: stopping and counting read only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+    workerSessionPlacementService: {
+      listAsync: async () => placements,
+      prepareRuntimeRefresh: async (sessionId: string) => ({
+        placement: placements.find((candidate) => candidate.sessionId === sessionId),
+        assertCurrent: () => {},
+        release: () => {},
+      }),
+    },
+    workerEnvironmentService: { observeProcesses },
+  } as unknown as GatewayRequestContext;
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn: vi.fn() },
+  });
+  finishRestoringServices();
+  expect(await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).toEqual({
+    status: "stopped",
+  });
+  expect(observeProcesses).not.toHaveBeenCalled();
+  expect(await effects.countUnknownCommands!(5)).toBe(1);
+});
+
+it.each([
+  ["settles when commands couldn't be restored", false, "stopped"],
+  ["stays unconfirmed when the Gateway closes first", true, "unconfirmed"],
+] as const)("%s", async (_name, closing, status) => {
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+  } as unknown as GatewayRequestContext;
+  const warn = vi.fn();
+  const effects = createOpenClawIdRemovalEffects({
+    clients: () => [],
+    context: () => context,
+    log: { warn },
+  });
+  failRestoringServices(new Error("unreadable"), closing);
+  expect(
+    (await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).status,
+  ).toBe(status);
+  expect(warn).toHaveBeenCalledWith(expect.stringContaining("unreadable"));
+  if (!closing) {
+    expect(await effects.countUnknownCommands!(5)).toBeNull();
+  }
+});

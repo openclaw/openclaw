@@ -153,6 +153,9 @@ const enOpenClawId = {
     standbyHeldElsewhere: "Another copy of this claw is running",
     standbyHeldElsewhereDetail:
       "Another Gateway is serving {hostname} right now, so remote access is off on this one.\nTwo running copies of one claw drift apart: chats, schedules and settings change in one and not the other, and scheduled work can run twice.\nStop the copy you don't want. If you moved this claw here, stop the Gateway on the old computer. This copy takes over automatically. If the old Gateway stopped without releasing its registration, you may need to wait up to 5 minutes.",
+    uncheckedCommands: "Background commands may still be running",
+    uncheckedCommandsDetail: "OpenClaw couldn’t check them. Restart the Gateway, then check them.",
+    uncheckedCommandsGuide: "How to check and stop them",
     unknownCommand: "1 background command is still running",
     unknownCommands: "{count} background commands are still running",
     unknownCommandDetail:

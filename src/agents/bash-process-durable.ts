@@ -333,7 +333,7 @@ export async function initializeDurableProcesses(
   try {
     await restoreDurableProcesses(current, options.crashWindows);
   } catch (error) {
-    failRestoringServices(error);
+    failRestoringServices(error, options.observationSignal?.aborted);
     throw error;
   }
 }

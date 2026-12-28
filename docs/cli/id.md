@@ -192,7 +192,8 @@ also compromised, link this computer again as a new claw. After any leak, also c
 When you reset or unlink a v2 claw, OpenClaw stops the background commands that remote access
 started. It can't always tell who started a command, for example when an automation started it
 and the Gateway has restarted since. It leaves those running, because they could be yours, and the
-Control UI shows how many there are.
+Control UI shows how many there are. Computers it can't reach at that moment aren't counted. If it
+says that OpenClaw couldn't check, restart the Gateway first.
 
 To check them, open the Control UI on the computer that runs the claw:
 
@@ -203,7 +204,7 @@ To check them, open the Control UI on the computer that runs the claw:
 3. Choose **Stop** next to anything you don't trust. On a computer, **Stop** appears when you point
    at the command.
 
-The Gateway log also lists each of these commands, with the terminal command that stops it.
+The Gateway log lists the ones on the Gateway computer, with the terminal command that stops each.
 
 ## Unlink
 

@@ -27,6 +27,10 @@ export async function stopWorkerProcessesStartedBy(
   workerIds: string[];
   runningProcesses?: RunningWorkerProcess[];
 }> {
+  if ("openclawIdLineage" in selected && "v" in selected.openclawIdLineage) {
+    // Workers don't record it, so nothing here is known to belong to it.
+    return { unconfirmed: false, workerIds: [] };
+  }
   const placements = context.workerSessionPlacementService;
   const environments = context.workerEnvironmentService;
   if (
@@ -160,4 +164,50 @@ export async function stopWorkerProcessesStartedBy(
     workerIds: [...workerIds],
     ...(runningProcesses.length ? { runningProcesses } : {}),
   };
+}
+
+/** Leaves out workers that can't be reached. */
+export async function countWorkerProcesses(
+  context: GatewayRequestContext,
+  startedBefore: number,
+): Promise<number> {
+  const placements = context.workerSessionPlacementService;
+  const environments = context.workerEnvironmentService;
+  const prepare = placements?.prepareRuntimeRefresh?.bind(placements);
+  const observe = environments?.observeProcesses?.bind(environments);
+  if (!placements?.listAsync || !prepare || !observe) {
+    return 0;
+  }
+  const count = async (sessionId: string) => {
+    const refresh = await prepare(sessionId);
+    try {
+      const owner = refresh.placement;
+      if (owner?.state !== "active" || owner.executionMode !== "worker-turn") {
+        return 0;
+      }
+      const retained = await observe(
+        {
+          environmentId: owner.environmentId,
+          ownerEpoch: owner.activeOwnerEpoch,
+          sessionId: owner.sessionId,
+          placementGeneration: owner.generation,
+          operation: { action: "list" },
+        },
+        refresh.assertCurrent,
+      );
+      return "processes" in retained
+        ? retained.processes.filter(
+            (process) => process.status === "running" && process.startedAt < startedBefore,
+          ).length
+        : 0;
+    } finally {
+      refresh.release();
+    }
+  };
+  const counts = await Promise.all(
+    (await placements.listAsync())
+      .filter(({ state, executionMode }) => state === "active" && executionMode === "worker-turn")
+      .map(({ sessionId }) => count(sessionId).catch(() => 0)),
+  );
+  return counts.reduce((total, running) => total + running, 0);
 }
