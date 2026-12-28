@@ -2530,6 +2530,41 @@ it("only blocks final timeout options after ordered spreads", async () => {
       ["connectChallengeTimeoutMs: 6100"],
       ["requestTimeoutMs: 6000"],
     ],
+    [afterFixed("flag ? { timeout: 0 } : {}"), [outer], []],
+    [afterFixed("flag && { timeout: undefined }"), [outer], []],
+    [
+      "const patch = {}; if (flag) { patch.timeout = 0; } axios.get(url, { timeout: 5000, ...patch });",
+      [outer],
+      [],
+    ],
+    [afterFixed("flag ? { timeout: null } : nested && { timeout: -1 }"), [outer], []],
+    [afterFixed("flag ? { timeout: 0 } : { timeout: 0 }"), [], [outer]],
+    [afterFixed("flag ? { timeout: 0 } : { timeout: 7000 }"), [inner], [outer]],
+    [
+      "axios.get(url, { timeout: 5000, ...(flag && { timeout: 7000 }), ...(nested && { timeout: 0 }) });",
+      [inner],
+      [outer],
+    ],
+    [
+      "axios.get(url, { timeout: 5000, ...(flag && { timeout: 0 }), ...(nested && { timeout: configured }) });",
+      [],
+      [outer],
+    ],
+    [
+      "axios.get(url, { timeout: 5000, ...(flag ? { timeout: 7100 } : { timeout: 7000 }), ...(nested && { timeout: 0 }) });",
+      ["timeout: 7100", inner],
+      [outer],
+    ],
+    [
+      "const baseOptions = {}; baseOptions.timeout = 5000; axios.get(url, { ...baseOptions, ...(flag && { timeout: 0 }) });",
+      [outer],
+      [],
+    ],
+    [
+      "new GatewayClient({ requestTimeoutMs: 6000, connectChallengeTimeoutMs: 6100, ...(flag && { requestTimeoutMs: 0, connectChallengeTimeoutMs: configured }) });",
+      ["requestTimeoutMs: 6000"],
+      ["connectChallengeTimeoutMs: 6100"],
+    ],
   ] as const;
   const file = "src/ordered.ts";
   write(

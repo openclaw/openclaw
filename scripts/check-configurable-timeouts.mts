@@ -1012,7 +1012,12 @@ function isObjectForm(form: OptionsForm) {
 }
 
 type SpreadResult = ts.Expression | boolean | null;
-type OptionClaim = { value?: ts.Expression; optional: boolean; configurable: boolean };
+type OptionClaim = {
+  value?: ts.Expression;
+  optional: boolean;
+  configurable: boolean;
+  noPositiveLiteral?: boolean;
+};
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
 const unknownEntry = Symbol("unknown entry");
@@ -1666,9 +1671,13 @@ function fixedTimeouts(
         keys.set(key, {
           value: later.value === next.value ? later.value : undefined,
           configurable: later.configurable || next.configurable,
+          noPositiveLiteral: later.noPositiveLiteral && next.noPositiveLiteral,
           optional: next.optional,
         });
       }
+    }
+    function noPositiveLiteral(literal: EntryLiteral | typeof unknownEntry) {
+      return literal !== unknownEntry && !(typeof literal === "number" && literal > 0);
     }
     function claim(key: string, propertyValue?: ts.Expression, materialized?: OptionClaim) {
       const later = keys.get(key);
@@ -1679,14 +1688,18 @@ function fixedTimeouts(
       if (retained === false) {
         return later ? false : undefined;
       }
+      const literal = deadlineKeys.possible.includes(key) ? entryLiteral(propertyValue) : undefined;
       supply(key, {
         value: retained ? propertyValue : undefined,
-        configurable:
-          materialized?.configurable ??
-          (deadlineKeys.possible.includes(key) && entryLiteral(propertyValue) === unknownEntry),
+        configurable: materialized?.configurable ?? literal === unknownEntry,
+        noPositiveLiteral: materialized?.noPositiveLiteral ?? noPositiveLiteral(literal),
         optional: retained !== true || Boolean(materialized?.optional),
       });
-      return !later && retained === true && deadlineKeys.blocking(key, propertyValue) === true;
+      return (
+        (!later || later.noPositiveLiteral === true) &&
+        retained === true &&
+        deadlineKeys.blocking(key, propertyValue) === true
+      );
     }
     function collectProperty(key: string, property: ts.Node) {
       const blocking = claim(key, optionValue(property));
@@ -1732,6 +1745,8 @@ function fixedTimeouts(
           keys.set(key, {
             value: left?.value === right?.value ? left?.value : undefined,
             configurable: Boolean(left?.configurable || right?.configurable),
+            noPositiveLiteral:
+              (!left || left.noPositiveLiteral) && (!right || right.noPositiveLiteral),
             optional: !left || !right || left.optional || right.optional,
           });
         }
@@ -1755,25 +1770,22 @@ function fixedTimeouts(
           }
           const later = keys.get(key);
           const direct = last.parent.parent === block && last.end < node.pos;
-          const blocking = direct
-            ? claim(key, last.right)
-            : claim(key, undefined, {
-                configurable: possible.some((write) => entryLiteral(write.right) === unknownEntry),
+          const values = direct ? undefined : possible.map((write) => entryLiteral(write.right));
+          const blocking = values
+            ? claim(key, undefined, {
+                configurable: values.includes(unknownEntry),
+                noPositiveLiteral: values.every(noPositiveLiteral),
                 optional: true,
-              });
-          if (later) {
-            if (!later.value) {
-              observedOptions.set(last, key);
-            }
-            continue;
-          }
-          if (blocking === undefined) {
-            continue;
-          }
+              })
+            : claim(key, last.right);
           if (direct && blocking) {
             observedOptions.set(last, key);
             deadlineKeys.candidates.set(last, key);
-          } else {
+          } else if (later) {
+            if (!later.value) {
+              observedOptions.set(last, key);
+            }
+          } else if (blocking !== undefined) {
             for (const write of possible) {
               observedOptions.set(write, key);
             }
