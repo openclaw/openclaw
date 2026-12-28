@@ -123,11 +123,14 @@ export function createTelegramInboundBuffers({
   };
   const sentWithinTextWindow = (text: Message, forwardDate: number) =>
     forwardDate >= text.date && (forwardDate - text.date) * 1_000 < resolveDebounceMs() + 1_000;
+  const hasForwardContent = (msg: Message) =>
+    Boolean(getTelegramTextParts(msg).text.trim()) ||
+    resolveTelegramPrimaryMedia(msg) !== undefined;
   const shouldDebounceTelegramEntry = (entry: TelegramDebounceEntry): boolean => {
     const textParts = getTelegramTextParts(entry.msg);
     if (entry.debounceLane === "forward") {
       // Forwarded text is content, so a forwarded command stays in its burst.
-      return Boolean(textParts.text.trim()) || resolveTelegramPrimaryMedia(entry.msg) !== undefined;
+      return hasForwardContent(entry.msg);
     }
     if (textParts.entities.some((entity) => entity.type === "bot_command" && entity.offset === 0)) {
       return false;
@@ -194,11 +197,30 @@ export function createTelegramInboundBuffers({
       50_000;
   const followsTypedText = (
     pending: readonly TelegramDebounceEntry[],
-    forward: TelegramDebounceEntry,
+    msg: Message,
+    updateId: number,
   ) => {
     const typed = pending.findLast((item) => item.debounceLane === "default");
+    return !typed || (msg.date >= typed.msg.date && updateId >= updateIdOf(typed));
+  };
+  const canJoinForward = (
+    pending: readonly TelegramDebounceEntry[],
+    msg: Message,
+    updateId: number,
+  ) => {
+    const previous = pending.at(-1);
+    if (!previous) {
+      return false;
+    }
+    const mixed = pending.some((item) => item.debounceLane === "default");
+    if (previous.debounceLane === "forward" && !mixed) {
+      return true;
+    }
     return (
-      !typed || (forward.msg.date >= typed.msg.date && updateIdOf(forward) >= updateIdOf(typed))
+      (previous.debounceLane === "forward" || !pending.some(isNearLimit)) &&
+      sentWithinTextWindow(previous.msg, msg.date) &&
+      followsTypedText(pending, msg, updateId) &&
+      fitsBatch(pending, msg)
     );
   };
   let cancelledCount = 0;
@@ -233,49 +255,36 @@ export function createTelegramInboundBuffers({
         (entry) => entry.spooledReplayParticipant,
       )?.spooledReplayParticipant;
       const updates = (await participant?.readLaneBacklogUpdates()) ?? [];
-      const fromSender = updates
-        .map((update) => (isRecord(update) ? (update.message ?? update.channel_post) : undefined))
-        .filter(isRecord)
-        .filter(
-          (msg) =>
-            isRecord(msg.chat) &&
-            msg.chat.id === first.msg.chat.id &&
-            isRecord(msg.from) &&
-            msg.from.id === first.msg.from?.id,
-        );
-      const typed = entries.findLast((entry) => entry.debounceLane === "default");
-      if (!typed) {
-        return fromSender.some((msg) => msg.forward_origin != null);
+      const fromChat = updates.flatMap((update) => {
+        if (!isRecord(update)) {
+          return [];
+        }
+        const msg = update.message ?? update.channel_post;
+        return isRecord(msg) && isRecord(msg.chat) && msg.chat.id === first.msg.chat.id
+          ? [{ msg, updateId: Number(update.update_id) }]
+          : [];
+      });
+      const fromSender = ({ msg }: (typeof fromChat)[number]) =>
+        isRecord(msg.from) && msg.from.id === first.msg.from?.id;
+      if (!entries.some((entry) => entry.debounceLane === "default")) {
+        return fromChat.some((item) => fromSender(item) && item.msg.forward_origin != null);
       }
-      const next = fromSender[0];
+      const next = fromChat.find((item) => fromSender(item) || item.msg.media_group_id != null);
+      if (!next || !fromSender(next) || next.msg.media_group_id != null) {
+        return false;
+      }
+      const msg = next.msg as unknown as Message;
       return (
-        entries.length < 12 &&
-        next?.forward_origin != null &&
-        next.media_group_id == null &&
-        typeof next.date === "number" &&
-        next.date >= typed.msg.date
+        msg.forward_origin != null &&
+        hasForwardContent(msg) &&
+        canJoinForward(entries, msg, next.updateId)
       );
     },
     canAppend: (entry, pending) => {
-      const previous = pending.at(-1);
-      const followsForward = previous?.debounceLane === "forward";
-      const withinLimits = () => fitsBatch(pending, entry.msg);
       if (entry.debounceLane === "forward") {
-        if (followsForward) {
-          return (
-            !pending.some((item) => item.debounceLane === "default") ||
-            (followsTypedText(pending, entry) && withinLimits())
-          );
-        }
-        return (
-          !pending.some(isNearLimit) &&
-          previous !== undefined &&
-          sentWithinTextWindow(previous.msg, entry.msg.date) &&
-          followsTypedText(pending, entry) &&
-          withinLimits()
-        );
+        return canJoinForward(pending, entry.msg, updateIdOf(entry));
       }
-      return !followsForward && withinLimits();
+      return pending.at(-1)?.debounceLane !== "forward" && fitsBatch(pending, entry.msg);
     },
     onFlush: (bufferedEntries, createFlush) => {
       const flush = createFlush({
@@ -473,12 +482,20 @@ export function createTelegramInboundBuffers({
       return undefined;
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
-    const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
-    const joined = joinedBatches.get(key);
-    if (joined && !joined.superseded) {
-      void inboundDebouncer.flushKey(key);
+    const ownKey = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
+    const prefix = ownKey.slice(0, ownKey.length - senderId.length);
+    const ahead = [...joinedBatches].filter(
+      ([key]) => key.startsWith(prefix) && !key.slice(prefix.length).includes(":"),
+    );
+    if (ahead.length === 0) {
+      return undefined;
     }
-    return joined?.done;
+    for (const [key, batch] of ahead) {
+      if (key === ownKey && !batch.superseded) {
+        void inboundDebouncer.flushKey(key);
+      }
+    }
+    return Promise.all(ahead.map(([, batch]) => batch.done)).then(() => undefined);
   };
 
   return {

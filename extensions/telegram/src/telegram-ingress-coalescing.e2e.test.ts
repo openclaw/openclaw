@@ -1061,6 +1061,95 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("does not hold typed text for a queued forward with nothing to add", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    try {
+      monitor.start();
+      await monitor.admit(textUpdate({ updateId: 1_401, messageId: 1, text: "Typed comment" }));
+      await monitor.admit(
+        forwardedTextUpdate({ updateId: 1_402, messageId: 2, text: "Forwarded note" }),
+      );
+      await monitor.waitForIdle();
+      await monitor.pause();
+      const location = forwardedTextUpdate({ updateId: 1_403, messageId: 3, text: "" });
+      delete (location.message as { text?: string }).text;
+      Object.assign(location.message, { location: { latitude: 1, longitude: 1 } });
+      await writeTelegramSpooledUpdate({ stateDir, update: location });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      expect(turn.Body).toContain("Typed comment");
+      expect(turn.Body).toContain("Forwarded note");
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
+  it("keeps a forward sent much later out of a turn that is still collecting", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    const later = forwardedTextUpdate({ updateId: 1_413, messageId: 3, text: "Unrelated later" });
+    later.message.date += 600;
+    monitor.start();
+    await monitor.admit(textUpdate({ updateId: 1_411, messageId: 1, text: "Typed question" }));
+    await monitor.admit(
+      forwardedTextUpdate({ updateId: 1_412, messageId: 2, text: "Forwarded note" }),
+    );
+    await monitor.admit(later);
+    await vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    await monitor.waitForDeferredClaims();
+    const bodies = downstreamTurns.mock.calls.map(([turn]) => turn.Body);
+    expect(bodies[0]).toContain("Forwarded note");
+    expect(bodies[0]).not.toContain("Unrelated later");
+    expect(bodies[1]).toContain("Unrelated later");
+  });
+
+  it("keeps another sender's album behind typed text that waits with a forward", async () => {
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: {
+          telegram: {
+            groupPolicy: "open",
+            groups: { "*": { requireMention: false } },
+          },
+        },
+      },
+    });
+    const chat = { id: -100_1, type: "supergroup" as const, title: "Fixture" };
+    const inGroup = <T extends { message: object }>(update: T, senderId: number) => {
+      const from = { id: senderId, is_bot: false, first_name: `Sender ${senderId}` };
+      Object.assign(update.message, { chat, from });
+      return update;
+    };
+    const album = photoUpdate({ updateId: 1_423, messageId: 3, caption: "Later album" });
+    album.message.media_group_id = "later-album";
+    monitor.start();
+    await monitor.admit(
+      inGroup(textUpdate({ updateId: 1_421, messageId: 1, text: "Typed question" }), 42),
+    );
+    await monitor.admit(
+      inGroup(forwardedTextUpdate({ updateId: 1_422, messageId: 2, text: "Forwarded note" }), 42),
+    );
+    await monitor.admit(inGroup(album, 43));
+    await vi.waitFor(() => expect(downstreamTurns).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+    await monitor.waitForDeferredClaims();
+    const bodies = downstreamTurns.mock.calls.map(([turn]) => turn.Body);
+    expect(bodies[0]).toContain("Forwarded note");
+    expect(bodies[1]).toContain("Later album");
+  });
+
   it.each([
     {
       buffer: "album",
