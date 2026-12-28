@@ -281,17 +281,57 @@ describe("Control UI boot record", () => {
     await settleWrite();
     expect(readBootRecord(scope, () => "")).toBeNull();
     expect(readBootRecord(scope, credential)).toEqual({ ...device, proxy: true });
-    localStorage.setItem(key, JSON.stringify(device));
-    const ui = { openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}' };
-    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue(ui);
-    await write({ ...device, authMethod: "token" });
+    const protectedCopy = localStorage.getItem(key);
     vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
-    const paired = readBootRecord(scope, (method) => (method === "token" ? "" : credential()));
-    expect(paired).toEqual({ ...device, proxy: true });
     await write(device);
-    expect(localStorage.getItem(key)).toBe(JSON.stringify(device));
-    await write({ ...device, sectionOrder: [...device.sectionOrder, "category:More"] });
-    expect([localStorage.getItem(key), localStorage.key(0)]).toEqual([null, `${key}#token`]);
+    expect(localStorage.getItem(key)).toBe(protectedCopy);
+  });
+  it.each(["read", "rename", "growth", "read at limit", "rename at limit"])(
+    "cannot reopen an unprotected device copy after a failed confirmation update: %s",
+    async (action) => {
+      const { scope, key } = createConnection();
+      const device = record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
+      const token = { ...device, authMethod: "token" };
+      await write(token);
+      const atLimit = action.endsWith("at limit");
+      if (atLimit) {
+        device.sectionOrder = [""];
+        const bytes = new TextEncoder().encode(JSON.stringify(device)).length;
+        device.sectionOrder[0] = "x".repeat(65536 - bytes);
+      }
+      localStorage.setItem(key, JSON.stringify(device));
+      const page = vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+        openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
+      });
+      const failure = atLimit
+        ? null
+        : vi
+            .spyOn(localStorage, "setItem")
+            .mockThrow(new DOMException("quota", "QuotaExceededError"));
+      const paired = (method: string) => (method === "device-token" ? credential() : "");
+      if (action.startsWith("read")) {
+        expect(readBootRecord(scope, paired)).toEqual({ ...device, proxy: true });
+      } else {
+        const name = action === "growth" ? "More work" : "Home";
+        await write({ ...device, groups: [{ name, position: 0 }] });
+      }
+      page.mockRestore();
+      failure?.mockRestore();
+      expect(localStorage.getItem(key)).toBeNull();
+      expect(readBootRecord(scope, paired)).toBeNull();
+      expect(readBootRecord(scope, credential)).toEqual(token);
+    },
+  );
+  it("keeps a different owner's device record after a failed confirmation write", async () => {
+    const { scope, key } = createConnection();
+    const peer = record({ scope, authMethod: "device-token", recoveryScope: "account-b" });
+    localStorage.setItem(key, JSON.stringify(peer));
+    vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
+      openclawBootstrapConfig: '{"preferences":{"profileId":"profile-a"},"basePath":""}',
+    });
+    vi.spyOn(localStorage, "setItem").mockThrow(new DOMException("quota", "QuotaExceededError"));
+    await write({ ...peer, recoveryScope: "account-a" });
+    expect(localStorage.getItem(key)).toBe(JSON.stringify(peer));
   });
   it.each(["trusted-proxy", "tailscale", "password"])(
     "retains %s storage identity without a credential",

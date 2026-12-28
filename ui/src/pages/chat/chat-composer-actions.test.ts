@@ -180,7 +180,9 @@ describe("renderChatComposer controls", () => {
       getPendingAttachmentReads: () => photo.reads.pendingReads,
     });
     const tile = () => container.querySelector('[data-state="reading"]');
-    await waitForSolid(() => expect(tile()).not.toBeNull());
+    await vi.dynamicImportSettled();
+    flush();
+    expect(tile()).not.toBeNull();
     expect(photo.attachments()).toHaveLength(0);
     const send = primaryButton(container);
     send.click();

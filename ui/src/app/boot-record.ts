@@ -162,30 +162,38 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
 function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string): void | false {
   const device = rec.authMethod === "device-token";
   const old = device && json ? parseBootRecord(kv.getItem(key), rec.scope) : null;
-  const id = old?.recoveryScope ? "recoveryScope" : "credential";
+  const matches = (saved: BootRecord | null) =>
+    saved?.recoveryScope
+      ? saved.recoveryScope === rec.recoveryScope
+      : saved?.authMethod === rec.authMethod && saved.credential === rec.credential;
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
   const page: ControlUiBootstrapConfig | undefined = device && raw ? JSON.parse(raw) : undefined;
   const origin = globalThis.location?.origin.replace(/^http/u, "ws");
   const external = page?.preferences?.profileId && rec.scope === origin + page.basePath;
-  if (external || (needsConfirmation(old) && old?.[id] && old[id] === rec[id])) {
-    rec.proxy = true;
-    try {
-      const str = JSON.stringify(rec);
-      return new TextEncoder().encode(str).length <= BOOT_RECORD_MAX_BYTES && kv.setItem(key, str);
-    } catch {
-      const stale = json && !needsConfirmation(old) && json.length > (kv.getItem(key)?.length ?? 0);
-      if (stale && old && sameBootRecordOwner(bootRecordOwner(old), bootRecordOwner(rec))) {
-        kv.removeItem(key);
-      }
-      return false;
-    }
+  if (!external && !(needsConfirmation(old) && matches(old))) {
+    return json ? kv.setItem(key, json) : undefined;
   }
-  return json ? kv.setItem(key, json) : undefined;
+  rec.proxy = true;
+  try {
+    const marked = JSON.stringify(rec);
+    if (new TextEncoder().encode(marked).length <= BOOT_RECORD_MAX_BYTES) {
+      return kv.setItem(key, marked);
+    }
+  } catch {}
+  try {
+    const saved = parseBootRecord(kv.getItem(key), rec.scope);
+    if (saved?.authMethod === "device-token" && !needsConfirmation(saved) && matches(saved)) {
+      kv.removeItem(key);
+    }
+  } catch {}
+  return false;
 }
+
 export function readBootRecord(
   scope: string,
   credentialForMethod: (method: string) => string | null | undefined,
   owner?: BootRecordOwner,
+  pendingRead?: { record?: BootRecord },
 ): BootRecord | null {
   const storage = getSafeLocalStorage();
   let key = bootRecordKey(scope, true);
@@ -195,7 +203,10 @@ export function readBootRecord(
     }
     const json = storage?.getItem(key);
     if (json == null) {
-      return null;
+      const local = pendingRead?.record;
+      return owner && local?.scope === scope && sameBootRecordOwner(owner, bootRecordOwner(local))
+        ? local
+        : null;
     }
     const record = parseBootRecord(json, scope);
     if (record && Date.now() - record.savedAt <= BOOT_RECORD_MAX_AGE) {
@@ -211,7 +222,9 @@ export function readBootRecord(
           ? credential === ""
           : record.credential === credentialFingerprint(credential);
         if (matchesCredentialSelection && !record.proxy && storage) {
-          saveBootRecord(storage, key, record);
+          if (saveBootRecord(storage, key, record) === false && pendingRead) {
+            pendingRead.record = record;
+          }
         }
         return matchesCredentialSelection ? record : null;
       } catch {
