@@ -129,29 +129,34 @@ function mergeInterimAnswers(
       );
     const ir = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
     const rendered = ir?.text;
-    const linkSpans = ir?.links.length ? new Map(findMarkdownLinkSourceSpans(text)) : undefined;
+    const linkSpans = ir?.links.length ? findMarkdownLinkSourceSpans(text) : undefined;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
-      const rawGap = text.slice(offset, end);
       if (rendered === undefined || visibleOffset < 0) {
-        addGap(rawGap);
+        addGap(text.slice(offset, end));
         return;
       }
       const start = fragment ? rendered.indexOf(fragment, visibleOffset) : rendered.length;
       if (start < 0) {
         visibleOffset = -1;
-        addGap(rawGap);
+        addGap(text.slice(offset, end));
         return;
       }
       const visibleGap = rendered.slice(visibleOffset, start);
       visibleOffset = start + (fragment?.length ?? 0);
+      const link =
+        fragment && ir?.links.some((span) => span.start === start && span.end === visibleOffset)
+          ? linkSpans?.find(([from]) => from >= offset && text.startsWith(`[${fragment}](`, from))
+          : undefined;
       if (visibleGap.trim()) {
+        const rawGap = text.slice(offset, link?.[0] ?? end);
         addGap(
           markdownToIR(rawGap.trim(), { tableMode: "block" }).text.trim() === visibleGap.trim()
             ? rawGap
             : visibleGap,
         );
       }
+      return link;
     };
     offset = 0;
     for (const match of matches) {
@@ -171,13 +176,9 @@ function mergeInterimAnswers(
         continue;
       }
       const fragment = match.reply.text.trim();
-      addUncovered(match.start, fragment);
-      const link = ir?.links.find(
-        ({ start, end }) => end === visibleOffset && start === end - fragment.length,
-      );
-      const linkStart = match.start - 1;
-      const linkEnd = link && linkSpans?.get(linkStart);
-      if (linkEnd && text[linkStart] === "[" && text.startsWith("](", match.end)) {
+      const link = addUncovered(match.start, fragment);
+      if (link) {
+        const [linkStart, linkEnd] = link;
         rows.push({ ...match.reply, text: text.slice(linkStart, linkEnd) });
         offset = linkEnd;
       } else {
@@ -230,7 +231,6 @@ export function resolveCliAssistantRows(params: {
         echoes.has(reply.externalId) &&
         mirrored.has(prepareAgentRunTerminalReply({ rawText: reply.text }).text.trim())
       ) {
-        // Keep the identity so Gateway history cannot reimport the echo from Claude's JSONL.
         return [{ ...reply, text: SILENT_REPLY_TOKEN }];
       }
       return mirrored.has(reply.text.trim()) ? [] : [reply];

@@ -520,6 +520,56 @@ describe("CLI message send evidence", () => {
     expect(preparedReply.sourceReplyMirror.delivered).toBe(true);
   });
 
+  it("keeps the original answer and silences the native row for a closing task echo", () => {
+    const { context, tracking, send } = startSteeredTurn();
+    tracking.onInputSubmitted(true, createSteerRecorder());
+    send("Done.", true);
+    const replies: CliNativeReply[] = [];
+    const parser = createClaudeParser({
+      onNativeReply: (reply) => replies.push(reply),
+      isDeliveredTaskEcho: tracking.isDeliveredTaskEcho,
+    });
+    const result = { type: "result", subtype: "success", session_id: "native" };
+    const assistant = (uuid: string, text: string) => ({
+      type: "assistant",
+      uuid,
+      session_id: "native",
+      message: { id: uuid, role: "assistant", content: [{ type: "text", text }] },
+    });
+    const echo = "NO_REPLY\nDone.";
+    parser.push(
+      joinJsonlFrames(
+        { type: "system", subtype: "init", session_id: "native" },
+        assistant("original", "Original answer."),
+        { ...result, result: "Original answer.", openclaw_interim_result: true },
+        assistant("closing", echo),
+        {
+          ...result,
+          result: echo,
+          origin: { kind: "task-notification" },
+          openclaw_current_input_task: true,
+        },
+        "",
+      ),
+    );
+    parser.finish();
+    const output = tracking.withExecutionEvidence(parser.getOutput()!);
+    const prepared = prepareCliRunTerminalReply(context, output);
+    expect(prepared.text).toBe("Original answer.");
+    const rows = resolveCliAssistantRows({
+      output,
+      nativeReplies: replies,
+      cliSessionId: "native",
+      nativeFallbackParts: prepared.nativeFallbackParts,
+      finalMessageText: prepared.nativeFinalText,
+      sourceReplyWasDelivered: prepared.sourceReplyMirror.delivered,
+    });
+    expect(rows.nativeReplies).toMatchObject([
+      { externalId: "original", text: "Original answer." },
+      { externalId: "closing", text: "NO_REPLY" },
+    ]);
+  });
+
   it.each(["NO_REPLY", "Steered answer"])(
     "keeps completed answers when the closing result is %s",
     (closing) => {

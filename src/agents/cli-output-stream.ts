@@ -491,17 +491,19 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
           : candidate;
       const taskNotification =
         isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
+      const finalMessageText = result.text || finalStreamedMessageText();
       const taskEcho =
-        interim &&
         taskNotification &&
-        params.isDeliveredTaskEcho?.(prepareAgentRunTerminalReply({ rawText: nextText }).text);
+        params.isDeliveredTaskEcho?.(
+          prepareAgentRunTerminalReply({ rawText: interim ? nextText : finalMessageText }).text,
+        );
       const taskEchoNativeIds =
         taskEcho && resultNativeIds.size
           ? [...(output?.taskEchoNativeIds ?? []), ...resultNativeIds]
           : output?.taskEchoNativeIds;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
-        taskEcho ? "" : nextText,
+        interim && taskEcho ? "" : nextText,
         !streamedText && candidate === lastAnswerText
           ? output?.streamedTextParts?.at(-1)
           : candidate,
@@ -528,7 +530,6 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
         }
       }
       preToolText = undefined;
-      const finalMessageText = result.text || finalStreamedMessageText();
       const coveredNativeReplies =
         params.onNativeReply && !interim && !stoppedTurn
           ? nativeReplies.coveredByResult(finalMessageText.trimEnd(), resumeCheckpointId)
