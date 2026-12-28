@@ -1,9 +1,11 @@
 import { isDeepStrictEqual } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { createTestOperatorAuthority } from "../../agents/admitted-run-context.test-support.js";
 import {
   bindCronManagementGrant,
   runWithCronCreatorAuthorityCapability,
 } from "../../agents/cron-creator-authority-context.js";
+import { clearAgentHarnesses, registerAgentHarness } from "../../agents/harness/registry.js";
 import { createCronTool } from "../../agents/tools/cron-tool.js";
 import { withCronManagementCaller } from "../../agents/tools/cron-tool.management.test-support.js";
 import {
@@ -471,6 +473,75 @@ describe("cron ownership access matrix", () => {
       expect(stored.createdActor).toEqual(seeded.createdActor);
       expect(stored.sessionTarget).toBe(seeded.sessionTarget);
       expect(stored.scheduledToolPolicy).toEqual(seeded.scheduledToolPolicy);
+    });
+  });
+
+  it("lets only the owner or an administrator start a run approved for the owner's personal account", async () => {
+    await withOpenClawTestState({ scenario: "minimal", prepareProfileCatalog: true }, async () => {
+      registerAgentHarness({
+        id: "codex",
+        label: "Codex",
+        supports: () => ({ supported: false }),
+        runAttempt: async () => {
+          throw new Error("not used");
+        },
+        resolveScheduledAuthProfileId: async (authority) =>
+          typeof authority.payload.account === "string" ? authority.payload.account : undefined,
+      });
+      onTestFinished(clearAgentHarnesses);
+      const owner = ensureProfileForEmail("owner@example.test").id;
+      const chat = "agent:main:dashboard:owner-chat";
+      const jobFor = (account: string): CronStoredJob => ({
+        ...createCronJob({ ownerProfileId: owner, scheduledToolPolicy: policy(chat) }),
+        owner: { agentId: "main", sessionKey: chat, accountId: "default" },
+        runtimeAuthority: {
+          version: 1,
+          runtimeId: "codex",
+          namespace: "codex.apps",
+          payload: { account },
+        },
+      });
+      const agentFor = (profileId: string | undefined, scopes = ["operator.write"]) => {
+        const client = createCronCallerClient("main", "default", chat);
+        return profileId
+          ? {
+              ...client,
+              internal: {
+                ...client.internal,
+                operatorRunAuthority: createTestOperatorAuthority({
+                  profileId,
+                  canonicalIdentity: { profileId },
+                  scopes,
+                }),
+              },
+            }
+          : client;
+      };
+      const run = async (job: CronStoredJob, client: GatewayClient) =>
+        (
+          await invokeCron(
+            "cron.run",
+            { id: job.id },
+            { context: createCronTestContext(job, getRuntimeConfig), client },
+          )
+        ).respond.mock.calls[0];
+      const personal = jobFor(`personal:${owner}:00000000-0000-4000-8000-000000000001`);
+      for (const client of [agentFor(undefined), agentFor("teammate")]) {
+        expect(await run(personal, client)).toMatchObject([
+          false,
+          undefined,
+          { code: "FORBIDDEN", message: expect.stringContaining("owner's personal account") },
+        ]);
+      }
+      for (const client of [
+        agentFor(owner),
+        agentFor("administrator", ["operator.admin"]),
+        createOperatorClient({ profileId: owner, scopes: ["operator.write"] }),
+        createOperatorClient({ profileId: "administrator", scopes: ["operator.admin"] }),
+      ]) {
+        expect((await run(personal, client))?.[0]).toBe(true);
+      }
+      expect((await run(jobFor("openai:shared"), agentFor("teammate")))?.[0]).toBe(true);
     });
   });
 
