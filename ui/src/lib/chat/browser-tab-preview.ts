@@ -39,7 +39,10 @@ export function hasBrowserToolHistory(
         continue;
       }
       for (const card of extractToolCardsCached(message)) {
-        if (unwrapToolCallForDisplay(card).name === "browser") {
+        if (
+          (card.args !== undefined || card.browserTab) &&
+          unwrapToolCallForDisplay(card).name === "browser"
+        ) {
           result = true;
           break outer;
         }
