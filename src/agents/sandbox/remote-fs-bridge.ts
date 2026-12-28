@@ -324,7 +324,6 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
         force: params.force,
       }),
       signal: params.signal,
-      allowFailure: params.force !== false,
     });
   }
 
