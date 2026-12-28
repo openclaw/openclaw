@@ -82,6 +82,7 @@ const transcriptRace = vi.hoisted(() => ({
   beforeBatch: vi.fn<(keys: readonly string[]) => Promise<void>>().mockResolvedValue(undefined),
   beforeAppend: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
   beforeGroup: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
+  afterGroup: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
 vi.mock("openclaw/plugin-sdk/session-transcript-runtime", async (importOriginal) => {
@@ -105,7 +106,9 @@ vi.mock("openclaw/plugin-sdk/codex-session-transcript-runtime", async (importOri
       await transcriptRace.beforeBatch(
         params.messages.map((message) => (isRecord(message) ? String(message.idempotencyKey) : "")),
       );
-      return await actual.appendCodexSessionTranscriptMirrorBatch(params);
+      const saved = await actual.appendCodexSessionTranscriptMirrorBatch(params);
+      await transcriptRace.afterGroup();
+      return saved;
     },
     withCodexSessionTranscriptMirrorWrite: async (
       params: Parameters<typeof actual.withCodexSessionTranscriptMirrorWrite>[0],
@@ -149,6 +152,7 @@ afterEach(() => {
   transcriptRace.beforeBatch.mockReset().mockResolvedValue(undefined);
   transcriptRace.beforeAppend.mockReset().mockResolvedValue(undefined);
   transcriptRace.beforeGroup.mockReset().mockResolvedValue(undefined);
+  transcriptRace.afterGroup.mockReset().mockResolvedValue(undefined);
 });
 
 it("publishes each committed assistant before a later mirror append can stall", async () => {
@@ -354,6 +358,26 @@ it("saves a checkpoint alone after its shared save ran out of memory", async () 
   await checkpoint.flush(true);
   expect(transcriptRace.beforeGroup).toHaveBeenCalledOnce();
   expect(await readMirrorMessages(target)).toHaveLength(1);
+});
+
+it("publishes the saved anchor after a shared save lost its receipt", async () => {
+  const target = await createTarget("checkpoint-lost-receipt");
+  const params = { ...(await createParams()), ...target, sessionTarget: target };
+  const checkpoint = new CodexTranscriptCheckpoint(params, "thread-1", "turn-1");
+  const enqueue = (id: string) =>
+    checkpoint.enqueue({
+      read: () => attachCodexAssistantItemIds(assistant(id, 1, `turn-1:${id}`), [id]),
+    });
+  transcriptRace.afterGroup.mockRejectedValueOnce(new Error("lost receipt"));
+  enqueue("first");
+  await checkpoint.flush();
+  expect(transcriptRace.publish).not.toHaveBeenCalled();
+  await checkpoint.flush();
+  expectPublished({ assistantItemIds: ["first"], anchor: { displaySeq: 1 } });
+  enqueue("second");
+  await checkpoint.flush(true);
+  expect(transcriptRace.beforeGroup).toHaveBeenCalledTimes(2);
+  expect(await readMirrorMessages(target)).toHaveLength(2);
 });
 
 it("uses the recovered batch limit for every remaining checkpoint item", async () => {

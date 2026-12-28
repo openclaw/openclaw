@@ -53,7 +53,7 @@ export function commitSessionTurnInGroup<Result>(
   };
   return runOpenClawAgentGroupedWrite(database, member, async (following) => {
     if (!member.settle && !member.alone) {
-      const members = takeIndependentTurns([member, ...following]);
+      const members = takeIndependentTurns(member, following);
       if (members.length > 1) {
         await commitGroup(database, members);
       }
@@ -62,11 +62,15 @@ export function commitSessionTurnInGroup<Result>(
   });
 }
 
-function takeIndependentTurns(queued: GroupMember[]): GroupMember[] {
+function takeIndependentTurns(
+  leader: GroupMember,
+  following: Iterable<GroupMember>,
+): GroupMember[] {
   const written = new Set<string>();
   const observed = new Set<string>();
-  let count = 0;
-  for (const { plan, alone } of queued.slice(0, MAX_GROUP_TURNS)) {
+  const members: GroupMember[] = [];
+  const join = (member: GroupMember): boolean => {
+    const { plan, alone } = member;
     const writes = [plan.sessionKey, plan.options.expectedSessionId];
     const reads = (plan.ownerSources ?? []).flatMap(({ sessionKey, transcript }) =>
       transcript ? [sessionKey, transcript.sessionId] : [sessionKey],
@@ -76,13 +80,20 @@ function takeIndependentTurns(queued: GroupMember[]): GroupMember[] {
       writes.some((id) => written.has(id) || observed.has(id)) ||
       reads.some((id) => written.has(id))
     ) {
-      break;
+      return false;
     }
     writes.forEach((id) => written.add(id));
     reads.forEach((id) => observed.add(id));
-    count++;
+    return members.push(member) < MAX_GROUP_TURNS;
+  };
+  if (join(leader)) {
+    for (const member of following) {
+      if (!join(member)) {
+        break;
+      }
+    }
   }
-  return queued.slice(0, count);
+  return members;
 }
 
 function isCurrent(member: GroupMember): boolean {

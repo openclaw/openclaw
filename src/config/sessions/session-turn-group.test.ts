@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { SQLITE_SESSION_WRITER_QUEUES } from "../../state/openclaw-agent-write-admission-state.js";
 import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { commitSessionTurnInGroup } from "./session-turn-group.js";
@@ -35,6 +36,13 @@ function failGroups(error: Error) {
 }
 
 const database = { agentId: "main", path: "/agent.sqlite" };
+
+const queued = (count: number) =>
+  vi.waitFor(() =>
+    expect([...SQLITE_SESSION_WRITER_QUEUES.values()].map(({ pending }) => pending.length)).toEqual(
+      [count],
+    ),
+  );
 
 const write = (name: string, wait?: Promise<void>) =>
   runOpenClawAgentWriteAdmission(database, async () => {
@@ -77,6 +85,7 @@ it("saves each chat alone, in its own place, after a confirmed group rollback", 
     write("other"),
     join("f"),
   ];
+  await queued(results.length - 1);
   gate.resolve();
   const order = ["lead", "a", "b", "a", "c", "d", "e", "other", "f"];
   expect(await Promise.all(results)).toEqual(order);
@@ -94,6 +103,7 @@ it("never repeats a group whose outcome is unknown", async () => {
   const gate = createDeferred();
   const lead = write("lead", gate.promise);
   const waiting = Promise.allSettled([join("a"), join("b")]);
+  await queued(2);
   gate.resolve();
   await lead;
   expect(await waiting).toEqual([

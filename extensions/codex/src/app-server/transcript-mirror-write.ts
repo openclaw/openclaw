@@ -103,6 +103,7 @@ export type CodexCheckpointMirrorState = {
   tainted: boolean;
   maxBatchMessages?: number;
   retryingSingleton?: boolean;
+  ungrouped?: number;
 };
 
 type MirrorParams = {
@@ -144,10 +145,14 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
   const state: CodexCheckpointMirrorState = params.checkpoint?.state ?? { tainted: false };
   const omittedMirrorIdentities = params.omittedMirrorIdentities ?? new Set<string>();
   let omitted = 0;
+  const advance = (count: number) => {
+    state.retryingSingleton = false;
+    state.ungrouped = Math.max(0, (state.ungrouped ?? 0) - count);
+    params.checkpoint?.advance(count);
+  };
   const advanceOmission = (message: MirroredAgentMessage) => {
     applyCodexTranscriptTaint(message, state);
-    state.retryingSingleton = false;
-    params.checkpoint?.advance(1);
+    advance(1);
   };
   const skip = (message: MirroredAgentMessage) => {
     const identity = readMirrorIdentity(message);
@@ -174,11 +179,17 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       // A write hook must run once per message, after the lookup for one that is already saved.
       const grouped =
         params.checkpoint &&
-        !state.retryingSingleton &&
+        !state.ungrouped &&
         bytes <= MAX_GROUPED_CHAT_BYTES &&
         (params.skipBeforeMessageWriteHooks ||
           !getGlobalHookRunner()?.hasHooks("before_message_write"));
-      if (!grouped || !(await checkpointBatch(params, batch, nextTaint))) {
+      const settled =
+        grouped &&
+        (await checkpointBatch(params, batch, nextTaint).catch((error: unknown) => {
+          state.ungrouped = batch.length;
+          throw error;
+        }));
+      if (!settled) {
         nextTaint = { tainted: state.tainted };
         committed = await mirrorBatch(params, batch, nextTaint);
       }
@@ -202,10 +213,8 @@ export async function mirror(params: MirrorParams): Promise<CodexAppServerTransc
       return;
     }
     state.tainted = nextTaint.tainted;
-    state.retryingSingleton = false;
-    if (params.checkpoint) {
-      params.checkpoint.advance(batch.length);
-    } else if (committed) {
+    advance(batch.length);
+    if (!params.checkpoint && committed) {
       for (const identity of committed.assistantMirrorIdentitiesOwned) {
         owned.add(identity);
       }

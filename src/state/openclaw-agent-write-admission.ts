@@ -240,10 +240,21 @@ export function runOpenClawAgentWriteAdmission<T>(
   );
 }
 
+function* readFollowingGroupMembers<Member>(canonicalPath: string): Generator<Member> {
+  for (const { timing } of admission.queues.get(canonicalPath)?.pending ?? []) {
+    const queued: ReservationTiming | undefined = timing;
+    if (!queued?.groupMember) {
+      return;
+    }
+    // SAFETY: Only grouped writes set a member, and one database groups one member type.
+    yield queued.groupMember as Member;
+  }
+}
+
 export function runOpenClawAgentGroupedWrite<Member, T>(
   options: OpenClawAgentDatabaseOptions,
   member: Member,
-  run: (following: Member[]) => Promise<T>,
+  run: (following: Iterable<Member>) => Promise<T>,
 ): Promise<T> {
   const pathname = resolveOpenClawAgentSqlitePath(options);
   return observeWriteAdmission(
@@ -254,18 +265,7 @@ export function runOpenClawAgentGroupedWrite<Member, T>(
       observed.groupMember = member;
       return runAgentDatabasePathWriteAdmission(
         pathname,
-        ({ canonicalPath }) => {
-          const following: Member[] = [];
-          for (const { timing } of admission.queues.get(canonicalPath)?.pending ?? []) {
-            const queued: ReservationTiming | undefined = timing;
-            if (!queued?.groupMember) {
-              break;
-            }
-            // SAFETY: Only this function sets a group member, and all callers share one member type.
-            following.push(queued.groupMember as Member);
-          }
-          return run(following);
-        },
+        ({ canonicalPath }) => run(readFollowingGroupMembers<Member>(canonicalPath)),
         false,
         observed,
       );
