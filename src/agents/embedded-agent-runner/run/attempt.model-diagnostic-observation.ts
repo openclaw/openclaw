@@ -58,6 +58,8 @@ type ModelCallObservationState = {
       snapshotsSeen?: number;
       contentIndex: number;
       implicit: boolean;
+      id?: string;
+      name?: string;
     }
   >;
   timeToFirstTokenMs?: number;
@@ -405,6 +407,14 @@ function observeModelResponse(
         const tools = (state.pendingTools ??= new Map());
         const previous = tools.get(decision);
         if (!previous || arrival < previous.elapsed) {
+          const implicit = typeof timing?.pendingOutput !== "object";
+          const partial = implicit || value.type === "toolcall_end" ? undefined : value.partial;
+          const block: unknown =
+            value.type === "toolcall_end"
+              ? value.toolCall
+              : isRecord(partial) && Array.isArray(partial.content)
+                ? partial.content[toolIndex]
+                : undefined;
           tools.set(decision, {
             elapsed: arrival,
             buffered:
@@ -413,7 +423,8 @@ function observeModelResponse(
               value.buffered === true,
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
-            implicit: typeof timing?.pendingOutput !== "object",
+            implicit,
+            ...(isNormalizedToolCall(block) ? { id: block.id, name: block.name } : {}),
           });
         }
       }
@@ -640,8 +651,14 @@ export function createModelObserver(params: {
       };
       let selectedToolAt: number | undefined;
       for (const [acceptance, candidate] of state.pendingTools ?? []) {
-        const admitted =
-          candidate.implicit && request.admittedToolAt?.(candidate.contentIndex) !== undefined;
+        const admitted = request.admittedToolAt?.(candidate.contentIndex);
+        if (
+          admitted &&
+          !candidate.implicit &&
+          (candidate.id !== admitted.id || candidate.name !== admitted.name)
+        ) {
+          continue;
+        }
         if (!admitted && !eligible(candidate.contentIndex)) {
           continue;
         }
@@ -690,10 +707,13 @@ export function createModelObserver(params: {
         }
       }
       const first = buffered || interruptedOutput !== undefined ? undefined : timeToFirstTokenMs;
-      const deliveryBound =
-        interruptedOutput ??
+      const observedBound =
         timeToFirstTokenUpperBoundMs ??
-        (buffered ? timeToFirstTokenMs : undefined);
+        (buffered || interruptedOutput !== undefined ? timeToFirstTokenMs : undefined);
+      const deliveryBound =
+        interruptedOutput === undefined
+          ? observedBound
+          : Math.min(interruptedOutput, observedBound ?? interruptedOutput);
       const observedAt = buffered?.observedAtMs;
       let upperBound = deliveryBound;
       if (observedAt !== undefined && observedAt >= startedAt && observedAt <= Date.now()) {

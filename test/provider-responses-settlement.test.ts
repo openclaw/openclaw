@@ -2261,6 +2261,10 @@ it.each([
   "retained",
   "interrupted",
   "admitted stop",
+  "explicit admitted",
+  "explicit rejected",
+  "explicit mismatch",
+  "mixed interrupted",
   "admitted error",
   "rejected error",
   "mismatched error",
@@ -2277,29 +2281,59 @@ it.each([
   };
   const partial = makeAssistantMessageFixture({ stopReason: "toolUse", content: [tool] });
   const error = mode.endsWith("error");
+  const explicit = mode.startsWith("explicit ");
+  const mixed = mode === "mixed interrupted";
+  const interrupted = mode === "interrupted" || mixed;
   const result =
     mode === "retained"
       ? partial
-      : makeAssistantMessageFixture({ stopReason: error ? "error" : "stop", content: [] });
+      : makeAssistantMessageFixture({
+          stopReason: error ? "error" : explicit ? "length" : "stop",
+          content: [],
+        });
   const readResult = vi.fn(async () => result);
   const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
     (_model, _ctx, options) => {
       const observation = providerRequestObservation.get(options);
-      if (observation && (mode.startsWith("admitted") || error)) {
+      if (observation && (mode.startsWith("admitted") || error || explicit)) {
         observation.allowsToolTiming = () => true;
         observation.admittedToolAt = () =>
-          mode === "mismatched error" ? { ...tool, arguments: { q: "other" } } : tool;
+          mode === "explicit mismatch"
+            ? { ...tool, id: "other" }
+            : mode === "mismatched error"
+              ? { ...tool, arguments: { q: "other" } }
+              : tool;
       }
       const source = createAssistantMessageEventStream();
       clock.mockReturnValue(start + 40);
-      source.push(
-        { type: "toolcall_delta", contentIndex: 0, partial, delta: JSON.stringify(tool.arguments) },
-        mode === "rejected error" ? { toolAcceptance: { confirmed: false } } : undefined,
-      );
+      if (mixed) {
+        source.push(
+          { type: "toolcall_start", contentIndex: 0, partial, buffered: true },
+          { toolAcceptance: { confirmed: true } },
+        );
+      } else {
+        source.push(
+          {
+            type: "toolcall_delta",
+            contentIndex: 0,
+            partial,
+            delta: JSON.stringify(tool.arguments),
+          },
+          explicit
+            ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
+            : mode === "rejected error"
+              ? { toolAcceptance: { confirmed: false } }
+              : undefined,
+        );
+      }
       clock.mockReturnValue(start + 60);
       source.push(
         { type: "toolcall_end", contentIndex: 0, partial, toolCall: tool },
-        mode === "rejected error" ? { toolAcceptance: { confirmed: false } } : undefined,
+        explicit
+          ? { toolAcceptance: { confirmed: mode !== "explicit rejected" } }
+          : mode === "rejected error"
+            ? { toolAcceptance: { confirmed: false } }
+            : undefined,
       );
       if (mode === "text bound") {
         clock.mockReturnValue(start + 70);
@@ -2329,24 +2363,19 @@ it.each([
     if (event.type === "toolcall_end") {
       ends.push(event.toolCall);
     }
-    if (event.type === "done" && mode === "interrupted") {
+    if (event.type === "done" && interrupted) {
       break;
     }
   }
   expect(ends).toEqual([tool]);
-  if (mode === "interrupted") {
+  if (interrupted) {
     expect(readResult).not.toHaveBeenCalled();
   }
   expect(await stream.result()).toBe(result);
-  const accepted = mode === "retained" || mode === "admitted stop";
+  const accepted = mode === "retained" || mode === "admitted stop" || mode === "explicit admitted";
   expect(await exportedTiming()).toEqual({
     first: accepted ? 40 : undefined,
-    bound:
-      mode === "text bound"
-        ? 70
-        : mode === "interrupted" || mode === "admitted error"
-          ? 40
-          : undefined,
+    bound: mode === "text bound" ? 70 : interrupted || mode === "admitted error" ? 40 : undefined,
     generation: accepted ? 60 : undefined,
   });
 });
