@@ -124,11 +124,12 @@ export function createOpenClawIdRemovalEffects(params: {
           params
             .context()
             .logGateway.warn(
-              `openclaw-id: ${change}, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
+              `openclaw-id: ${change}, but ${units.length} background command(s) have no provable saved origin and may keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
             );
         }
+        return units.length === 0;
       },
-      () => {},
+      () => false,
     );
   return {
     async stopPredecessorWork(openclawIdLineage) {
@@ -139,7 +140,7 @@ export function createOpenClawIdRemovalEffects(params: {
       if (!("v" in openclawIdLineage)) {
         return running;
       }
-      const [result, restored] = await Promise.all([
+      const [result, restored, attributable] = await Promise.all([
         running,
         stopRestoredServicesOfGeneration(openclawIdLineage).then(
           () => true,
@@ -152,7 +153,7 @@ export function createOpenClawIdRemovalEffects(params: {
         ),
         warnAboutServicesWithoutRequester("remote access ended"),
       ]);
-      return restored ? result : { ...result, status: "unconfirmed" };
+      return restored && attributable ? result : { ...result, status: "unconfirmed" };
     },
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });

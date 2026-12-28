@@ -263,41 +263,83 @@ it("stops a retired claw's running work without a connection, and leaves other w
   expect(local.signal.aborted).toBe(false);
 });
 
-it("stops a retired claw's commands that a restarted Gateway restored", async () => {
-  const restored = (id: string, authority?: object) => {
-    const session = createProcessSessionFixture({ id, backgrounded: true });
-    const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
-    // SAFETY: stopping reads only the requester and these durable functions.
-    Object.assign(session, {
-      durable: { cancel, observe: async () => {} },
-      operatorSource: {
-        kind: "gateway",
-        snapshot: {
-          profileId: "person",
-          ...(authority ? { openclawIdPrincipal: { authority } } : {}),
+it.each(["known", "legacy", "unavailable"] as const)(
+  "stops attributable restored work without claiming unknown work stopped (%s)",
+  async (source) => {
+    const restored = (id: string, authority?: object) => {
+      const session = createProcessSessionFixture({ id, backgrounded: true });
+      const cancel = vi.fn(async () => markExited(session, null, "SIGTERM", "killed"));
+      // SAFETY: stopping reads only the requester and these durable functions.
+      Object.assign(session, {
+        durable: { cancel, observe: async () => {} },
+        operatorSource: {
+          kind: "gateway",
+          snapshot: {
+            profileId: "person",
+            ...(authority ? { openclawIdPrincipal: { authority } } : {}),
+          },
         },
-      },
+      });
+      addSession(session);
+      return cancel;
+    };
+    const retired = restored("retired", {
+      v: 2,
+      clawId: "claw",
+      generation: "g1",
+      grantId: "grant",
     });
-    addSession(session);
-    return cancel;
-  };
-  const retired = restored("retired", { v: 2, clawId: "claw", generation: "g1", grantId: "grant" });
-  const current = restored("current", { v: 2, clawId: "claw", generation: "g2", grantId: "grant" });
-  const local = restored("local");
-  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
-  const context = {
-    resolveGatewayContext: () => undefined,
-    logGateway: { warn: vi.fn(), info: vi.fn() },
-  } as unknown as GatewayRequestContext;
-  const effects = createOpenClawIdRemovalEffects({
-    clients: () => [],
-    context: () => context,
-    log: { warn: vi.fn() },
-  });
-  const stopping = effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
-  finishRestoringServices();
-  expect((await stopping).status).toBe("stopped");
-  expect(retired).toHaveBeenCalledOnce();
-  expect(current).not.toHaveBeenCalled();
-  expect(local).not.toHaveBeenCalled();
-});
+    const current = restored("current", {
+      v: 2,
+      clawId: "claw",
+      generation: "g2",
+      grantId: "grant",
+    });
+    const local = restored("local");
+    const unknownCancel = vi.fn();
+    if (source !== "known") {
+      const unknown = createProcessSessionFixture({
+        id: "unattributable",
+        backgrounded: true,
+        command: "private-command-marker",
+      });
+      Object.assign(unknown, {
+        unitWithoutRequester: "unattributable-unit",
+        durable: { cancel: unknownCancel, observe: async () => {} },
+        ...(source === "unavailable"
+          ? { operatorSource: { kind: "unavailable", reason: "no-source" } }
+          : {}),
+      });
+      addSession(unknown);
+    }
+    // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+    const logGateway = { warn: vi.fn(), info: vi.fn() };
+    const context = {
+      resolveGatewayContext: () => undefined,
+      logGateway,
+    } as unknown as GatewayRequestContext;
+    const effects = createOpenClawIdRemovalEffects({
+      clients: () => [],
+      context: () => context,
+      log: { warn: vi.fn() },
+    });
+    const stopping = effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
+    finishRestoringServices();
+    expect((await stopping).status).toBe(source === "known" ? "stopped" : "unconfirmed");
+    expect(retired).toHaveBeenCalledOnce();
+    expect(current).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    expect(unknownCancel).not.toHaveBeenCalled();
+    if (source !== "known") {
+      expect(logGateway.warn).toHaveBeenCalledWith(expect.stringContaining("unattributable-unit"));
+    }
+    expect(JSON.stringify(logGateway.warn.mock.calls)).not.toContain("private-command-marker");
+    expect(
+      (await effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" })).status,
+    ).toBe(source === "known" ? "stopped" : "unconfirmed");
+    expect(retired).toHaveBeenCalledOnce();
+    expect(current).not.toHaveBeenCalled();
+    expect(local).not.toHaveBeenCalled();
+    expect(unknownCancel).not.toHaveBeenCalled();
+  },
+);

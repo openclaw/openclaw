@@ -464,7 +464,7 @@ async function restoreDurableProcesses(
         restoredResult.resolve();
       });
     }
-    if (!record.operatorSource) {
+    if (!record.operatorSource || record.operatorSource.kind === "unavailable") {
       session.unitWithoutRequester = record.unitName;
     }
   }

@@ -334,6 +334,7 @@ export function createOpenClawIdService(params: {
               onReduced,
               scheduler,
               initialRead,
+              stopGenerationWork,
             );
             let started = false;
             try {
@@ -593,7 +594,12 @@ export function createOpenClawIdService(params: {
   };
 
   const stopGenerationWork = async (lineage: ScheduleLineage) => {
-    const stopping = getEffects()?.then((effects) => effects.stopPredecessorWork?.(lineage));
+    const stopping = Promise.resolve(getEffects()).then((effects) => {
+      if (!effects?.stopPredecessorWork) {
+        throw new Error("Remote-work cleanup is unavailable");
+      }
+      return effects.stopPredecessorWork(lineage);
+    });
     const result = await racePromiseWithAbortSignal(
       Promise.resolve(stopping),
       authorityLifetime.signal,
@@ -624,9 +630,11 @@ export function createOpenClawIdService(params: {
         : undefined,
       params.resetScheduler?.()?.stopOpenClawIdRuns?.(lineage),
     ]);
-    if (results.some((result) => result.status === "rejected")) {
+    const confirmed = results.every((result) => result.status === "fulfilled");
+    if (!confirmed) {
       params.log.warn("openclaw-id: stopping work after unlink was not confirmed");
     }
+    return confirmed;
   };
 
   const recoverUpgrade = async (owner: OpenClawIdAuthority, initial: boolean) => {
@@ -789,6 +797,18 @@ export function createOpenClawIdService(params: {
         trust?.binding.clawId === registration.clawId ? stopRetiredWork(trust) : undefined;
       await stopRuntime();
       status = { state: "standby", reason: "checking" };
+      const confirmed = await stopping;
+      if (lifetime.aborted) {
+        return;
+      }
+      if (confirmed === false) {
+        status = {
+          state: "failed",
+          reason:
+            "Remote access has ended, but stopping its work was not confirmed. Check the Gateway log.",
+        };
+        return;
+      }
       try {
         await live.retire(registration.clawId);
       } catch {
@@ -798,7 +818,6 @@ export function createOpenClawIdService(params: {
         status = { state: "failed", reason };
         params.log.warn(`openclaw-id: ${reason}`);
       }
-      await stopping;
       return;
     }
     await owner.initializeMemberProfileRoles();
