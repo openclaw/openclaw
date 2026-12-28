@@ -982,7 +982,16 @@ it.each([...crossSlotOrders, ...toolSettlement])(
 );
 
 it.each(
-  ["return", "error", "live return", "live incomplete", "live rejected"].flatMap((ending) =>
+  [
+    "return",
+    "error",
+    "live return",
+    "live incomplete",
+    "live rejected",
+    "live suffix return",
+    "live suffix incomplete",
+    "buffered incomplete",
+  ].flatMap((ending) =>
     ["before preview", "preview only", "preview then live", "live then preview"].map((order) => ({
       ending,
       order,
@@ -1017,7 +1026,8 @@ it.each(
   const stream = await invoke(model, { messages: [] });
   const argumentDelta = ending.startsWith("live ");
   const readerReturn = ending.endsWith("return");
-  const rejected = argumentDelta && !readerReturn;
+  const rejected = ending.endsWith("incomplete") || ending.endsWith("rejected");
+  const suffix = ending.includes("suffix") ? '"draft"}' : undefined;
   const preview = argumentDelta ? '{"q":' : '{"q":"draft"}';
   const tool = {
     type: "function_call",
@@ -1027,7 +1037,7 @@ it.each(
     arguments: "",
   };
   const delivered: string[] = [];
-  const expected =
+  const inputs =
     order === "before preview"
       ? []
       : order === "preview only"
@@ -1035,11 +1045,12 @@ it.each(
         : order === "live then preview"
           ? ["ready", preview]
           : [preview, "ready"];
+  const expected = inputs.flatMap((part) => (part === preview && suffix ? [part, suffix] : [part]));
   const read = async () => {
     for await (const event of stream) {
       if (event.type === "toolcall_delta" || event.type === "text_delta") {
         if (event.type === "toolcall_delta") {
-          expect(Boolean(event.buffered)).toBe(!argumentDelta);
+          expect(Boolean(event.buffered)).toBe(!argumentDelta || event.delta === suffix);
         }
         delivered.push(event.delta);
       }
@@ -1051,7 +1062,7 @@ it.each(
   async function* wire() {
     now = start + 20;
     yield { type: "response.output_item.added", output_index: 0, item: tool };
-    for (const [index, value] of expected.entries()) {
+    for (const [index, value] of inputs.entries()) {
       now = start + 40 + index * 20;
       if (value === preview) {
         yield {
@@ -1062,6 +1073,15 @@ it.each(
           item_id: "seed",
           ...(argumentDelta ? { delta: preview } : { arguments: preview }),
         };
+        if (suffix) {
+          now += 10;
+          yield {
+            type: "response.function_call_arguments.done",
+            output_index: 0,
+            item_id: "seed",
+            arguments: preview + suffix,
+          };
+        }
       } else {
         yield {
           type: "response.output_item.added",

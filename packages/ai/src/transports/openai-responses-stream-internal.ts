@@ -122,6 +122,7 @@ export async function processResponsesStream<TApi extends Api>(
     block: StreamingToolCallBlock;
     timingSource?: CompletedToolCall;
     argumentTiming?: { confirmed?: boolean };
+    bufferedTiming?: { confirmed?: boolean };
     readonly providerName: string;
     contentIndex: number;
     previewSchedule: ToolArgumentPreviewSchedule;
@@ -133,12 +134,18 @@ export async function processResponsesStream<TApi extends Api>(
   type ThinkingOutputSlot = Extract<ResponsesOutputSlot, { type: "thinking" }>;
   type TextOutputSlot = Extract<ResponsesOutputSlot, { type: "text" }>;
   const streamingToolCalls = createResponsesToolCallTracker<StreamingToolCallState>();
+  const settleArguments = (tool: StreamingToolCallState, confirmed: boolean) => {
+    if (tool.argumentTiming) {
+      tool.argumentTiming.confirmed = confirmed;
+    }
+    if (tool.bufferedTiming) {
+      tool.bufferedTiming.confirmed = false;
+    }
+  };
   const rejectActiveArguments = () => {
     if (options?.requestObservation && streamingToolCalls.hasActive()) {
       for (const tool of streamingToolCalls.values()) {
-        if (tool.argumentTiming) {
-          tool.argumentTiming.confirmed = false;
-        }
+        settleArguments(tool, false);
       }
     }
   };
@@ -284,9 +291,7 @@ export async function processResponsesStream<TApi extends Api>(
       return;
     }
     if (streamingToolCall) {
-      if (streamingToolCall.argumentTiming) {
-        streamingToolCall.argumentTiming.confirmed = true;
-      }
+      settleArguments(streamingToolCall, true);
       if (streamingToolCall.timingSource) {
         outputs.completeSnapshot(streamingToolCall.timingSource, identity, validated);
       }
@@ -610,23 +615,24 @@ export async function processResponsesStream<TApi extends Api>(
           }
         }
         if (delta !== undefined) {
-          if (
-            options?.requestObservation &&
-            event.type === "response.function_call_arguments.delta" &&
-            delta
-          ) {
-            toolCall.argumentTiming ??= {};
+          const buffered = event.type === "response.function_call_arguments.done";
+          if (options?.requestObservation && delta && !toolCall.argumentTiming) {
+            if (buffered) {
+              toolCall.bufferedTiming ??= {};
+            } else {
+              toolCall.argumentTiming = {};
+            }
           }
           stream.push(
             {
               type: "toolcall_delta",
               contentIndex: toolCall.contentIndex,
               delta,
-              ...(event.type === "response.function_call_arguments.done" ? { buffered: true } : {}),
+              ...(buffered ? { buffered: true } : {}),
               partial: output,
             },
             undefined,
-            toolCall.argumentTiming,
+            toolCall.argumentTiming ?? toolCall.bufferedTiming,
           );
         }
       } else if (event.type === "response.output_item.done") {

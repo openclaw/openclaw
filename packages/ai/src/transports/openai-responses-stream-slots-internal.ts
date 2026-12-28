@@ -567,12 +567,7 @@ export function createResponsesOutputTracker(
             event.type === "text_delta" &&
             event.buffered === true &&
             options?.projectSnapshotText !== undefined;
-          const pendingOutput =
-            projectedEnd || projectedReplay
-              ? "text"
-              : event.type === "toolcall_delta" && event.buffered && options?.requestObservation
-                ? "tool"
-                : argumentTiming;
+          const pendingOutput = projectedEnd || projectedReplay ? "text" : argumentTiming;
           observedLiveOutput ||=
             (event.type === "text_delta" && !event.buffered && event.delta.length > 0) ||
             (event.type === "thinking_delta" && event.delta.trim().length > 0) ||
