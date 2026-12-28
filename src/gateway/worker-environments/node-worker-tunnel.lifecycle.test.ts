@@ -398,13 +398,12 @@ describe("attached app process lifetime", () => {
   }) => {
     enableTransferCleanup();
     const root = tempDirs.make("retained-workspace-shutdown-");
-    let foreground: ReturnType<NodeWorkerWorkspaceRuntime["exec"]> | undefined;
-    let stopping: Promise<void> | undefined;
+    const pending: Promise<unknown>[] = [];
     // Stop the workspace, then close its receipt channel before joining both operations.
     // The stack still runs every step and preserves separate shutdown failures.
     await using cleanup = new AsyncDisposableStack();
     cleanup.defer(async () => {
-      await Promise.allSettled([foreground, stopping]);
+      await Promise.allSettled(pending);
     });
     const receipts = await openFixtureReceiptChannel();
     cleanup.defer(() => receipts.close());
@@ -431,6 +430,7 @@ describe("attached app process lifetime", () => {
     });
     const manager = createManager();
     const script = `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`;
+    let foreground: ReturnType<typeof workspace.exec>;
     {
       using spawned = vi.spyOn(getProcessSupervisor(), "spawn");
       foreground = workspace.exec({
@@ -438,6 +438,7 @@ describe("attached app process lifetime", () => {
         nativeProcessOwner: true,
         argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
       });
+      pending.push(foreground);
       await withinTest(
         awaitGateBeforeSettlement(
           receipts.waitFor(root, "ready"),
@@ -462,7 +463,8 @@ describe("attached app process lifetime", () => {
       foreground.then(() => "foreground"),
       drainReached.promise.then(() => "drain"),
     ]);
-    stopping = manager.stopAll();
+    const stopping = manager.stopAll();
+    pending.push(stopping);
     await Promise.all([
       expect(withinTest(first, signal)).resolves.toBe("foreground"),
       withinTest(stopping, signal),
