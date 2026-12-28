@@ -130,7 +130,9 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
             sessionId: "catalog-conversation",
             prompt,
           } as AgentHarnessAttemptParamsV2);
-        const entries = [{ provider: "acp-antigravity", id: "fixture-model", name: "Fixture Model" }];
+        const entries = [
+          { provider: "acp-antigravity", id: "fixture-model", name: "Fixture Model" },
+        ];
         const inspect = vi.mocked(inspectNativeModelCatalog).mockResolvedValue(entries);
         const input = { ...catalogInput, workspaceDir: state.workspaceDir };
 
@@ -145,7 +147,10 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
         inspect.mockClear();
         const agy = writeExecutable("agy");
         inspect.mockRejectedValueOnce(
-          Object.assign(new Error("Authentication required"), { name: "RequestError", code: -32000 }),
+          Object.assign(new Error("Authentication required"), {
+            name: "RequestError",
+            code: -32000,
+          }),
         );
         await expect(harness.loadModelCatalog?.(input)).resolves.toMatchObject({
           entries: [],
@@ -172,6 +177,8 @@ it.skipIf(process.platform === "win32").each(["missing", "fallback", "configured
             : ["before installation", "after installation", "after sign-in"],
         );
         const first = handles[0]!;
+        expect(first.backendSessionId).toEqual(expect.any(String));
+        expect(first.acpxRecordId).toEqual(expect.any(String));
         for (const handle of handles) {
           expect(handle.backendSessionId).toBe(first.backendSessionId);
           expect(handle.acpxRecordId).toBe(first.acpxRecordId);
