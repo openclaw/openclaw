@@ -452,6 +452,29 @@ export async function runSearchSetupFlow(
           reason: installed.status === "timed_out" ? "timed-out" : "failed",
         };
       }
+      if (entry.requiresCredential === false) {
+        const providers = resolvePluginWebSearchProviders({
+          config: installed.cfg,
+          mode: "setup",
+          onlyPluginIds: [installEntry.pluginId],
+        });
+        if (
+          !providers.some(
+            (provider) => provider.id === choice && provider.requiresCredential === false,
+          )
+        ) {
+          await prompter.note(
+            `The installed ${installEntry.label} plugin does not offer ${choice} without an API key. Update the plugin and try again, or choose another provider.`,
+            "Web search unavailable",
+          );
+          return {
+            outcome: "kept-current",
+            config,
+            reason: "provider-unavailable",
+            providerId: choice,
+          };
+        }
+      }
       next = installed.cfg;
     }
     if (opts?.preserveDisabledSearchState !== false) {

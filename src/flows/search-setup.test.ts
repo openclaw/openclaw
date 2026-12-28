@@ -345,6 +345,35 @@ it.each([true, false])(
   },
 );
 
+it.each([false, true])("checks keyless search after install (supported: %s)", async (supported) => {
+  const original: OpenClawConfig = { tools: { web: { search: { provider: "brave" } } } };
+  const prompts = grokPrompter(["exa-free"]);
+  webSearchProviderMocks.resolvePluginWebSearchProviders.mockImplementation(({ config }) => {
+    if (!config?.plugins?.installs?.exa) {
+      return [];
+    }
+    return [
+      { id: "exa", pluginId: "exa", requiresCredential: true },
+      ...(supported ? [{ id: "exa-free", pluginId: "exa", requiresCredential: false }] : []),
+    ];
+  });
+
+  const result = await setup(original, prompts);
+
+  expect(ensureOnboardingPluginInstalled).toHaveBeenCalledTimes(1);
+  if (supported) {
+    expect(result.outcome).toBe("completed");
+    expectSearch(result.config, "exa-free");
+  } else {
+    expect(result.outcome).toBe("kept-current");
+    expect(result.config.tools?.web?.search?.provider).toBe("brave");
+    expect(prompts.note).toHaveBeenCalledWith(
+      expect.stringContaining("exa-free"),
+      "Web search unavailable",
+    );
+  }
+});
+
 it("offers and installs DeepSeek search before its plugin is installed", async () => {
   await withEnvAsync({ DEEPSEEK_API_KEY: undefined }, async () => {
     webSearchProviderMocks.resolvePluginWebSearchProviders.mockReturnValue([]);
