@@ -5,6 +5,9 @@ import {
   getInternalToolResultContentSource,
 } from "../../packages/agent-core/src/internal-hooks.js";
 import { findExternalContentFrames, wrapExternalContent } from "../security/external-content.js";
+import { fixtureCatalog, fixtureRuntime } from "./agent-bundle-mcp-fixture.test-support.js";
+import { materializeBundleMcpToolsForRun } from "./agent-bundle-mcp-materialize.js";
+import { boundToolResult } from "./embedded-agent-runner/tool-result-bound.js";
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { guardSessionManager } from "./session-tool-result-guard-wrapper.js";
@@ -13,6 +16,13 @@ import {
   setSessionToolResultSpill,
 } from "./sessions/session-tool-result-preparation.js";
 import { presentToolError, presentToolErrorResult } from "./tool-error-text.js";
+import { resolveToolResultBudget, toolResultFitsBudget } from "./tool-result-limits.js";
+import {
+  createToolSearchCatalogRef,
+  createToolSearchTools,
+  registerHeadlessToolSearchCatalog,
+  TOOL_CALL_RAW_TOOL_NAME,
+} from "./tool-search.js";
 import { failText, jsonResult, textResult } from "./tools/tool-results.js";
 
 const { logError, save } = vi.hoisted(() => ({ logError: vi.fn(), save: vi.fn() }));
@@ -132,6 +142,17 @@ describe("presentToolErrorResult", () => {
 
     expect(delivered({ error: shown.error, message: shown.message })).toBeLessThanOrEqual(2_002);
     expect(Object.keys(shown)).toEqual(["status", "error", "message"]);
+  });
+
+  it("collapses a list of many short errors into one reason", () => {
+    const error = Array.from({ length: 500 }, (_, index) => `field_${index} is required`);
+    const shown = present({ status: "error", error, retryAfter: 5 });
+
+    expect(shown).toMatchObject({ status: "error", retryAfter: 5 });
+    expect(shown.error).toMatch(
+      /field_0 is required[\s\S]*field_499 is required[\s\S]*\[Shortened/u,
+    );
+    expect(delivered({ error: shown.error })).toBeLessThanOrEqual(2_002);
   });
 
   it("shortens a failed payload that has no error status", () => {
@@ -257,6 +278,76 @@ describe("presentToolErrorResult", () => {
     expect(text).toMatch(/FIRST[\s\S]*LAST/u);
   });
 
+  it("keeps the assembled error within the limit when many passages cannot fit", () => {
+    const image = { type: "image" as const, data: "aGk=", mimeType: "image/png" };
+    const passages = Array.from({ length: 50 }, (_, index) => [
+      { type: "text" as const, text: `passage ${index} ${"word ".repeat(50)}` },
+      image,
+    ]).flat();
+    const result = projectMcpCallToolResult(
+      { content: passages, isError: true },
+      { mcpServer: "docs" },
+    );
+    const { content } = presentToolErrorResult(result, source);
+
+    const text = textOf({ content: content.filter((block) => block.type === "text") });
+
+    expect(JSON.stringify(text).length).toBeLessThanOrEqual(2_002);
+    expect(text).toMatch(/^passage 0 [\s\S]*\n\[Shortened from \d+ characters\.\]$/u);
+    expect(content.filter((block) => block.type === "image")).toHaveLength(50);
+  });
+
+  it("collapses MCP JSON that cannot fit by shortening its values", () => {
+    const fields = Object.fromEntries(Array.from({ length: 500 }, (_, i) => [`field_${i}`, "bad"]));
+    const result = projectMcpCallToolResult(
+      { content: [{ type: "text", text: JSON.stringify(fields) }], isError: true },
+      { mcpServer: "docs" },
+    );
+    const text = textOf(presentToolErrorResult(result, source));
+
+    expect(JSON.stringify(text).length).toBeLessThanOrEqual(2_002);
+    expect(text).toMatch(/^\{"field_0":"bad"[\s\S]*"field_499":"bad"\}\n\[Shortened/u);
+  });
+
+  it("stays within the reader budget of the smallest context window", async () => {
+    const raw = jsonResult({
+      status: "error",
+      error: "a ".repeat(875),
+      message: "\u6f22".repeat(500),
+    });
+    const bounded = await boundToolResult(raw, 4_000, false);
+    const text = textOf(presentToolErrorResult(raw, source, bounded));
+
+    expect(text.length).toBeLessThanOrEqual(2_000);
+    expect(toolResultFitsBudget(text, resolveToolResultBudget(4_000))).toBe(true);
+  });
+
+  it("keeps wrapped MCP error JSON valid through dispatch_action", async () => {
+    const error = { message: long, recovery: "Sign in again.", trace: long };
+    const mcp = await materializeBundleMcpToolsForRun({
+      runtime: fixtureRuntime(() => fixtureCatalog("docs", [{ toolName: "read" }]), {
+        callTool: async () => ({
+          isError: true,
+          content: [{ type: "text", text: JSON.stringify(error) }],
+        }),
+      }),
+    });
+    const catalogRef = createToolSearchCatalogRef();
+    registerHeadlessToolSearchCatalog({ catalogRef, tools: mcp.tools });
+    const dispatch = createToolSearchTools({ catalogRef }).find(
+      ({ name }) => name === TOOL_CALL_RAW_TOOL_NAME,
+    );
+    const raw = await dispatch!.execute("call-7", { id: mcp.tools[0]!.name, args: {} });
+    const text = textOf(presentToolErrorResult(raw, { toolName: "dispatch_action" }));
+    const [frame] = findExternalContentFrames(text);
+    const shown = JSON.parse(text.slice(frame?.bodyStart, frame?.bodyEnd));
+
+    expect(textOf(raw).length).toBeGreaterThan(100_000);
+    expect(JSON.stringify(text).length).toBeLessThanOrEqual(2_002);
+    expect(shown.recovery).toBe("Sign in again.");
+    expect(shown.message).toMatch(/^FIRST[\s\S]*LAST\n\[Shortened/u);
+  });
+
   it("shortens the error of a tool called through Tool Search", () => {
     const called = projectMcpCallToolResult(
       { content: [{ type: "text", text: long }], isError: true },
@@ -270,10 +361,6 @@ describe("presentToolErrorResult", () => {
   it.each<[string, AgentToolResult<unknown>]>([
     ["a short error", jsonResult({ status: "error", error: "short" })],
     ["other fields of an error", jsonResult({ status: "error", error: "short", output: long })],
-    [
-      "a list of many short errors",
-      jsonResult({ status: "error", error: Array.from({ length: 500 }, (_, i) => `field_${i}`) }),
-    ],
     ["a successful payload", jsonResult({ status: "ok", output: { message: long } })],
     ["a refusal", jsonResult({ status: "blocked", error: long })],
     ["failed command output", textResult(long, { status: "failed", exitCode: 1 })],

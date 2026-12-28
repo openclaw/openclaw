@@ -4,6 +4,8 @@ import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { copyInternalToolResultState } from "../../packages/agent-core/src/internal-hooks.js";
 import { logError } from "../logger.js";
 import { findExternalContentFrames } from "../security/external-content.js";
+import { TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE } from "./embedded-agent-runner/tool-result-char-estimator.js";
+import { estimateToolResultTextChars } from "./embedded-agent-runner/tool-result-text-budget.js";
 import { getToolResultSpillDetails } from "./embedded-agent-runner/tool-result-truncation.js";
 import { formatFullOutputFooter } from "./sessions/tools/tool-contracts.js";
 import { isExecLikeToolName } from "./tool-error-summary.js";
@@ -99,8 +101,9 @@ function shortenToolErrorText(
   text: string,
   note: string,
   maxChars = MAX_TOOL_ERROR_TEXT_CHARS,
+  originalChars = text.length,
 ): string {
-  const footer = `\n[Shortened from ${text.length} characters.${note ? ` ${note}` : ""}]`;
+  const footer = `\n[Shortened from ${originalChars} characters.${note ? ` ${note}` : ""}]`;
   const budget = Math.max(0, maxChars - encodedLength(footer));
   const core = dropStackFrames(text).trimEnd() || text;
   if (!isOversizedToolErrorText(core, budget)) {
@@ -138,12 +141,22 @@ export function presentToolError(
   return shortenToolErrorText(identity.length > 0 ? `${identity.join(" ")}: ${text}` : text, "");
 }
 
-function parseErrorJson(text: string): object | undefined {
+type ErrorJson = { prefix: string; body: string; suffix: string; value: object };
+
+function parseErrorJson(text: string): ErrorJson | undefined {
+  const [frame, ...others] = findExternalContentFrames(text);
+  const framed = frame && others.length === 0 && frame.start === 0 && frame.end === text.length;
+  const start = framed ? frame.bodyStart : 0;
+  const end = framed ? frame.bodyEnd : text.length;
+  const bodyStart = text.startsWith(STRUCTURED_PREFIX, start)
+    ? start + STRUCTURED_PREFIX.length
+    : start;
+  const body = text.slice(bodyStart, end);
   try {
-    const value: unknown = JSON.parse(
-      text.startsWith(STRUCTURED_PREFIX) ? text.slice(STRUCTURED_PREFIX.length) : text,
-    );
-    return typeof value === "object" && value !== null ? value : undefined;
+    const value: unknown = JSON.parse(body);
+    return typeof value === "object" && value !== null
+      ? { prefix: text.slice(0, bodyStart), body, suffix: text.slice(end), value }
+      : undefined;
   } catch {
     return undefined;
   }
@@ -167,26 +180,36 @@ function shortenJsonText(text: string, note: string, maxChars: number): string {
   return text;
 }
 
+function readErrorFields(value: object): Record<string, unknown> {
+  const { error, message } = isRecord(value) ? value : {};
+  return {
+    ...(error === undefined ? {} : { error }),
+    ...(message === undefined ? {} : { message }),
+  };
+}
+
 function shortenErrorJson(
   text: string,
-  value: object,
+  { prefix, body, suffix, value }: ErrorJson,
   options: { whole: boolean; note: string; maxChars: number },
 ): string {
   const { note, maxChars } = options;
   if (options.whole) {
-    return isOversizedToolErrorText(text, maxChars) ? shortenJsonText(text, note, maxChars) : text;
+    return isOversizedToolErrorText(text, maxChars)
+      ? `${prefix}${shortenJsonText(body, note, maxChars - encodedLength(prefix + suffix))}${suffix}`
+      : text;
   }
-  const { error, message } = isRecord(value) ? value : {};
-  const fields = {
-    ...(error === undefined ? {} : { error }),
-    ...(message === undefined ? {} : { message }),
-  };
-  const encoded = JSON.stringify(fields);
+  const encoded = JSON.stringify(readErrorFields(value));
   if (!isOversizedToolErrorText(encoded, maxChars)) {
     return text;
   }
-  const shown = shortenJsonText(encoded, note, maxChars);
-  return shown === encoded ? text : JSON.stringify({ ...value, ...JSON.parse(shown) });
+  let shown = shortenJsonText(encoded, note, maxChars);
+  if (isOversizedToolErrorText(shown, maxChars)) {
+    const reason = shortenToolErrorText(encoded, note, Math.floor(maxChars / 2));
+    shown = JSON.stringify({ error: reason });
+  }
+  const { error: _error, message: _message, ...rest } = isRecord(value) ? value : {};
+  return `${prefix}${JSON.stringify({ ...rest, ...JSON.parse(shown) })}${suffix}`;
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
@@ -226,7 +249,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const savedPath = bounded === raw ? undefined : getToolResultSpillDetails(bounded)?.path;
   const savedNote = savedPath ? formatFullOutputFooter(savedPath) : "";
   const note = savedNote && joinText(bounded.content).includes(savedNote) ? savedNote : "";
-  const blocks: Array<{ index: number; text: string; json?: object }> = [];
+  const blocks: Array<{ index: number; text: string; json?: ErrorJson }> = [];
   const merged = new Set<number>();
   for (const [index, block] of raw.content.entries()) {
     if (!isTextBlock(block)) {
@@ -248,7 +271,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   }
   const whole = typeof details.mcpServer === "string";
   const shown = new Map<number, string>();
-  let remaining = MAX_TOOL_ERROR_TEXT_CHARS;
+  let remaining = MAX_TOOL_ERROR_TEXT_CHARS - encodedLength("\n") * (blocks.length - 1);
   for (const [position, { index, text, json }] of blocks
     .toSorted((left, right) => encodedLength(left.text) - encodedLength(right.text))
     .entries()) {
@@ -261,7 +284,7 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
     shown.set(index, shortened);
     remaining -= Math.min(maxChars, encodedLength(shortened));
   }
-  const content = raw.content.flatMap((block, index): unknown[] => {
+  let content = raw.content.flatMap((block, index): unknown[] => {
     if (merged.has(index)) {
       return [];
     }
@@ -272,8 +295,33 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
         ? [block]
         : [];
   });
-  if (joinText(content).length >= joinText(bounded.content).length) {
+  const presented = joinText(content);
+  const boundedText = joinText(bounded.content);
+  const countsWhole = whole || Boolean(plainText);
+  if (presented === fullText && !countsWhole) {
     return bounded;
+  }
+  const overLimit = countsWhole && isOversizedToolErrorText(presented);
+  const weight = (text: string) =>
+    estimateToolResultTextChars(text, { minimumRawWeight: TOOL_RESULT_CHARS_PER_TOKEN_ESTIMATE });
+  const overReaderBudget = bounded !== raw && weight(presented) > weight(boundedText);
+  if (overLimit || overReaderBudget) {
+    if (!isOversizedToolErrorText(boundedText)) {
+      return bounded;
+    }
+    const first = bounded.content.findIndex(isTextBlock);
+    content = bounded.content.flatMap((block, index): unknown[] =>
+      index === first
+        ? [
+            {
+              type: "text",
+              text: shortenToolErrorText(boundedText, note, undefined, fullText.length),
+            },
+          ]
+        : isTextBlock(block)
+          ? []
+          : [block],
+    );
   }
   logShortenedToolError(source, fullText.length);
   return copyInternalToolResultState(raw, {
