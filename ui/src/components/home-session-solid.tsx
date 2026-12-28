@@ -26,6 +26,7 @@ import { LoadingState } from "./solid/loading-state.tsx";
 registerEnglishCatalog(registerAssistantContextEnglish);
 
 type Props = {
+  active?: boolean;
   sessionKey: string;
   agentId: string;
   homeDock?: boolean;
@@ -84,6 +85,7 @@ function PluginSelectionButton(props: {
 }
 
 export function HomeSession(input: Partial<Props>) {
+  const active = () => input.active ?? true;
   const sessionKey = () => input.sessionKey ?? "";
   const agentId = () => input.agentId ?? "";
   const defaultWorkContext: ChatWorkContext = { page: "chat" };
@@ -188,7 +190,7 @@ export function HomeSession(input: Partial<Props>) {
       </Show>
       <Loading fallback={<LoadingState />}>
         <Show when={available()} fallback={<HomeSessionUnavailable agentId={agentId()} />}>
-          <Show when={input.homeDock}>
+          <Show when={input.homeDock && active()}>
             <HomeSelectionTargetRegistration
               resolveSelection={(sourceNode) => {
                 const target = pane;
@@ -200,6 +202,7 @@ export function HomeSession(input: Partial<Props>) {
                 }
                 return (annotation) => {
                   if (
+                    !active() ||
                     target.composerElement?.disabled !== false ||
                     !target.stageSelectionComment(annotation)
                   ) {
@@ -221,7 +224,9 @@ export function HomeSession(input: Partial<Props>) {
                 prop:sessionKey={sessionKey()}
                 prop:agentId={agentId()}
                 prop:inputRegion="dock"
-                prop:active={true}
+                prop:active={active()}
+                prop:presented={active()}
+                prop:visuallyPresented={active()}
                 prop:compact={true}
                 prop:viewport={{ narrow: true }}
                 prop:workContext={

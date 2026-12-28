@@ -7,6 +7,10 @@ import {
 } from "../../test/helpers/fixture-receipts.js";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import {
+  getActiveDiagnosticTraceContext,
+  runWithDiagnosticTraceContext,
+} from "../infra/diagnostic-trace-context.js";
 import type { SessionMcpRuntime } from "./agent-bundle-mcp-types.js";
 import { createEnteredGate, waitForGate } from "./entered-gate.test-support.js";
 import {
@@ -381,25 +385,34 @@ describe("private MCP projection operations at the session owner", () => {
   }) => {
     const { runtime, file, acquire } = await fixture();
     const caller = context();
-    let view = await acquire(caller);
+    const acquisition = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    const invocation = { traceId: "3".repeat(32), spanId: "4".repeat(16) };
+    const bind = () => runWithDiagnosticTraceContext(acquisition, () => acquire(caller));
+    let view = await bind();
     try {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         const pid = processId(await toolPayload(view, "probe", signal));
         const abort = new AbortController();
         const progress = createDeferred();
         const releaseToken = `finish-${attempt}`;
-        const call = view.callTool(
-          { name: "hold", arguments: { releaseToken } },
-          {
-            ...options(abort.signal),
-            onprogress: (value) => {
-              expect(value).toEqual({ progress: 1, total: 2, message: "waiting" });
-              progress.resolve();
+        const trace = attempt === 1 ? invocation : undefined;
+        const parents: Array<string | undefined> = [];
+        const call = runWithDiagnosticTraceContext(trace, () =>
+          view.callTool(
+            { name: "hold", arguments: { releaseToken } },
+            {
+              ...options(abort.signal),
+              onprogress: (value) => {
+                expect(value).toEqual({ progress: 1, total: 2, message: "waiting" });
+                parents.push(getActiveDiagnosticTraceContext()?.spanId);
+                progress.resolve();
+              },
             },
-          },
+          ),
         );
         const rejected = expect(call).rejects.toThrow("cancel test");
         await withinTest(progress.promise, signal);
+        expect.soft(parents).toEqual([trace?.spanId]);
         expect(runtime.activeLeases).toBe(1);
         abort.abort(new Error("cancel test"));
         await rejected;
@@ -407,7 +420,7 @@ describe("private MCP projection operations at the session owner", () => {
         expect(() => process.kill(pid, 0)).toThrow();
         await expect(callTool(view, "probe", signal)).rejects.toThrow("reacquire");
         await view.release();
-        view = await acquire(caller);
+        view = await bind();
       }
       expect(await toolPayload(view, "probe", signal)).toMatchObject({
         capabilities: { roots: { listChanged: true } },

@@ -354,6 +354,8 @@ export function createSessionsHarness(agentId: string, keys: string[]) {
       }
       return scopedSessions!.listSnapshot(scope);
     },
+    setBackgroundLists: (...args: Parameters<SessionCapability["setBackgroundLists"]>) =>
+      scopedSessions!.setBackgroundLists(...args),
     setNavigationRosterVisible: (visible: boolean) =>
       scopedSessions!.setNavigationRosterVisible(visible),
     subscribeList: (...args: Parameters<SessionCapability["subscribeList"]>) =>

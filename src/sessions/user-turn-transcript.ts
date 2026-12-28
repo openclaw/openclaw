@@ -8,6 +8,7 @@ import {
 } from "../config/sessions/session-accessor.js";
 import {
   bindSessionPendingInputMentionInvitation,
+  prepareCollectedInputOrigin,
   readSessionPendingInputRequesterOrigin,
   readWithdrawnSessionPendingInputId,
 } from "../config/sessions/session-accessor.pending-inputs.js";
@@ -221,9 +222,13 @@ export function createUserTurnTranscriptRecorder(
       if (sources.length > 0 && sources.length !== params.pendingInputSources.length) {
         throw new Error("Collected input cannot mix staged and unstaged source approval");
       }
-      pendingInput = bindSessionPendingInputSources(sources, resolved);
-      if (pendingInput) {
-        adoptPendingInput(pendingInput);
+      const collected = bindSessionPendingInputSources(sources, resolved);
+      if (collected) {
+        const renewal = prepareCollectedInputOrigin(collected);
+        if (renewal) {
+          await renewal;
+        }
+        adoptPendingInput(collected);
       }
     }
     return pendingInput?.message ?? resolved;

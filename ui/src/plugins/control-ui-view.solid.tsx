@@ -1,9 +1,11 @@
 import type { BoardGetParams } from "@openclaw/gateway-protocol";
 import { insert, type JSX } from "@solidjs/web";
 import {
+  createContext,
   createRoot,
   createSignal,
   getOwner,
+  lazyModule,
   onSettled,
   runWithOwner,
   Show,
@@ -25,7 +27,11 @@ import { defineSolidBridge, type SolidBridgeElement } from "../lib/solid-bridge.
 import { ContentPresentation } from "../lib/solid/presentation.ts";
 import type { ControlUiRegistration } from "./control-ui-capability.ts";
 import { observeSolidBridgeProperties } from "./control-ui-properties.ts";
-import { scopeControlUiHost } from "./control-ui-scope.ts";
+import type { PluginViewNavigation } from "./control-ui-scope.ts";
+
+export const loadViewScope = lazyModule(() => import("./control-ui-scope.ts"));
+
+export const PluginNavigation = createContext<PluginViewNavigation | null>(null);
 
 type ViewKind =
   | "pages"
@@ -70,6 +76,7 @@ const views = new WeakMap<
 
 function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
   const context = useOptionalApplication();
+  const navigation = useContext(PluginNavigation) ?? undefined;
   const [error, setError] = createSignal("", { ownedWrite: true });
   const [mountGeneration, setMountGeneration] = createSignal(0, { ownedWrite: true });
   const [delegated, setDelegated] = createSignal(false, { ownedWrite: true });
@@ -249,13 +256,22 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
     mountAbort = abort;
     listen(registration.signal, "abort", unmount, { once: true, signal: abort.signal });
     try {
+      const scope = loadViewScope.peek();
+      if (!scope) {
+        throw new Error("Plugin UI activation has not loaded the view host.");
+      }
       viewContext = {
         reportError: (failure) => {
           if (mountAbort === abort && !abort.signal.aborted && host.isConnected && !disposed) {
             fail(failure);
           }
         },
-        host: scopeControlUiHost(registration.host, abort.signal, () => host.isConnected),
+        host: scope.scopeControlUiHost(
+          registration.host,
+          abort.signal,
+          () => host.isConnected,
+          navigation,
+        ),
         signal: abort.signal,
         props: scopedProps(abort.signal),
         presented: host.presented,

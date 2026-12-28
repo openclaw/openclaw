@@ -257,6 +257,9 @@ export async function admitChatSend(
     lifecycleGeneration,
   });
   const reservedInput = admittedRunAbort.entry?.input;
+  if (reservedInput && progressRefresh) {
+    reservedInput.progressCardRefresh = true;
+  }
   if (
     reservedInput &&
     p.queueMode === "steer" &&

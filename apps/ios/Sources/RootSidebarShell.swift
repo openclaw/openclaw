@@ -24,6 +24,10 @@ final class RootSidebarPresentation {
     /// restyles behind the drawer reads this, so its work never delays the animation.
     var isSettledPresented: Bool
 
+    /// The menu button's top in the window. iOS moves the vertical bar's buttons down, for example below a
+    /// Live Activity, without changing the safe area.
+    var menuButtonTop: CGFloat?
+
     init(isPresented: Bool) {
         self.presented = isPresented
         self.isSettledPresented = isPresented
@@ -32,6 +36,7 @@ final class RootSidebarPresentation {
 
 struct RootSidebarShell<Sidebar: View, Detail: View>: View {
     @Environment(\.displayScale) private var displayScale
+    @Environment(\.openClawVerticalToolbarEdge) private var verticalToolbarEdge
 
     let sidebarWidth: CGFloat
     let isDrawerLayout: Bool
@@ -44,7 +49,6 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
     let sidebar: Sidebar
     let detail: Detail
     let contentSafeAreaInsets: EdgeInsets
-    var coveredHeaderAction: OpenClawSidebarHeaderAction?
 
     /// Card displacement of the pan in flight; the drawer's per-frame state lives only here.
     @State private var dragOffset: CGFloat = 0
@@ -62,7 +66,12 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                     reduceMotion: self.reduceMotion,
                     animation: self.animation))
                 .accessibilityAction(.escape) { if self.isDrawerLayout { self.onHide() } }
+                .padding(.leading, self.isDrawerLayout ? RootSideRail.leadingStripInset(
+                    edge: self.verticalToolbarEdge,
+                    safeAreaLeading: self.contentSafeAreaInsets.leading) : 0)
                 .ignoresSafeArea(.container, edges: self.isDrawerLayout ? .vertical : [])
+                // Beside the vertical bar the footer is in the rail; any other sidebar keeps it above the keyboard.
+                .ignoresSafeArea(.keyboard, edges: self.isDrawerLayout && self.verticalToolbarEdge != nil ? .all : [])
 
             self.detail
                 .modifier(RootSidebarContentCard(
@@ -81,15 +90,6 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
                 sidebarWidth: self.sidebarWidth,
                 onHide: self.onHide)
                 .zIndex(2)
-
-            if let coveredHeaderAction {
-                RootSidebarCoveredHeaderButton(
-                    presentation: self.presentation,
-                    action: coveredHeaderAction,
-                    animation: self.animation)
-                    .padding(.trailing, 24 - self.contentSafeAreaInsets.trailing)
-                    .zIndex(3)
-            }
         }
         // One gesture owner for the drawer. Each UIKit pan is disabled whenever it cannot
         // act (split layout, Reduce Motion, pushed content owning the edge), so a back-swipe
@@ -100,6 +100,7 @@ struct RootSidebarShell<Sidebar: View, Detail: View>: View {
             isDrawerLayout: self.isDrawerLayout,
             openingRegion: self.openingRegion,
             reduceMotion: self.reduceMotion,
+            opensTowardLeading: self.verticalToolbarEdge == .leading,
             onChanged: { offset in
                 withTransaction(\.tracksVelocity, true) { self.dragOffset = offset }
             },
@@ -148,6 +149,7 @@ private struct RootSidebarDrawerGestures: ViewModifier {
     let isDrawerLayout: Bool
     let openingRegion: SidebarDrawerGesturePolicy.OpeningRegion
     let reduceMotion: Bool
+    let opensTowardLeading: Bool
     let onChanged: (CGFloat) -> Void
     let onEnded: (SidebarDrawerGesturePolicy.Action) -> Void
 
@@ -170,6 +172,7 @@ private struct RootSidebarDrawerGestures: ViewModifier {
             intent: intent,
             policy: policy,
             sidebarWidth: self.sidebarWidth,
+            opensTowardLeading: self.opensTowardLeading,
             onChanged: self.onChanged,
             onEnded: self.onEnded)
     }
@@ -215,6 +218,7 @@ private struct RootSidebarLayerPresentation: ViewModifier {
 private struct RootSidebarContentCard: ViewModifier {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.openClawHasVerticalToolbar) private var hasVerticalToolbar
+    @Environment(\.openClawVerticalToolbarEdge) private var verticalToolbarEdge
     @Environment(\.displayScale) private var displayScale
 
     let presentation: RootSidebarPresentation
@@ -267,7 +271,11 @@ private struct RootSidebarContentCard: ViewModifier {
                 }
             }
             .shadow(color: .black.opacity(shade * 0.14), radius: 14, x: -4)
-            .modifier(RootSidebarCardOffset(offset: offset))
+            .modifier(RootSidebarCardOffset(
+                offset: self.isDrawerLayout && self.hasVerticalToolbar
+                    ? min(offset, self.sidebarWidth - RootSideRail.coveredCardOverlap)
+                    : offset,
+                direction: self.verticalToolbarEdge == .leading ? -1 : 1))
             // Change only geometry, never the detail's structural identity, when
             // crossing the breakpoint or toggling a persistent sidebar.
             .padding(.leading, !self.isDrawerLayout && isPresented ? self.sidebarWidth : 0)
@@ -278,10 +286,11 @@ private struct RootSidebarContentCard: ViewModifier {
     }
 }
 
-/// Moves the card without letting the closing spring carry it past the leading edge. Off that edge the card's
-/// trailing side leaves the screen edge, and iOS briefly swaps its vertical bar for a horizontal one.
+/// Moves the card away from the vertical bar's edge without letting the closing spring carry it past rest. The card
+/// has to keep touching the bar's screen edge, or iOS briefly swaps its vertical bar for a horizontal one.
 private struct RootSidebarCardOffset: ViewModifier, Animatable {
     nonisolated var offset: CGFloat
+    let direction: CGFloat
 
     nonisolated var animatableData: CGFloat {
         get { self.offset }
@@ -289,7 +298,7 @@ private struct RootSidebarCardOffset: ViewModifier, Animatable {
     }
 
     func body(content: Content) -> some View {
-        content.offset(x: max(0, self.offset))
+        content.offset(x: self.direction * max(0, self.offset))
     }
 }
 
@@ -301,6 +310,7 @@ struct RootSidebarBarStrip: ViewModifier {
     func body(content: Content) -> some View {
         let isCovered = self.isEnabled && self.presentation.isPresented
         content
+            .toolbarTitleDisplayMode(self.isEnabled ? .inline : .automatic)
             .toolbar(removing: isCovered ? .title : nil)
             .overlay {
                 OpenClawSidebarPalette.background
@@ -310,25 +320,6 @@ struct RootSidebarBarStrip: ViewModifier {
                     .accessibilityHidden(true)
                     .animation(self.animation, value: isCovered)
             }
-    }
-}
-
-private struct RootSidebarCoveredHeaderButton: View {
-    let presentation: RootSidebarPresentation
-    let action: OpenClawSidebarHeaderAction
-    let animation: Animation?
-
-    var body: some View {
-        let isPresented = self.presentation.isPresented
-        ZStack(alignment: .topTrailing) {
-            if isPresented {
-                OpenClawSidebarControlButton(action: self.action)
-                    .padding(.top, 6)
-                    .transition(.opacity)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-        .animation(self.animation, value: isPresented)
     }
 }
 

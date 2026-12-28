@@ -26,7 +26,7 @@ import {
   type ConfigCliWriter,
 } from "./config-cli.snapshot.test-support.js";
 import type { ConfigSetDryRunResult } from "./config-set-dryrun.js";
-import { applyCliProfileEnv } from "./profile.js";
+import { applyCliProfileEnv, parseCliProfileArgs } from "./profile.js";
 import { getMockCallOutput } from "./test-runtime-capture.js";
 
 const { defaultRuntime, resetRuntimeCapture, mockRuntimeModule } = await vi.hoisted(async () => {
@@ -611,6 +611,70 @@ describe("config cli", () => {
         ],
       });
     });
+
+    it.each([
+      ["--profile default", "openclaw --profile default", ".openclaw"],
+      ["--profile work", "openclaw --profile work", ".openclaw-work"],
+      ["--dev", "openclaw --profile dev", ".openclaw-dev"],
+    ])(
+      "keeps the selected profile in repair and rerun hints (%s) and reruns the same profile when copied",
+      async (profileFlag, cli, stateDirName) => {
+        const home = tempDirs.make("openclaw-validate-profile-rerun-");
+        setSnapshotOnce(
+          makeInvalidSnapshot({ issues: [{ path: "gateway.mode", message: "Invalid" }] }),
+        );
+        vi.stubEnv("HOME", home);
+        vi.stubEnv("OPENCLAW_HOME", home);
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
+        vi.stubEnv("OPENCLAW_STATE_DIR", "");
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", "");
+        vi.stubEnv("OPENCLAW_CONTAINER_HINT", "");
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+        let output = "";
+        try {
+          const initial = parseCliProfileArgs(["node", "openclaw", ...profileFlag.split(" ")]);
+          if (!initial.ok || !initial.profile) {
+            throw new Error("expected initial profile selector");
+          }
+          applyCliProfileEnv({ profile: initial.profile });
+          await expect(runConfigCommand(["config", "validate"])).rejects.toThrow(ExitError);
+          expectErrorIncludes(
+            `Run \`${cli} doctor --fix\` to repair, or fix the keys above manually.`,
+          );
+          expectErrorIncludes(
+            `Run ${cli} config schema to inspect supported settings and values, then rerun ${cli} config validate.`,
+          );
+          output = getMockCallOutput(mockError);
+        } finally {
+          vi.unstubAllEnvs();
+        }
+
+        const rerun =
+          output
+            .split("then rerun ")[1]
+            ?.replace(/\.$/u, "")
+            .replace(/^openclaw\s+/u, "")
+            .split(/\s+/) ?? [];
+        const parsed = parseCliProfileArgs(["node", "openclaw", ...rerun]);
+        if (!parsed.ok || !parsed.profile) {
+          throw new Error("expected rerun profile selector");
+        }
+        vi.stubEnv("HOME", home);
+        vi.stubEnv("OPENCLAW_PROFILE", "work");
+        vi.stubEnv("OPENCLAW_STATE_DIR", path.join(home, ".openclaw-work"));
+        vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(home, ".openclaw-work", "openclaw.json"));
+        vi.stubEnv("OPENCLAW_GATEWAY_PORT", undefined);
+        try {
+          applyCliProfileEnv({ profile: parsed.profile });
+          expect(process.env.OPENCLAW_STATE_DIR).toBe(path.join(home, stateDirName));
+          expect(process.env.OPENCLAW_CONFIG_PATH).toBe(
+            path.join(home, stateDirName, "openclaw.json"),
+          );
+        } finally {
+          vi.unstubAllEnvs();
+        }
+      },
+    );
 
     it("prints warnings while still reporting a valid config", async () => {
       setSnapshotOnce({
