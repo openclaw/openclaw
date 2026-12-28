@@ -88,6 +88,15 @@ describe.skipIf(process.platform !== "linux")("session row churn pair custody", 
     }
     expect(spawnSync("flock", ["-nx", lock, "true"]).status).toBe(0);
   });
+  it("rejects an incomplete fix fixture before opening the slot lock", () => {
+    const { sandbox, root, command } = fixture();
+    writeFileSync(join(root, "fix", "state", "openclaw.json"), '{"gateway":{}}');
+    const run = spawnSync(process.execPath, command, { encoding: "utf8", timeout: 5000 });
+    expect(run.status).toBe(1);
+    expect(run.stderr).toContain("fix fixture is missing gateway.port");
+    expect(existsSync(join(sandbox, ".quiet-b.lock"))).toBe(false);
+    expect(existsSync(join(root, "pair.json"))).toBe(false);
+  });
   it("leaves the group number of a reaped guard alone", () => {
     const { sandbox, root, command } = fixture();
     const executable = (name: string, body: string) =>
@@ -131,35 +140,57 @@ describe.skipIf(process.platform !== "linux")("session row churn pair custody", 
     expect(JSON.parse(readFileSync(join(root, "pair.json"), "utf8")).valid).toBe(false);
     expect(existsSync(signals)).toBe(false);
   });
-  it("records a terminal hangup and drains the foreground guard", () => {
-    const { sandbox, root, command } = fixture();
-    const guardId = join(sandbox, "guard-id");
-    writeFileSync(
-      join(sandbox, "slot-b-guard.sh"),
-      [
-        "#!/bin/sh",
-        'if [ "$1" = watch ]; then',
-        '  echo "$$" > "$PAIR_TEST_GUARD"',
-        '  kill -HUP "$2"',
-        "  exec sleep 30",
-        "fi",
-      ].join("\n") + "\n",
-      { mode: 0o700 },
-    );
-    for (const name of ["mpstat", "systemd-run", "systemctl"]) {
-      writeFileSync(join(sandbox, name), "#!/bin/sh\necho LoadState=not-found\nexit 4\n", {
-        mode: 0o700,
+  it.each([false, true])(
+    "records a terminal hangup with failed scope inspection = %s",
+    (inspectionFails) => {
+      const { sandbox, root, command } = fixture();
+      const guardId = join(sandbox, "guard-id");
+      writeFileSync(
+        join(sandbox, "slot-b-guard.sh"),
+        [
+          "#!/bin/sh",
+          'if [ "$1" = watch ]; then',
+          '  echo "$$" > "$PAIR_TEST_GUARD"',
+          '  while [ ! -f "$PAIR_TEST_GUARD.base" ] || [ ! -f "$PAIR_TEST_GUARD.fix" ]; do sleep .02; done',
+          '  kill -HUP "$2"',
+          "  exec sleep 30",
+          "fi",
+        ].join("\n") + "\n",
+        { mode: 0o700 },
+      );
+      const commands = {
+        renice: "exit 0",
+        mpstat: "exec sleep 30",
+        "systemd-run": [
+          'for arg in "$@"; do',
+          '  case "$arg" in --unit=*-base.scope) touch "$PAIR_TEST_GUARD.base";; --unit=*-fix.scope) touch "$PAIR_TEST_GUARD.fix";; esac',
+          "done",
+          "exec sleep 30",
+        ].join("\n"),
+        systemctl: inspectionFails ? "exit 1" : "echo LoadState=not-found; exit 4",
+      };
+      for (const [name, body] of Object.entries(commands)) {
+        writeFileSync(join(sandbox, name), "#!/bin/sh\n" + body + "\n", { mode: 0o700 });
+      }
+      const run = spawnSync(process.execPath, command, {
+        env: { ...process.env, PATH: sandbox + ":" + process.env.PATH, PAIR_TEST_GUARD: guardId },
+        timeout: 5000,
+        encoding: "utf8",
       });
-    }
-    const run = spawnSync(process.execPath, command, {
-      env: { ...process.env, PATH: sandbox + ":" + process.env.PATH, PAIR_TEST_GUARD: guardId },
-      timeout: 5000,
-      encoding: "utf8",
-    });
-    expect(run.error).toBeUndefined();
-    expect(run.status).toBe(1);
-    const meta = JSON.parse(readFileSync(join(root, "pair.json"), "utf8"));
-    expect(meta).toMatchObject({ valid: false, error: "pair interrupted by signal 1" });
-    expect(existsSync(join("/proc", readFileSync(guardId, "utf8").trim()))).toBe(false);
-  });
+      expect(run.error).toBeUndefined();
+      expect(run.status).toBe(1);
+      const meta = JSON.parse(readFileSync(join(root, "pair.json"), "utf8"));
+      expect(meta.valid).toBe(false);
+      expect(meta.error).toContain("pair interrupted by signal 1");
+      if (inspectionFails) {
+        for (const side of ["base", "fix"]) {
+          expect(meta.error).toContain(`-${side}.scope: Could not inspect systemd scope`);
+        }
+        expect(meta.error).toContain("Keep slot b out of use until cleanup is verified.");
+      } else {
+        expect(meta.error).toBe("pair interrupted by signal 1");
+      }
+      expect(existsSync(join("/proc", readFileSync(guardId, "utf8").trim()))).toBe(false);
+    },
+  );
 });

@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { constants as osConstants, devNull } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { terminateManagedChild } from "../lib/managed-child-process.mts";
@@ -74,7 +74,9 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       `Missing ${side} fixture`,
     );
     assert(!existsSync(join(dir, "output")), `Use a fresh ${side} output directory`);
-    ports[side] = read(join(dir, "state/openclaw.json")).gateway.port;
+    const port = read(join(dir, "state/openclaw.json"))?.gateway?.port;
+    assert(port != null, `${side} fixture is missing gateway.port`);
+    ports[side] = port;
   }
   const guard = join(sandbox, "slot-b-guard.sh");
   const lockPath = join(sandbox, slot === "a" ? ".quiet.lock" : ".quiet-b.lock");
@@ -282,7 +284,7 @@ export async function runSessionRowChurnPair(sandbox, argv) {
         );
         const fields = result.stdout?.trim().split("\n") ?? [];
         if (fields.includes("LoadState=not-found")) return false;
-        assert(!result.error && result.status === 0, `Could not inspect scope ${scope}`);
+        assert(!result.error && result.status === 0, "Could not inspect systemd scope");
         return (
           fields.includes(`Description=${description}`) &&
           !fields.includes("ActiveState=inactive") &&
@@ -305,7 +307,7 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       }
       const deadline = performance.now() + 5000;
       while (ownsScope()) {
-        assert(performance.now() < deadline, `Scope did not drain: ${scope}`);
+        assert(performance.now() < deadline, "Scope did not drain");
         await delay(50);
       }
     }
@@ -367,12 +369,25 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       } catch (error) {
         failure = error;
       } finally {
-        const stopped = await Promise.allSettled([
-          ...Array.from(children, ([side, child]) => stopSide(side, child)),
-          ...monitors.map((monitor) => stopChild(monitor)),
-        ]);
-        failure ??=
-          interrupt.signal.reason ?? stopped.find((result) => result.status === "rejected")?.reason;
+        const cleanup = [
+          ...Array.from(children, ([side, child]) => [unit(side), stopSide(side, child)]),
+          ...monitors.map((child) => [basename(child.spawnfile), stopChild(child)]),
+        ];
+        const stopped = await Promise.allSettled(cleanup.map(([, stop]) => stop));
+        const unverified = stopped.flatMap((result, i) =>
+          result.status === "rejected" ? [`${cleanup[i][0]}: ${result.reason.message}`] : [],
+        );
+        failure ??= interrupt.signal.reason;
+        // A signal and a failed teardown can coincide. The operator needs every unresolved owner.
+        if (unverified.length) {
+          failure = new Error(
+            [
+              ...new Set([failure?.message, interrupt.signal.reason?.message].filter(Boolean)),
+              `Keep slot ${slot} out of use until cleanup is verified.`,
+              ...unverified,
+            ].join("\n"),
+          );
+        }
         meta.valid = !failure;
         if (failure) {
           meta.error = failure.message;
