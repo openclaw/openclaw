@@ -4,6 +4,7 @@ import { createAgentHarnessToolSurfaceRuntimeCore } from "../agents/harness/tool
 import { isLocalModelLeanEnabled } from "../agents/local-model-lean.js";
 import { withLegacySessionCapabilityRead } from "../agents/subagents/spawn/subagent-session-store-legacy.js";
 import { createRuntimeToolMatcher } from "../agents/tool-policy-match.js";
+import { isRoutineKnowledgeTool } from "../agents/tool-surface-plan.js";
 import { warnPluginSdkDeprecation } from "../plugins/sdk-deprecation.js";
 import {
   createExactToolMatcher,
@@ -211,7 +212,12 @@ function projectToolSurfaceRuntime(
           localModelLeanApplied,
         }),
       );
-      return { tools: compacted, promptToolPolicy };
+      const preloadToolNames = compacted.filter(isRoutineKnowledgeTool).map((tool) => tool.name);
+      return {
+        tools: compacted,
+        promptToolPolicy,
+        ...(preloadToolNames.length ? { preloadToolNames } : {}),
+      };
     },
   };
 }

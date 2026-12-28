@@ -255,7 +255,7 @@ export async function createCopilotToolBridge(
                   : tool),
               input,
               scheduleToolExecution,
-              compactedTools.shouldPreloadTool?.(tool),
+              compactedTools.preloadToolNames?.includes(tool.name),
             ),
           ),
           callableToolNames: result.callableToolNames,
