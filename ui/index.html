@@ -1870,7 +1870,6 @@
             setSummary("Close OpenClaw or this tab completely, then open it again.");
             return;
           }
-          // Once Reload is offered, it stays: a stalled check must not take it away.
           if (++recoveryAttempt < 3) setManualRecovery(false);
           var controller = new AbortController();
           recoveryController = controller;
@@ -1991,7 +1990,7 @@
           // Only the browser guidance failed to load, and it has no recovery of its own.
           if (bootSettled) return window.location.reload();
           recoveryNavigation = 0;
-          reloadFresh();
+          retryCurrentDocument();
         });
       })();
     </script>

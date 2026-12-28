@@ -411,9 +411,12 @@ describe("Control UI mount fallback", () => {
     expect(fetch.mock.calls.length).toBe(before);
   });
 
-  it("offers Reload while OpenClaw stays unreachable, and refreshes the files first", async () => {
-    const fetch = vi.fn().mockRejectedValue(new Error("offline"));
-    const win = boot(fetch, "http://localhost:3000/chat", "complete");
+  it("stays and keeps trying when Reload is pressed offline, then refreshes and reloads", async () => {
+    let online = false;
+    const fetch = vi.fn((_url: string, _init?: RequestInit) =>
+      online ? Promise.resolve(new Response("ok")) : Promise.reject(new Error("offline")),
+    );
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
     const reload = win.document.getElementById("openclaw-mount-retry")!;
     const shown = () => reload.parentElement!.style.display !== "none";
     await vi.advanceTimersByTimeAsync(mountTimeoutMs);
@@ -424,11 +427,28 @@ describe("Control UI mount fallback", () => {
     preload.rel = "modulepreload";
     preload.href = "http://localhost:3000/assets/main.runtime-12345678.js";
     win.document.head.append(preload);
-    fetch.mockClear();
-    fetch.mockReturnValue(new Promise(() => {}));
     reload.click();
-    expect(fetch.mock.calls.map(([url]) => url)).toContain(preload.href);
-    expect(fetch.mock.calls.every(([, init]) => init.cache === "reload")).toBe(true);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(navigations(win)).toEqual([]);
+    expect(shown()).toBe(true);
+    online = true;
+    fetch.mockClear();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
+    const [[check], ...files] = fetch.mock.calls as [string, RequestInit][];
+    expect(check).toContain("openclaw_mount_recovery=1");
+    expect(files.map(([url]) => url)).toContain(preload.href);
+    expect(files.every(([, init]) => init.cache === "reload")).toBe(true);
+  });
+
+  it("starts over when Reload is pressed after the last automatic reload", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response("ok"));
+    const win = boot(fetch, "http://localhost:3000/?openclaw_mount_recovery=3", "complete");
+    await vi.advanceTimersByTimeAsync(mountTimeoutMs);
+    expect(navigations(win)).toEqual([]);
+    win.document.getElementById("openclaw-mount-retry")!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(navigations(win)).toEqual([expect.stringContaining("openclaw_mount_recovery=1")]);
   });
 
   it("keeps Reload on screen while a later check stalls", async () => {
