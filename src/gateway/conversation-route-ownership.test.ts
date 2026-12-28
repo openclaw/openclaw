@@ -165,7 +165,10 @@ describe("prepared plugin route eligibility", () => {
   });
 
   it("keeps the internal observation flag out of the plugin's route context", async () => {
-    const resolveConversationRouteOwner = vi.fn(() => ({ kind: "agent" as const, agentId: "main" }));
+    const resolveConversationRouteOwner = vi.fn(() => ({
+      kind: "agent" as const,
+      agentId: "main",
+    }));
     setActivePluginRegistry(
       createTestRegistry([
         {
