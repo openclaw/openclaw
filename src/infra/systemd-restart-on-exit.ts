@@ -18,6 +18,8 @@ const UNIT_PROPERTIES = [
   "KillSignal",
   "RestartKillSignal",
   "SendSIGHUP",
+  "RemainAfterExit",
+  "ExitType",
 ].join(",");
 
 function systemctlUser(args: string[]) {
@@ -48,7 +50,9 @@ function restartOwnSystemdUserUnit(): void {
     (unit.restartmode ?? "normal") !== "normal" ||
     unit.killsignal !== SIGTERM_NUMBER ||
     unit.restartkillsignal !== SIGTERM_NUMBER ||
-    unit.sendsighup !== "no"
+    unit.sendsighup !== "no" ||
+    unit.remainafterexit !== "no" ||
+    (unit.exittype ?? "main") !== "main"
   ) {
     return;
   }

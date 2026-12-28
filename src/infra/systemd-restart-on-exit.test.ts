@@ -27,6 +27,8 @@ const generated = {
   KillSignal: "15",
   RestartKillSignal: "15",
   SendSIGHUP: "no",
+  RemainAfterExit: "no",
+  ExitType: "main",
 };
 const reply = (properties: Record<string, string>) => ({
   status: 0,
@@ -74,7 +76,7 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
           "--user",
           "--no-ask-password",
           "show",
-          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP",
+          "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus,RestartSteps,RestartMode,KillSignal,RestartKillSignal,SendSIGHUP,RemainAfterExit,ExitType",
           "--",
           UNIT,
         ],
@@ -128,6 +130,8 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
     ["stops with another signal", { KillSignal: "2" }],
     ["restarts with SIGKILL", { RestartKillSignal: "9" }],
     ["also sends SIGHUP", { SendSIGHUP: "yes" }],
+    ["stays active after exit", { RemainAfterExit: "yes" }],
+    ["waits for its whole cgroup to exit", { ExitType: "cgroup" }],
   ])("leaves the unit alone when it %s", (_name, override) => {
     spawnSync.mockReturnValue(reply({ ...generated, ...override }));
     exit(0);
@@ -136,13 +140,13 @@ describe("restartSystemdUserUnitOnCleanExit", () => {
   });
 
   it("accepts a manager too old to know stepped backoff or restart modes", () => {
-    const { RestartSteps: _steps, RestartMode: _mode, ...older } = generated;
+    const { RestartSteps: _steps, RestartMode: _mode, ExitType: _type, ...older } = generated;
     spawnSync.mockReturnValue(reply(older));
     exit(0);
     expect(restartCalls()).toHaveLength(1);
   });
 
-  it.each(["KillSignal", "RestartKillSignal", "SendSIGHUP"])(
+  it.each(["KillSignal", "RestartKillSignal", "SendSIGHUP", "RemainAfterExit"])(
     "leaves the unit alone when %s is not reported",
     (property) => {
       spawnSync.mockReturnValue(
