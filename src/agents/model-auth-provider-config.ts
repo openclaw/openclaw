@@ -21,7 +21,7 @@ import { isShellEnvAppliedKey } from "../infra/shell-env.js";
 import { canResolveEnvSecretRefInReadOnlyPath } from "../plugin-sdk/secret-ref-readonly.internal.js";
 import { NON_ENV_SECRETREF_MARKER } from "../secrets/provider-credential-values.js";
 import { SecretSurfaceUnavailableError } from "../secrets/runtime-degraded-state.js";
-import { mintSecretSentinel } from "../secrets/sentinel.js";
+import { looksLikeSecretSentinel, mintSecretSentinel } from "../secrets/sentinel.js";
 import { appendConfigPathSegment } from "../shared/dot-path.js";
 import { normalizeOptionalSecretInput } from "../utils/normalize-secret-input.js";
 import {
@@ -45,6 +45,12 @@ import {
 import { EXPLICIT_LOCAL_HOSTNAMES, isLocalProviderBaseUrl } from "./model-provider-local.js";
 import type { ProviderAuthAliasLookupParams } from "./provider-auth-aliases.js";
 
+export function protectSecretRefApiKey(apiKey: string, provider: string): string {
+  return looksLikeSecretSentinel(apiKey)
+    ? apiKey
+    : mintSecretSentinel(apiKey, { label: `model-auth:${provider}` });
+}
+
 export function projectResolvedProfileAuth(params: {
   apiKey: string;
   enabled?: boolean;
@@ -65,7 +71,7 @@ export function projectResolvedProfileAuth(params: {
   return {
     apiKey:
       ref && params.enabled
-        ? mintSecretSentinel(params.apiKey, { label: `model-auth:${params.provider}` })
+        ? protectSecretRefApiKey(params.apiKey, params.provider)
         : params.apiKey,
     profileId: params.profileId,
     source: `profile:${params.profileId}`,
@@ -183,9 +189,7 @@ export function resolveUsableCustomProviderApiKey(params: {
       ? "models.json"
       : resolveEnvSourceLabel([envVarName], `${envVarName} (models.json secretref)`);
     return {
-      apiKey: params.secretSentinels
-        ? mintSecretSentinel(envValue, { label: `model-auth:${params.provider}` })
-        : envValue,
+      apiKey: params.secretSentinels ? protectSecretRefApiKey(envValue, params.provider) : envValue,
       source,
     };
   }
@@ -633,7 +637,7 @@ export function sentinelizeConfigSecretRefEnvApiKey(params: {
         ? configured.trim().slice(SECRETREF_ENV_HEADER_MARKER_PREFIX.length)
         : undefined;
   return envId && params.source.includes(envId)
-    ? mintSecretSentinel(params.apiKey, { label: `model-auth:${params.provider}` })
+    ? protectSecretRefApiKey(params.apiKey, params.provider)
     : params.apiKey;
 }
 

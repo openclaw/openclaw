@@ -1,5 +1,6 @@
 import { randomUUID, X509Certificate } from "node:crypto";
 import tls from "node:tls";
+import { collectErrorGraphCandidates, readErrorCauses } from "../infra/errors.js";
 import { shouldUseEnvHttpProxyForUrl } from "../infra/net/proxy-env.js";
 import type { PinnedDispatcherPolicy } from "../infra/net/ssrf.js";
 import type { Model } from "../llm/types.js";
@@ -18,6 +19,21 @@ type ProxyKeyModel = Model & {
     headers: Headers,
   ) => Extract<PinnedDispatcherPolicy, { mode: "explicit-proxy" }>;
 };
+
+export function formatSecretEgressProxyFailure(error: Error): string {
+  for (const cause of collectErrorGraphCandidates(error, readErrorCauses)) {
+    if (!(cause instanceof Error)) {
+      continue;
+    }
+    if (cause.message.startsWith("Proxy response (403)")) {
+      return "The Gateway secret egress proxy denied this destination. Use an allowed model or ask the Gateway operator to check the destination allowlist.";
+    }
+    if (cause.message.startsWith("Proxy response (407)")) {
+      return "The Gateway secret egress proxy grant is no longer valid. Start a new Gateway exec command or use view_image for images.";
+    }
+  }
+  return "Google request through the Gateway secret egress proxy failed. Check the proxy connection or use view_image for images.";
+}
 
 function refuseProxyKey(): never {
   throw new Error(

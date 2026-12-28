@@ -59,7 +59,10 @@ import {
 import { redactProviderResponseErrorText } from "./provider-request-header-redaction.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
 import { requestBodyHasStreamTrue } from "./provider-transport-request-body.js";
-import { resolveModelSecretEgress } from "./provider-transport-secret-egress.js";
+import {
+  formatSecretEgressProxyFailure,
+  resolveModelSecretEgress,
+} from "./provider-transport-secret-egress.js";
 import {
   cancelReaderBestEffort,
   findSseEventEnd,
@@ -429,10 +432,7 @@ export function buildGuardedModelFetch(
         remediatedError instanceof TypeError &&
         remediatedError.message === "fetch failed"
       ) {
-        throw new TypeError(
-          "Google request through the Gateway secret egress proxy failed. Start a new Gateway exec command or use view_image for images.",
-          { cause: error },
-        );
+        throw new TypeError(formatSecretEgressProxyFailure(remediatedError), { cause: error });
       }
       throw remediatedError;
     }
