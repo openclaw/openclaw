@@ -3854,6 +3854,66 @@ describe("prepareCliRunContext", () => {
     expect(claude.forkImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
   });
 
+  it("gives a fresh Gemini CLI fork the screenshots from answered parent turns", async () => {
+    const { dir, sessionTarget } = fixture.session;
+    setCliBackendForPrepareTest({
+      id: "google-gemini-cli",
+      pluginId: "google",
+      modelProvider: "google",
+      imageArg: "@",
+      reseedFromRawTranscriptWhenUncompacted: true,
+    });
+    const parent = SessionManager.open(sessionTarget, dir);
+    const png = createSolidPngBuffer(1, 1, { r: 200, g: 40, b: 90 });
+    const saved = await saveMediaBuffer(png, "image/png");
+    const screenshot = {
+      ...makeUserMessage("What is in this screenshot?", 1),
+      __openclaw: {
+        media: [{ kind: "image", url: `media://inbound/${saved.id}` }],
+        mediaImageLayout: { slots: [{ kind: "inline", factIndex: 0 }] },
+      },
+    };
+    await parent.appendMessageAsync(screenshot);
+    const reply = await appendInjectedAssistantMessageToTranscript({
+      ...sessionTarget,
+      message: "A pink square.",
+    });
+    expect(reply.ok).toBe(true);
+    const sessionKey = "agent:main:subagent:gemini-fork";
+    const fork = await forkSessionEntryFromParent({
+      agentId: sessionTarget.agentId,
+      fallbackEntry: { sessionId: "", updatedAt: 2 },
+      storePath: sessionTarget.storePath,
+      parentSessionKey: sessionTarget.sessionKey,
+      sessionKey,
+    });
+    if (fork.status !== "forked") {
+      throw new Error(`Expected a transcript fork, got ${fork.status}`);
+    }
+    const prompt = "Describe the screenshot the user sent earlier.";
+    const child = {
+      provider: "google-gemini-cli",
+      sessionId: fork.fork.sessionId,
+      sessionFile: fork.fork.sessionFile,
+      sessionKey,
+      sessionEntry: fork.sessionEntry,
+      sessionTarget: { ...sessionTarget, sessionId: fork.fork.sessionId, sessionKey },
+      prompt,
+    };
+    const recorder = createUserTurnTranscriptRecorder({
+      input: { text: prompt, idempotencyKey: "gemini-fork-opening" },
+      target: { ...child.sessionTarget, sessionEntry: fork.sessionEntry },
+    });
+    await recorder.persistApproved();
+
+    const fresh = await fixture.prepare({ ...child, userTurnTranscriptRecorder: recorder });
+    expect(fresh.openClawHistoryPrompt).toContain("[Screenshot 1]");
+    expect(fresh.historyImages?.map((image) => image.data)).toEqual([png.toString("base64")]);
+
+    const resumed = await fixture.prepare({ ...child, cliSessionId: "child-native-session" });
+    expect(resumed.historyImages).toBeUndefined();
+  });
+
   it("does not replay the already-admitted current user turn during fresh CLI recovery", async () => {
     await withAuthenticatedHistory("claude-cli", async (prepare) => {
       fixture.appendTranscript({
