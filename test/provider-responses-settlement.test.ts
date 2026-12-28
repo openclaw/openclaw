@@ -2273,8 +2273,8 @@ it.each(
         "late revised",
         "early revised",
         "early retained",
-        ...["timed", "untimed"].flatMap((end) =>
-          ["complete", "partial"].flatMap((fragment) =>
+        ...["timed", "untimed", "timedDelta", "snapshotEnd"].flatMap((end) =>
+          ["complete", "partial", "fragmented"].flatMap((fragment) =>
             ["retained", "revised", "shared", "dropped"].map((final) =>
               [end, fragment, final].join(" "),
             ),
@@ -2308,7 +2308,11 @@ it.each(
       nextCallId: () => "model-call",
     })(openRouterModel, { messages: [] });
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
-    const terminalCase = mode.startsWith("timed ") || mode.startsWith("untimed ");
+    const terminalCase =
+      mode.startsWith("timed ") ||
+      mode.startsWith("untimed ") ||
+      mode.startsWith("timedDelta ") ||
+      mode.startsWith("snapshotEnd ");
     const dropped = mode.endsWith(" dropped");
     const retained = {
       ...tool,
@@ -2357,17 +2361,19 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 60);
-    const fragments = mode.includes(" partial ")
-      ? ['{"q":"rea']
-      : mode.startsWith("nested ")
-        ? ['{"status":']
-        : mode.startsWith("prefix ")
-          ? ['"ready"}']
-          : mode.startsWith("signature ")
-            ? ['{"q": "rea']
-            : mode.startsWith("split ")
-              ? ['{"q":"', 'ready"}']
-              : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    const fragments = mode.includes(" fragmented ")
+      ? ['{"q":"rea', 'dy"}']
+      : mode.includes(" partial ")
+        ? ['{"q":"rea']
+        : mode.startsWith("nested ")
+          ? ['{"status":']
+          : mode.startsWith("prefix ")
+            ? ['"ready"}']
+            : mode.startsWith("signature ")
+              ? ['{"q": "rea']
+              : mode.startsWith("split ")
+                ? ['{"q":"', 'ready"}']
+                : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
     if (mode === "prefix end revised") {
       source.push({
         type: "toolcall_end",
@@ -2379,14 +2385,23 @@ it.each(
       source.push({ type: "toolcall_start", contentIndex: 0, partial, buffered: true });
     } else {
       for (const delta of fragments) {
-        source.push({ type: "toolcall_delta", contentIndex: 0, partial, delta });
+        source.push(
+          { type: "toolcall_delta", contentIndex: 0, partial, delta },
+          mode.startsWith("timedDelta ")
+            ? { snapshotAt: start + 55, provisional: true }
+            : undefined,
+        );
         clock.mockReturnValue(start + 70);
       }
     }
     if (terminalCase) {
       source.push(
         { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
-        mode.startsWith("timed ") ? { snapshotAt: start + 70, provisional: true } : undefined,
+        mode.startsWith("snapshotEnd ")
+          ? { snapshotAt: start + 70 }
+          : mode.startsWith("timed")
+            ? { snapshotAt: start + 70, provisional: true }
+            : undefined,
       );
     }
     if (mode.startsWith("early ") || mode === "signature after end") {
@@ -2431,7 +2446,9 @@ it.each(
       { type: "text", text: "ready" },
     ]);
     const first = terminalCase
-      ? mode.endsWith(" retained") || mode.endsWith(" partial shared")
+      ? mode.endsWith(" retained") ||
+        mode.endsWith(" partial shared") ||
+        mode.endsWith(" fragmented shared")
         ? 60
         : 80
       : mode === "seed retained"

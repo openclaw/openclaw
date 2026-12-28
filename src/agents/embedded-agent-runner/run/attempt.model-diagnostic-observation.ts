@@ -338,16 +338,21 @@ function observeModelResponse(
       value.type === "toolcall_end")
       ? value.contentIndex
       : undefined;
+  const snapshotAt =
+    timing?.snapshotAt !== undefined && !timing.provisional && timing.snapshotAt <= timing.first
+      ? timing.snapshotAt
+      : undefined;
+  const toolSnapshot =
+    toolIndex !== undefined && typeof timing?.pendingOutput === "object" ? snapshotAt : undefined;
   if (kind === "chunk" && !state.terminalEventEmitted) {
     state.lastStreamActivityAtMs = timing?.last ?? now;
     if (
-      timing?.snapshotAt !== undefined &&
-      !timing.provisional &&
-      timing.snapshotAt <= timing.first &&
-      (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === timing.snapshotAt)
+      toolSnapshot === undefined &&
+      snapshotAt !== undefined &&
+      (state.timeToFirstTokenMs === undefined || state.pendingSnapshotAtMs === snapshotAt)
     ) {
       state.bufferedResponse ??= {
-        observedAtMs: timing.snapshotAt,
+        observedAtMs: snapshotAt,
         outputObserved: true,
         toolIndex,
       };
@@ -374,8 +379,11 @@ function observeModelResponse(
         const tools = (state.pendingTools ??= new Map());
         if (!tools.has(decision)) {
           tools.set(decision, {
-            elapsed,
-            buffered: value.type !== "toolcall_delta" || value.buffered === true,
+            elapsed: toolSnapshot === undefined ? elapsed : Math.max(0, toolSnapshot - startedAt),
+            buffered:
+              toolSnapshot !== undefined ||
+              value.type !== "toolcall_delta" ||
+              value.buffered === true,
             snapshotsSeen: timing?.snapshotsSeen,
             contentIndex: toolIndex,
           });

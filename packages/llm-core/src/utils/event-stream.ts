@@ -398,6 +398,7 @@ type ToolPreview = {
   raw: string;
   prefix: string;
   fragment: boolean;
+  firstValue?: string | null;
   decision: { confirmed?: boolean };
 };
 
@@ -412,12 +413,14 @@ function confirmsPreview(preview: ToolPreview, tool: ToolCall | undefined) {
     const encoded = JSON.stringify(tool.arguments);
     const signature = tool.argumentsSignature;
     const value = preview.prefix + preview.raw;
-    if (encoded.startsWith(value)) {
+    const retained = (text: string) =>
+      text.startsWith(value) || (preview.firstValue != null && text.startsWith(preview.firstValue));
+    if (retained(encoded)) {
       return true;
     }
     if (
       signature?.value === encoded &&
-      signature.raw.startsWith(value) &&
+      retained(signature.raw) &&
       stableStringify(JSON.parse(signature.raw)) === stableStringify(tool.arguments)
     ) {
       return true;
@@ -485,6 +488,10 @@ export class AssistantMessageEventStream
       pending[key] = preview;
     }
     if (event.type === "toolcall_delta") {
+      if (preview.firstValue === undefined && event.delta.trim()) {
+        const first = preview.prefix + preview.raw + event.delta;
+        preview.firstValue = /[:[]\s*(?:"[^"]|[-0-9ftn])/u.test(first) ? first : null;
+      }
       preview.raw += event.delta;
     } else {
       try {
@@ -538,23 +545,31 @@ export class AssistantMessageEventStream
           snapshotAt: snapshot?.snapshotAt,
           provisional: snapshot?.provisional,
           pendingOutput:
-            typeof timing === "object"
-              ? "toolAcceptance" in timing
-                ? timing.toolAcceptance
-                : undefined
-              : this.toolPreview(event),
+            typeof timing === "object" && "toolAcceptance" in timing
+              ? timing.toolAcceptance
+              : undefined,
         });
       }
     }
-    if (!this.done && this.pendingTools) {
-      if (event.type === "toolcall_end" && this.pendingTools.has(event.contentIndex)) {
-        const observed = assistantEventTimes.get(event);
-        if (observed && !observed.pendingOutput) {
-          assistantEventTimes.set(event, { ...observed, pendingOutput: this.toolPreview(event) });
+    if (
+      !this.done &&
+      (event.type === "toolcall_start" ||
+        event.type === "toolcall_delta" ||
+        event.type === "toolcall_end")
+    ) {
+      const observed = assistantEventTimes.get(event);
+      if (observed && !observed.pendingOutput) {
+        const pendingOutput = this.toolPreview(event);
+        if (pendingOutput) {
+          assistantEventTimes.set(event, { ...observed, pendingOutput });
         }
-      } else if (event.type === "error" || event.type === "done" || event.type === "start") {
-        this.settleToolPreviews(event.type === "done" ? event.message : undefined);
       }
+    } else if (
+      !this.done &&
+      this.pendingTools &&
+      (event.type === "error" || event.type === "done" || event.type === "start")
+    ) {
+      this.settleToolPreviews(event.type === "done" ? event.message : undefined);
     }
     if (!this.done && event.type === "text_delta" && !event.partial) {
       const previous = this.queue[this.queue.length - 1];
