@@ -147,16 +147,26 @@ export const CLEANUP_REMOTE_SKILLS_STAGE = [
   "collect_expired()",
 ].join("\n");
 
-export const CLEAR_REMOTE_SKILLS = [
+export const RECLAIM_REMOTE_SKILLS_SPACE = [
   "import errno, os, shutil, stat, sys, time",
   REMOVE_OWNED_STAGE,
   OPEN_LIVE_SKILLS,
-  "os.fchdir(open_live())",
-  "for name in os.listdir('.'):",
-  "    if stat.S_ISDIR(os.lstat(name).st_mode):",
-  "        remove_owned_stage(name)",
+  "live_root = open_live()",
+  "os.fchdir(live_root)",
+  "names = os.listdir('.')",
+  "if '.staging' in names:",
+  "    enter_staging(live_root)",
+  "    retired = [name for name in os.listdir('.') if name.startswith('retired-')]",
+  "    if retired:",
+  "        names = [stage, *retired]",
   "    else:",
+  "        os.fchdir(live_root)",
+  "for name in names:",
+  "    if os.path.isdir(name) and not os.path.islink(name):",
+  "        remove_owned_stage(name)",
+  "    elif os.path.lexists(name):",
   "        os.unlink(name)",
+  "print('retired' if stage in names else 'live')",
 ].join("\n");
 
 const DESCRIBE_SKILLS = [
@@ -196,6 +206,8 @@ export const VERIFY_REMOTE_SKILLS = [
   DESCRIBE_SKILLS,
   "expected, umask = json.load(sys.stdin), os.umask(0)",
   "os.umask(umask)",
+  "if os.geteuid() == 0:",
+  "    umask = 0",
   "def matches(name, wanted, found):",
   "    kind, mode, links, data = found",
   "    return wanted[0] == kind and wanted[2:] == [links, data] and mode in (wanted[1], wanted[1] & ~umask)",

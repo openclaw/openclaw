@@ -18,7 +18,7 @@ import {
   PUBLISH_REMOTE_WORKSPACE,
   CLEANUP_REMOTE_SKILLS_STAGE,
   CLEANUP_REMOTE_WORKSPACE_STAGE,
-  CLEAR_REMOTE_SKILLS,
+  RECLAIM_REMOTE_SKILLS_SPACE,
   VERIFY_REMOTE_SKILLS,
 } from "./remote-shell-bootstrap-python.js";
 import {
@@ -361,41 +361,39 @@ class RemoteShellSandboxBackendImpl {
           signal?.throwIfAborted();
           this.params.createParams.assertRuntimeCurrent?.();
         };
-        const upload = async (remoteDir: string) => {
-          await session.uploadDirectory({
-            localDir: skillsWorkspaceDir,
-            remoteDir,
-            remoteRootDir: runtimeRootDir,
-            signal,
-          });
-        };
         const verification = await runScript(VERIFY_REMOTE_SKILLS, JSON.stringify(expected));
         if (verification.stdout.toString("utf8").trim() === "unchanged") {
           return;
         }
         checkCurrent();
-        if (hasSkills) {
+        let staged = !hasSkills;
+        let clearedLive = false;
+        while (!staged) {
           try {
-            await upload(stagingDir);
+            await session.uploadDirectory({
+              localDir: skillsWorkspaceDir,
+              remoteDir: stagingDir,
+              remoteRootDir: runtimeRootDir,
+              signal,
+            });
+            staged = true;
           } catch (error) {
-            if (error instanceof RemoteStorageFullError) {
-              checkCurrent();
-              await runScript(CLEAR_REMOTE_SKILLS);
-              checkCurrent();
-              await upload(remoteSkillsWorkspaceDir);
-              return;
+            if (clearedLive || !(error instanceof RemoteStorageFullError)) {
+              await this.cleanupRemoteStage(
+                session,
+                CLEANUP_REMOTE_SKILLS_STAGE,
+                scriptArgs,
+                AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
+              );
+              throw error;
             }
-            await this.cleanupRemoteStage(
-              session,
-              CLEANUP_REMOTE_SKILLS_STAGE,
-              scriptArgs,
-              AbortSignal.timeout(REMOTE_SKILLS_CLEANUP_TIMEOUT_MS),
-            );
-            throw error;
+            checkCurrent();
+            const reclaimed = await runScript(RECLAIM_REMOTE_SKILLS_SPACE);
+            clearedLive = reclaimed.stdout.toString("utf8").trim() === "live";
           }
+          checkCurrent();
         }
-        signal?.throwIfAborted();
-        this.params.createParams.assertRuntimeCurrent?.();
+        checkCurrent();
         await session.runCommand({
           remoteCommand: buildRemoteCommand([
             "/bin/sh",

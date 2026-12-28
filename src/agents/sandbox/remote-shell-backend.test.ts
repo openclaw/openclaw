@@ -686,23 +686,37 @@ describe.runIf(process.platform === "linux" || process.platform === "darwin")(
       expect(await fs.readdir(fixture.live)).toEqual([".staging"]);
     });
 
-    it("updates skills in place when there is no room for a second copy", async () => {
-      const fixture = await createSkillsFixture();
-      await writeFile(path.join(fixture.skillsWorkspaceDir, "skills", "new", "SKILL.md"), "new");
-      await fs.writeFile(fixture.skillFile, "second version");
-      await fs.mkdir(path.join(fixture.staging, "retired-recent"));
-      const full = await fixture.createBackend({
-        uploadDirectory: async (params) => {
-          if (params.remoteDir.startsWith(fixture.staging)) {
-            throw new RemoteStorageFullError("tar: Cannot write: No space left on device");
-          }
-          await fixture.localSession.uploadDirectory(params);
-        },
-      });
-      await run(full);
-      await expectText(fixture.liveSkillFile, "second version");
-      expect(await fs.readdir(fixture.live)).toEqual(["skills"]);
-    });
+    it.each(["retired", "live"])(
+      "frees %s skills when a second copy does not fit",
+      async (kind) => {
+        const fixture = await createSkillsFixture();
+        await writeFile(path.join(fixture.skillsWorkspaceDir, "skills", "new", "SKILL.md"), "new");
+        await fs.writeFile(fixture.skillFile, "second version");
+        if (kind === "retired") {
+          await fs.mkdir(path.join(fixture.staging, "retired-recent"));
+        }
+        const root = await fs.stat(fixture.live);
+        const available: string[][] = [];
+        const full = await fixture.createBackend({
+          uploadDirectory: async (params) => {
+            available.push((await fs.readdir(fixture.live)).toSorted());
+            if (available.length === 1) {
+              await fs.mkdir(params.remoteDir);
+              throw new RemoteStorageFullError("tar: Cannot write: No space left on device");
+            }
+            await fixture.localSession.uploadDirectory(params);
+          },
+        });
+        await run(full);
+        await expectText(fixture.liveSkillFile, "second version");
+        expect(available).toEqual([
+          [".staging", "skills"],
+          kind === "retired" ? [".staging", "skills"] : [],
+        ]);
+        expect((await fs.stat(fixture.live)).ino).toBe(root.ino);
+        expect(await fs.readdir(fixture.staging)).not.toContain("retired-recent");
+      },
+    );
 
     it.runIf(process.platform === "linux")("compares large files in bounded memory", async () => {
       const fixture = await createSkillsFixture();
@@ -886,6 +900,17 @@ async function uploadFixture(prefix: string, payload: string | Buffer) {
 }
 
 describe.runIf(process.platform !== "win32")("provider-owned remote shell transport", () => {
+  it("reports a refused upload without sending the whole archive", async () => {
+    const upload = await uploadFixture("remote-shell-refused-", "payload");
+    await fs.truncate(path.join(upload.localDir, "payload"), 2 ** 42);
+    await fs.symlink(upload.localDir, upload.remoteDir);
+    const session = sessionFor(upload.root);
+    await expect(session.uploadDirectory(upload)).rejects.toThrow(
+      "unsafe remote directory symlink",
+    );
+    await session.dispose();
+  });
+
   it("reports a full remote disk even when extraction stops early", async () => {
     const upload = await uploadFixture("remote-shell-full-", Buffer.alloc(4 * 1024 * 1024, 0x61));
     const bin = path.join(upload.root, "bin");
@@ -893,7 +918,7 @@ describe.runIf(process.platform !== "win32")("provider-owned remote shell transp
     await fs.writeFile(
       path.join(bin, "tar"),
       `#!/bin/sh
-if [ "\${LC_ALL:-$LC_MESSAGES}" = C ]; then echo "tar: No space left on device" >&2; fi
+if [ "\${LC_ALL:-$LC_MESSAGES}" = C ]; then echo "tar: x: Wrote only 512 of 10240 bytes" >&2; fi
 echo "tar: charset $LC_CTYPE" >&2
 exit 1
 `,

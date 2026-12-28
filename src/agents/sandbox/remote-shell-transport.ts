@@ -195,7 +195,7 @@ async function uploadDirectoryToRemoteCommand(
   const remoteCommand = buildRemoteCommand([
     "/bin/sh",
     "-c",
-    `trap 'cat >/dev/null' EXIT\n[ -z "\${LC_ALL:-}" ] || export LC_CTYPE="$LC_ALL"\nunset LC_ALL\nexport LC_MESSAGES=C\n${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1"`,
+    `[ -z "\${LC_ALL:-}" ] || export LC_CTYPE="$LC_ALL"\nunset LC_ALL\nexport LC_MESSAGES=C\n${ENSURE_REMOTE_REAL_DIRECTORY_SCRIPT}\ntar -xf - -C "$1" && cat >/dev/null`,
     "openclaw-sandbox-upload",
     params.remoteDir,
     params.remoteRootDir ?? params.remoteDir,
@@ -221,11 +221,18 @@ async function uploadDirectoryToRemoteCommand(
     signal: params.signal,
   });
   let failure: Error | undefined;
+  let remoteClosed = false;
   const fail = (error: unknown) => {
-    if (failure) {
+    if (failure || remoteClosed) {
       return;
     }
-    failure = toErrorObject(error, "Non-Error rejection");
+    const cause = toErrorObject(error, "Non-Error rejection");
+    if ("code" in cause && cause.code === "EPIPE") {
+      remoteClosed = true;
+      tar.kill("SIGKILL");
+      return;
+    }
+    failure = cause;
     for (const child of [tar, remote]) {
       try {
         child.kill("SIGKILL");
@@ -246,7 +253,10 @@ async function uploadDirectoryToRemoteCommand(
         }
         const output = Buffer.concat(stderr).toString("utf8").trim();
         const storageFull =
-          child === remote && /: (?:No space left on device|Disk quota exceeded)\s*$/m.test(output);
+          child === remote &&
+          /: (?:No space left on device|Disk quota exceeded|Wrote only \d+ of \d+ bytes?)\s*$/m.test(
+            output,
+          );
         const message =
           code === null
             ? `${name} exited from signal ${signal ?? "unknown"}`
@@ -255,7 +265,7 @@ async function uploadDirectoryToRemoteCommand(
       });
     });
   };
-  const pending = [completion(tar, "tar"), completion(remote, "remote")];
+  const pending = [completion(tar, "tar"), completion(remote, "remote")] as const;
   remote.stdout?.resume();
   if (tar.stdout && remote.stdin) {
     pipeline(tar.stdout, remote.stdin, (error) => {
@@ -264,8 +274,8 @@ async function uploadDirectoryToRemoteCommand(
       }
     });
   }
-  const results = await Promise.all(pending);
-  const error = failure ?? results.find((result) => result !== undefined);
+  const [tarError, remoteError] = await Promise.all(pending);
+  const error = failure ?? (remoteClosed ? (remoteError ?? tarError) : (tarError ?? remoteError));
   if (error) {
     throw error;
   }
