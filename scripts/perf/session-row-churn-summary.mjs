@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -24,7 +24,15 @@ function read(path) {
 }
 
 function names(path) {
-  return statSync(path, { throwIfNoEntry: false })?.isDirectory() ? readdirSync(path) : [];
+  try {
+    return readdirSync(path);
+  } catch (error) {
+    // Saved runs can omit a side or contain a retention-prefixed notes file.
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") {
+      return [];
+    }
+    throw error;
+  }
 }
 
 function p90(values) {

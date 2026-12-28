@@ -6,6 +6,7 @@ import { withTempDirSync } from "../../src/test-helpers/temp-dir.js";
 
 it("rounds saved means once and keeps cancelling pair deltas", () => {
   withTempDirSync({ prefix: "session-row-churn-" }, (root) => {
+    writeFileSync(join(root, "retention-notes.txt"), "campaign notes");
     const result = {
       waveReports: [{ submitted: 200, completed: 200 }],
       wireSamples: Array.from({ length: 195 }, (_, ms) => ({
@@ -49,6 +50,7 @@ it("rounds saved means once and keeps cancelling pair deltas", () => {
         encoding: "utf8",
       }),
     );
+    expect(report.retention).toEqual([]);
     expect(report.summary.consumeMs.baseMean).toBe(0.4);
     expect(report.summary.gcMaxMs.pairedMeanAbsoluteDelta).toBe(1 / 3);
     expect(report.summary.gcMaxMs.wins).toBe(1);
