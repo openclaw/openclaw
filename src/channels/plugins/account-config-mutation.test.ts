@@ -8,6 +8,7 @@ import {
   createRuntimeEnv,
 } from "../../test-utils/plugin-runtime-env.js";
 import {
+  applyChannelAccountRemoval,
   applyPreparedChannelAccountConfiguration,
   prepareChannelAccountConfiguration,
 } from "./account-config-mutation.js";
@@ -130,6 +131,119 @@ it("does not resolve input when the channel has no account setup capability", as
 
   expect(prepared).toEqual({ ok: false, error: { kind: "unsupported" } });
   expect(resolveInput).not.toHaveBeenCalled();
+});
+
+describe("Feishu account removal", () => {
+  let plugin: ChannelPlugin<unknown>;
+  beforeAll(async () => {
+    const { feishuPlugin } = await loadBundledPluginFacade<{
+      feishuPlugin: ChannelPlugin<unknown>;
+    }>({
+      pluginId: "feishu",
+      artifactBasename: "channel-plugin-api.js",
+    });
+    plugin = feishuPlugin;
+  });
+
+  const primary = { appId: "cli_primary", appSecret: "primary-secret" };
+  const work = { appId: "cli_work", appSecret: "work-secret" };
+  const groups = { oc_shared: { requireMention: false } };
+  const other = { enabled: false };
+
+  async function remove(feishu: object, accountId: string, action: "delete" | "disable") {
+    const cfg = structuredClone({ channels: { feishu, other } });
+    const result = await applyChannelAccountRemoval({ cfg, plugin, runtime, accountId, action });
+    assert(result.ok, "expected Feishu account removal to succeed");
+    expect(result.value.nextConfig.channels?.other).toEqual(other);
+    return result.value.nextConfig;
+  }
+
+  it.each([
+    ["default", "work", work],
+    ["work", "default", primary],
+  ] as const)("deletes only %s and keeps %s with shared groups", async (target, kept, account) => {
+    const next = await remove(
+      { defaultAccount: "default", groups, accounts: { default: primary, work } },
+      target,
+      "delete",
+    );
+    expect(next.channels?.feishu).toMatchObject({ groups, accounts: { [kept]: account } });
+    expect(plugin.config.listAccountIds(next)).toEqual([kept]);
+    expect(plugin.config.defaultAccountId?.(next)).toBe(kept);
+  });
+
+  it.each([
+    { ...primary, groups, accounts: { work } },
+    { defaultAccount: "!!!", groups, accounts: { default: primary, work } },
+  ])("removes the default identity without leaving a dangling selector", async (cfg) => {
+    const schema = plugin.configSchema?.runtime;
+    expect(schema?.safeParse(cfg).success).toBe(true);
+    const next = await remove(cfg, "default", "delete");
+    expect(next.channels?.feishu).toEqual({ groups, accounts: { work } });
+    expect(schema?.safeParse(next.channels?.feishu).success).toBe(true);
+  });
+
+  it.each([
+    { appSecret: { source: "env", provider: "default", id: "FEISHU_TEST_UNSET_SECRET" } },
+    { appSecret: "${FEISHU_TEST_UNSET_SECRET}" },
+  ])("keeps the shared reference at the same path after default removal", async ({ appSecret }) => {
+    const shared = { appSecret, groups, accounts: { work: { appId: "cli_work" } } };
+    const next = await remove({ appId: "cli_primary", ...shared }, "default", "delete");
+    expect(next.channels?.feishu).toEqual(shared);
+    expect(plugin.config.listAccountIds(next)).toEqual(["work"]);
+    expect(plugin.config.resolveAccount(next, "work")).toMatchObject({
+      config: { appId: "cli_work", appSecret, groups },
+    });
+  });
+
+  it("retains the shared webhook settings even when a sibling overrides them", async () => {
+    const webhook = {
+      connectionMode: "webhook",
+      verificationToken: "fixture-verify",
+      encryptKey: "fixture-encrypt",
+    };
+    const sibling = { ...work, verificationToken: "work-verify", encryptKey: "work-encrypt" };
+    const cfg = { ...webhook, accounts: { default: primary, work: sibling } };
+    const schema = plugin.configSchema?.runtime;
+    expect(schema?.safeParse(cfg).success).toBe(true);
+    const next = await remove(cfg, "default", "delete");
+    expect(next.channels?.feishu).toEqual({ ...webhook, accounts: { work: sibling } });
+    expect(schema?.safeParse(next.channels?.feishu).success).toBe(true);
+  });
+
+  it("keeps shared values in place when the sibling depends on both default fields", async () => {
+    const feishu = { ...primary, accounts: { work: { enabled: true } } };
+    await expect(remove(feishu, "default", "delete")).rejects.toThrow("still inherit");
+  });
+
+  it.each([
+    { groups, accounts: { default: primary, Work: work } },
+    { defaultAccount: "Work", groups, accounts: { default: primary, work } },
+  ])("removes the stored account and clears its selector", async (cfg) => {
+    expect(plugin.configSchema?.runtime?.safeParse(cfg).success).toBe(true);
+    const next = await remove(cfg, "work", "delete");
+    expect(next.channels?.feishu).toEqual({ groups, accounts: { default: primary } });
+  });
+
+  it("rejects ambiguous stored account names without selecting a sibling", async () => {
+    const cfg = { accounts: { work, Work: primary } };
+    await expect(remove(cfg, "work", "delete")).rejects.toThrow("duplicate Feishu");
+    await expect(remove(cfg, "work", "disable")).rejects.toThrow("duplicate Feishu");
+  });
+
+  it("removes the section for a lone implicit default", async () => {
+    const next = await remove(primary, "default", "delete");
+    expect(next.channels).toEqual({ other });
+  });
+
+  it.each(["default", "Default"])("disables only the stored %s account", async (key) => {
+    const next = await remove({ accounts: { [key]: primary, work } }, "default", "disable");
+    expect(next.channels?.feishu).toEqual({
+      accounts: { [key]: { ...primary, enabled: false }, work },
+    });
+    expect(plugin.config.resolveAccount(next, key)).toMatchObject({ enabled: false });
+    expect(plugin.config.resolveAccount(next, "work")).toMatchObject({ enabled: true });
+  });
 });
 
 describe("MSTeams account configuration", () => {

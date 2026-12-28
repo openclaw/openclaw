@@ -45,6 +45,8 @@ Optional Feishu settings beyond the basic setup.
 
 `defaultAccount` controls which account is used when outbound APIs do not specify an `accountId`. Account entries inherit top-level settings; most top-level keys can be overridden per account.
 
+Before deleting the default account, give each remaining bot its own `appId` and `appSecret` if it still uses the default credentials. If other accounts need both top-level fields, OpenClaw stops without changing the configuration. Deleting one account keeps the other accounts and shared policies.
+
 Group tool restrictions resolve in this order:
 
 1. `tools` on the matching `accounts.<id>.groups` topic or group entry, then on that account's `"*"` entry.

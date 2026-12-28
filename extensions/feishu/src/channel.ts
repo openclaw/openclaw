@@ -1,11 +1,15 @@
 import { describeAccountSnapshot } from "openclaw/plugin-sdk/account-helpers";
-import { DEFAULT_ACCOUNT_ID } from "openclaw/plugin-sdk/account-resolution";
+import {
+  DEFAULT_ACCOUNT_ID,
+  normalizeAccountId,
+  normalizeOptionalAccountId,
+} from "openclaw/plugin-sdk/account-resolution";
 import { resolveAgentConfig } from "openclaw/plugin-sdk/agent-scope-runtime";
 import { formatAllowFromLowercase } from "openclaw/plugin-sdk/allow-from";
 import { ToolAuthorizationError } from "openclaw/plugin-sdk/channel-actions";
 import {
   adaptScopedAccountAccessor,
-  createHybridChannelConfigAdapter,
+  createScopedChannelConfigAdapter,
 } from "openclaw/plugin-sdk/channel-config-helpers";
 import type {
   ChannelMessageActionContext,
@@ -362,7 +366,7 @@ const collectFeishuOpenGroupFindings = createConditionalWarningCollector.finding
   title: "Feishu security warning",
 });
 
-const feishuConfigAdapter = createHybridChannelConfigAdapter<
+const feishuConfigAdapter = createScopedChannelConfigAdapter<
   ResolvedFeishuAccount,
   ResolvedFeishuAccount
 >({
@@ -374,6 +378,20 @@ const feishuConfigAdapter = createHybridChannelConfigAdapter<
   resolveAllowFrom: (account) => account.config.allowFrom,
   formatAllowFrom: (allowFrom) => formatAllowFromLowercase({ allowFrom }),
 });
+
+function resolveFeishuMutationTarget(section: FeishuConfig | undefined, accountId: string) {
+  const normalizedId = normalizeOptionalAccountId(accountId);
+  if (!normalizedId) {
+    throw new Error("Choose a valid Feishu account ID before changing an account.");
+  }
+  const matches = Object.keys(section?.accounts ?? {}).filter(
+    (key) => normalizeOptionalAccountId(key) === normalizedId,
+  );
+  if (matches.length > 1) {
+    throw new Error("Resolve duplicate Feishu account names before changing an account.");
+  }
+  return { normalizedId, storedKey: matches[0] };
+}
 
 function isSupportedFeishuDirectConversationId(conversationId: string): boolean {
   const trimmed = conversationId.trim();
@@ -706,30 +724,66 @@ export const feishuPlugin: ChannelPlugin<ResolvedFeishuAccount, FeishuProbeResul
       configSchema: FeishuChannelConfigSchema,
       config: {
         ...feishuConfigAdapter,
-        deleteAccount: ({ cfg, accountId }) => {
-          if (accountId === DEFAULT_ACCOUNT_ID) {
-            const next = { ...cfg };
-            const nextChannels = { ...cfg.channels };
-            delete nextChannels.feishu;
-            if (Object.keys(nextChannels).length > 0) {
-              next.channels = nextChannels;
-            } else {
-              delete next.channels;
-            }
-            return next;
+        setAccountEnabled: ({ cfg, accountId, enabled }) => {
+          const section = cfg.channels?.feishu as FeishuConfig | undefined;
+          const { storedKey } = resolveFeishuMutationTarget(section, accountId);
+          if (!storedKey) {
+            return feishuConfigAdapter.setAccountEnabled!({ cfg, accountId, enabled });
           }
-
-          const feishuCfg = cfg.channels?.feishu as FeishuConfig | undefined;
-          const accounts = { ...feishuCfg?.accounts };
-          delete accounts[accountId];
-
           return patchTopLevelChannelConfigSection({
             cfg,
             channel: "feishu",
             patch: {
-              accounts: Object.keys(accounts).length > 0 ? accounts : undefined,
+              accounts: {
+                ...section?.accounts,
+                [storedKey]: { ...section?.accounts?.[storedKey], enabled },
+              },
             },
           });
+        },
+        deleteAccount: ({ cfg, accountId }) => {
+          const section = cfg.channels?.feishu as FeishuConfig | undefined;
+          const accounts = { ...section?.accounts };
+          const { normalizedId, storedKey } = resolveFeishuMutationTarget(section, accountId);
+          if (storedKey) {
+            delete accounts[storedKey];
+          }
+          const remaining = Object.values(accounts);
+          const clearFields =
+            section?.defaultAccount?.trim() &&
+            normalizeAccountId(section.defaultAccount) === normalizedId
+              ? ["defaultAccount"]
+              : [];
+          if (normalizedId === DEFAULT_ACCOUNT_ID) {
+            if (remaining.length === 0) {
+              const next: ClawdbotConfig = { ...cfg, channels: { ...cfg.channels } };
+              delete next.channels?.feishu;
+              if (!Object.keys(next.channels ?? {}).length) {
+                delete next.channels;
+              }
+              return next;
+            }
+            for (const field of ["appId", "appSecret"] as const) {
+              if (remaining.every((account) => account?.[field] !== undefined)) {
+                clearFields.push(field);
+              }
+            }
+          }
+          const next = patchTopLevelChannelConfigSection({
+            cfg,
+            channel: "feishu",
+            clearFields,
+            patch: { accounts: remaining.length ? accounts : undefined },
+          });
+          if (
+            normalizedId === DEFAULT_ACCOUNT_ID &&
+            listFeishuAccountIds(next).includes(normalizedId)
+          ) {
+            throw new Error(
+              "Named Feishu accounts still inherit the default app ID and secret. Configure them individually before deleting the default account.",
+            );
+          }
+          return next;
         },
         isConfigured: (account) => account.configured,
         describeAccount: (account) =>
