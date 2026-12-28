@@ -387,7 +387,10 @@ struct RootSidebar: View {
         let mark = SessionRowActivityMark(session: mainSession)
         return HStack(spacing: 0) {
             Button {
-                self.appModel.openChat(sessionKey: mainKey)
+                // Without a row or a confirmed owner, follow Home when access arrives
+                // instead of pinning the previous account's cached default.
+                let followsHome = mainSession == nil && !self.appModel.canStartNewChat
+                self.appModel.openChat(sessionKey: followsHome ? nil : mainKey)
                 self.selectSidebarDestination(.chat)
             } label: {
                 HStack(alignment: .sidebarTitleCenter, spacing: 10) {

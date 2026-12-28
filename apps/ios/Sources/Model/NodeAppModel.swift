@@ -4248,7 +4248,15 @@ extension NodeAppModel {
 
     /// A cached default describes routing, not the new operator's permission to use Home.
     var awaitingHomeRoster: Bool {
-        self.focusedChatSessionKey == nil && !self.isSelectableChatAgent(self.activeAgentID)
+        let owner = self.chatDeliveryAgentId
+        if let focus = self.focusedChatSessionKey {
+            // The sidebar can explicitly focus Home, including its qualified alias.
+            // Other focused conversations keep their existing delivery route.
+            let base = SessionKey.normalizeMainKey(self.mainSessionBaseKey)
+            let qualified = owner.map { SessionKey.makeAgentSessionKey(agentId: $0, baseKey: base) }
+            guard focus == base || focus == "main" || focus == qualified else { return false }
+        }
+        return !self.isSelectableChatAgent(owner)
     }
 
     var canStartNewChat: Bool {

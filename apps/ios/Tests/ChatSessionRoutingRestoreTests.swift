@@ -862,6 +862,13 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!replacement.canStartNewChat)
         #expect(!replacement.isSelectableChatDraft(sessionKey: "agent:main:ios-draft"))
         #expect(!replacement.requestNewChat())
+        replacement.openChat(sessionKey: RootSidebar.mainChatKey(appModel: replacement, sidebar: RootSidebarModel()))
+        #expect(replacement.awaitingHomeRoster)
+        replacement.openChat(sessionKey: "agent:main:main")
+        #expect(replacement.awaitingHomeRoster)
+        replacement.openChat(sessionKey: "agent:main:existing")
+        #expect(!replacement.awaitingHomeRoster)
+        replacement.focusChatSession(nil)
         DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: original, gatewayID: gatewayID)
         let restored = NodeAppModel()
         defer { restored.voiceWake.stop() }
