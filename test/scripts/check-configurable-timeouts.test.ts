@@ -3668,3 +3668,76 @@ it("distinguishes terminating request listeners from skipped installs and unboun
   expect.soft(findings).toEqual(expected(true));
   expect(warnings).toEqual(expected(false));
 });
+
+it("checks explicitly bound timeout handlers without equating fresh functions", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const off = (callback: string) => `r.off("timeout", ${callback});`;
+  const listenerCases = [
+    ["", "r.destroy.bind(r)", "", true],
+    ["const same = r; const abort = same.abort;", "abort.bind(same)", "", true],
+    ["const stop = r.destroy.bind(r); const alias = stop;", "alias", off("stop"), false],
+    ["const stop = r.destroy.bind(r); const alias = stop;", "stop", off("alias"), false],
+    ["const stop = r.destroy.bind(r);", "stop", off("r.destroy.bind(r)"), true],
+    ["", "r.abort.bind(r)", off("r.abort"), true],
+    ["", "r.abort", off("r.abort.bind(r)"), true],
+    ["const other = http.get(url);", "r.destroy.bind(other)", "", false],
+    ["const other = http.get(url);", "other.destroy.bind(other)", "", false],
+    ["", "unknown.destroy.bind(r)", "", false],
+    ["const same = r; same.abort = notify;", "r.abort.bind(r)", "", false],
+    ["r.destroy.bind = notify;", "r.destroy.bind(r)", "", false],
+    ["", "r.destroy.bind()", "", false],
+    ["", "r.destroy.bind(...args)", "", false],
+    ["", "r.destroy.bind(r, reason)", "", false],
+    ["", "r.end.bind(r)", "", false],
+    ["", "() => r.destroy.bind(r)", "", false],
+    ["const same = c;", "same.abort.bind(c)", "", true],
+    ["const other = new AbortController();", "other.abort.bind(other)", "", false],
+  ] as const;
+  const rows = [
+    ...listenerCases.flatMap(([setup, callback, cleanup, blocks]) =>
+      [
+        ["timeout", "timeout: 5000, ", `r.once("timeout", ${callback});`],
+        ["r.setTimeout", "", `r.setTimeout(5000, ${callback});`],
+      ].map(
+        ([key, timeout, install]) =>
+          [
+            `const r = http.get(url, { ${timeout}signal: c.signal }); ${setup} ${install} ${cleanup}`,
+            key,
+            blocks,
+          ] as const,
+      ),
+    ),
+    ...(
+      [
+        ["", "c.abort.bind(c)", true],
+        ["const r = http.get(url);", "r.destroy.bind(r)", true],
+        ["const other = new AbortController();", "c.abort.bind(other)", false],
+        ["c.abort = notify;", "c.abort.bind(c)", false],
+        ["", "unknown.abort.bind(unknown)", false],
+        ["", "notify.bind(c)", null],
+      ] as const
+    ).map(
+      ([setup, callback, blocks]) =>
+        [`${setup} setTimeout(${callback}, 5000);`, "setTimeout", blocks] as const,
+    ),
+  ];
+  const expected = (blocks: boolean) =>
+    rows
+      .flatMap(([, key, result], i) =>
+        result === blocks ? [`src/case-${i}.ts:2 fixed ${key}: 5000`] : [],
+      )
+      .toSorted();
+  for (const [i, [body]] of rows.entries()) {
+    write(
+      `src/case-${i}.ts`,
+      `import http from "node:http";\nconst c = new AbortController(); ${body}`,
+    );
+  }
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  expect.soft(findings.toSorted()).toEqual(expected(true));
+  expect(warnings.toSorted()).toEqual(expected(false));
+});

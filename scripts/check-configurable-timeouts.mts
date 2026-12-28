@@ -1467,7 +1467,10 @@ function fixedTimeouts(
     return latest?.right ?? declaration.name;
   }
   const reassigned = new Set<ts.Node>();
-  let promiseReplaced = false;
+  const replacedGlobals = new Set<string | undefined>();
+  function replacedGlobal(name: string) {
+    return replacedGlobals.has(name) || replacedGlobals.has(undefined);
+  }
   const replacedResolverGroups = new Set<ts.Expression>();
   type FieldWrite = { node: ts.Expression; value?: ts.Expression };
   const writes = new Map<ts.Expression, Map<string, FieldWrite[]>>();
@@ -1499,7 +1502,9 @@ function fixedTimeouts(
       ts.isExpressionStatement(node.parent);
     const target = unwrapExpression(ts.isBinaryExpression(node) ? node.left : node.expression);
     if (ts.isIdentifier(target)) {
-      promiseReplaced ||= unboundName(target, "Promise");
+      if (unboundName(target, target.text)) {
+        replacedGlobals.add(target.text);
+      }
       const declaration = checker.getSymbolAtLocation(target)?.valueDeclaration?.resolve();
       if (
         assigned &&
@@ -1521,10 +1526,7 @@ function fixedTimeouts(
       }
       return;
     }
-    if (
-      (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) ||
-      !ts.isIdentifier(target.expression)
-    ) {
+    if (!ts.isPropertyAccessExpression(target) && !ts.isElementAccessExpression(target)) {
       return;
     }
     const key = ts.isPropertyAccessExpression(target)
@@ -1534,16 +1536,33 @@ function fixedTimeouts(
         : undefined;
     recordMemberWrite(target.expression, key, node, assigned ? node.right : undefined);
   }
+  function markChangedMember(owner: ts.Expression, key: string | undefined) {
+    const identity = deadlineReceiver(owner) ?? reference(owner).value;
+    const members = changedMembers.get(identity) ?? new Set<string | undefined>();
+    members.add(key);
+    changedMembers.set(identity, members);
+  }
   function recordMemberWrite(
-    owner: ts.Identifier,
+    owner: ts.Expression,
     key: string | undefined,
     node: ts.Expression,
     value?: ts.Expression,
   ) {
+    if (key === undefined || key === "bind") {
+      const member = memberOrigin(owner);
+      if (member && (member.name === "abort" || member.name === "destroy")) {
+        markChangedMember(member.owner, member.name + ".bind");
+      }
+    }
+    if (!ts.isIdentifier(owner)) {
+      return;
+    }
     const object = resolveObjectInitializer(owner);
-    if (key === undefined || key === "Promise") {
+    if (key === undefined || key === "Promise" || key === "AbortController") {
       const target = reference(owner).value;
-      promiseReplaced ||= unboundName(target, "globalThis") || unboundName(target, "global");
+      if (unboundName(target, "globalThis") || unboundName(target, "global")) {
+        replacedGlobals.add(key);
+      }
     }
     if (
       !key ||
@@ -1552,10 +1571,7 @@ function fixedTimeouts(
       key === "destroy" ||
       fluentRequestMethod(key)
     ) {
-      const identity = deadlineReceiver(owner) ?? reference(owner).value;
-      const members = changedMembers.get(identity) ?? new Set<string | undefined>();
-      members.add(key);
-      changedMembers.set(identity, members);
+      markChangedMember(owner, key);
     }
     if (
       value &&
@@ -2178,7 +2194,7 @@ function fixedTimeouts(
   function globalPromise(node: ts.Expression) {
     const ctor = unwrapExpression(node);
     return (
-      !promiseReplaced &&
+      !replacedGlobal("Promise") &&
       (unboundName(ctor, "Promise") ||
         (ts.isPropertyAccessExpression(ctor) &&
           ctor.name.text === "Promise" &&
@@ -2252,7 +2268,11 @@ function fixedTimeouts(
   }
   function abortController(expression: ts.Expression) {
     const { value } = reference(expression);
-    if (!ts.isNewExpression(value) || changedMember(value, "abort")) {
+    if (
+      !ts.isNewExpression(value) ||
+      changedMember(value, "abort") ||
+      replacedGlobal("AbortController")
+    ) {
       return undefined;
     }
     const ctor = reference(value.expression).value;
@@ -2383,6 +2403,43 @@ function fixedTimeouts(
   ): "deadline" | "possible" | "delay" {
     if (!handler) {
       return "delay";
+    }
+    if (
+      typeof handler !== "string" &&
+      ts.isCallExpression(handler) &&
+      ts.isPropertyAccessExpression(handler.expression) &&
+      handler.expression.name.text === "bind"
+    ) {
+      const method = reference(handler.expression.expression).value;
+      if (
+        ts.isPropertyAccessExpression(method) &&
+        (method.name.text === "abort" || method.name.text === "destroy")
+      ) {
+        const target = handler.arguments.length === 1 && handler.arguments[0];
+        if (target) {
+          const wire = deadlineReceiver(target);
+          if (
+            wire &&
+            (idle
+              ? idle.request && idle.receiver === wire
+              : isNodeRequest(wire, optionMember(wire.expression)?.api ?? "")) &&
+            terminatesRequest(method, wire) &&
+            !changedMember(wire, method.name.text + ".bind")
+          ) {
+            return "deadline";
+          }
+          const controller = method.name.text === "abort" && abortController(target);
+          if (
+            controller &&
+            (!idle || (idle.request && idle.controller === controller)) &&
+            abortController(method.expression) === controller &&
+            !changedMember(controller, "abort.bind")
+          ) {
+            return "deadline";
+          }
+        }
+        return "possible";
+      }
     }
     if (
       typeof handler === "string" ||
@@ -2793,11 +2850,7 @@ function fixedTimeouts(
     }
     if (ts.isBinaryExpression(node) || ts.isDeleteExpression(node)) {
       recordWrite(node);
-    } else if (
-      ts.isCallExpression(node) &&
-      node.arguments[0] &&
-      ts.isIdentifier(node.arguments[0])
-    ) {
+    } else if (ts.isCallExpression(node) && node.arguments[0]) {
       const method = objectMethod(node.expression, checker);
       if (method === "assign" || method === "defineProperty" || method === "defineProperties") {
         const key =
