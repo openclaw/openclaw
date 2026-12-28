@@ -12,6 +12,7 @@ import {
   createMockGatewayService,
   mockSystemAccountHome,
 } from "../../daemon/service.test-helpers.js";
+import * as pluginMigrations from "../../infra/deferred-plugin-migrations.js";
 import { listDirectoryTreeStrictSync } from "../../infra/directory-walk.js";
 import * as gatewayNamespace from "../../infra/gateway-lock-payload.js";
 import * as processes from "../../infra/gateway-lock-process.js";
@@ -19,6 +20,7 @@ import * as gatewayLockRecovery from "../../infra/gateway-lock-recovery-namespac
 import { acquireGatewayStateOwner } from "../../infra/gateway-state-owner.js";
 import * as packageFilesystem from "../../infra/package-update-filesystem.js";
 import { writePackageRoot } from "../../infra/package-update-steps.test-support.js";
+import { SqliteReadOnlyInspectionContentionError } from "../../infra/sqlite-readonly-worker-protocol.js";
 import { defaultRuntime, ExitError } from "../../runtime.js";
 import * as processIdentity from "../../shared/pid-alive.js";
 import { openOpenClawStateDatabase } from "../../state/openclaw-state-db.js";
@@ -199,12 +201,20 @@ describe("package update entry point", () => {
     { name: "system unit package", config: "{}", unit: systemUnit, refused: true },
     { name: "prepared release", config: "{}", unit: undefined, refused: false },
     { name: "prepared release, no database", config: "{}", unit: undefined, refused: false },
+    { name: "prepared release, first read locked", config: "{}", unit: undefined, refused: false },
   ])(
     "previews with an uninspectable live Gateway ($name)",
     async ({ name, config, unit, refused }) => {
       const systemPackage = vi
         .spyOn(serviceAccount, "findSystemServicePackageUnit")
         .mockResolvedValue(unit);
+      const migrations = vi.spyOn(pluginMigrations, "readDeferredPluginMigrationsAsync");
+      const locked = name.endsWith("first read locked");
+      if (locked) {
+        migrations.mockRejectedValueOnce(
+          new SqliteReadOnlyInspectionContentionError("database is locked"),
+        );
+      }
       const nodeOnly = vi.spyOn(installationIdentity, "isNodeOnlyUpdateInstallation");
       const platform = "linux";
       if (!refused) {
@@ -289,6 +299,9 @@ describe("package update entry point", () => {
         expect(fs.readFileSync(process.env.OPENCLAW_CONFIG_PATH!, "utf8")).toBe(config);
         expect(readDatabase()).toEqual(databaseBefore);
         expect(snapshot()).toEqual(before);
+        if (locked) {
+          await expect(migrations.mock.results[0]?.value).rejects.toThrow("database is locked");
+        }
         expect(nodeOnly).toHaveBeenCalledTimes(config === "{" ? 0 : 1);
         expect(systemPackage).toHaveBeenCalledTimes(config === "{" ? 0 : 1);
         expect(backup).not.toHaveBeenCalled();
