@@ -192,7 +192,7 @@ const enAccess = {
     kitOff: "The recovery kit is off.",
     cancelInvite: "Cancel invite",
     cancelInviteEffect:
-      "The link stops working. The link itself can’t be shown again, so if they lost it, cancel this and invite them again.",
+      "The link stops working. If they lost the link, cancel this and invite them again.",
     cancelInviteQuestion: "Cancel this invite?",
     keepInvite: "Keep it",
     inviteCanceled: "The invite was canceled.",
@@ -212,7 +212,8 @@ const enAccess = {
     createLink: "Create invite link",
     createLinkNext: "Send them the link, then approve them here. It works for 7 days.",
     linkReady: "Send this link to {email}",
-    linkOnce: "Copy it now. It’s shown only once. You’ll approve them here when they open it.",
+    linkOnce:
+      "Copy it now. You can’t get it back after you choose Done, invite someone else, leave this page or lose the connection. You’ll approve them here when they open it.",
     copyLink: "Copy link",
     copied: "Copied",
     copyFailed: "Couldn’t copy. Select the text and copy it.",

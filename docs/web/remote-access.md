@@ -43,7 +43,7 @@ Owners can also add a computer that runs tools for the claw. You aren't signed i
 1. Next to **People**, choose **Invite**.
 2. Enter the email of their OpenClaw ID and choose what they can do. The role with the least access that can still see conversations is already selected.
 3. If they already use this claw another way, choose them under **Do they already use this claw?**
-4. Choose **Create invite link** and send them the link. It's shown only once and works for 7 days.
+4. Choose **Create invite link** and send them the link. Copy it right away. You can't get it back after you choose **Done**, invite someone else, leave the page or lose the connection. It works for 7 days.
 5. When they open it, [approve their request](#approve-a-request).
 
 To cancel an invite nobody has used, choose it under **People**. For what each role allows, see [Member roles](/concepts/experimental-features#member-roles).
