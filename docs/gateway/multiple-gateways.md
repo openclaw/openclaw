@@ -73,12 +73,19 @@ Profiles that share one installation can block each other's updates. After you u
 This example moves the `ops` profile. Its settings and chats stay where they are. Use the port the profile already has:
 
 ```bash
-openclaw --profile ops gateway stop --force
 npm install -g --prefix ~/openclaw-ops openclaw@latest --allow-scripts=openclaw
+~/openclaw-ops/bin/openclaw --profile ops gateway status
+```
+
+Compare the two versions in the output. If `CLI version` is older than `Gateway version`, install the Gateway's version first, for example with `openclaw@beta` instead of `openclaw@latest`. Then replace the service:
+
+```bash
 ~/openclaw-ops/bin/openclaw --profile ops gateway install --force --port 19789
 ```
 
-If you run the Gateway in a terminal, stop it there and skip the last command. Start it again with `~/openclaw-ops/bin/openclaw --profile ops gateway --port 19789`.
+If the new installation is too old for the profile's config or database, this is refused and the old Gateway keeps running. Install a newer version the same way and try again.
+
+If you run the Gateway in a terminal, skip the last command. Stop the Gateway there and start it again with `~/openclaw-ops/bin/openclaw --profile ops gateway --port 19789`.
 
 On npm 11.15 and earlier, omit `--allow-scripts=openclaw`. On Windows, use `$HOME\openclaw-ops` as the prefix and `& "$HOME\openclaw-ops\openclaw.cmd"` as the command in PowerShell.
 

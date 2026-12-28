@@ -827,6 +827,10 @@ it.each([
   await fs.writeFile(launcher, "");
   if (root === "owner") {
     await fs.writeFile(path.join(other, ".openclaw-launcher"), `${launcher}\n`);
+  } else {
+    const slot = path.join(path.dirname(launcher), root.split("/r1/")[1]!);
+    await fs.mkdir(path.dirname(slot), { recursive: true });
+    await fs.symlink(other, slot, "junction");
   }
   const stateDir = path.join(home.home, "custom-state");
   facts.serviceRoot = other;
@@ -834,6 +838,24 @@ it.each([
   const env = { ...process.env, OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: stateDir };
   await expect(checkUpdateInstallationSlot(facts.root, env)).rejects.toThrow(
     /Nothing changed\. Another profile updated that shared installation.*#give-a-profile-its-own-installation$/,
+  );
+});
+
+it.each([
+  ["in a release-like folder", "git-install/releases/r1/lib/node_modules/openclaw", undefined],
+  ["with a blank launcher marker", "owner", "\n"],
+])("keeps the retry command for an npm installation %s", async (_name, root, marker) => {
+  const other = path.join(home.home, root);
+  await packageAt(other);
+  if (marker) {
+    await fs.writeFile(path.join(other, ".openclaw-launcher"), marker);
+  }
+  const stateDir = path.join(home.home, "custom-state");
+  facts.serviceRoot = other;
+  facts.serviceStateDir = stateDir;
+  const env = { ...process.env, OPENCLAW_PROFILE: "work", OPENCLAW_STATE_DIR: stateDir };
+  await expect(checkUpdateInstallationSlot(facts.root, env)).rejects.toThrow(
+    /To update that installation, run: .*openclaw\.mjs --profile work update$/,
   );
 });
 

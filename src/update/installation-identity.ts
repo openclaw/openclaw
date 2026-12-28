@@ -17,7 +17,7 @@ import { readGatewayLockProcessCmdline } from "../infra/gateway-lock-process.js"
 import { readActiveGatewayLockIdentity } from "../infra/gateway-lock.js";
 import { classifyOpenClawArgv } from "../infra/gateway-process-argv.js";
 import {
-  resolveGitReleasePrefixForRoot,
+  resolveServingGitReleasePrefix,
   servingGitReleaseSlot,
 } from "../infra/git-release-paths.js";
 import { compareSemverStrings } from "../infra/npm-registry-spec.js";
@@ -110,14 +110,14 @@ export async function updateInstallationMismatch(
   if (isDeepStrictEqual(checkout, await resolveUpdateInstallationIdentity(installedRoot, env))) {
     return undefined;
   }
-  const own = path.join(await realpathOrResolve(resolvePrefix(env)), "openclaw-launcher.mjs");
-  const prefix = resolveGitReleasePrefixForRoot(installedRoot);
+  const prefix = await realpathOrResolve(resolvePrefix(env));
   const marker = await readPackageForwardingLauncher(installedRoot);
-  const owner = marker ?? (prefix && path.join(prefix, "openclaw-launcher.mjs"));
-  const command = [process.execPath, owner === own ? own : path.join(installedRoot, "openclaw.mjs")]
-    .map((value) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&"))
-    .join(" ");
-  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== own ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
+  const owner = marker ? path.dirname(marker) : resolveServingGitReleasePrefix(installedRoot);
+  const own = installedRoot.startsWith(path.join(prefix, "releases", path.sep));
+  const entry = path.join(own ? prefix : installedRoot, `openclaw${own ? "-launcher" : ""}.mjs`);
+  const quote = (value: string) => value.replace(/[^\w@%+=:,./-]/gu, "\\$&");
+  const command = `${quote(process.execPath)} ${quote(entry)}`;
+  return `This state directory uses the OpenClaw installation at ${installedRoot}, not the invoking installation. Nothing changed. ${owner && owner !== prefix ? "Another profile updated that shared installation, so this profile needs its own: https://docs.openclaw.ai/gateway/multiple-gateways#give-a-profile-its-own-installation" : `To update that installation, run: ${formatCliCommand("openclaw update", env).replace("openclaw", () => command)}`}`;
 }
 
 export async function isNodeOnlyUpdateInstallation(
