@@ -1,5 +1,3 @@
-import { SessionPendingInputCustodyError } from "../config/sessions/session-pending-input-custody-error.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
 import {
   getGatewayContextResolver,
   getPluginRuntimeGatewayRequestScope,
@@ -126,14 +124,7 @@ export async function waitForChatAbortTerminalPersistence(entry: RpcSourceRef): 
     try {
       await entry.adapter.pendingInputCancellation;
     } catch (cause) {
-      const failure = classifyGatewayStorageFailure(cause);
-      if (
-        cause instanceof SessionPendingInputCustodyError ||
-        (failure !== undefined && failure !== "SQLITE_BUSY" && failure !== "SQLITE_LOCKED")
-      ) {
-        throw new UnconfirmedQueuedStopError(cause);
-      }
-      throw cause;
+      throw new UnconfirmedQueuedStopError(cause);
     }
   }
   if (!persistence && terminalPersistenceErrorByEntry.has(entry)) {

@@ -709,7 +709,10 @@ describe("ordinary chat input admission", () => {
           isWebchatConnect: () => true,
         });
         if (outcome === "refused") {
-          await expect(request).rejects.toThrow("cancellation unavailable");
+          await expect(request).rejects.toMatchObject({
+            message: expect.stringMatching(/may still run.*check.*before resending or restarting/i),
+            cause: { message: expect.stringContaining("cancellation unavailable") },
+          });
           expect(respond).not.toHaveBeenCalled();
           expect(await pending(fixture)).toMatchObject({ items: [{ runId, state: "queued" }] });
         } else {

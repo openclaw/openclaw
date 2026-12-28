@@ -317,15 +317,23 @@ it.each([
   },
 );
 
-it.each(["SQLITE_BUSY", "SQLITE_LOCKED"])(
-  "leaves %s to the Stop contention handler",
-  async (code) => {
-    const { entry } = registeredRun();
-    const failure = storageError(code);
-    entry.adapter.pendingInputCancellation = Promise.reject(failure);
-    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toBe(failure);
-  },
-);
+it.each([
+  ["SQLITE_BUSY", storageError("SQLITE_BUSY")],
+  ["SQLITE_LOCKED", storageError("SQLITE_LOCKED")],
+  ["native busy", Object.assign(storageError("ERR_SQLITE_ERROR"), { errcode: 5 })],
+] as const)("keeps the status check for a queued Stop with %s", async (_scenario, failure) => {
+  const { entry } = registeredRun();
+  entry.adapter.pendingInputCancellation = Promise.reject(failure);
+  await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+    const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+    expect(result).toMatchObject({ details: { errorKind: "state_contention" }, retryable: false });
+    expect(result.message).toBe(
+      "The server is busy. The queued message may still run.\n\nCheck its status before resending or restarting OpenClaw.",
+    );
+    expect(result.message).not.toContain("PRIVATE_");
+    return error instanceof Error && error.cause === failure;
+  });
+});
 
 it("does not attribute a separate cleanup worker failure to storage", async () => {
   const { entry } = registeredRun();
