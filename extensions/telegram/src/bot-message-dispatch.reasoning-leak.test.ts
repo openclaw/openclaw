@@ -91,7 +91,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       await produce(
         async ({ dispatcher, replyOptions }) => {
           selectModel(replyOptions, model);
-          // Core reads this before folding block text into a captioned final and its speech.
           joinsFinalReply = replyOptions?.blockRepliesJoinFinalReply?.();
           dispatcher.sendBlockReply({ text: untagged });
           await dispatcher.waitForIdle();
@@ -99,7 +98,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
           const counts = dispatcher.getQueuedCounts();
           return { queuedFinal: counts.final > 0, counts };
         },
-        // Explicit block streaming leaves the turn without an answer preview stream.
         { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
       );
       expect(http.texts()).toEqual(visible);
@@ -118,7 +116,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       voices: 0,
     },
     { model: "leaky", kind: "final", text: "<think>Private only.</think>", visible: [], voices: 0 },
-    // Final-mode speech of earlier blocks, sent after them with no text of its own.
     { model: "leaky", kind: "final", text: "", visible: [], voices: 0 },
     {
       model: "well-behaved",
@@ -130,7 +127,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
   ] as const)(
     "drops automatic speech that reads a flagged model's reasoning ($model $kind: $text)",
     async ({ model, kind, text, visible, voices }) => {
-      // Core persists synthesized speech under the state media root.
       const speech = path.join(http.state.stateDir, "media", "speech.ogg");
       await fs.mkdir(path.dirname(speech), { recursive: true });
       const opus = [
@@ -140,7 +136,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
         Buffer.alloc(11),
       ];
       await fs.writeFile(speech, Buffer.concat(opus));
-      // Core attaches automatic speech before Telegram gates the text it reads aloud.
       const audio = { mediaUrl: speech, audioAsVoice: true, trustedLocalMedia: true };
       const spoken = text
         ? markReplyPayloadAsTtsSupplement({ text, ...audio })
@@ -183,7 +178,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
             mediaUrl: attachment,
             trustedLocalMedia: true,
           });
-          // Core drops the final's text when it counts the block, which held it, as delivered.
           const receipt = await dispatcher.waitForIdle();
           expect(receipt?.anyVisibleDelivered).toBe(model === "well-behaved");
           dispatcher.sendFinalReply({
@@ -203,7 +197,27 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     },
   );
 
-  // Alice and Bob answer one turn in parallel; the dispatcher labels each reply with its name.
+  it.each([
+    { name: "route change", marker: { isFallbackNotice: true }, metadata: {} },
+    { name: "host metadata", marker: {}, metadata: { hostNotice: true as const } },
+  ])("shows a host notice while a flagged model is selected ($name)", async (testCase) => {
+    const notice = "Model fallback: using the local model.";
+    await produce(
+      async ({ dispatcher, replyOptions }) => {
+        selectModel(replyOptions, "leaky");
+        dispatcher.sendBlockReply(
+          setReplyPayloadMetadata({ text: notice, ...testCase.marker }, testCase.metadata),
+        );
+        await dispatcher.waitForIdle();
+        dispatcher.sendFinalReply({ text: "The actual reply." });
+        const counts = dispatcher.getQueuedCounts();
+        return { queuedFinal: counts.final > 0, counts };
+      },
+      { telegramCfg: { streaming: { mode: "partial", block: { enabled: true } } } },
+    );
+    expect(http.texts()).toEqual([notice, "The actual reply."]);
+  });
+
   function createParticipantTurn() {
     const context = http.createContext();
     const cfg: OpenClawConfig = {
@@ -241,7 +255,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     const joinsFinalReply = new Map<string | undefined, boolean | undefined>();
     await produce(
       async ({ ctx, dispatcher, replyOptions }) => {
-        // Alice's flagged model is still streaming when Bob selects a well-behaved one.
         if (ctx.AgentId === "alice") {
           selectModel(replyOptions, "leaky");
           aliceSelected.resolve();
@@ -251,7 +264,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
           selectModel(replyOptions, "well-behaved");
           bobSelected.resolve();
         }
-        // Core reads this before folding block text into a captioned final and its speech.
         joinsFinalReply.set(ctx.AgentId, replyOptions?.blockRepliesJoinFinalReply?.());
         dispatcher.sendBlockReply({ text: `${ctx.AgentId} block text.` });
         await dispatcher.waitForIdle();
@@ -276,7 +288,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
 
   it.each([
     { name: "a partial", partials: ["Private plan."], blocks: [] },
-    // With block streaming, core sends untagged reasoning as blocks of the same message.
     { name: "blocks", partials: [], blocks: ["Private plan.", "Private rest."] },
   ])(
     "never puts a flagged model's unseen text above a buttons-only final ($name)",
@@ -333,7 +344,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
       await dispatchProgressTurn(
         async (options) => {
           selectModel(options, model);
-          // Core turns the text a model writes before a tool call into this event.
           await options?.onItemEvent?.({
             kind: "preamble",
             itemId: "preamble",
@@ -425,7 +435,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     expect
       .soft(http.acceptedFor("deleteMessage").map((call) => Number(call.fields.message_id)))
       .toEqual([previewId]);
-    // An intentional silent turn finishes as done, not through the error reaction.
     expect.soft(statusReactions.setError).not.toHaveBeenCalled();
     expect.soft(statusReactions.setDone).toHaveBeenCalledTimes(1);
   });
@@ -452,7 +461,6 @@ describe("Telegram reasoning-in-content leak cleanup", () => {
     await produce(async ({ dispatcher, replyOptions }) => {
       selectModel(replyOptions, "well-behaved");
       await replyOptions?.onPartialReply?.({ text: streamed });
-      // Wait for the preview to land so the streamed text is recorded deterministically.
       await http.waitForContaining(streamed, "sendMessage");
       dispatcher.sendFinalReply({ text: final });
       const counts = dispatcher.getQueuedCounts();

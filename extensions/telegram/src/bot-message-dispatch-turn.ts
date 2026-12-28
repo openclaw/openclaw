@@ -347,8 +347,6 @@ function createTelegramDispatchReplyOptions(
             });
           }
         : undefined,
-    // Core folds block text into a captioned final before Telegram sees the block, so a flagged
-    // model's text must stay a block for the answer-block gate to withhold.
     blockRepliesJoinFinalReply: () => !turnEmitsReasoningInContent(turn),
     onBlockReplyQueued: turn.answerLane.stream
       ? (payload, blockContext) =>
@@ -474,7 +472,6 @@ function createTelegramDispatchReplyOptions(
     onCompactionEnd: isRoomEvent
       ? undefined
       : (payload) => enqueueDraftEvent(turn, () => handleCompactionEnd(turn, payload)),
-    // Failover re-selects the model mid-turn; the newest selection owns the flag.
     onModelSelected: (ctx) => {
       setTurnEmitsReasoningInContent(
         turn,

@@ -181,8 +181,6 @@ export type TelegramDispatchTurn = TelegramDispatchTurnConfig &
     hadErrorReplyFailureOrSkip: boolean;
     finalHandoff?: "progress-continuation" | "delivery-queue";
     dispatchError?: unknown;
-    /** The selected model's compat flag, set from onModelSelected, never from session state. */
     emitsReasoningInContent: boolean;
-    /** Per group-thread session: parallel participants share this turn but select their own models. */
     emitsReasoningInContentBySession?: Map<string, boolean>;
   };

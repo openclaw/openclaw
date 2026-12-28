@@ -345,7 +345,6 @@ export async function ingestDraftLaneSegments(
     if (!stream) {
       return;
     }
-    // A flagged model's content delta can be reasoning; only the final carries the reply.
     if (turnEmitsReasoningInContent(turn)) {
       return;
     }

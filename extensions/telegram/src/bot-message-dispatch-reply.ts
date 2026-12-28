@@ -16,6 +16,7 @@ import type { dispatchReplyWithBufferedBlockDispatcher } from "openclaw/plugin-s
 import {
   hasOutboundReplyContent,
   isFastModeAutoProgressPayload,
+  isHostNoticePayload,
   isReplyPayloadNonTerminalToolErrorWarning,
   isReplyPayloadTerminalContent,
   copyReplyPayloadMetadata,
@@ -312,8 +313,6 @@ async function deliverReplyWithNormalization(
     );
   }
   const emitsReasoningInContent = turnEmitsReasoningInContent(turn);
-  // Only an answer already on screen goes above buttons. A flagged model's never is, and
-  // anything on screen then came from another model.
   if (
     info.kind === "final" &&
     !emitsReasoningInContent &&
@@ -357,11 +356,10 @@ async function deliverReplyWithNormalization(
   let effectivePayload = controls.payload;
   let strippedFinalToEmpty = false;
   let heldBlockText = false;
-  // Strip before any delivery decision, so a final that held only reasoning settles as silent.
+  const gatesModelText = emitsReasoningInContent && !isHostNoticePayload(payload);
   if (
-    emitsReasoningInContent &&
+    gatesModelText &&
     (info.kind === "final" || info.kind === "block") &&
-    payload.isError !== true &&
     effectivePayload.channelData?.askUser === undefined &&
     effectivePayload.interactive === undefined
   ) {
@@ -404,8 +402,6 @@ async function deliverReplyWithNormalization(
     !asOptionalRecord(telegramData?.reaction)?.emoji &&
     effectivePayload.presentation === undefined
   ) {
-    // Recorded as an intentional suppression, so the turn doesn't settle as an empty failure.
-    // A drained buffered answer keeps its delivery.
     await flushBufferedFinalAnswer(turn);
     turn.previewLifecycle.observeSuppression();
     return toTelegramReplyDeliveryResult(turn, false);
@@ -432,19 +428,14 @@ async function deliverReplyWithNormalization(
   const split = splitTextIntoLaneSegments(turn, lanePayload.text, payload.isReasoning);
   const { segment } = split;
   if (
-    emitsReasoningInContent &&
+    gatesModelText &&
     info.kind === "block" &&
     segment?.lane === "answer" &&
     !hasMediaOrControls &&
-    payload.isError !== true &&
     effectivePayload.interactive === undefined &&
     effectivePayload.presentation === undefined &&
-    effectivePayload.channelData?.askUser === undefined &&
-    effectivePayload.isCompactionNotice !== true &&
-    effectivePayload.isStatusNotice !== true
+    effectivePayload.channelData?.askUser === undefined
   ) {
-    // The block can be untagged reasoning. Report it not visible, so core still delivers the
-    // final's text.
     dropQueuedAnswerBlockRotation(turn, payload, info.assistantMessageIndex);
     return toTelegramReplyDeliveryResult(turn, false);
   }
@@ -707,7 +698,6 @@ async function deliverReplyWithNormalization(
     await observeFinalDelivery(turn, deliveryResult, effectivePayload.isError === true);
   }
   if (heldBlockText && deliveryResult.visibleReplySent) {
-    // Reported visible, core would drop the final's text as already sent.
     return toTelegramReplyDeliveryResult(turn, false);
   }
   return toTelegramReplyDeliveryResult(

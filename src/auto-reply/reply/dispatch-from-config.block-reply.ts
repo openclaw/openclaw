@@ -79,7 +79,6 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         !independentDurableBlock &&
         payload.isReasoning !== true &&
         payload.isCommentary !== true;
-      // A channel that cannot trust block text keeps it out of the final's caption and speech.
       const joinsFinalReply =
         contributesToFinalReply && params.replyOptions?.blockRepliesJoinFinalReply?.() !== false;
       const deferThisBlock = deferFinalTtsText && joinsFinalReply;
@@ -115,7 +114,7 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
         if (terminal) {
           setBlockReplyDelivery(Promise.resolve({ outcome: "cancelled" }), visiblePayload);
         }
-        if (deferFinalTtsText && contributesToFinalReply) {
+        if (deferThisBlock) {
           const hasNonTextContent = Boolean(
             visiblePayload.mediaUrl ||
             visiblePayload.mediaUrls?.length ||
@@ -123,16 +122,13 @@ export function createDispatchBlockReplyHandler(state: PrepareDispatchExecutionR
             visiblePayload.interactive ||
             visiblePayload.channelData,
           );
-          if (hasNonTextContent) {
-            // Block media goes without its text in final-mode speech. Joined text moves to
-            // the final; held text must not become this block's caption either.
-            visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
-              ...visiblePayload,
-              text: undefined,
-            });
-          } else if (deferThisBlock) {
+          if (!hasNonTextContent) {
             return;
           }
+          visiblePayload = copyReplyPayloadMetadata(visiblePayload, {
+            ...visiblePayload,
+            text: undefined,
+          });
         }
         if (!hasOutboundReplyContent(visiblePayload, { trimText: true })) {
           return;

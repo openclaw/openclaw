@@ -138,7 +138,7 @@ it.each([
   {
     name: "the text of a media-bearing block",
     block: { text: heldBlockText, mediaUrl: heldBlockMedia },
-    sentBlock: { text: undefined, mediaUrl: heldBlockMedia, kind: "block" },
+    sentBlock: { text: heldBlockText, mediaUrl: heldBlockMedia, kind: "block" },
   },
 ])(
   "dispatchReplyFromConfig keeps $name the channel holds back out of the captioned final",
@@ -175,6 +175,46 @@ it.each([
     );
   },
 );
+
+it("dispatchReplyFromConfig sends the answer once when the channel held it from a media block", async () => {
+  installCaptionedVoiceTestPlugin("telegram");
+  ttsMocks.state.synthesizeFinalAudio = true;
+  const answer = { text: "Here is the chart.", mediaUrl: heldBlockMedia };
+  const delivered: Array<{ text?: string; kind: string }> = [];
+  const dispatcher = createReplyDispatcher({
+    deliver: async (payload, { kind }) => {
+      delivered.push({ text: payload.text, kind });
+      return { visibleReplySent: kind === "final" || !payload.text };
+    },
+  });
+  await dispatchReplyFromConfig({
+    ctx: buildTestCtx({ Provider: "telegram", Surface: "telegram" }),
+    cfg: { tts: { auto: "always" } },
+    dispatcher,
+    replyOptions: { blockRepliesJoinFinalReply: () => false },
+    replyResolver: async (_ctx, opts) => {
+      const pipeline = blockPipeline(opts);
+      try {
+        pipeline.enqueue(answer);
+        await pipeline.flush({ force: true });
+        const { replyPayloads } = await buildReplyPayloads({
+          payloads: [{ ...answer }],
+          blockStreamingEnabled: true,
+          blockReplyPipeline: pipeline,
+          replyToMode: "off",
+        });
+        return replyPayloads;
+      } finally {
+        pipeline.stop();
+      }
+    },
+  });
+  dispatcher.markComplete();
+  await dispatcher.waitForIdle();
+  expect(delivered.filter(({ kind }) => kind === "final")).toEqual([
+    { text: answer.text, kind: "final" },
+  ]);
+});
 
 it("settles retained followup streams before external cleanup", async () => {
   let retained: GetReplyOptions | undefined;

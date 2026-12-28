@@ -13,7 +13,6 @@ import {
 import { stripReasoningTagsFromText } from "openclaw/plugin-sdk/text-chunking";
 import { applyTextToPayload, copyTelegramDroppedControlFallback } from "./interactive-fallback.js";
 
-/** Reads the user-authored opt-in; absent or unknown models stay false and stream normally. */
 export function resolveEmitsReasoningInContent(
   cfg: OpenClawConfig,
   provider: string,
@@ -38,7 +37,6 @@ type ReasoningCompatTurn = {
   emitsReasoningInContentBySession?: Map<string, boolean>;
 };
 
-/** Keyed by delivery session: the model selection callback and its deliveries both run in it. */
 export function setTurnEmitsReasoningInContent(turn: ReasoningCompatTurn, value: boolean): void {
   const sessionKey = getGroupThreadDeliverySession()?.sessionKey;
   if (sessionKey === undefined) {
@@ -55,7 +53,6 @@ export function turnEmitsReasoningInContent(turn: ReasoningCompatTurn): boolean 
   return scoped ?? turn.emitsReasoningInContent;
 }
 
-/** Core attaches automatic speech only to payloads without other media, so this leaves the text. */
 function withoutTtsSupplementMedia(payload: ReplyPayload): ReplyPayload {
   const {
     mediaUrl: _mediaUrl,
@@ -75,17 +72,11 @@ function hasModelCaptionedAttachment(payload: ReplyPayload): boolean {
   return (
     Boolean(payload.mediaUrl || payload.mediaUrls?.length) &&
     payload.isReasoning !== true &&
-    payload.isStatusNotice !== true &&
-    payload.isCompactionNotice !== true &&
     payload.presentation === undefined &&
     payload.channelData?.execApproval === undefined
   );
 }
 
-/**
- * Core synthesizes speech before this gate, so it stays only on a final whose unstripped text it
- * reads. `heading` and a response prefix never count as model text and are not sent alone.
- */
 export function stripFlaggedModelReasoning(
   payload: ReplyPayload,
   kind: "block" | "final",

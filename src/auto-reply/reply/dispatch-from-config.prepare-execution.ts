@@ -299,7 +299,6 @@ export async function prepareDispatchExecution(state: ChooseDispatchRouteReadySt
           if (isDispatchOperationAborted()) {
             return;
           }
-          // A preamble is model text too, so a channel that cannot trust block text skips it.
           if (
             payload.kind === "preamble" &&
             params.replyOptions?.blockRepliesJoinFinalReply?.() === false
