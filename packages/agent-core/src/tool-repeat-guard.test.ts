@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { captureAgent, makeCall, makeLabeledTool, makeTool } from "./agent-loop.test-support.js";
+import {
+  captureAgent,
+  makeAssistantMessage,
+  makeCall,
+  makeLabeledTool,
+  makeTool,
+  reply,
+} from "./agent-loop.test-support.js";
 import {
   internalToolRepeatArguments,
   setInternalToolRepeatPolicy,
@@ -251,6 +258,150 @@ describe("agent loop repeat guard", () => {
         },
       ],
     });
+  });
+
+  it("recovers without replaying a blocked call after a different tool or a poll", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent(
+      [makeTool("check", executed), { ...makeTool("wait", executed), repeatable: true }],
+      {},
+      [
+        ...turns(20, (i) => makeCall("check", String(i))),
+        [makeCall("wait", "poll"), makeCall("check", "duplicate")],
+        [makeCall("check", "again")],
+        answer,
+      ],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+
+    await agent.prompt("start");
+
+    expect(executed).toEqual([...Array<string>(19).fill("check"), "wait"]);
+    expect(requests[20]?.at(-1)).toMatchObject({
+      role: "toolResult",
+      isError: true,
+      content: [{ text: expect.stringContaining("different approach") }],
+    });
+    expect(requests[21]?.at(-1)).toMatchObject({
+      toolCallId: "duplicate",
+      details: { deniedReason: TOOL_REPEAT_LIMIT_CODE },
+    });
+    expect(requests[22]?.at(-1)).toMatchObject({
+      content: [{ text: expect.stringContaining("without calling tools") }],
+    });
+    expect(agent.state.messages.filter((message) => message.role === "user")).toHaveLength(1);
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+  });
+
+  it.each([0, 1, 2])(
+    "allows %i recoveries per input, then stops without replay",
+    async (attempts) => {
+      const executed: string[] = [];
+      const { agent, requests } = captureAgent([makeTool("read", executed)], {}, [
+        ...turns(20 + attempts, (i) => makeCall("read", String(i))),
+        [makeCall("read", "continue")],
+        ...turns(attempts ? 20 : 19, (i) => makeCall("read", "next-" + i)),
+        answer,
+      ]);
+      setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: attempts });
+
+      await agent.prompt("first");
+
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(20 + attempts);
+      expect(agent.state.messages.at(-1)).toMatchObject({
+        stopReason: "error",
+        errorCode: TOOL_REPEAT_LIMIT_CODE,
+      });
+
+      await agent.continue();
+      expect(executed).toHaveLength(19);
+      expect(requests).toHaveLength(21 + attempts);
+      expect(agent.state.messages.at(-1)).toMatchObject({ errorCode: TOOL_REPEAT_LIMIT_CODE });
+
+      await agent.prompt("second");
+      expect(executed).toHaveLength(38);
+      expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+    },
+  );
+
+  it("shares one recovery attempt across all streamed batches in a response", async () => {
+    const executed: string[] = [];
+    let requests = 0;
+    const { agent } = captureAgent([makeTool("read", executed)], {
+      streamFn: () => {
+        if (++requests > 3) {
+          throw new Error("unexpected request");
+        }
+        if (requests === 3) {
+          return reply(makeAssistantMessage(answer));
+        }
+        const calls: AgentToolCall[] = Array.from({ length: requests === 1 ? 22 : 2 }, (_, i) => ({
+          ...makeCall("read", `request-${requests}-call-${i}`),
+          async: true,
+        }));
+        return reply(makeAssistantMessage(calls), [
+          { type: "start", partial: makeAssistantMessage([]) },
+          ...calls.map((toolCall, contentIndex) => ({
+            type: "toolcall_end" as const,
+            contentIndex,
+            toolCall,
+            partial: makeAssistantMessage(calls.slice(0, contentIndex + 1)),
+          })),
+        ]);
+      },
+    });
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+
+    await agent.prompt("start");
+
+    expect(executed).toHaveLength(19);
+    expect(requests).toBe(3);
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+    expect(agent.state.messages.filter((message) => message.role === "toolResult")).toHaveLength(
+      24,
+    );
+  });
+
+  it("keeps tool authorization checks during recovery", async () => {
+    const executed: string[] = [];
+    const { agent, requests } = captureAgent(
+      [makeTool("read", executed), makeTool("write", executed)],
+      {
+        beforeToolCall: async ({ toolCall }) =>
+          toolCall.name === "write" ? { block: true, reason: "Permission denied" } : undefined,
+      },
+      [...turns(20, (i) => makeCall("read", String(i))), [makeCall("write")], answer],
+    );
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+
+    await agent.prompt("start");
+
+    expect(executed).toEqual(Array<string>(19).fill("read"));
+    expect(requests.at(-1)?.at(-1)).toMatchObject({
+      toolName: "write",
+      isError: true,
+      content: [{ text: expect.stringContaining("Permission denied") }],
+    });
+    expect(agent.state.messages.at(-1)).toMatchObject({ role: "assistant", content: answer });
+  });
+
+  it("respects Stop before another model request", async () => {
+    const { agent, requests } = captureAgent([makeTool("read")], {}, [
+      ...turns(20, (i) => makeCall("read", String(i))),
+      answer,
+    ]);
+    setInternalToolRepeatPolicy(agent, { enabled: true, recoveryAttempts: 2 });
+    agent.subscribe((event) => {
+      if (event.type === "turn_end" && event.toolResults.some((result) => result.isError)) {
+        agent.abort();
+      }
+    });
+
+    await agent.prompt("start");
+
+    expect(requests).toHaveLength(20);
+    expect(agent.state.messages).toContainEqual(expect.objectContaining({ stopReason: "aborted" }));
   });
 
   it("keeps an independent result when the same batch reaches the repeat limit", async () => {

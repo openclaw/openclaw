@@ -279,10 +279,14 @@ export function resolveAgentExecutionContract(
   return agentContract ?? defaultContract;
 }
 
-export function isAgentToolRepeatGuardEnabled(cfg: OpenClawConfig | undefined, agentId?: string) {
-  const agentSetting =
-    cfg && agentId ? resolveAgentConfig(cfg, agentId)?.tools?.loopDetection?.enabled : undefined;
-  return (agentSetting ?? cfg?.tools?.loopDetection?.enabled) !== false;
+export function resolveAgentToolRepeatPolicy(cfg: OpenClawConfig | undefined, agentId?: string) {
+  const agent = cfg && agentId ? resolveAgentConfig(cfg, agentId)?.tools?.loopDetection : undefined;
+  const global = cfg?.tools?.loopDetection;
+  const enabled = (agent?.enabled ?? global?.enabled) !== false;
+  return {
+    enabled,
+    recoveryAttempts: enabled ? (agent?.recoveryAttempts ?? global?.recoveryAttempts ?? 0) : 0,
+  };
 }
 
 export function resolveAgentExplicitModelPrimary(

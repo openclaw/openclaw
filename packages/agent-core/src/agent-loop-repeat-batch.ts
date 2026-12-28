@@ -64,20 +64,33 @@ export async function guardToolRepeatBatch(
       }
     }
   }
-  if (!stops) {
+  if (!stops && !state.recovery) {
     return undefined;
   }
+  const stopFor = (key?: string) =>
+    key === undefined ? undefined : (stops?.get(key) ?? state.recovery?.blocked.get(key));
   const blocks = new Map<AgentToolCall, ToolRepeatVerdict>();
   for (const [index, call] of calls.entries()) {
     const observed = keys[index];
-    const verdict =
-      (observed?.key === undefined ? undefined : stops.get(observed.key)) ??
-      (observed?.exactKey === undefined ? undefined : stops.get(observed.exactKey));
+    const verdict = stopFor(observed?.key) ?? stopFor(observed?.exactKey);
     if (verdict) {
       blocks.set(call, verdict);
     }
   }
+  if (blocks.size === 0) {
+    return undefined;
+  }
   if (blocks.size === calls.length) {
+    const limit = batch.config.toolRepeatRecoveryAttempts;
+    if ((limit === 1 || limit === 2) && !batch.signal?.aborted) {
+      const recovery = (state.recovery ??= { attempts: 0, blocked: new Map() });
+      if (batch.toolPlan.repeatRecoveryAttempt || recovery.attempts < limit) {
+        batch.toolPlan.repeatRecoveryAttempt ??= ++recovery.attempts;
+        for (const [key, verdict] of stops ?? []) {
+          recovery.blocked.set(key, verdict);
+        }
+      }
+    }
     return completeToolRepeatStopBatch(batch, blocks);
   }
   batch.repeatBlocks = blocks;
@@ -88,7 +101,10 @@ async function completeToolRepeatStopBatch(
   batch: ToolBatchContext,
   blocks: ReadonlyMap<AgentToolCall, ToolRepeatVerdict>,
 ): Promise<ExecutedToolCallBatch> {
-  batch.onTerminalLoop?.();
+  const attempt = batch.toolPlan.repeatRecoveryAttempt;
+  if (!attempt) {
+    batch.onTerminalLoop?.();
+  }
   await batch.waitForPrevious?.();
   const messages: ToolResultMessage[] = [];
   for (const [toolCall, verdict] of blocks) {
@@ -98,7 +114,7 @@ async function completeToolRepeatStopBatch(
       batch,
       {
         toolCall,
-        result: createToolRepeatStopResult(verdict),
+        result: createToolRepeatStopResult(verdict, attempt),
         isError: true,
         executionStarted: false,
         ...(hideFromChannelProgress ? { hideFromChannelProgress: true } : {}),
@@ -111,8 +127,8 @@ async function completeToolRepeatStopBatch(
   return {
     messages,
     steeringMessages: [],
-    terminalToolCallIds: Array.from(blocks.keys(), (call) => call.id),
-    terminate: true,
-    repeatStop: blocks.values().next().value,
+    terminalToolCallIds: attempt ? [] : Array.from(blocks.keys(), (call) => call.id),
+    terminate: !attempt,
+    repeatStop: attempt ? undefined : blocks.values().next().value,
   };
 }

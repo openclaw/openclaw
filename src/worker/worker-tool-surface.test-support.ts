@@ -408,19 +408,22 @@ export function registerWorkerGatewayToolAvailabilityTests({ setup }: WorkerGate
   });
 
   it.each([
-    ["follows tools.loopDetection when enabled", undefined, true],
-    ["stays off when tools.loopDetection.enabled is false", false, false],
+    ["follows tools.loopDetection when enabled", {}, 3, true],
+    ["stays off when tools.loopDetection.enabled is false", { enabled: false }, 3, false],
+    ["recovers without executing the repeated call", { recoveryAttempts: 2 }, 21, true],
   ] as const)(
     "runs the repeat guard on worker turns: %s",
-    async (_name, toolRepeatGuard, noted) => {
+    async (_name, loopDetection, count, noted) => {
       const args = { markdown: "Still working" };
-      const calls = [1, 2, 3].map((n) => toolCall("progress_card", `progress-${n}`, args));
+      const calls = Array.from({ length: count }, (_, i) =>
+        toolCall("progress_card", `progress-${i + 1}`, args),
+      );
       const { gateway, launch } = await setup({ inferencePlans: [...calls, "text"] });
       const surface = gateway.toolSurface();
       launch.assignment.toolAuthority.allowedToolNames = [];
       gateway.toolSurface = () => ({
         ...surface,
-        policy: { ...surface.policy, ...(toolRepeatGuard === false ? { toolRepeatGuard } : {}) },
+        policy: prepareCoreToolPolicy({ config: { tools: { loopDetection } } }),
         tools: [
           {
             id: "progress_card",
@@ -437,7 +440,8 @@ export function registerWorkerGatewayToolAvailabilityTests({ setup }: WorkerGate
 
       await expect(runWorkerDescriptor(launch)).resolves.toMatchObject({ status: "completed" });
 
-      expect(gateway.gatewayToolRequests).toHaveLength(3);
+      expect(gateway.gatewayToolRequests).toHaveLength(count === 21 ? 19 : 3);
+      expect(gateway.inferenceRequests).toHaveLength(count + 1);
       const notes = (gateway.inferenceRequests[3]?.context.messages ?? [])
         .filter((message) => message.role === "toolResult")
         .map((message) =>

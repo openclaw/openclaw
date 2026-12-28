@@ -20,13 +20,29 @@ arguments. Repeated calls count whether they succeed or fail.
 
 - **3rd identical call in a row:** the call runs, and OpenClaw tells the model to change
   its approach.
-- **20th identical call in a row:** OpenClaw blocks the call. If the model made no other
+- **20th identical call in a row:** OpenClaw blocks the call. By default, if the model made no other
   call, the turn ends with `tool_repeat_limit`:
   `OpenClaw stopped this turn: the model called <tool> with the same arguments 20 times in a row. Send a new message to continue.`
 
 A different call or a new message from you resets the count. Calls to an unavailable tool
 count by name only, even when the arguments change. For `exec`, changing only the display
 `title` or `description` usually does not reset the count.
+
+### Automatic recovery
+
+Set `tools.loopDetection.recoveryAttempts` to `2` to give the model two chances to
+finish instead of ending the turn. Recovery is off by default and can cost extra
+model requests.
+
+1. OpenClaw asks the model to check what already happened and try a different
+   approach or answer with what it has.
+2. If the guard stops it again, OpenClaw asks for an answer without more tools
+   or an explanation of what's missing.
+
+The blocked call stays blocked during recovery, even after a different call.
+OpenClaw doesn't resend your message or replay the command. If the model hits the
+limit again after the last attempt, the turn ends with `tool_repeat_limit`.
+Stop cancels recovery. A new message from you resets the recovery budget.
 
 ### Tools that repeat by design
 
@@ -66,6 +82,7 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
         tools: {
           loopDetection: {
             enabled: true,
+            recoveryAttempts: 2,
           },
         },
       },
@@ -74,11 +91,13 @@ Per-agent override (optional, at `agents.entries.*.tools.loopDetection`):
 }
 ```
 
-The per-agent setting overrides the global setting.
+Each per-agent field overrides the corresponding global field. Set
+`recoveryAttempts: 0` on one agent to keep the guard but opt out of recovery.
 
-| Field     | Default | Effect                                         |
-| --------- | ------- | ---------------------------------------------- |
-| `enabled` | `true`  | Set `false` to turn the tool repeat guard off. |
+| Field              | Type    | Default | Effect                                              |
+| ------------------ | ------- | ------- | --------------------------------------------------- |
+| `enabled`          | boolean | `true`  | Set `false` to disable both the guard and recovery. |
+| `recoveryAttempts` | integer | `0`     | Allow 0, 1, or 2 recoveries per user message.       |
 
 If your config still has older keys such as `warningThreshold`, `criticalThreshold`,
 `detectors`, or `postCompactionGuard`, run `openclaw doctor --fix` to remove them.

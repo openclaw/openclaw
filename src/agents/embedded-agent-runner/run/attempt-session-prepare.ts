@@ -14,7 +14,7 @@ import {
 import { trackSteeredRecording } from "../../../sessions/reply-operation-steered-input.js";
 import type { PersistedUserTurnMessage } from "../../../sessions/user-turn-input.types.js";
 import { createPreparedEmbeddedAgentSettingsManager } from "../../agent-project-settings.js";
-import { isAgentToolRepeatGuardEnabled } from "../../agent-scope.js";
+import { resolveAgentToolRepeatPolicy } from "../../agent-scope.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import { resolveUserTimezone } from "../../date-time.js";
 import { bootstrapHarnessContextEngine } from "../../harness/context-engine-lifecycle.js";
@@ -168,7 +168,7 @@ export async function prepareEmbeddedAttemptAgentSession(input: {
       input.sessionAgentId,
     ),
     toolRepeatPolicy: {
-      enabled: isAgentToolRepeatGuardEnabled(attempt.config, input.sessionAgentId),
+      ...resolveAgentToolRepeatPolicy(attempt.config, input.sessionAgentId),
       onVerdict: toolRepeatDiagnostics({ ...attempt, agentId: input.sessionAgentId }),
     },
   });

@@ -490,7 +490,9 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
   "tools.exec.applyPatch.allowModels":
     'Optional allowlist of model ids (e.g. "gpt-5.4" or "openai/gpt-5.4").',
   "tools.loopDetection.enabled":
-    "Controls the tool repeat guard. The guard adds a redirect note on the third identical consecutive tool call and ends the turn at the twentieth. Omit or set true to keep it on; set false to disable it.",
+    "The guard warns the model on the third identical consecutive tool call and blocks the twentieth. Omit or set true to keep it on; set false to disable it.",
+  "tools.loopDetection.recoveryAttempts":
+    "Allow 0 (default), 1, or 2 automatic attempts to finish after the repeat guard blocks a loop. The repeated call stays blocked. Recovery can use extra model requests.",
   "tools.exec.notifyOnExit":
     "When true (default), backgrounded exec sessions on exit and node exec lifecycle events enqueue a follow-up for the originating session.",
   "tools.exec.notifyOnExitEmptySuccess":

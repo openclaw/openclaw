@@ -13,6 +13,7 @@ export type ToolRepeatState = {
   count: number;
   exactKey?: string;
   exactCount: number;
+  recovery?: { attempts: number; blocked: Map<string, ToolRepeatVerdict> };
 };
 
 export type ToolRepeatVerdict = {
@@ -27,6 +28,11 @@ export function createToolRepeatState(): ToolRepeatState {
 }
 
 export function resetToolRepeatState(state: ToolRepeatState): void {
+  state.recovery = undefined;
+  resetStreak(state);
+}
+
+function resetStreak(state: ToolRepeatState): void {
   state.key = undefined;
   state.count = 0;
   state.exactKey = undefined;
@@ -69,7 +75,7 @@ export function observeToolRepeat(
   allowArgumentProjection = true,
 ): ToolRepeatVerdict | undefined {
   if (tool && isRepeatable(tool.repeatable, toolCall.arguments)) {
-    resetToolRepeatState(state);
+    resetStreak(state);
     return undefined;
   }
   const key = tool
@@ -90,6 +96,12 @@ export function observeToolRepeat(
   state.count = state.key === comparisonKey ? state.count + 1 : 1;
   state.key = comparisonKey;
   const count = Math.max(state.count, state.exactCount);
+  if (state.recovery && count < TOOL_REPEAT_STOP_AT) {
+    const blocked = state.recovery.blocked.get(comparisonKey) ?? state.recovery.blocked.get(key);
+    if (blocked) {
+      return { ...blocked, toolCallId: toolCall.id };
+    }
+  }
   const kind =
     count >= TOOL_REPEAT_STOP_AT ? "stop" : count === TOOL_REPEAT_NOTE_AT ? "note" : undefined;
   return kind ? { kind, toolCallId: toolCall.id, toolName: toolCall.name, count } : undefined;
@@ -114,16 +126,25 @@ export function appendToolRepeatNote<T extends AgentToolResult<unknown>>(
   });
 }
 
-export function createToolRepeatStopResult(verdict: ToolRepeatVerdict): AgentToolResult<unknown> {
+export function createToolRepeatStopResult(
+  verdict: ToolRepeatVerdict,
+  recoveryAttempt?: number,
+): AgentToolResult<unknown> {
+  const redirect =
+    recoveryAttempt === 1
+      ? " The repeated call stays blocked. Check what already completed. Use a different approach or answer with what you have."
+      : recoveryAttempt === 2
+        ? " Finish now without calling tools. Answer from the results you have or explain what is missing."
+        : "";
   return {
     content: [
       {
         type: "text",
-        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row.`,
+        text: `Not executed: ${toolLabel(verdict.toolName)} was called with the same arguments ${verdict.count} times in a row.${redirect}`,
       },
     ],
     details: { status: "blocked", deniedReason: TOOL_REPEAT_LIMIT_CODE, count: verdict.count },
-    terminate: true,
+    terminate: recoveryAttempt === undefined,
   };
 }
 

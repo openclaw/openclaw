@@ -207,3 +207,24 @@ it("tells workers when tools.loopDetection turns the repeat guard off", () => {
     prepareCoreToolPolicy({ config: agentOn, agentId: "main" }).toolRepeatGuard,
   ).toBeUndefined();
 });
+
+it("projects only opted-in recovery attempts and respects per-agent overrides", () => {
+  const config: OpenClawConfig = {
+    tools: { loopDetection: { recoveryAttempts: 2 } },
+    agents: {
+      entries: {
+        inherit: { tools: { loopDetection: { enabled: true } } },
+        once: { tools: { loopDetection: { recoveryAttempts: 1 } } },
+        never: { tools: { loopDetection: { recoveryAttempts: 0 } } },
+        disabled: { tools: { loopDetection: { enabled: false } } },
+      },
+    },
+  };
+  const attempts = (agentId: string) =>
+    prepareCoreToolPolicy({ config, agentId }).toolRepeatRecoveryAttempts;
+  expect(prepareCoreToolPolicy({})).not.toHaveProperty("toolRepeatRecoveryAttempts");
+  expect(attempts("inherit")).toBe(2);
+  expect(attempts("once")).toBe(1);
+  expect(attempts("never")).toBeUndefined();
+  expect(attempts("disabled")).toBeUndefined();
+});
