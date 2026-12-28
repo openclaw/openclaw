@@ -50,6 +50,7 @@ type Options = {
   };
   from?: string;
   clip?: Buffer;
+  clipFirst?: boolean;
 };
 
 async function requestsFor(options: Options): Promise<string[]> {
@@ -190,7 +191,8 @@ async function requestsFor(options: Options): Promise<string[]> {
           clips.push({ path: clip, contentType: "audio/wav", kind: "audio", nativeAudio: true });
         }
         for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
-          await send(text, String(index), index === 0 ? [note, ...clips] : []);
+          const early = options.clipFirst ? [clips, [note]] : [[note, ...clips]];
+          await send(text, String(index), early[index] ?? []);
           await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
         }
         return requests;
@@ -254,15 +256,21 @@ it.each([
   expect(request).not.toContain("audio/ogg;base64");
 });
 
-it("leaves the size limit to recordings the model already accepts", async () => {
-  const megabytes = (count: number, header: Buffer) =>
-    Buffer.concat([header, Buffer.alloc(count * 1024 * 1024 - header.length)]);
-  const wavHeader = Buffer.from("RIFF\0\0\0\0WAVEfmt ", "latin1");
-  const [request] = await requestsFor({
-    ogg: true,
-    bytes: megabytes(8, voiceNote),
-    clip: megabytes(9, wavHeader),
-  });
-  expect(request).toContain(wavHeader.toString("base64").slice(0, 20));
-  expect(request).not.toContain("audio/ogg;base64");
-});
+it.each([false, true])(
+  "leaves the size limit to recordings the model already accepts (earlier turn: %s)",
+  async (clipFirst) => {
+    const megabytes = (count: number, header: Buffer) =>
+      Buffer.concat([header, Buffer.alloc(count * 1024 * 1024 - header.length)]);
+    const wavHeader = Buffer.from("RIFF\0\0\0\0WAVEfmt ", "latin1");
+    const requests = await requestsFor({
+      ogg: true,
+      bytes: megabytes(8, voiceNote),
+      clip: megabytes(9, wavHeader),
+      clipFirst,
+      ...(clipFirst ? { turns: ["keep this", "and this"] } : {}),
+    });
+    const request = requests.at(-1);
+    expect(request).toContain(wavHeader.toString("base64").slice(0, 20));
+    expect(request).not.toContain("audio/ogg;base64");
+  },
+);

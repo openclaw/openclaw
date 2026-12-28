@@ -866,12 +866,6 @@ async function materializePromptMediaMessages(
         ? projected.filter((part) => part.type !== "text" || part.text.trim())
         : projected;
     })();
-    if (options.sendOggVoiceNotes && index === activeUserIndex) {
-      // Recordings that were already accepted as model input use the size limit first.
-      for (const fact of resolvedMedia) {
-        projectedContent.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
-      }
-    }
     if ((options.provider || options.onCurrentTurnImageFailure) && result.failedMediaCount > 0) {
       if (index === activeUserIndex) {
         options.onCurrentTurnImageFailure?.(result.failedMediaCount);
@@ -920,6 +914,22 @@ async function materializePromptMediaMessages(
     hydrated[index] = hydratedMessage;
   }
   beforeHistory?.(audioBudget);
+  const current = hydrated?.[activeUserIndex];
+  const source = messages[activeUserIndex];
+  if (
+    options.sendOggVoiceNotes &&
+    source &&
+    current?.role === "user" &&
+    Array.isArray(current.content)
+  ) {
+    // Recordings that the model already accepts, also earlier ones, use the size limit first.
+    const facts = readRuntimePromptMediaFacts(source) ?? readPersistedMediaFacts(source) ?? [];
+    const notes: ModelInputContent[] = [];
+    for (const fact of facts) {
+      notes.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+    }
+    current.content = [...current.content, ...notes] as typeof current.content;
+  }
   return hydrated ?? messages;
 }
 
