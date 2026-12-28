@@ -94,6 +94,16 @@ it("requires a known deadline owner for native member assignments", async () => 
           true,
         ],
         ["var outgoing: URLRequest = makeRequest(); outgoing.timeoutInterval = 58", true],
+        ['outgoing.setValue("application/json", forHTTPHeaderField: "Accept")', null],
+        ["var tag = makeTag(); tag = nextTag(); audit.record(tag)", null],
+        [
+          "outgoing.timeoutInterval = 86; sample.timeoutInterval = 87",
+          [
+            ["timeoutInterval = 86", true],
+            ["timeoutInterval = 87", false],
+          ],
+        ],
+        ["let result = replace(&outgoing); outgoing.timeoutInterval = 88", false],
         ['let note = "var marker = URLRequest(url: url)"; marker.timeoutInterval = 59', false],
         ["func prepare() { var local = URLRequest(url: url) }", null],
         ["func display(local: DiagnosticSample) { local.timeoutInterval = 60 }", false],
@@ -126,9 +136,18 @@ it("requires a known deadline owner for native member assignments", async () => 
         ["val connection = Telemetry(); connection.readTimeout = 71", false],
         ["withTimeout(72) { fetch() }", true],
         ["val wire: java.net.HttpURLConnection = open()", null],
+        ['wire.setRequestProperty("Accept", "application/json")', null],
         ["wire.connectTimeout = 5_000", true],
         ["wire.writeTimeout = 5_001", false],
         ["var stream: URLConnection = open(); stream.readTimeout = 73", true],
+        ["record(wire.url); stream = replacement; audit.record(url = stream.url)", null],
+        [
+          "wire.readTimeout = 5_002; stream.readTimeout = 89",
+          [
+            ["readTimeout = 5_002", true],
+            ["readTimeout = 89", false],
+          ],
+        ],
         ["val secure: SecureConnection = open(); secure.connectTimeout = 74", true],
         [
           'val tls: javax.net.ssl.HttpsURLConnection = open(); val note = "tls.readTimeout = 75;"; tls.readTimeout = 76',

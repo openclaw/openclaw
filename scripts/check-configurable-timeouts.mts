@@ -351,13 +351,33 @@ function nativeDeadlineAssignments(code: string, language: keyof typeof nativeDe
       if (owners.get(member[1]!)?.includes(field)) {
         offsets.add(index + member[0].lastIndexOf(field));
       }
-      continue;
     }
     const declaration = /^\s*(?:let|val|var)\s+(\w+)\s*(?::\s*([\w.]+)\s*)?=\s*(.*?)\s*$/u.exec(
       statement,
     );
-    if (!declaration) {
+    if (
+      !member &&
+      !declaration &&
+      !/^\s*\w+\s*=(?!=)/u.test(statement) &&
+      !/^\s*(?!(?:catch|for|if|switch|when|while)\b)\w+(?:\s*\??\.\s*\w+)*\s*\(.*\)\s*$/u.test(
+        statement,
+      )
+    ) {
       owners.clear();
+      continue;
+    }
+    const value = member ? statement.slice(member[0].length) : (declaration?.[3] ?? statement);
+    for (const [, written, borrowed] of value.matchAll(
+      /(?:\b(\w+)`?\s*)?(?<![=!<>])=(?!=)|(?<!&)&(?!&)\s*`?(\w+)?|\+\+|--/gu,
+    )) {
+      const binding = written ?? borrowed;
+      if (binding) {
+        owners.delete(binding);
+      } else {
+        owners.clear();
+      }
+    }
+    if (!declaration) {
       continue;
     }
     const [, name, annotation, initializer] = declaration;
