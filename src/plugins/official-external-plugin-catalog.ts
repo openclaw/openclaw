@@ -292,6 +292,7 @@ export function resolveOfficialExternalPluginInstall(
     ...(defaultChoice ? { defaultChoice } : {}),
     ...(install?.minHostVersion ? { minHostVersion: install.minHostVersion } : {}),
     ...(install?.expectedIntegrity ? { expectedIntegrity: install.expectedIntegrity } : {}),
+    ...(install?.replacedNpmVersions ? { replacedNpmVersions: install.replacedNpmVersions } : {}),
     ...(install?.allowInvalidConfigRecovery === true ? { allowInvalidConfigRecovery: true } : {}),
   };
 }

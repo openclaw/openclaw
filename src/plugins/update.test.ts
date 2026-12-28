@@ -174,6 +174,7 @@ vi.mock("./package-entry-resolution.js", async (importOriginal) => {
 });
 
 const { syncPluginsForUpdateChannel, updateNpmInstalledPlugins } = await import("./update.js");
+const { resolveNpmUpdateTarget } = await import("./update-source.js");
 
 function createSuccessfulNpmUpdateResult(params?: {
   pluginId?: string;
@@ -1312,6 +1313,57 @@ describe("updateNpmInstalledPlugins", () => {
           expect(result.outcomes[0]?.status).toBe("error");
         }
       }
+    },
+  );
+
+  it.each([
+    { recorded: "2.0.1", target: "2.0.5" },
+    { recorded: "2.0.4", target: "2.0.5" },
+    { recorded: "2.0.0", target: "2.0.0" },
+    { recorded: "2.0.6", target: "2.0.6" },
+  ])(
+    "moves a recorded $recorded only when the catalog replaces it",
+    async ({ recorded, target }) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      const { config } = createNpmUpdateFixture({
+        pluginId: "openclaw-qqbot",
+        packageName,
+        installedVersion: recorded,
+        spec: `${packageName}@${recorded}`,
+        integrity: "sha512-old",
+        registryVersion: target,
+        registryIntegrity: "sha512-new",
+        installerVersion: target,
+        installerResolvedSpec: `${packageName}@${target}`,
+      });
+      const result = await updatePlugin(config, "openclaw-qqbot", {
+        syncOfficialPluginInstalls: true,
+        coreVersion: "2027.2.1",
+      });
+      expectNpmUpdateCall({
+        spec: `${packageName}@${target}`,
+        expectedIntegrity: target === "2.0.5" ? QQBOT_EXPECTED_INTEGRITY : "sha512-old",
+      });
+      expect(result.config.plugins?.installs?.["openclaw-qqbot"]?.spec).toBe(
+        `${packageName}@${target}`,
+      );
+    },
+  );
+
+  it.each(["2.0.3", "2.0.4"])(
+    "keeps a recorded 2.0.4 when the catalog offers %s",
+    (catalogVersion) => {
+      const packageName = "@tencent-connect/openclaw-qqbot";
+      expect(
+        resolveNpmUpdateTarget({
+          record: { source: "npm", spec: `${packageName}@2.0.4` },
+          trustedOfficialInstall: {
+            pluginId: "openclaw-qqbot",
+            npmSpec: `${packageName}@${catalogVersion}`,
+            replacedNpmVersions: ["2.0.4"],
+          },
+        }).target?.spec,
+      ).toBe(`${packageName}@2.0.4`);
     },
   );
 
