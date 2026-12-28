@@ -944,7 +944,7 @@ describePosix("frozen PR dependency identity", () => {
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
   });
 
-  it.each(["frozen installs", "shared tooling", "capacity uses"])(
+  it.each(["frozen installs", "interrupted publication", "shared tooling", "capacity uses"])(
     "checks dependency capacity: %s",
     (name) => {
       const result = spawnSync(

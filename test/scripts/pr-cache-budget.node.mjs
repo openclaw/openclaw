@@ -129,10 +129,22 @@ test(
       db.prepare("UPDATE dependency_transitions SET entry_key = ? WHERE kind = 'install'").run(
         key(205),
       );
-      renameSync(stages[5], published);
-      const detached = api.withDependencyCacheLock(cache, (lock) =>
-        api.collectUnusedDependencyCaches(lock, published),
-      );
+      renameSync(stages[2], published);
+      const replay = () =>
+        api.withDependencyCacheLock(cache, (lock) =>
+          api.collectUnusedDependencyCaches(lock, published),
+        );
+      const recorded = identity(published);
+      const update = db.prepare("UPDATE dependency_transitions SET ino = ? WHERE path = ?");
+      update.run(identity(stages[3])[1], stages[2]);
+      assert.throws(replay, /publication identity changed/);
+      update.run(recorded[1], stages[2]);
+      const other = join(root, "other-publication");
+      renameSync(stages[3], other);
+      assert.throws(replay, /ambiguous/);
+      renameSync(other, stages[3]);
+      assert.deepEqual(identity(published), recorded);
+      const detached = replay();
       for (const path of detached) {
         rmSync(path, { recursive: true });
       }

@@ -202,6 +202,9 @@ ownership remain unchanged.
 
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
+If the authenticated helper predates capacity checks, the launcher measures
+available space itself at both checkpoints. It never loads an alternate helper
+from the calling checkout.
 
 Each acquisition records an anchor hold in SQLite and marks the installation
 unsettled. Additive tables in the same ledger record operation lifetimes and
@@ -230,15 +233,19 @@ sweeps drain a larger backlog.
 If an interrupted rename leaves the requested directory without an installation
 record, the collector prioritizes its recorded transition, including any publisher
 lifetimes and competing stages for that key. Recovery can use all four slots.
-The usual lease, identity and competing-publisher checks still apply.
+It retires eligible competing stages before resolving an interrupted publication,
+regardless of filename order. The recorded identity must match the requested
+directory. Ambiguous records and live publishers still prevent reuse or removal.
 When more than four settled, unheld, noncurrent installations are eligible at
 the start and recovery leaves a slot, the collector reserves one for eviction.
 It reselects under the same lock after settlement to preserve the four newest
 eligible installations and the requested entry.
 
-After releasing the lock, the collector tries every selected detached directory
-even if an earlier removal failed. It reports cleanup failures without masking
-a refused hold. Reclaimed bytes and removal time depend on the selected entries.
+After successful lock release, the collector rechecks and removes directories
+whose detach completed, even when a later transition or removal failed.
+Failed unlocks and identity changes retain the affected directories. The
+collector reports cleanup failures without masking a refused hold.
+Reclaimed bytes and removal time depend on the selected entries.
 The collector rechecks physical identities and never follows aliases.
 The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.

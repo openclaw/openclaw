@@ -11,6 +11,7 @@ import fs, {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -116,7 +117,7 @@ fs.appendFileSync(${JSON.stringify(join(root, "installed"))}, 'install\\n');
 `,
     { mode: 0o700 },
   );
-  const preload = (readings, refuseRemoval = false, blockedRetired = "") =>
+  const preload = (readings, refuseRemoval = false, blockedRetired = "", unlock = "") =>
     "data:text/javascript," +
     encodeURIComponent(`
 import assert from 'node:assert/strict';
@@ -126,10 +127,23 @@ import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 if (process.argv[1] === '-' || process.argv[1] === undefined || process.argv[1] === ${JSON.stringify(lifetime)}) {
 const readings = ${JSON.stringify(readings)}; let calls = 0;
+const mutex = ${JSON.stringify(join(root, ".cache/openclaw/pr-dependencies/v3/.metadata-lock"))};
+const unlock = ${JSON.stringify(unlock)};
+if (unlock) {
+  const release = fs.rmdirSync;
+  fs.rmdirSync = (path, ...args) => {
+    if (path !== mutex) return release(path, ...args);
+    if (unlock === 'refuse') throw new Error('fixture unlock refused');
+    release(path, ...args);
+    fs.renameSync(unlock, ${JSON.stringify(join(root, "original"))});
+    fs.mkdirSync(unlock, {mode:0o700});
+  };
+}
 if (${JSON.stringify(blockedRetired)}) {
   const remove = fs.rmSync;
   fs.rmSync = (path, options) => {
     if (String(path).startsWith(${JSON.stringify(join(root, ".cache/openclaw/pr-dependencies/v3/retired-"))})) {
+      assert.ok(!fs.existsSync(mutex));
       fs.appendFileSync(${JSON.stringify(join(root, "retire-attempts"))}, String(path) + '\\n');
       if (path === ${JSON.stringify(blockedRetired)}) throw Object.assign(new Error('fixture retirement denied'), {code:'EACCES'});
     }
@@ -220,6 +234,7 @@ fs.statfsSync = (path) => {
   assert.ok(calls < readings.length, 'unexpected capacity probe');
   const value = readings[calls++];
   if (value === 'error') throw new Error('fixture statfs failure');
+  if (value === 'invalid') return {bsize: 0n, bavail: 99n};
   return {bsize: 1n, bavail: BigInt(value), bfree: 100n * 1024n ** 3n};
 };
 syncBuiltinESMExports();
@@ -304,15 +319,17 @@ test(
           "function assertDependencyInstallSpace(",
         ),
       );
-      const unsupported = run([], olderLifetime);
-      assert.equal(unsupported.status, 1);
-      assert.match(unsupported.stderr, /Refresh origin\/main.*matching installed tooling donor/);
-      assert.equal(existsSync(join(f.root, "installed")), false);
-      assert.equal(
-        readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
-        false,
-      );
-      succeeded(run([floor, floor]), "cold install");
+      for (const readings of [[floor - 1], [floor, floor - 1], ["error"], [floor, "invalid"]]) {
+        const refused = run(readings, olderLifetime);
+        assert.equal(refused.status, 1);
+        assert.match(refused.stderr, /disk space for dependency installation/);
+        assert.equal(existsSync(join(f.root, "installed")), false);
+        assert.equal(
+          readdirSync(cache).some((name) => /^(?:install-|[a-f0-9]{64}$)/.test(name)),
+          false,
+        );
+      }
+      succeeded(run([floor, floor], olderLifetime), "cold install with older helpers");
       const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
       assert.equal(entries.length, 1);
       rmSync(join(anchor, "node_modules"), { recursive: true });
@@ -439,9 +456,28 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
       assert.equal(existsSync(oldOnly), true);
       assert.equal(existsSync(detached), false);
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
-      api.withDependencyCacheLock(cache, (lock) => {
+      const invalid = join(cache, "retired-f");
+      mkdirSync(invalid, { mode: 0o700 });
+      api.withDependencyCacheLock(cache, () => {
         const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
         try {
+          db.prepare(
+            "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+          ).run(invalid, key(300), ...before);
+        } finally {
+          db.close();
+        }
+      });
+      const partial = runBootstrap([], [], retired[4]);
+      assert.equal(partial.status, 1);
+      assert.match(partial.stderr, /Warning:.*transition identity changed/);
+      assert.match(partial.stderr, /Warning:.*fixture retirement denied/);
+      assert.match(partial.stderr, /installation ledger differs; retain installation/);
+      assert.equal(existsSync(invalid), true);
+      api.withDependencyCacheLock(cache, (cacheLock) => {
+        const db = new DatabaseSync(join(cache, "lifetime.sqlite"));
+        try {
+          db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(invalid);
           const fifth = join(cache, key(104));
           mkdirSync(fifth, { mode: 0o700 });
           db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, 15)").run(
@@ -460,7 +496,7 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
           }
           transition.run(detached, entries[0], ...identity(fifth));
           assert.throws(
-            () => api.collectUnusedDependencyCaches(lock, requested),
+            () => api.collectUnusedDependencyCaches(cacheLock, requested),
             /transition identity changed/,
           );
           assert.deepEqual(identity(requested), before);
@@ -599,6 +635,35 @@ test(
       retired.slice(0, 4),
     );
     assert.deepEqual(retired.filter(existsSync), [retired[0], retired[4]]);
+    const original = join(f.root, "original");
+    const recorded = identity(retired[4]);
+    renameSync(retired[4], original);
+    mkdirSync(retired[4], { mode: 0o700 });
+    const replacement = identity(retired[4]);
+    const partial = f.run(process.execPath, ["--import", f.preload([]), lifetime, "collect"]);
+    succeeded(measured(partial, []));
+    assert.match(partial.stderr, /Warning:.*transition identity changed/);
+    assert.deepEqual(identity(retired[4]), replacement);
+    assert.equal(existsSync(retired[0]), false, "a later refusal lost an earlier retirement");
+    for (const fault of [retired[4], "refuse"]) {
+      renameSync(retired[4], join(f.root, fault === "refuse" ? "replacement" : "mismatch"));
+      renameSync(original, retired[4]);
+      const outcome = f.run(process.execPath, [
+        "--import",
+        f.preload([], false, "", fault),
+        lifetime,
+        "collect",
+      ]);
+      succeeded(measured(outcome, []));
+      if (fault === "refuse") {
+        assert.match(outcome.stderr, /Warning:.*fixture unlock refused/);
+        assert.deepEqual(identity(retired[4]), recorded);
+      } else {
+        assert.match(outcome.stderr, /Warning:.*retirement identity changed after unlock/);
+        assert.deepEqual(identity(original), recorded);
+        assert.notDeepEqual(identity(retired[4]), recorded);
+      }
+    }
   },
 );
 

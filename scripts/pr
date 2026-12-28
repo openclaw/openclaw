@@ -1183,7 +1183,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  readlinkSync, realpathSync, rmSync,
+  readlinkSync, realpathSync, rmSync, statfsSync,
 } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
@@ -1196,7 +1196,24 @@ function repository(url, root) {
 
 const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { assertDependencyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+
+function checkLegacyInstallSpace(directory) {
+  let available;
+  try {
+    const { bavail, bsize } = statfsSync(directory, { bigint: true });
+    if (typeof bavail !== "bigint" || typeof bsize !== "bigint" || bavail < 0n || bsize <= 0n) {
+      throw new Error("Invalid filesystem capacity");
+    }
+    available = bavail * bsize;
+  } catch (cause) {
+    throw new Error(`Cannot determine disk space for dependency installation at ${directory}. Check the volume before preparing dependencies.`, { cause });
+  }
+  const required = 8n * 1024n ** 3n;
+  if (available < required) {
+    throw new Error(`Insufficient disk space for dependency installation at ${directory}: ${available} bytes available, ${required} required (4 GiB setup plus 4 GiB reserve). Free space or use a matching installed tooling root.`);
+  }
+}
 
 function dependencyKey(rows, tree, audit) {
   let identity = tree;
@@ -1314,9 +1331,6 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
     : withDependencyCacheLock(cache, (lock) => holdDependencyCache(lock, entry, anchor));
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
     if (holdDependencyCache(lock, entry, anchor)) return;
-    if (typeof assertDependencyInstallSpace !== "function") {
-      throw new Error("Authenticated dependency helpers cannot check installation capacity. Refresh origin/main or select a matching installed tooling donor before retrying.");
-    }
     assertDependencyInstallSpace(cache);
     return stageDependencyCache(lock, entry, anchor);
   });
