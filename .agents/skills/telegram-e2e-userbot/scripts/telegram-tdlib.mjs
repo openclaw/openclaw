@@ -4,12 +4,13 @@ import { createRequire } from "node:module";
 const require = createRequire(import.meta.url);
 
 function probe() {
-  const koffi = require("../runtime/node_modules/koffi");
   const prebuilt = require("../runtime/node_modules/prebuilt-tdlib");
+  const tdl = require("../runtime/node_modules/tdl");
   const path = prebuilt.getTdjson();
-  const execute = koffi.load(path).func("td_execute", "str", ["str"]);
-  const result = JSON.parse(execute(JSON.stringify({ "@type": "getOption", name: "version" })));
-  if (result["@type"] !== "optionValueString" || result.value !== prebuilt.getTdlibInfo().version) {
+  // Exercise the same td_json_client API as the leased user driver, before opening a session.
+  tdl.configure({ tdjson: path, useOldTdjsonInterface: true, verbosityLevel: 0 });
+  const result = tdl.execute({ _: "getOption", name: "version" });
+  if (result._ !== "optionValueString" || result.value !== prebuilt.getTdlibInfo().version) {
     throw new Error("TDLib version differs from the prepared package");
   }
   return { path, version: result.value };

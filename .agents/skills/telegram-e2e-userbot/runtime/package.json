@@ -6,7 +6,7 @@
     "test": "node --test check.mjs"
   },
   "dependencies": {
-    "koffi": "3.3.3",
-    "prebuilt-tdlib": "0.1008071.0"
+    "prebuilt-tdlib": "0.1008071.0",
+    "tdl": "8.1.0"
   }
 }

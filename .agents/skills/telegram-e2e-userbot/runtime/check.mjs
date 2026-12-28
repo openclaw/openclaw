@@ -20,6 +20,8 @@ test("the offline probe uses the trusted skill package from another working dire
     timeout: 10000,
   };
   const result = spawnSync(process.execPath, [cli, "--json"], options);
+  assert.ifError(result.error);
+  assert.equal(result.signal, null);
   assert.equal(result.status, 0, result.stderr);
   const tdlib = require("./node_modules/prebuilt-tdlib");
   assert.deepEqual(JSON.parse(result.stdout), {
