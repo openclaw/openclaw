@@ -106,6 +106,7 @@ export function applyJobResult(
     replay?: boolean;
     replaySchedule?: { nextRunAtMs?: number };
     onExitWatcherCompletion?: boolean;
+    oneShotFailedAttempts?: number;
     deferredNotifications: DeferredCronNotifications;
   },
 ): boolean {
@@ -422,7 +423,13 @@ export function applyJobResult(
           lastErrorReason: job.state.lastErrorReason,
           executionStarted: result.executionStarted,
           hadPotentialSideEffects: result.hadPotentialSideEffects,
-          consecutiveErrors: job.state.consecutiveErrors,
+          consecutiveErrors:
+            opts.oneShotFailedAttempts === undefined
+              ? job.state.consecutiveErrors
+              : Math.min(
+                  normalizeConsecutiveErrors(job.state.consecutiveErrors),
+                  opts.oneShotFailedAttempts + (runFailed ? 1 : 0),
+                ),
         });
         if (retryDecision.retryable && retryDecision.backoffMs !== undefined) {
           const backoffAtMs = result.endedAt + retryDecision.backoffMs;
@@ -767,6 +774,7 @@ export function applyOutcomeToAuthoritativeJob(
     eventPlan?: CronRunEventPlan;
     primaryDelivery?: CronFailureNotificationDelivery;
     triggerStateRetired?: boolean;
+    oneShotFailedAttempts?: number;
     triggeredCronRetryAfterMs?: number;
     request?: {
       preserveCadence: boolean;
@@ -851,6 +859,7 @@ export function applyOutcomeToAuthoritativeJob(
     scheduleOwnershipAtMs: opts.request?.scheduleOwnershipAtMs,
     replacedOneShot: result.activeJobMarker?.oneShotMoved === true && job.schedule.kind === "at",
     onExitWatcherCompletion: opts.request?.onExitWatcherCompletion,
+    oneShotFailedAttempts: opts.oneShotFailedAttempts,
     deferredNotifications: opts.deferredNotifications,
   });
   if (scheduleOwnership === "current" && job.schedule.kind === "at") {
