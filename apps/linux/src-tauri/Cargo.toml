@@ -70,7 +70,7 @@ gtk = "0.19.0"
 webkit2gtk = { version = "3.1.0", features = ["v2_40"] }
 x11 = { version = "2.21.0", features = ["xlib"] }
 tauri-plugin-notifications = { git = "https://github.com/steipete/tauri-plugin-notifications.git", rev = "35d04a6af588a5d5d438da0320c7d95a877cfe14" }
-zbus = { version = "5.19.0", default-features = false, features = ["tokio"] }
+zbus = { version = "5.19.1", default-features = false, features = ["tokio"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6.2"
