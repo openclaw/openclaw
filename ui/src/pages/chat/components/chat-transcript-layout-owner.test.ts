@@ -94,3 +94,29 @@ describe("transcript layout callbacks", () => {
     }
   });
 });
+
+it("persists a work group height only when collapsed", () => {
+  const scheduled = scheduledCallbacks(true);
+  const { layout, writeRows } = footprintLayout();
+  const mounted = mountedVirtualizer(layout, 900);
+  try {
+    const group = document.createElement("div");
+    group.className = "chat-activity-group chat-work-group is-open";
+    mounted.instance.elementsCache.get("row")!.appendChild(group);
+    const persist = () => {
+      layout.persistRows(mounted.instance, false);
+      scheduled.takeFrame()();
+      scheduled.takeIdle()();
+    };
+    persist();
+    expect(writeRows).toHaveBeenLastCalledWith({});
+
+    group.classList.remove("is-open");
+    mounted.instance.resizeItem(0, 160);
+    persist();
+    expect(layout.rowMinimum(0, writeRows.mock.calls.at(-1)![0])).toBe(160);
+  } finally {
+    layout.disconnect();
+    mounted.dispose();
+  }
+});
