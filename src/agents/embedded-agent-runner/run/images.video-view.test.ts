@@ -11,10 +11,14 @@ import {
 import {
   applyRunHydrationSuppression,
   attachRuntimePromptMediaFacts,
+  canonicalizePersistedUserMessageMedia,
 } from "../../../media/media-facts.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import { getMediaDir } from "../../../media/store.js";
-import { buildPersistedUserTurnMessage } from "../../../sessions/user-turn-transcript.message.js";
+import {
+  buildPersistedUserTurnMediaInputsFromFields,
+  buildPersistedUserTurnMessage,
+} from "../../../sessions/user-turn-transcript.message.js";
 import { createHostSandboxFsBridge } from "../../test-helpers/host-sandbox-fs-bridge.js";
 import { createVideoViewTool, prepareVideoView } from "../../tools/video-view-tool.js";
 import { materializeProviderContext } from "./images.js";
@@ -42,6 +46,7 @@ it.each([
     content: "inspect",
     timestamp: 1,
     __openclaw: {
+      mediaSourceRecorded: true,
       media: [{ kind: "video", ...source, contentType: "video/mp4" }],
     },
   };
@@ -65,8 +70,9 @@ it("does not offer suppressed history, quotes or unresolved uploads", async () =
     hydrationSuppressed: true,
   };
   const turn = { role: "user" as const, content: "inspect", timestamp: 1 };
-  const history = { ...turn, __openclaw: { media: [video] } };
-  const current = attachRuntimePromptMediaFacts({ ...turn, timestamp: 2 }, [
+  const recorded = { mediaSourceRecorded: true, media: [video] };
+  const history = { ...turn, __openclaw: recorded };
+  const current = attachRuntimePromptMediaFacts({ ...history, timestamp: 2 }, [
     ...applyRunHydrationSuppression([video], [{ ...video, unresolvedThisTurn: true }]),
     { ...video, source: "quote" },
   ]);
@@ -81,6 +87,99 @@ it("does not offer suppressed history, quotes or unresolved uploads", async () =
   });
   expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
 });
+
+it.each(["written once", "rebuilt for a queued batch"])(
+  "offers only the sender's own video after the record is reloaded: %s",
+  async (route) => {
+    const owner = new AbortController().signal;
+    const upload = { kind: "video" as const, contentType: "video/mp4" };
+    let written = buildPersistedUserTurnMessage({
+      text: "inspect",
+      media: [
+        { ...upload, url: "media://inbound/own.mp4" },
+        { ...upload, url: "media://inbound/quoted.mp4", source: "quote" },
+      ],
+    });
+    if (route === "rebuilt for a queued batch") {
+      written = buildPersistedUserTurnMessage({
+        text: "inspect",
+        media: buildPersistedUserTurnMediaInputsFromFields(written),
+      });
+    }
+    const result = await materializeProviderContext({
+      context: {
+        // The store rewrites media before serializing, so reload what it would keep.
+        messages: [
+          structuredClone(canonicalizePersistedUserMessageMedia(written).message) as never,
+        ],
+        tools: [createVideoViewTool(owner)],
+      },
+      workspaceDir: process.cwd(),
+      supportsNativeVideo: false,
+      videoViewOwner: owner,
+    });
+    expect(JSON.stringify(result.messages).match(/source_ref=/g)).toHaveLength(1);
+  },
+);
+
+it("does not offer an older record that never kept quote provenance", async () => {
+  const owner = new AbortController().signal;
+  const message = {
+    role: "user" as const,
+    content: "inspect",
+    timestamp: 1,
+    __openclaw: { media: [{ kind: "video", url: "media://inbound/older.mp4" }] },
+  };
+  const result = await materializeProviderContext({
+    context: { messages: [message], tools: [createVideoViewTool(owner)] },
+    workspaceDir: process.cwd(),
+    supportsNativeVideo: false,
+    videoViewOwner: owner,
+  });
+  expect(JSON.stringify(result.messages)).not.toContain("source_ref=");
+});
+
+it("cancels a staged sandbox read that Stop interrupts", () =>
+  withSandboxMediaTempHome("stopped-video-", async (home) => {
+    const root = path.join(home, "sandbox");
+    await mkdir(path.join(root, "media", "inbound"), { recursive: true });
+    await writeFile(path.join(root, "media", "inbound", "slow.mp4"), Buffer.alloc(8));
+    const stop = new AbortController();
+    let readSignal: AbortSignal | undefined;
+    const inspection = inspectAttachment(
+      {
+        kind: "video",
+        path: "media/inbound/slow.mp4",
+        url: "media://inbound/slow.mp4",
+        workspaceDir: root,
+        staged: true,
+        contentType: "video/mp4",
+      },
+      {
+        workspaceDir: root,
+        workspaceOnly: true,
+        sandbox: {
+          root,
+          bridge: {
+            ...createHostSandboxFsBridge(root),
+            readFile: ({ signal }) =>
+              new Promise<Buffer>((resolve, reject) => {
+                readSignal = signal;
+                signal?.addEventListener("abort", () => reject(signal.reason as Error));
+                stop.abort(new Error("Stopped by user"));
+                // Without the signal the read only ends when the bridge settles by itself.
+                if (!signal) {
+                  resolve(Buffer.alloc(8));
+                }
+              }),
+          },
+        },
+      },
+      stop.signal,
+    );
+    await expect(inspection).resolves.toBe("Stopped by user");
+    expect(readSignal?.aborted).toBe(true);
+  }));
 
 it("rejects paths, foreign and expired references without reading any bytes", async () => {
   const owner = new AbortController();
@@ -111,6 +210,7 @@ it("does not offer arbitrary paths or remote URLs", async () => {
     content: "inspect",
     timestamp: 1,
     __openclaw: {
+      mediaSourceRecorded: true,
       media: [
         { kind: "video", path: "/tmp/private.mp4" },
         { kind: "video", url: "https://example.invalid/movie.mp4" },
@@ -139,6 +239,7 @@ it("reads the attachment after the model request that offered it has closed", as
     content: "inspect",
     timestamp: 1,
     __openclaw: {
+      mediaSourceRecorded: true,
       media: [{ kind: "video", url: "media://inbound/later.mp4", contentType: "video/mp4" }],
     },
   };
@@ -171,6 +272,7 @@ it.each([true, false])(
       content: "inspect",
       timestamp: 1,
       __openclaw: {
+        mediaSourceRecorded: true,
         media: [{ kind: "video", url: "media://inbound/native.mp4", contentType: "video/mp4" }],
       },
     };
@@ -252,6 +354,7 @@ it("does not offer a staged file that has no managed identity", async () => {
     content: "inspect",
     timestamp: 1,
     __openclaw: {
+      mediaSourceRecorded: true,
       media: [
         { kind: "video", path: "media/inbound/a.mp4", workspaceDir: "/tmp/w", staged: true },
         {
@@ -285,13 +388,19 @@ const oversizedClip = () => {
 async function inspectAttachment(
   media: Record<string, unknown>,
   options: Partial<Parameters<typeof materializeProviderContext>[0]> = {},
+  stop?: AbortSignal,
 ) {
   const owner = new AbortController().signal;
   const tool = createVideoViewTool(owner);
   const result = await materializeProviderContext({
     context: {
       messages: [
-        { role: "user", content: "inspect", timestamp: 1, __openclaw: { media: [media] } } as never,
+        {
+          role: "user",
+          content: "inspect",
+          timestamp: 1,
+          __openclaw: { mediaSourceRecorded: true, media: [media] },
+        } as never,
       ],
       tools: [tool],
     },
@@ -302,7 +411,7 @@ async function inspectAttachment(
   });
   const source_ref = /source_ref=([0-9a-f]+)/.exec(JSON.stringify(result.messages))?.[1];
   expect(source_ref).toBeTruthy();
-  return await tool.execute("inspect", { source_ref }).then(
+  return await tool.execute("inspect", { source_ref }, stop).then(
     () => "read",
     (error: unknown) => (error as Error).message,
   );

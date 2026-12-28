@@ -245,6 +245,7 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
+      ...(fact.source ? { source: fact.source } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
       ...(fact.staged || stagedMedia?.[index]?.staged ? { staged: true } : {}),
       ...(fact.hydrationSuppressed ? { hydrationSuppressed: true } : {}),

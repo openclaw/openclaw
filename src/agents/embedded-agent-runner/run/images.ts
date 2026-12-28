@@ -298,7 +298,7 @@ async function loadMediaFromRef(
       ? await loadWebMediaRaw(targetPath, {
           maxBytes: options.maxBytes,
           sandboxValidated: true,
-          readFile: createSandboxBridgeReadFile({ sandbox }),
+          readFile: createSandboxBridgeReadFile({ sandbox, signal: options.signal }),
         })
       : await loadWebMediaRaw(
           targetPath,
@@ -852,6 +852,8 @@ async function materializePromptMediaMessages(
             options.videoView &&
             ref &&
             managed &&
+            // Records written before quote provenance was kept cannot prove whose video this is.
+            asNonArrayRecord(meta).mediaSourceRecorded === true &&
             !fact.source &&
             // Chat suppresses automatic loading of offloaded videos, not an explicit tool read.
             (!fact.hydrationSuppressed ||

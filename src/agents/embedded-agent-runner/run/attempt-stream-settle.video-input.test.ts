@@ -95,6 +95,7 @@ it.each([
         content: "inspect",
         timestamp: 1,
         __openclaw: {
+          mediaSourceRecorded: true,
           media: [{ url: "media://inbound/declared.mp4", contentType: "video/mp4" }],
         },
       };

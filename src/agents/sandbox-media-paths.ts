@@ -18,6 +18,7 @@ export type SandboxedBridgeMediaPathConfig = {
 
 export function createSandboxBridgeReadFile(params: {
   sandbox: Pick<SandboxedBridgeMediaPathConfig, "root" | "bridge">;
+  signal?: AbortSignal;
 }): OutboundMediaReadFile {
   return createBoundedOutboundMediaReadFile(
     async (filePath, options) =>
@@ -25,6 +26,7 @@ export function createSandboxBridgeReadFile(params: {
         filePath,
         cwd: params.sandbox.root,
         maxBytes: options?.maxBytes,
+        signal: params.signal,
       }),
   );
 }
