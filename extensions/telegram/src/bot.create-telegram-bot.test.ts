@@ -1834,6 +1834,45 @@ describe("createTelegramBot", () => {
     }
   });
 
+  it("keeps the existing deadline for typed text left after a partial stop", async () => {
+    configureOpenDm({ debounceMs: 8_000, userTimezone: "UTC" });
+    const work: Promise<unknown>[] = [];
+    await createTelegramBot({ buildContext: buildChannelInboundEventContext, token: "tok" });
+    const messageHandler = getMessageHandler();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+    const send = async (id: number, text: string) => {
+      const replay = await dispatchSpooledPrivateText(messageHandler, {
+        updateId: id,
+        messageId: id,
+        text,
+        date: 1736380800,
+        replayUpdate: "full",
+      });
+      work.push(requireValue(replay.deferredWork, "buffered participant").task);
+    };
+    try {
+      await send(8751, "stopped");
+      await vi.advanceTimersByTimeAsync(7_600);
+      await send(8753, "kept");
+      await dispatchPrivateText(messageHandler, { updateId: 8752, messageId: 8752, text: "/stop" });
+      await vi.advanceTimersByTimeAsync(2_400);
+      await send(8754, "later");
+
+      await vi.advanceTimersByTimeAsync(8_000);
+      vi.useRealTimers();
+      await Promise.all(work);
+
+      expect(replySpy.mock.calls.map((call) => call[0].RawBody)).toEqual([
+        "/stop",
+        "kept",
+        "later",
+      ]);
+    } finally {
+      vi.useRealTimers();
+      await Promise.allSettled(work);
+    }
+  });
+
   it("does not let an unauthorized group stop cancel pending text", async () => {
     const text = "B".repeat(4065);
     const chatId = nextForumCacheChatId();

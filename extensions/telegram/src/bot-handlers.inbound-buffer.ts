@@ -124,7 +124,11 @@ export function createTelegramInboundBuffers({
       return quietMs;
     }
     const startedAt = textStartedAt.get(first);
-    if (quietMs <= 0 || startedAt === undefined) {
+    if (startedAt === undefined) {
+      return quietMs;
+    }
+    textStartedAt.set(entry, startedAt);
+    if (quietMs <= 0) {
       return quietMs;
     }
     const textDeadlineAt = startedAt + Math.max(fragmentGapMs * 5, debounceMs);
@@ -168,8 +172,28 @@ export function createTelegramInboundBuffers({
     return hydrated;
   };
   const updateIdOf = (entry: TelegramDebounceEntry) => entry.ctx.update?.update_id ?? 0;
-  const joinedKeys = new Set<string>();
-  const admittingJoined = new Map<string, Promise<void>>();
+  type JoinedBatch = { live: Set<TelegramDebounceEntry>; done: Promise<void>; release: () => void };
+  const joinedBatchOf = new WeakMap<TelegramDebounceEntry, JoinedBatch>();
+  const joinedBatches = new Map<string, JoinedBatch>();
+  const findJoinedBatch = (entries: readonly TelegramDebounceEntry[]) =>
+    entries.map((entry) => joinedBatchOf.get(entry)).find((batch) => batch !== undefined);
+  const createJoinedBatch = (key: string): JoinedBatch => {
+    let resolve = () => {};
+    const done = new Promise<void>((settle) => {
+      resolve = settle;
+    });
+    const batch: JoinedBatch = {
+      live: new Set(),
+      done,
+      release: () => {
+        if (joinedBatches.get(key) === batch) {
+          joinedBatches.delete(key);
+        }
+        resolve();
+      },
+    };
+    return batch;
+  };
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
@@ -178,13 +202,18 @@ export function createTelegramInboundBuffers({
         ? FORWARD_BURST_MAX_WAIT_MS
         : Math.max(fragmentGapMs * 5, resolveDebounceMs() + FORWARD_BURST_QUIET_MS),
     resolveAppendMaxWaitMs: (entry, pending) => {
-      if (entry.debounceLane !== "forward" || pending.at(-1)?.debounceLane !== "default") {
-        return undefined;
+      const joins = entry.debounceLane === "forward" && pending.at(-1)?.debounceLane === "default";
+      const key = entry.debounceKey;
+      const existing = findJoinedBatch(pending);
+      if (key && (existing || joins)) {
+        const batch = existing ?? createJoinedBatch(key);
+        for (const item of [...pending, entry]) {
+          joinedBatchOf.set(item, batch);
+          batch.live.add(item);
+        }
+        joinedBatches.set(key, batch);
       }
-      if (entry.debounceKey) {
-        joinedKeys.add(entry.debounceKey);
-      }
-      return FORWARD_BURST_MAX_WAIT_MS;
+      return joins ? FORWARD_BURST_MAX_WAIT_MS : undefined;
     },
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
@@ -239,7 +268,6 @@ export function createTelegramInboundBuffers({
       );
     },
     onFlush: (bufferedEntries, createFlush) => {
-      const key = bufferedEntries[0]?.debounceKey ?? "";
       const flush = createFlush({
         dispatch: async (lifecycle) => {
           const participants = spooledReplayParticipants(bufferedEntries);
@@ -348,15 +376,9 @@ export function createTelegramInboundBuffers({
           }
         },
       });
-      if (joinedKeys.delete(key)) {
-        const admitted: Promise<void> = flush.admission
-          .catch(() => undefined)
-          .then(() => {
-            if (admittingJoined.get(key) === admitted) {
-              admittingJoined.delete(key);
-            }
-          });
-        admittingJoined.set(key, admitted);
+      const joined = findJoinedBatch(bufferedEntries);
+      if (joined) {
+        void flush.admission.catch(() => undefined).then(joined.release);
       }
       return flush;
     },
@@ -386,7 +408,12 @@ export function createTelegramInboundBuffers({
       }
     },
     onCancel: (items) => {
-      joinedKeys.delete(items[0]?.debounceKey ?? "");
+      for (const item of items) {
+        const joined = joinedBatchOf.get(item);
+        if (joined?.live.delete(item) && joined.live.size === 0) {
+          joined.release();
+        }
+      }
       cancelledCount += items.length;
       releaseDispatchDedupeClaims(
         mergeDispatchDedupeClaims(...items.map((item) => item.dispatchDedupeClaims)),
@@ -437,10 +464,11 @@ export function createTelegramInboundBuffers({
     }
     const conversationKey = buildTelegramGroupPeerId(chatId, threadSpec);
     const key = buildTelegramInboundDebounceKey({ accountId, conversationKey, senderId });
-    if (joinedKeys.has(key)) {
-      return inboundDebouncer.flushKey(key).then(() => admittingJoined.get(key));
+    const joined = joinedBatches.get(key);
+    if (joined) {
+      void inboundDebouncer.flushKey(key);
     }
-    return admittingJoined.get(key);
+    return joined?.done;
   };
 
   return {
