@@ -3,7 +3,10 @@ import { readFileSync } from "node:fs";
 import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
 import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
 import { parseSystemdTimeSpanMs } from "../daemon/systemd-time-span.js";
-import { hasSystemdUnitDependents } from "../daemon/systemd-unit-dependents.js";
+import {
+  hasSystemdUnitDependents,
+  hasSystemdUnitExitActions,
+} from "../daemon/systemd-unit-dependents.js";
 import { parseSystemdCgroupUnit } from "./systemd-stop-timeout.js";
 
 const SYSTEMCTL_TIMEOUT_MS = 500;
@@ -35,6 +38,10 @@ const UNIT_PROPERTIES = [
   "Requisite",
   "BindsTo",
   "Upholds",
+  "OnSuccess",
+  "OnFailure",
+  "SuccessAction",
+  "FailureAction",
   "StartLimitBurst",
   "StartLimitIntervalUSec",
   "JobTimeoutUSec",
@@ -96,6 +103,7 @@ function restartOwnSystemdUserUnit(): void {
     Boolean(unit.execstop) ||
     Boolean(unit.execstoppost) ||
     hasSystemdUnitDependents(unit) ||
+    hasSystemdUnitExitActions(unit) ||
     !hasOnlyGeneratedDependencies(unit) ||
     // A queued restart job can expire while cgroup cleanup is still stopping the unit.
     unit.jobtimeoutusec !== "infinity" ||
