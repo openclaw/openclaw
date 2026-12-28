@@ -191,6 +191,14 @@ describe("Muse native MSP harness", () => {
       expect(entries).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
+            message: expect.objectContaining({
+              role: "assistant",
+              content: expect.arrayContaining([
+                expect.objectContaining({ type: "toolCall", id: "call-1" }),
+              ]),
+            }),
+          }),
+          expect.objectContaining({
             message: expect.objectContaining({ role: "toolResult", toolCallId: "call-1" }),
           }),
           expect.objectContaining({

@@ -3426,6 +3426,36 @@ describe("runAcpHarnessAttempt context budget", () => {
     expect(sentTexts()[1]).toContain(prompt);
   });
 
+  it("uses the excluded private reply's stored context usage to compact before resuming", async () => {
+    const runtime = continuing(860_000);
+    const raw = {
+      type: "message",
+      id: "previous-answer",
+      message: {
+        role: "assistant",
+        idempotencyKey: "previous-user:acp:done:acp:assistant",
+        excludeFromContext: true,
+        usage: { contextUsage: { state: "available", promptTokens: 860_000 } },
+      },
+    };
+    sessionMock.openModelContext.mockResolvedValue({
+      getBranch: () => [
+        { type: "message", id: "previous-user", message: earlier },
+        { type: "message", id: raw.id, message: { role: "assistant", excludeFromContext: true } },
+      ],
+      buildSessionContext: () => ({ messages: [earlier] }),
+    });
+    const findAcpRequest = vi.fn(async () => raw);
+    const input = makeInput({ contextTokenBudget: 1_000_000, timeoutMs: 5_001 });
+    input.hostCapabilities = { ...input.hostCapabilities, findAcpRequest };
+    streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
+    const result = await runAttempt(input, runtime);
+    expect(result.terminal).toEqual({ kind: "ok" });
+    expect(findAcpRequest).toHaveBeenCalledWith("previous-user:acp:done", expect.anything());
+    expect(sentTexts()[0]).toBe("/compact");
+    expect(sentTexts()[1]).toContain("hello");
+  });
+
   it("keeps the measured native context after a backend-error retry", async () => {
     streamMock.consume.mockResolvedValue({ sawOutput: false, terminalStatus: "completed" });
     await runAttempt(

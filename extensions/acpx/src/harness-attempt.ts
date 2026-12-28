@@ -1052,19 +1052,52 @@ export async function runAcpHarnessAttempt(params: {
     const findRequest = async (requestId?: string) => {
       const find = () => entries.findLast((entry) => isAcpRequest(entry, requestId));
       const kept = find();
-      if (kept || !partial) {
+      // A successful private reply is navigation-only in model history. Its
+      // request key and usage are still needed to resume the native session.
+      // Do not mistake the matching user message for an interrupted request.
+      const hiddenCheckpoint =
+        (!kept ||
+          (requestId !== undefined && kept.type === "message" && kept.message.role === "user")) &&
+        entries
+          .slice(kept ? entries.indexOf(kept) + 1 : 0)
+          .some(
+            (entry) =>
+              entry.type === "message" &&
+              entry.message.role === "assistant" &&
+              Reflect.get(entry.message, "excludeFromContext") === true,
+          );
+      if (!hiddenCheckpoint && (kept || !partial)) {
         return kept;
       }
       try {
         // SAFETY: the host returns the stored transcript entry unchanged.
-        return (await findAcpRequest?.(requestId, signal)) as SessionEntry | undefined;
+        if (findAcpRequest) {
+          const stored = (await findAcpRequest(requestId, signal)) as SessionEntry | undefined;
+          if (
+            !hiddenCheckpoint ||
+            (stored?.type === "message" && stored.message.role === "assistant")
+          ) {
+            return stored ?? kept;
+          }
+        }
       } catch (error) {
         signal.throwIfAborted();
         log.warn(`ACP lookup failed (${toErrorObject(error, "").name}); reading full history`);
         entries = (await readHistory()).getBranch();
         partial = false;
-        return find();
       }
+      if (hiddenCheckpoint) {
+        // Only the checkpoint is read from the raw branch. Replay and prompt
+        // construction continue to consume the model-context projection.
+        const raw = await SessionManager.openAsync(
+          transcript,
+          input.workspaceDir,
+          undefined,
+          signal,
+        );
+        return raw.getBranch().findLast((entry) => isAcpRequest(entry, requestId)) ?? find();
+      }
+      return find();
     };
     messages = sessionContext.buildSessionContext().messages;
     assertActive();

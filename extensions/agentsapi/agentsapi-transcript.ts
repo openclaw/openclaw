@@ -205,6 +205,7 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
   const target = requireAgentsApiSessionTarget(params);
   let runId: string | undefined = historical ? undefined : params.runId;
   let attributedMessage = message;
+  let existing = false;
   const idempotencyKey = asOptionalRecord(message)?.idempotencyKey;
   if (typeof idempotencyKey === "string") {
     const facts = await withSessionTranscriptWrite(target, (transcript) =>
@@ -212,6 +213,7 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
     );
     assertCurrent();
     if (facts.existingIdempotencyKeys.has(idempotencyKey)) {
+      existing = true;
       const stored = asOptionalRecord(facts.messagesByIdempotencyKey.get(idempotencyKey));
       const storedRunId = asOptionalRecord(stored?.["__openclaw"])?.runId;
       runId = typeof storedRunId === "string" ? storedRunId : undefined;
@@ -223,6 +225,19 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
           __openclaw: { ...retained, ...(runId ? { runId } : {}) },
         };
       }
+      if (stored) {
+        // Visibility belongs to the original execution turn, not a later
+        // reconciliation. Keep only those stored fields; strict append must
+        // still compare the reconstructed message content and tool payload.
+        attributedMessage = { ...attributedMessage };
+        for (const field of ["display", "excludeFromContext"] as const) {
+          if (Object.hasOwn(stored, field)) {
+            Reflect.set(attributedMessage, field, stored[field]);
+          } else {
+            Reflect.deleteProperty(attributedMessage, field);
+          }
+        }
+      }
     }
   }
   const append = await appendSessionTranscriptMessageByIdentityStrict({
@@ -230,7 +245,7 @@ export async function appendAgentsApiTranscriptMessage<TMessage extends AgentMes
     config: params.config,
     runId,
     message:
-      historical || runId !== params.runId
+      existing || historical || runId !== params.runId
         ? attributedMessage
         : projectAgentHarnessTranscriptMessageForDisplay({
             hidden: params.trigger === "memory" || params.privateCompletion === true,

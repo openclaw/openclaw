@@ -192,56 +192,75 @@ it("rejects unexpected remote functions before Gateway execution when forwarding
 });
 
 describe("Agents API completed reply settlement", () => {
-  it("preserves native tool ownership when another run reconciles prior turns", async () => {
-    const fixture = await createAttempt();
-    allowFollowup();
-    const command: AgentsApiItem = {
-      id: "native-command",
-      type: "command_execution",
-      turn_id: completedTurn.id,
-      status: "completed",
-      command: "printf replay-proof",
-      cwd: "/workspace",
-      exit_code: 0,
-      output: "replay-proof",
-    };
-    createSession.mockImplementationOnce((options) =>
-      completedSession(options, completedTurn, completedItem, { items: [command, completedItem] }),
-    );
-    readItems.mockResolvedValue([command, completedItem]);
-    expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
-    const nativeRows = (await fixture.messages()).filter(isNativeCommand);
-    expect(nativeRows).toHaveLength(2);
-    expect(nativeRows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ role: "assistant", __openclaw: { runId: "run-fixture" } }),
-        expect.objectContaining({
-          role: "toolResult",
-          __openclaw: expect.objectContaining({ runId: "run-fixture" }),
+  it.each([
+    [false, 0],
+    [false, 1],
+    [true, 0],
+    [true, 1],
+  ])(
+    "preserves native tool ownership when another run reconciles prior turns (scheduled: %s, exit: %s)",
+    async (scheduled, exitCode) => {
+      const fixture = await createAttempt();
+      if (scheduled) {
+        fixture.params.inputProvenance = { kind: "internal_system", sourceTool: "cron_execution" };
+      }
+      allowFollowup();
+      const command: AgentsApiItem = {
+        id: "native-command",
+        type: "command_execution",
+        turn_id: completedTurn.id,
+        status: "completed",
+        command: "printf replay-proof",
+        cwd: "/workspace",
+        exit_code: exitCode,
+        output: "replay-proof",
+      };
+      createSession.mockImplementationOnce((options) =>
+        completedSession(options, completedTurn, completedItem, {
+          items: [command, completedItem],
         }),
-      ]),
-    );
-    fixture.completeNext("next-openclaw-run", "Follow-up completed.", [
-      { turn: completedTurn, items: [command, completedItem] },
-    ]);
-    const result = await fixture.run();
-    expect(result.terminal).toEqual({ kind: "ok" });
-    expect(result.assistantTexts).toEqual(["Follow-up completed."]);
-    const messages = await fixture.messages();
-    expect(messages.filter(isNativeCommand)).toEqual(nativeRows);
-    expect(messages.at(-1)).toMatchObject({ __openclaw: { runId: "next-openclaw-run" } });
-    await expect(
-      recordAgentsApiNativeToolTranscript(
-        fixture.params,
-        "session-fixture",
-        completedTurn.id,
-        { ...command, command: "different command" },
-        () => {},
-        Date.now,
-        { historical: true },
-      ),
-    ).rejects.toThrow("conflicts with the admitted message");
-  });
+      );
+      readItems.mockResolvedValue([command, completedItem]);
+      expect((await fixture.run()).terminal).toEqual({ kind: "ok" });
+      const nativeRows = (await fixture.messages()).filter(isNativeCommand);
+      expect(nativeRows).toHaveLength(2);
+      expect(nativeRows).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ role: "assistant", __openclaw: { runId: "run-fixture" } }),
+          expect.objectContaining({
+            role: "toolResult",
+            __openclaw: expect.objectContaining({ runId: "run-fixture" }),
+          }),
+        ]),
+      );
+      const invocation = nativeRows.find((message) => message.role === "assistant")!;
+      const toolResult = nativeRows.find((message) => message.role === "toolResult")!;
+      expect(Reflect.get(invocation, "display") === false).toBe(scheduled);
+      expect(toolResult).toMatchObject({ isError: exitCode !== 0 });
+      expect(Reflect.get(toolResult, "display") === false).toBe(scheduled && exitCode === 0);
+      fixture.params.inputProvenance = undefined;
+      fixture.completeNext("next-openclaw-run", "Follow-up completed.", [
+        { turn: completedTurn, items: [command, completedItem] },
+      ]);
+      const result = await fixture.run();
+      expect(result.terminal).toEqual({ kind: "ok" });
+      expect(result.assistantTexts).toEqual(["Follow-up completed."]);
+      const messages = await fixture.messages();
+      expect(messages.filter(isNativeCommand)).toEqual(nativeRows);
+      expect(messages.at(-1)).toMatchObject({ __openclaw: { runId: "next-openclaw-run" } });
+      await expect(
+        recordAgentsApiNativeToolTranscript(
+          fixture.params,
+          "session-fixture",
+          completedTurn.id,
+          { ...command, command: "different command" },
+          () => {},
+          Date.now,
+          { historical: true },
+        ),
+      ).rejects.toThrow("conflicts with the admitted message");
+    },
+  );
 
   it("publishes exact committed item identities without acquiring a newer preview", async () => {
     const fixture = await createAttempt();
