@@ -403,7 +403,14 @@ function conflictsWithToolPlan(
         if (prior.completed && receipt.status === "waiting") {
           return true;
         }
-        if (receipt.status === "completed" && !hasReceiptError(call) && !hasReceiptError(receipt)) {
+        // A completed guest exec or poll can render the tool's own status
+        // instead of a control envelope. Only waiting keeps the cell open.
+        if (
+          receipt.status !== "waiting" &&
+          !hasReceiptError(call) &&
+          !hasReceiptError(receipt) &&
+          !hasToolErrorOutput(receipt, "")
+        ) {
           completedYields.add(key);
         }
       }
@@ -443,12 +450,30 @@ function conflictsWithToolPlan(
       return false;
     }
     const target = readScenarioCompletedTool(call);
-    return (
+    if (
       call.name !== (expected.plannedWireToolName ?? expected.plannedToolName) ||
       !target ||
-      target.name !== expected.plannedToolName ||
-      (expected.plannedToolName === "write" &&
-        !isDeepStrictEqual(target.args, expected.plannedToolArgs))
+      target.name !== expected.plannedToolName
+    ) {
+      return true;
+    }
+    // Editing the write arguments can leave the original target marker intact.
+    // Bind replays to the same code that issued the call.
+    if (
+      call.name === "exec" &&
+      (!target.args ||
+        readGeneratedCodeModeExecSource(call)?.trim() !==
+          buildCodeModeExecSource(
+            expected.plannedToolName,
+            target.args,
+            call.type === "custom_tool_call",
+          ))
+    ) {
+      return true;
+    }
+    return (
+      expected.plannedToolName === "write" &&
+      !isDeepStrictEqual(target.args, expected.plannedToolArgs)
     );
   });
   const expected = plan.matchedWait?.plannedToolArgs ?? plan.waits?.[0]?.plannedToolArgs;
@@ -834,9 +859,16 @@ export function buildScenarioToolCallEvents(
         : args;
     return buildRawToolCallEventsWithArgs(name, callArgs, namespace);
   }
-  const encodedTarget = encodeCodeModeTarget(name, args);
   const native = resolveCodeModeExecSurface(body) === "native";
-  const code = [
+  const code = buildCodeModeExecSource(name, args, native);
+  return native
+    ? buildCustomToolCallEventsWithInput("exec", code)
+    : buildRawToolCallEventsWithArgs("exec", { title: "Run the QA fixture step", code });
+}
+
+function buildCodeModeExecSource(name: string, args: Record<string, unknown>, native: boolean) {
+  const encodedTarget = encodeCodeModeTarget(name, args);
+  return [
     `// ${QA_CODE_MODE_TARGET_MARKER}${encodedTarget}`,
     `const targetName = ${JSON.stringify(name)};`,
     `const targetArgs = ${JSON.stringify(args)};`,
@@ -854,9 +886,6 @@ export function buildScenarioToolCallEvents(
     "}",
     native ? "text(JSON.stringify(value));" : "return value;",
   ].join("\n");
-  return native
-    ? buildCustomToolCallEventsWithInput("exec", code)
-    : buildRawToolCallEventsWithArgs("exec", { title: "Run the QA fixture step", code });
 }
 
 export function extractScenarioPlannedTool(events: StreamEvent[]) {

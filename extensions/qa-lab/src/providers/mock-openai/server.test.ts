@@ -1806,35 +1806,46 @@ describe("qa mock openai server", () => {
       expect.objectContaining({ type: "function_call", name: "image_generate" }),
     );
   });
-  it("does not reopen a completed code mode yield or its answered poll", async () => {
-    const server = await startMockServer();
-    const prompt = "Subagent self yield QA worker.";
-    const options = (session_id: string) => ({
-      tools: CODE_MODE_TOOLS,
-      client_metadata: { session_id },
-    });
-    const fresh = options("yield");
-    const exec = findToolCall(await respondOpenAi(server, prompt, fresh), "exec");
-    const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"yield"}');
-    const done = JSON.stringify({ status: "completed", value: { status: "nothing_pending" } });
-    const direct = toolResult(pending.call_id, done);
-    expectNoTool(await respondOpenAi(server, [direct], fresh));
-    const reopened = await respondOpenAi(server, [pending], fresh);
-    expectNoTool(reopened);
-    expect(outputText(reopened)).toBe("");
+  it.each(["wrapped", "nothing_pending", "yielded"])(
+    "does not reopen a completed code mode yield or its answered poll (%s)",
+    async (status) => {
+      const server = await startMockServer();
+      const prompt = "Subagent self yield QA worker.";
+      const options = (session_id: string) => ({
+        tools: CODE_MODE_TOOLS,
+        client_metadata: { session_id },
+      });
+      const fresh = options("yield");
+      const exec = findToolCall(await respondOpenAi(server, prompt, fresh), "exec");
+      const pending = toolResult(callIdOf(exec, "exec"), '{"status":"waiting","runId":"yield"}');
+      const done = JSON.stringify(
+        status === "wrapped"
+          ? { status: "completed", value: { status: "nothing_pending" } }
+          : { status },
+      );
+      const direct = toolResult(pending.call_id, done);
+      expectNoTool(await respondOpenAi(server, [direct], fresh));
+      const reopened = await respondOpenAi(server, [pending], fresh);
+      expectNoTool(reopened);
+      expect(outputText(reopened)).toBe("");
 
-    const running = userInputs(prompt, exec, pending);
-    const warm = options("yield-poll");
-    const wait = findToolCall(await respondOpenAi(server, running, warm), "wait");
-    const result = toolResult(callIdOf(wait, "wait"), done);
-    for (const session of [warm, options("yield-restored")]) {
-      expectNoTool(await respondOpenAi(server, [...running, wait, result], session));
-      const late = await respondOpenAi(server, [{ ...pending, call_id: result.call_id }], session);
-      expectNoTool(late);
-      expect(outputText(late)).toBe("");
-      findToolCall(await respondOpenAi(server, [pending], session), "wait");
-    }
-  });
+      const running = userInputs(prompt, exec, pending);
+      const warm = options("yield-poll");
+      const wait = findToolCall(await respondOpenAi(server, running, warm), "wait");
+      const result = toolResult(callIdOf(wait, "wait"), done);
+      for (const session of [warm, options("yield-restored")]) {
+        expectNoTool(await respondOpenAi(server, [...running, wait, result], session));
+        const late = await respondOpenAi(
+          server,
+          [{ ...pending, call_id: result.call_id }],
+          session,
+        );
+        expectNoTool(late);
+        expect(outputText(late)).toBe("");
+        findToolCall(await respondOpenAi(server, [pending], session), "wait");
+      }
+    },
+  );
 
   it.each([
     { prompt: "Forked subagent context QA check.", spawned: true },
