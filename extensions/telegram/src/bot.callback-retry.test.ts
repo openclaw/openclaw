@@ -172,6 +172,12 @@ it.each([
     lookupFails: true,
   },
   {
+    name: "keeps a refused tap for retry when the forum lookup fails for a card without a topic",
+    chatId: -1004207,
+    message: {},
+    lookupFails: true,
+  },
+  {
     name: "keeps a refused tap for retry when an inaccessible forum card has no topic",
     chatId: -1004205,
     message: { date: 0 },

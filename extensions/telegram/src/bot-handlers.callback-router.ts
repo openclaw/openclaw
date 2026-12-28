@@ -420,9 +420,10 @@ export function createTelegramCallbackRouter({
           ? getCachedTelegramForumFlag(chatId)
           : callbackMessage.chat.type === "private" && resolveTelegramBotHasTopicsEnabled(ctx.me);
       const topicUnresolved =
-        callbackMessage.message_thread_id === undefined
-          ? callbackMessage.date === 0 && hasTopics !== false
-          : hasTopics === undefined;
+        hasTopics === undefined ||
+        (hasTopics &&
+          callbackMessage.message_thread_id === undefined &&
+          callbackMessage.date === 0);
       if (!topicUnresolved) {
         sendRestartNotice = () => actions.replyToCallbackChat(RESTART_REQUIRED_TEXT);
       }
