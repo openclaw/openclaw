@@ -83,6 +83,7 @@ const SESSION_ENTRY_RESERVED_SLOT_KEY_LIST = [
   "blindPrompt",
   "inheritedToolPolicyVersion",
   "inheritedToolPolicySource",
+  "inheritedToolPolicyScope",
   "delegatedOperatorSource",
   "inheritedToolDeny",
   "inheritedTelegramPostingRestrictions",

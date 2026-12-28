@@ -374,9 +374,14 @@ it.each(["reports the end", "limits the pace", "keeps working", "does not answer
   },
 );
 
-it.each(["completed", "cancelled", "completed after access loss"] as const)(
+it.each([
+  ["completed", "completed", "export saved as report-123.csv"],
+  ["failed", "failed", "storage is full"],
+  ["cancelled", "killed", "confirmed that the job is no longer running"],
+  ["completed after access loss", "killed", "confirmed that the job is no longer running"],
+] as const)(
   "keeps how a stopped background job ended when the server reports it %s",
-  async (end) => {
+  async (end, status, message) => {
     await withOpenClawTestState({ label: "mcp-task-stop" }, async () => {
       const sessionKey = "agent:main:mcp-stop";
       setRuntimeConfigSnapshot({ agents: { entries: { main: {} } } });
@@ -388,16 +393,22 @@ it.each(["completed", "cancelled", "completed after access loss"] as const)(
       let stopping = false;
       const task = createFollowedMcpTask({
         handle: { taskId: "job", status: "working", pollIntervalMs: 500 },
-        get: async () =>
-          stopping
-            ? end !== "cancelled"
-              ? {
-                  taskId: "job",
-                  status: "completed",
-                  result: { content: [{ type: "text", text: "export saved as report-123.csv" }] },
-                }
-              : { taskId: "job", status: "cancelled" }
-            : { taskId: "job", status: "working", pollIntervalMs: 500 },
+        get: async () => {
+          if (!stopping) {
+            return { taskId: "job", status: "working", pollIntervalMs: 500 };
+          }
+          if (end === "failed") {
+            return { taskId: "job", status: "failed", error: { message: "storage is full" } };
+          }
+          if (end === "cancelled") {
+            return { taskId: "job", status: "cancelled" };
+          }
+          return {
+            taskId: "job",
+            status: "completed",
+            result: { content: [{ type: "text", text: "export saved as report-123.csv" }] },
+          };
+        },
         cancel: async () => {
           stopping = true;
           return {};
@@ -443,14 +454,8 @@ it.each(["completed", "cancelled", "completed after access loss"] as const)(
         "log",
         { action: "log", sessionId: job.id },
       );
-      expect(panel.processes).toMatchObject([
-        { processId: job.id, status: end === "completed" ? "completed" : "killed" },
-      ]);
-      expect(JSON.stringify(log)).toContain(
-        end === "completed"
-          ? "export saved as report-123.csv"
-          : "confirmed that the job is no longer running",
-      );
+      expect(panel.processes).toMatchObject([{ processId: job.id, status }]);
+      expect(JSON.stringify(log)).toContain(message);
       if (end !== "completed") {
         expect(JSON.stringify(log)).not.toContain("report-123.csv");
       }

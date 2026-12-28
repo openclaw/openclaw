@@ -1167,7 +1167,7 @@ extension OpenClawChatView {
             ChatToolGroupRow(work: work, liveTools: live) { self.selectedWork = .work(work) }
         #endif
         case let .completedWork(work):
-            ChatCompletedWorkDisclosure(work: work) { message in
+            let row = { (message: OpenClawChatMessage) in
                 self.messageRow(
                     for: message,
                     metadata: message.presentationOwnsFooter ? metadata[message.id] : nil,
@@ -1177,6 +1177,11 @@ extension OpenClawChatView {
                         .environment(\.openClawChatBlockReply, .init(row: .row(message.id)))
                     #endif
             }
+            #if os(iOS)
+            ChatCompletedWorkDisclosure(work: work, displayOptions: self.displayOptions, messageContent: row)
+            #else
+            ChatCompletedWorkDisclosure(work: work, messageContent: row)
+            #endif
         }
     }
 
@@ -1846,7 +1851,7 @@ extension OpenClawChatView {
         guard let presenter = self.toastPresenter,
               let text = chatErrorToastText(errorText, transcriptHasContent: transcriptHasContent)
         else { return }
-        presenter.post(.failure(text))
+        presenter.post(.failure(text, retry: self.viewModel.catchUpRetry(for: errorText)))
         // Cleared so the same failure posts again next time.
         self.viewModel.errorText = nil
     }
@@ -2074,8 +2079,9 @@ extension OpenClawChatView {
 
     /// A reply line's original: shown under the header, and the reader stops following the end.
     private func revealReplyOriginal(_ messageID: UUID) {
-        guard !self.scroll.revealReplyOriginal(messageID) else { return }
-        self.moveScrollPosition(to: messageID, anchor: .top)
+        let rowID = ChatReplyAttribution.displayedRow(for: messageID, in: self.transcriptPresentation.rows)
+        guard !self.scroll.revealReplyOriginal(rowID) else { return }
+        self.moveScrollPosition(to: rowID, anchor: .top)
     }
 
     #if !os(iOS)

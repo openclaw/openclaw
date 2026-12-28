@@ -6265,6 +6265,9 @@ jobs:
               -only-testing:OpenClawTests/NotificationServingPreferenceTests
               -only-testing:OpenClawTests/RootTabsSourceGuardTests
               -only-testing:OpenClawTests/TraceHeadingVisualProofTests
+              -only-testing:OpenClawTests/DesktopCommandPresentationTests
+              -only-testing:OpenClawTests/RootTabsPresentationTests
+              -only-testing:OpenClawTests/SidebarDrawerGesturePolicyTests
             )
           fi
           test_action=test
