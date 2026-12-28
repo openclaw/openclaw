@@ -174,6 +174,25 @@ it("keeps an explicit source intact when another reply in the batch can split it
   expect(applyPreparedReplyMedia(payload, prepared).mediaUrls).toHaveLength(2);
 });
 
+it("reuses an attachment already prepared for another reply in the batch", async () => {
+  const { payload } = normalizeReplyPayloadDirectives({
+    payload: { text: `MEDIA:${ambiguousSource}` },
+  });
+  const cover = { mediaUrls: ["art/cover"] };
+  resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
+  const prepared = await prepareReplyPayloadMedia(
+    [payload, cover],
+    createReplyMediaSourcePreparer({ cfg: {}, workspaceDir: "/tmp/agent-workspace" }),
+  );
+  expect(resolveOutboundAttachmentFromUrl).toHaveBeenCalledTimes(3);
+  const stagedCover = path.join("/tmp/outbound-media", "cover");
+  expectMedia(applyPreparedReplyMedia(cover, prepared), stagedCover);
+  expect(applyPreparedReplyMedia(payload, prepared).mediaUrls).toEqual([
+    stagedCover,
+    path.join("/tmp/outbound-media", "detail.png"),
+  ]);
+});
+
 it("recovers both relative attachments in order when the unquoted path is missing", async () => {
   resolveOutboundAttachmentFromUrl.mockRejectedValueOnce(missingSource);
   const result = await stageReply({ text: `Ready\nMEDIA:${ambiguousSource}` });

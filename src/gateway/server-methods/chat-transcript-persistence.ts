@@ -108,6 +108,7 @@ function mergeAssistantDisplayContent(
 export function splitAssistantMediaText(
   text: string,
   mediaFor: (source: string) => readonly AssistantDisplayContentBlock[] | undefined,
+  knownMediaUrls?: ReadonlySet<string>,
 ) {
   const isUnsupportedFile = (source: string) => {
     const group = mediaFor(source);
@@ -122,13 +123,14 @@ export function splitAssistantMediaText(
     );
   };
   const kept: string[] = [];
-  const parsed = splitMediaFromOutput(text);
+  const parsed = splitMediaFromOutput(text, { knownMediaUrls });
   if (
     !parsed.segments?.some((segment) => segment.type === "media" && isUnsupportedFile(segment.url))
   ) {
     return { parsed, segments: parsed.segments, kept };
   }
   const { segments } = splitMediaFromOutput(text, {
+    knownMediaUrls,
     keepFileLink: (destination) => {
       const keep = isUnsupportedFile(destination);
       if (keep) {

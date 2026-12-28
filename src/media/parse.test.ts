@@ -43,6 +43,7 @@ describe("splitMediaFromOutput", () => {
   function expectOrderedMediaOutputCase(input: string, mediaUrls: readonly string[]) {
     const result = expectParsedMediaOutputCase(input, { mediaUrls });
     expect(result.segments).toEqual(mediaUrls.map((url) => ({ type: "media", url })));
+    return result;
   }
 
   function expectRejectedMediaPathCase(input: string) {
@@ -449,13 +450,24 @@ describe("splitMediaFromOutput", () => {
     expectOrderedMediaOutputCase(input, urls);
   });
 
+  it.each(["v1.2", "v1.beta", "v1.0.rc1"])(
+    "keeps a %s folder together unless the separate references are known",
+    (version) => {
+      const parts = [`reports/${version}`, "Draft/summary.pdf"];
+      const source = parts.join(" ");
+      const input = `MEDIA:${source}`;
+      const result = expectOrderedMediaOutputCase(input, [source]);
+      expect(result.relativeMediaSplits?.get(source)).toEqual(parts);
+      expectParsedMediaOutputCase(input, { mediaUrls: parts }, { knownMediaUrls: new Set(parts) });
+    },
+  );
+
   it.each([
     ["/tmp/album.v1/photo.png copy.png", "MEDIA:/tmp/album.v1/photo.png copy.png"],
     ["./screenshots/image.png", "MEDIA:./screenshots/image.png"],
     ["media/inbound/image.png", "MEDIA:media/inbound/image.png"],
     ["reports/Sample Folder/Sample Report.pdf", "MEDIA:reports/Sample Folder/Sample Report.pdf"],
     ["reports/Quarterly reports/summary.pdf", "MEDIA:reports/Quarterly reports/summary.pdf"],
-    ["reports/v1.2 Draft/summary.pdf", "MEDIA:reports/v1.2 Draft/summary.pdf"],
     ["My Reports/January Summary.pdf", "MEDIA:My Reports/January Summary.pdf"],
     ["reports/Annual report.v2 final.pdf", "MEDIA:reports/Annual report.v2 final.pdf"],
     [
@@ -572,6 +584,9 @@ describe("splitMediaFromOutput", () => {
     ],
     ['MEDIA:"/tmp/ends" "/tmp/second.png"', ["/tmp/ends", "/tmp/second.png"]],
     ["MEDIA:media/a.png media/b.png", ["media/a.png", "media/b.png"]],
+    ["MEDIA:media/v1.png notes/v1.txt", ["media/v1.png", "notes/v1.txt"]],
+    ["MEDIA:notes/v1.txt other/detail.png", ["notes/v1.txt", "other/detail.png"]],
+    ["MEDIA:media/v1.custom other/item.xyz", ["media/v1.custom", "other/item.xyz"]],
     [
       "MEDIA:media/First Album/one.png media/Second Album/two.png",
       ["media/First Album/one.png", "media/Second Album/two.png"],

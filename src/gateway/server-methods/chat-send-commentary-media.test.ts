@@ -34,6 +34,7 @@ import {
 import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
 import * as mediaFetch from "../../media/fetch.js";
+import * as outbound from "../../media/outbound-attachment.js";
 import {
   disposeStoreRemoteFixtures,
   withStoreRemoteFixture,
@@ -84,6 +85,7 @@ it.for([
   "image",
   "cache-miss",
   "worktree",
+  "hook-boundaries",
   "file-link",
   "sender-denied",
   "document",
@@ -144,10 +146,27 @@ it.for([
     const absoluteImage = path.join(worktree, "proof", "absolute.png");
     const siblingImage = state.statePath("worktrees", "other", "private.png");
     const fileLink = scenario === "file-link";
-    const localMedia = scenario === "worktree" || scenario === "sender-denied";
+    const hookBoundaries = scenario === "hook-boundaries";
+    using reads = hookBoundaries
+      ? vi.spyOn(outbound, "resolveOutboundAttachmentFromUrl")
+      : undefined;
+    const localMedia = scenario === "worktree" || scenario === "sender-denied" || hookBoundaries;
     const remoteFree = localMedia || fileLink;
     if (localMedia) {
-      for (const file of [absoluteImage, path.join(worktree, relativeImage), siblingImage]) {
+      const files = hookBoundaries
+        ? [
+            "art/cover",
+            "other/detail.png",
+            "hook/added.png",
+            "private/cover",
+            "private/detail.png",
+            "first/cover",
+            "last/detail.png",
+            "progress/cover",
+            "progress/extra.png",
+          ].map((file) => path.join(worktree, file))
+        : [absoluteImage, path.join(worktree, relativeImage), siblingImage];
+      for (const file of files) {
         await fs.mkdir(path.dirname(file), { recursive: true });
         await fs.writeFile(file, PNG_BYTES);
       }
@@ -247,9 +266,18 @@ it.for([
         sessionLoadOptions: { agentId: "main" },
       },
     });
-    const progressText = fileLink
-      ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
-      : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
+    const progressText = hookBoundaries
+      ? [
+          "Before",
+          "MEDIA:art/cover other/detail.png",
+          'MEDIA:"private/cover private/detail.png"',
+          'MEDIA:"first/cover" last/detail.png',
+          "MEDIA:progress/cover progress/extra.png",
+          "After",
+        ].join("\n")
+      : fileLink
+        ? `${pageLink} [Gone](file://${path.join(state.workspaceDir, "gone.pdf")})`
+        : `Before\n${mediaUrls.map((url) => `MEDIA:${url}`).join("\n")}\nAfter`;
     const content = [
       signedText(progressText, "progress-image", "commentary"),
       {
@@ -269,7 +297,7 @@ it.for([
         : []),
     ];
     const hookSpy =
-      scenario === "image"
+      scenario === "image" || hookBoundaries
         ? vi.spyOn(hookRunnerGlobal, "getGlobalHookRunner").mockReturnValue(
             createHookRunnerWithRegistry([
               {
@@ -279,7 +307,10 @@ it.for([
                   if (message?.role === "assistant" && Array.isArray(message.content)) {
                     const first = asOptionalRecord(message.content[0]);
                     if (first?.type === "text" && typeof first.text === "string") {
-                      first.text += "\nMEDIA:https://media.example.test/hook-added";
+                      first.text = hookBoundaries
+                        ? first.text.replace("art/cover ", "").replaceAll('"', "") +
+                          "\nMEDIA:hook/added.png"
+                        : first.text + "\nMEDIA:https://media.example.test/hook-added";
                     }
                   }
                 },
@@ -444,13 +475,36 @@ it.for([
         const displayedMedia = blocks.filter(
           (block) => block?.type === "image" || block?.type === "attachment",
         );
-        expect(displayedMedia).toHaveLength(
-          scenario === "sender-denied" || fileLink
-            ? 0
-            : scenario === "worktree" || gcDuringPreparation
-              ? 2
-              : 1,
-        );
+        if (hookBoundaries) {
+          expect(reads?.mock.calls.map(([file]) => path.relative(worktree, file))).toEqual([
+            "other/detail.png",
+            "private/cover private/detail.png",
+            "first/cover",
+            "last/detail.png",
+            "progress/cover progress/extra.png",
+            "progress/cover",
+            "progress/extra.png",
+          ]);
+          expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
+            textBlock("Before"),
+            outgoingImage(),
+            expect.objectContaining({ type: "attachment_error" }),
+            outgoingImage(),
+            outgoingImage(),
+            outgoingImage(),
+            outgoingImage(),
+            textBlock("After"),
+            textBlock("MEDIA:hook/added.png"),
+          ]);
+        } else {
+          expect(displayedMedia).toHaveLength(
+            scenario === "sender-denied" || fileLink
+              ? 0
+              : scenario === "worktree" || gcDuringPreparation
+                ? 2
+                : 1,
+          );
+        }
         if (fileLink) {
           expect(blocks.filter((block) => block?.type !== "toolCall")).toEqual([
             textBlock(pageLink),

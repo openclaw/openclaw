@@ -559,10 +559,10 @@ export async function prepareReplyPayloadMedia(
   payloads: readonly ReplyPayload[],
   prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
 ): Promise<PreparedReplyMedia> {
-  const sources = [
-    ...new Set(payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls)),
-  ];
-  const prepared = await prepare(sources);
+  const sources = new Set(
+    payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls),
+  );
+  const prepared = await prepare([...sources]);
   const missing = new Set(
     prepared
       .filter(({ outcome }) => "failure" in outcome && outcome.failure.code === "file-not-found")
@@ -576,7 +576,9 @@ export async function prepareReplyPayloadMedia(
     for (const [source, parts] of getReplyPayloadMetadata(payload)?.relativeMediaSplits ?? []) {
       if (missing.has(source)) {
         for (const part of parts) {
-          alternatives.add(part);
+          if (!sources.has(part)) {
+            alternatives.add(part);
+          }
         }
       }
     }

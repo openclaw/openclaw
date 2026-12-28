@@ -80,10 +80,17 @@ export function createAssistantCommentaryMediaCustody(
     if (!preparingTranscript || !params.isCurrent() || params.abortSignal?.aborted || !sourceText) {
       return message;
     }
-    const prepared = recordAssistantManagedMediaUrls(
-      message,
-      splitMediaFromOutput(sourceText).mediaUrls,
-    );
+    const authored = splitMediaFromOutput(sourceText);
+    const urls = authored.mediaUrls ?? [];
+    if (
+      authored.relativeMediaSplits &&
+      readAssistantTextBlocksForPhase(message, "commentary").length > 0
+    ) {
+      for (const parts of authored.relativeMediaSplits.values()) {
+        urls.push(...parts);
+      }
+    }
+    const prepared = recordAssistantManagedMediaUrls(message, urls);
     return params.prepareAssistantTranscriptMessage?.(prepared, sourceText) ?? prepared;
   };
   return {
@@ -156,10 +163,20 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
       }
       const parsed = splitMediaFromOutput(block.text);
       for (const url of parsed.mediaUrls ?? []) {
-        if (authoredMedia.has(url)) {
-          const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
-          sources.set(url, applyReplyMediaDirectives(payload, parsed));
+        const parts = parsed.relativeMediaSplits?.get(url);
+        if (!authoredMedia.has(url)) {
+          for (const part of parts ?? []) {
+            if (authoredMedia.has(part)) {
+              sources.set(part, { mediaUrls: [part] });
+            }
+          }
+          continue;
         }
+        const payload = { mediaUrls: [trySafeFileURLToPath(url) ?? url] };
+        if (parts?.every((part) => authoredMedia.has(part))) {
+          applyReplyMediaDirectives(payload, { relativeMediaSplits: new Map([[url, parts]]) });
+        }
+        sources.set(url, payload);
       }
     }
     const mediaUrls = [...sources.keys()];
@@ -283,8 +300,10 @@ function observeChatSendCommentaryMedia(params: AssistantCommentaryMediaCustodyP
                       displayContent.push(raw);
                       continue;
                     }
-                    const segments = splitAssistantMediaText(block.text, (source) =>
-                      mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                    const segments = splitAssistantMediaText(
+                      block.text,
+                      (source) => mediaByKey.get(normalizeMediaReferenceForComparison(source)),
+                      authoredMedia,
                     ).segments ?? [{ type: "text" as const, text: block.text }];
                     displayContent.push({ ...block, text: "" });
                     for (const segment of segments) {

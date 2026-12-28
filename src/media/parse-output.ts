@@ -215,6 +215,7 @@ const WINDOWS_DRIVE_RE = /^[a-zA-Z]:[\\/]/;
 const MEDIA_SOURCE_ROOT_RE = /^(?:[a-z]:[\\/]|[/~]|\.{1,2}[\\/]|\\\\)/i;
 const SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
 const HAS_FILE_EXT = /\.\w{1,10}$/;
+const VERSION_END_RE = /(?:\.\d+|[/\\]v\d+(?:\.\d+)*\.(?:alpha|beta|canary|dev|preview|rc)\d*)$/i;
 
 const TRAVERSAL_SEGMENT_RE = /(?:^|[/\\])\.\.(?:[/\\]|$)/;
 
@@ -461,7 +462,7 @@ function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOption
       }
       parts.push(match[0]);
       if (!boundary) {
-        if (HAS_FILE_EXT.test(candidate) && !/\.\d+$/.test(candidate)) {
+        if (HAS_FILE_EXT.test(candidate) && !VERSION_END_RE.test(candidate)) {
           if (pending) {
             pending.end = end;
             pending.limit = parts.length;
