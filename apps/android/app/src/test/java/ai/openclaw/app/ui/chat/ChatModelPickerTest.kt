@@ -58,18 +58,6 @@ class ChatModelPickerTest {
           traversed++
           return catalog[index]
         }
-
-        override fun iterator(): Iterator<GatewayModelSummary> {
-          val delegate = catalog.iterator()
-          return object : Iterator<GatewayModelSummary> {
-            override fun hasNext(): Boolean = delegate.hasNext()
-
-            override fun next(): GatewayModelSummary {
-              traversed++
-              return delegate.next()
-            }
-          }
-        }
       }
     val search = ChatModelSearch(counting)
     assertSame(counting, search.search("  "))
