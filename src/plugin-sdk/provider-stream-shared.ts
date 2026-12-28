@@ -673,7 +673,7 @@ export function normalizeOpenAICompatibleReasoningPayload(
 
 export function setQwenChatTemplateThinking(
   payload: Record<string, unknown>,
-  enabled: boolean,
+  enabled: boolean | null,
 ): Record<string, unknown> {
   const existing = payload.chat_template_kwargs;
   const next: Record<string, unknown> = {

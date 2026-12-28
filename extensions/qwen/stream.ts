@@ -356,15 +356,7 @@ function setThinkingEnabled(
     if (payload.chat_template_kwargs === null) {
       return;
     }
-    // A copied null switch must stay null. The selected level still governs
-    // nested effort cleanup, without modifying the template seen by the hook.
-    let template: Record<string, unknown>;
-    if (enabled === null) {
-      template = { ...asPayloadRecord(payload.chat_template_kwargs) };
-      payload.chat_template_kwargs = template;
-    } else {
-      template = setQwenChatTemplateThinking(payload, enabled);
-    }
+    const template = setQwenChatTemplateThinking(payload, enabled);
     if (
       !(enabled ?? selection.enabled) ||
       isExcludedEffort(selection, template.reasoning_effort) ||
@@ -485,8 +477,6 @@ export function createQwenThinkingWrapper(
           retainOpenAICompatibleReasoningOptions(payload);
         },
         onConfiguredClear(payload) {
-          // A direct request can already have a configured root switch.
-          // Only a replacement converts that request to the template format.
           if (selection.format !== "qwen-chat-template" || payload.enable_thinking !== undefined) {
             return;
           }

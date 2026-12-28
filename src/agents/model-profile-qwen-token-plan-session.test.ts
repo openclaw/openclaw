@@ -366,6 +366,26 @@ it.each([
   expect(extraParams.extra_body).toEqual(body);
 });
 
+it.each([undefined, true, false, null])(
+  "applies the replay default independently of a cleared template switch with replay=%s",
+  async (replay) => {
+    const template = {
+      enable_thinking: null,
+      ...(replay !== undefined && { preserve_thinking: replay }),
+    };
+    const body = { ...clearEffort, chat_template_kwargs: template };
+    const { completion, stream, extraParams } = captureQwenTemplate("high", body);
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    expect(direct).toHaveProperty("chat_template_kwargs", template);
+    expect(await completion.sendCopies(stream)).toEqual({
+      ...direct,
+      chat_template_kwargs: { preserve_thinking: true, ...template },
+    });
+    expect(extraParams.extra_body).toEqual(body);
+  },
+);
+
 it.each(["off", "high"] as const)(
   "preserves a null template switch and filters copied effort at %s",
   async (level) => {
@@ -1076,6 +1096,9 @@ it.each([
     "extraBody",
     binaryTemplate,
     { chat_template_kwargs: { enable_thinking: null }, ...clearEffort },
+    undefined,
+    undefined,
+    { chat_template_kwargs: { enable_thinking: null, preserve_thinking: true } },
   ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
   ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
