@@ -419,8 +419,12 @@ it("combines accepted part IDs and explicit lists without replacing the legacy I
     toPluginMessageSentEvent(canonical, {
       receipt: { platformMessageIds: ["preview-1", "media-2"], parts },
       messageIds: ["media-2", "text-3"],
-    }).receipt?.platformMessageIds,
-  ).toEqual(["preview-1", "media-2", "text-3"]);
+    }).receipt,
+  ).toEqual({
+    scope: "payload",
+    platformMessageIds: ["preview-1", "media-2", "text-3"],
+    parts: [...parts, { platformMessageId: "text-3", index: 2, kind: "unknown" }],
+  });
 });
 
 it("omits local part IDs even when repeated in direct delivery lists and legacy fields", () => {
@@ -446,7 +450,7 @@ it("omits local part IDs even when repeated in direct delivery lists and legacy 
   expect(event.receipt).toEqual({
     scope: "payload",
     platformMessageIds: ["provider-2", "file-3"],
-    parts: [provider],
+    parts: [provider, { platformMessageId: "file-3", index: 2, kind: "unknown" }],
   });
 });
 

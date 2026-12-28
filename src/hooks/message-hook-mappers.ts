@@ -508,21 +508,11 @@ export function toPluginMessageSentEvent(
     ids.add(canonical.messageId);
   }
   const accepted = ids.size > 0;
-  const providerParts = receiptParts.filter((part) => {
-    if (part.messageIdSource !== "local") {
-      return true;
+  for (const part of receiptParts) {
+    if (part.messageIdSource === "local") {
+      ids.delete(part.platformMessageId);
     }
-    ids.delete(part.platformMessageId);
-    return false;
-  });
-  const platformMessageIds = [...ids];
-  const parts = providerParts.length
-    ? providerParts
-    : platformMessageIds.map((platformMessageId, index) => ({
-        platformMessageId,
-        index,
-        kind: "unknown" as const,
-      }));
+  }
   const event: PluginHookMessageSentEvent = {
     to: canonical.to,
     content: canonical.content,
@@ -536,14 +526,23 @@ export function toPluginMessageSentEvent(
     ...(canonical.error ? { error: canonical.error } : {}),
   };
   if (ids.size) {
+    const missing = new Set(ids);
+    const parts = [];
+    let nextIndex = 0;
+    for (const { platformMessageId, index, kind } of receiptParts) {
+      if (ids.has(platformMessageId)) {
+        parts.push({ platformMessageId, index, kind });
+        missing.delete(platformMessageId);
+        nextIndex = Math.max(nextIndex, index + 1);
+      }
+    }
+    for (const platformMessageId of missing) {
+      parts.push({ platformMessageId, index: nextIndex++, kind: "unknown" as const });
+    }
     event.receipt = {
       scope: delivery.receiptScope ?? "payload",
-      platformMessageIds,
-      parts: parts.map(({ platformMessageId, index, kind }) => ({
-        platformMessageId,
-        index,
-        kind,
-      })),
+      platformMessageIds: [...ids],
+      parts,
     };
   }
   assignTraceFields(event, canonical.trace);

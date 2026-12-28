@@ -2914,6 +2914,85 @@ describe("deliverOutboundPayloads", () => {
     expect(event).not.toHaveProperty("receipt");
   });
 
+  it.each([
+    { source: "ids", evidence: { messageIds: ["media-2"] }, kind: "unknown" },
+    {
+      source: "primary ID",
+      evidence: {
+        receipt: {
+          primaryPlatformMessageId: "media-2",
+          platformMessageIds: [],
+          parts: [],
+          sentAt: 1,
+        },
+      },
+      kind: "unknown",
+    },
+    {
+      source: "receipt",
+      evidence: {
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ messageId: "media-2" }],
+          kind: "media",
+        }),
+      },
+      kind: "media",
+    },
+  ])("projects partial error $source without changing settlement", async ({ evidence, kind }) => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    installTextOutbound(async () => {
+      throw createChannelPartialDeliveryError(new Error("later part failed"), {
+        visibleReplySent: true,
+        ...evidence,
+      });
+    });
+    await expect(deliverMatrix({ skipQueue: true, bestEffort: true })).resolves.toEqual([]);
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
+    const event = requireMockCallArg(hookMocks.runner.runMessageSent, "message_sent");
+    expect(event).not.toHaveProperty("messageId");
+    expect(event).toMatchObject({
+      success: false,
+      outcome: "partial_failed",
+      receipt: {
+        platformMessageIds: ["media-2"],
+        parts: [{ platformMessageId: "media-2", index: 0, kind }],
+      },
+    });
+  });
+
+  it("combines callback and partial error parts without repeating the callback", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    const reported = { channel: "matrix" as const, messageId: "media-1" };
+    installTextOutbound(async (ctx) => {
+      await ctx.onDeliveryResult?.(reported);
+      throw createChannelPartialDeliveryError(new Error("later part failed"), {
+        visibleReplySent: true,
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [reported, { messageId: "media-2" }],
+          kind: "media",
+        }),
+        messageIds: ["media-2", "text-3"],
+      });
+    });
+    await expect(deliverMatrix({ skipQueue: true, bestEffort: true })).resolves.toEqual([reported]);
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        messageId: "media-1",
+        outcome: "partial_failed",
+        receipt: {
+          scope: "payload",
+          platformMessageIds: ["media-1", "media-2", "text-3"],
+          parts: [
+            { platformMessageId: "media-1", index: 0, kind: "media" },
+            { platformMessageId: "media-2", index: 1, kind: "media" },
+            { platformMessageId: "text-3", index: 2, kind: "unknown" },
+          ],
+        },
+      }),
+      expect.any(Object),
+    );
+  });
+
   it("reports a partial adapter send without exposing local write IDs", async () => {
     hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
     const partial = createChannelPartialDeliveryError(new Error("second write failed"), {

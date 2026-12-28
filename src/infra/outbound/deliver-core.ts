@@ -620,14 +620,16 @@ export async function deliverOutboundPayloadsCore(
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
+      const partial = isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined;
       recordMessageSentEvent({
         success: false,
-        outcome:
-          failedPayloadResults.length || isChannelPartialDeliveryError(err)
-            ? "partial_failed"
-            : "failed",
+        outcome: failedPayloadResults.length || partial ? "partial_failed" : "failed",
         failureStage: stage,
         results: failedPayloadResults,
+        receipt: partial?.receipt,
+        messageIds: partial?.receipt?.primaryPlatformMessageId
+          ? [partial.receipt.primaryPlatformMessageId, ...(partial.messageIds ?? [])]
+          : partial?.messageIds,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         error: formatErrorMessage(err),
         ...(failedPayloadResults.at(-1)?.messageId

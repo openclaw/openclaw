@@ -23,6 +23,41 @@ export type MessageSentEvent = NonNullable<Parameters<typeof toPluginMessageSent
   messageId?: string;
 };
 
+function resolveHookReceipt(event: MessageSentEvent) {
+  if (!event.results?.length) {
+    return event.receipt;
+  }
+  const reported = createMessageReceiptFromOutboundResults({ results: event.results });
+  if (!event.receipt) {
+    return reported;
+  }
+  const positions = new Map(reported.parts.map((part, index) => [part.platformMessageId, index]));
+  for (const part of event.receipt.parts) {
+    const index = positions.get(part.platformMessageId);
+    if (index === undefined) {
+      reported.parts.push(part);
+      continue;
+    }
+    positions.delete(part.platformMessageId);
+    const previous = reported.parts[index];
+    if (
+      part.messageIdSource === "local" ||
+      (previous?.kind === "unknown" && previous.messageIdSource !== "local")
+    ) {
+      reported.parts[index] = part;
+    }
+  }
+  return {
+    platformMessageIds: [...reported.platformMessageIds, ...event.receipt.platformMessageIds],
+    parts: reported.parts.map(({ platformMessageId, kind, messageIdSource }, index) => ({
+      platformMessageId,
+      kind,
+      messageIdSource,
+      index,
+    })),
+  };
+}
+
 export function createMessageSentEmitter(params: {
   hookRunner: ReturnType<typeof getGlobalHookRunner>;
   channel: string;
@@ -59,9 +94,7 @@ export function createMessageSentEmitter(params: {
     if (hasMessageSentHooks) {
       const sent = toPluginMessageSentEvent(canonical, {
         ...event,
-        receipt: event.results?.length
-          ? createMessageReceiptFromOutboundResults({ results: event.results })
-          : event.receipt,
+        receipt: resolveHookReceipt(event),
       });
       fireAndForgetHook(
         params.hookRunner!.runMessageSent(
