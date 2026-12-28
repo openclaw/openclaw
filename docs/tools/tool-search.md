@@ -125,12 +125,10 @@ deferred, and the Gateway log names it.
 
 An explicit `include` normally takes precedence over plugin hints. In tools mode
 with only `include` and no `dispatch_action`, ranked tools can still load directly
-so the model can call them. With only `exclude`,
-ordinary hints are ignored, but tools marked both `loading: "always"` and
-`catalogMode: "direct-and-searchable"` still compete for the shared budget.
-For example, keeping an unrelated tool loaded does not suppress the
-[routine Knowledge tools](/plugins/knowledge/tools). Tools that match `exclude`
-stay direct and are not searchable.
+so the model can call them. With only `exclude`, ordinary plugin hints are
+ignored, but the [routine Knowledge tools](/plugins/knowledge/tools) still
+compete for the shared budget. Tools that match `exclude` stay direct and are
+not searchable.
 
 ## MCP tool directory
 

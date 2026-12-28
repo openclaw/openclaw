@@ -23,7 +23,7 @@ import {
   createToolSearchTools,
   type ToolSearchCatalogToolExecutor,
 } from "../tool-search.js";
-import { applyAgentToolSurfaceCatalog } from "../tool-surface-plan.js";
+import { applyAgentToolSurfaceCatalog, isRoutineKnowledgeTool } from "../tool-surface-plan.js";
 import type { AgentToolSurfacePlanParams } from "../tool-surface-plan.js";
 import type { AnyAgentTool } from "../tools/common.js";
 import { createAgentHarnessPromptToolPolicy } from "./prompt-tool-policy.js";
@@ -237,6 +237,9 @@ export function createAgentHarnessToolSurfaceRuntimeFromPlan(
     }
     return {
       tools: effectiveTools,
+      ...(params.supportsDeferredToolCalls === false
+        ? { shouldPreloadTool: isRoutineKnowledgeTool }
+        : {}),
       catalog: compacted,
       projectedTools: projectedCompactedTools,
       diagnostics: schemaProjection.diagnostics,

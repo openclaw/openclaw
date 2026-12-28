@@ -141,6 +141,24 @@ export function selectAlwaysLoadedPluginToolNames(
 }
 
 type CodeModeCatalogParams = Parameters<typeof applyCodeModeCatalog>[0];
+const routineKnowledgeTools = new Set([
+  "knowledge_grep",
+  "knowledge_lookup",
+  "knowledge_record",
+  "knowledge_remember",
+  "knowledge_status",
+]);
+
+export function isRoutineKnowledgeTool(tool: Pick<CatalogTool, "name">): boolean {
+  const meta = getPluginToolMeta(tool);
+  return (
+    meta?.pluginId === "knowledge" &&
+    !meta.mcp &&
+    meta.alwaysLoadedRank !== undefined &&
+    routineKnowledgeTools.has(tool.name)
+  );
+}
+
 const selectRoutinePluginTools: NonNullable<
   ToolSearchCatalogCompactionParams["selectDirectTools"]
 > = (tools, isDirect) => {
@@ -154,7 +172,7 @@ const selectRoutinePluginTools: NonNullable<
       direct.add(tool.name);
       return true;
     }
-    return !meta.mcp && tool.catalogMode === "direct-and-searchable";
+    return isRoutineKnowledgeTool(tool);
   });
   return selectAlwaysLoadedPluginToolNames(candidates, direct);
 };

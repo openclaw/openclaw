@@ -708,12 +708,12 @@ describe("applyAgentToolSurfaceCatalog", () => {
   });
 
   it.each([
-    { exclude: "unrelated", expected: ["routine"] },
-    { exclude: "ordinary", expected: ["ordinary"] },
-    { exclude: "unrelated", client: true, expected: ["large"] },
-    { exclude: "unrelated", directOnly: true, expected: ["ordinary"] },
+    { exclude: "unrelated", expected: ["knowledge_record"] },
+    { exclude: "knowledge_status", expected: ["knowledge_status"] },
+    { exclude: "unrelated", client: true, expected: ["knowledge_lookup"] },
+    { exclude: "unrelated", directOnly: true, expected: ["knowledge_status"] },
     { exclude: "unrelated", pinned: true, expected: [] },
-    { exclude: "unrelated", pinned: false, expected: ["routine"] },
+    { exclude: "unrelated", pinned: false, expected: ["knowledge_record"] },
     { exclude: "unrelated", include: [{ name: "*" }], expected: [] },
   ])(
     "budgets routine tools with selectors %j",
@@ -724,7 +724,7 @@ describe("applyAgentToolSurfaceCatalog", () => {
       const catalogRef = createToolSearchCatalogRef();
       onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
       if (client) {
-        catalogRef.directClientToolNames = new Set(["routine"]);
+        catalogRef.directClientToolNames = new Set(["knowledge_record"]);
       }
       if (pinned !== undefined) {
         catalogRef.hasSessionToolListing = pinned;
@@ -734,16 +734,15 @@ describe("applyAgentToolSurfaceCatalog", () => {
         const tool = {
           ...createStubTool(name),
           description: "x".repeat(size),
-          catalogMode: "direct-and-searchable" as const,
         };
-        setPluginToolMeta(tool, { pluginId: name, optional: false, alwaysLoadedRank: 0 });
+        setPluginToolMeta(tool, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 0 });
         return tool;
       };
       const controls = createToolSearchTools({ config, catalogRef, executeTool }).filter(
         (tool) => !include || tool.name !== "dispatch_action",
       );
       const ordinary = {
-        ...createStubTool("ordinary"),
+        ...createStubTool("knowledge_status"),
         description: "x".repeat(8000),
         catalogMode: directOnly ? ("direct-only" as const) : undefined,
       };
@@ -752,7 +751,12 @@ describe("applyAgentToolSurfaceCatalog", () => {
         config,
         catalogRef,
         ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
-        tools: [...controls, pluginTool("routine", 6000), pluginTool("large", 8000), ordinary],
+        tools: [
+          ...controls,
+          pluginTool("knowledge_record", 6000),
+          pluginTool("knowledge_lookup", 8000),
+          ordinary,
+        ],
       });
       expect(result.tools.map((t) => t.name)).toEqual([
         ...controls.map((t) => t.name),
@@ -760,9 +764,9 @@ describe("applyAgentToolSurfaceCatalog", () => {
       ]);
       expect(new Set(catalogRef.current?.entries.map((entry) => entry.name))).toEqual(
         new Set(
-          directOnly || exclude === "ordinary"
-            ? ["routine", "large"]
-            : ["routine", "ordinary", "large"],
+          directOnly || exclude === "knowledge_status"
+            ? ["knowledge_record", "knowledge_lookup"]
+            : ["knowledge_record", "knowledge_status", "knowledge_lookup"],
         ),
       );
     },
@@ -777,15 +781,19 @@ describe("applyAgentToolSurfaceCatalog", () => {
       const catalogRef = createToolSearchCatalogRef();
       onTestFinished(() => clearToolSearchCatalog({ catalogRef }));
       const native = {
-        ...createStubTool("routine"),
-        catalogMode: "direct-and-searchable" as const,
+        ...createStubTool("knowledge_record"),
       };
-      const remote = createStubTool("routine");
-      setPluginToolMeta(native, { pluginId: "fixture", optional: false, alwaysLoadedRank: 0 });
+      const remote = createStubTool("knowledge_record");
+      setPluginToolMeta(native, { pluginId: "knowledge", optional: false, alwaysLoadedRank: 0 });
       setPluginToolMeta(remote, {
         pluginId: "remote",
         optional: true,
-        mcp: { serverName: "demo", safeServerName: "demo", toolName: "routine", operation: "tool" },
+        mcp: {
+          serverName: "demo",
+          safeServerName: "demo",
+          toolName: "knowledge_record",
+          operation: "tool",
+        },
       });
       const result = applyAgentToolSurfaceCatalog({
         config,
@@ -793,8 +801,10 @@ describe("applyAgentToolSurfaceCatalog", () => {
         ...resolveAgentToolSurfacePlan({ ...basePlanParams, config, codeModeOverride: false }),
         tools: [...createToolSearchTools({ config, catalogRef, executeTool }), native, remote],
       });
-      expect(result.tools.map((t) => t.name)).not.toContain("routine");
-      expect(catalogRef.current?.entries.filter((e) => e.name === "routine")).toHaveLength(2);
+      expect(result.tools.map((t) => t.name)).not.toContain("knowledge_record");
+      expect(catalogRef.current?.entries.filter((e) => e.name === "knowledge_record")).toHaveLength(
+        2,
+      );
     },
   );
 

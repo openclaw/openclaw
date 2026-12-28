@@ -117,32 +117,22 @@ it("retains and cites the original workspace file on the first remember call", a
   expect(await save()).toEqual(saved);
 });
 
-it("keeps routine memory tools direct and adds Scribe tools only for Scribes", async () => {
+it("exposes Scribe tools directly without changing ordinary tool placement", async () => {
   const t = await registered();
-  const direct = (mode = "direct-and-searchable") =>
-    t
-      .registeredTools()
-      .filter((tool) => tool.catalogMode === mode)
-      .map((tool) => tool.name)
-      .toSorted();
-  const routine = [
-    "knowledge_grep",
-    "knowledge_lookup",
-    "knowledge_record",
-    "knowledge_remember",
-    "knowledge_status",
-  ];
-  expect(direct()).toEqual(routine);
+  const mode = (name: string) =>
+    t.registeredTools().find((tool) => tool.name === name)?.catalogMode;
+  expect(mode("knowledge_status")).toBeUndefined();
   for (const [scribe, checkpoint] of [
     ["memory", "knowledge_memory_import_progress"],
     [{ kind: "memory", sources: ["daily-notes"] }, "knowledge_memory_import_progress"],
     ["conversations", "knowledge_finish_conversation"],
   ] as const) {
     t.context.toolBindings = { knowledge_scribe: scribe };
-    expect(direct("direct-only")).toEqual(expect.arrayContaining(["knowledge_status", checkpoint]));
+    expect(mode("knowledge_status")).toBe("direct-only");
+    expect(mode(checkpoint)).toBe("direct-only");
   }
   t.context.toolBindings = {};
-  expect(direct()).toEqual(routine);
+  expect(mode("knowledge_status")).toBeUndefined();
 });
 
 it("reports the resolved scope before a store is provisioned", async () => {

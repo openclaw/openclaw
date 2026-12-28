@@ -23,13 +23,6 @@ import { createKnowledgeService } from "./service.js";
 import { PluginConfig, STORES_CONFIG_PATH } from "./stores-config.js";
 import { leanToolResults } from "./tool-results.js";
 
-const routineMemoryTools = new Set([
-  "knowledge_grep",
-  "knowledge_lookup",
-  "knowledge_record",
-  "knowledge_remember",
-  "knowledge_status",
-]);
 const claimTool = contract.operations.create_claim.tool.name;
 const claimToolInput = Type.Object(
   { ...ClaimInput.properties, requestId: Type.Optional(requestId) },
@@ -124,13 +117,9 @@ const entry = definePluginEntry({
             };
           }
           const scribe = context.toolBindings?.knowledge_scribe;
-          if (registered) {
+          if (registered && (isMemoryScribe(scribe) || scribe === "conversations")) {
             for (const tool of Array.isArray(registered) ? registered : [registered]) {
-              if (isMemoryScribe(scribe) || scribe === "conversations") {
-                tool.catalogMode = "direct-only";
-              } else if (routineMemoryTools.has(tool.name)) {
-                tool.catalogMode = "direct-and-searchable";
-              }
+              tool.catalogMode = "direct-only";
               if (
                 tool.name === "knowledge_memory_import_progress" &&
                 hasMemorySourceSelection(scribe) &&

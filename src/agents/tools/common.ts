@@ -25,7 +25,6 @@ export type AgentToolWithMeta<TParameters extends TSchema, TResult> = AgentTool<
   displaySummary?: string;
   catalogMode?:
     | "direct-only"
-    | "direct-and-searchable"
     | /** @deprecated Treated as an ordinary deferred catalog tool; never changes the tool list. */ "on-demand";
   requiredClientCaps?: string[];
   canDeliverSourceReply?: boolean;
