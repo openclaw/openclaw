@@ -598,6 +598,7 @@ export async function reconcileManagedLlamaServer(
     baseUrl: string;
     authorization?: string | null;
     apiKey?: string | null;
+    configuredHeaders?: Record<string, string>;
     [LOCAL_SERVICE_RECONCILE_FETCH]?: LocalServiceReconcileFetch;
     signal?: AbortSignal;
   },
@@ -647,6 +648,7 @@ export async function reconcileManagedLlamaServer(
             init: {
               method: unload ? "POST" : "GET",
               headers: {
+                ...params.configuredHeaders,
                 ...(params.authorization ? { authorization: params.authorization } : {}),
                 ...(params.apiKey ? { "x-api-key": params.apiKey } : {}),
                 ...(unload ? { "content-type": "application/json" } : {}),

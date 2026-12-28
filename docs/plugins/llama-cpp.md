@@ -496,9 +496,9 @@ use managed loopback (`openclaw models auth login --provider llama-cpp --method 
 `memory.search.multimodal.enabled: true` and `allowPartial: false`.
 
 Move global model, projector (`--mmproj-url`, `LLAMA_ARG_MMPROJ_URL`) and GPU
-(`--device`, `--mmproj-device`) overrides into chat presets. Both embedding sections
-must inherit or explicitly match the original text `pooling`. Restart the router;
-if pooling changed, run `openclaw memory index --force`.
+(`--device`, `--mmproj-device`) overrides into chat presets. Keep vector settings
+shared and original `pooling` identical. After changing them, restart the router,
+[reset each affected index](/cli/memory#memory-reset), then reindex. `--force` can reuse cached vectors.
 
 Without `memory.search.local.modelPath`, existing and hand-written routers assume
 EmbeddingGemma 300M. Direct `--model` services require the loaded model's path

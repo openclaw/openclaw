@@ -170,6 +170,8 @@ export async function createLlamaCppEmbeddingProvider(
   if (!genericAdapter) {
     throw new Error("OpenAI-compatible embedding transport is unavailable.");
   }
+  const configured = resolveManagedLlamaCppProviderConfig(options.config);
+  const configuredOrigin = new URL(configured.baseUrl).origin;
   const acquireLocalService = options.acquireLocalService;
   const acquire: AcquireConfiguredProviderLocalService | undefined = acquireLocalService
     ? (target, signal) => {
@@ -177,14 +179,29 @@ export async function createLlamaCppEmbeddingProvider(
         const headers = new Headers(target.headers);
         const authorization = headers.get("authorization");
         const apiKey = headers.get("x-api-key");
+        const configuredHeaders = new Headers();
+        if (new URL(baseUrl).origin === configuredOrigin) {
+          for (const [name, value] of Object.entries(configured.headers ?? {})) {
+            const key = name.trim().toLowerCase();
+            if (key && typeof value === "string" && headers.get(key) === value.trim()) {
+              configuredHeaders.set(key, value);
+            }
+          }
+        }
         return acquireLocalService(
           {
             ...(weights.media ? withOriginBoundLocalServiceHeaders(target) : target),
             reconcile:
-              weights.changed || authorization || apiKey
+              weights.changed || authorization || apiKey || [...configuredHeaders].length
                 ? (ctx) =>
                     reconcileLocalService(
-                      { baseUrl, signal: ctx.signal, authorization, apiKey },
+                      {
+                        baseUrl,
+                        signal: ctx.signal,
+                        authorization,
+                        apiKey,
+                        configuredHeaders: Object.fromEntries(configuredHeaders),
+                      },
                       weights.changed,
                     )
                 : reconcileLocalService,

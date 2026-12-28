@@ -628,19 +628,41 @@ export function assertMediaSource(
   }
 }
 
-function assertSharedPooling(sections: Map<string, string>) {
-  const pooling = (id: string) =>
-    new Set(
-      [...(sections.get(id) ?? "").matchAll(PRESET_SETTING_PATTERN)]
-        .filter(([, key = ""]) => (PRESET_KEY_ALIASES[key] ?? key) === "pooling")
-        .map((match) => match[3]?.trim()),
-    );
+const EMBEDDING_WORKER_SETTINGS = new Set([
+  ...LOAD_MODE_KEYS,
+  ...`model embedding parallel ctx-size ubatch-size batch-size threads threads-batch
+  device mmproj-device split-mode main-gpu ngl gpu-layers n-gpu-layers LLAMA_ARG_N_GPU_LAYERS
+  load-on-startup kv-unified-per-slot`.split(/\s+/u),
+]);
+
+function assertSharedEmbeddingSettings(sections: Map<string, string>) {
+  const pooling = (id: string) => {
+    let selected: string | undefined;
+    for (const [, name = "", , value = ""] of (sections.get(id) ?? "").matchAll(
+      PRESET_SETTING_PATTERN,
+    )) {
+      const key = PRESET_KEY_ALIASES[name] ?? name;
+      if (
+        EMBEDDING_WORKER_SETTINGS.has(key) ||
+        (id === LLAMA_CPP_EMBEDDING_MEDIA_ID && key === "mmproj")
+      ) {
+        continue;
+      }
+      if (key !== "pooling") {
+        throw mediaSourceError(name, "an embedding preset section");
+      }
+      if (selected !== undefined && selected !== value.trim()) {
+        return null;
+      }
+      selected = value.trim();
+    }
+    return selected;
+  };
   const text = pooling(DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID);
-  const media = pooling(LLAMA_CPP_EMBEDDING_MEDIA_ID);
-  if (text.size !== media.size || new Set([...text, ...media]).size > 1) {
+  if (text === null || text !== pooling(LLAMA_CPP_EMBEDDING_MEDIA_ID)) {
     throw Object.assign(
       new Error(
-        "Use the same pooling setting for text and media embeddings. Remove per-model overrides to inherit a common setting or set both to the original text pooling, then restart the router. Rebuild the index if pooling changed.",
+        "Use the same pooling setting for text and media embeddings. Preserve the original text pooling and restart the router. If pooling changed, reset and reindex each affected agent.",
       ),
       { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
     );
@@ -650,7 +672,7 @@ function assertSharedPooling(sections: Map<string, string>) {
 export function assertMediaSourceSettings(contents: string, native: boolean) {
   const { header, sections } = readModelSections(contents);
   if (!native) {
-    assertSharedPooling(sections);
+    assertSharedEmbeddingSettings(sections);
   }
   const scopes = native
     ? [sections.get("*"), sections.get("default") ?? header]

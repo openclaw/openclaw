@@ -144,6 +144,23 @@ it.each([
   expect(refreshEmbedding(existing)).toContain(`${EMBEDDING}\n${text}`);
 });
 
+it.each([
+  "rope-freq-base",
+  "LLAMA_ARG_ROPE_FREQ_BASE",
+  "override-kv",
+  "lora",
+  "control-vector",
+  "embd-normalize",
+])("rejects a route-specific %s override before mixing text and media vectors", (key) => {
+  const options = { embeddingProjectorPath: "/models/media.gguf" };
+  const preset = refreshEmbedding(undefined, options);
+  for (const section of [EMBEDDING, "[embeddinggemma-2-media]"]) {
+    const existing = preset.replace(section, `${section}\n${key} = 10000`);
+    expect(() => refreshEmbedding(existing, options)).toThrow(/embedding.*preset/u);
+    expect(refreshEmbedding(existing)).toContain(`${key} = 10000`);
+  }
+});
+
 it("keeps matching and shared pooling while ignoring unrelated chat settings", () => {
   const options = {
     embeddingProjectorPath: "/models/media.gguf",
