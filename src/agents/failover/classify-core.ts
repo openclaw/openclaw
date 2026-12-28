@@ -1,6 +1,5 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
-import { asOptionalRecord, readStringField } from "@openclaw/normalization-core/record-coerce";
 import {
   normalizeLowercaseStringOrEmpty,
   normalizeOptionalLowercaseString,
@@ -8,6 +7,7 @@ import {
 import { matchesContextOverflowMessage } from "../../../packages/ai/src/utils/overflow.js";
 import { readTransportDiagnosticLabel } from "../../../packages/ai/src/utils/provider-error.js";
 import {
+  apiErrorInfo,
   readDiagnostic,
   readProviderFailure,
   REJECTED_LABEL,
@@ -274,23 +274,26 @@ function proxyProseReason(raw: string, provider: string | undefined) {
   const status = extractErrorHttpStatus(text, "rejection");
   const body = status?.rest ?? text;
   const wrapper = readDiagnostic(body);
-  // A clipped JSON envelope can still contain a superseded attempt.
-  const prose = wrapper
-    ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
-      readStringField(wrapper, "message") ??
-      readStringField(wrapper, "error"))
-    : body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
-      ? undefined
-      : text;
-  if (!prose) {
-    return null;
+  if (!wrapper) {
+    // A clipped JSON envelope can still contain a superseded attempt.
+    return body.trimStart().startsWith("{") || body.trimStart().startsWith("[")
+      ? null
+      : failoverReasonFromClassification(classifyFailoverClassificationFromMessage(text, provider));
   }
-  const match = classifyFailoverClassificationFromMessage(prose, provider);
-  if (match || !wrapper || !status || REJECTED_LABEL.test(prose)) {
+  const info = apiErrorInfo(wrapper, status?.code, "rejection");
+  const prose = (info.proxy ?? info).message;
+  const match = prose ? classifyFailoverClassificationFromMessage(prose, provider) : null;
+  if (match || !status || info.proxy || (prose && REJECTED_LABEL.test(prose))) {
     return failoverReasonFromClassification(match);
   }
-  return failoverReasonFromClassification(
-    classifyFailoverClassificationFromHttpStatus(status.code, prose, null, undefined, provider),
+  const label =
+    classifyFailoverReasonFromCode(info.code) ??
+    classifyCoreFailoverReasonFromErrorType(info.type, false);
+  return (
+    label ??
+    failoverReasonFromClassification(
+      classifyFailoverClassificationFromHttpStatus(status.code, prose, null, undefined, provider),
+    )
   );
 }
 

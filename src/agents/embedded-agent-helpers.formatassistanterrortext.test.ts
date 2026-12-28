@@ -961,6 +961,16 @@ describe("formatAssistantErrorText", () => {
     [{ details: [{ message: "Upstream connect error." }] }, {}, {}, "server_error"],
     [{}, { details: ['Invalid value for mode: "Bad gateway"'] }, {}, "format"],
     [{}, { detail: 'HTTP 503: {"error":{"message":"Dependency incident."}}' }, {}, "server_error"],
+    [{}, { detail: 'HTTP 503: {"error":{"code":"dependency_incident"}}' }, {}, "server_error"],
+    [{}, { detail: "HTTP 503: {}" }, {}, "server_error"],
+    [{}, { detail: 'HTTP 503: {"error":{"code":"unknown_parameter"}}' }, {}, "format"],
+    [{}, { detail: 'HTTP 503: {"error":{"type":"invalid_request_error"}}' }, {}, "format"],
+    [
+      {},
+      { detail: 'HTTP 503: {"error":{"code":"unknown_parameter","message":"Request rejected"}}' },
+      {},
+      "format",
+    ],
     [{}, { detail: 'HTTP 503: {"error":"Dependency incident."}' }, {}, "server_error"],
     [{}, { detail: 'HTTP 503: {"message":"Dependency incident."}' }, {}, "server_error"],
     [
