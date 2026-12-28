@@ -317,7 +317,6 @@ async function applySqliteSessionEntryReplacementProjection<T, TReplacement>(
     ) {
       chatKeys = selected;
     } else if (!creation && params.skipMaintenance && params.includeLabelOwners) {
-      // A label claim must serialize with both its chat and competitors for that label.
       chatKeys = [selected[0]!, "label:" + params.includeLabelOwners];
     }
   }

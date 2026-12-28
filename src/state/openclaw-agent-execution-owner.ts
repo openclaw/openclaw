@@ -651,7 +651,6 @@ export function createAgentDatabaseExecution(
         assertCurrent: assertBorrowed,
         captureGenerationClaim,
         capturePreparedGenerationClaim(postgresWriter) {
-          // A replica can be checked after the reservation that produced it has ended.
           const selected =
             postgresWriter === undefined
               ? generation

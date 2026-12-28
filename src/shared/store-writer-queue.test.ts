@@ -148,6 +148,15 @@ it("preserves reentrant timing and queues ordinary nested writes across chunks",
   expect(queues.size).toBe(0);
 });
 
+it.each(["destination", "store"])("rechecks a deferred move after yielding (%s)", async (key) => {
+  const { write, record, order } = createQueue();
+  vi.spyOn(performance, "now").mockReturnValueOnce(0).mockReturnValue(10);
+  const resolveKeys = async () => (key === "store" ? undefined : [key]);
+  const move = write("move", async () => order.push("move"), { keys: ["source"], resolveKeys });
+  await Promise.all([move, record("read", ["destination"])]);
+  expect(order).toEqual(["move", "read"]);
+});
+
 it.each([0, 10])("shares I/O turns across chunks (writer cost %s)", async (cost) => {
   const sibling = await siblingModule("shared-turn-budget");
   const queues = new Map<string, StoreWriterQueue>();

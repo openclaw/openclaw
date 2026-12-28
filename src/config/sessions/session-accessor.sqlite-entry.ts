@@ -504,7 +504,6 @@ async function patchSqliteSessionEntrySnapshot(
           queuedExecution = result.execution;
         }
         const source = await prepareSessionSourceAuthority(sourceAssertion);
-        // A dynamic source may have gained predicates while waiting for this chat.
         if (chatKeys && (source.checks.length || source.transaction)) {
           await source.release?.();
           throw new Error("Session source changed during patch admission");

@@ -584,7 +584,6 @@ export async function appendSessionTurnInWorker(
         options.initialSessionEntry ||
         messages.some((append) => append.workerPreparation?.beforeFreshMessageCommit)
       ) {
-        // Unknown write sets still require exclusive admission and transactional lookup.
         return run();
       }
       const chatKeys = sessionActorWriteKeys(scope.sessionKey, plan);

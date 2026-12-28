@@ -32,18 +32,14 @@ export function sessionActorWriteKeys(sessionKey: string, turn?: SessionTurnPlan
   if (!turn) {
     return [sessionKey];
   }
-  // Deferred and directly addressed appends share this key even across a move.
+  if (turn.custody) {
+    return [];
+  }
   const keys = new Set([
     sessionKey,
     turn.sessionKey,
     transcriptOrderKey(turn.options.expectedSessionId),
   ]);
-  if (turn.custody) {
-    keys.add(turn.custody.sessionKey);
-    for (const source of turn.custody.sources ?? []) {
-      keys.add(source.sessionKey);
-    }
-  }
   for (const predicate of turn.ownerSources ?? []) {
     keys.add(predicate.sessionKey);
   }

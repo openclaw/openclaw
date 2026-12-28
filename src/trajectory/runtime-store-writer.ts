@@ -214,7 +214,6 @@ function buildSqliteTrajectoryRuntimeSink(
   const databaseOptions =
     preparedDatabase ?? toDatabaseOptions(resolveSqliteReadScope({ ...marker, env }));
   const postgres = getDatabaseEngineSelection()?.effectiveEngines.agent === "postgres";
-  // Legacy markers and complete targets can name one persisted stream with different chat keys.
   const chatKey = postgres ? (target?.sessionKey ?? requestedSessionKey) : undefined;
   const chatKeys = chatKey ? transcriptWriteKeys(chatKey, marker.sessionId) : undefined;
   const appendOptions = chatKeys

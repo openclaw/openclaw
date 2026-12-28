@@ -279,7 +279,6 @@ export async function withSessionEntryWorker<T>(
               if (!prepare) {
                 await acquire();
               } else if (preparation?.onWriter) {
-                // The metadata plan belongs to this worker, not to the store.
                 await preparation.prepare();
               }
               const writingExecution: OpenClawAgentDatabaseExecution = {

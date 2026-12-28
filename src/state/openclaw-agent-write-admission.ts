@@ -106,7 +106,6 @@ async function withAvailableWriter<T>(
     }
     return run();
   }
-  // Actor postimages live on one connection. Prefer it when free; only a claim may wait for it.
   const preferred = chatKey ? fnv1aUtf16(chatKey) % postgresWriterIndices.length : undefined;
   const position =
     required !== undefined
@@ -170,7 +169,6 @@ type AdmissionScope =
   | { resource: "preparation" | "usage-cache" };
 type ScopedDatabase = OpenClawAgentDatabaseOptions & { admissionScope?: AdmissionScope };
 
-// Unknown operations and maintenance are barriers. Resource keys never alias chat keys.
 function admissionKeys(scope: AdmissionScope = "store") {
   if (scope === "store" || !getDatabaseEngineInput("agent")) {
     return undefined;
@@ -183,7 +181,6 @@ function admissionKeys(scope: AdmissionScope = "store") {
 }
 
 function currentHolder(storePath: string, keys?: readonly string[]) {
-  // A different chat's worker must not force a nested write to queue behind its own parent.
   const holders = admission.queues.get(storePath)?.holders;
   return holders?.findLast(
     (holder) => !keys || !holder.keys || holder.keys.some((key) => keys.includes(key)),
@@ -460,8 +457,6 @@ async function runAgentDatabasePathWriteAdmission<T>(
           resolveKeys:
             resolveChatKeys &&
             (async () => {
-              // Resolve off the Gateway thread. The normal grant still validates
-              // the physical store again after waiting for the destination.
               const checkLookup = async () => {
                 signal?.throwIfAborted();
                 if (retained) {
@@ -652,8 +647,7 @@ export async function runOpenClawAgentWorkerWrite<T>(
         true,
         undefined,
         keys,
-        keys &&
-          options.admissionScope &&
+        options.admissionScope &&
           options.admissionScope !== "store" &&
           "chatKeys" in options.admissionScope
           ? options.admissionScope.postgresWriter
@@ -810,7 +804,6 @@ export async function runOpenClawAgentWriteAdmissions<T>(
           return pathname === undefined
             ? Promise.resolve().then(run)
             : observeWriteAdmission("ordered-read", pathname, undefined, (timing) => {
-                // A pinned reader may already own the other store while awaiting this slot.
                 if (
                   admission.writer.getStore()?.active &&
                   !inherited.includes(pathname) &&

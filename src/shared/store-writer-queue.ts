@@ -209,9 +209,10 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         changed = createDeferredCore();
         continue;
       }
-      let wait: Promise<void> | undefined;
-      while ((wait = claimStoreWriterTurn(first))) {
+      const wait = claimStoreWriterTurn(first);
+      if (wait) {
         await wait;
+        continue;
       }
       first = false;
       const index = queue.pending.indexOf(task);
@@ -219,8 +220,6 @@ async function drainStoreWriterQueue(queues: StoreWriterQueues, storePath: strin
         continue;
       }
       if (task.resolveKeys) {
-        // Keep the ticket in place during a deferred lookup. Its original
-        // keys still block followers; unrelated chats remain runnable.
         const selected = task;
         selected.resolving = true;
         void task.resolveKeys().then(

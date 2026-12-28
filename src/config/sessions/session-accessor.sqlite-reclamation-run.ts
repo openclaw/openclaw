@@ -370,7 +370,6 @@ export async function runSqliteSessionReclamation(
           plan.kind === "maintenance-statistics" ||
           plan.kind === "maintenance-age"
         ) {
-          // Capture the generation before releasing the selected PostgreSQL writer.
           const claim = await withSessionEntryWorker(
             plan.databaseOptions,
             undefined,

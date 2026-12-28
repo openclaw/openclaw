@@ -69,8 +69,6 @@ export function validateSqliteWorkerDatabaseLocator(databasePath: string): void 
   }
 }
 
-// Dedicated slots and client handles have the same store budget. Only peers
-// of one PostgreSQL generation share a charge, never unrelated SQLite opens.
 export function hasSqliteWorkerStoreCapacity(
   owners: ReadonlySet<{ postgresStore?: object }>,
   limit: number,

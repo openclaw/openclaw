@@ -45,8 +45,6 @@ import {
 } from "./protocol.js";
 import { isCommittingPostgresReadSnapshot, runPostgresTransactionSync } from "./transaction.js";
 
-// Per-open carriers cannot lend idle backends to other agents. Release
-// both their agent and shared-state transports at command settlement.
 const carrier: { dedicatedPostgresWriter?: boolean } | null = workerData;
 const dedicatedWriter = carrier?.dedicatedPostgresWriter === true;
 const MAX_TRACED_STATEMENTS_PER_REQUEST = 1024;

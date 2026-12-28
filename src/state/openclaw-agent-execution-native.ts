@@ -106,9 +106,7 @@ export function createAgentDatabaseNativeGeneration(
       if (!hasPeer(index)) {
         onTerminal(error);
       } else if (writers.get(index) === writer) {
-        void retireWriter(index).catch(() => {
-          // The failed handle remains owned until a later close succeeds.
-        });
+        void retireWriter(index).catch(() => {});
       }
     };
     const writer = createWriter(index, local, writers);

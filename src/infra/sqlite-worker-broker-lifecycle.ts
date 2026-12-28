@@ -228,7 +228,6 @@ export function createSqliteWorkerLifecycle({
     ensureSqliteLibrarySelected();
     options.assertCurrent?.();
     options.signal?.throwIfAborted();
-    // Slot callbacks outlive the open. Do not capture its authority in their closure.
     const { carrierUrl, postgresWriter } = options;
     const databaseAdmissionCursor = createSqliteDatabaseAdmissionCursor();
     const hostedKey =
