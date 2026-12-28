@@ -35,53 +35,121 @@ it("keeps one real OpenAI retirement check across repeated bundled registration"
   });
 });
 
-it.each([
-  { order: ["anthropic:api", "anthropic:claude-cli"] },
-  { order: ["anthropic:claude-cli", "anthropic:api"] },
-])("follows each agent's primary model to its harness ($order.0 first)", async ({ order }) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async () => {
-    clearHealthChecksForTest();
-    const cfg: OpenClawConfig = {
-      auth: {
-        profiles: {
-          "anthropic:claude-cli": { provider: "claude-cli", mode: "oauth" },
-          "anthropic:api": { provider: "anthropic", mode: "api_key" },
+const API_FIRST = ["anthropic:api", "anthropic:claude-cli"];
+const CLI_FIRST = API_FIRST.toReversed();
+
+function authConfig(order: string[]): OpenClawConfig["auth"] {
+  return {
+    profiles: {
+      "anthropic:claude-cli": { provider: "claude-cli", mode: "oauth" },
+      "anthropic:api": { provider: "anthropic", mode: "api_key" },
+    },
+    order: { anthropic: order },
+  };
+}
+
+async function detectWorkshopFindings(cfg: OpenClawConfig) {
+  clearHealthChecksForTest();
+  registerBundledHealthChecks({ cfg });
+  const check = getHealthCheck("skill-workshop/tool-policy");
+  if (!check) {
+    throw new Error("Skill Workshop check was not registered");
+  }
+  return await check.detect({ cfg, mode: "lint", runtime: createTestRuntime() });
+}
+
+it.each([{ order: API_FIRST }, { order: CLI_FIRST }])(
+  "follows each agent's primary model to its harness ($order.0 first)",
+  async ({ order }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async () => {
+      const cfg: OpenClawConfig = {
+        auth: authConfig(order),
+        agents: {
+          ownership: "explicit",
+          defaults: { model: { primary: "claude-cli/claude-sonnet-5" } },
+          entries: {
+            "cli-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" } },
+            "api-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:api" } },
+            "opted-out": {
+              model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" },
+              tools: { deny: ["skill_workshop"] },
+            },
+            "fallbacks-only": { model: { fallbacks: ["anthropic/claude-sonnet-5"] } },
+            acp: { runtime: { type: "acp", acp: { agent: "codex" } } },
+          },
         },
-        order: { anthropic: order },
-      },
+      };
+      expect(await detectWorkshopFindings(cfg)).toEqual(
+        [
+          { target: "cli-pinned", path: "agents.entries.cli-pinned.model" },
+          { target: "fallbacks-only", path: "agents.defaults.model" },
+        ].map(({ target, path }) =>
+          expect.objectContaining({
+            severity: "warning",
+            target,
+            path,
+            message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
+          }),
+        ),
+      );
+    });
+  },
+);
+
+it.each([
+  { configured: API_FIRST, saved: CLI_FIRST, targets: ["research"] },
+  { configured: CLI_FIRST, saved: API_FIRST, targets: ["writer"] },
+])(
+  "prefers an agent's saved auth order over the configured one ($saved.0 first)",
+  async ({ configured, saved, targets }) => {
+    await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+      const cfg: OpenClawConfig = {
+        auth: authConfig(configured),
+        agents: {
+          ownership: "explicit",
+          defaults: { model: { primary: "anthropic/claude-sonnet-5" } },
+          entries: { research: {}, writer: {} },
+        },
+      };
+      await state.writeAuthProfiles(
+        {
+          version: 1,
+          profiles: {
+            "anthropic:claude-cli": {
+              type: "oauth",
+              provider: "claude-cli",
+              access: "test-access",
+              refresh: "test-refresh",
+              expires: Date.now() + 3_600_000,
+            },
+            "anthropic:api": { type: "api_key", provider: "anthropic", key: "test-key" },
+          },
+          order: { anthropic: saved },
+        },
+        "research",
+      );
+      const findings = await detectWorkshopFindings(cfg);
+      expect(findings.map(({ target }) => target)).toEqual(targets);
+    });
+  },
+);
+
+it("expects no CLI harness where a worker profile is required", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    const cfg: OpenClawConfig = {
       agents: {
         ownership: "explicit",
-        defaults: { model: { primary: "claude-cli/claude-sonnet-5" } },
-        entries: {
-          "cli-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" } },
-          "api-pinned": { model: { primary: "anthropic/claude-sonnet-5@anthropic:api" } },
-          "opted-out": {
-            model: { primary: "anthropic/claude-sonnet-5@anthropic:claude-cli" },
-            tools: { deny: ["skill_workshop"] },
-          },
-          "fallbacks-only": { model: { fallbacks: ["anthropic/claude-sonnet-5"] } },
-          acp: { runtime: { type: "acp", acp: { agent: "codex" } } },
+        defaults: {
+          model: { primary: "anthropic/claude-sonnet-5" },
+          models: { "anthropic/claude-sonnet-5": { agentRuntime: { id: "claude-cli" } } },
         },
+        entries: { research: {} },
       },
     };
-    registerBundledHealthChecks({ cfg });
-    const check = getHealthCheck("skill-workshop/tool-policy");
-    if (!check) {
-      throw new Error("Skill Workshop check was not registered");
-    }
-    const findings = await check.detect({ cfg, mode: "lint", runtime: createTestRuntime() });
-    expect(findings).toEqual(
-      [
-        { target: "cli-pinned", path: "agents.entries.cli-pinned.model" },
-        { target: "fallbacks-only", path: "agents.defaults.model" },
-      ].map(({ target, path }) =>
-        expect.objectContaining({
-          severity: "warning",
-          target,
-          path,
-          message: `Agent "${target}" gets no background skill review while its model runs on the "claude-cli" harness.`,
-        }),
-      ),
-    );
+    const message = expect.stringContaining('runs on the "claude-cli" harness');
+    expect(await detectWorkshopFindings(cfg)).toEqual([expect.objectContaining({ message })]);
+    expect(
+      await detectWorkshopFindings({ ...cfg, cloudWorkers: { requiredProfile: "sandbox" } }),
+    ).toEqual([]);
   });
 });

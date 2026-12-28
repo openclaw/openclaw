@@ -5,6 +5,7 @@ import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { resolveProviderModelProfilePolicy } from "../../plugins/provider-model-profiles.js";
+import type { AuthProfileStore } from "../auth-profiles/types.js";
 import { findModelInCatalog, prepareModelRunCapabilities } from "../model-catalog-lookup.js";
 import { prepareProvisionalModelProfile } from "../model-profile-selection.js";
 import type { PreparedCandidateModelProfile } from "../model-profile.types.js";
@@ -24,6 +25,7 @@ export function resolveRunEntryCliRuntime(params: {
   model: string;
   agentId: string;
   authProfileId?: string;
+  preparedAuthStore?: AuthProfileStore;
   sessionRuntimeOverride?: string;
   pinnedHarnessId?: string;
 }) {
@@ -43,6 +45,7 @@ export function resolveRunEntryCliRuntime(params: {
       agentId: params.agentId,
       modelId: params.model,
       authProfileId: params.authProfileId,
+      preparedAuthStore: params.preparedAuthStore,
     }) ?? params.provider;
   return {
     cliExecutionProvider,

@@ -342,7 +342,7 @@ function registerSkillWorkshopHealthChecks(
     async resolveAgentCliRuntime({ config, agentId }) {
       const { resolveConfiguredAgentCliRuntime } =
         await import("../agents/configured-cli-runtime.js");
-      return resolveConfiguredAgentCliRuntime(config, agentId);
+      return await resolveConfiguredAgentCliRuntime(config, agentId);
     },
   });
 }

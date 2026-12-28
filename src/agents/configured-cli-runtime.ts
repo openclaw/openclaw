@@ -1,28 +1,62 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { resolveAgentConfig, resolveAgentNativeModelPrimary } from "./agent-scope-config.js";
+import { collectNestedErrorCandidates } from "../infra/error-graph-internal.js";
+import { SqliteSnapshotCleanupError } from "../infra/sqlite-lifecycle-errors.js";
+import {
+  resolveAgentConfig,
+  resolveAgentDir,
+  resolveAgentNativeModelPrimary,
+} from "./agent-scope-config.js";
+import { loadAuthProfileStoreForSecretsRuntimeAsync } from "./auth-profiles/store-runtime.js";
+import type { AuthProfileStore } from "./auth-profiles/types.js";
 import { resolveRunEntryCliRuntime } from "./embedded-agent-runner/run-entry-runtime.js";
+import { resolveAgentHarnessPolicy } from "./harness/policy.js";
 import { splitTrailingAuthProfile } from "./model-ref-profile.js";
 import { resolveSessionModelRef } from "./session-model-ref.js";
 import { resolveConfiguredPrimaryModelForAgent } from "./utility-model.js";
 
-export function resolveConfiguredAgentCliRuntime(
+async function loadSavedAuthStore(
   config: OpenClawConfig,
   agentId: string,
-): { harness: string; modelSource: string } | undefined {
+): Promise<AuthProfileStore | undefined> {
+  try {
+    return await loadAuthProfileStoreForSecretsRuntimeAsync(resolveAgentDir(config, agentId), {
+      config,
+    });
+  } catch (error) {
+    if (
+      collectNestedErrorCandidates(error).some(
+        (failure) => failure instanceof SqliteSnapshotCleanupError,
+      )
+    ) {
+      throw error;
+    }
+    return undefined;
+  }
+}
+
+export async function resolveConfiguredAgentCliRuntime(
+  config: OpenClawConfig,
+  agentId: string,
+): Promise<{ harness: string; modelSource: string } | undefined> {
   if (resolveAgentConfig(config, agentId)?.runtime?.type === "acp") {
     return undefined;
   }
-  const model = resolveSessionModelRef(config, undefined, agentId);
-  if (!model) {
+  const selected = resolveSessionModelRef(config, undefined, agentId);
+  if (!selected) {
     return undefined;
   }
+  const { provider, model } = selected;
   const primary = resolveConfiguredPrimaryModelForAgent({ cfg: config, agentId });
   const route = resolveRunEntryCliRuntime({
     config,
     agentId,
-    provider: model.provider,
-    model: model.model,
+    provider,
+    model,
     authProfileId: primary ? splitTrailingAuthProfile(primary).profile : undefined,
+    preparedAuthStore: await loadSavedAuthStore(config, agentId),
+    sessionRuntimeOverride: config.cloudWorkers?.requiredProfile
+      ? resolveAgentHarnessPolicy({ config, agentId, provider, modelId: model }).runtime
+      : undefined,
   });
   if (!route.useCliExecution) {
     return undefined;
