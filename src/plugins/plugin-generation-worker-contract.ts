@@ -1,6 +1,7 @@
 import type { MessagePort } from "node:worker_threads";
 import type { PluginInstallRoots } from "./install-root-context.js";
 import type { BundledPluginReloadSource } from "./plugin-bundled-reload.js";
+import type { PluginCaptureResourceRoot } from "./plugin-capture-native-resource.types.js";
 import type { PluginGenerationMetrics } from "./plugin-generation-metrics.js";
 import type { GenerationWireValue } from "./plugin-generation-worker-codec.js";
 import type { AdmissionState } from "./plugin-native-admission-state.types.js";
@@ -71,7 +72,7 @@ export type GenerationWorkerCallback =
   | {
       kind: "callback-result";
       id: number;
-      root?: { id: number; directory: string; generationRoot?: string };
+      root?: PluginCaptureResourceRoot;
       error?: string;
     }
   | { kind: "native-load"; filename: string };

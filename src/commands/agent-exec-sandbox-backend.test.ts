@@ -47,6 +47,7 @@ it.each([
   "persistent",
   "interrupted",
   "unsettled",
+  "unsettled-without-interrupt",
   "retirement-timeout",
   "mcp-timeout",
   "temporary-mcp-error",
@@ -87,6 +88,10 @@ it.each([
       return { registry: builder.registry, release };
     });
     const allowRead = createDeferred();
+    const unsettled = mode === "unsettled" || mode === "unsettled-without-interrupt";
+    if (unsettled) {
+      vi.stubEnv("OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS", "750");
+    }
     const entered = createDeferred();
     let observed: ReturnType<typeof getSandboxBackendFactory> = null;
     let detachedState: string | undefined;
@@ -188,7 +193,7 @@ it.each([
       expect(getSandboxBackendFactory(id)).toBe(previous);
       expect(release).not.toHaveBeenCalled();
       expect(notice.mock.calls.filter(([line]) => String(line).startsWith("Waiting for "))).toEqual(
-        [["Waiting for 1 background task to finish. Press Ctrl-C to stop.\n"]],
+        [["Waiting for 1 background task to finish.\n"]],
       );
       if (mode === "retirement-timeout" || mode === "mcp-timeout") {
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -214,20 +219,30 @@ it.each([
         });
         expect(cleanupReceipt.outcome).toBe("uncertain");
         expect((await fs.stat(runState)).isDirectory()).toBe(true);
-      } else if (mode === "interrupted" || mode === "unsettled") {
-        if (mode === "unsettled") {
-          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      } else if (mode === "interrupted" || unsettled) {
+        if (mode !== "unsettled-without-interrupt") {
+          signals.emit("SIGINT");
+          await nextEventLoopTurn();
         }
-        signals.emit("SIGINT");
-        await nextEventLoopTurn();
-        if (mode === "unsettled") {
-          await vi.advanceTimersByTimeAsync(10_001);
+        if (unsettled) {
           await expect(owner).resolves.toMatchObject({
-            envelope: { final: "reviewed", status: "error" },
+            exitCode: 1,
+            envelope: {
+              final: "reviewed",
+              status: "error",
+              error: {
+                kind: "cleanup",
+                message: expect.stringContaining(`Retained state: ${runState}`),
+              },
+            },
           });
-          expect(runtime.error).toHaveBeenCalledWith(
-            expect.stringContaining(`Retained state: ${runState}`),
-          );
+          if (mode === "unsettled") {
+            expect(runtime.error).toHaveBeenCalledWith(
+              expect.stringContaining(`Retained state: ${runState}`),
+            );
+          }
+          expect(cleanupReceipt.outcome).toBe("uncertain");
+          expect(drainMcp).not.toHaveBeenCalled();
           expect(resolveStateDir()).toBe(operator);
           expect((await fs.stat(runState)).isDirectory()).toBe(true);
         }
@@ -246,10 +261,10 @@ it.each([
         }
       }
     }
-    expect(observed).toBe(mode === "unsettled" ? null : factory);
-    const admittedRetirement = mode !== "unsettled" && mode !== "mcp-timeout";
+    expect(observed).toBe(unsettled ? null : factory);
+    const admittedRetirement = !unsettled && mode !== "mcp-timeout";
     expect(release).toHaveBeenCalledTimes(admittedRetirement ? 1 : 0);
-    expect(drainMcp).toHaveBeenCalledTimes(mode === "unsettled" ? 0 : 1);
+    expect(drainMcp).toHaveBeenCalledTimes(unsettled ? 0 : 1);
     if (hasLateClient) {
       expect(lateClientCleanup).toHaveBeenCalledOnce();
     }

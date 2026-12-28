@@ -35,9 +35,9 @@ it("identifies compact Windows preparation artifacts through their managed paren
   const capture = path.win32.join(
     "C:\\fixture",
     "tmp",
-    "pg",
+    "plugin-captures",
     "z".repeat(25),
-    "captures",
+    "c",
     "pA12345",
     "bB67890",
   );

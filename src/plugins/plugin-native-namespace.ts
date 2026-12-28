@@ -137,31 +137,41 @@ export function assertPluginNativeNamespaceHost(
   }
 }
 
+type IsCaptureOutput = (file: string) => boolean;
+type CaptureOutputs = Iterable<string> | ((directory: string) => IsCaptureOutput);
+
 function inspectDirectory(
   directory: string,
   boundary: string,
-  outputRoots: Iterable<string> = [],
+  outputRoots: CaptureOutputs = [],
   sourceDependencies = true,
 ) {
   const members = new Map<string, NamespaceMember>();
   const directories = new Map<string, string>();
   const ancestors = new Set<string>();
-  const excludedOutputs = Array.from(outputRoots).filter((output) =>
-    isPathInside(directory, output),
-  );
+  const selectOutputs = (packageBoundary: string): IsCaptureOutput => {
+    if (typeof outputRoots === "function") {
+      return outputRoots(packageBoundary);
+    }
+    const eligible = Array.from(outputRoots).filter((output) =>
+      isPathInside(packageBoundary, output),
+    );
+    return (file) => eligible.some((output) => isPathInside(output, file));
+  };
   const resolve = createPluginDependencyResolver();
   const visit = (
     filename: string,
     relative: string,
     packageBoundary: string,
+    isOutput: IsCaptureOutput,
     admittedDependency = false,
   ) => {
     const source = fs.realpathSync(filename);
-    if (excludedOutputs.some((output) => isPathInside(output, source))) {
-      return;
-    }
     if (!isPathInside(packageBoundary, source)) {
       throw new Error(`Native plugin companion leaves its package: ${filename}`);
+    }
+    if (isOutput(source)) {
+      return;
     }
     const stat = fs.statSync(source, { bigint: true });
     if (!stat.isDirectory() && !stat.isFile()) {
@@ -186,7 +196,7 @@ function inspectDirectory(
       ancestors.add(source);
       for (const name of fs.readdirSync(source).toSorted()) {
         if (isPluginSourceEntry(name)) {
-          visit(path.join(source, name), path.join(relative, name), packageBoundary);
+          visit(path.join(source, name), path.join(relative, name), packageBoundary, isOutput);
         }
       }
       if (sourceDependencies) {
@@ -206,6 +216,7 @@ function inspectDirectory(
                 dependency.root,
                 path.join(relative, "node_modules", name),
                 dependency.root,
+                selectOutputs(dependency.root),
                 true,
               );
             },
@@ -226,6 +237,7 @@ function inspectDirectory(
                 path.join(modules, dependency),
                 path.join(relative, "node_modules", dependency),
                 boundary,
+                isOutput,
               );
             }
           }
@@ -234,14 +246,14 @@ function inspectDirectory(
       ancestors.delete(source);
     }
   };
-  visit(directory, "", boundary);
+  visit(directory, "", boundary, selectOutputs(boundary));
   return members;
 }
 
 export function pluginNativeNamespaceIsCurrent(
   fact: PluginNativeNamespaceFact,
   boundary: string,
-  outputRoots: Iterable<string> = [],
+  outputRoots: CaptureOutputs = [],
 ): boolean {
   const source = inspectDirectory(fact.sourceDirectory, boundary, outputRoots);
   const captured = inspectDirectory(
@@ -270,7 +282,7 @@ export function capturePluginNativeNamespace(params: {
   capturedRoot: string;
   managed: boolean;
   copyOnly: boolean;
-  outputRoots?: Iterable<string>;
+  outputRoots?: CaptureOutputs;
   previous?: PluginNativeNamespaceFact;
   inspectionRoots?: readonly string[];
   inspectedFiles?: readonly string[];

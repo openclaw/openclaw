@@ -23,7 +23,10 @@ import {
   isPluginSourceAcquisitionError,
   markPluginSourceAcquisitionError,
 } from "./plugin-instance-error.js";
-import type { PluginSourceCaptureStorage } from "./plugin-native-root.types.js";
+import type {
+  PluginNativeCaptureRoot,
+  PluginSourceCaptureStorage,
+} from "./plugin-native-root.types.js";
 import {
   pluginSourceCaptureMaintenance,
   pluginSourceCaptureOwnedRoots,
@@ -59,6 +62,7 @@ type Instance = {
   cleanupScope?: GatewaySchedulerScope;
   root?: string;
   managedRoot?: string;
+  redirectedGeneration?: PluginNativeCaptureRoot["redirectedGeneration"];
   token?: SqliteStagingToken;
   releaseSignalExit?: () => void;
 };
@@ -457,7 +461,18 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       }
       const canonical = fs.realpathSync.native(directory);
       // This private root has one token owner. Keep its lock through retirement.
-      token = acquireSqliteStagingToken(canonical, "create", { exclusiveCreate: true });
+      let redirectedGeneration: PluginNativeCaptureRoot["redirectedGeneration"];
+      token = acquireSqliteStagingToken(canonical, "create", {
+        exclusiveCreate: true,
+        // A redirected parent can contain real package files. Keep the allocator's
+        // own inode witnesses so a later admission can exclude precisely this child.
+        onAcquired:
+          target === "state" && managedRoot === canonical
+            ? (directoryIdentity, tokenIdentity) => {
+                redirectedGeneration = { root: canonical, directoryIdentity, tokenIdentity };
+              }
+            : undefined,
+      });
       const captures =
         kind === "captures"
           ? resolvePluginCaptureContentsDirectory(canonical)
@@ -465,6 +480,7 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
       instance.managedRoot = managedRoot ?? (instance.compactGeneration ? canonical : undefined);
+      instance.redirectedGeneration = redirectedGeneration;
       instance.root = canonical;
       instance.token = token;
       ownedRoots.add(canonical);
@@ -651,6 +667,7 @@ export function retainPluginSourceCaptureInstance(
       return {
         directory,
         generationRoot: retained.root!,
+        redirectedGeneration: retained.redirectedGeneration,
         commit: () => retained.pendingNative.delete(directory),
       };
     },
@@ -713,6 +730,7 @@ export function createPluginNativeCaptureRoot(
     return {
       directory: root.directory,
       generationRoot: root.generationRoot,
+      redirectedGeneration: root.redirectedGeneration,
       commit(): void {
         if (disposed) {
           throw new Error("Plugin native capture has been disposed");

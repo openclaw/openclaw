@@ -1,0 +1,376 @@
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+import { expect, it, vi } from "vitest";
+import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import { createPluginCache, withPluginCache } from "./plugin-cache.js";
+import {
+  capturePluginSourceSnapshot,
+  createPluginGenerationArtifact,
+} from "./plugin-generation-capture.js";
+import { createPluginMetadataSnapshotFixture } from "./plugin-metadata.test-support.js";
+import {
+  nativeAdmissionStateFor,
+  preparePluginNativeAdmissions,
+  settlePluginNativeAdmissions,
+} from "./plugin-native-admission-state.js";
+import { createPluginNativeAdmission } from "./plugin-native-admission.js";
+import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
+import { SourceAdmissionReceiptSchema } from "./plugin-source-admission.types.js";
+import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
+
+it.each([
+  "verified",
+  "selective sibling",
+  "older receipt",
+  "replaced directory",
+  "replaced token",
+  "redirected parent",
+  "mismatched binding",
+  "unreadable token",
+  "declared source",
+])("checks a prior redirected generation during cold admission: %s", async (mode) => {
+  await withOpenClawTestState({ label: "redirected-ordinary-generations" }, async (fixture) => {
+    let root = fixture.path("package");
+    const vendor = path.join(root, "vendor-data");
+    fs.mkdirSync(vendor, { recursive: true });
+    fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
+    fs.symlinkSync(vendor, path.join(fixture.stateDir, "tmp", "plugin-captures"), "junction");
+    const notice = path.join(vendor, "notice.txt");
+    fs.writeFileSync(notice, "operator-supplied companion");
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"native-fixture"}');
+    fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
+    const firstFile = path.join(root, "first.node");
+    fs.writeFileSync(firstFile, "first synthetic native member");
+    const { index } = createPluginMetadataSnapshotFixture({
+      plugins: [{ id: "fixture", rootDir: root }],
+    });
+    const record = index.plugins[0]!;
+    const capture = async (source: string, declared?: string) => {
+      await using resources = new AsyncDisposableStack();
+      const instance = retainPluginSourceCaptureInstance(fixture.stateDir, "state");
+      resources.defer(() => instance.releaseAsync());
+      const directory = instance.createDirectory("probe-");
+      const cache = createPluginCache();
+      resources.use(cache);
+      return await withPluginSourceCaptureStorage(
+        { stateDir: fixture.stateDir, placement: "state" },
+        () =>
+          withPluginCache(cache, async () => {
+            preparePluginNativeAdmissions(index, cache);
+            let acknowledged = false;
+            const namespace = await withPluginSourceAdmissionPublisher(
+              async (publication) => {
+                record.sourceAdmissions = {
+                  ...record.sourceAdmissions,
+                  [publication.key]: SourceAdmissionReceiptSchema.parse(publication.receipt),
+                };
+                acknowledged = true;
+                return true;
+              },
+              async () => {
+                const admission = createPluginNativeAdmission(
+                  root,
+                  directory,
+                  declared ? [declared] : undefined,
+                  undefined,
+                  instance.managedRoot,
+                );
+                const target = path.join(directory, path.basename(source));
+                const bytes = fs.readFileSync(source);
+                const digest = createHash("sha256").update(bytes).digest("hex");
+                const materialized = admission.materialize(
+                  source,
+                  root,
+                  target,
+                  fs.statSync(source, { bigint: true }),
+                )!;
+                materialized.record({ contentHash: digest, sizeBytes: bytes.length });
+                admission.finish({ sourceDigest: digest, signature: digest });
+                await settlePluginNativeAdmissions(cache);
+                const fact = nativeAdmissionStateFor(cache).namespaces.get(
+                  materialized.fact.namespace,
+                )!;
+                expect(fact).toBeDefined();
+                return fact;
+              },
+            );
+            expect(acknowledged).toBe(true);
+            return namespace;
+          }),
+      );
+    };
+    const first = await capture(firstFile);
+    const previousGeneration = path.dirname(path.dirname(first.capturedRoot));
+    expect(path.dirname(previousGeneration)).toBe(fs.realpathSync.native(vendor));
+    const priorToken = path.join(previousGeneration, "owner.sqlite");
+    expect(fs.lstatSync(priorToken).isFile()).toBe(true);
+    const firstArtifact = Object.values(record.sourceAdmissions!)[0]!.nativeArtifacts[firstFile]!;
+    expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+      "first synthetic native member",
+    );
+    const nextFile = path.join(root, "second.node");
+    fs.writeFileSync(nextFile, "second synthetic native member");
+    const prior = Object.values(record.sourceAdmissions!)[0]!;
+    const persisted = prior.nativeNamespaces[first.capturedRoot]!;
+    expect(persisted.redirectedGeneration?.root).toBe(previousGeneration);
+    if (mode === "selective sibling") {
+      const selected = path.join(root, "setup.js");
+      fs.writeFileSync(selected, "export const setup = true;\n");
+      const original = fs.lstatSync;
+      const blocked = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+        if (args[0] === priorToken) {
+          throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+        }
+        return Reflect.apply(original, fs, args);
+      });
+      try {
+        await using resources = new AsyncDisposableStack();
+        const cache = resources.use(createPluginCache());
+        const artifact = withPluginSourceCaptureStorage(
+          { stateDir: fixture.stateDir, placement: "state" },
+          () =>
+            withPluginCache(cache, () => {
+              preparePluginNativeAdmissions(index, cache);
+              return createPluginGenerationArtifact(root, selected);
+            }),
+        );
+        resources.defer(() => artifact.disposeAsync());
+        expect(fs.readFileSync(artifact.resolve(selected), "utf8")).toContain("export const setup");
+        expect(blocked.mock.calls.some(([file]) => file === priorToken)).toBe(false);
+      } finally {
+        blocked.mockRestore();
+      }
+      return;
+    }
+    let declared: string | undefined;
+    let restoreObservation: (() => void) | undefined;
+    switch (mode) {
+      case "older receipt":
+        delete persisted.redirectedGeneration;
+        break;
+      case "replaced directory": {
+        const saved = fixture.path("prior-generation");
+        fs.renameSync(previousGeneration, saved);
+        fs.cpSync(saved, previousGeneration, { recursive: true });
+        break;
+      }
+      case "replaced token":
+        fs.renameSync(priorToken, fixture.path("prior-token"));
+        fs.copyFileSync(fixture.path("prior-token"), priorToken);
+        break;
+      case "redirected parent": {
+        const stored = path.join(fixture.stateDir, "tmp", "plugin-captures");
+        const other = fixture.path("another-capture-volume");
+        fs.mkdirSync(other);
+        fs.unlinkSync(stored);
+        fs.symlinkSync(other, stored, "junction");
+        break;
+      }
+      case "mismatched binding":
+        persisted.redirectedGeneration!.root = vendor;
+        break;
+      case "unreadable token": {
+        const original = fs.lstatSync;
+        const observe = vi.spyOn(fs, "lstatSync").mockImplementation((...args) => {
+          if (args[0] === priorToken) {
+            throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+          }
+          return Reflect.apply(original, fs, args);
+        });
+        restoreObservation = () => observe.mockRestore();
+        break;
+      }
+      case "declared source":
+        declared = firstArtifact.capturedPath;
+        break;
+    }
+    if (mode !== "verified") {
+      try {
+        await expect(capture(nextFile, declared)).rejects.toThrow(
+          "Reinstall the plugin from a clean source directory",
+        );
+      } finally {
+        restoreObservation?.();
+      }
+      expect(fs.readFileSync(notice, "utf8")).toBe("operator-supplied companion");
+      expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+        "first synthetic native member",
+      );
+      return;
+    }
+    const next = await capture(nextFile);
+    expect(path.dirname(path.dirname(next.capturedRoot))).not.toBe(previousGeneration);
+    const tokenMember = Object.values(next.members).some((m) => m.source === priorToken);
+    const priorMember = Object.values(next.members).some(
+      (m) => m.source === firstArtifact.capturedPath,
+    );
+    const neighbor = Object.entries(next.members).find(
+      ([, m]) => m.source === fs.realpathSync.native(notice),
+    );
+    expect(fs.readFileSync(notice, "utf8")).toBe("operator-supplied companion");
+    expect(neighbor).toBeDefined();
+    expect(fs.readFileSync(path.join(next.capturedRoot, "content", neighbor![0]), "utf8")).toBe(
+      "operator-supplied companion",
+    );
+    expect(tokenMember).toBe(false);
+    expect(priorMember).toBe(false);
+    // The first generation is no longer referenced by this entry after the
+    // second publication. Its token is still present, so do not copy its bytes.
+    const thirdFile = path.join(root, "third.node");
+    fs.writeFileSync(thirdFile, "third synthetic native member");
+    await expect(capture(thirdFile)).rejects.toThrow(
+      "Reinstall the plugin from a clean source directory",
+    );
+    expect(fs.readFileSync(firstArtifact.capturedPath, "utf8")).toBe(
+      "first synthetic native member",
+    );
+    const oldRoot = root;
+    root = fixture.path("clean-package");
+    fs.mkdirSync(path.join(root, "vendor-data"), { recursive: true });
+    for (const file of ["index.js", "package.json", "third.node", "vendor-data/notice.txt"]) {
+      fs.copyFileSync(path.join(oldRoot, file), path.join(root, file));
+    }
+    record.rootDir = root;
+    record.source = path.join(root, "index.js");
+    delete record.sourceAdmissions;
+    const relocated = await capture(path.join(root, "third.node"));
+    expect(
+      Object.values(relocated.members).some(
+        (member) => member.source === path.join(root, "vendor-data", "notice.txt"),
+      ),
+    ).toBe(true);
+  });
+});
+
+it.each([
+  ["source", "state", "full"],
+  ["source", "temporary", "full"],
+  ["native", "temporary", "full"],
+  ["source", "temporary", "direct"],
+  ["source", "temporary", "native dependency"],
+  ["source", "temporary", "sibling"],
+] as const)(
+  "handles unpublished %s capture from a %s %s walk",
+  async (kind, placement, selection) => {
+    await withOpenClawTestState({ label: "unpublished-generation" }, async (fixture) => {
+      await using resources = new AsyncDisposableStack();
+      const root = fixture.path("package");
+      const dependency =
+        selection === "native dependency" ? fixture.path("external-dependency") : undefined;
+      const vendor = path.join(dependency ?? root, "vendor-data");
+      fs.mkdirSync(vendor, { recursive: true });
+      const earlierState = fixture.path("earlier-state");
+      for (const stateDir of [earlierState, fixture.stateDir]) {
+        fs.mkdirSync(path.join(stateDir, "tmp"), { recursive: true });
+        fs.symlinkSync(vendor, path.join(stateDir, "tmp", "plugin-captures"), "junction");
+      }
+      const selected = path.join(root, "index.js");
+      if (dependency) {
+        fs.mkdirSync(path.join(root, "node_modules"), { recursive: true });
+        fs.symlinkSync(dependency, path.join(root, "node_modules", "fixture-dep"), "junction");
+        fs.writeFileSync(
+          path.join(dependency, "package.json"),
+          '{"name":"fixture-dep","version":"1.0.0","main":"index.js"}',
+        );
+        fs.writeFileSync(path.join(dependency, "index.js"), "export default {};\n");
+      }
+      fs.writeFileSync(selected, "export const plugin = true;\n");
+      fs.writeFileSync(
+        path.join(root, "package.json"),
+        JSON.stringify({
+          name: "fixture-plugin",
+          ...(dependency ? { dependencies: { "fixture-dep": "1.0.0" } } : {}),
+        }),
+      );
+      const notice = path.join(vendor, "notice.txt");
+      fs.writeFileSync(notice, "operator companion");
+      const earlier = retainPluginSourceCaptureInstance(earlierState, "state");
+      resources.defer(() => earlier.releaseAsync());
+      const output =
+        kind === "source"
+          ? earlier.createDirectory("partial-")
+          : earlier.createNativeDirectory().directory;
+      const token = path.join(earlier.managedRoot!, "owner.sqlite");
+      const member = path.join(output, "previous.js");
+      fs.writeFileSync(member, "export const old = true;\n");
+      expect(fs.lstatSync(token).isFile()).toBe(true);
+      const cache = resources.use(createPluginCache());
+      const read = () => {
+        const artifact = withPluginSourceCaptureStorage(
+          { stateDir: fixture.stateDir, placement },
+          () =>
+            withPluginCache(cache, () =>
+              selection === "full"
+                ? capturePluginSourceSnapshot(root)
+                : createPluginGenerationArtifact(root, selection === "direct" ? member : selected),
+            ),
+        );
+        resources.defer(() => artifact.disposeAsync());
+        return artifact;
+      };
+      if (dependency) {
+        const addon = path.join(root, "addon.node");
+        const target = fixture.path("native-capture");
+        fs.mkdirSync(target);
+        fs.writeFileSync(addon, "synthetic native source");
+        expect(() =>
+          withPluginSourceCaptureStorage({ stateDir: fixture.stateDir, placement }, () =>
+            withPluginCache(cache, () =>
+              createPluginNativeAdmission(root, target).materialize(
+                addon,
+                root,
+                path.join(target, "addon.node"),
+                fs.statSync(addon, { bigint: true }),
+              ),
+            ),
+          ),
+        ).toThrow("Reinstall the plugin from a clean source directory");
+      } else if (selection === "sibling") {
+        const original = fs.realpathSync.native;
+        const observe = vi
+          .spyOn(fs.realpathSync, "native")
+          .mockImplementation((...args) => Reflect.apply(original, fs.realpathSync, args));
+        try {
+          const artifact = read();
+          expect(fs.readFileSync(artifact.resolve(selected), "utf8")).toContain(
+            "export const plugin",
+          );
+          expect(
+            observe.mock.calls.some(
+              ([file]) => file === path.join(fixture.stateDir, "tmp", "plugin-captures"),
+            ),
+          ).toBe(false);
+        } finally {
+          observe.mockRestore();
+        }
+      } else {
+        expect(read).toThrow("Reinstall the plugin from a clean source directory");
+      }
+      expect(fs.readFileSync(notice, "utf8")).toBe("operator companion");
+      expect(fs.readFileSync(member, "utf8")).toContain("export const old");
+      expect(fs.lstatSync(token).isFile()).toBe(true);
+    });
+  },
+);
+
+it("preserves a similar-looking package directory outside the configured capture parent", async () => {
+  await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
+    await using resources = new AsyncDisposableStack();
+    const root = fixture.path("package");
+    const ordinary = path.join(root, "37c7ca9f-1e39-4a14-ab73-9c354bc4fd4a");
+    fs.mkdirSync(path.join(ordinary, "captures"), { recursive: true });
+    fs.writeFileSync(path.join(root, "package.json"), '{"name":"fixture-plugin"}');
+    fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
+    const member = path.join(ordinary, "owner.sqlite");
+    fs.writeFileSync(member, "operator fixture data");
+    const cache = resources.use(createPluginCache());
+    const artifact = withPluginSourceCaptureStorage(
+      { stateDir: fixture.stateDir, placement: "state" },
+      () => withPluginCache(cache, () => capturePluginSourceSnapshot(root)),
+    );
+    resources.defer(() => artifact.disposeAsync());
+    expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
+  });
+});
