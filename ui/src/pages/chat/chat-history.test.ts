@@ -1239,39 +1239,39 @@ it.each([
   );
 });
 
-it("shows the newest page when every cursor is retired before it is read", async () => {
-  const rows = Array.from({ length: 200 }, (_, index) =>
-    message("assistant", `row ${index}`, { id: `row-${index}`, seq: index + 1 }),
-  );
-  let readCount = 0;
-  const page = { hasMore: true, olderCursor: "older:tail", nextOffset: 80, totalMessages: 200 };
-  const state = createState({ messages: [] });
-  state.currentSessionId = "session";
-  state.chatMessages = rows.slice(20, 40);
-  state.chatHistoryPagination = {
-    hasMore: true,
-    olderCursor: "older:held",
-    nextOffset: 20,
-    totalMessages: 40,
-  };
-  const request = vi.spyOn(state.client!, "request").mockImplementation(async (_method, params) => {
-    const read = params as { cursor?: string };
-    return read.cursor
-      ? { messages: [], windowReset: true, sessionInfo: historySession }
-      : {
-          messages: rows.slice(120),
-          ...page,
-          sessionInfo: historySession,
-          ...(readCount++ === 0 ? { inFlightRun: activeHistory("previous").inFlightRun } : {}),
-        };
-  });
-  await loadChatHistory(state);
-  expect(request.mock.calls.filter(([, params]) => "cursor" in (params as object))).toHaveLength(4);
-  expect(request.mock.calls.some(([, params]) => "messageId" in (params as object))).toBe(false);
-  expect(state.chatMessages).toEqual(rows.slice(120));
-  expect(state.chatHistoryPagination).toEqual(page);
-  expect(state.chatRunId).toBeNull();
-});
+it.each([false, true])(
+  "uses the latest page after cursor retirement (replacement=%s)",
+  async (replacement) => {
+    const rows = Array.from({ length: 200 }, (_, index) =>
+      message("assistant", `row ${index}`, { id: `row-${index}`, seq: index + 1 }),
+    );
+    const page = { hasMore: true, olderCursor: "older:tail", nextOffset: 80, totalMessages: 200 };
+    const latest = { ...page, messages: rows.slice(120), sessionInfo: historySession };
+    const state = createState({ messages: [] });
+    state.currentSessionId = "session";
+    state.chatMessages = rows.slice(20, 40);
+    state.chatHistoryPagination = { ...page, nextOffset: 20, totalMessages: 40 };
+    const request = vi
+      .spyOn(state.client!, "request")
+      .mockResolvedValueOnce({
+        ...latest,
+        messages: rows.slice(119, 199),
+        inFlightRun: activeHistory("previous").inFlightRun,
+      })
+      .mockImplementation(async (_, params) =>
+        "cursor" in (params as object)
+          ? { messages: [], windowReset: true, sessionInfo: historySession }
+          : { ...latest, windowReset: replacement },
+      );
+    await loadChatHistory(state);
+    expect(request.mock.calls.filter(([, params]) => "cursor" in (params as object))).toHaveLength(
+      replacement ? 1 : 4,
+    );
+    expect(state.chatMessages).toEqual(latest.messages);
+    expect(state.chatHistoryPagination).toEqual(page);
+    expect(state.chatRunId).toBeNull();
+  },
+);
 
 it("keeps the held window through consecutive native cursor resets with anchored pages", async () => {
   const row = (seq: number) => message("assistant", `row ${seq}`, { id: `row-${seq}`, seq });
@@ -1296,7 +1296,7 @@ it("keeps the held window through consecutive native cursor resets with anchored
     if (page.cursor === "older:tail1" || page.cursor === "older:tail2") {
       const partial = page.cursor === "older:tail1";
       return {
-        messages: partial ? rows.slice(176, 320) : rows.slice(0, 420),
+        messages: partial ? rows.slice(176, 320) : rows.slice(40, 420),
         hasMore: partial,
         olderCursor: partial ? "older:a1" : undefined,
         totalMessages: partial ? 400 : 500,

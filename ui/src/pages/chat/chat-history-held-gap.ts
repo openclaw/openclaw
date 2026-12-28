@@ -506,13 +506,22 @@ function reconcileHistoryTail(options: {
     if (!pagination.hasMore || start < 0) {
       return reconciled;
     }
-    // Count from this revision. A complete read includes hidden rows in the
-    // total, while an anchored older page may omit its offset entirely.
-    const depth = options.nextPagination.hasMore
-      ? options.nextPagination.nextOffset
-      : options.nextPagination.totalMessages;
+    // Read the wire row, not a reused message from the previous revision.
+    // Hidden rows before the cut count toward the native Gateway sequence.
+    const total = pagination.totalMessages;
+    const first = readSessionMessageIdentity(options.nextMessages[start]);
+    const nativeStart =
+      first && !first.isImported && !options.nextMessages.some(isImportedHistoryMessage)
+        ? first.sequence
+        : null;
     const retained = messages.slice(start);
-    const nextOffset = depth === undefined ? retained.length : depth - start;
+    const depth = options.nextPagination.hasMore ? options.nextPagination.nextOffset : total;
+    const nextOffset =
+      total !== undefined && nativeStart !== null && nativeStart <= total
+        ? total - nativeStart + 1
+        : depth === undefined
+          ? retained.length
+          : depth - start;
     return { messages: retained, pagination: { ...pagination, nextOffset } };
   }
   if (!options.nextPagination.hasMore) {
@@ -695,8 +704,12 @@ export async function fillHeldHistoryGap(
       // newest page bound to the current transcript instead of keeping them.
       restarts -= 1;
       const fresh = await restart().catch(() => undefined);
-      if (!fresh || fresh.windowReset || historySessionId(fresh) !== sessionId) {
-        return { response: base, runPage: base, refilled: false };
+      if (!fresh) {
+        break;
+      }
+      base = fresh;
+      if (fresh.windowReset || historySessionId(fresh) !== sessionId) {
+        break;
       }
       const freshGap = heldHistoryGap({
         cursorReset,
@@ -706,7 +719,6 @@ export async function fillHeldHistoryGap(
         previousPagination: state.chatHistoryPagination,
         previousSessionId: state.currentSessionId ?? null,
       });
-      base = fresh;
       if (!freshGap) {
         break;
       }

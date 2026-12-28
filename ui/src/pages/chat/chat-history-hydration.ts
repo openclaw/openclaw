@@ -584,7 +584,7 @@ export async function hydrateChatHistory(
       throw new Error("chat history page request returned a cursor reset");
     }
     let runResponse = response;
-    const physical = historySessionId(response);
+    const initialSessionId = historySessionId(response);
     const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
@@ -594,8 +594,8 @@ export async function hydrateChatHistory(
     }: Partial<typeof import("./chat-history-held-gap.ts")> = (
       isHistoryCursor(response)
         ? heldSession &&
-          physical &&
-          heldSession !== physical &&
+          initialSessionId &&
+          heldSession !== initialSessionId &&
           state.toolStreamOrder.some((id) => state.toolStreamById.get(id)?.retainedAfterSend)
         : heldSession ||
           state.chatStream ||
@@ -635,11 +635,12 @@ export async function hydrateChatHistory(
       }
     }
     const run = runResponse.inFlightRun;
+    const nextSessionId = historySessionId(runResponse);
     if (
       run ||
       (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
-      (physical !== state.currentSessionId &&
-        (physical !== null || !isHistoryCursor(runResponse))) ||
+      (nextSessionId !== state.currentSessionId &&
+        (nextSessionId !== null || !isHistoryCursor(runResponse))) ||
       (!state.chatDisplayedLeafEntryId &&
         (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
       runResponse.pendingInputs?.total ||
@@ -659,7 +660,6 @@ export async function hydrateChatHistory(
     if (!isCurrent()) {
       return undefined;
     }
-    const nextSessionId = physical;
     if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
       beforeReset ??= beforeCursorRead ?? atRead;
     }
