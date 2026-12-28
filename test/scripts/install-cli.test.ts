@@ -1742,6 +1742,12 @@ esac
       "npm installs do not support OpenClaw GitHub source targets",
       "",
     ],
+    [
+      "missing downloader",
+      'PATH="$HOME/no-tools"; detect_downloader',
+      "Missing downloader (curl or wget required). Install curl or wget with your system package manager, then rerun the installer.",
+      "",
+    ],
   ])("rejects %s before installation", (name, body, message, absent) => {
     const result = runInstallCliShell(body);
     expect(result.status).toBe(1);
