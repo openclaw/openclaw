@@ -5,11 +5,16 @@ import {
   fixtureReceiptClientSource,
   openFixtureReceiptChannel,
 } from "../../../test/helpers/fixture-receipts.js";
-import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import {
+  awaitGateBeforeSettlement,
+  createDeferred,
+  withinTest,
+} from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { NODE_WORKER_ENVIRONMENT_STOP_COMMAND as STOP_ENVIRONMENT } from "../../infra/node-commands.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
 import { runWithProcessCleanupBudget } from "../../process/supervisor/cleanup-budget.js";
+import { getProcessSupervisor } from "../../process/supervisor/index.js";
 import { parseNodeWorkerEnvironmentStopInput } from "../../worker/node-supervisor-protocol.js";
 import {
   NODE_WORKSPACE_DRAIN_COMMAND as DRAIN_WORKSPACE,
@@ -415,32 +420,50 @@ describe("attached app process lifetime", () => {
       }
     });
     const manager = createManager();
+    const script = `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`;
+    using spawned = vi.spyOn(getProcessSupervisor(), "spawn");
     const foreground = workspace.exec({
       ...identity,
       nativeProcessOwner: true,
-      argv: [
-        path.basename(process.execPath),
-        "--input-type=module",
-        "-e",
-        `${fixtureReceiptClientSource(receipts.endpoint)}\nsendReceipt(${JSON.stringify(root)}, "ready"); await awaitRelease(${JSON.stringify(root)}, "finish");`,
-      ],
+      argv: [path.basename(process.execPath), "--input-type=module", "-e", script],
     });
     let stopping: Promise<void> | undefined;
     try {
-      await withinTest(receipts.waitFor(root, "ready"), signal);
+      await withinTest(
+        awaitGateBeforeSettlement(
+          receipts.waitFor(root, "ready"),
+          foreground,
+          "Foreground process exited before sending its receipt",
+        ),
+        signal,
+      );
+      // The child's socket can beat the supervisor's startup acknowledgement. Stopping
+      // during construction exercises startup cancellation instead of retained shutdown.
+      const index = spawned.mock.calls.findIndex(
+        ([input]) => input.mode === "child" && input.argv.includes(script),
+      );
+      const launch = spawned.mock.results[index];
+      if (launch?.type !== "return") {
+        throw new Error("Missing supervised launch for the foreground fixture");
+      }
+      await withinTest(launch.value, signal);
       const first = Promise.race([
         foreground.then(() => "foreground"),
         drainReached.promise.then(() => "drain"),
       ]);
       stopping = manager.stopAll();
-      expect(await withinTest(first, signal)).toBe("foreground");
-      await withinTest(stopping, signal);
+      await Promise.all([
+        expect(withinTest(first, signal)).resolves.toBe("foreground"),
+        withinTest(stopping, signal),
+      ]);
       expect(await foreground).toMatchObject({ killed: true });
     } finally {
-      await workspace.processes.close();
-      await foreground.catch(() => undefined);
-      await stopping?.catch(() => undefined);
-      await receipts.close();
+      try {
+        await workspace.processes.close();
+      } finally {
+        await receipts.close();
+        await Promise.allSettled([foreground, stopping]);
+      }
     }
   });
 
