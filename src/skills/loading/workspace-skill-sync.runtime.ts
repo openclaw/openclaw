@@ -322,7 +322,9 @@ export async function syncWorkspaceSkills(params: {
       plans.push({ destinationPath, entry, identity, pin });
     }
 
-    if (entries.some((entry) => entry.metadata?.sandboxRuntime === "node")) {
+    // A committed delivery must stay bound even if its package disappears.
+    // A new declaration alone cannot change ordinary copied-skill selection.
+    if (manifest?.runtime) {
       params.sandboxRuntime?.onSelection();
     }
     const runtimeSources = params.sandboxRuntime
@@ -347,7 +349,7 @@ export async function syncWorkspaceSkills(params: {
       string,
       NonNullable<Extract<BundledSandboxSkillSource, { kind: "ready" }>>["files"]
     >();
-    if (runtimeSources.size || manifest?.runtime) {
+    if (runtimeSources.size && !manifest?.runtime) {
       params.sandboxRuntime?.onSelection();
     }
     if (params.sandboxRuntime && runtimeSources.size > 0) {

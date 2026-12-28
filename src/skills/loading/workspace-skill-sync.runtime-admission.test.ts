@@ -7,8 +7,13 @@ import * as packageRoots from "../../infra/openclaw-root.js";
 import { SANDBOX_NODE_ASSETS } from "../../shared/sandbox-node-runtime.js";
 import { bumpSkillsSnapshotVersion } from "../runtime/refresh-state.js";
 import * as refresh from "../runtime/refresh.js";
-import { collectBundledSandboxSkills, SANDBOX_SKILL_MANIFEST } from "./bundled-sandbox-runtime.js";
+import {
+  collectBundledSandboxSkills,
+  prepareBundledSandboxSkillSources,
+  SANDBOX_SKILL_MANIFEST,
+} from "./bundled-sandbox-runtime.js";
 import { useLoadingFixture } from "./loading.test-support.js";
+import { prepareWorkspaceSkills } from "./workspace-skill-loader.js";
 import {
   retireWorkspaceSkillGenerations,
   syncWorkspaceSkills,
@@ -44,6 +49,7 @@ async function createFixture() {
     .spyOn(runtimeAdmission, "admitSandboxSkillRuntime")
     .mockResolvedValue({ kind: "pending", reason: "Guest is stopped." });
   const pending = vi.fn();
+  const bound = vi.fn();
   const selection: { contextKey: string; backend?: SandboxBackendHandle } = {
     contextKey: "a".repeat(64),
   };
@@ -62,7 +68,7 @@ async function createFixture() {
         contextKey: selection.contextKey,
         backend: selection.backend,
         onPending: pending,
-        onSelection: vi.fn(),
+        onSelection: bound,
       },
     });
   return {
@@ -74,6 +80,7 @@ async function createFixture() {
     publish,
     admission,
     pending,
+    bound,
     selection,
     sync,
   };
@@ -344,3 +351,102 @@ it.each(["remove", "manifest"] as const)(
     expect(await f.sync()).toEqual([original]);
   },
 );
+
+it("does not bind a fresh copied declaration to packaged selection", async () => {
+  const f = await createFixture();
+  const override = path.join(f.workspace, "skills", "demo");
+  await fs.mkdir(path.dirname(override), { recursive: true });
+  await fs.cp(f.skill, override, { recursive: true });
+  await refresh.refreshSkillsDiscovery({ workspaceDir: f.workspace });
+  const [usage] = await f.sync();
+  expect(usage!.sourceRevision).toBeUndefined();
+  expect(usage!.skillFile).toBe(path.join(override, "SKILL.md"));
+  expect(f.bound).not.toHaveBeenCalled();
+  expect(f.admission).not.toHaveBeenCalled();
+});
+
+it.each(["document", "directory"] as const)(
+  "retains an authorized vanished %s while syncing siblings and removing deselected bytes",
+  async (missing) => {
+    const f = await createFixture();
+    for (const name of ["sibling", "removed"]) {
+      const directory = path.join(f.packageRoot, "skills", name);
+      await fs.mkdir(directory);
+      await fs.writeFile(
+        path.join(directory, "SKILL.md"),
+        `---\nname: ${name}\ndescription: ${name} helper\nmetadata: {"openclaw":{"sandboxRuntime":"node"}}\n---\nRun node helper.mjs.\n`,
+      );
+      await fs.writeFile(path.join(directory, "helper.mjs"), 'console.log("sibling");');
+    }
+    await f.publish();
+    f.admission.mockResolvedValue({
+      kind: "installed",
+      image: "image",
+      container: "container",
+      family: "node",
+      executable: "/usr/bin/node",
+    });
+    const original = await f.sync();
+    const demo = original.find((usage) => usage.skillName === "demo")!;
+    const removed = original.find((usage) => usage.skillName === "removed")!;
+    vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockImplementationOnce(async () => {
+      await fs.rm(missing === "directory" ? f.skill : path.join(f.skill, "SKILL.md"), {
+        recursive: missing === "directory",
+      });
+      return f.packageRoot;
+    });
+    const result = await f.sync(["demo", "sibling"]);
+    expect(result.map((usage) => usage.skillName).toSorted()).toEqual(["demo", "sibling"]);
+    expect(result.find((usage) => usage.skillName === "demo")).toEqual(demo);
+    expect(await fs.readFile(demo.readPath, "utf8")).toContain("Packaged helper");
+    await expect(fs.access(removed.readPath)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(f.pending).not.toHaveBeenCalled();
+  },
+);
+
+it("keeps a committed delivery bound when its package lookup fails", async () => {
+  const f = await createFixture();
+  f.admission.mockResolvedValue({
+    kind: "installed",
+    image: "image",
+    container: "container",
+    family: "node",
+    executable: "/usr/bin/node",
+  });
+  await f.sync();
+  f.bound.mockClear();
+  const failure = new Error("Package disappeared");
+  vi.mocked(packageRoots.resolveOpenClawPackageRoot).mockRejectedValueOnce(failure);
+  await expect(f.sync()).rejects.toBe(failure);
+  expect(f.bound).toHaveBeenCalledExactlyOnceWith();
+});
+
+// Discovery is intentionally completed before the source disappears. The owner
+// must distinguish an absent entry from a present, unresolved symlink.
+it.each(["document", "directory"] as const)(
+  "does not attribute an unresolved present %s to the packaged manifest",
+  async (kind) => {
+    const f = await createFixture();
+    const entries = await prepareWorkspaceSkills(f.workspace, {
+      bundledSkillsDir: path.join(f.packageRoot, "skills"),
+      managedSkillsDir: path.join(f.workspace, ".managed"),
+      config: { plugins: { enabled: false } },
+    });
+    const target = kind === "directory" ? f.skill : path.join(f.skill, "SKILL.md");
+    await fs.rm(target, { recursive: kind === "directory" });
+    await fs.symlink(path.join(f.packageRoot, "absent"), target);
+    expect(await prepareBundledSandboxSkillSources(entries)).toEqual(new Map());
+  },
+);
+
+it("does not attribute a vanished directory without its exact prepared manifest entry", async () => {
+  const f = await createFixture();
+  const entries = await prepareWorkspaceSkills(f.workspace, {
+    bundledSkillsDir: path.join(f.packageRoot, "skills"),
+    managedSkillsDir: path.join(f.workspace, ".managed"),
+    config: { plugins: { enabled: false } },
+  });
+  await fs.rm(f.skill, { recursive: true });
+  await fs.rm(path.join(f.packageRoot, SANDBOX_NODE_ASSETS, SANDBOX_SKILL_MANIFEST));
+  expect(await prepareBundledSandboxSkillSources(entries)).toEqual(new Map());
+});

@@ -3,6 +3,7 @@ import path from "node:path";
 import { root } from "@openclaw/fs-safe/root";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { resolveStandaloneSidecarRoot } from "../../../cli-invocation.mjs";
+import { hasErrnoCode } from "../../infra/errno.js";
 import { resolveOpenClawPackageRoot } from "../../infra/openclaw-root.js";
 import { shouldRejectHardlinkedPluginFiles } from "../../plugins/hardlink-policy.js";
 import { NODE_RUNTIME_VERSION } from "../../shared/node-runtime-release.js";
@@ -107,6 +108,15 @@ export function parseBundledSandboxSkillsManifest(value: unknown): BundledSandbo
   return value as BundledSandboxSkillsManifest;
 }
 
+async function isAbsentEntry(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return false;
+  } catch (error) {
+    return hasErrnoCode(error, "ENOENT");
+  }
+}
+
 export async function prepareBundledSandboxSkillSources(entries: readonly SkillEntry[]) {
   const declared = entries.filter(
     (entry) =>
@@ -126,17 +136,44 @@ export async function prepareBundledSandboxSkillSources(entries: readonly SkillE
   const packageRoot = await fs.realpath(located);
   const candidates = await Promise.all(
     declared.map(async (entry) => {
-      const source = await fs.realpath(entry.syncSourceDir ?? entry.skill.baseDir);
+      const directory = entry.syncSourceDir ?? entry.skill.baseDir;
+      let source: string;
+      let missingDirectory = false;
+      try {
+        source = await fs.realpath(directory);
+      } catch {
+        if (!(await isAbsentEntry(directory))) {
+          return undefined;
+        }
+        // Missing package children need a surviving physical parent and an exact
+        // manifest entry below; a vanished path alone cannot retain authority.
+        try {
+          source = path.join(await fs.realpath(path.dirname(directory)), path.basename(directory));
+          missingDirectory = true;
+        } catch {
+          return undefined;
+        }
+      }
       const relativePath = path.relative(packageRoot, source).split(path.sep).join("/");
-      const document = await fs.realpath(entry.skill.filePath);
-      return { entry, source, relativePath, document };
+      if (!/^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(relativePath)) {
+        return undefined;
+      }
+      try {
+        if ((await fs.realpath(entry.skill.filePath)) !== path.join(source, "SKILL.md")) {
+          return undefined;
+        }
+      } catch {
+        if (
+          !(await isAbsentEntry(entry.skill.filePath)) ||
+          path.resolve(entry.skill.filePath) !== path.resolve(directory, "SKILL.md")
+        ) {
+          return undefined;
+        }
+      }
+      return { entry, source, relativePath, missingDirectory };
     }),
   );
-  const owned = candidates.filter(
-    ({ source, relativePath, document }) =>
-      /^(skills|custodian-skills)\/[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(relativePath) &&
-      document === path.join(source, "SKILL.md"),
-  );
+  const owned = candidates.filter((candidate) => candidate !== undefined);
   if (!owned.length) {
     return prepared;
   }
@@ -157,14 +194,22 @@ export async function prepareBundledSandboxSkillSources(entries: readonly SkillE
     });
     manifest = parseBundledSandboxSkillsManifest(JSON.parse(buffer.toString("utf8")));
   } catch {
-    for (const { entry, relativePath } of owned) {
-      prepared.set(entry, pending(relativePath));
+    for (const { entry, relativePath, missingDirectory } of owned) {
+      if (!missingDirectory) {
+        prepared.set(entry, pending(relativePath));
+      }
     }
     return prepared;
   }
-  for (const { entry, source, relativePath } of owned) {
+  for (const { entry, source, relativePath, missingDirectory } of owned) {
+    const recorded = manifest.skills[relativePath];
+    if (missingDirectory) {
+      if (recorded?.name === entry.skill.name) {
+        prepared.set(entry, pending(relativePath));
+      }
+      continue;
+    }
     try {
-      const recorded = manifest.skills[relativePath];
       const files = await readSkillBundleTree(source, shouldSyncSkillPath, packagedTreeOptions);
       const revision = prepareSkillBundle(files).revision;
       if (!recorded || recorded.name !== entry.skill.name || revision !== recorded.revision) {
