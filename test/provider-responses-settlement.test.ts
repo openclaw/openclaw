@@ -27,6 +27,7 @@ import { streamMistral } from "../packages/ai/src/providers/mistral.js";
 import { finalizeOpenAICompletionsToolCalls } from "../packages/ai/src/providers/openai-completions-tool-calls.js";
 import { createAnthropicMessagesTransportStreamFn } from "../packages/ai/src/transports/anthropic-transport-stream.js";
 import { processCompletionsStream } from "../packages/ai/src/transports/openai-completions-stream.js";
+import { createOpenAICompletionsTransportStreamFn } from "../packages/ai/src/transports/openai-completions-transport.js";
 import {
   createAssistantOutput,
   makeCompletionsChunk,
@@ -2304,6 +2305,168 @@ it.each(
       bound: accepted || interrupted ? 60 : undefined,
       generation: length && text ? 20 : undefined,
     });
+  },
+);
+
+it.each(
+  [
+    { api: "mistral", outcome: "ambiguous", error: "continuation is ambiguous" },
+    { api: "mistral", outcome: "conflict", error: "identities conflict" },
+    { api: "mistral", outcome: "rename", error: "changed function name" },
+    { api: "mistral", outcome: "disconnect", error: "socket lost" },
+    { api: "completions", outcome: "text cap", error: "post-tool-call delta buffer limit" },
+    { api: "completions", outcome: "recovery cap", error: "DSML recovery buffer limit" },
+    { api: "completions", outcome: "nested recovery", error: "Nested DeepSeek DSML" },
+    { api: "completions", outcome: "argument cap", error: "tool-call argument buffer limit" },
+    { api: "completions", outcome: "disconnect", error: "socket lost" },
+  ].flatMap(({ api, outcome, error }) =>
+    [false, true].map((text) => ({ api, outcome, error, text })),
+  ),
+)(
+  "local rejection: $api / $outcome / surviving text=$text",
+  async ({ api, outcome, error, text }) => {
+    const start = 1_800_000_000_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+    const host = getAiTransportHost();
+    const mistral = makeProviderModelFixture<"mistral-conversations">({
+      api: "mistral-conversations",
+      provider: "mistral",
+      id: "mistral-large-latest",
+      baseUrl: "https://example.test",
+    });
+    const model =
+      api === "mistral"
+        ? mistral
+        : {
+            ...openRouterModel,
+            baseUrl: "https://example.test/v1",
+            compat: { ...openRouterModel.compat, emitsDsmlToolCalls: true },
+          };
+    const response = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = response.writable.getWriter();
+    configureAiTransportHost({
+      ...host,
+      buildModelFetch: () => async () =>
+        new Response(response.readable, { headers: { "content-type": "text/event-stream" } }),
+    });
+    const send = (delta: unknown) =>
+      writer.write(
+        new TextEncoder().encode(
+          "data: " +
+            JSON.stringify(makeCompletionsChunk(delta, null, { model: model.id })) +
+            "\n\n",
+        ),
+      );
+    const call = (name: string, args: string, id?: string) => ({
+      type: "function",
+      ...(id ? { id } : {}),
+      function: { name, arguments: args },
+    });
+    const prefix = '{"query":';
+    const pair = outcome === "ambiguous" || outcome === "conflict";
+    const initial =
+      api === "mistral"
+        ? {
+            tool_calls: [
+              call("lookup", prefix, "example01"),
+              ...(pair
+                ? [call(outcome === "conflict" ? "other" : "lookup", prefix, "example02")]
+                : []),
+            ],
+          }
+        : makeCompletionsToolDelta("example01", "lookup", prefix);
+    try {
+      const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+        api === "mistral"
+          ? () => streamMistral(mistral, { messages: [] }, { apiKey: "synthetic" })
+          : createOpenAICompletionsTransportStreamFn(),
+        {
+          runId: "local-rejection",
+          provider: model.provider,
+          model: model.id,
+          api: model.api,
+          trace: createDiagnosticTraceContext(),
+          nextCallId: () => "rejected",
+        },
+      );
+      const stream = await invoke(
+        model,
+        { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+        { apiKey: "synthetic" },
+      );
+      const previews: string[] = [];
+      const visible: string[] = [];
+      const accepted = [];
+      for await (const event of stream) {
+        if (event.type === "start" && text) {
+          clock.mockReturnValue(start + 40);
+          await send({ content: "ready" });
+        }
+        if (event.type === "text_delta") {
+          visible.push(event.delta);
+        }
+        if ((event.type === "start" && !text) || event.type === "text_delta") {
+          clock.mockReturnValue(start + 60);
+          await send(initial);
+        }
+        if (event.type === "toolcall_end") {
+          accepted.push(event.toolCall);
+        }
+        if (event.type !== "toolcall_delta") {
+          continue;
+        }
+        previews.push(event.delta);
+        if (previews.length !== (pair ? 2 : 1)) {
+          continue;
+        }
+        clock.mockReturnValue(start + 90);
+        if (outcome === "disconnect") {
+          await writer.abort(new Error("socket lost"));
+          continue;
+        }
+        if (api === "mistral") {
+          await send({
+            tool_calls: [
+              call(
+                outcome === "ambiguous" ? "lookup" : "other",
+                '"end"}',
+                outcome === "ambiguous" ? undefined : "example01",
+              ),
+            ],
+          });
+        } else {
+          const overflow = "x".repeat(300_000);
+          const opening = "<|DSML|tool_calls>";
+          await send(
+            outcome === "argument cap"
+              ? makeCompletionsToolDelta("example01", "lookup", overflow)
+              : {
+                  content:
+                    outcome === "recovery cap"
+                      ? opening + overflow
+                      : outcome === "nested recovery"
+                        ? opening + opening
+                        : overflow,
+                },
+          );
+        }
+        await writer.close().catch(() => undefined);
+      }
+      const reply = await stream.result();
+      expect(reply.stopReason, reply.errorMessage).toBe("error");
+      expect(reply.errorMessage).toContain(error);
+      expect(previews).toEqual(pair ? [prefix, prefix] : [prefix]);
+      expect(accepted).toEqual([]);
+      expect(visible).toEqual(text ? ["ready"] : []);
+      expect(reply.content).toMatchObject(text ? [{ type: "text", text: "ready" }] : []);
+      expect(await exportedTiming()).toEqual({
+        first: text ? 40 : undefined,
+        bound: !text && outcome === "disconnect" ? 60 : undefined,
+        generation: undefined,
+      });
+    } finally {
+      configureAiTransportHost(host);
+    }
   },
 );
 

@@ -229,21 +229,6 @@ export async function processCompletionsStream(
     nativeToolAcceptance.confirmed = false;
     recoveredToolAcceptance.confirmed = false;
   };
-  const validateToolDeltas = (
-    delta?: ChatCompletionChunk.Choice.Delta,
-    reason: ChatCompletionChunk.Choice["finish_reason"] = null,
-  ) => {
-    try {
-      if (delta) {
-        return normalizeToolCallDeltas(delta, reason);
-      }
-      normalizeToolCallDeltas.settle();
-      return [];
-    } catch (error) {
-      rejectToolPreviews();
-      throw error;
-    }
-  };
   let chunkPushedEvent = false;
   let bufferedOutput = false;
   const replayBufferedOutput = (emit: () => void) => {
@@ -510,16 +495,15 @@ export async function processCompletionsStream(
   let providerProcessingMs: number | undefined;
   let generationTokensPerSecond: number | undefined;
   let bufferedChunks = options?.bufferedChunkCount ?? 0;
-  try {
-    for await (const rawChunk of events) {
+  const reduceChunk = (rawChunk: ChatCompletionChunk | ChatCompletion) => {
+    try {
       const replayed = bufferedChunks > 0;
       if (replayed) {
         bufferedChunks--;
       }
-      throwIfModelStreamAborted(options?.signal);
       chunkPushedEvent = false;
       if (!rawChunk || typeof rawChunk !== "object") {
-        continue;
+        return;
       }
       const chunk = rawChunk as OpenAICompatibleChatCompletionChunk;
       serviceTier = chunk.service_tier ?? serviceTier;
@@ -610,9 +594,9 @@ export async function processCompletionsStream(
       }
       if (!choice || !rawChoiceDelta) {
         emitReasoningUsageActivity(hasReasoningUsageActivity);
-        continue;
+        return;
       }
-      for (const normalizedDelta of validateToolDeltas(rawChoiceDelta, choice.finish_reason)) {
+      for (const normalizedDelta of normalizeToolCallDeltas(rawChoiceDelta, choice.finish_reason)) {
         bufferedOutput = replayed || !choice.delta || normalizedDelta.buffered === true;
         const choiceDelta = normalizedDelta.delta;
         const deltaFields = choiceDelta as Record<string, unknown>;
@@ -743,6 +727,15 @@ export async function processCompletionsStream(
         encryptedReasoning.consumeDetails(deltaFields.reasoning_details);
       }
       emitReasoningUsageActivity(hasReasoningUsageActivity);
+    } catch (error) {
+      rejectToolPreviews();
+      throw error;
+    }
+  };
+  try {
+    for await (const rawChunk of events) {
+      throwIfModelStreamAborted(options?.signal);
+      reduceChunk(rawChunk);
     }
   } catch (error) {
     if (readStreamErrorPayload(error) !== undefined) {
@@ -757,7 +750,8 @@ export async function processCompletionsStream(
   }
   // Managed streams can end on a clean [DONE] without a finish_reason; settle
   // there too so a call that only ever carried `null` keeps its typed error.
-  validateToolDeltas();
+  rejectToolPreviews();
+  normalizeToolCallDeltas.settle();
   replayBufferedOutput(() => {
     flushGemmaToolCallRecoverer();
     flushReasoningTagTextPartitioner();
@@ -796,8 +790,6 @@ export async function processCompletionsStream(
       );
     },
   });
-  nativeToolAcceptance.confirmed ??= false;
-  recoveredToolAcceptance.confirmed ??= false;
   if (reasoningOpaque && output.stopReason !== "error" && output.stopReason !== "aborted") {
     const holder = output.content.find((block) => block.type === "thinking");
     const thinkingSignature = JSON.stringify({

@@ -3,6 +3,7 @@ import { HTTPClient, type Fetcher } from "@mistralai/mistralai/lib/http";
 import type {
   ChatCompletionStreamRequest,
   ChatCompletionStreamRequestMessage,
+  CompletionChunk,
   ContentChunk,
   FunctionTool,
   ReasoningEffort,
@@ -365,9 +366,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
         });
       };
 
-      for await (const event of mistralStream) {
-        notifyLlmRequestActivity(signal);
-        const chunk = event.data;
+      const reduceChunk = (chunk: CompletionChunk) => {
         output.responseId ||= chunk.id;
         if (typeof chunk.model === "string" && chunk.model.length > 0 && chunk.model !== model.id) {
           output.responseModel ||= chunk.model;
@@ -419,7 +418,7 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
 
         const choice = chunk.choices[0];
         if (!choice) {
-          continue;
+          return;
         }
 
         if (choice.finishReason) {
@@ -532,6 +531,16 @@ export const streamMistral: StreamFunction<"mistral-conversations", MistralOptio
           };
           recordAssistantEventSnapshot(preview, undefined, true, toolAcceptance);
           stream.push(preview);
+        }
+      };
+
+      for await (const event of mistralStream) {
+        notifyLlmRequestActivity(signal);
+        try {
+          reduceChunk(event.data);
+        } catch (error) {
+          toolAcceptance.confirmed = false;
+          throw error;
         }
       }
 
