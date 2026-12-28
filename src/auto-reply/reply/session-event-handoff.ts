@@ -671,18 +671,25 @@ export function enqueueSessionEventForHost(
     prepareCurrent,
     assertCurrent,
     assertEffectCurrent,
-    sourceReplyDelivered: () => sourceDeliveryOutcome?.satisfiesSourceDelivery === true,
+    sourceReplyDelivered: () =>
+      sourceDeliveryOutcome?.satisfiesSourceDelivery === true ||
+      (options.execDelivery?.reportRoute !== undefined &&
+        sourceReplyDelivery === "delivered" &&
+        !hasUnansweredSteeredUserInput(operation)),
     onDelivered: () => setExecRequestOwnersUnansweredUserReply(input.execRequestOwners, false),
   });
-  const deliver: typeof delivery.deliver = async (payload, kind) => {
+  const deliver = async (...[payload, kind]: Parameters<typeof delivery.deliver>) => {
     if (
       getReplyPayloadMetadata(payload)?.continuationStatus &&
       waitProgress?.carry() &&
       !hasUnansweredSteeredUserInput(operation)
     ) {
-      return;
+      return undefined;
     }
     await delivery.deliver(payload, kind);
+    return options.execDelivery?.reportRoute !== undefined && kind !== "final"
+      ? { visibleReplySent: false }
+      : undefined;
   };
   signal.addEventListener("abort", onAbort, { once: true });
   const execute = async () => {
@@ -906,6 +913,7 @@ export function enqueueSessionEventForHost(
           },
         ),
         ...resolveSessionEventReplyOptions(options),
+        disableBlockStreaming: exec.marked ? true : undefined,
         operatorAuthority: options.scheduledAutomation?.operatorAuthority ?? operatorAuthority,
         admittedSessionSettings: settings,
         senderPermissionMode: readSessionEventTargetPermissionCeiling(target),

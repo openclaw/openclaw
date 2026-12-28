@@ -581,6 +581,7 @@ export function buildCliRunResult(params: {
     toolAudioAsVoice: output.toolAudioAsVoice,
     toolTrustedLocalMedia: output.toolTrustedLocalMedia,
     sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
+    selectedToolMediaOnly: runParams.selectedToolMediaOnly,
   });
   const replyExpectation = resolveReplyExpectation(runParams);
   const payloadsForVisibleCompletion = filterAgentRunTerminalPayloadsForPresentation({

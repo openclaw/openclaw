@@ -610,7 +610,9 @@ it.each([
   { channel: "webchat", finalMedia: true, toolMedia: false },
   { channel: "webchat", finalMedia: false, toolMedia: true },
   { channel: "telegram", finalMedia: false, toolMedia: false },
-])("keeps CLI note media with its delivery owner (%j)", ({ channel, finalMedia, toolMedia }) => {
+  { channel: "telegram", finalMedia: false, toolMedia: true, selectedOnly: true },
+])("keeps CLI media with its delivery owner (%j)", (scenario) => {
+  const { channel, finalMedia, toolMedia, selectedOnly } = scenario;
   const image = "https://example.test/preview.png";
   const toolImage = "https://example.test/result.png";
   const note = "Checking the preview.\nMEDIA:" + image;
@@ -638,6 +640,7 @@ it.each([
   parser.finish();
   const context = replyContext();
   context.params.messageChannel = channel;
+  context.params.selectedToolMediaOnly = selectedOnly;
   const output = parser.getOutput()!;
   const result = testRunResult({
     context,
@@ -651,7 +654,7 @@ it.each([
   );
   expect(delivered.flatMap((payload) => payload.mediaUrls ?? [])).toEqual([
     ...(channel === "telegram" || finalMedia ? [image] : []),
-    ...(toolMedia ? [toolImage] : []),
+    ...(toolMedia && !selectedOnly ? [toolImage] : []),
   ]);
   expect(delivered.map((payload) => payload.text).join("\n")).toContain("The preview is ready.");
   if (channel === "telegram") {

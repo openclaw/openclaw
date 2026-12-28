@@ -128,8 +128,12 @@ export function createSessionEventReplyDelivery(params: {
           !terminalAnswer ||
           isHostNoticePayload(payload) ||
           !target ||
-          params.sourceReplyDelivered()
+          (saved.visibility === "parent" && metadata?.precedingInputAnswer)
         ) {
+          return;
+        }
+        if (params.sourceReplyDelivered()) {
+          params.onDelivered?.();
           return;
         }
         route = resolveExecExitDelivery(

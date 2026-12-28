@@ -31,6 +31,7 @@ type ToolMediaBatch = {
 type ToolMediaMergeParams = ToolMediaBatch & {
   payloads?: EmbeddedRunPayload[];
   sourceReplyDeliveryMode?: SourceReplyDeliveryMode;
+  selectedToolMediaOnly?: boolean;
 };
 
 function selectToolMedia(params: ToolMediaMergeParams) {
@@ -38,6 +39,7 @@ function selectToolMedia(params: ToolMediaMergeParams) {
   const payloads = params.payloads?.length ? [...params.payloads] : [];
   const payloadIndex = payloads.findIndex((payload) => !payload.isReasoning && !payload.isError);
   const visiblePayload = payloads[payloadIndex];
+  let textSelectsMedia = false;
   const isSourceReplyTranscriptMirror =
     params.sourceReplyDeliveryMode === "message_tool_only" &&
     visiblePayload &&
@@ -49,6 +51,7 @@ function selectToolMedia(params: ToolMediaMergeParams) {
       markdownImageAllowlist: mediaUrls,
     });
     if (selected.mediaUrls?.length) {
+      textSelectsMedia = true;
       const selectedMediaUrls = new Set(selected.mediaUrls);
       mediaUrls = mediaUrls.filter((url) => selectedMediaUrls.has(url));
       payloads[payloadIndex] = copyReplyPayloadMetadata(visiblePayload, {
@@ -57,13 +60,27 @@ function selectToolMedia(params: ToolMediaMergeParams) {
       });
     }
   }
+  if (params.selectedToolMediaOnly && !textSelectsMedia) {
+    const chosen = new Set(
+      [
+        ...(visiblePayload?.mediaUrls ?? []),
+        visiblePayload?.mediaUrl ?? "",
+        ...(splitMediaFromOutput(visiblePayload?.text ?? "").mediaUrls ?? []),
+        ...(params.toolAutoDeliveryMediaUrls ?? []),
+      ].map((url) => url.trim()),
+    );
+    mediaUrls = mediaUrls.filter((url) => chosen.has(url));
+  }
   return { payloads, mediaUrls, payloadIndex, isSourceReplyTranscriptMirror };
 }
 
 export function mergeAttemptToolMediaPayloads(
   params: ToolMediaMergeParams,
 ): EmbeddedRunPayload[] | undefined {
-  return mergeSelectedToolMedia(params, selectToolMedia(params));
+  const selected = selectToolMedia(params);
+  return params.selectedToolMediaOnly && selected.mediaUrls.length === 0
+    ? params.payloads
+    : mergeSelectedToolMedia(params, selected);
 }
 
 function mergeSelectedToolMedia(
@@ -302,6 +319,9 @@ export function createPendingToolMediaCarry() {
       const selected = selectToolMedia({
         ...params,
         toolMediaUrls: allBatches.flatMap((batch) => batch.toolMediaUrls ?? []),
+        toolAutoDeliveryMediaUrls: allBatches.flatMap(
+          (batch) => batch.toolAutoDeliveryMediaUrls ?? [],
+        ),
       });
       const selectedUrls = new Set(selected.mediaUrls);
       const projected = allBatches.map((batch) =>
