@@ -52,12 +52,9 @@ export function bindChatPageSession(
   }
 }
 
-export function canCreateChatSession(
-  state: ChatPageHost,
-  { allowHistoryRefresh = false }: { allowHistoryRefresh?: boolean } = {},
-) {
+export function canCreateChatSession(state: ChatPageHost, separateChatText?: string) {
   return (
-    (!state.chatLoading || (allowHistoryRefresh && !isInitialChatHistoryUnavailable(state))) &&
+    (!state.chatLoading || (!!separateChatText && !isInitialChatHistoryUnavailable(state))) &&
     !state.chatSending &&
     !state.chatRunId &&
     state.chatStream === null &&
