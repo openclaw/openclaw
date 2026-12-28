@@ -34,7 +34,12 @@ describe("message action projections", () => {
           content: "Complete reply",
           __openclaw: { ...cappedMeta, truncatedField },
         }),
-        { messageId: cappedMeta.id, senderLabel: "North" },
+        {
+          messageId: cappedMeta.id,
+          senderLabel: "North",
+          canFetchFullMessage: true,
+          getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+        },
       );
       expect(details?.copyMarkdown).toBe("Complete reply");
     },
@@ -47,8 +52,14 @@ describe("message action projections", () => {
         content: "Preview",
         __openclaw: cappedMeta,
       }),
-      { messageId: cappedMeta.id, senderLabel: "North" },
+      {
+        messageId: cappedMeta.id,
+        senderLabel: "North",
+        canFetchFullMessage: true,
+        getAssistantMessageExpansion: () => ({ status: "loading", revision: 1 }),
+      },
     );
+    expect(details?.copyMarkdown).toBeUndefined();
     expect(details?.readAloudText).toBe("Preview");
     expect(hasMessageActionButtons(details, {})).toBe(true);
   });

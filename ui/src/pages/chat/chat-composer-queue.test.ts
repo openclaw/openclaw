@@ -582,7 +582,7 @@ it("does not report a late queue copy failure after another copy succeeds", asyn
   expect(showToast).not.toHaveBeenCalled();
 });
 
-it.each(["Original input", null])(
+it.each(["Original input", null, ""])(
   "reports one failed copy without losing a dismissal error and allows retry (%s)",
   async (original) => {
     const notices = document.body.appendChild(document.createElement("openclaw-toast-host"));
@@ -615,9 +615,17 @@ it.each(["Original input", null])(
     expect(getChatPendingInputs(host)?.error).toContain("Dismissal failed");
     await waitForSolid(() =>
       expect(notices.textContent).toContain(
-        original ? t("common.copyFailed") : t("chat.messages.replyOriginalUnavailable"),
+        original === null
+          ? t("chat.messages.replyOriginalUnavailable")
+          : original === ""
+            ? t("chat.pendingInputs.untitledInput")
+            : t("common.copyFailed"),
       ),
     );
+    if (original === "") {
+      expect(notices.textContent).not.toContain(t("chat.messages.replyOriginalUnavailable"));
+      expect(writeText).not.toHaveBeenCalled();
+    }
     writeText.mockResolvedValue(undefined);
     await copy();
     expect(writeText).toHaveBeenLastCalledWith("Original input");

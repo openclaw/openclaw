@@ -78,8 +78,10 @@ export async function executePendingInputAction(
     if (!current()) {
       return;
     }
-    if (!result.text) {
+    if (result.text === null) {
       showToast({ severity: "error", message: t("chat.messages.replyOriginalUnavailable") });
+    } else if (result.text === "") {
+      showToast({ severity: "info", message: t("chat.pendingInputs.untitledInput") });
     } else if (!(await writeClipboardText(result.text, current)) && current()) {
       showToast({ severity: "error", message: t("common.copyFailed") });
     }

@@ -294,6 +294,41 @@ describe("chat transcript full-message recovery", () => {
     }
   });
 
+  it("keeps a still-shortened successful read marked as a copyable preview", async () => {
+    const load = vi.fn<SidebarFullMessageLoader>().mockResolvedValue({
+      ok: true,
+      message: {
+        role: "assistant",
+        content: "Larger preview",
+        __openclaw: { id: "assistant-full-1", truncated: true, reason: "display-cap" },
+      },
+    });
+    const pane = mountTranscript("still-shortened", load);
+    await shows(pane, "Couldn’t load the full message. Try again.");
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(pane.textContent).toContain("...(truncated)...");
+    const copy = expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-group-footer-actions .chat-copy-btn"),
+      "preview Copy",
+    );
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    try {
+      copy.click();
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith(previewMessage.content));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    load.mockResolvedValue(fullMessage("Complete answer."));
+    expectDefined(
+      pane.querySelector<HTMLButtonElement>(".chat-message-load-error__retry"),
+      "full-message retry",
+    ).click();
+    await shows(pane, "Complete answer.");
+    expect(pane.textContent).not.toContain("...(truncated)...");
+    expect(pane.textContent).not.toContain("Couldn’t load the full message. Try again.");
+  });
+
   it("keeps the preview through bounded retries and recovers on manual retry", async () => {
     const load = vi.fn<SidebarFullMessageLoader>().mockRejectedValue(new Error("offline"));
     const pane = mountTranscript("recovery-unavailable", load);
