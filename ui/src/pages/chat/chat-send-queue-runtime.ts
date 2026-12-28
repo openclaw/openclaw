@@ -100,7 +100,7 @@ export function settleQueuedChatSendFailure(
     return "failed";
   }
   if (err instanceof GatewayProtocolRequestTimeoutError) {
-    const saved = host.chatQueue[0] && projectedPrompts.get(host.chatQueue[0]);
+    const saved = projectedPrompts.get(readQueuedMessageById(host, id) ?? prepared);
     if (err.requestSent && saved?.item.id === id) {
       chatOutboxOwner(host).savedInputs.set(id, saved);
     }

@@ -319,9 +319,10 @@ function handleSessionMessageEvent(
     if (item && load && reconcileProjectedInput(state, event, message, previous)) {
       const prompt = state.chatMessages.at(-1);
       const current = () =>
-        state.chatMessages.includes(prompt) &&
-        state.chatDisplayedLeafEntryId === message.id &&
-        getAcceptedChatHistorySession(state)?.sessionId === item.sessionId;
+        getChatHistoryLoadState(state) !== load ||
+        (state.chatMessages.includes(prompt) &&
+          state.chatDisplayedLeafEntryId === message.id &&
+          getAcceptedChatHistorySession(state)?.sessionId === item.sessionId);
       const saved = { item: { ...item, sendState: "waiting-reconnect" as const }, current };
       projectedPrompts.set(load, saved).set(item, saved);
       state.pendingSessionMessageReloadSessionKey = event.key;

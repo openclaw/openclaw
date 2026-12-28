@@ -63,7 +63,6 @@ import {
   storedChatSendHoldReason,
   chatSendHoldReason,
   chatOfflineQueueStorageError,
-  chatQueueCleanupError,
   chatConnectionPendingReason,
   surfaceChatDeliveryFailure,
 } from "./chat-send-support.ts";
@@ -453,7 +452,7 @@ async function drainStoredChatOutbox(
     if (saved && saved.current?.() !== false) {
       reconcilePendingInputPage(host, undefined, undefined, undefined, item);
       if (holds.has(item.id)) {
-        surfaceChatDeliveryFailure(host, route, outbox.agentId, chatQueueCleanupError(), item);
+        surfaceChatDeliveryFailure(host, route, scope.agentId, t("chat.queue.cleanupFailed"), item);
         return stop();
       }
       continue;
