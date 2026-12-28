@@ -73,6 +73,12 @@ class ChatUnifiedToolActivityTest {
     assertEquals("root", page.toolScope)
     assertEquals(chatTimelineItemKey(start), chatTimelineItemKey(page))
     assertEquals(expanded, page.rowKey(page.tools.single()))
+    val followup = user.copy(id = "next", timestampMs = 4, runId = "next-run")
+    val refreshed = timeline(listOf(recorded, followup), listOf(retained), runs = 0)
+    assertEquals(listOf("run:command", "next"), displayOrder(refreshed))
+    assertEquals(listOf(chatTimelineItemKey(start)), toolKeys(refreshed))
+    val stillOpen = refreshed.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals(expanded, stillOpen.rowKey(stillOpen.tools.single()))
     val ordinary = group(listOf(wrapper.copy(name = "exec", dispatcher = false), child))
     assertEquals(
       2,

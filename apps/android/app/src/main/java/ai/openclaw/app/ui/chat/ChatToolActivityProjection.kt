@@ -234,7 +234,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     group.copy(tools = ordered, disclosureKey = priorDisclosure ?: group.disclosureKey)
   }
   val emitted = mutableSetOf<String>()
-  val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }
+  val hiddenGroupsByScope = groups.entries.filter { it.key !in visibleScopes }.groupBy { it.value.toolScope }
   val edgeScopes =
     groups.keys.filter { key ->
       val scope = groups.getValue(key).toolScope
@@ -249,8 +249,8 @@ internal fun PreparedChatHistory.projectToolActivity(
     }
 
     fun emitAt(scope: String) {
-      hiddenGroupsByScope[scope]?.forEach { group ->
-        if (emitted.add(group.disclosureKey)) add(group)
+      hiddenGroupsByScope[scope]?.forEach { (key, group) ->
+        if (emitted.add(key)) add(group)
       }
     }
     items.drop(prefix.size).forEach { item ->
