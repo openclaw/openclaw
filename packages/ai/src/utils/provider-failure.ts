@@ -281,6 +281,16 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
       // and JSON together before bounding the diagnostic.
       const http = proxy && independent ? extractErrorHttpStatus(text, "rejection") : null;
       const body = http && http.code >= 500 ? stripRetryTiming(http.rest) : text;
+      if (http && http.code >= 500 && body.startsWith("[")) {
+        // A complete one-item response identifies one diagnostic. Never
+        // promote a clipped array or pick a winner from competing entries.
+        const list = safeParseJson(body);
+        if (Array.isArray(list) && list.length === 1) {
+          const [item] = list;
+          collect(typeof item === "string" ? { message: item } : item, independent, http.code);
+          return;
+        }
+      }
       const nested = proxy ? readDiagnostic(body) : safeParseJsonRecord(text);
       // A display preview can include the JSON. Do not save an envelope
       // containing earlier attempts as independent evidence for a retry.

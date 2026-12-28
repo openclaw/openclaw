@@ -545,6 +545,8 @@ export function classifyFailoverSignalCore(
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
     inferredStatus < 600 &&
+    // The transport's 529 is authoritative even when a proxy echoes invalid input.
+    inferredStatus !== 529 &&
     (!reason || reason === "format" || isServerFailure(reason))
   ) {
     const selected = classifySelectedProxyFailure(input, signal, rejectedInput, reason);

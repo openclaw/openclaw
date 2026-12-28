@@ -1055,6 +1055,10 @@ describe("formatAssistantErrorText", () => {
     ],
     [{}, { detail: 'HTTP 503: {"error":"Dependency incident."}' }, {}, "server_error"],
     [{}, { detail: 'HTTP 503: {"message":"Dependency incident."}' }, {}, "server_error"],
+    [{}, { detail: 'HTTP 503: [{"message":"Dependency incident."}]' }, {}, "server_error"],
+    [{}, { detail: 'HTTP 503: ["Dependency incident."]' }, {}, "server_error"],
+    [{}, { detail: 'HTTP 503: [{"code":"unknown_parameter"}]' }, {}, "format"],
+    [{}, { detail: 'HTTP 503: [{"message":"Dependency incident."}' }, {}, "format"],
     [
       {},
       { detail: 'HTTP 503: {"error":"Invalid value for mode: \\"Bad gateway\\""}' },
@@ -1116,6 +1120,25 @@ describe("formatAssistantErrorText", () => {
       }
     },
   );
+
+  it("retains the outer overload reason when the selected proxy attempt echoes input", () => {
+    const error = {
+      message: "Request rejected",
+      attempts: [
+        { status: 503, details: { error: { message: 'Invalid value for mode: "ordinary"' } } },
+      ],
+      detail: 'HTTP 503: [{"message":"Dependency incident."}]',
+    };
+    const assistant = makeAssistantMessageFixture(
+      projectProviderError({ status: 529, body: { error } }),
+    );
+    const signal = buildAssistantFailoverSignal(assistant);
+    const classification = classifyFailoverSignalCore(signal);
+    expect(classification).toMatchObject({ reason: "overloaded" });
+    // HTTP 529 determines the reason. Same-model retry still requires transient evidence.
+    expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
+    expect(isRetryableAssistantError(assistant)).toBe(false);
+  });
 
   it("reads the HTTP status and validation code before clipping an independent JSON detail", () => {
     for (const rejected of [false, true]) {
