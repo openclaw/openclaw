@@ -44,6 +44,7 @@ type ModelCallObservationState = {
   snapshotsAtFirstLive?: number;
   pendingOutputBoundMs?: number;
   retainedTools?: Set<number>;
+  committedAsyncPrefix?: number;
   pendingTools?: Map<
     { confirmed?: boolean } | number,
     { elapsed: number; buffered: boolean; snapshotsSeen?: number; contentIndex: number }
@@ -260,7 +261,10 @@ function observeModelCallTerminalMessage(state: ModelCallObservationState, value
       for (const [index, item] of value.content.entries()) {
         if (isRecord(item) && item.type === "toolCall") {
           hasTools = true;
-          if (item.async === true) {
+          if (
+            item.async === true &&
+            (stopReason !== "error" || index < (state.committedAsyncPrefix ?? 0))
+          ) {
             retained.add(index);
           }
         }
@@ -378,6 +382,26 @@ function observeModelResponse(
   state.timeToFirstByteMs ??= Math.max(0, now - startedAt);
   if (kind === "chunk") {
     if (toolIndex !== undefined && isRecord(value)) {
+      if (
+        value.type === "toolcall_end" &&
+        isRecord(value.toolCall) &&
+        value.toolCall.async === true &&
+        isRecord(value.partial) &&
+        Array.isArray(value.partial.content)
+      ) {
+        const start = state.committedAsyncPrefix ?? 0;
+        if (
+          toolIndex >= start &&
+          toolIndex < value.partial.content.length &&
+          value.partial.content
+            .slice(start, toolIndex)
+            .every(
+              (item: unknown) => !isRecord(item) || item.type !== "toolCall" || item.async === true,
+            )
+        ) {
+          state.committedAsyncPrefix = toolIndex + 1;
+        }
+      }
       const decision = typeof timing?.pendingOutput === "object" ? timing.pendingOutput : toolIndex;
       if (
         state.timeToFirstTokenMs === undefined &&
