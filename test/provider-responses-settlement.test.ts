@@ -2531,7 +2531,14 @@ it.each(
       ]
         .map((order) => ({ asyncTool, seeded, order, ending: "limit" }))
         .concat(
-          ["failed", "filtered", "deadline", "eof", "malformed sibling"].flatMap((ending) =>
+          [
+            "failed",
+            "filtered",
+            "deadline",
+            "eof",
+            "malformed sibling",
+            "missing identity",
+          ].flatMap((ending) =>
             ["none", "after", "mixed"].map((order) => ({ asyncTool, seeded, order, ending })),
           ),
         ),
@@ -2681,6 +2688,18 @@ it.each(
         };
         return;
       }
+      if (ending === "missing identity") {
+        yield {
+          type: "response.output_item.done",
+          item: {
+            type: "function_call",
+            name: "read",
+            arguments: tool.arguments,
+            status: "completed",
+          },
+        };
+        return;
+      }
       if (ending === "malformed sibling") {
         yield {
           type: "response.output_item.done",
@@ -2778,6 +2797,8 @@ it.each(
       expect(result.errorMessage).toContain("before a terminal response event");
     } else if (ending === "failed") {
       expect(result.errorMessage).toContain("rejected response");
+    } else if (ending === "missing identity") {
+      expect(result.errorMessage).toContain("without an output identity");
     } else if (ending === "malformed sibling") {
       expect(result.errorCode).toBe("malformed_tool_call_arguments");
     }

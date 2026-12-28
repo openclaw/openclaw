@@ -162,8 +162,10 @@ export async function processResponsesStream<TApi extends Api>(
       return;
     }
     options.requestObservation.requireToolAdmission = true;
-    for (const tool of streamingToolCalls.values()) {
-      settleArguments(tool);
+    if (streamingToolCalls.hasActive()) {
+      for (const tool of streamingToolCalls.values()) {
+        settleArguments(tool);
+      }
     }
   };
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
@@ -303,6 +305,7 @@ export async function processResponsesStream<TApi extends Api>(
     const finalOutputIndex = outputIndex ?? streamingToolCall?.outputIndex;
     if (finalOutputIndex === undefined && !identity.id && !identity.call_id) {
       if (!streamingToolCall) {
+        settleToolTiming();
         throw new Error("Responses stream completed tool call without an output identity");
       }
       return;
