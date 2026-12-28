@@ -2681,6 +2681,28 @@ pub(crate) mod tests {
             .expect("request queued behind held response");
         }
 
+        pub(crate) async fn switch_gateway(&mut self, path: &str) {
+            let url = self
+                .client
+                .inner
+                .config
+                .lock()
+                .unwrap()
+                .config
+                .as_ref()
+                .unwrap()
+                .ws_url
+                .clone();
+            self.client.replace_configuration(Some(GatewayWsConfig::new(
+                format!("{url}{path}"),
+                None,
+                None,
+                None,
+                GatewayOwnership::Remote,
+            )));
+            self.reconnect().await;
+        }
+
         pub(crate) fn replace_route(&self) {
             let config = self.client.inner.config.lock().unwrap().config.clone();
             self.client.replace_configuration(config);
