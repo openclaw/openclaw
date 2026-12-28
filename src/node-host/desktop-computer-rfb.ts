@@ -525,8 +525,7 @@ class ComputerRfbStream extends Duplex {
   private keyAction(symbol: number): DesktopInput | undefined {
     const modifiers = [...new Set([...this.keys].map((key) => MODIFIERS.get(key)!))];
     const layout = this.keys.has(0xff7e) || this.keys.has(0xfe03);
-    const named =
-      modifiers.length > 0 && (symbol === 0x20 || symbol === 0xff80) ? "Space" : KEYS.get(symbol);
+    const named = KEYS.get(symbol);
     const legacy = legacyCharacter(symbol);
     // Unmapped X11 function and XF86 media keys still have a matching release.
     if (
@@ -569,11 +568,12 @@ class ComputerRfbStream extends Duplex {
     ) {
       return { action: "type", text };
     }
-    if (!named && !/^[a-z]$/i.test(text!)) {
+    const shortcut = named ?? (text === " " ? "Space" : undefined);
+    if (!shortcut && !/^[a-z]$/i.test(text!)) {
       // Consume the matching release without guessing a layout-specific shortcut.
       return undefined;
     }
-    return { action: "key", keys: [...modifiers, named ?? text!].join("+") };
+    return { action: "key", keys: [...modifiers, shortcut ?? text!].join("+") };
   }
 
   private pointerEvent(buttons: number, x: number, y: number): void {

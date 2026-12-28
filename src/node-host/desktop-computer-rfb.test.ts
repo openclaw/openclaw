@@ -839,6 +839,31 @@ it("ignores unsupported named keys and shortcuts without losing Space chords, te
   expect(stream.destroyed).toBe(false);
 });
 
+it("types regular and keypad spaces under Shift and layout modifiers", async () => {
+  const { stream, computer } = fixture();
+  await handshake(stream);
+  stream.write(request);
+  await frame(stream);
+  for (const modifier of [0xffe1, 0xfe03, 0xff7e]) {
+    stream.write(key(true, modifier));
+    for (const space of [0x20, 0xff80]) {
+      stream.write(key(true, space));
+      stream.write(key(false, space));
+    }
+    stream.write(key(false, modifier));
+  }
+  stream.write(request);
+  await frame(stream);
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual(
+    Array.from({ length: 6 }, () => ({
+      action: "type",
+      text: " ",
+      refWidth: 1600,
+      screenIndex: 0,
+    })),
+  );
+});
+
 it("keeps a shortcut intact during passive mouse movement", async () => {
   const { stream, computer } = fixture();
   await handshake(stream);
