@@ -1,7 +1,6 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
-import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -82,21 +81,41 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  deliveryBarrier(item: ChatQueueItem, explicitSteer?: ChatQueueItem) {
+  deliveryBarrier(
+    host: Composer,
+    scope: StoredChatOutboxScope,
+    item: ChatQueueItem,
+    steered: boolean,
+  ) {
     const { id } = item;
-    const steered =
-      explicitSteer && item.queueMode === "steer" && sameQueuedDeliveryVersion(item, explicitSteer);
     for (const entry of this.reservations) {
       const { resumed, row, verify } = entry;
       if (verify && row?.id === id && verify() !== "admitted") {
         return "unverified" as const;
       }
+      if (!row || row.id === id || entry.cancelled || entry.isParked?.()) {
+        continue;
+      }
+      const follows = resumed && (resumed.order.get(id) ?? -1) > resumed.index;
+      if (!steered && follows) {
+        return entry;
+      }
       if (
-        resumed &&
-        (resumed.order.get(id) ?? -1) > resumed.index &&
-        (!steered || blocksSteer(entry))
+        item.queueMode === "steer" &&
+        blocksSteer(entry) &&
+        sameScope(
+          entry.scope,
+          resolveUiConversationIdentity(
+            host,
+            item.routingSessionKey ?? scope.sessionKey,
+            scope.agentId,
+          ),
+        )
       ) {
-        return resumed;
+        const order = compareChatQueueOrder(row, item);
+        if (order < 0 || (order === 0 && follows)) {
+          return entry;
+        }
       }
     }
     return undefined;

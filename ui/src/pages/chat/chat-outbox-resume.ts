@@ -1,5 +1,6 @@
 import { retryControlUiImport } from "../../app/stale-chunk-reload.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import type { StoredChatOutboxScope } from "../../lib/chat/outbox-store-scope.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { chatOutboxOwner, chatOutboxPaneBinding } from "./chat-outbox-owner.ts";
@@ -13,7 +14,9 @@ export function deferResumedChatQueueItem(
   item: ChatQueueItem,
   explicitSteer?: ChatQueueItem,
 ): boolean {
-  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(item, explicitSteer);
+  const steered =
+    item.queueMode === "steer" && !!explicitSteer && sameQueuedDeliveryVersion(item, explicitSteer);
+  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(host, scope, item, steered);
   if (!predecessor) {
     return false;
   }
@@ -21,14 +24,22 @@ export function deferResumedChatQueueItem(
     return true;
   }
   const delivery = captureOfflineDelivery(host, scope, item.routingSessionKey);
-  const resolve = () => delivery.resolve() ?? (delivery.isCurrent() ? host : undefined);
+  const resolve = () => delivery.resolve() ?? (!steered && delivery.isCurrent() ? host : undefined);
   const wake = async () => {
     try {
       const { scheduleStoredChatOutboxDrain, chatOutboxDrainDependencies } =
         await retryControlUiImport(() => import("./chat-send-delivery.runtime.ts"));
       const next = resolve();
       if (next) {
-        await scheduleStoredChatOutboxDrain(next, scope, chatOutboxDrainDependencies);
+        await scheduleStoredChatOutboxDrain(
+          next,
+          scope,
+          chatOutboxDrainDependencies,
+          steered ? item.id : undefined,
+          steered
+            ? { explicitSteer: item, routingSessionKey: next.sessionKey, userInitiated: true }
+            : undefined,
+        );
       }
     } catch (error) {
       const next = resolve();
@@ -39,6 +50,10 @@ export function deferResumedChatQueueItem(
       }
     }
   };
-  predecessor.wake = () => void wake();
+  if (predecessor.resumed && !steered) {
+    predecessor.resumed.wake = () => void wake();
+  } else {
+    void predecessor.settled.promise.then(wake);
+  }
   return true;
 }

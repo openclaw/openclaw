@@ -1002,12 +1002,19 @@ function displayedPausedIds(host: Parameters<typeof clearChatQueue>[0]) {
     .map((row) => row.id);
 }
 
-function stopFileFixture(caption: string, activeRun = true, mode: "queue" | "steer" = "queue") {
-  const send = vi.fn((params: unknown) => ({
-    runId: requireRecord(params, "send").idempotencyKey,
-    status: "ok",
-    messageSeq: 1,
-  }));
+function stopFileFixture(
+  caption: string,
+  activeRun = true,
+  mode: "queue" | "steer" = "queue",
+  acknowledge?: (message: unknown) => Promise<void>,
+) {
+  const send = vi.fn((params: unknown) => {
+    const row = requireRecord(params, "send");
+    const response = { runId: row.idempotencyKey, status: "ok", messageSeq: 1 };
+    return acknowledge
+      ? acknowledge(row.message).then(() => ({ ...response, status: "started" }))
+      : response;
+  });
   const { host, attachments, dataUrls } = admissionFixture(caption, {
     connected: true,
     chatRunId: activeRun ? "active-run" : null,
@@ -1292,6 +1299,163 @@ it("keeps a Steer recoverable when its own save is unconfirmed ahead of a PDF", 
   expect(host.chatMessage).toBe("Newer draft");
 });
 
+async function clickQueuedSteer(host: ChatHost, id: string, signal: AbortSignal) {
+  let steering: Promise<void> | undefined;
+  const { container } = renderComposerFixture({
+    canAbort: true,
+    onAbort: vi.fn(),
+    queue: host.chatQueue,
+    pausedQueueIds: parkedChatQueueRows(host),
+    draft: host.chatMessage,
+    onQueueSteer: (selected) => {
+      expect(selected).toBe(id);
+      steering = steerQueuedChatMessage(host, selected);
+    },
+  });
+  document.body.append(container);
+  onTestFinished(() => container.remove());
+  const button = await waitForSolid(() => {
+    const row = expectDefined(
+      [...container.querySelectorAll<HTMLElement>("[data-chat-queue-item]")].find(
+        (item) => item.dataset.chatQueueItem === id,
+      ),
+      "queued text",
+    );
+    return within(row).getByRole("button", { name: "Steer queued message" });
+  });
+  button.click();
+  await withinTest(expectDefined(steering, "queued Steer"), signal);
+}
+
+it.for(["intervening text", "single PDF", "still parked", "reordered during PDF send"] as const)(
+  "orders a fresh queued Steer against a saving PDF Steer: %s",
+  async (scenario, { signal }) => {
+    const dispatched = createDeferred();
+    const ack = createDeferred();
+    const { host, attachments, dataUrls, wire } = stopFileFixture(
+      "First PDF",
+      true,
+      "queue",
+      async (message) => {
+        if (message === "First PDF") {
+          dispatched.resolve();
+          await ack.promise;
+        }
+      },
+    );
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const stop = () => handleAbortChat(host, { scope: "session", preserveDraft: true });
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    const gate = holdPayloadWrite();
+    host.chatAttachments = [attachments[1]!];
+    const first = submitComposerSteer(host);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      ack.resolve();
+      await first;
+    });
+    await enteredBeforeSettling(gate.entered.promise, first);
+    await stop();
+    const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
+    host.chatAttachments = [];
+    const reorder = scenario === "reordered during PDF send";
+    const intervening = scenario === "intervening text" || reorder;
+    if (intervening) {
+      expect(await withinTest(handleSendChat(host, "After the reply"), signal)).toBe(true);
+      await stop();
+    }
+    const ordinary = stored();
+    expect(ordinary.map((row) => row.text)).toEqual(intervening ? ["After the reply"] : []);
+    expect([...(parkedChatQueueRows(host) ?? [])]).toEqual([
+      pdf.id,
+      ...ordinary.map((row) => row.id),
+    ]);
+    host.chatRunId = null;
+    expect(await withinTest(handleSendChat(host, "Fresh correction"), signal)).toBe(true);
+    expect(wire()).toMatchObject([{ message: "Fresh correction" }]);
+    const reply = host.chatRunId;
+    expect(reply).toBe(wire()[0]?.idempotencyKey);
+    handleChatDraftChange(host, "Use the shorter version");
+    expect(await withinTest(handleSendChat(host), signal)).toBe(true);
+    const text = expectDefined(stored().at(-1), "fresh text");
+    expect(text.text).toBe("Use the shorter version");
+    expect(text.queueMode).toBeUndefined();
+    expect(parkedChatQueueRows(host)?.has(text.id)).toBe(false);
+    if (reorder) {
+      expect(await withinTest(handleSendChat(host, "Another follow-up"), signal)).toBe(true);
+    }
+    handleChatDraftChange(host, "Keep drafting");
+    const parked = scenario === "still parked";
+    if (!parked) {
+      resumeChatQueue(host);
+      await drain();
+    }
+    await clickQueuedSteer(host, text.id, signal);
+    await drain();
+    const selected = {
+      message: "Use the shorter version",
+      idempotencyKey: text.sendRunId,
+      queueMode: "steer",
+    };
+    expect(wire().slice(1)).toMatchObject(parked ? [selected] : []);
+    if (parked) {
+      resumeChatQueue(host);
+    } else {
+      expect(stored().find((row) => row.id === text.id)).toMatchObject({
+        queueMode: "steer",
+        sendAttempts: 0,
+      });
+    }
+    gate.release.resolve();
+    await withinTest(enteredBeforeSettling(dispatched.promise, first), signal);
+    const file = {
+      message: "First PDF",
+      idempotencyKey: pdf.sendRunId,
+      queueMode: "steer",
+      attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+    };
+    expect(wire().slice(1)).toMatchObject(parked ? [selected, file] : [file]);
+    if (reorder) {
+      const last = expectDefined(stored().at(-1), "last follow-up");
+      expect(last.text).toBe("Another follow-up");
+      expect(moveQueuedChatMessage(host, text.id, last.id)).toBe("moved");
+    }
+    ack.resolve();
+    expect(await withinTest(first, signal)).toBe(true);
+    if (reorder) {
+      await drain();
+      expect(wire().slice(1)).toMatchObject([file]);
+      expect(stored().map((row) => row.text)).toEqual([
+        "After the reply",
+        "Another follow-up",
+        text.text,
+      ]);
+      expect(host.chatMessage).toBe("Keep drafting");
+      return;
+    }
+    expect(wire().slice(1)).toMatchObject(parked ? [selected, file] : [file, selected]);
+    expect(wire()[parked ? 1 : 2]?.attachments).toBeUndefined();
+    await drain();
+    expect(wire()).toHaveLength(3);
+    expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3);
+    expect(stored()).toEqual(ordinary);
+    expect(host.chatRunId).toBe(reply);
+    if (intervening) {
+      host.chatRunId = null;
+      await drain();
+      await drain();
+      expect(wire().slice(3)).toMatchObject([
+        { message: "After the reply", idempotencyKey: ordinary[0]!.sendRunId },
+      ]);
+      expect(wire()[3]?.queueMode).toBeUndefined();
+      expect(stored()).toEqual([]);
+    }
+    expect(host.chatMessage).toBe("Keep drafting");
+  },
+);
+
 it.for(["Steer", "Resume only", "unverified Steer", "earlier Steer"] as const)(
   "prioritizes only a verified explicit Steer over a resumed PDF: %s",
   async (action, { signal }) => {
@@ -1342,24 +1506,7 @@ it.for(["Steer", "Resume only", "unverified Steer", "earlier Steer"] as const)(
     if (earlierSteer) {
       expect(pdf.queueMode).toBe("steer");
       expect(text.queueMode).toBeUndefined();
-      let steering: Promise<void> | undefined;
-      const { container } = renderComposerFixture({
-        canAbort: true,
-        onAbort: vi.fn(),
-        queue: host.chatQueue,
-        draft: host.chatMessage,
-        onQueueSteer: (id) => {
-          expect(id).toBe(text.id);
-          steering = steerQueuedChatMessage(host, id);
-        },
-      });
-      document.body.append(container);
-      onTestFinished(() => container.remove());
-      const button = await waitForSolid(() =>
-        within(container).getByRole("button", { name: "Steer queued message" }),
-      );
-      button.click();
-      await withinTest(expectDefined(steering, "queued Steer"), signal);
+      await clickQueuedSteer(host, text.id, signal);
       await drain();
       expect(wire().slice(1)).toEqual([]);
       expect(stored()[0]?.queueMode).toBe("steer");
