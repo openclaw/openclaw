@@ -99,16 +99,14 @@ export class CliSessionHistoryIndex {
     this.insertCoverageAggregate = prepareSqliteQuerySync<{
       messageId: number;
       stoppedText: string | null;
-    }>(
-      this.database,
-      (parameter) =>
-        this.db
-          .insertInto("coverage_aggregates")
-          .values({
-            message_id: parameter((row) => row.messageId),
-            stopped_text: parameter((row) => row.stoppedText),
-          })
-          .onConflict((conflict) => conflict.column("message_id").doNothing()),
+    }>(this.database, (parameter) =>
+      this.db
+        .insertInto("coverage_aggregates")
+        .values({
+          message_id: parameter((row) => row.messageId),
+          stopped_text: parameter((row) => row.stoppedText),
+        })
+        .onConflict((conflict) => conflict.column("message_id").doNothing()),
     );
     this.insertCoverageSegment = prepareSqliteQuerySync<{ importId: number; turn: number }>(
       this.database,
