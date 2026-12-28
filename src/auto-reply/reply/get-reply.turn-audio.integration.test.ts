@@ -512,6 +512,17 @@ describe("channel voice notes from the reply entry to the provider request", () 
   });
 
   it.each([null, "original", "with-transcript"] as const)(
+    "keeps unidentified bytes with an Ogg filename off the wire (%s)",
+    async (mode) => {
+      const bytes = Buffer.alloc(4096, 0x7f);
+      const [voice] = await converse(note.slice(0, 1), { mode, bytes });
+      expect(voice).not.toContain(bytes.toString("base64"));
+      expect(voice).not.toContain("input_audio");
+      expect(voice!.split("spoken words")).toHaveLength(2);
+    },
+  );
+
+  it.each([null, "original", "with-transcript"] as const)(
     "keeps WAV bytes labelled Ogg off the Ogg permission and keeps the words (%s)",
     async (mode) => {
       const runs: string[] = [];

@@ -5,7 +5,7 @@ import {
   MAX_VIDEO_BYTES,
   isNativeAudioMime,
 } from "@openclaw/media-core/constants";
-import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -652,7 +652,11 @@ async function materializeAudioFact(
       true,
     ));
   options.signal?.throwIfAborted();
-  const mimeType = normalizeMimeType(loaded?.contentType);
+  // A filename is not evidence that a channel upload is Ogg.
+  const mimeType =
+    options.oggOnly && loaded
+      ? await detectMime({ buffer: loaded.buffer })
+      : normalizeMimeType(loaded?.contentType);
   if (
     loaded?.kind !== "audio" ||
     loaded.buffer.length > budget.remaining ||

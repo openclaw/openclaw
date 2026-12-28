@@ -189,6 +189,7 @@ export async function resolveApprovedTurnAudio(
   attempt: Parameters<typeof recordingMatchesAttempt>[1] & {
     userTurnTranscriptRecorder?: UserTurnTranscriptRecorder;
     resolvedApiKey?: string;
+    transportConfig?: OpenClawConfig;
   },
   agentId: string,
 ): Promise<TurnAudio | undefined> {
@@ -204,7 +205,7 @@ export async function resolveApprovedTurnAudio(
     !getProviderRequestAuth(attempt.model) &&
     destination.credential ===
       recordingCredentialBinding({
-        config: attempt.config,
+        config: attempt.transportConfig ?? attempt.config,
         provider: attempt.provider,
         modelId: attempt.modelId,
         apiKey: attempt.resolvedApiKey,

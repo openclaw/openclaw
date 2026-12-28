@@ -181,6 +181,16 @@ it.each<{ name: string; sent: number; change: (attempt: Attempt) => Partial<Atte
     }),
   },
   {
+    name: "a refreshed transport with a replacement authorization header",
+    sent: 0,
+    change: ({ model }) => {
+      const transportConfig = approvedConfig();
+      const headers = { Authorization: "Bearer synthetic-other" };
+      transportConfig.models!.providers!.optin!.headers = headers;
+      return { transportConfig, model: { ...model, headers } };
+    },
+  },
+  {
     name: "a replaced authorization header",
     sent: 0,
     change: () => {
