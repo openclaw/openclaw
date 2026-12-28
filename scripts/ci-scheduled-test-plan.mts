@@ -24,7 +24,7 @@ type EveryFileTestRow = {
   plan_concurrency: number;
   predicted_seconds: number;
   pretest_build_mode?: NodeTestShardGroup["pretestBuildMode"];
-  needs_chromium?: boolean;
+  needs_chromium: boolean;
 };
 
 function createRow(
@@ -41,6 +41,9 @@ function createRow(
     plan_concurrency: 1,
     predicted_seconds: Math.ceil(seconds),
     pretest_build_mode: mergeVitestPretestBuildModes(groups.map((group) => group.pretestBuildMode)),
+    needs_chromium: groups
+      .flatMap((group) => group.includePatterns ?? [])
+      .some((file) => readFileSync(file, "utf8").includes('from "playwright"')),
   };
 }
 
@@ -112,17 +115,14 @@ export function createEveryFileTestMatrix(): { include: EveryFileTestRow[] } {
   return {
     include: [
       ...terminalRows,
-      ...bins.map((bin, index) => ({
-        ...createRow(
+      ...bins.map((bin, index) =>
+        createRow(
           `Scheduled every-file tests (${index + 1}/${bins.length})`,
           `scheduled-every-file-${index + 1}`,
           bin.groups,
           bin.seconds,
         ),
-        needs_chromium: bin.groups
-          .flatMap((group) => group.includePatterns ?? [])
-          .some((file) => readFileSync(file, "utf8").includes('from "playwright"')),
-      })),
+      ),
     ],
   };
 }

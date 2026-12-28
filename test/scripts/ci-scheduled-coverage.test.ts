@@ -114,7 +114,7 @@ describe("scheduled test coverage", () => {
     const browserTest = "scripts/control-ui-retention/dependency-retention.test.ts";
     for (const row of createEveryFileTestMatrix().include) {
       const groups = JSON.stringify(decodeNodeTestGroups(row.groups_gzip_base64));
-      expect(row.needs_chromium ?? false, row.check_name).toBe(groups.includes(browserTest));
+      expect(row.needs_chromium, row.check_name).toBe(groups.includes(browserTest));
     }
   });
 
