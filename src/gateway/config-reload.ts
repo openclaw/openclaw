@@ -11,10 +11,11 @@ import {
 import { capConfigAuditIssues, capConfigAuditPaths } from "../config/io.audit.js";
 import { coerceConfig, hashConfigRaw } from "../config/io.read-helpers.js";
 import { formatConfigIssueLines } from "../config/issue-format.js";
+import { configSourceSnapshotsMatch } from "../config/runtime-config-snapshot-match.js";
 import { resolveConfigWriteFollowUp } from "../config/runtime-snapshot.js";
 import type { RuntimeConfigSnapshotRefreshOptions } from "../config/runtime-snapshot.js";
 import { getRuntimeConfigWriteApplication } from "../config/runtime-write-application.js";
-import { createConfigSource, configSourceSnapshotsMatch } from "../config/source.js";
+import { createConfigSource } from "../config/source.js";
 import {
   findSshMachineWithMovedCredential,
   movedSshCredentialMessage,
@@ -69,6 +70,7 @@ import type {
   GatewayConfigReloaderOptions,
   GatewayConfigReloadCandidate,
   PluginInstallRecords,
+  VerifiedSshDestinations,
 } from "./config-reload.types.js";
 import {
   assertConfigReloadWriteSnapshot,
@@ -303,9 +305,7 @@ export function startGatewayConfigReloader(
       assertInvokerOwned?: () => void;
     },
   ) => {
-    const carriedSshWrites = candidate?.carriedApplications?.flatMap((claim) =>
-      claim.verifiedSshDestinations ? [claim.verifiedSshDestinations] : [],
-    );
+    const carriedSshWrites = candidate?.carriedSshWrites;
     const authoredSource = sourceSnapshot.authoredConfig ?? coerceConfig(sourceSnapshot.parsed);
     if (currentSourceConfig.gateway?.nodes?.ssh) {
       const moved = findSshMachineWithMovedCredential({
@@ -333,9 +333,7 @@ export function startGatewayConfigReloader(
     const acceptedRefresh = runtimeRefresh?.verifiedSshDestinations
       ? { ...runtimeRefresh, verifiedSshDestinations: undefined }
       : runtimeRefresh;
-    const supersededSshWrites = new Set<
-      NonNullable<RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]>
-    >();
+    const supersededSshWrites = new Set<VerifiedSshDestinations>();
     const settleRuntimeApplication = (result: GatewayHotReloadApplication = "applied") => {
       const status = typeof result === "string" ? result : result.status;
       if (candidate?.carriedApplications && supersededSshWrites.size) {
@@ -973,6 +971,7 @@ export function startGatewayConfigReloader(
           ...transferCandidateApplications(
             attemptedCandidate,
             pendingInProcessConfig.compareConfig,
+            (pendingInProcessConfig.carriedSshWrites ??= []),
           ),
         ];
       }
@@ -1162,6 +1161,10 @@ export function startGatewayConfigReloader(
         );
         candidate = exact ?? observed;
         if (exact && observed) {
+          exact.carriedSshWrites = [
+            ...(exact.carriedSshWrites ?? []),
+            ...(observed.carriedSshWrites ?? []),
+          ];
           exact.carriedApplications = [
             ...(exact.carriedApplications ?? []),
             ...(observed.carriedApplications ?? []),
@@ -1289,8 +1292,10 @@ export function startGatewayConfigReloader(
         activeConfigCandidate,
         retryCandidate,
       ].find((candidate) => candidate?.afterWrite?.mode === "restart")?.afterWrite;
+      const carriedSshWrites: VerifiedSshDestinations[] = [];
       const carriedApplications = [...new Set([pendingInProcessConfig, retryCandidate])].flatMap(
-        (candidate) => transferCandidateApplications(candidate, event.sourceConfig),
+        (candidate) =>
+          transferCandidateApplications(candidate, event.sourceConfig, carriedSshWrites),
       );
       retryCandidate = null;
       const afterWrite =
@@ -1308,6 +1313,7 @@ export function startGatewayConfigReloader(
         ...(event.runtimeRefresh ? { runtimeRefresh: event.runtimeRefresh } : {}),
         ...(application ? { application } : {}),
         carriedApplications,
+        carriedSshWrites,
         epoch: observation.revision,
       };
       schedule(0);

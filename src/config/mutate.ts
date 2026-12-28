@@ -79,6 +79,7 @@ import { ConfigMutationConflictError } from "./mutation-conflict.js";
 import type { ConfigMutationBase } from "./mutation-types.js";
 import { resolveConfigPath } from "./paths.js";
 import { setConfigResolutionFacts } from "./resolution-facts.js";
+import { configSourceSnapshotsMatch } from "./runtime-config-snapshot-match.js";
 import {
   finalizeRuntimeSnapshotWrite,
   hasManagedRuntimeConfigWriteOwner,
@@ -98,7 +99,6 @@ import {
   copyRuntimeConfigWriteApplication,
   publishRuntimeConfigWrite,
 } from "./runtime-write-application.js";
-import { configSourceSnapshotsMatch } from "./source.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 import { validateConfigObjectWithPlugins } from "./validation.js";
 import { createConfigWriteAuthorityGuard, mergeConfigWriteOptions } from "./write-authority.js";
@@ -801,7 +801,7 @@ async function replaceConfigFileUnlocked(
       !snapshot.valid ||
       !configSourceSnapshotsMatch(snapshot, params.reapplySaved)
     ) {
-      throw new ConfigMutationConflictError("config changed before reapplying the saved revision");
+      throw new ConfigMutationConflictError("config changed since the saved login was verified");
     }
     const preparedCandidates = await preflightManagedRuntimeConfigWrite(
       snapshot.path,

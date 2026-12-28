@@ -7,6 +7,10 @@ import type { GatewayScheduler } from "../infra/gateway-scheduler.js";
 import type { GatewayReloadPlan } from "./config-reload-plan.js";
 import type { GatewayHotReloadApplication } from "./config-reload-status.types.js";
 
+export type VerifiedSshDestinations = NonNullable<
+  RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]
+>;
+
 export type GatewayConfigReloadCandidate = {
   config: OpenClawConfig;
   compareConfig: OpenClawConfig;
@@ -17,17 +21,14 @@ export type GatewayConfigReloadCandidate = {
   runtimeRefresh?: RuntimeConfigSnapshotRefreshOptions;
   application?: RuntimeConfigWriteApplicationClaim;
   carriedApplications?: RuntimeConfigWriteApplicationClaim[];
+  carriedSshWrites?: VerifiedSshDestinations[];
   epoch: number;
   snapshot: ConfigFileSnapshot;
 };
 
 export type GatewayConfigReloadTransactionOwnership = {
-  supersedeSshWrite?: (
-    write: NonNullable<RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]>,
-  ) => void;
-  carriedSshWrites?: readonly NonNullable<
-    RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]
-  >[];
+  supersedeSshWrite?: (write: VerifiedSshDestinations) => void;
+  carriedSshWrites?: readonly VerifiedSshDestinations[];
   isCurrent: () => boolean;
   hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;

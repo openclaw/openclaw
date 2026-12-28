@@ -2286,6 +2286,56 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it("preserves a sibling login after the first request is superseded", async () => {
+    const lab = { host: "lab.example", user: "dev", port: 22 };
+    const box = { ...lab, host: "box.example" };
+    const verified = new Map([
+      ["Lab", lab],
+      ["Box", box],
+    ]);
+    const config = (password: string): OpenClawConfig => ({
+      gateway: {
+        nodes: {
+          ssh: {
+            Lab: { ...lab, password },
+            Box: { ...box, password: { source: "file", provider: "fixture", id: "/box" } },
+          },
+        },
+      },
+    });
+    const first = config("first-placeholder");
+    const next = config("second-placeholder");
+    const last: OpenClawConfig = { ...next, logging: { level: "debug" } };
+    const application = createRuntimeConfigWriteApplication();
+    const harness = createReloaderHarness(async () => snapshotOf(last, "last"), {
+      initialConfig: {},
+    });
+    try {
+      await harness.reloader.ready;
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          makeWrite(first, "first", {
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          }),
+          application,
+        ),
+      );
+      harness.emitWrite(
+        makeWrite(next, "second", {
+          runtimeRefresh: { verifiedSshDestinations: new Map([["Lab", lab]]) },
+        }),
+      );
+      harness.emitWrite(makeWrite(last, "last"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("superseded");
+      const carried = harness.onHotReload.mock.calls[0]?.[2].carriedSshWrites;
+      expect(carried).toEqual([new Map([["Lab", lab]]), new Map([["Box", box]])]);
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
   it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
     const cfg = (host: string, password: string): OpenClawConfig => ({
       gateway: {
