@@ -669,15 +669,19 @@ class ChatCompletedWorkLayoutTest {
   fun shortPreviewFillsItsRemainingSlotWithoutHidingTheReader() = checkToolGrowth(showAll = false, initial = 19)
 
   @Test
+  fun shortPreviewKeepsTheOpenResultWhenOlderCallsJoin() = checkToolGrowth(showAll = false, initial = 19, prepended = 5)
+
+  @Test
   fun replacingTheLastPreviewCallKeepsTheOpenResultInPlace() = checkToolGrowth(showAll = false, initial = 21, replaceLast = true)
 
   private fun checkToolGrowth(
     showAll: Boolean,
     initial: Int = if (showAll) 21 else 20,
     replaceLast: Boolean = false,
+    prepended: Int = 0,
   ) {
     val history = (1..26).map { toolResult("read-$it", "read", "Report $it", isError = false) }
-    val beforeGrowth = history.take(initial).toMutableList()
+    val beforeGrowth = history.drop(prepended).take(initial).toMutableList()
     if (replaceLast) beforeGrowth[19] = toolResult("previous", "read", "Previous report", isError = false)
     showToolResults(beforeGrowth)
     composeRule.onNode(hasText(nativeString("Tool activity")) and hasClickAction()).assertIsDisplayed().performClick()
@@ -688,7 +692,7 @@ class ChatCompletedWorkLayoutTest {
       calls.assertCountEquals(21)
     }
     calls[17].assertIsDisplayed().performClick()
-    val result = composeRule.onNodeWithText("Report 18")
+    val result = composeRule.onNodeWithText("Report ${18 + prepended}")
     val before = result.assertIsDisplayed().getUnclippedBoundsInRoot()
     composeRule.runOnIdle { readerMounted.value = false }
     composeRule.waitForIdle()
@@ -701,7 +705,7 @@ class ChatCompletedWorkLayoutTest {
     if (showAll) {
       button.assertDoesNotExist()
     } else {
-      calls.assertCountEquals(20)
+      calls.assertCountEquals(if (prepended == 0) 20 else initial + prepended)
       button.performScrollTo().assertIsDisplayed().performClick()
     }
     calls.assertCountEquals(26)

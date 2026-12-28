@@ -534,12 +534,21 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun aClippedPreviewDoesNotExposeCallsBeyondItsSavedCutoff() {
+  fun aClippedPreviewDoesNotExposeCallsBeyondItsSavedCutoff() = checkClippedPreview(initial = 25)
+
+  @Test
+  fun fillingTheLastPreviewSlotSetsTheCutoffBeforeClipping() = checkClippedPreview(initial = 19)
+
+  private fun checkClippedPreview(initial: Int) {
     val rows = (1..25).map { i -> row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$i", "read", "report-$i", "done", false)))) }
-    var history = timeline(rows)
+    var history = timeline(rows.take(initial))
     val tools = ChatToolDisclosures { history }
     val group = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     tools[group] = 20
+    if (initial < 20) {
+      history = timeline(rows.take(20))
+      tools.reconcile()
+    }
     history = timeline(rows.drop(5))
     val current = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
     val limit = checkNotNull(tools[current]).limit

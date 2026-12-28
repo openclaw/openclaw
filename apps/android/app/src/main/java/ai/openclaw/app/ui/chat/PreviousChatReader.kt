@@ -4,6 +4,12 @@ import ai.openclaw.app.chat.ChatComposerOwner
 import androidx.compose.runtime.State
 import androidx.compose.runtime.saveable.SaveableStateRegistry
 
+internal data class PreviousChatPosition(
+  val listIndex: Int = -1,
+  val openResults: Int = 0,
+  val observedCalls: Set<String> = emptySet(),
+)
+
 internal class PreviousChatReader private constructor(
   val state: ChatReaderState,
 ) {
@@ -34,7 +40,17 @@ internal class PreviousChatReader private constructor(
           }?.requireNoNulls() ?: return null
       val state = createChatReaderStateSaver().restore(snapshot) ?: return null
       val row = state.readingItemKey
-      if (!state.initialized || state.followTarget != null || row?.startsWith("tools:") != true) return PreviousChatReader(state)
+      if (!state.initialized || state.followTarget != null || row == null) return PreviousChatReader(state)
+      if (row.startsWith("message:") && state.readingOffset >= 0) {
+        val index =
+          values
+            .filterIsInstance<List<*>>()
+            .singleOrNull { it.size == 2 && it[0] is Int && it[1] == state.readingOffset }
+            ?.first() as? Int
+        val position = index?.takeIf { it >= 0 }?.let { PreviousChatPosition(listIndex = it) }
+        return PreviousChatReader(state.copy(previousPosition = position))
+      }
+      if (!row.startsWith("tools:")) return PreviousChatReader(state)
       val flags =
         values
           .filterIsInstance<Map<*, *>>()
@@ -47,28 +63,52 @@ internal class PreviousChatReader private constructor(
       if (group?.get(0) != true || group[1] == null) return PreviousChatReader(state)
       val limit = if (group[1] == true) Int.MAX_VALUE else COMPLETED_TOOL_DETAIL_LIMIT
       val results = choices.filter { it.size == 1 }
-      val pending = if (results.all { it.single() == true }) results.size else 0
-      return PreviousChatReader(state.copy(readingToolLimit = limit, pendingToolResults = pending))
+      val pending =
+        if (row != "tools:root" && results.isNotEmpty() && results.all { it.single() == true }) {
+          PreviousChatPosition(openResults = results.size)
+        } else {
+          null
+        }
+      return PreviousChatReader(state.copy(readingToolLimit = limit, previousPosition = pending))
     }
   }
 }
 
-internal fun ChatReaderState.pendingResults(
-  group: ChatTimelineItem.ToolActivity,
-  limit: Int,
-): List<ChatTimelineTool> {
-  if (pendingToolResults == 0 || chatTimelineItemKey(group) != readingItemKey) return emptyList()
-  val visible = group.tools.take(limit).filter { completedToolKind(it.activity.name) != CompletedToolKind.Progress }
-  return visible.takeIf { it.size == pendingToolResults && it.all { entry -> completedToolResultPresentation(entry.activity).expandable } }.orEmpty()
+private fun String.previousHistoryTail(): String = substringAfter(':', "").replaceFirst(":runs=0:subagents=false:tools=", ":runs=0:tools=")
+
+private fun ChatReaderState.matchesPreviousHistory(timeline: ChatTimeline): Boolean {
+  val tail = latestContentVersion?.previousHistoryTail()?.takeIf(String::isNotEmpty) ?: return false
+  return latestUserMessageVersion == timeline.latestUserMessageVersion && tail == timeline.latestContentVersion.previousHistoryTail()
+}
+
+internal fun ChatReaderState.rebindPreviousMessage(timeline: ChatTimeline): ChatReaderState? {
+  val index = previousPosition?.listIndex ?: return null
+  val item = timeline.items.getOrNull(index) as? ChatTimelineItem.Message ?: return null
+  if (!matchesPreviousHistory(timeline)) return null
+  return copy(
+    readingItemKey = chatTimelineItemKey(item),
+    readingItemVersion = chatTimelineItemVersion(item),
+    readingItemCanonicalVersion = chatTimelineItemCanonicalVersion(item),
+    readingWindowSize = timeline.historyMessageCount,
+    previousPosition = null,
+  )
 }
 
 internal fun ChatReaderState.restoreResults(
   group: ChatTimelineItem.ToolActivity,
   disclosure: ChatToolDisclosure,
+  timeline: ChatTimeline? = null,
 ): ChatReaderState {
-  if (disclosure.openResults.isNotEmpty()) return this
-  val results = pendingResults(group, disclosure.limit)
-  if (results.isEmpty()) return this
-  for (entry in results) disclosure.toggle(group.resultKey(entry))
-  return copy(pendingToolResults = 0)
+  val pending = previousPosition ?: return this
+  if (pending.openResults == 0 || chatTimelineItemKey(group) != readingItemKey || disclosure.openResults.isNotEmpty()) return this
+  val visible = group.tools.take(disclosure.limit).filter { completedToolKind(it.activity.name) != CompletedToolKind.Progress }
+  val calls = visible.mapNotNull { it.activity.toolCallId?.takeIf(String::isNotBlank) }.toSet()
+  if (calls.size != visible.size || calls.size > pending.openResults || !calls.containsAll(pending.observedCalls)) return copy(previousPosition = null)
+  val changed = latestContentVersion != null && (timeline == null || !matchesPreviousHistory(timeline))
+  if (changed && calls.size == pending.openResults) return this
+  if (calls.size < pending.openResults || visible.any { !completedToolResultPresentation(it.activity).expandable }) {
+    return copy(previousPosition = pending.copy(observedCalls = calls))
+  }
+  for (entry in visible) disclosure.toggle(group.resultKey(entry))
+  return copy(previousPosition = null)
 }

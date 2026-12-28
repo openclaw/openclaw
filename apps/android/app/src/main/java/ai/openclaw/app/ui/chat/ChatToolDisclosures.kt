@@ -23,10 +23,12 @@ internal fun ChatTimelineItem.ToolActivity.resultKey(entry: ChatTimelineTool): P
 internal fun ChatTimelineItem.ToolActivity.restoredToolLimit(
   limit: Int,
   boundary: String?,
+  growing: Boolean = false,
 ): Int {
   if (limit == Int.MAX_VALUE || boundary == null) return limit
   val index = tools.indexOfFirst { it.key == boundary }
-  return if (index >= 0) index + 1 else limit
+  if (index < 0) return limit
+  return if (growing) maxOf(limit, index + 1) else index + 1
 }
 
 internal class ChatToolDetails(
@@ -43,8 +45,16 @@ internal data class ChatToolDisclosure(
   val limit: Int,
   val boundary: String?,
   private val details: ChatToolDetails = ChatToolDetails(),
+  val growing: Boolean = false,
 ) {
   val openResults get() = details.openResults
+
+  fun withVisibleEnd(group: ChatTimelineItem.ToolActivity): ChatToolDisclosure {
+    val end = group.restoredToolLimit(limit, boundary, growing)
+    val canGrow = end == COMPLETED_TOOL_DETAIL_LIMIT && group.tools.size < end
+    val last = if (canGrow) group.tools.lastOrNull() else group.tools.getOrNull(end - 1)
+    return copy(boundary = last?.key, growing = canGrow)
+  }
 
   fun toggle(key: Pair<String, String?>) {
     details.openResults = if (key in openResults) openResults - key else openResults + key
@@ -122,7 +132,7 @@ internal class ChatToolDisclosures(
 
   operator fun get(group: ChatTimelineItem.ToolActivity): ChatToolDisclosure? {
     val saved = groups[savedKey(group)] ?: return null
-    val limit = group.restoredToolLimit(saved.limit, saved.boundary)
+    val limit = group.restoredToolLimit(saved.limit, saved.boundary, saved.growing)
     return if (limit == saved.limit) saved else saved.copy(limit = limit)
   }
 
@@ -131,10 +141,10 @@ internal class ChatToolDisclosures(
     limit: Int,
   ) {
     val key = savedKey(group)
-    val boundary = group.tools.getOrNull(limit - 1)?.key
-    groups[key] =
-      groups[key]?.copy(limit = limit, boundary = boundary)
-        ?: ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit, boundary)
+    val disclosure =
+      groups[key]?.copy(limit = limit, boundary = null, growing = false)
+        ?: ChatToolDisclosure(chatTimelineItemVersion(group), chatTimelineItemCanonicalVersion(group), limit, null)
+    groups[key] = disclosure.withVisibleEnd(group)
   }
 
   fun reconcile() {
@@ -147,9 +157,13 @@ internal class ChatToolDisclosures(
       val saved = groups[oldKey] ?: continue
       val version = chatTimelineItemVersion(group)
       val canonical = chatTimelineItemCanonicalVersion(group) ?: saved.canonical.takeIf { version == saved.version }
-      if (version == null && canonical == null) continue
+      val observed = if (saved.growing && group.tools.any { it.key == saved.boundary }) saved.withVisibleEnd(group) else saved
+      if (version == null && canonical == null) {
+        if (observed != saved) groups[oldKey] = observed
+        continue
+      }
       if (oldKey != key) groups.remove(oldKey)
-      groups[key] = saved.copy(version = version, canonical = canonical)
+      groups[key] = observed.copy(version = version, canonical = canonical)
     }
   }
 
@@ -173,11 +187,14 @@ internal class ChatToolDisclosures(
             add(ArrayList(group.openResults))
             add(group.boundary.orEmpty())
           }
+          val growing = state.groups.filterValues { it.growing }.keys
+          if (growing.isNotEmpty()) add(ArrayList(growing))
         }
       },
       restore = { saved ->
         ChatToolDisclosures(timeline).apply {
           if (saved.firstOrNull() == owner) {
+            val growing = (saved.lastOrNull() as? List<*>)?.toSet().orEmpty()
             for (i in 1..saved.size - 6 step 6) {
               val key = saved[i] as? String ?: continue
               val limit = saved[i + 1] as? Int ?: continue
@@ -185,7 +202,7 @@ internal class ChatToolDisclosures(
               val canonical = (saved[i + 3] as? String)?.takeIf(String::isNotEmpty)
               val results = (saved[i + 4] as? List<*>)?.filterIsInstance<Pair<String, String?>>().orEmpty()
               val boundary = (saved[i + 5] as? String)?.takeIf(String::isNotEmpty)
-              if (limit > 0) groups[key] = ChatToolDisclosure(version, canonical, limit, boundary, ChatToolDetails(results.toSet()))
+              if (limit > 0) groups[key] = ChatToolDisclosure(version, canonical, limit, boundary, ChatToolDetails(results.toSet()), growing = key in growing)
             }
           }
         }
