@@ -161,3 +161,14 @@ it("uses the mapped non-video model even on the first turn unless selection is l
   expect(resolve(first)).toEqual([{ provider: "openai", model: "gpt-4.1" }]);
   expect(resolve({ ...first, entry: { modelSelectionLocked: true } })).toEqual([gemini]);
 });
+
+it("includes the inherited text primary after a mapped video model", () => {
+  const cfg = {
+    agents: { defaults: { model: { primary: "openai/gpt-4.1" } } },
+    channels: { modelByChannel: { telegram: { "*": "google/gemini-3.5-flash" } } },
+  };
+  expect(resolve({ cfg, channel: "telegram", sessionKey: "agent:main:main" })).toEqual([
+    gemini,
+    { provider: "openai", model: "gpt-4.1" },
+  ]);
+});

@@ -345,12 +345,29 @@ describe("automatic media selection", () => {
         }
         result = await runCapability({
           capability: "video",
-          cfg: {},
+          cfg:
+            "api" in options
+              ? {
+                  models: {
+                    providers: {
+                      google: {
+                        api: "google-generative-ai",
+                        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+                        models: [],
+                      },
+                    },
+                  },
+                }
+              : {},
           ctx,
           attachments: cache,
           media,
           providerRegistry,
-          activeModel: { provider: "google", model, api: "google-interactions" },
+          activeModel: {
+            provider: "google",
+            model,
+            api: "api" in options ? "google-generative-ai" : "google-interactions",
+          },
           ...("prompt" in options ? { config: { prompt: options.prompt } } : {}),
           ...("enabled" in options ? { config: { enabled: options.enabled } } : {}),
           ...("unsettled" in options

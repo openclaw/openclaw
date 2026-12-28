@@ -5,6 +5,7 @@ import {
   resolveEffectiveModelFallbacks,
   sessionModelFallbackSelection,
 } from "../../agents/model-selection-config.js";
+import { resolveFallbackModelSelection } from "../../agents/model-selection-resolve.js";
 import {
   resolveModelRefFromString,
   type ModelAliasIndex,
@@ -134,16 +135,17 @@ export function resolvePreprocessingReplyModels(params: {
   if (!visibility.allows(selected)) {
     return undefined;
   }
+  const fallbacksOverride = resolveEffectiveModelFallbacks({
+    cfg,
+    agentId,
+    sessionKey,
+    selectedModel: selected,
+    selectionContext: "chat",
+    ...sessionModelFallbackSelection(sessionEntry, selected),
+    modelSelectionLocked: sessionEntry?.modelSelectionLocked,
+  });
   const fallbacks =
-    resolveEffectiveModelFallbacks({
-      cfg,
-      agentId,
-      sessionKey,
-      selectedModel: selected,
-      selectionContext: "chat",
-      ...sessionModelFallbackSelection(sessionEntry, selected),
-      modelSelectionLocked: sessionEntry?.modelSelectionLocked,
-    }) ?? resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
+    fallbacksOverride ?? resolveAgentModelFallbackValues(cfg.agents?.defaults?.model);
   const models: ModelRef[] = [{ provider: selected.provider, model: selected.model }];
   for (const raw of fallbacks) {
     const ref = resolveModelRefFromString({ cfg, agentId, raw, defaultProvider, aliasIndex })?.ref;
@@ -151,6 +153,20 @@ export function resolvePreprocessingReplyModels(params: {
       return undefined;
     }
     models.push(ref);
+  }
+  // Inherited routes also try the configured primary after the requested model.
+  if (fallbacksOverride === undefined) {
+    const { primary } = resolveFallbackModelSelection({
+      cfg,
+      agentId,
+      allowPluginNormalization: false,
+    });
+    if (
+      primary &&
+      !models.some((ref) => ref.provider === primary.provider && ref.model === primary.model)
+    ) {
+      models.push({ provider: primary.provider, model: primary.model });
+    }
   }
   // A role that forbids one of these models makes the reply switch to another one later.
   if (
