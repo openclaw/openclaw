@@ -74,12 +74,13 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         const native = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
         const owner = await createPluginCaptureOwner(native);
         let sourceCreated = false;
-        let journal: string | undefined;
         resources.adopt({
           async release() {
             journalAtRelease =
-              journal !== undefined &&
-              (await fs.lstat(journal).catch(() => undefined))?.isFile() === true;
+              generation !== "" &&
+              (
+                await fs.lstat(path.join(generation, "owner.sqlite-journal")).catch(() => undefined)
+              )?.isFile() === true;
             await settleWithCleanup(
               sourceCreated ? owner.releaseSource(0) : Promise.resolve(),
               () => owner.close(),
@@ -115,7 +116,7 @@ it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-in
         expect(live).toHaveLength(1);
         [admittedBroker] = live;
         generation = path.dirname(path.dirname(capture.directory));
-        journal = path.join(generation, "owner.sqlite-journal");
+        const journal = path.join(generation, "owner.sqlite-journal");
         expect((await fs.lstat(journal)).isFile()).toBe(true);
         expect(await native.retireIdleBroker()).toBe(false);
         return {
