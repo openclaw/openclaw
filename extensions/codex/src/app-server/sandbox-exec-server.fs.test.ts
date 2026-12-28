@@ -994,6 +994,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "SANDBOX_SSH_HOST_KEY",
       "Sandbox SSH host verification failed. Ask the operator to verify the host fingerprint and trusted host keys.",
     ],
+    [
+      "find: /private/storage: Input/output error",
+      undefined,
+      "Input/output error while listing /workspace/reports. Retry or ask the operator to check sandbox storage.",
+    ],
     ["Not a directory", undefined, "Not a directory; cannot list directories: /workspace/reports"],
   ] as const)(
     "redacts enumeration failure after admission without inferring SSH from status: %s",

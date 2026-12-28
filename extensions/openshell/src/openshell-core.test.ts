@@ -528,6 +528,37 @@ describe("openshell backend manager", () => {
     });
     expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
   });
+  it.each(["setup", "publication"])(
+    "preserves original first-start %s failures for ordinary commands",
+    async (phase) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      cliMocks.runOpenShellCli.mockResolvedValue({
+        code: 0,
+        stdout: trustedOpenShellRuntimeOutput(),
+        stderr: "",
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "remote",
+      });
+      const cause = Object.assign(new Error("private.example /secret"), {
+        code: phase === "setup" ? "ENOENT" : "EIO",
+      });
+      if (phase === "publication") {
+        cliMocks.runOpenShellCli.mockResolvedValueOnce({
+          code: 1,
+          stdout: "",
+          stderr: "sandbox not found",
+        });
+        sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(cause);
+      } else {
+        cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
+      }
+      await expect(backend.runShellCommand({ script: "true", allowFailure: true })).rejects.toBe(
+        cause,
+      );
+    },
+  );
   it("preserves a local SSH launch rejection unless the directory probe opts in", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({
@@ -695,7 +726,11 @@ describe("openshell backend manager", () => {
     });
     sandboxMocks.runSshSandboxCommand.mockRejectedValueOnce(new Error("private.example /secret"));
     await expect(
-      backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+      backend.runRemoteShellScript!({
+        script: "true",
+        allowFailure: true,
+        diagnoseTransport: true,
+      }),
     ).rejects.toMatchObject({
       code: "SANDBOX_WORKSPACE_PREPARATION",
       message:
@@ -770,7 +805,11 @@ describe("openshell backend manager", () => {
     cliMocks.createOpenShellSshSession.mockRejectedValueOnce(cause);
     sandboxMocks.runSshSandboxCommand.mockClear();
     await expect(
-      backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+      backend.runRemoteShellScript!({
+        script: "true",
+        allowFailure: true,
+        diagnoseTransport: true,
+      }),
     ).rejects.toMatchObject({
       code: "SANDBOX_BACKEND_SETUP",
       message: "Sandbox backend setup failed",

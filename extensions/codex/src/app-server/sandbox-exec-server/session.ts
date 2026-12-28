@@ -837,6 +837,14 @@ export class CodexSandboxExecSession {
     ) {
       const stderr = result.stderr.toString("utf8").trim();
       if (pinnedPath !== undefined) {
+        if (
+          /input\/output error/i.test(stderr) &&
+          !stderr.includes("Sandbox directory changed after authorization")
+        ) {
+          throw new Error(
+            `Input/output error while listing ${filePath}. Retry or ask the operator to check sandbox storage.`,
+          );
+        }
         throw directoryFailure(stderr, filePath);
       }
       throw new Error(stderr || `sandbox directory listing failed with code ${result.code}`);

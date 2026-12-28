@@ -531,12 +531,27 @@ class OpenShellSandboxBackendImpl {
   async runRemoteShellScript(
     params: SandboxBackendCommandParams,
   ): Promise<SandboxBackendCommandResult> {
-    await this.ensureSandboxExists();
-    if (this.params.execContext.config.mode === "mirror") {
-      await this.prepareRemoteWorkspace(params.signal);
-    }
-    if (!params.diagnoseTransport) {
-      return this.runRemoteShellScriptInternal(params);
+    // Startup may be shared. Select the diagnostic at the caller boundary.
+    try {
+      await this.ensureSandboxExists();
+      if (this.params.execContext.config.mode === "mirror") {
+        await this.prepareRemoteWorkspace(params.signal);
+      }
+      if (!params.diagnoseTransport) {
+        return await this.runRemoteShellScriptInternal(params);
+      }
+    } catch (error) {
+      if (
+        !params.diagnoseTransport &&
+        error instanceof Error &&
+        "code" in error &&
+        (error.code === "SANDBOX_BACKEND_SETUP" ||
+          error.code === "SANDBOX_WORKSPACE_PREPARATION") &&
+        error.cause !== undefined
+      ) {
+        throw error.cause;
+      }
+      throw error;
     }
     try {
       return await this.runRemoteShellScriptInternal(params);
