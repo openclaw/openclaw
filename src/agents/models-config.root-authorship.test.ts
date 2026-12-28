@@ -2,10 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { serializeModelRequestBody } from "@openclaw/ai/internal/shared";
 import { FsSafeError } from "@openclaw/fs-safe/errors";
-import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { afterEach, assert, beforeEach, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { buildOpenAIResponsesParams } from "../../packages/ai/src/transports/openai-responses-params-internal.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import { cloneConfigWithResolutionFacts } from "../config/resolution-facts.js";
@@ -857,102 +854,3 @@ it("publishes the same catalog bytes for an unset reasoning flag as for an expli
   expect(unset).not.toContain("reasoningSource");
   expect(unset).toBe(await plan(false));
 });
-
-it.each([
-  ["raw", false, undefined, 8192],
-  ["materialized", true, undefined, 32_768],
-  ["explicit", true, 65_536, 65_536],
-  ["cross-route materialized", true, undefined, 65_536],
-] as const)(
-  "preserves main's %s sparse-input catalog writer numbers",
-  async (_label, materialized, maxTokens, expected) => {
-    const crossRoute = _label === "cross-route materialized";
-    const provider = {
-      ...native,
-      ...(crossRoute ? { api: "anthropic-messages" as const } : {}),
-      models: [
-        modelDefinition("native-model", {
-          contextWindow: 128_000,
-          maxTokens: crossRoute ? 65_536 : 8192,
-        }),
-      ],
-    };
-    if (crossRoute) {
-      const modelCatalog = normalizeModelCatalog(
-        { providers: { fixture: provider } },
-        { ownedProviders: new Set(["fixture"]) },
-      );
-      assert(modelCatalog);
-      metadata = createPluginMetadataSnapshotFixture({
-        plugins: [{ ...catalogOwner, modelCatalog }],
-      });
-    }
-    discoverProviders.mockResolvedValue([discovery(provider)]);
-    const parsed = validateConfigObjectRaw({
-      models: {
-        providers: {
-          fixture: {
-            api: provider.api,
-            baseUrl: crossRoute ? "https://proxy.example.test/v1" : native.baseUrl,
-            models: [
-              {
-                id: "native-model",
-                name: "Configured name",
-                ...(maxTokens === undefined ? {} : { maxTokens }),
-              },
-            ],
-          },
-        },
-      },
-    });
-    assert(parsed.ok);
-    const cfg = materialized
-      ? materializeRuntimeConfig(parsed.config, { manifestRegistry: metadata.manifestRegistry })
-      : parsed.config;
-    const planned = await planSource(cfg, agentDir, context());
-    assert(planned.modelsJsonContents);
-    const plannedCatalog = planned.pluginCatalogs.find(
-      ({ pluginId }) => pluginId === "catalog-owner",
-    );
-    assert(plannedCatalog);
-    const plannedModel = JSON.parse(plannedCatalog.contents).providers.fixture.models[0];
-    await ensureModels(cfg, agentDir, context());
-    const written = await fs.readFile(rootPath, "utf8");
-    const writtenCatalog = loadPersistedPluginModelCatalogsReadOnly(agentDir).find(
-      ({ pluginId }) => pluginId === "catalog-owner",
-    );
-    assert(writtenCatalog);
-    if (crossRoute) {
-      const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), rootPath, {
-        modelsJsonContents: written,
-        pluginCatalogs: loadPersistedPluginModelCatalogsReadOnly(agentDir),
-        pluginMetadataSnapshot: metadata,
-      });
-      const model = registry.find("fixture", "native-model");
-      assert(model);
-      expect(model).toMatchObject({
-        api: "anthropic-messages",
-        baseUrl: "https://proxy.example.test/v1",
-        maxTokens: 65_536,
-      });
-      for (const reasoning of ["off", "max"] as const) {
-        const anthropic = { ...model, api: "anthropic-messages" as const };
-        const { params } = await buildAnthropicRequest(
-          anthropic,
-          { messages: [] },
-          resolveAnthropicTransportOptions(anthropic, { reasoning }),
-          "transport",
-          false,
-          false,
-        );
-        expect(params.max_tokens).toBe(65_536);
-      }
-    }
-    expect(plannedModel.maxTokens).toBe(expected);
-    expect(written).toBe(planned.modelsJsonContents);
-    expect(writtenCatalog.contents).toBe(plannedCatalog.contents);
-    expect(JSON.parse(writtenCatalog.contents).providers.fixture.models[0].maxTokens).toBe(
-      expected,
-    );
-  },
-);

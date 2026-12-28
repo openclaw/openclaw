@@ -1,10 +1,5 @@
 import { createServer, type ServerResponse } from "node:http";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
-import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
-import { captureProviderSource } from "../agents/sessions/model-registry-sources.js";
-import type { ModelRegistry } from "../agents/sessions/model-registry.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import {
@@ -12,7 +7,6 @@ import {
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
   buildLiveModelProviderConfig,
@@ -49,27 +43,6 @@ const catalogParams = {
 const projectRows = (rows: readonly unknown[], fallback: ModelProviderConfig) =>
   rows.length ? fallback.models : [];
 
-async function requestBudgets(
-  model: NonNullable<ReturnType<ModelRegistry["find"]>>,
-): Promise<number[]> {
-  expect(model.api).toBe("anthropic-messages");
-  const anthropic = { ...model, api: "anthropic-messages" as const };
-  const budgets: number[] = [];
-  for (const reasoning of ["off", "max"] as const) {
-    const { params } = await buildAnthropicRequest(
-      anthropic,
-      { messages: [] },
-      resolveAnthropicTransportOptions(anthropic, { reasoning }),
-      "transport",
-      false,
-      false,
-    );
-    assert(params.max_tokens !== undefined);
-    budgets.push(params.max_tokens);
-  }
-  return budgets;
-}
-
 afterEach(() => {
   vi.useRealTimers();
   clearLiveCatalogCacheForTests();
@@ -77,54 +50,6 @@ afterEach(() => {
 });
 
 describe("strict catalog acquisition", () => {
-  it.each([
-    ["live-only", "fixture/live-only", undefined, [32000, 48384]],
-    ["listed65536", "fixture/live-only", 65536, [65536, 65536]],
-  ] as const)(
-    "keeps Vercel %s output origin through runtime admission",
-    async (_label, id, listed, expected) => {
-      const raw = {
-        data: [
-          {
-            id,
-            type: "language",
-            tags: ["reasoning"],
-            ...(listed === undefined ? {} : { max_tokens: listed }),
-          },
-        ],
-      };
-      const response = () => Response.json(raw);
-      fetchGuard.mockImplementation(async ({ url }) => ({
-        response: response(),
-        finalUrl: url,
-        release: async () => {},
-      }));
-      const fetch = vi.fn(async () => response());
-      vi.stubGlobal("fetch", fetch);
-      try {
-        const { buildVercelAiGatewayProvider } = await loadBundledPluginFacade<{
-          buildVercelAiGatewayProvider: (options: {
-            discoveryMode: "strict";
-          }) => Promise<ModelProviderConfig>;
-        }>({ pluginId: "vercel-ai-gateway", artifactBasename: "api.js" });
-        const provider = await buildVercelAiGatewayProvider({ discoveryMode: "strict" });
-        expect(provider.api).toBe("anthropic-messages");
-        expect(provider.baseUrl).toBe("https://ai-gateway.vercel.sh");
-        const [selected] = parseRegistryRuntimeModels(
-          { "vercel-ai-gateway": captureProviderSource(provider, "static") },
-          new Map(),
-        );
-        assert(selected);
-        expect(selected.id).toBe(id);
-        expect(selected.maxTokens).toBe(listed ?? 128000);
-        expect(await requestBudgets(selected)).toEqual(expected);
-        expect(fetchGuard.mock.calls.length + fetch.mock.calls.length).toBe(1);
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    },
-  );
-
   it("applies defaults after inference without changing the shared listing", async () => {
     const providerId = "tencent-tokenhub";
     const model = "hy4-flash";

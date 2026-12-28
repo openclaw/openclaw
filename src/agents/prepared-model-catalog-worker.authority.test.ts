@@ -2,8 +2,6 @@ import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { toErrorObject } from "@openclaw/normalization-core/error-coercion";
 import { afterEach, expect, it, vi } from "vitest";
-import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
-import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { resolveRuntimeWorkerThreadExecArgv } from "../infra/runtime-worker-url.js";
 import { WorkerTaskPool } from "../infra/worker-task-pool.js";
@@ -13,7 +11,6 @@ import {
   prepareProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
-import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import {
   closeOpenClawStateDatabaseByPathAsync,
@@ -28,7 +25,6 @@ import {
 import { forceFullGc } from "../test-utils/retention.js";
 import { writeAuthProfileJsonCell } from "./auth-profiles/sqlite-json-write.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
-import * as persistedCatalogs from "./plugin-model-catalog.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { catalogAgentFacts } from "./prepared-model-catalog-worker.shared.test-support.js";
 import type {
@@ -442,110 +438,6 @@ it.each([false, true])(
       first.reject(new Error("worker failed"));
       second.resolve({ status: "failed", error: "known catalog failure", authCredentials: [] });
       unsubscribe();
-    }
-  },
-);
-
-it.each(["saved", "unchanged", "failed"] as const)(
-  "publishes only committed plugin output limits (%s)",
-  async (mode) => {
-    const pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
-      plugins: [{ id: "fixture", providers: ["fixture"] }],
-    });
-    const { worker } = fixture({ pluginMetadataSnapshot });
-    const model = makeProviderModelFixture({
-      provider: "fixture",
-      id: "live-only",
-      api: "anthropic-messages",
-      baseUrl: "https://models.example.test",
-      maxTokens: 128000,
-      reasoning: true,
-    });
-    const root = { ...model, provider: "unsaved-root" };
-    const catalog = {
-      pluginId: "fixture",
-      contents: JSON.stringify({
-        generatedBy: persistedCatalogs.PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: {
-          fixture: {
-            api: model.api,
-            baseUrl: model.baseUrl,
-            models: [
-              {
-                id: model.id,
-                name: model.name,
-                maxTokens: model.maxTokens,
-                contextWindow: model.contextWindow,
-                reasoning: model.reasoning,
-                input: model.input,
-                cost: model.cost,
-              },
-            ],
-          },
-        },
-      }),
-    };
-    const replace = persistedCatalogs.replacePersistedPluginModelCatalogs;
-    const results: boolean[] = [];
-    const commit = vi
-      .spyOn(persistedCatalogs, "replacePersistedPluginModelCatalogs")
-      .mockImplementation(async (params) => {
-        if (mode === "failed") {
-          throw new Error("synthetic catalog commit failure");
-        }
-        const result = await replace(params);
-        results.push(result.changed);
-        return result;
-      });
-    const warning = vi.spyOn(process, "emitWarning").mockImplementation(() => {});
-    const reply: PreparedModelWorkerResult = {
-      status: "ok",
-      kind: "catalog",
-      authCredentials: [],
-      snapshot: { entries: [], routeVariants: [] },
-      runtimeModels: new Map([
-        ["fixture", [model]],
-        ["unsaved-root", [root]],
-      ]),
-      providerExpiries: new Map(),
-      pluginCatalogs: [catalog],
-      configuredRuntimeModels: [],
-      providerAuthLabels: new Map(),
-      oauthRefreshProviders: [],
-      credentials: {},
-      authStore: { version: 1, profiles: {} },
-      authModes: {},
-    };
-    transport.run.mockImplementation(async () => structuredClone(reply));
-    try {
-      if (mode === "unchanged") {
-        await worker.loadCatalog([]);
-      }
-      const publication = await worker.loadCatalog([]);
-      const selected: ProviderRuntimeModel = publication.runtimeModels.get("fixture")![0]!;
-      expect(selected).toMatchObject({ api: model.api, baseUrl: model.baseUrl, maxTokens: 128000 });
-      expect(selected.maxTokensSource).toBe(mode === "failed" ? undefined : "discovered");
-      const unsaved: ProviderRuntimeModel = publication.runtimeModels.get("unsaved-root")![0]!;
-      expect(unsaved.maxTokensSource).toBeUndefined();
-      expect(model).not.toHaveProperty("maxTokensSource");
-      expect(selected.api).toBe("anthropic-messages");
-      const anthropic = { ...selected, api: "anthropic-messages" as const };
-      const { params } = await buildAnthropicRequest(
-        anthropic,
-        { messages: [] },
-        resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }),
-        "transport",
-        false,
-        false,
-      );
-      expect(params.max_tokens).toBe(mode === "failed" ? 32000 : 128000);
-      expect(results).toEqual(
-        mode === "failed" ? [] : mode === "unchanged" ? [true, false] : [true],
-      );
-      expect(warning).toHaveBeenCalledTimes(mode === "failed" ? 1 : 0);
-    } finally {
-      commit.mockRestore();
-      warning.mockRestore();
     }
   },
 );

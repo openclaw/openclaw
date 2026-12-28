@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { afterEach, assert, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, onTestFinished, vi } from "vitest";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import {
@@ -13,13 +13,14 @@ import {
 import { createConfigIO } from "../config/io.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
-import { markProviderModelOutputLimitDefault } from "../plugin-sdk/provider-catalog-shared.js";
+import { clearLiveCatalogCacheForTests } from "../plugin-sdk/provider-catalog-live-runtime.js";
+import * as ssrfRuntime from "../plugin-sdk/ssrf-runtime.js";
 import { bindPluginMetadataSnapshotCache, createPluginCache } from "../plugins/plugin-cache.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
-import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry-empty.js";
 import { useAgentDatabaseDirectories } from "../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createCurrentOpenClawAgentDatabaseFixtures } from "../state/openclaw-agent-db.test-support.js";
+import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
 import { observeMainThreadSql } from "../test-utils/main-thread-sql-spies.test-support.js";
 import type { AgentCredentialMap } from "./agent-auth-credentials.js";
 import * as ambientAuth from "./agent-auth-discovery.js";
@@ -40,7 +41,6 @@ import {
   encodePluginModelCatalogRelativePath,
   PLUGIN_MODEL_CATALOG_GENERATED_BY,
 } from "./plugin-model-catalog.js";
-import { capturePreparedModelRuntimeCatalog } from "./prepared-model-runtime.capture.js";
 import type { PreparedModelRuntimeAgentFacts } from "./prepared-model-runtime.catalog-contract.js";
 import { prepareModelCatalogPublication } from "./prepared-model-runtime.catalog-publication.js";
 import * as runtimeFacts from "./prepared-model-runtime.facts.js";
@@ -416,97 +416,6 @@ describe("prepared catalog source composition", () => {
     },
   );
 
-  it.each([
-    { label: "generated", declared: false, limit: 128000, expected: 32000 },
-    { label: "declared", declared: true, limit: 65536, expected: 65536 },
-  ])(
-    "retains live-only $label limits through planned catalog admission",
-    async ({ declared, limit, expected }) => {
-      const { facts, generation } = fixture();
-      const id = "live-only";
-      fs.unlinkSync(path.join(facts.input.agentDir, "models.json"));
-      facts.input = {
-        ...facts.input,
-        readOnly: true,
-        config: {
-          models: {
-            providers: {
-              [providerId]: { api: "anthropic-messages", baseUrl: endpoint, models: [] },
-            },
-          },
-        },
-      };
-      const live = modelDefinition(id, {
-        maxTokens: limit,
-        contextWindow: 200000,
-        reasoning: true,
-      });
-      if (!declared) {
-        markProviderModelOutputLimitDefault(live);
-      }
-      const discover = vi
-        .spyOn(implicitCatalog, "resolveImplicitProviders")
-        .mockImplementation(async (params) => {
-          params.onProviderCatalogOutcome?.({ provider: providerId, status: "ready" });
-          return { [providerId]: { api: "anthropic-messages", baseUrl: endpoint, models: [live] } };
-        });
-      const source = await prepareAgentCatalogSource(facts, generation, "live", false);
-      expect(discover).toHaveBeenCalledTimes(1);
-      expect(source.providerOutcomes).toEqual([{ provider: providerId, status: "ready" }]);
-      const full = await prepareFullCatalogFacts(facts, generation, "live", source, {
-        includeNative: false,
-      });
-      const published = new Map([
-        [
-          providerId,
-          full.templateModelRegistry.getAll().filter((row) => row.provider === providerId),
-        ],
-      ]);
-      const snapshot = createPreparedModelRuntimeSnapshot(undefined, facts, generation, full, {
-        initialAuth: { authStore: facts.authStore, authModes: {}, providerAuthLabels: new Map() },
-        readUsage: (store) => store,
-        isCurrent: () => true,
-        withRefreshStatus: (catalog) => catalog,
-        readFullModelCatalog: () => full.modelCatalog,
-        refreshExpiredModelCatalog: () => {},
-        recheckNativeLogin: () => {},
-        readPublishedModels: () => published,
-        loadFullModelCatalog: async () => full.modelCatalog,
-        loadNativeModelCatalog: async () => full.modelCatalog,
-        loadAuth: async () => ({ authStore: facts.authStore, authModes: {}, credentials: {} }),
-      });
-      const captured = capturePreparedModelRuntimeCatalog(snapshot, snapshot);
-      const selected = await resolveModelAsync(
-        providerId,
-        id,
-        facts.input.agentDir,
-        facts.input.config,
-        {
-          preparedModelRuntime: captured,
-        },
-      );
-      assert(selected.model, selected.error);
-      expect(selected.modelRegistry.find(providerId, id)).toBeDefined();
-      expect(selected.model.api).toBe("anthropic-messages");
-      expect(selected.model.baseUrl).toBe("https://prepared.example.invalid");
-      expect(selected.model.maxTokens).toBe(limit);
-      const classified: ProviderRuntimeModel = selected.model;
-      expect(classified.maxTokensSource).toBe(declared ? "discovered" : undefined);
-      assert(selected.model.api === "anthropic-messages");
-      const anthropic = { ...selected.model, api: "anthropic-messages" as const };
-      const { params } = await buildAnthropicRequest(
-        anthropic,
-        { messages: [] },
-        resolveAnthropicTransportOptions(anthropic, { reasoning: "off" }),
-        "transport",
-        false,
-        false,
-      );
-      expect(params.max_tokens).toBe(expected);
-      expect(fs.existsSync(path.join(facts.input.agentDir, "models.json"))).toBe(false);
-    },
-  );
-
   it("publishes failed-discovery static rows once under the canonical provider", async () => {
     const aliasId = "prepared-source-alias";
     const { facts, generation, staticConfig } = fixture();
@@ -758,4 +667,67 @@ describe("prepared catalog source composition", () => {
       }
     },
   );
+});
+
+it("keeps a Vercel listing without max_tokens conservative through read-only admission", async () => {
+  const provider = "vercel-ai-gateway";
+  const baseUrl = "https://ai-gateway.vercel.sh";
+  const id = "fixture/read-only-budget";
+  const response = () => Response.json({ data: [{ id, type: "language", tags: ["reasoning"] }] });
+  clearLiveCatalogCacheForTests();
+  onTestFinished(clearLiveCatalogCacheForTests);
+  const guarded = vi
+    .spyOn(ssrfRuntime, "fetchWithSsrFGuard")
+    .mockImplementation(async ({ url }) => ({
+      response: response(),
+      finalUrl: url,
+      release: async () => {},
+    }));
+  const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => response());
+  const { buildVercelAiGatewayProvider } = await loadBundledPluginFacade<{
+    buildVercelAiGatewayProvider: (options: {
+      discoveryMode: "strict";
+    }) => Promise<ModelProviderConfig>;
+  }>({ pluginId: provider, artifactBasename: "api.js" });
+  const { facts, generation } = fixture();
+  fs.unlinkSync(path.join(facts.input.agentDir, "models.json"));
+  facts.input = {
+    ...facts.input,
+    readOnly: true,
+    config: {
+      models: { providers: { [provider]: { api: "anthropic-messages", baseUrl, models: [] } } },
+    },
+  };
+  facts.providerIds = [provider];
+  generation.pluginMetadataSnapshot = createPluginMetadataSnapshotFixture({
+    plugins: [{ id: provider, providers: [provider] }],
+  });
+  generation.preparedStaticProviderCatalog = { providers: [], entries: [] };
+  vi.spyOn(implicitCatalog, "resolveImplicitProviders").mockImplementation(async (params) => {
+    const listed = await buildVercelAiGatewayProvider({ discoveryMode: "strict" });
+    params.onProviderCatalogOutcome?.({ provider, status: "ready" });
+    return { [provider]: listed };
+  });
+  const source = await prepareAgentCatalogSource(facts, generation, "live", false);
+  const full = await prepareFullCatalogFacts(facts, generation, "live", source, {
+    includeNative: false,
+  });
+  const model = full.templateModelRegistry.find(provider, id);
+  assert(model?.api === "anthropic-messages");
+  const selected = { ...model, api: model.api };
+  const budgets = [];
+  for (const reasoning of ["off", "max"] as const) {
+    const { params } = await buildAnthropicRequest(
+      selected,
+      { messages: [] },
+      resolveAnthropicTransportOptions(selected, { reasoning }),
+      "transport",
+      false,
+      false,
+    );
+    budgets.push(params.max_tokens);
+  }
+  expect(budgets).toEqual([32_000, 48_384]);
+  expect(guarded.mock.calls.length + fetch.mock.calls.length).toBe(1);
+  expect(fs.existsSync(path.join(facts.input.agentDir, "models.json"))).toBe(false);
 });

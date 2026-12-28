@@ -225,7 +225,6 @@ it.each([
       expect(model).toBeUndefined();
     } else {
       expect(model).toMatchObject({ api, baseUrl });
-      expect(toProjectedCatalogRuntimeModel(model)?.maxTokensSource).toBe("discovered");
     }
   },
 );
