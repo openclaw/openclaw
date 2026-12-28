@@ -14,6 +14,7 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
+import { ORIGINAL_AUDIO_FACT } from "../../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
@@ -86,7 +87,8 @@ export async function applyMediaUnderstandingIfNeeded(params: {
       );
       const failures = (params.ctx.media ?? []).flatMap((fact, index) => {
         const disposition = audioDecision?.attachmentDispositions?.[index];
-        const reference = fact.url ?? fact.path;
+        const original = fact[ORIGINAL_AUDIO_FACT] ?? fact;
+        const reference = original.url ?? original.path;
         return fact.source !== "quote" &&
           reference &&
           disposition?.kind === "failed" &&

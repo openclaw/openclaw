@@ -6,12 +6,14 @@ import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { logVerbose } from "../../globals.js";
 import { waitForAbortSignal } from "../../infra/abort-signal.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
+import { ORIGINAL_AUDIO_FACT } from "../../media/media-facts.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import type { MsgContext } from "../templating.js";
 import { withFastReplyConfig } from "./get-reply-fast-path.test-support.js";
+import { applyMediaUnderstandingIfNeeded } from "./get-reply-preprocessing.js";
 import {
   buildGetReplyCtx,
   buildGetReplyGroupCtx,
@@ -214,6 +216,36 @@ async function runLocalPathSelfServeCase(params: {
 
 describe("getReplyFromConfig message hooks", () => {
   beforeEach(resetMocks);
+
+  it("reports missing transcription credentials against the original upload, not the converted audio or a quote", async () => {
+    const recordAudioApiKeyFailures = vi.fn().mockResolvedValue(undefined);
+    const failure = { kind: "failed", apiKeyRequired: "openai" } as const;
+    await applyMediaUnderstandingIfNeeded({
+      cfg: {},
+      ctx: buildCtx({
+        media: [
+          {
+            path: "/tmp/converted.mp3",
+            contentType: "audio/mpeg",
+            [ORIGINAL_AUDIO_FACT]: { path: "/tmp/upload.ogg", contentType: "audio/ogg" },
+          },
+          { path: "/tmp/quote.ogg", contentType: "audio/ogg", source: "quote" },
+        ],
+        MediaUnderstandingDecisions: [
+          {
+            capability: "audio",
+            outcome: "failed",
+            attachments: [],
+            attachmentDispositions: { 0: failure, 1: failure },
+          },
+        ],
+      }),
+      recordAudioApiKeyFailures,
+    });
+    expect(recordAudioApiKeyFailures).toHaveBeenCalledExactlyOnceWith([
+      { reference: "/tmp/upload.ogg", provider: "openai" },
+    ]);
+  });
 
   it.each([
     ["claude-cli", "audio/ogg", "audio-and-files"],
