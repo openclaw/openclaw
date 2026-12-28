@@ -5,11 +5,7 @@ import {
 import type { AgentMessage } from "../../types.js";
 import { isRuntimeContextCarrier } from "../messages.js";
 import { BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE } from "../session/background-result-placement.js";
-import {
-  iterateSessionContextEntries,
-  projectSessionContextMessage,
-  projectSessionEntryMessage,
-} from "../session/session.js";
+import { projectSessionEntryMessage } from "../session/session.js";
 import {
   classifyToolPairingFacts,
   type ToolPairingMessageFact,
@@ -167,6 +163,7 @@ export type CompactionCutEntryFact = {
   hasMessage: boolean;
   isCutPoint: boolean;
   isTurnStart: boolean;
+  isBackgroundResultPlacement: boolean;
   pairing?: ToolPairingMessageFact;
 };
 
@@ -180,13 +177,19 @@ export function collectCompactionCutEntryFact(
     hasMessage: message !== undefined,
     isCutPoint: message ? isCutPointMessage(message) : false,
     isTurnStart: message ? isTurnStartMessage(message) : false,
+    isBackgroundResultPlacement:
+      entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE,
     pairing: message ? collectToolPairingMessageFact(message) : undefined,
   };
 }
 
-function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryIndexes: number[]) {
+function createToolPairCutResolver(
+  messages: ToolPairingMessageFact[],
+  entryIndexes: number[],
+  boundary: number | undefined,
+) {
   const ranges: Array<{ start: number; end: number }> = [];
-  const matched = new Set<number>();
+  let completeStart: number | undefined;
   const entryIndexAt = (messageIndex: number): number => {
     const entryIndex = entryIndexes[messageIndex];
     if (entryIndex === undefined) {
@@ -200,7 +203,12 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     for (const occurrence of frame.occurrences) {
       if (occurrence.result) {
         const index = entryIndexAt(occurrence.result.index);
-        matched.add(index);
+        if (
+          index === boundary &&
+          frame.occurrences.every((call) => call.result && !call.result.synthetic)
+        ) {
+          completeStart = start;
+        }
         end = Math.max(end, index);
       }
     }
@@ -233,7 +241,7 @@ function createToolPairCutResolver(messages: ToolPairingMessageFact[], entryInde
     const range = ranges[low - 1];
     return range && index <= range.end ? range.start : index;
   };
-  return { resolveCutPoint, matched };
+  return { resolveCutPoint, completeStart };
 }
 
 function adjacentMetadata(entry: CompactionCutEntryFact | undefined) {
@@ -258,17 +266,12 @@ export function findCutPoint(
   isSplitTurn: boolean;
 } {
   const facts: Array<CompactionCutEntryFact | undefined> = [];
-  let placements: Map<SessionTreeEntry, number> | undefined;
   for (let index = startIndex; index < endIndex; index++) {
     const entry = entries[index];
     if (entry) {
       facts[index] = collectCompactionCutEntryFact(entry);
-      if (entry.type === "custom" && entry.customType === BACKGROUND_RESULT_PLACEMENT_CUSTOM_TYPE) {
-        (placements ??= new Map()).set(entry, index);
-      }
     }
   }
-  const budget = constraints?.budget;
   return findCutPointFromFacts(
     facts,
     startIndex,
@@ -282,43 +285,6 @@ export function findCutPoint(
         ? (constraints?.budget?.estimateTokens(message) ?? estimateTokens(message))
         : 0;
     },
-    !placements || !budget
-      ? undefined
-      : (start) => {
-          const stored = constraints?.storedHistory;
-          const required = stored ? new Set<string>() : undefined;
-          let tokens = 0;
-          for (const selected of iterateSessionContextEntries(entries)) {
-            if (!selected.placement || (placements?.get(selected.placement) ?? -1) < start) {
-              continue;
-            }
-            required?.add(selected.entry.id);
-            const message = projectSessionContextMessage(selected);
-            if (message) {
-              tokens += budget.estimateTokens(message);
-            }
-          }
-          if (stored && required?.size) {
-            for (let i = start; i < endIndex; i++) {
-              const entry = entries[i];
-              if (!entry) {
-                return undefined;
-              }
-              required.add(entry.id);
-            }
-            if (required.size > stored.maxEvents) {
-              return undefined;
-            }
-            let bytes = 0;
-            for (const id of required) {
-              bytes += stored.entryBytes.get(id) ?? 0;
-              if (bytes > stored.maxBytes) {
-                return undefined;
-              }
-            }
-          }
-          return tokens;
-        },
   );
 }
 
@@ -338,11 +304,11 @@ export function findCutPointFromFacts(
       }
     | undefined,
   estimateEntryTokens: (index: number) => number,
-  fitPlacedResults?: (start: number) => number | undefined,
 ): { firstKeptEntryIndex: number; turnStartIndex: number; isSplitTurn: boolean } {
   const retention = constraints?.budget;
   let cutIndex: number | undefined;
   let firstMessage = endIndex;
+  let lastPlacement = -1;
   let lastAllowedCut = endIndex - 1;
   const toolMessages: ToolPairingMessageFact[] = [];
   const toolEntryIndexes: number[] = [];
@@ -354,6 +320,9 @@ export function findCutPointFromFacts(
       entry.id === constraints.requestBoundary.entryId
     ) {
       lastAllowedCut = i;
+    }
+    if (entry?.isBackgroundResultPlacement) {
+      lastPlacement = i;
     }
     if (firstMessage === endIndex && entry?.hasMessage) {
       firstMessage = i;
@@ -373,11 +342,8 @@ export function findCutPointFromFacts(
   if (cutIndex === undefined) {
     return { firstKeptEntryIndex: startIndex, turnStartIndex: -1, isSplitTurn: false };
   }
-  const { resolveCutPoint, matched } = createToolPairCutResolver(toolMessages, toolEntryIndexes);
-  cutIndex = resolveCutPoint(cutIndex);
-  lastAllowedCut = resolveCutPoint(lastAllowedCut);
   let accumulatedTokens = 0;
-  let promoted: number | undefined;
+  let boundary: number | undefined;
 
   for (let i = endIndex - 1; i >= startIndex; i--) {
     const entry = entries[i];
@@ -385,21 +351,35 @@ export function findCutPointFromFacts(
       continue;
     }
     if (entry.isCutPoint) {
-      cutIndex = resolveCutPoint(i);
+      cutIndex = i;
     }
     accumulatedTokens += estimateEntryTokens(i);
     if (accumulatedTokens >= keepRecentTokens) {
-      if (retention && keepRecentTokens > 0 && matched.has(i)) {
-        const groupStart = resolveCutPoint(i);
-        if (groupStart > firstMessage && groupStart < cutIndex) {
-          promoted = groupStart;
-          cutIndex = groupStart;
-        }
-      }
+      boundary = retention && keepRecentTokens > 0 ? i : undefined;
       break;
     }
   }
-  cutIndex = Math.min(cutIndex, lastAllowedCut);
+  const { resolveCutPoint, completeStart } = createToolPairCutResolver(
+    toolMessages,
+    toolEntryIndexes,
+    boundary,
+  );
+  lastAllowedCut = resolveCutPoint(lastAllowedCut);
+  cutIndex = Math.min(resolveCutPoint(cutIndex), lastAllowedCut);
+  if (
+    completeStart !== undefined &&
+    completeStart > firstMessage &&
+    completeStart < cutIndex &&
+    resolveCutPoint(completeStart) === completeStart
+  ) {
+    let start = completeStart;
+    while (start > startIndex && adjacentMetadata(entries[start - 1])) {
+      start--;
+    }
+    if (lastPlacement < start) {
+      cutIndex = completeStart;
+    }
+  }
   if (retention) {
     let retainedTokens = 0;
     let fittingCut = endIndex;
@@ -407,17 +387,6 @@ export function findCutPointFromFacts(
     for (let i = endIndex - 1; i >= cutIndex; i--) {
       const entry = entries[i];
       retainedTokens += entry?.hasMessage ? estimateEntryTokens(i) : 0;
-      if (i === promoted && fitPlacedResults && fittingCut !== endIndex) {
-        let start = i;
-        while (start > startIndex && adjacentMetadata(entries[start - 1])) {
-          start--;
-        }
-        const tokens = fitPlacedResults(start);
-        if (tokens === undefined) {
-          break;
-        }
-        retainedTokens += tokens;
-      }
       if (retainedTokens > tailLimit) {
         break;
       }

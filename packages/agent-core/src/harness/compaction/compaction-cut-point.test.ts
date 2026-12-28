@@ -165,6 +165,20 @@ describe("findCutPoint", () => {
     expect(findCutPoint(entries, 0, entries.length, 100).firstKeptEntryIndex).toBe(3);
   });
 
+  it("does not promote an interrupted batch with a missing result", () => {
+    const entries = [
+      userText("Read both reports.", 1),
+      assistant([toolCall("read", {}, "call-1"), toolCall("read", {}, "call-2")], {
+        stopReason: "toolUse",
+      }),
+      toolResult("first report ".repeat(80), { timestamp: 3 }),
+      assistant("", { stopReason: "error", timestamp: 4 }),
+      userText("Continue.", 5),
+    ].map(messageEntry);
+    const budget = { maxTokens: 500, reserveTokens: 0, estimateTokens };
+    expect(findCutPoint(entries, 0, entries.length, 100, { budget }).firstKeptEntryIndex).toBe(3);
+  });
+
   it("does not retain an exchange just because an unmatched result landed inside it", () => {
     const entries = [
       userText("Read the report.", 1),
