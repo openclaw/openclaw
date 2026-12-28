@@ -103,6 +103,43 @@ export function readCodeModeNativeCall(source: unknown): CodeModeNativeCall | un
   return undefined;
 }
 
+/** Whether a Code Mode script could invoke nested tools and therefore needs deferred grouping. */
+export function codeModeScriptUsesTools(source: unknown): boolean {
+  if (typeof source !== "string") {
+    return true;
+  }
+  try {
+    const ast = parse(`"use strict"; (async () => {\n${source}\n});`, { ecmaVersion: "latest" });
+    let usesTools = false;
+    const visit = (node: unknown): void => {
+      if (usesTools || !node || typeof node !== "object") {
+        return;
+      }
+      if (Array.isArray(node)) {
+        for (const child of node) {
+          visit(child);
+        }
+        return;
+      }
+      const record = node as { type?: unknown; name?: unknown };
+      if (record.type === "Identifier" && record.name === "tools") {
+        usesTools = true;
+        return;
+      }
+      for (const [key, value] of Object.entries(record)) {
+        if (key === "start" || key === "end" || key === "loc") {
+          continue;
+        }
+        visit(value);
+      }
+    };
+    visit(ast);
+    return usesTools;
+  } catch {
+    return true;
+  }
+}
+
 export function codeModeCommandFailed(output: string): boolean {
   try {
     const result: unknown = JSON.parse(output);

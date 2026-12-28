@@ -193,6 +193,47 @@ describe("Codex Code Mode transcript projection", () => {
     expect(payloads.map((p) => p.text).join("\n")).toContain("separate cell diagnostic");
   });
 
+  it("reports standalone Code Mode cells while they run before any result arrives", async () => {
+    const onToolResult = vi.fn();
+    const projector = await createProjector({
+      ...(await createParams()),
+      messageChannel: "matrix",
+      verboseLevel: "on",
+      groupedToolProgress: true,
+      onToolResult,
+    });
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call",
+        call_id: "standalone-running",
+        name: "exec",
+        input: "text(1 + 1)",
+      },
+    });
+    expect(
+      onToolResult.mock.calls.map(([p]) => [
+        p.channelData?.openclawToolProgressId,
+        p.channelData?.openclawToolActivity?.outcome,
+      ]),
+    ).toEqual([["tool:standalone-running", "running"]]);
+    await fixture.notify(projector, "rawResponseItem/completed", {
+      item: {
+        type: "custom_tool_call_output",
+        call_id: "standalone-running",
+        output: "Script completed\nWall time 0.1 seconds\nOutput:\n2",
+      },
+    });
+    expect(
+      onToolResult.mock.calls.map(([p]) => [
+        p.channelData?.openclawToolProgressId,
+        p.channelData?.openclawToolActivity?.outcome,
+      ]),
+    ).toEqual([
+      ["tool:standalone-running", "running"],
+      ["tool:standalone-running", "done"],
+    ]);
+  });
+
   it("recognizes the supported cell-overhead timing suffix in wrapper envelopes", async () => {
     const onToolResult = vi.fn();
     const projector = await createProjector({

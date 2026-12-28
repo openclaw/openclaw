@@ -18,6 +18,7 @@ import {
   isCodeModeNestedCallId,
   readCodeModeNativeCall,
   readCodeModeResult,
+  codeModeScriptUsesTools,
   codeModeWrapperKind,
   type CodeModeNativeCall,
 } from "./event-projector-code-mode.js";
@@ -300,7 +301,7 @@ export class CodexToolTranscriptProjection {
             id: callId,
             name: "exec",
             arguments: { input: item.input },
-            deferredGroupedCodeMode: true,
+            deferredGroupedCodeMode: codeModeScriptUsesTools(item.input),
           });
         }
         return;
