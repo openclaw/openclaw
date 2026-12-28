@@ -50,6 +50,7 @@ import {
   appendTranscriptMessage as appendMessage,
   appendTranscriptMessageSync as appendSync,
   loadTranscriptEvents as readTranscript,
+  readSessionSubmittedInput,
   upsertSessionEntryCore as upsertEntry,
 } from "./session-accessor.js";
 import {
@@ -614,6 +615,72 @@ describe("queued inputs across maintenance on the same database", () => {
         expect(replay?.completion?.reason).toBe(reason);
         expect((await listInputs(scope)).items).toEqual([]);
       });
+    },
+  );
+
+  it.each([false, true])(
+    "checks shared steering completion after worker exit (revoked: %s)",
+    async (revoked) => {
+      await withOpenClawTestState(
+        { scenario: "minimal", prepareProfileCatalog: true },
+        async () => {
+          const cfg = rolePolicyConfig();
+          setRuntimeConfigSnapshot(cfg);
+          const client = roleClient("view", "steer-member");
+          const profileId = client.authenticatedUserProfile!.profileId;
+          await upsertEntry(scope, {
+            sessionId: scope.sessionId,
+            updatedAt: 1,
+            visibility: "read-only",
+            createdActor: { type: "human", source: "profile", id: "another-profile" },
+          });
+          await addSessionMember(scope, { identityId: profileId, addedBy: "another-profile" });
+          const authorization = await authorize(scope, client, cfg);
+          const request = {
+            ...authorizedInput(authorization, "steer-input", "Continue"),
+            trackCompletion: true,
+          };
+          const receipt = await stageInput(scope, request);
+          assert(receipt?.runAsync && receipt.completeAsync);
+          const outcome = {
+            status: "ok",
+            reason: "completed",
+            activeSteer: { runId: "active-run", status: "accepted" },
+          } as const;
+          try {
+            await receipt.runAsync(() => appendMessage(scope, { message: receipt.message }));
+            expect(receipt.state).toBe("consumed");
+            if (revoked) {
+              await removeSessionMember(scope, profileId);
+            }
+            await loseWorker();
+            if (revoked) {
+              await expect(receipt.completeAsync(outcome)).rejects.toThrow("session is read-only");
+            } else {
+              expect(await receipt.completeAsync(outcome)).toEqual(outcome);
+            }
+          } finally {
+            receipt.release();
+            try {
+              if (revoked) {
+                await expect(receipt.settled?.()).rejects.toThrow("session is read-only");
+              } else {
+                await receipt.settled?.();
+              }
+            } finally {
+              authorization.release?.();
+            }
+          }
+          const stored = await readSessionSubmittedInput(scope, "steer-input:user", {
+            includeSource: true,
+            includeCompletion: true,
+          });
+          expect(stored?.message.content).toBe("Continue");
+          expect(stored?.completion?.activeSteer).toEqual(
+            revoked ? undefined : outcome.activeSteer,
+          );
+        },
+      );
     },
   );
 

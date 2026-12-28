@@ -25,6 +25,7 @@ import {
   readPendingInputMutationReceipt,
   type PendingInputCustodyGrant,
   type PendingInputMutation,
+  type PendingInputMutationGuard,
   type PendingInputMutationReceipt,
   type PendingInputRead,
 } from "./session-pending-input-operations.types.js";
@@ -270,7 +271,7 @@ export async function preparePendingInputStore(
     nativeMutation,
     mutate(
       input: PendingInputMutation,
-      guard: (stage: "transaction" | "commit", facts?: PendingInputCustodyGrant) => void,
+      guard: PendingInputMutationGuard,
       publish?: (
         facts: PendingInputCustodyGrant | undefined,
         assertSourceCurrent: () => void,
@@ -308,7 +309,7 @@ export async function preparePendingInputStore(
                   ) {
                     // SAFETY: The actor delegates the same pending-input kernel and grant.
                     committedFacts = publication as PendingInputCustodyGrant;
-                    guard(stage, committedFacts);
+                    guard(stage, committedFacts, assertOpen);
                   }
                   assertOpen();
                 } catch (error) {
@@ -384,7 +385,7 @@ export async function preparePendingInputStore(
             }
             // SAFETY: The paired kernel sends bounded row facts, never host authority.
             committedFacts = facts.publication as PendingInputCustodyGrant;
-            guard(stage, committedFacts);
+            guard(stage, committedFacts, assertMutationOpen);
           };
           return withSessionEntryWorker(
             options,
