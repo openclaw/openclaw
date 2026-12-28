@@ -354,20 +354,20 @@ it.skipIf(!ffmpeg || !ffprobe).each(["clip.mkv", "clip.webm", "clip.mp4", "clip.
   30000,
 );
 
-it.skipIf(!ffmpeg || !ffprobe)(
-  "does not shorten a late Matroska clip whose duration is already a length",
-  async () => {
+it.skipIf(!ffmpeg || !ffprobe).each([10, 1])(
+  "does not shorten a late Matroska clip whose duration is already a length (%i fps)",
+  async (fps) => {
     const clip = await render([
       "-f",
       "lavfi",
       "-i",
-      "color=red:s=96x64:r=10:d=5",
+      `color=red:s=96x64:r=${fps}:d=5`,
       "-output_ts_offset",
-      "10",
+      String(fps),
     ]);
     // FFmpeg stores the end timestamp; rewrite the 8-byte Duration element to a length.
     const at = clip.indexOf(Buffer.from([0x44, 0x89, 0x88]));
-    expect(clip.readDoubleBE(at + 3)).toBe(15000);
+    expect(clip.readDoubleBE(at + 3)).toBe((fps + 5) * 1000);
     clip.writeDoubleBE(5000, at + 3);
     const page = await readVideoPage(clip, { source_ref, start: 4 }, true, signal);
     expect(page.metadata.duration).toBe(5);

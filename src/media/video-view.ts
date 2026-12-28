@@ -130,13 +130,14 @@ export async function readVideoPage(
     if (base > 0 && format.format_name.startsWith("matroska")) {
       // FFmpeg stores the last end timestamp as Matroska duration; other writers store a length.
       const packets = await runFfprobe(
-        [...input, "-show_entries", "packet=pts_time", "-of", "csv=p=0", file],
+        [...input, "-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", file],
         { timeoutMs: 5000, maxBufferBytes: 4 * 1024 * 1024, signal },
       ).catch(explain("Could not read this video. Attach an MP4, MOV, MKV, or WebM export."));
-      const last = packets
-        .split("\n")
-        .reduce((max, line) => Math.max(max, Number.parseFloat(line) || 0), 0);
-      if (duration >= last) {
+      const lastEnd = packets.split("\n").reduce((max, line) => {
+        const [pts, length] = line.split(",").map(Number);
+        return Number.isFinite(pts) ? Math.max(max, pts! + (length || 0)) : max;
+      }, 0);
+      if (Math.abs(duration - lastEnd) < Math.abs(duration + base - lastEnd)) {
         duration = micros(duration - base) / 1e6;
       }
     }
