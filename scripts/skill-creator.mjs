@@ -35,7 +35,8 @@ const allowedKeys = new Set([
 const excluded = new Set([".git", ".svn", ".hg", "__pycache__", "node_modules"]);
 
 // The shipped validator used PyYAML's SafeLoader. Its implicit scalar grammar
-// preserves single-letter names and exponent-only descriptions as strings.
+// preserves single-letter names, invalid octal forms, short dates and
+// exponent-only descriptions as strings.
 function skillYamlTags(tags) {
   return tags.map((tag) => {
     if (tag.tag === "tag:yaml.org,2002:bool") {
@@ -54,8 +55,19 @@ function skillYamlTags(tags) {
         return { ...tag, test: /^(?:[-+]?\d[\d_]*\.[\d_]*|\.\d[\d_]*)$/ };
       }
     }
-    if (tag.tag === "tag:yaml.org,2002:int" && tag.format === "TIME") {
-      return { ...tag, test: /^[-+]?[1-9][\d_]*(?::[0-5]?\d)+$/ };
+    if (tag.tag === "tag:yaml.org,2002:int") {
+      if (tag.format === "TIME") {
+        return { ...tag, test: /^[-+]?[1-9][\d_]*(?::[0-5]?\d)+$/ };
+      }
+      if (!tag.format) {
+        return { ...tag, test: /^[-+]?(?:0|[1-9][\d_]*)$/ };
+      }
+    }
+    if (tag.tag === "tag:yaml.org,2002:timestamp") {
+      return {
+        ...tag,
+        test: /^(?:\d{4}-\d{2}-\d{2}|\d{4}-\d{1,2}-\d{1,2}(?:[Tt]|[ \t]+)\d{1,2}:\d{2}:\d{2}(?:\.\d*)?(?:[ \t]*(?:Z|[-+]\d{1,2}(?::\d{2})?))?)$/,
+      };
     }
     return tag;
   });

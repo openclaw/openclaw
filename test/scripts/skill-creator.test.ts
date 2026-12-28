@@ -80,6 +80,48 @@ describe("detached skill-creator CLI", () => {
     expect(result.stdout + result.stderr).toContain(message);
   });
 
+  it.each([
+    ["08", true],
+    ["09", true],
+    ["+08", true],
+    ["-08", true],
+    ["0_8", true],
+    ["0", false],
+    ["00", false],
+    ["07", false],
+    ["8", false],
+    ["2026-1-5", true],
+    ["2026-01-5", true],
+    ["2026-1-05", true],
+    ["2026-01-05", false],
+    ["2026-1-5 1:02:03", false],
+    ["2026-1-5 1:2:03", true],
+    ["2026-1-5 1:02:3", true],
+    ["!!str 08", true],
+    ['"2026-01-05"', true],
+  ])("preserves the typed scalar boundary for %s", (scalar, valid) => {
+    const { manifest, run } = fixture();
+    fs.writeFileSync(manifest, `---\nname: sample\ndescription: ${scalar}\n---\n`);
+    const result = run("validate");
+    expect(result.status, result.stderr).toBe(valid ? 0 : 1);
+    expect(result.stdout + result.stderr).toContain(
+      valid ? "Skill is valid!" : "Description must be a string",
+    );
+  });
+
+  it("packages PyYAML string scalars and preserves their aliased manifest bytes", async () => {
+    for (const scalar of ["08", "2026-1-5"]) {
+      const { cwd, manifest, run } = fixture();
+      const content = `---\nname: &text ${scalar}\ndescription: *text\n---\n`;
+      fs.writeFileSync(manifest, content);
+      expect(run("validate").status).toBe(0);
+      const result = run("package");
+      expect(result.status, result.stderr).toBe(0);
+      const zip = await JSZip.loadAsync(fs.readFileSync(path.join(cwd, "my-skill.skill")));
+      expect(await zip.file("my-skill/SKILL.md")!.async("string")).toBe(content);
+    }
+  });
+
   it("accepts legacy file, group and record line separators", () => {
     const { manifest, run } = fixture();
     fs.writeFileSync(manifest, "---\x1cname: sample\x1ddescription: Sample skill.\x1e---\n");
