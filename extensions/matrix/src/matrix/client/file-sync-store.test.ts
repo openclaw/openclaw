@@ -16,9 +16,11 @@ import { getMatrixRuntime } from "../../runtime.js";
 import { MatrixClient } from "../sdk.js";
 import { SqliteBackedMatrixSyncStore } from "./file-sync-store.js";
 import {
+  MATRIX_SYNC_CACHE_VERSION,
   hasMatrixSyncCacheStateInStore,
   readPersistedStoreFromStore,
   openMatrixSyncCacheStoreOptions,
+  writeMatrixSyncCacheStateToStore,
   type MatrixSyncCacheRecord,
 } from "./sync-cache-state.js";
 import { matrixSyncResponse, useSyncStoreFixture } from "./sync-store.test-support.js";
@@ -141,6 +143,41 @@ describe("SqliteBackedMatrixSyncStore", () => {
     const restored = await openStore();
     expect(restored.getSyncToken()).toBe("new");
   });
+  it("keeps a corrected room topic from an SDK 44 cache through replay and the next sync", async () => {
+    const id = "!room:example.org";
+    const earlier = {
+      type: "m.room.topic",
+      state_key: "",
+      event_id: "$earlier",
+      origin_server_ts: 1,
+      sender: "@user:example.org",
+      content: { topic: "earlier" },
+    };
+    const corrected = { ...earlier, event_id: "$corrected", content: { topic: "corrected" } };
+    const { rooms } = matrixSyncResponse("cached", id, earlier, "t0");
+    const room = rooms.join[id];
+    assert(room);
+    const finalState = { events: [corrected] };
+    room.state = { events: [earlier] };
+    Object.assign(room, { "org.matrix.msc4222.state_after": finalState });
+    await writeMatrixSyncCacheStateToStore({
+      storageRootDir: storage.root,
+      store: asyncCache(),
+      payload: {
+        version: MATRIX_SYNC_CACHE_VERSION,
+        savedSync: { nextBatch: "cached", roomsData: rooms, accountData: [] },
+      },
+    });
+    const restored = await openStore();
+    const replay = (await restored.getSavedSync())?.roomsData.join[id];
+    expect(replay?.state_after).toEqual(finalState);
+    expect(replay).not.toHaveProperty(["org.matrix.msc4222.state_after"]);
+    await restored.setSyncData(createSyncResponse("next"));
+    await restored.flush();
+    const reopened = await openStore();
+    expect(reopened.getSyncToken()).toBe("next");
+    expect((await reopened.getSavedSync())?.roomsData.join[id]?.state_after).toEqual(finalState);
+  });
   it("restores multi-chunk sync data and rejects a bad digest with lookup-only stores", async () => {
     const response = createSyncResponse("large-cursor");
     response.account_data.events.push({
@@ -152,7 +189,7 @@ describe("SqliteBackedMatrixSyncStore", () => {
     await writer.flush();
     const room = response.rooms.join?.["!room:example.org"];
     assert(room);
-    room["org.matrix.msc4222.state_after"] = { events: [] };
+    room.state_after = { events: [] };
     const expected = {
       nextBatch: "large-cursor",
       accountData: response.account_data.events,

@@ -20,7 +20,10 @@ import {
 import type { AcceptedCompactionSuccessor } from "../compaction-successor.js";
 import { log } from "../logger.js";
 import { buildOutputLimitNoticeText } from "./incomplete-turn-recovery.js";
-import type { RunEmbeddedAgentParamsWithSessionFile } from "./internal-params.js";
+import type {
+  CompactedTurnRetry,
+  RunEmbeddedAgentParamsWithSessionFile,
+} from "./internal-params.js";
 import {
   buildContextEngineCompactionSessionTarget,
   prepareInitialSessionWriter,
@@ -34,7 +37,7 @@ type ActivePrompt = {
   internal: boolean;
   replayCurrentTranscript?: EmbeddedRunAttemptParams["replayCurrentTranscript"];
   includeToolFailureInstruction?: true;
-  preserveActiveTurn?: true;
+  preserveActiveTurn?: true | CompactedTurnRetry;
   afterRepetition?: true;
 };
 
@@ -348,8 +351,11 @@ export async function createEmbeddedRunSessionPromptState(input: {
     activateInternalPrompt,
     activateCompactionContinuation,
     clearCompactionContinuation,
-    markOwnedTranscriptRetry: () => {
+    markOwnedTranscriptRetry: (retry?: CompactedTurnRetry) => {
       settleOwnedTranscriptProjection = true;
+      if (retry && activePrompt.preserveActiveTurn) {
+        activePrompt.preserveActiveTurn = retry;
+      }
     },
     settleOwnedTranscriptProjection: async (
       target: AgentRunSessionTarget | undefined,

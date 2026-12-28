@@ -44,16 +44,27 @@ export class ScheduledTaskInspectionError extends ServiceInspectionError {
   }
 }
 
-const READ_TASK = [
-  "function Read-Task($task) {",
-  "$result=@{taskPath=[string]$task.Path;state=$null}",
+export const MISSING_TASK_HRESULTS = Object.freeze([-2147024894, -2147024893]);
+
+const READ_TASK_RUNTIME = [
   "try { $result.state=[int]$task.State } catch {}",
   "try { $enabled=$task.Enabled; if($enabled -is [bool]) { $result.enabled=$enabled } } catch {}",
   "try { $result.lastRunResult=[int]$task.LastTaskResult } catch {}",
   "try { $result.lastRunTime=$task.LastRunTime.ToUniversalTime().ToString('o', [Globalization.CultureInfo]::InvariantCulture) } catch {}",
-  "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
-  "$result }",
-].join("; ");
+];
+
+export const READ_SCHEDULER_FOLDER =
+  "function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }";
+
+export function readSchedulerTaskScript(definitionsOnly = false): string {
+  return [
+    "function Read-Task($task) {",
+    "$result=@{taskPath=[string]$task.Path;state=$null}",
+    ...(definitionsOnly ? [] : READ_TASK_RUNTIME),
+    "try { $result.actions=@(foreach($action in $task.Definition.Actions) { if([int]$action.Type -eq 0) { @{type=0;path=[string]$action.Path;arguments=[string]$action.Arguments;workingDirectory=[string]$action.WorkingDirectory} } else { @{type=[int]$action.Type;path='';arguments='';workingDirectory=''} } }) } catch {}",
+    "$result }",
+  ].join("; ");
+}
 
 function queryTaskScheduler(
   taskName: string | undefined,
@@ -90,10 +101,10 @@ function queryTaskScheduler(
     "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)",
     `$taskName=[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encodedTaskName}'))`,
     "$lookup=$false",
-    READ_TASK,
+    readSchedulerTaskScript(),
     "try { $service=New-Object -ComObject 'Schedule.Service'; $service.Connect() } catch { Write-Output $_.Exception.HResult; exit 2 }",
     taskName === undefined
-      ? "function Read-Folder($folder) { foreach($task in $folder.GetTasks(1)) { Read-Task $task }; foreach($child in $folder.GetFolders(0)) { Read-Folder $child } }; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ConvertTo-Json -InputObject $tasks -Depth 4 -Compress; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }"
+      ? `${READ_SCHEDULER_FOLDER}; try { $tasks=@(Read-Folder ($service.GetFolder('\\'))); ConvertTo-Json -InputObject $tasks -Depth 4 -Compress; exit 0 } catch { Write-Output $_.Exception.HResult; exit 2 }`
       : `try { $lookup=$true; $task=$service.GetFolder('\\').GetTask($taskName); $lookup=$false; ${readTask}; exit 0 } catch { $exception=$_.Exception; while($null -ne $exception.InnerException){$exception=$exception.InnerException}; Write-Output $exception.HResult; if($lookup){exit 1}; exit 2 }`,
   ].join("; ");
   let probe: SpawnSyncReturns<string>;
@@ -147,7 +158,7 @@ function queryTaskScheduler(
     };
   }
   const hresult = Number(probe.stdout.trim());
-  return probe.status === 1 && (hresult === -2147024894 || hresult === -2147024893)
+  return probe.status === 1 && MISSING_TASK_HRESULTS.includes(hresult)
     ? { status: "missing" }
     : {
         status: "unknown",
@@ -255,26 +266,12 @@ export function probeScheduledTaskState(
       };
 }
 
-export async function isScheduledTaskDefinitionAbsent({
-  taskName,
-  resolveDefinitionPaths,
-  deadline,
-}: {
-  taskName: string;
-  resolveDefinitionPaths: () => readonly string[];
-  deadline?: number;
-}): Promise<boolean> {
-  const remainingTimeout = () =>
-    deadline === undefined ? undefined : deadline - performance.now();
+export async function areScheduledTaskDefinitionPathsAbsent(
+  resolveDefinitionPaths: () => readonly string[],
+  deadline?: number,
+): Promise<boolean> {
   const expired = () => deadline !== undefined && performance.now() >= deadline;
   if (expired()) {
-    return false;
-  }
-  const probe = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
-  if (probe.status === "unknown") {
-    throw new ScheduledTaskInspectionError(probe);
-  }
-  if (probe.status !== "missing" || expired()) {
     return false;
   }
   for (const pathname of resolveDefinitionPaths()) {
@@ -287,7 +284,10 @@ export async function isScheduledTaskDefinitionAbsent({
           await fs.lstat(pathname);
           return false;
         } catch (error) {
-          return hasErrnoCode(error, "ENOENT");
+          if (!hasErrnoCode(error, "ENOENT")) {
+            throw error;
+          }
+          return true;
         }
       },
       deadline,
@@ -297,28 +297,63 @@ export async function isScheduledTaskDefinitionAbsent({
       return false;
     }
   }
-  if (expired()) {
-    return false;
-  }
-  const current = probeScheduledTaskState(taskName, remainingTimeout(), deadline);
-  if (current.status === "unknown") {
-    throw new ScheduledTaskInspectionError(current);
-  }
-  return current.status === "missing" && !expired();
+  return !expired();
 }
 
-export function listScheduledTasks(timeoutMs?: number): ScheduledTaskSnapshot[] {
-  const result = queryTaskScheduler(undefined, timeoutMs);
-  if (result.status === "ok" && Array.isArray(result.value)) {
-    const tasks = result.value.map(readTaskSnapshot);
-    if (tasks.every((task) => task?.taskPath)) {
-      return tasks.filter((task): task is ScheduledTaskSnapshot => task !== undefined);
+export async function isScheduledTaskDefinitionAbsent({
+  taskName,
+  resolveDefinitionPaths,
+  deadline,
+}: {
+  taskName: string;
+  resolveDefinitionPaths: () => readonly string[];
+  deadline?: number;
+}): Promise<boolean> {
+  const probe = () => {
+    const remaining = deadline === undefined ? undefined : deadline - performance.now();
+    const result = probeScheduledTaskState(taskName, remaining, deadline);
+    if (result.status === "unknown") {
+      throw new ScheduledTaskInspectionError(result);
+    }
+    return result;
+  };
+  const expired = () => deadline !== undefined && performance.now() >= deadline;
+  if (
+    expired() ||
+    probe().status !== "missing" ||
+    !(await areScheduledTaskDefinitionPathsAbsent(resolveDefinitionPaths, deadline)) ||
+    expired()
+  ) {
+    return false;
+  }
+  return probe().status === "missing" && !expired();
+}
+
+export function listScheduledTasks(
+  timeoutMs?: number,
+  options?: { deadline?: number },
+): ScheduledTaskSnapshot[] {
+  const result = queryTaskScheduler(undefined, timeoutMs, options);
+  if (result.status === "ok") {
+    const batch = decodeScheduledTaskList(result.value);
+    if (batch) {
+      return batch;
     }
   }
   if (result.status === "unknown") {
     throw new ScheduledTaskInspectionError(result);
   }
   throw new Error("Scheduled Task inventory could not be inspected.");
+}
+
+export function decodeScheduledTaskList(value: unknown): ScheduledTaskSnapshot[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  const rows = value.map(readTaskSnapshot);
+  return rows.every((row): row is ScheduledTaskSnapshot => Boolean(row?.taskPath))
+    ? rows
+    : undefined;
 }
 
 export function probeScheduledTaskExists(taskName: string, timeoutMs?: number): boolean | null {

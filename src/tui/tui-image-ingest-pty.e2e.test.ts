@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expect, it, type TestContext } from "vitest";
 import {
+  objectFieldEquals,
   readFixtureLog,
   startTuiFixture,
   waitForSynchronizedFrameRows,
@@ -40,8 +41,32 @@ async function imageFixture(
   }
   const frame = (predicate: Parameters<typeof waitForSynchronizedFrameRows>[1]) =>
     waitForSynchronizedFrameRows(fixture.run, predicate, 20_000);
+  async function waitForSend(message?: string) {
+    const entry = await fixture.waitForLogEntry(
+      (item) =>
+        item.method === "sendChat" &&
+        (message === undefined || objectFieldEquals(item, "message", message)),
+      context.signal,
+    );
+    return entry.payload as { message?: unknown; sessionKey?: unknown; attachments?: unknown[] };
+  }
+  async function expectImageSend(
+    message: string,
+    image: { fileName: string; type?: "image"; mimeType?: "image/png"; origin?: "file" | "paste" },
+  ) {
+    const payload = await waitForSend();
+    expect(payload.message).toBe(message);
+    expect(payload.attachments).toHaveLength(1);
+    expect(payload.attachments?.[0]).toMatchObject({
+      ...image,
+      content: TINY_PNG.toString("base64"),
+    });
+    return payload;
+  }
   return {
     ...fixture,
+    waitForSend,
+    expectImageSend,
     frame,
     row: (predicate: (row: string) => boolean) => frame((rows) => rows.some(predicate)),
     write: (input: string) => fixture.run.write(input, { delay: false }),
@@ -68,25 +93,11 @@ it("attaches bracketed-pasted image files, supports Backspace removal, and sends
   await fixture.row((row) => row.includes("[Image #1: capture.png"));
   await fixture.write("\r");
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    message?: unknown;
-    attachments?: Array<{
-      type?: unknown;
-      mimeType?: unknown;
-      fileName?: unknown;
-      origin?: unknown;
-      content?: unknown;
-    }>;
-  };
-  expect(payload.message).toBe("");
-  expect(payload.attachments).toHaveLength(1);
-  expect(payload.attachments?.[0]).toMatchObject({
+  await fixture.expectImageSend("", {
     type: "image",
     mimeType: "image/png",
     fileName: "capture.png",
     origin: "file",
-    content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
 
@@ -116,25 +127,11 @@ it("ingests images from OSC 5522 paste events and sends them with prompt text", 
   await fixture.row((row) => row.includes("[Image #1: pasted-image-1.png"));
   await fixture.write("describe this\r");
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    message?: unknown;
-    attachments?: Array<{
-      type?: unknown;
-      mimeType?: unknown;
-      fileName?: unknown;
-      origin?: unknown;
-      content?: unknown;
-    }>;
-  };
-  expect(payload.message).toBe("describe this");
-  expect(payload.attachments).toHaveLength(1);
-  expect(payload.attachments?.[0]).toMatchObject({
+  await fixture.expectImageSend("describe this", {
     type: "image",
     mimeType: "image/png",
     fileName: "pasted-image-1.png",
     origin: "paste",
-    content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
 
@@ -149,34 +146,15 @@ it("finishes intercepted image-path ingestion before submitting when Enter arriv
   const fixture = await imageFixture(context);
   await fixture.write(`describe this\u001b[200~${pngPath}\u001b[201~\r`);
 
-  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const firstPayload = first.payload as {
-    message?: unknown;
-    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
-  };
-  expect(firstPayload.message).toBe("describe this");
-  expect(firstPayload.attachments).toHaveLength(1);
-  expect(firstPayload.attachments?.[0]).toMatchObject({
+  await fixture.expectImageSend("describe this", {
     fileName: "capture.png",
-    content: TINY_PNG.toString("base64"),
   });
 
   const imageOnlyFixture = await imageFixture(context);
   await imageOnlyFixture.write(`\u001b[200~${pngPath}\u001b[201~\r`);
 
-  const second = await imageOnlyFixture.waitForLogEntry(
-    (item) => item.method === "sendChat",
-    context.signal,
-  );
-  const secondPayload = second.payload as {
-    message?: unknown;
-    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
-  };
-  expect(secondPayload.message).toBe("");
-  expect(secondPayload.attachments).toHaveLength(1);
-  expect(secondPayload.attachments?.[0]).toMatchObject({
+  await imageOnlyFixture.expectImageSend("", {
     fileName: "capture.png",
-    content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
 
@@ -200,11 +178,7 @@ it("keeps a startup-queued text prompt isolated from images attached to a newer 
 
   await fixture.releaseStartup();
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    message?: unknown;
-    attachments?: unknown;
-  };
+  const payload = await fixture.waitForSend();
   expect(payload.message).toBe("queued text only");
   expect(payload.attachments).toBeUndefined();
   await fixture.row((row) => row.includes("[Image #1: capture.png"));
@@ -289,12 +263,7 @@ it("keeps unsolicited OSC 5522 image transfers bound to their originating sessio
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
   await fixture.write("in session b\r");
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    sessionKey?: unknown;
-    message?: unknown;
-    attachments?: unknown;
-  };
+  const payload = await fixture.waitForSend();
   expect(payload.sessionKey).toContain("picker-target");
   expect(payload.message).toBe("in session b");
   expect(payload.attachments).toBeUndefined();
@@ -329,8 +298,7 @@ it("strips bracketed-paste delimiters from OSC 5522 text pastes so payloads cann
   await fixture.row((row) => row.includes("hello"));
   await fixture.write("!\r");
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as { message?: unknown };
+  const payload = await fixture.waitForSend();
   expect(payload.message).toBe("hello\nworld!");
 }, 30_000);
 
@@ -365,8 +333,7 @@ it("cancels in-flight OSC 5522 image paste on Ctrl+C and isolates cross-session 
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
   await fixture.write("after cancel\r");
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as { message?: unknown; attachments?: unknown };
+  const payload = await fixture.waitForSend();
   expect(payload.message).toBe("after cancel");
   expect(payload.attachments).toBeUndefined();
 
@@ -417,16 +384,8 @@ it("waits for an in-flight Ctrl+V clipboard image read before submitting Enter",
   );
   await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\");
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    message?: unknown;
-    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
-  };
-  expect(payload.message).toBe("describe clipboard");
-  expect(payload.attachments).toHaveLength(1);
-  expect(payload.attachments?.[0]).toMatchObject({
+  await fixture.expectImageSend("describe clipboard", {
     fileName: "pasted-image-1.png",
-    content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
 
@@ -466,8 +425,7 @@ it("restores unsent text and ignores the late image path when Esc cancels a past
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
   await fixture.write("\r");
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as { message?: unknown; attachments?: unknown };
+  const payload = await fixture.waitForSend();
   expect(payload.message).toBe("Describe this\nMore detail\nfresh draft");
   expect(payload.attachments).toBeUndefined();
 }, 30_000);
@@ -507,17 +465,9 @@ it("waits for file ingestion derived from an OSC 5522 text paste before submitti
   );
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
-  const entry = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const payload = entry.payload as {
-    message?: unknown;
-    attachments?: Array<{ fileName?: unknown; origin?: unknown; content?: unknown }>;
-  };
-  expect(payload.message).toBe("Describe this");
-  expect(payload.attachments).toHaveLength(1);
-  expect(payload.attachments?.[0]).toMatchObject({
+  await fixture.expectImageSend("Describe this", {
     fileName: "capture.png",
     origin: "file",
-    content: TINY_PNG.toString("base64"),
   });
 }, 30_000);
 
@@ -549,8 +499,8 @@ it("includes pending OSC 5522 text in the submitted draft for both non-empty and
   );
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-1\u001b\\`);
 
-  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  expect((first.payload as { message?: unknown }).message).toBe("Explain: connection refused");
+  const first = await fixture.waitForSend();
+  expect(first.message).toBe("Explain: connection refused");
 
   const pw2 = b64("pending-text-2");
   await fixture.write(`\u001b]5522;type=read:status=OK:pw=${pw2}\u001b\\`);
@@ -574,13 +524,8 @@ it("includes pending OSC 5522 text in the submitted draft for both non-empty and
   );
   await fixture.write(`\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\`);
 
-  const second = await fixture.waitForLogEntry(
-    (item) =>
-      item.method === "sendChat" &&
-      (item.payload as { message?: unknown }).message === "fresh paste only",
-    context.signal,
-  );
-  expect((second.payload as { message?: unknown }).message).toBe("fresh paste only");
+  const second = await fixture.waitForSend("fresh paste only");
+  expect(second.message).toBe("fresh paste only");
 }, 30_000);
 
 it("keeps the next draft separate when a deferred image send fails", async (context) => {
@@ -622,16 +567,8 @@ it("keeps the next draft separate when a deferred image send fails", async (cont
   );
   await fixture.write("\u001b]5522;type=read:status=DONE:id=oc-2\u001b\\");
 
-  const first = await fixture.waitForLogEntry((item) => item.method === "sendChat", context.signal);
-  const firstPayload = first.payload as {
-    message?: unknown;
-    attachments?: Array<{ fileName?: unknown; content?: unknown }>;
-  };
-  expect(firstPayload.message).toBe("tui error redaction proof");
-  expect(firstPayload.attachments).toHaveLength(1);
-  expect(firstPayload.attachments?.[0]).toMatchObject({
+  const firstPayload = await fixture.expectImageSend("tui error redaction proof", {
     fileName: "pasted-image-1.png",
-    content: TINY_PNG.toString("base64"),
   });
 
   await fixture.frame(
@@ -642,15 +579,9 @@ it("keeps the next draft separate when a deferred image send fails", async (cont
   );
   await fixture.write("\r");
 
-  const second = await fixture.waitForLogEntry(
-    (item) =>
-      item.method === "sendChat" &&
-      (item.payload as { message?: unknown }).message === "SECOND DRAFT",
-    context.signal,
-  );
-  const secondPayload = second.payload as { message?: unknown; attachments?: unknown };
-  expect(secondPayload.message).toBe("SECOND DRAFT");
-  expect(secondPayload.attachments).toEqual([expect.objectContaining({ fileName: "second.png" })]);
+  const second = await fixture.waitForSend("SECOND DRAFT");
+  expect(second.message).toBe("SECOND DRAFT");
+  expect(second.attachments).toEqual([expect.objectContaining({ fileName: "second.png" })]);
 
   await fixture.frame(
     (rows) =>
