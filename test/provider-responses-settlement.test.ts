@@ -2501,6 +2501,7 @@ it.each(
         "replace",
         "regex replace",
         "dependent",
+        "erase release",
       ].map((mode) => ({
         parser,
         prefix,
@@ -2527,7 +2528,9 @@ it.each(
               ? { from: /^<[^>]+>/u, to: "X" }
               : mode === "dependent"
                 ? { from: /^<[^>]+>(?=!)/u, to: "X" }
-                : { from: mode === "keep" ? "absent" : prefix, to: "" },
+                : mode === "erase release"
+                  ? { from: /^<[^>]+>$/u, to: "" }
+                  : { from: mode === "keep" ? "absent" : prefix, to: "" },
           ...(mode === "two splits"
             ? [
                 { from: "<", to: "" },
@@ -2599,10 +2602,11 @@ it.each(
     while (await readDelta()) {}
     const replacing = mode.endsWith("replace");
     const dependent = mode === "dependent";
+    const erased = mode === "erase release";
     const part =
       replacing || dependent
         ? "X"
-        : mode === "keep"
+        : mode === "keep" || erased
           ? prefix + suffix
           : mode === "delete both"
             ? ""
@@ -2612,20 +2616,24 @@ it.each(
         ? [part + "!"]
         : [
             ...(mode === "previous" || mode === "two splits" ? [""] : []),
-            dependent ? prefix + suffix : part,
+            erased ? "" : dependent ? prefix + suffix : part,
             "!",
           ],
     );
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: part + "!" }]);
-    const first =
-      replacing || dependent || mode === "keep" || mode === "replay"
+    const first = erased
+      ? schedule === "queued"
+        ? undefined
+        : 90
+      : replacing || dependent || mode === "keep" || mode === "replay"
         ? undefined
         : mode === "delete both"
           ? 90
           : 70;
     expect(await exportedTiming()).toEqual({
       first,
-      bound: dependent && schedule === "queued" ? 90 : first === undefined ? 70 : undefined,
+      bound:
+        (dependent || erased) && schedule === "queued" ? 90 : first === undefined ? 70 : undefined,
       generation: first === undefined ? undefined : 100 - first,
     });
   },

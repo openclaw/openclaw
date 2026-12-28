@@ -141,15 +141,11 @@ export function updateAssistantTextPrefix(
       }
       if (independentEnd && latestEnd !== undefined && latestEnd > start) {
         const sourceStart = part.previous?.end ?? times.firstTextLength;
-        end = Math.min(latestEnd, independentEnd(part.end, start, sourceStart));
+        end = Math.min(latestEnd, independentEnd(part.releaseEnd ?? part.end, start, sourceStart));
         if (end <= start) {
-          const released =
-            part.releaseEnd !== undefined &&
-            independentEnd(part.releaseEnd, start, sourceStart) > start;
           markBuffered(event);
           assistantEventTimes.set(event, {
             ...replayTiming(times),
-            first: released ? part.first : times.last,
             pendingOutput: undefined,
           });
           return;
