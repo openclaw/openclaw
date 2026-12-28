@@ -530,8 +530,10 @@ rollback or cannot interpret an empty or invalid source, preserve a backup and
 move that file out of the active state directory before retrying. Current Doctor
 refuses the retired source without deleting or rewriting it.
 
-Discord model preferences and thread bindings stored in JSON, plus iMessage
-reply-cache, sent-echo, and catchup files, are also retired. Upgrade through
+For retired Discord model preferences and thread bindings stored in JSON, see
+[Discord](/channels/discord). Doctor moves these files aside without importing them.
+
+iMessage reply-cache, sent-echo, and catchup files are retired. Upgrade through
 `2026.9.5`, run `openclaw doctor --fix`, and verify the imported SQLite state.
 Preserve a backup and move any retained original files out of the active state
 directory before updating; current Doctor refuses these sources without

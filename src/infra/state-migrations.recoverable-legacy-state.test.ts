@@ -162,23 +162,18 @@ it.each([false, true])(
       expect(receipts).toContainEqual(
         expect.objectContaining({ id: "discord-legacy-state", outcome: "warning" }),
       );
+      expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
+      expect(warnings).toContain("openclaw doctor --fix");
       if (retiredState) {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).toThrow(
-          "Doctor stopped because a state migration refused",
+        await expectMissing(retiredPath);
+        await expectFile(
+          path.join(discordDir, "retired-before-july-2026", "thread-bindings.json"),
+          "{}",
         );
-        expect(warnings).toContain(
-          `Discord retired model preferences and thread bindings uses a retired pre-July 2026 format: ${retiredPath}. Install OpenClaw 2026.9.5. Run openclaw doctor --fix before upgrading to latest. Retired files were left untouched.`,
-        );
-        await expectFile(retiredPath, "{}");
-      } else {
-        expect(() => throwIfDoctorStateMigrationRefused(receipts)).not.toThrow();
-        expect(warnings).toContain("openclaw doctor --fix");
       }
       vi.restoreAllMocks();
-      if (!retiredState) {
-        expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
-        await expectMissing(sourcePath);
-      }
+      expect((await migrate()).flatMap((receipt) => receipt.warnings)).toEqual([]);
+      await expectMissing(sourcePath);
     }),
 );
 

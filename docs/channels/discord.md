@@ -151,12 +151,18 @@ Set `channels.discord.activities` to let the core `show_widget` tool post self-c
 - If command deploy/state is stale, restart the gateway and re-check with `openclaw channels status --probe`.
 - Startup command cleanup continues when Discord reports that an obsolete command is already gone (`404`, code `10063`); other deletion errors still fail deployment.
 
-Discord model-picker preferences and thread bindings use SQLite. Their old
-`discord/model-picker-preferences.json` and `discord/thread-bindings.json` files
-predate the July 2026 upgrade support window. Doctor preserves these files and
-reports recovery guidance instead of importing them. Keep a pre-update backup,
-[upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions),
-and run `openclaw doctor --fix` before installing the latest version.
+If you still run a version from before July 2026 and want to keep recent models and
+thread bindings, [upgrade through OpenClaw 2026.9.5](/install/updating#upgrading-very-old-versions)
+first and run `openclaw doctor --fix` there.
+
+After you update to a current version, `openclaw doctor --fix` moves
+`discord/model-picker-preferences.json` and `discord/thread-bindings.json` into
+`discord/retired-before-july-2026/` in the state folder and keeps them there. The Gateway
+may already do this when it starts. Current versions don't read these files, so recent
+models and thread bindings saved by the old version aren't carried over. If OpenClaw
+can't move a file, for example because it's a symbolic link, it leaves the file in place
+and warns you. Move it out of the state folder yourself. To import the files after
+updating, restore a backup from before the update and upgrade through 2026.9.5.
 July SQLite state and the July command-deployment cache remain supported.
 
 ## Related
