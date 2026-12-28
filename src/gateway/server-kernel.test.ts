@@ -446,15 +446,23 @@ describe("createGatewayKernel", () => {
       const getReadiness = kernel.createHttpTransportOptions().getReadiness;
       const notReady = { ready: false, failing: ["startup-sidecars"] };
       expect(getReadiness()).toMatchObject(notReady);
+      let runNowAnswered = false;
+      const runNow = dispatch("cron.run", { id: "startup-job", mode: "force" })
+        .then(
+          () => "accepted",
+          (error: unknown) => String(error),
+        )
+        .finally(() => {
+          runNowAnswered = true;
+        });
       await expect(dispatch("chat.send", chatParams)).rejects.toThrow(
         "chat.send unavailable during gateway startup",
       );
       await expect(dispatch("models.authStatus", { agentId: "main" })).rejects.toThrow(
         "models.authStatus unavailable during gateway startup",
       );
-      await expect(dispatch("cron.run", { id: "startup-job", mode: "force" })).rejects.toThrow(
-        "cron.run unavailable during gateway startup",
-      );
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(runNowAnswered).toBe(false);
 
       kernel.dedupe.set(`chat:${runId}`, {
         ts: Date.now(),
@@ -463,6 +471,7 @@ describe("createGatewayKernel", () => {
       });
       await kernel.kernel.unlockStartupMethods();
       kernel.kernel.markSidecarsReady();
+      expect(await runNow).toContain("Automation not found: startup-job");
 
       expect(getReadiness()).toMatchObject(notReady);
       kernel.kernel.setDispatchReady(true);

@@ -4,6 +4,7 @@ import {
   validateCronRunParams,
 } from "../../../packages/gateway-protocol/src/index.js";
 import { isInvalidCronSessionTargetIdError } from "../../cron/session-target.js";
+import { racePromiseWithAbortSignal } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import { isRecord } from "../../utils.js";
 import { getCronManagementAuthority } from "../cron-creator-authority-grant.js";
@@ -19,8 +20,9 @@ import {
   scopedCronJobHandler,
 } from "./cron-job-access.js";
 import { cronRunsHandler } from "./cron-runs.js";
+import type { GatewayRequestHandler } from "./types.js";
 
-export const cronRunHandler = scopedCronJobHandler(
+const admitCronRun = scopedCronJobHandler(
   "cron.run",
   validateCronRunParams,
   async (options, { human, jobId, callerScope, job }) => {
@@ -105,3 +107,10 @@ export const cronRunHandler = scopedCronJobHandler(
     respond(true, run ? { ...ack, run } : finished ? { ...ack, finished } : ack, undefined);
   },
 );
+
+export const cronRunHandler: GatewayRequestHandler = async (options) => {
+  if (options.context.startupMethodsReady) {
+    await racePromiseWithAbortSignal(options.context.startupMethodsReady, options.signal);
+  }
+  return await admitCronRun(options);
+};
