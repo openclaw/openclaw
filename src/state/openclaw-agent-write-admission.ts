@@ -42,6 +42,7 @@ import {
 } from "./openclaw-agent-write-admission-state.js";
 
 type ReservationTiming = AgentDatabaseWriteTiming & {
+  groupMember?: unknown;
   blockingOperation?: string;
   blockingCaller?: string;
   blockingWorker?: SqliteWorkerReservationObservation;
@@ -135,6 +136,7 @@ type DirectReservationCaller =
   | "session-manager.write"
   | "session-manager.note"
   | "session-actor.command"
+  | "session-turn.group"
   | "history.model-context"
   | "history.hydration";
 
@@ -235,6 +237,40 @@ export function runOpenClawAgentWriteAdmission<T>(
     signal,
     caller,
     concurrentBoardReads,
+  );
+}
+
+export function runOpenClawAgentGroupedWrite<Member, T>(
+  options: OpenClawAgentDatabaseOptions,
+  member: Member,
+  run: (following: Member[]) => Promise<T>,
+): Promise<T> {
+  const pathname = resolveOpenClawAgentSqlitePath(options);
+  return observeWriteAdmission(
+    "direct",
+    pathname,
+    undefined,
+    (observed) => {
+      observed.groupMember = member;
+      return runAgentDatabasePathWriteAdmission(
+        pathname,
+        ({ canonicalPath }) => {
+          const following: Member[] = [];
+          for (const { timing } of admission.queues.get(canonicalPath)?.pending ?? []) {
+            const queued: ReservationTiming | undefined = timing;
+            if (!queued?.groupMember) {
+              break;
+            }
+            // SAFETY: Only this function sets a group member, and all callers share one member type.
+            following.push(queued.groupMember as Member);
+          }
+          return run(following);
+        },
+        false,
+        observed,
+      );
+    },
+    "session-turn.group",
   );
 }
 

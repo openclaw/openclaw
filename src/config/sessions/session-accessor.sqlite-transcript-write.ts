@@ -211,15 +211,7 @@ async function withHostTranscriptWriteLock<T>(
       return runNativeTranscriptWriteLock(fenced, run);
     }
     const captured = captureLifecycleDatabaseScope(resolved);
-    const [{ withWorkerTranscriptWriteLock }, { settleGroupedSessionTurns }] = await Promise.all([
-      import("./session-transcript-locked-write.js"),
-      import("./session-turn-group.js"),
-    ]);
-    await settleGroupedSessionTurns(
-      { ...toDatabaseOptions(captured), path: captured.path },
-      captured.agentId,
-      resolved.sessionKey,
-    );
+    const { withWorkerTranscriptWriteLock } = await import("./session-transcript-locked-write.js");
     return withWorkerTranscriptWriteLock(
       { ...fenced, ...captured, storePath: captured.path },
       { ...fenced, ...captured, storePath: captured.ownerStorePath ?? captured.path },

@@ -13,6 +13,7 @@ import {
   createNativeSessionBindingAuthority,
   createNativeSessionBindingScope,
 } from "../agents/harness/native-session/binding-authority.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import { recordChannelFeedbackEvent } from "../channels/feedback-reflection.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -25,6 +26,7 @@ import {
   loadSessionEntryReadOnly,
 } from "../config/sessions/session-accessor.sqlite-entry.js";
 import { loadTranscriptEventsSync } from "../config/sessions/session-accessor.sqlite-read.js";
+import { appendSessionTranscriptReport } from "../config/sessions/session-accessor.sqlite-transcript-reports.js";
 import { withTranscriptWriteLock } from "../config/sessions/session-accessor.sqlite-transcript-write.js";
 import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.transcript-turn.js";
 import { captureSessionEntryCurrentRead } from "../config/sessions/session-entry-current-runtime.js";
@@ -360,12 +362,11 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         { ...first, path: first.storePath },
         () => held.promise,
       );
-      const lead = save(first, `lead-${updates.length}`);
       const joined = vi.spyOn(turnGroup, "commitSessionTurnInGroup");
       const outcomes = start();
       const waiting = Promise.allSettled(outcomes);
       try {
-        await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length + 1));
+        await vi.waitFor(() => expect(joined).toHaveBeenCalledTimes(outcomes.length));
         onJoined?.();
       } finally {
         joinOrder = joined.mock.calls.map(([, request]) => request.plan.sessionKey);
@@ -374,7 +375,6 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         held.resolve();
       }
       await holder;
-      await lead;
       return waiting;
     };
     try {
@@ -390,9 +390,9 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         { status: "fulfilled", value: true },
         { status: "fulfilled", value: false },
       ]);
-      expect(commits).toBe(2);
+      expect(commits).toBe(1);
       expect(updates).toEqual(joinOrder.filter((key) => key !== chats.d.sessionKey));
-      expect(updates).toHaveLength(4);
+      expect(updates).toHaveLength(3);
 
       let retired = false;
       const isolated = await whileWaiting(
@@ -417,11 +417,11 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
 
       let later: Promise<unknown>[] = [];
       await whileWaiting(
-        // One group per save of the first chat: feedback has time to overtake the save of chat d.
         () => [
           save(chats.a, "a2"),
           save(chats.b, "b3"),
-          ...Array.from({ length: 40 }, (_queued, index) => save(first, `queued-${index}`)),
+          save(first, "queued-1"),
+          save(first, "queued-2"),
           save(chats.d, "d1"),
         ],
         () => {
@@ -431,6 +431,13 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
             persistSessionTranscriptTurn(chats.b, {
               expectedSessionId: chats.b.sessionId,
               messages: [message("b4")],
+            }),
+            appendSessionTranscriptReport(chats.d, {
+              kind: "assistant",
+              message: {
+                ...makeAgentAssistantMessage({ content: [{ type: "text", text: "d-report" }] }),
+                responseId: "d-report",
+              },
             }),
             recordChannelFeedbackEvent({
               cfg: { session: { store: first.storePath } },
@@ -454,12 +461,13 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
       ["a1", "a2", "a3"],
       ["b1", "b2", "b3", "b4"],
       ["c1", "c-input"],
-      ["d1"],
+      ["d1", [{ type: "text", text: "d-report" }]],
     ]);
     expect(inputs.get(chats.c.sessionKey)?.state).toBe("consumed");
     expect(inputs.get(chats.a.sessionKey)?.state).toBe("queued");
     inputs.forEach((input) => input.relinquish());
-    expect(loadTranscriptEventsSync(chats.d).at(-1)).toMatchObject({ id: "after-group" });
+    const last = loadTranscriptEventsSync(chats.d).slice(-2);
+    expect(last).toContainEqual(expect.objectContaining({ id: "after-group" }));
   });
 });
 

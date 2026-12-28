@@ -1,6 +1,7 @@
 import { beforeEach, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import { SqliteWorkerError } from "../../infra/sqlite-worker-contract.js";
+import { runOpenClawAgentWriteAdmission } from "../../state/openclaw-agent-write-admission.js";
 import { runSessionEntryWorkerOperation } from "./session-entry-patch.js";
 import { commitSessionTurnInGroup } from "./session-turn-group.js";
 
@@ -33,8 +34,17 @@ function failGroups(error: Error) {
   );
 }
 
-function join(sessionKey: string, wait?: Promise<void>, reads: string[] = []) {
-  return commitSessionTurnInGroup<string>({ agentId: "main", path: "/agent.sqlite" }, {
+const database = { agentId: "main", path: "/agent.sqlite" };
+
+const write = (name: string, wait?: Promise<void>) =>
+  runOpenClawAgentWriteAdmission(database, async () => {
+    await wait;
+    alone.push(name);
+    return name;
+  });
+
+function join(sessionKey: string, reads: string[] = []) {
+  return commitSessionTurnInGroup<string>(database, {
     plan: {
       agentId: "main",
       sessionKey,
@@ -47,38 +57,42 @@ function join(sessionKey: string, wait?: Promise<void>, reads: string[] = []) {
     acceptOwnerValidation() {},
     publish() {},
     async runAlone() {
-      await wait;
       alone.push(sessionKey);
       return sessionKey;
     },
   } as unknown as Request);
 }
 
-it("saves each chat alone after a confirmed group rollback, without mixing dependent chats", async () => {
+it("saves each chat alone, in its own place, after a confirmed group rollback", async () => {
   failGroups(new Error("rolled back"));
   const gate = createDeferred();
   const results = [
-    join("lead", gate.promise),
+    write("lead", gate.promise),
     join("a"),
     join("b"),
     join("a"),
-    join("c", undefined, ["b"]),
-    join("d", undefined, ["c"]),
+    join("c", ["b"]),
+    join("d", ["c"]),
+    join("e"),
+    write("other"),
+    join("f"),
   ];
   gate.resolve();
-  expect(await Promise.all(results)).toEqual(["lead", "a", "b", "a", "c", "d"]);
+  const order = ["lead", "a", "b", "a", "c", "d", "e", "other", "f"];
+  expect(await Promise.all(results)).toEqual(order);
   expect(groups).toEqual([
     ["a", "b"],
     ["a", "c"],
+    ["d", "e"],
   ]);
-  expect(alone).toEqual(["lead", "a", "b", "a", "c", "d"]);
+  expect(alone).toEqual(order);
 });
 
 it("never repeats a group whose outcome is unknown", async () => {
   const unknown = new SqliteWorkerError("lost receipt", "outcome-unknown");
   failGroups(unknown);
   const gate = createDeferred();
-  const lead = join("lead", gate.promise);
+  const lead = write("lead", gate.promise);
   const waiting = Promise.allSettled([join("a"), join("b")]);
   gate.resolve();
   await lead;
