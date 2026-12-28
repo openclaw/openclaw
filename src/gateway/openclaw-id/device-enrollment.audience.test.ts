@@ -410,3 +410,28 @@ it("does not interpret a malformed relay list as an applicant cancellation", asy
     await expect(list()).rejects.toThrow("Invalid enrollment list");
   }
 });
+
+it("says that a request waits again once an unfinished approval runs out", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  const listed: unknown[] = [];
+  api.subscribe(() => listed.push(api.pending()));
+  f.claim.mockResolvedValue(null);
+  const owner = { kind: "owner" as const, peerKey: f.owner.devices[0]!.peerKey };
+  const approving = api.approve(
+    waiting.operationId,
+    waiting.code,
+    guard,
+    undefined,
+    owner,
+    Date.now() + 50,
+  );
+  expect(api.pending()).toBeNull();
+  expect(await approving).toEqual({ ok: false, refused: "approval_expired" });
+  expect(listed).toEqual([waiting]);
+  f.claim.mockResolvedValue({ proof: true });
+  expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  expect(listed).toEqual([waiting]);
+});
