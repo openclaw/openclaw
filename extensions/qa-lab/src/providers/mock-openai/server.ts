@@ -2000,7 +2000,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     let events: StreamEvent[];
     let injectedFailure: QaMockProviderDispatchResult["failure"];
     try {
-      if (completion.conflictingWait) {
+      if (completion.conflictingEcho) {
         events = buildAssistantEvents("");
       } else if (failedRead) {
         events = failedRead;

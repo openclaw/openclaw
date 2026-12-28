@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { escapeRegExp } from "openclaw/plugin-sdk/text-utility-runtime";
 import {
@@ -441,8 +442,18 @@ export function readScenarioToolCompletion(
           }
         : undefined,
     completedToolCallId: plan?.plannedToolCallId,
-    // Never let an echoed wait reassign a tracked result to another cell.
-    conflictingWait: Boolean(plan && waitTarget && rootCallId !== plan.plannedToolCallId),
+    // A replay may omit the root entirely. When present it must describe the
+    // same cell and write, even if the original task has been superseded.
+    conflictingEcho: Boolean(
+      plan &&
+      rootCall &&
+      rootCall.name !== "wait" &&
+      (rootCallId !== plan.plannedToolCallId ||
+        (plan.plannedToolItemId && rootCall.id && rootCall.id !== plan.plannedToolItemId) ||
+        (plan.plannedToolName === "write" &&
+          (completedTool?.name !== "write" ||
+            !isDeepStrictEqual(completedTool.args, plan.plannedToolArgs)))),
+    ),
     wireToolName: completedToolCall?.name ?? recordedPlan?.plannedWireToolName ?? completedToolName,
     completedToolArgs: linkedTarget?.args,
     scenarioToolOutput,

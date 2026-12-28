@@ -1322,6 +1322,15 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      expect(exec.id).toEqual(expect.any(String));
+      const otherRoot = userInputs(
+        compactionPrompt,
+        { ...exec, id: "other-root" },
+        { ...pending, call_id: `${call_id}|other-root` },
+        wait,
+        resumed,
+      );
+      expect(await openAiReply(server, otherRoot, options("waiting"))).toBe("");
       expect(await openAiReply(server, [resumed], options("waiting"))).toBe(marker);
       expect(await openAiReply(server, [...running, wait, resumed], options("resumed"))).toBe(
         marker,
@@ -1451,19 +1460,27 @@ describe("qa mock openai server", () => {
     const server = await startMockServer();
     const options = { tools: CODE_MODE_TOOLS, client_metadata: { session_id: "retry-write" } };
     const start = async () =>
-      callIdOf(
-        findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec"),
-        "exec",
-      );
+      findToolCall(await respondOpenAi(server, compactionPrompt, options), "exec");
     const result = (id: string) => toolResult(id, JSON.stringify(compactionWriteResult.value));
-    const previous = await start();
+    const first = await start();
+    const previous = callIdOf(first, "exec");
     const pending = toolResult(previous, JSON.stringify({ status: "waiting", runId: "first-run" }));
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     const previousWait = callIdOf(wait, "wait");
     const marker = "Protocol note: replay unsafe after write.";
     expect(await openAiReply(server, [result(previousWait)], options)).toBe(marker);
-    const current = await start();
+    const current = callIdOf(await start(), "exec");
     expect(current).not.toBe(previous);
+    const otherWrite = findToolCall(
+      await respondOpenAi(server, reasoningWritePrompt, {
+        tools: CODE_MODE_TOOLS,
+        client_metadata: { session_id: "other-write" },
+      }),
+      "exec",
+    );
+    expect(callArgs(otherWrite).code).toContain("reasoning-only-side-effect.txt");
+    const changed = { ...first, arguments: otherWrite.arguments };
+    expectNoTool(await respondOpenAi(server, [changed, pending], options));
     const late = await respondOpenAi(server, [pending], options);
     expectNoTool(late);
     expect(outputText(late)).toBe("");
