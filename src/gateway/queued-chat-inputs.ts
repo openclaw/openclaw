@@ -25,7 +25,11 @@ import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/trans
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
-import { classifyGatewayStorageFailure } from "../infra/sqlite-error-diagnostics.js";
+import {
+  classifyGatewayStorageFailure,
+  isSqliteLockError,
+} from "../infra/sqlite-error-diagnostics.js";
+import { hasSqliteWorkerOutcomeUnknown } from "../infra/sqlite-worker-error.js";
 import { isRecordedAudioFact, readPersistedMediaFacts } from "../media/media-facts.js";
 import { withPluginRuntimeGatewayContextResolver } from "../plugins/runtime/gateway-request-scope.js";
 import { runWithGatewayIndependentRootWorkAdmission } from "../process/gateway-work-admission.js";
@@ -136,6 +140,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
+  onTransaction?: () => void,
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable") {
@@ -158,7 +163,29 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    await store.mutate(
+    let lifecycleGeneration = row.lifecycle_generation;
+    if (onTransaction) {
+      const snapshot = await store.read({
+        kind: "source",
+        sessionKey: target.sessionKey,
+        sessionId: target.sessionId,
+        idempotencyKey: row.idempotency_key,
+        pendingOnly: true,
+      });
+      const pending = snapshot.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+      if (
+        !pending ||
+        pending.input_id !== row.input_id ||
+        pending.run_id !== row.run_id ||
+        pending.request_hash !== row.request_hash ||
+        pending.state !== "queued" ||
+        pending.consumed_event_id != null
+      ) {
+        return false;
+      }
+      lifecycleGeneration = pending.lifecycle_generation;
+    }
+    const receipt = await store.mutate(
       {
         kind: "finish",
         sessionKey: target.sessionKey,
@@ -166,13 +193,17 @@ async function failQueuedInput(
         idempotencyKey: row.idempotency_key,
         runId: row.run_id,
         requestHash: row.request_hash,
-        lifecycleGeneration: row.lifecycle_generation,
+        lifecycleGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
-      assertCurrent,
+      () => {
+        onTransaction?.();
+        assertCurrent();
+      },
     );
+    return receipt.withdrawnInputId === row.input_id;
   } finally {
     await store.release();
   }
@@ -484,6 +515,31 @@ export async function continueSessionQueuedInputs(
               runId: row.run_id,
               message,
               requestHash: row.request_hash,
+            },
+            stopQueuedInput: async (assertStopCurrent) => {
+              let entered = false;
+              const withdraw = () =>
+                failQueuedInput(
+                  context,
+                  target,
+                  row,
+                  () => {
+                    assertCurrent();
+                    assertStopCurrent();
+                  },
+                  "user-stop",
+                  () => {
+                    entered = true;
+                  },
+                );
+              try {
+                return await withdraw();
+              } catch (error) {
+                if (entered || hasSqliteWorkerOutcomeUnknown(error) || !isSqliteLockError(error)) {
+                  throw error;
+                }
+                return withdraw();
+              }
             },
             onAdmitted: () => {
               awaitingAdmission = false;
