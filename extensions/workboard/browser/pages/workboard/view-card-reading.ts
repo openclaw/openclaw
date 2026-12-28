@@ -5,20 +5,20 @@ import type { WorkboardUiState } from "../../lib/workboard/types.ts";
 type ReadingTab = WorkboardUiState["detailTab"];
 const slot = "card-reading-position";
 const pendingClears = new WeakSet<object>();
-
 export function cardReadingPosition(
   getStorage: (() => ControlUiHost["recoveryStorage"]) | undefined,
   scope: string,
   state: WorkboardUiState,
+  owner: object,
 ) {
   let storage: ControlUiHost["recoveryStorage"];
   let saved: Record<string, unknown> | undefined;
   let previous: string | null = null;
   try {
     storage = getStorage?.();
-    if (storage && getStorage && pendingClears.has(getStorage)) {
+    if (storage && pendingClears.has(owner)) {
       storage.removeItem(slot);
-      pendingClears.delete(getStorage);
+      pendingClears.delete(owner);
     }
     previous = storage?.getItem(slot) ?? null;
     const value: unknown = previous && JSON.parse(previous);
@@ -93,8 +93,8 @@ export function cardReadingPosition(
     },
     clear() {
       const target = currentStorage();
-      if (!target && getStorage) {
-        pendingClears.add(getStorage);
+      if (!target) {
+        pendingClears.add(owner);
       }
       try {
         target?.removeItem(slot);

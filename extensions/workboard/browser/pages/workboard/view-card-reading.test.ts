@@ -33,7 +33,7 @@ it("resumes saving the reading position after an offline change and clears it af
   let connected = true;
   const getStorage = () => (connected ? handle() : null);
   const state = { detailTab: "overview" } as WorkboardUiState;
-  const reading = cardReadingPosition(getStorage, "card-1", state);
+  const reading = cardReadingPosition(getStorage, "card-1", state, {});
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
@@ -87,8 +87,9 @@ it("clears a reading position dismissed while offline before the next card opens
   const body = document.createElement("div");
   document.body.append(body);
   Object.defineProperty(body, "clientHeight", { value: 400 });
+  const workboard = {};
   const first = { detailTab: "overview" } as WorkboardUiState;
-  const reading = cardReadingPosition(getStorage, "card-1", first);
+  const reading = cardReadingPosition(getStorage, "card-1", first, workboard);
   reading.update(body, undefined, "activity", "todo");
   connected = false;
   reading.clear();
@@ -96,8 +97,60 @@ it("clears a reading position dismissed while offline before the next card opens
 
   connected = true;
   const next = { detailTab: "overview" } as WorkboardUiState;
-  cardReadingPosition(getStorage, "card-1", next);
+  cardReadingPosition(getStorage, "card-1", next, workboard);
   expect(saved.has("card-reading-position")).toBe(false);
   expect(next.detailTab).toBe("overview");
+  body.remove();
+});
+
+it("keeps an offline dismissal across Workboard page mounts of the same activation", () => {
+  let connected = true;
+  const saved = new Map<string, string>();
+  const assertCurrent = () => {
+    if (!connected) {
+      throw new Error("The plugin recovery account has changed. Reopen this view.");
+    }
+  };
+  const host = {
+    get recoveryStorage(): ControlUiHost["recoveryStorage"] {
+      return connected
+        ? {
+            version: 1,
+            assertCurrent,
+            getItem: (key) => {
+              assertCurrent();
+              return saved.get(key) ?? null;
+            },
+            setItem: (key, value) => {
+              assertCurrent();
+              saved.set(key, value);
+            },
+            removeItem: (key) => {
+              assertCurrent();
+              saved.delete(key);
+            },
+          }
+        : null;
+    },
+  } as ControlUiHost;
+  const body = document.createElement("div");
+  document.body.append(body);
+  Object.defineProperty(body, "clientHeight", { value: 400 });
+  const workboard = {};
+  const reading = cardReadingPosition(
+    () => host.recoveryStorage,
+    "card-1",
+    { detailTab: "overview" } as WorkboardUiState,
+    workboard,
+  );
+  reading.update(body, undefined, "activity", "todo");
+  connected = false;
+  reading.clear();
+
+  connected = true;
+  const remounted = { detailTab: "overview" } as WorkboardUiState;
+  cardReadingPosition(() => host.recoveryStorage, "card-1", remounted, workboard);
+  expect(saved.has("card-reading-position")).toBe(false);
+  expect(remounted.detailTab).toBe("overview");
   body.remove();
 });
