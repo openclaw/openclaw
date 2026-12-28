@@ -3,6 +3,7 @@ import { MAX_TIMER_TIMEOUT_SECONDS } from "@openclaw/normalization-core/number-c
 import { z } from "zod";
 import { ALL_THINKING_LEVELS } from "../auto-reply/thinking.shared.js";
 import { AgentModelSchema, DecisionModelSchema } from "./zod-schema.agent-model.js";
+import { AgentVoiceSchema } from "./zod-schema.agent-voice.js";
 import { RecommendedPromptsSchema } from "./zod-schema.recommended-prompts.js";
 
 export const WorkspaceFileModeSchema = z.enum(["0600", "0620", "0640", "0660"], {
@@ -98,6 +99,7 @@ export const AgentEntryBaseSchema = z.strictObject({
   model: AgentModelSchema.optional(),
   modelProfile: AgentModelProfileSchema.optional(),
   utilityModel: AgentModelSchema.optional(),
+  voice: AgentVoiceSchema.optional(),
   activityRecapTimeoutSeconds: ActivityRecapTimeoutSecondsSchema.optional(),
   decisionModel: DecisionModelSchema.optional(),
   models: AgentModelMapSchema.optional(),

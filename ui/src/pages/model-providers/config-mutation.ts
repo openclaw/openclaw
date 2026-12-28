@@ -71,6 +71,22 @@ export function modelDefaultsActions(
         },
       });
     },
+    onVoiceModeChange: (mode: "off" | "voice" | null) => {
+      const current = getDefaults().voice ?? {};
+      const next = { ...current, ...(mode ? { mode } : {}) };
+      if (!mode) {
+        delete next.mode;
+      }
+      stageDefaults({ voice: Object.keys(next).length > 0 ? next : undefined });
+    },
+    onVoiceModelChange: (model: string | null) => {
+      const current = getDefaults().voice ?? {};
+      const next = { ...current, ...(model ? { model } : {}) };
+      if (!model) {
+        delete next.model;
+      }
+      stageDefaults({ voice: Object.keys(next).length > 0 ? next : undefined });
+    },
     onDecisionChange: (model: string | null) => stageDefaults({ decisionModel: model }),
     onSubagentChange: (model: string | null) => {
       const current = getDefaults().subagentModel;
@@ -232,6 +248,7 @@ export function runModelProviderDefaultsMutation(
               : {}),
             utilityModel: modelSettingPatch(params.utilityModel),
             ...(params.decisionModel !== undefined ? { decisionModel: params.decisionModel } : {}),
+            ...(params.voice !== undefined ? { voice: params.voice } : {}),
             ...(params.subagentModel !== undefined
               ? { subagents: { model: modelSettingPatch(params.subagentModel) } }
               : {}),

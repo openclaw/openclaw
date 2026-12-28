@@ -206,6 +206,14 @@ function FallbackModel(props: FallbackSetting & { label: string; setting: Settin
 }
 
 type Picker = Omit<ModelPickerParams, "label">;
+export type VoiceSetting = {
+  /** Eigener Wert; undefined heisst: erbt von agents.defaults.voice. */
+  mode: "off" | "voice" | undefined;
+  inheritedMode?: "off" | "voice";
+  disabled: boolean;
+  onChangeMode: (mode: "off" | "voice") => void;
+  picker: Picker;
+};
 export function ModelSettingsRows(props: {
   scope: "agent" | "model-providers";
   primary: Picker;
@@ -220,6 +228,7 @@ export function ModelSettingsRows(props: {
   utility: Picker;
   utilityDescription?: JSX.Element;
   utilityFallback: FallbackSetting;
+  voice?: VoiceSetting;
   decision: DecisionModelPickerParams;
   message?: JSX.Element;
 }) {
@@ -287,6 +296,44 @@ export function ModelSettingsRows(props: {
           }
         }}
       />
+      <Show when={props.voice}>
+        {(voice) => (
+          <>
+            <SettingsRow
+              setting={agent() ? "agent.voice.mode" : "agents.defaults.voice.mode"}
+              title={
+                <HelpTitle
+                  title={t("agents.overview.voicePass")}
+                  label={t("agents.overview.voicePassHelpLabel")}
+                  triggerId={`${props.scope}-voice-help`}
+                  paragraphs={[t("agents.overview.voicePassHelp")]}
+                />
+              }
+              description={t("agents.overview.voicePassModeHelp")}
+              control={
+                <SettingsSegmented
+                  ariaLabel={t("agents.overview.voicePass")}
+                  value={voice().mode ?? voice().inheritedMode ?? "off"}
+                  disabled={voice().disabled}
+                  options={[
+                    { value: "off" as const, label: t("agents.overview.voiceOff") },
+                    { value: "voice" as const, label: t("agents.overview.voiceOn") },
+                  ]}
+                  onChange={(value) => voice().onChangeMode(value as "off" | "voice")}
+                />
+              }
+            />
+            <SettingsRow
+              setting={agent() ? "agent.voice.model" : "agents.defaults.voice.model"}
+              title={t("agents.overview.voiceModel")}
+              description={t("agents.overview.voiceModelHelp")}
+              control={
+                <ModelPicker windowed {...voice().picker} label={t("agents.overview.voiceModel")} />
+              }
+            />
+          </>
+        )}
+      </Show>
       <button
         type="button"
         class="settings-row settings-row--nav settings-details-toggle"

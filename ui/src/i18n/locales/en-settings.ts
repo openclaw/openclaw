@@ -140,6 +140,20 @@ const enSettings = {
         "Runs this agent's background tasks: titles, progress narration, session summaries. Inherit the Models page default or choose one for this agent only.",
       utilityModelInheritAutomatic: "Automatic",
       utilityModelDisabled: "Disabled for this agent",
+      voicePass: "Voice pass",
+      voicePassHelpLabel: "About the voice pass",
+      voicePassHelp:
+        "A second model puts the finished answer into this agent's own wording while the primary model keeps doing the work. Facts, numbers, paths and tool output are passed through unchanged.",
+      voicePassModeHelp:
+        "Off keeps replies as the primary model writes them. On rewrites prose answers only; code blocks, tables, link lists and long answers are sent unchanged.",
+      voiceOff: "Off",
+      voiceOn: "On",
+      voiceModelUnset: "No voice model",
+      voiceModelCustom: "Custom model reference",
+      voiceModelPlaceholder: "provider/model, e.g. ollama/clowy-lora:latest",
+      voiceModel: "Voice model",
+      voiceModelHelp:
+        "Model that rewrites the answer, for example a local persona model. Fails open: if it is unreachable or too slow, the original reply goes out.",
       subagentWithoutDefault:
         "If neither this agent nor Models sets a subagent model, a child of the same agent keeps its starting session’s model. A child started under another agent uses that agent’s own model.",
       subagentModelHelp:

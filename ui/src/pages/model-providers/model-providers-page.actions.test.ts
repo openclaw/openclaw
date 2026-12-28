@@ -162,9 +162,11 @@ describe("ModelProvidersPage mutation presentation", () => {
         moreSettings.click();
         await page.updateComplete;
       }
-      const groups = page.querySelectorAll<HTMLElement>(
-        '.model-providers__defaults [role="radiogroup"]',
-      );
+      // The voice pass adds a third segmented group; only the thinking and
+      // fastMode groups use the empty-value behaviour inputs.
+      const groups = [
+        ...page.querySelectorAll<HTMLElement>('.model-providers__defaults [role="radiogroup"]'),
+      ].filter((group) => group.querySelector('input[value=""]'));
       expect(groups).toHaveLength(2);
       const own =
         groups[field === "thinking" ? 0 : 1]!.querySelector<HTMLInputElement>('input[value=""]')!;

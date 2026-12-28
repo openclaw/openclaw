@@ -443,7 +443,8 @@ describe("ModelProvidersPage agent scope", () => {
     const groups = page.querySelectorAll(
       '#settings-model-behavior .settings-segmented[role="radiogroup"]',
     );
-    expect(groups).toHaveLength(2);
+    // Aufwand, Tempo und Stimm-Pass.
+    expect(groups).toHaveLength(3);
     groups[0]!.querySelector<HTMLInputElement>('.settings-segmented__input[value=""]')!.click();
     await waitForSolid(() => expect(runtimeConfig.patch).toHaveBeenCalledOnce());
     expect(runtimeConfig.patch).toHaveBeenCalledWith({
@@ -482,7 +483,7 @@ describe("ModelProvidersPage agent scope", () => {
         (group) =>
           group.querySelector<HTMLInputElement>(".settings-segmented__input:checked")?.value,
       ),
-    ).toEqual(["", ""]);
+    ).toEqual(["", "", "off"]);
     const defaults = behavior.querySelectorAll<HTMLInputElement>(
       '.settings-segmented__input[value=""]',
     );
@@ -1275,7 +1276,8 @@ it("finishes loading with a system-only roster and keeps global defaults editabl
     const groups = page.querySelectorAll(
       '.model-providers__defaults .settings-segmented[role="radiogroup"]',
     );
-    expect(groups).toHaveLength(2);
+    // Aufwand, Tempo und Stimm-Pass.
+    expect(groups).toHaveLength(3);
     expect(groups[0]!.querySelector('.settings-segmented__input[value="high"]')).toBeNull();
     const savedThinking = groups[0]!.querySelector<HTMLInputElement>(
       '.settings-segmented__input[value="low"]',

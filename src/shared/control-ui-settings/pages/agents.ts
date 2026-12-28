@@ -18,6 +18,8 @@ export const AGENT_OVERVIEW_SETTINGS = defineSettingsPage({
     "agent.thinkingDefault": { label: "Thinking default" },
     "agent.utilityModel.primary": { label: "Utility model", within: "agentsPage.moreModels" },
     "agent.decisionModel": { label: "Decision model", within: "agentsPage.moreModels" },
+    "agent.voice.mode": { label: "Voice pass" },
+    "agent.voice.model": { label: "Voice model" },
     "agentsPage.defaults": { label: "Agent defaults" },
   },
 });

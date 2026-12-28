@@ -70,6 +70,9 @@ export function AgentModelSettings(props: Props) {
     ),
   );
   const utility = () => config().entry?.utilityModel;
+  const voice = () => config().entry?.voice;
+  const globalVoice = () => config().defaults?.voice;
+  const voiceModelValue = () => (voice()?.model ?? "").trim() || undefined;
   const globalUtility = () => config().defaults?.utilityModel;
   const utilityValue = () => modelSettingPrimary(utility() ?? null);
   const inheritedUtility = () => modelSettingPrimary(globalUtility() ?? null);
@@ -94,6 +97,10 @@ export function AgentModelSettings(props: Props) {
     },
     { value: "", label: t("agents.overview.utilityModelDisabled") },
     ...modelOptions().withCurrent(utilityValue()),
+  ]);
+  const voiceOptions = createMemo(() => [
+    { value: "", label: t("agents.overview.voiceModelUnset") },
+    ...modelOptions().withCurrent(voiceModelValue()),
   ]);
   const subagentOptions = createMemo(() => [
     {
@@ -240,6 +247,25 @@ export function AgentModelSettings(props: Props) {
         }
         fallback={fallback}
         utilityFallback={utilityFallback}
+        voice={{
+          mode: voice()?.mode,
+          inheritedMode: globalVoice()?.mode,
+          disabled: disabled(),
+          onChangeMode: (mode) => props.onVoiceModeChange(id(), mode),
+          picker: {
+            ...picker(),
+            id: "agent-voice-model",
+            value: voiceModelValue() ?? "",
+            options: voiceOptions(),
+            title: voiceModelValue() || undefined,
+            custom: {
+              label: t("agents.overview.voiceModelCustom"),
+              placeholder: t("agents.overview.voiceModelPlaceholder"),
+              commit: "change" as const,
+            },
+            onChange: (value) => props.onVoiceModelChange(id(), value || null),
+          },
+        }}
         subagent={{
           ...picker(),
           id: "agent-subagent-model",

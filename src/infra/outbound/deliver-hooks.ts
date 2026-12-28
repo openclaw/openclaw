@@ -16,6 +16,7 @@ import {
 } from "../../hooks/message-hook-mappers.js";
 import { hasOutboundReplyContent } from "../../plugin-sdk/reply-payload.js";
 import { getGlobalHookRunner } from "../../plugins/hook-runner-global.js";
+import type { VoiceDeps } from "../../voice/voice-core.js";
 import { normalizeEmptyPayloadForDelivery } from "./deliver-payload-normalize.js";
 import type { OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import type { QueuedReplyPayloadSendingHook } from "./delivery-queue-storage.js";
@@ -41,6 +42,7 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
   ctx: MsgContext | FinalizedMsgContext,
   runState: { runId?: string },
   onSuppressed?: ReplyPayloadSuppressedObserver,
+  voiceDeps?: VoiceDeps,
 ): ReplyDispatchBeforeDeliver {
   const finalized = finalizeInboundContext(ctx);
   const hookCtx = deriveInboundMessageHookContext(finalized);
@@ -49,15 +51,19 @@ export function buildInboundReplyPayloadSendingBeforeDeliver(
     const deliveryContext = group?.ctx ?? finalized;
     const deliveryHookContext = group ? deriveInboundMessageHookContext(group.ctx) : hookCtx;
     const runId = group ? group.runState.runId : runState.runId;
-    const hookedPayload = await runReplyPayloadSendingHook({
-      payload,
-      kind: info.kind,
-      channel: deliveryContext.Surface ?? deliveryContext.Provider,
-      sessionKey: deliveryContext.SessionKey,
-      runId,
-      usageState: consumeReplyUsageState(runId),
-      context: { ...toPluginMessageContext(deliveryHookContext), runId },
-    });
+    const hookedPayload = await runReplyPayloadSendingHook(
+      {
+        payload,
+        kind: info.kind,
+        channel: deliveryContext.Surface ?? deliveryContext.Provider,
+        sessionKey: deliveryContext.SessionKey,
+        runId,
+        usageState: consumeReplyUsageState(runId),
+        context: { ...toPluginMessageContext(deliveryHookContext), runId },
+      },
+      getGlobalHookRunner(),
+      voiceDeps,
+    );
     if (!hookedPayload) {
       await onSuppressed?.(payload, info, "cancelled_by_reply_payload_sending_hook");
       return null;
