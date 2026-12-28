@@ -338,9 +338,10 @@ export function resolveCronFallbackPolicy(
         }
         return null;
       }
+      const unnamedBackup = candidate.routeOrigin !== "requested" && !current.configuredProfileId;
       const needsSubscription = saved
         ? selected === saved
-        : !selected && (usingRecorded || replacing);
+        : !selected && (unnamedBackup || replacing);
       if (!needsSubscription) {
         return pin;
       }

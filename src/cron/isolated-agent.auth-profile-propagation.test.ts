@@ -678,6 +678,23 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ]);
   });
 
+  it("skips a paid backup when a busy local model leads to a deleted subscription", async () => {
+    const cfg = config();
+    cfg.auth!.order!.openai = [subscriptionId];
+    cfg.agents!.defaults!.model = {
+      primary: "ollama/local",
+      fallbacks: ["openai/gpt-5.3-codex-spark", claudeRef],
+    };
+    await saveProfiles({ [claudeProfile]: { ...apiKey(), provider: "anthropic" } });
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "ollama", model: "local" });
+    h.runEmbeddedAgentMock.mockRejectedValueOnce(
+      new FailoverError("Busy", { reason: "overloaded" }),
+    );
+    const result = await runSubscriptionJob(cfg);
+    expect(result.status).toBe("error");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => r.model)).toEqual(["local"]);
+  });
+
   it("continues after an unrelated provider fails to renew its automatic account", async () => {
     await saveProfiles({ [subscriptionId]: oauth(), [claudeProfile]: oauth("anthropic") });
     const cfg = config();
