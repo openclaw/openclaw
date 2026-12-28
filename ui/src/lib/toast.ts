@@ -114,6 +114,10 @@ class ToastOwner {
   private stopModalHandoff: (() => void) | undefined;
   private releaseCutouts: (() => void) | undefined;
 
+  get updateShell() {
+    return this.homeLayer?.closest<HTMLElement>(".shell");
+  }
+
   get arrivalLane() {
     return this.lanes.get("top-right");
   }

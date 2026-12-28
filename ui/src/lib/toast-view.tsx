@@ -12,18 +12,20 @@ export function ToastView(props: {
   let lanes!: HTMLDivElement;
   function UpdateStrip() {
     onSettled(() => {
-      const shell = lanes.closest<HTMLElement>(".shell");
+      const shell = props.owner.updateShell;
       const arrivals = props.owner.arrivalLane;
       if (!shell || !arrivals) {
         return undefined;
       }
       shell.dataset.updateStrip = "";
-      const observer = new ResizeObserver(() => {
+      const measure = () => {
         shell.style.setProperty(
           "--update-strip-height",
           `${lanes.offsetHeight || arrivals.offsetHeight}px`,
         );
-      });
+      };
+      measure();
+      const observer = new ResizeObserver(measure);
       observer.observe(lanes);
       observer.observe(arrivals);
       return () => {
