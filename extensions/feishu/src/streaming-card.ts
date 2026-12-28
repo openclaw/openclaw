@@ -210,8 +210,9 @@ export class FeishuStreamingSession {
   ): Promise<CardKitResponse> {
     const auditContext = `feishu.streaming-card.${operation}`;
     const body = JSON.stringify(payload);
-    const assertReplay = captureTenantReplayAuthority();
+    const assertCurrent = captureTenantReplayAuthority();
     const request = async ({ token }: TenantToken) => {
+      assertCurrent();
       const { response, release } = await fetchWithSsrFGuard({
         url: `${resolveApiBase(this.creds.domain)}/cardkit/v1/cards${path}`,
         init: {
@@ -251,13 +252,12 @@ export class FeishuStreamingSession {
         await release();
       }
     };
+    assertCurrent();
     const token = initialToken ?? (await this.getToken());
     let data = await request(token);
     if (data.code === INVALID_TENANT_TOKEN) {
-      assertReplay();
-      const next = await this.getToken(token);
-      assertReplay();
-      data = await request(next);
+      assertCurrent();
+      data = await request(await this.getToken(token));
     }
     if (data.code !== 0 && method !== "POST") {
       throw new Error(

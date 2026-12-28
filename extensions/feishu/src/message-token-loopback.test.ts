@@ -15,10 +15,14 @@ async function withMessages(
   run: (fixture: {
     messages: Message[];
     exchanges: string[];
-    send: (recipient?: string, accountId?: string) => ReturnType<typeof sendMessageFeishu>;
+    send: (
+      recipient?: string,
+      accountId?: string,
+      replyToMessageId?: string,
+    ) => ReturnType<typeof sendMessageFeishu>;
     client: ReturnType<typeof createFeishuClient>;
   }) => Promise<void>,
-  onExchange?: (count: number) => void,
+  onExchange?: (count: number) => string | void,
 ) {
   const messages: Message[] = [];
   const exchanges: string[] = [];
@@ -33,9 +37,12 @@ async function withMessages(
         if (path === "/open-apis/auth/v3/tenant_access_token/internal") {
           const label = data.app_secret === "secondary-fixture" ? "secondary" : "primary";
           exchanges.push(label);
-          onExchange?.(exchanges.length);
-          payload = { code: 0, tenant_access_token: `${label}-${exchanges.length}`, expire: 7200 };
-        } else if (path === "/open-apis/im/v1/messages") {
+          const token = onExchange?.(exchanges.length) ?? `${label}-${exchanges.length}`;
+          payload = { code: 0, tenant_access_token: token, expire: 7200 };
+        } else if (
+          path === "/open-apis/im/v1/messages" ||
+          path === "/open-apis/im/v1/messages/om_parent/reply"
+        ) {
           const message = {
             bearer: request.headers.authorization,
             body,
@@ -79,12 +86,14 @@ async function withMessages(
         messages,
         exchanges,
         client: createFeishuClient(account),
-        send: (recipient, accountId) =>
+        send: (recipient, accountId, replyToMessageId) =>
           sendMessageFeishu({
             cfg,
             to: `chat:${recipient ?? "oc_recovery"}`,
             text: "fixture",
             accountId,
+            replyToMessageId,
+            replyInThread: Boolean(replyToMessageId),
           }),
       });
     },
@@ -110,6 +119,25 @@ it.each([200, 400])(
     );
   },
 );
+
+it("retries a threaded reply in place with the original UUID even if the same token is reissued", async () => {
+  await withMessages(
+    () => ({ code: 99991663, status: 400 }),
+    async ({ send, messages, exchanges }) => {
+      await expect(send("oc_recovery", "default", "om_parent")).rejects.toThrow("provider refusal");
+      expect(exchanges).toHaveLength(2);
+      expect(messages.map(({ path }) => path)).toEqual(
+        Array(2).fill("/open-apis/im/v1/messages/om_parent/reply"),
+      );
+      expect(messages[1]).toEqual(messages[0]);
+      expect(JSON.parse(messages[0]!.body)).toMatchObject({
+        reply_in_thread: true,
+        uuid: expect.any(String),
+      });
+    },
+    () => "same-fixture",
+  );
+});
 
 it("coalesces concurrent rejections, ignores late stale replies, and isolates accounts with the same app ID", async () => {
   const held = createDeferred();

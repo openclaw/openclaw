@@ -44,6 +44,7 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
 });
 
 const { createFeishuClient } = await import("./client.js");
+const { withFeishuSendContext } = await import("./send-context.js");
 const { FeishuStreamingSession } = await import("./streaming-card.js");
 
 const handleRequest: Parameters<typeof withServer>[0] = (req, res) => {
@@ -157,55 +158,84 @@ it.each([
   );
 });
 
-it("discards an accepted streaming card after the SDK delete's cached tenant bearer is rejected", async () => {
-  let exchanges = 0;
-  const deletes: Array<string | undefined> = [];
-  const accepted: string[] = [];
-  await withServer(
-    (request, response) => {
-      void (async () => {
-        await readBody(request);
-        const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-        const success = (payload: unknown) => {
-          response.writeHead(200, { "content-type": "application/json" });
-          response.end(JSON.stringify(payload));
-        };
-        if (path.endsWith("/tenant_access_token/internal")) {
-          return success({ code: 0, tenant_access_token: `tenant-${++exchanges}`, expire: 7200 });
-        }
-        if (path.endsWith("/cardkit/v1/cards")) {
-          accepted.push("create");
-          return success({ code: 0, data: { card_id: "card_fixture" } });
-        }
-        if (path.endsWith("/im/v1/messages")) {
-          accepted.push("send");
-          return success({ code: 0, data: { message_id: "om_card_fixture" } });
-        }
-        if (request.method === "DELETE" && path.endsWith("/im/v1/messages/om_card_fixture")) {
-          deletes.push(request.headers.authorization);
-          if (deletes.length === 1) {
-            return success({ code: 99991663, msg: "invalid token" });
+it.each([false, true])(
+  "handles a rejected streaming card delete (cancel during refresh: %s)",
+  async (cancel) => {
+    const controller = new AbortController();
+    let exchanges = 0;
+    const deletes: Array<string | undefined> = [];
+    const accepted: string[] = [];
+    await withServer(
+      (request, response) => {
+        void (async () => {
+          await readBody(request);
+          const path = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
+          const success = (payload: unknown) => {
+            response.writeHead(200, { "content-type": "application/json" });
+            response.end(JSON.stringify(payload));
+          };
+          if (path.endsWith("/tenant_access_token/internal")) {
+            if (++exchanges === 3 && cancel) {
+              controller.abort();
+            }
+            return success({ code: 0, tenant_access_token: `tenant-${exchanges}`, expire: 7200 });
           }
-          accepted.push("delete");
-          return success({ code: 0 });
+          if (path.endsWith("/cardkit/v1/cards")) {
+            accepted.push("create");
+            return success({ code: 0, data: { card_id: "card_fixture" } });
+          }
+          if (path.endsWith("/im/v1/messages")) {
+            accepted.push("send");
+            return success({ code: 0, data: { message_id: "om_card_fixture" } });
+          }
+          if (path.includes("/cardkit/v1/cards/card_fixture/")) {
+            accepted.push(path.slice(path.lastIndexOf("/") + 1));
+            return success({ code: 0 });
+          }
+          if (request.method === "DELETE" && path.endsWith("/im/v1/messages/om_card_fixture")) {
+            deletes.push(request.headers.authorization);
+            if (deletes.length === 1) {
+              return success({ code: 99991663, msg: "invalid token" });
+            }
+            accepted.push("delete");
+            return success({ code: 0 });
+          }
+          response.writeHead(404).end();
+        })().catch(() => {
+          response.writeHead(500).end();
+        });
+      },
+      async (domain) => {
+        loopback.baseUrl = domain;
+        const creds = { appId: "cli_discard", appSecret: "fixture", domain };
+        const session = new FeishuStreamingSession(createFeishuClient(creds), creds);
+        await session.start("oc_fixture");
+        await session.update("Already visible answer");
+        const result = withFeishuSendContext({ signal: controller.signal }, () =>
+          session.discard(),
+        );
+        if (cancel) {
+          await expect(result).rejects.toMatchObject({
+            code: "CHANNEL_PARTIAL_DELIVERY",
+            deliveryResult: {
+              visibleReplySent: true,
+              content: "Already visible answer",
+              messageIds: ["om_card_fixture"],
+            },
+          });
+          expect(accepted).toEqual(["create", "send", "content"]);
+          expect(deletes).toEqual(["Bearer tenant-2"]);
+        } else {
+          await expect(result).resolves.toEqual({ visibleReplySent: false });
+          expect(accepted).toEqual(["create", "send", "content", "delete"]);
+          expect(deletes).toEqual(["Bearer tenant-2", "Bearer tenant-3"]);
         }
-        response.writeHead(404).end();
-      })().catch(() => {
-        response.writeHead(500).end();
-      });
-    },
-    async (domain) => {
-      loopback.baseUrl = domain;
-      const creds = { appId: "cli_discard", appSecret: "fixture", domain };
-      const session = new FeishuStreamingSession(createFeishuClient(creds), creds);
-      await session.start("oc_fixture");
-      await expect(session.discard()).resolves.toEqual({ visibleReplySent: false });
-      expect(accepted).toEqual(["create", "send", "delete"]);
-      expect(deletes).toEqual(["Bearer tenant-2", "Bearer tenant-3"]);
-      expect(exchanges).toBe(3);
-    },
-  );
-});
+        expect(session.isActive()).toBe(false);
+        expect(exchanges).toBe(3);
+      },
+    );
+  },
+);
 
 it.each(["overlap", "late"])(
   "shares a CardKit refresh after timeout-only SDK client replacement (%s rejection)",
