@@ -3673,6 +3673,8 @@ it("checks explicitly bound timeout handlers without equating fresh functions", 
   const { root, write, git } = timeoutFixture();
   git("commit", "--allow-empty", "-m", "base");
   const off = (callback: string) => `r.off("timeout", ${callback});`;
+  const error = 'new Error("timed out")';
+  const boundDestroy = `r.destroy.bind(r, ${error})`;
   const listenerCases = [
     ["", "r.destroy.bind(r)", "", true],
     ["const same = r; const abort = same.abort;", "abort.bind(same)", "", true],
@@ -3720,6 +3722,28 @@ it("checks explicitly bound timeout handlers without equating fresh functions", 
     ).map(
       ([setup, callback, blocks]) =>
         [`${setup} setTimeout(${callback}, 5000);`, "setTimeout", blocks] as const,
+    ),
+    ...(
+      [
+        ["", boundDestroy, true],
+        ["", "r.destroy.bind(r, new Error())", true],
+        ["", "r.destroy.bind(r, ...args)", false],
+        ["", `r.destroy.bind(r, ${error}, extra)`, false],
+        ["", "r.destroy.bind(r, new Error(message))", false],
+        ["const other = http.get(url);", `r.destroy.bind(other, ${error})`, false],
+        ["r.destroy = notify;", boundDestroy, false],
+        ["r.destroy.bind = notify;", boundDestroy, false],
+        ["class Error {}", boundDestroy, false],
+        ["globalThis.Error = Other;", boundDestroy, false],
+        ["", `r.abort.bind(r, ${error})`, false],
+      ] as const
+    ).map(
+      ([setup, callback, blocks]) =>
+        [
+          `const r = http.request("http://127.0.0.1"); ${setup} r.setTimeout(5000, ${callback});`,
+          "r.setTimeout",
+          blocks,
+        ] as const,
     ),
   ];
   const expected = (blocks: boolean) =>

@@ -1558,7 +1558,7 @@ function fixedTimeouts(
       return;
     }
     const object = resolveObjectInitializer(owner);
-    if (key === undefined || key === "Promise" || key === "AbortController") {
+    if (key === undefined || key === "Promise" || key === "AbortController" || key === "Error") {
       const target = reference(owner).value;
       if (unboundName(target, "globalThis") || unboundName(target, "global")) {
         replacedGlobals.add(key);
@@ -2420,8 +2420,17 @@ function fixedTimeouts(
         ts.isPropertyAccessExpression(method) &&
         (method.name.text === "abort" || method.name.text === "destroy")
       ) {
-        const target = handler.arguments.length === 1 && handler.arguments[0];
-        if (target) {
+        const [target, reason] = handler.arguments;
+        const boundError =
+          method.name.text === "destroy" &&
+          handler.arguments.length === 2 &&
+          reason &&
+          ts.isNewExpression(reason) &&
+          unboundName(reason.expression, "Error") &&
+          !replacedGlobal("Error") &&
+          (!reason.arguments?.length ||
+            (reason.arguments.length === 1 && ts.isStringLiteralLikeNode(reason.arguments[0]!)));
+        if (target && (handler.arguments.length === 1 || boundError)) {
           const wire = deadlineReceiver(target);
           if (
             wire &&
