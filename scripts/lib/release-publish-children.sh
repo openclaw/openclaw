@@ -1209,7 +1209,7 @@ NODE
 release_evidence_zip_trees_match() {
   local source_path="$1"
   local existing_path="$2"
-  python3 "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.py" \
+  node "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.mjs" \
     "${source_path}" "${existing_path}"
 }
 

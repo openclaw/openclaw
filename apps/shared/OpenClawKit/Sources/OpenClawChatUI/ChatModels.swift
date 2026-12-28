@@ -804,6 +804,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
     public var isTruncated = false
     public internal(set) var role: String
     #if os(iOS)
+    var presentationHidesWork = false
     var installerAutomationReceipt: ChatAutomationReceipt?
     var createdAutomations: [OpenClawCreatedAutomation]?
     var presentationMCPConnectActions: [ChatMCPConnectAction] = []
@@ -1019,7 +1020,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         self.openclawAutomation = try? container.decode(Automation.self, forKey: .openclawAutomation)
         self.sourceMetadata = decodedOpenClaw.map(SourceMetadata.fields)
         self.phase = try container.decodeIfPresent(String.self, forKey: .phase)
-        self.customType = ChatPayloadDecoding.trimmedNonEmptyString(wireCustomType)
+        self.customType = wireCustomType
         let abort = try? container.nestedContainer(keyedBy: AbortKeys.self, forKey: .openclawAbort)
         self.isOwnerAborted = (try? abort?.decode(Bool.self, forKey: .aborted)) == true
         self.activity = try? container.decodeIfPresent([OpenClawAgentActivityItem].self, forKey: .activity)
@@ -1268,10 +1269,7 @@ public struct OpenClawChatMessage: Codable, Hashable, Identifiable, Sendable {
         try container.encodeIfPresent(self.isError, forKey: .isError)
         if self.isNestedToolActivity {
             try container.encode("openclaw.nested-tool.v1", forKey: .customType)
-        } else if self.role == "custom",
-                  ["run-failed-before-reply", "openclaw.project-move", ChatWorkspaceConflict.customType]
-                      .contains(self.customType)
-        {
+        } else if self.role == "custom" {
             try container.encodeIfPresent(self.customType, forKey: .customType)
         }
         if self.isOwnerAborted {
@@ -1413,6 +1411,7 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
         let runId: String?
         let state: String
         let cancelled: Bool?
+        let queued: Bool?
     }
 
     private struct PendingInputs: Codable, Sendable {
@@ -1429,6 +1428,37 @@ public struct OpenClawChatHistoryPayload: Codable, Sendable {
             $0.state == "pending" && $0.cancelled == true ? $0.runId : nil
         })
         return ids
+    }
+
+    /// Inputs the Gateway queued for a later turn, whatever queue mode they were sent with. A pending input
+    /// without the queue mark (a steer staged for the current turn) is not one of them.
+    var heldInputRunIDs: Set<String> {
+        let receipts = self.inputReceipts ?? []
+        let exact = Set(receipts.compactMap(\.runId))
+        var ids = Set(receipts.compactMap {
+            $0.state == "pending" && $0.cancelled != true && $0.queued == true ? $0.runId : nil
+        })
+        ids.formUnion((self.pendingInputs?.items ?? []).compactMap {
+            guard let run = $0.runId, !exact.contains(run), $0.state == "queued" else { return nil }
+            return run
+        })
+        return ids
+    }
+
+    /// Inputs a turn already took, alone or merged with others, keyed to the transcript row that carries them.
+    var consumedInputEventIDs: [String: String] {
+        Dictionary(
+            (self.inputConsumptions ?? []).map { ($0.runId, $0.consumedByEventId) },
+            uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The runs replying now, out of the given ones. Inputs still waiting for their turn are left out.
+    func replyingRunIDs(among runIDs: [String], includingUnlisted: Bool = false) -> [String] {
+        if let run = ChatPayloadDecoding.trimmedNonEmptyString(self.inFlightRun?.runId) {
+            return includingUnlisted || runIDs.contains(run) ? [run] : []
+        }
+        let held = self.heldInputRunIDs
+        return runIDs.filter { !held.contains($0) }
     }
 
     func hasInputReceipt(for runID: String) -> Bool {

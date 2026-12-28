@@ -1,6 +1,7 @@
 import Foundation
 import OpenClawKit
 import OpenClawProtocol
+import Synchronization
 import Testing
 @testable import OpenClaw
 @testable import OpenClawChatUI
@@ -353,6 +354,8 @@ struct IOSGatewayChatTransportTests {
         extraMethods: [String] = [],
         config: String? = nil,
         mainSessionKey: String? = nil,
+        beforeReply: @escaping @Sendable (RecordedRequest) async -> Void = { _ in },
+        refuses: @escaping @Sendable (RecordedRequest) -> Bool = { _ in false },
         _ run: @MainActor (IOSGatewayChatTransport, RequestRecorder) async throws -> Void) async throws
     {
         let recorder = RequestRecorder()
@@ -365,6 +368,14 @@ struct IOSGatewayChatTransportTests {
                 @unknown default: throw URLError(.cannotParseResponse)
                 }
                 let request = try await recorder.record(data)
+                await beforeReply(request)
+                if refuses(request) {
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: [
+                        "type": "res", "id": request.id, "ok": false,
+                        "error": ["code": "UNAVAILABLE", "message": "try later"],
+                    ])))
+                    return
+                }
                 if request.method == "chat.send" {
                     // A run can end before its chat.send acknowledgement reaches the client.
                     let runId = try #require(request.params["idempotencyKey"]?.value as? String)
@@ -571,35 +582,30 @@ struct IOSGatewayChatTransportTests {
             }
             let reader = model.pullRequestWatch.reader
             for number in [148, 32, 32, 7, 148] {
-                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)?.value
+                await reader.load(pull(number), sessionKey: model.sessionKey, transport: transport)
             }
             let requests = await recorder.all()
             #expect(requests.map(\.method) == Array(repeating: ["github.detail", "github.preview"], count: 3)
                 .flatMap(\.self))
             #expect(requests.allSatisfy { $0.params["refresh"] == nil })
             let merged = pull(148, state: "merged")
-            let changed = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-18T12:00:00Z")
-            let joined = reader.load(merged, sessionKey: model.sessionKey, transport: transport)
-            await changed?.value
-            await joined?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             #expect(reader.entries[merged.url]?.overview.createdAt == "2026-03-19T12:00:00Z")
             let refreshed = await recorder.all().dropFirst(requests.count)
             #expect(refreshed.map(\.method) == ["github.detail", "github.preview"])
-            #expect(refreshed.allSatisfy { $0.params["refresh"]?.value as? Bool == true })
+            #expect(refreshed.first?.params["refresh"]?.value as? Bool == true)
 
-            let stale = reader.load(
+            let settled = await recorder.all().count
+            await reader.load(
                 merged,
                 sessionKey: model.sessionKey,
                 transport: transport,
                 now: .now + .seconds(301))
-            #expect(stale != nil)
-            await stale?.value
-            let outstanding = reader.load(pull(9), sessionKey: model.sessionKey, transport: transport)
+            #expect(await recorder.all().count > settled)
             model.clearSessionOwnedState()
-            await outstanding?.value
             #expect(reader.entries.isEmpty)
-            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)?.value
+            await reader.load(merged, sessionKey: model.sessionKey, transport: transport)
             model.sessionPullRequests = try (model.sessionKey, .init(pullRequests: [#require(merged.details)]))
             model.resetSessionPullRequests()
             #expect(reader.entries.isEmpty && model.sessionPullRequests == nil)
@@ -656,6 +662,193 @@ struct IOSGatewayChatTransportTests {
             #expect(requests.map { $0.params["key"]?.value as? String } == [
                 "agent:reviewer:first", "agent:reviewer:next", "agent:reviewer:first", "agent:reviewer:next",
             ])
+        }
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `another chat attaches while an opening page is slow`(inSideChat: Bool) async throws {
+        let previous = "agent:reviewer:previous"
+        let slow = "agent:reviewer:slow"
+        let next = "agent:reviewer:next"
+        let observed = Mutex<Set<String>>([])
+        let (admission, admit) = AsyncStream.makeStream(of: Void.self)
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let main = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let other = inSideChat ? IOSGatewayChatTransport(gateway: gateway, subscriptions: shared) : main
+        try await self.withSessionTransport(gateway: gateway, beforeReply: { request in
+            guard let key = request.params["key"]?.value as? String else { return }
+            if request.params["initialHistory"] != nil { for await _ in admission {} }
+            switch request.method {
+            case "sessions.messages.subscribe": observed.withLock { _ = $0.insert(key) }
+            case "sessions.messages.unsubscribe": observed.withLock { _ = $0.remove(key) }
+            default: break
+            }
+        }, { _, recorder in
+            try await main.setActiveSessionKey(previous)
+            let opening = Task { try await main.subscribeWithOpeningPage(sessionKey: slow) }
+            while await !recorder.all().contains(where: { $0.params["initialHistory"] != nil }) {
+                await Task.yield()
+            }
+            try await other.setActiveSessionKey(next)
+            #expect(observed.withLock { $0 } == (inSideChat ? [previous, next] : [next]))
+            #expect(await !recorder.all().contains {
+                $0.method == "sessions.messages.unsubscribe" && $0.params["key"]?.value as? String == slow
+            })
+            if !inSideChat {
+                await #expect(throws: CancellationError.self) { _ = try await opening.value }
+            }
+
+            admit.finish()
+            if inSideChat {
+                _ = try await opening.value
+            } else {
+                while await !recorder.all().contains(where: {
+                    $0.method == "sessions.messages.unsubscribe" && $0.params["key"]?.value as? String == slow
+                }) {
+                    await Task.yield()
+                }
+            }
+            try await other.setActiveSessionKey(next)
+            #expect(observed.withLock { $0 } == (inSideChat ? [slow, next] : [next]))
+        })
+    }
+
+    @Test(
+        .timeLimit(.minutes(1)),
+        arguments: ["sessions.messages.subscribe", "sessions.messages.unsubscribe"],
+        [false, true])
+    func `another chat's refusal is retried without failing the chat on screen`(
+        method: String, opening: Bool) async throws
+    {
+        let previous = "agent:reviewer:previous"
+        let next = "agent:reviewer:next"
+        let refusals = Mutex((active: true, count: 0))
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let aboutPrevious: @Sendable (RecordedRequest) -> Bool = {
+            $0.method == method && $0.params["key"]?.value as? String == previous
+        }
+        try await self.withSessionTransport(gateway: gateway, refuses: { request in
+            guard aboutPrevious(request) else { return false }
+            return refusals.withLock { state in
+                if state.active { state.count += 1 }
+                return state.active
+            }
+        }, { _, recorder in
+            if method == "sessions.messages.subscribe" {
+                let other = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+                await #expect(throws: GatewayResponseError.self) { try await other.setActiveSessionKey(previous) }
+            } else {
+                try await visible.setActiveSessionKey(previous)
+            }
+            if opening {
+                _ = try await visible.subscribeWithOpeningPage(sessionKey: next)
+            } else {
+                try await visible.setActiveSessionKey(next)
+            }
+            #expect(await visible.subscriptionCanReturnHistory(sessionKey: next) == false)
+
+            while refusals.withLock({ $0.count }) == 0 {
+                await Task.yield()
+            }
+            let attempts = await recorder.all().filter(aboutPrevious).count
+            refusals.withLock { $0.active = false }
+            try await visible.setActiveSessionKey(next)
+            #expect(await recorder.all().filter(aboutPrevious).count == attempts + 1)
+        })
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func `a refused side chat does not keep chats left behind subscribed`(whileOpening: Bool) async throws {
+        let refused = "agent:reviewer:refused"
+        let first = "agent:reviewer:first"
+        let second = "agent:reviewer:second"
+        let gateway = GatewayNodeSession()
+        let shared = IOSChatMessageSubscriptions()
+        let visible = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let sideChat = IOSGatewayChatTransport(gateway: gateway, subscriptions: shared)
+        let (reply, refuse) = AsyncStream.makeStream(of: Void.self)
+        try await self.withSessionTransport(gateway: gateway, beforeReply: {
+            if $0.params["initialHistory"] != nil { for await _ in reply {} }
+        }, refuses: {
+            $0.method == "sessions.messages.subscribe" && $0.params["key"]?.value as? String == refused
+        }, { _, recorder in
+            try await visible.setActiveSessionKey(first)
+            let opening = Task {
+                if whileOpening {
+                    _ = try await sideChat.subscribeWithOpeningPage(sessionKey: refused)
+                } else {
+                    try await sideChat.setActiveSessionKey(refused)
+                }
+            }
+            while await !recorder.all().contains(where: { $0.params["key"]?.value as? String == refused }) {
+                await Task.yield()
+            }
+            try await visible.setActiveSessionKey(second)
+            refuse.finish()
+            await #expect(throws: GatewayResponseError.self) { try await opening.value }
+            let released = {
+                await recorder.all().filter { $0.method == "sessions.messages.unsubscribe" }
+                    .compactMap { $0.params["key"]?.value as? String }
+            }
+            while await !released().contains(first) {
+                await Task.yield()
+            }
+            #expect(await !released().contains(second))
+        })
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func `returning to a chat whose slow opening failed subscribes it again`() async throws {
+        let first = "agent:reviewer:first"
+        let second = "agent:reviewer:second"
+        let (firstReply, replyToFirst) = AsyncStream.makeStream(of: Void.self)
+        let (secondReply, replyToSecond) = AsyncStream.makeStream(of: Void.self)
+        let opens: @Sendable (RecordedRequest, String) -> Bool = {
+            $0.params["initialHistory"] != nil && $0.params["key"]?.value as? String == $1
+        }
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        try await self.withSessionTransport(gateway: gateway, beforeReply: { request in
+            if opens(request, first) { for await _ in firstReply {} }
+            if opens(request, second) { for await _ in secondReply {} }
+        }, refuses: { opens($0, first) }, { _, recorder in
+            var openings: [Task<Void, any Error>] = []
+            for key in [first, second] {
+                openings.append(Task { _ = try await transport.subscribeWithOpeningPage(sessionKey: key) })
+                while await !recorder.all().contains(where: { opens($0, key) }) {
+                    await Task.yield()
+                }
+            }
+            replyToFirst.finish()
+            try await Task.sleep(for: .milliseconds(50))
+
+            try await transport.setActiveSessionKey(first)
+            #expect(await recorder.all().contains {
+                $0.method == "sessions.messages.subscribe" && $0.params["initialHistory"] == nil &&
+                    $0.params["key"]?.value as? String == first
+            })
+            replyToSecond.finish()
+            for opening in openings {
+                _ = await opening.result
+            }
+        })
+    }
+
+    @Test func `history waits for a subscription only when that chat still has to subscribe`() async throws {
+        let gateway = GatewayNodeSession()
+        let transport = IOSGatewayChatTransport(gateway: gateway)
+        let active = "agent:reviewer:active"
+        for _ in 0..<2 {
+            #expect(await transport.subscriptionCanReturnHistory(sessionKey: active) == false)
+            try await self.withSessionTransport(gateway: gateway) { _, _ in
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: active))
+                try await transport.setActiveSessionKey(active)
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: active) == false)
+                #expect(await transport.subscriptionCanReturnHistory(sessionKey: "agent:reviewer:next"))
+            }
         }
     }
 
@@ -1807,7 +2000,7 @@ extension IOSGatewayChatTransportTests {
             } else {
                 #expect(params["cursor"] == nil)
             }
-            #expect(params["maxBytes"] as? Int == (receiptRead ? nil : 256 * 1024))
+            #expect(params["maxBytes"] as? Int == (receiptRead || cursor != nil ? nil : 256 * 1024))
             #expect(params["limit"] == nil)
             if retried {
                 var expected = params

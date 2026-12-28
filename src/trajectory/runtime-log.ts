@@ -298,10 +298,7 @@ export async function visitTrajectoryLog(
     }
     return header;
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
@@ -558,10 +555,7 @@ export function readTrajectoryLogSync(database: string, sessionId: string) {
       closeSync(fd);
     }
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
 }
 
@@ -628,10 +622,7 @@ export function readTrajectoryLogRows(
   try {
     fd = openSync(file, "r");
   } catch (error) {
-    if (hasErrnoCode(error, "ENOENT")) {
-      return undefined;
-    }
-    throw error;
+    return ignoreMissingPath(error);
   }
   const rows: LogRecord[] = [];
   const limit = scope.maxEvents === undefined ? Infinity : Math.max(0, Math.floor(scope.maxEvents));

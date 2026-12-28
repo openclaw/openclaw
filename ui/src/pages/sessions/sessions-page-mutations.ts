@@ -1,7 +1,11 @@
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import type { ApplicationContext } from "../../app/context.ts";
-import { requestCloudWorkerStop } from "../../components/cloud-worker-stop.runtime.ts";
+import {
+  discardUnsavedGeneration,
+  requestCloudWorkerStop,
+  stopCloudWorkerMessage,
+} from "../../components/cloud-worker-stop.runtime.ts";
 import { resolveCloudWorkerStopAction } from "../../components/cloud-worker-stop.ts";
 import { showConfirmDialog } from "../../components/confirm-dialog.ts";
 import {
@@ -369,11 +373,12 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
     }
     const scope = captureRequestScope();
     const session = resolveSessionDisplayName(row.key, row);
+    const discardGeneration = discardUnsavedGeneration(row);
     if (
       !scope ||
       !(await confirmMutation({
         title: t(`${stopAction.copyKey}Confirm`, { session }),
-        message: t(`${stopAction.copyKey}Description`),
+        message: stopCloudWorkerMessage(stopAction, discardGeneration),
         details: t("sessionsView.stopCloudWorkerTarget", { session }),
         confirmLabel: t("sessionsView.stopCloudWorkerConfirmAction"),
         signal: scope.signal,
@@ -382,6 +387,13 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
       mutationAccessError(scope, stopAction)
     ) {
       return;
+    }
+    const current = state.result?.sessions.find((entry) => entry.key === row.key);
+    if (
+      discardGeneration !== undefined &&
+      discardUnsavedGeneration(current) !== discardGeneration
+    ) {
+      return publishRequestError(scope, t("sessionsView.stopCloudWorkerStale", { session }));
     }
     return sessionMutations.run(scope, async () => {
       const agentId = resolveUiSessionRowAgentId(row, sessionPathAgentId(row.key, scope.context));
@@ -392,6 +404,7 @@ export function createSessionsPageMutations(host: SessionsPageMutationHost) {
           ...(agentId ? { agentId } : {}),
         },
         scope.context.placementStartup,
+        discardGeneration,
       );
       if (isRequestScopeCurrent(scope)) {
         await refreshSessionList(scope);

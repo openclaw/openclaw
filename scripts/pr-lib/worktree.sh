@@ -647,7 +647,7 @@ verify_pr_metadata_identity() {
 pr_meta_json() {
   local pr="$1"
   local revalidate="${2:-true}"
-  local metadata files expected_file_count actual_file_count head_before head_after_json
+  local metadata expected_file_count actual_file_count head_before head_after_json
   local repo_json repo_nwo repo_url identity_filter identity_before
   metadata=$(read_pr_view_json "$pr" "number,title,state,isDraft,author,baseRefName,baseRefOid,baseRepository,headRefName,headRefOid,headRepository,headRepositoryOwner,isCrossRepository,url,body,labels,assignees,changedFiles,additions,deletions,files") || return 1
   repo_json=$(printf '%s\n' "$metadata" | jq -c .baseRepository) || return 1
@@ -685,7 +685,6 @@ pr_meta_json() {
     echo "Invalid PR file metadata for #$pr: files must be an explicit array of unique valid entries consistent with changedFiles; null or missing files are unavailable." >&2
     return 1
   fi
-  files=$(printf '%s\n' "$metadata" | jq -c '.files') || return 1
 
   if [ "$revalidate" = true ]; then
     head_after_json=$(GH_REPO="$repo_url" read_pr_observation "$pr") || return 1
@@ -693,13 +692,9 @@ pr_meta_json() {
   fi
 
   if ! actual_file_count=$(
-    printf '%s\n' "$files" | jq -er '
-      def count: type == "number" and . >= 0 and . == floor;
-      if type == "array" and all(.[];
-          (.path | type == "string" and length > 0)
-          and (.additions | count) and (.deletions | count)
-          and (.changeType | type == "string" and length > 0))
-        and (map(.path) | length == (unique | length))
+    printf '%s\n' "$metadata" | jq -er '
+      .files
+      | if all(.[]; .changeType | type == "string" and length > 0)
       then length else error("invalid or duplicate file entries") end'
   ); then
     echo "Invalid paginated PR file metadata for #$pr: expected unique valid file entries." >&2
@@ -710,7 +705,7 @@ pr_meta_json() {
     return 1
   fi
 
-  printf '%s\n%s\n' "$metadata" "$files" | jq -cs '.[0] + {files: .[1]}'
+  printf '%s\n' "$metadata" | jq -c '.'
 }
 
 write_pr_meta_files() {

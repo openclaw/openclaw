@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-tui";
 import chalk from "chalk";
 import { sanitizeRenderableLine } from "../tui-formatters.js";
-import { SelectListInput } from "./select-list-input.js";
+import { renderScreenReaderOption, SelectListInput } from "./select-list-input.js";
 
 export interface FilterableSelectItem extends SelectItem {
   searchText?: string;
@@ -21,6 +21,7 @@ interface FilterableSelectListTheme extends SelectListTheme {
 }
 
 export class FilterableSelectList extends SelectListInput implements Component, Focusable {
+  private visibleItems: FilterableSelectItem[] = [];
   private selectList?: SelectList;
   private allItems: Array<{ item: FilterableSelectItem; searchText: string }> = [];
 
@@ -50,10 +51,10 @@ export class FilterableSelectList extends SelectListInput implements Component, 
       item: {
         ...item,
         label:
-          sanitizeRenderableLine(item.label || item.value) ||
-          sanitizeRenderableLine(item.value) ||
+          sanitizeRenderableLine(item.label || item.value, this.screenReader) ||
+          sanitizeRenderableLine(item.value, this.screenReader) ||
           "(unnamed)",
-        description: sanitizeRenderableLine(item.description ?? ""),
+        description: sanitizeRenderableLine(item.description ?? "", this.screenReader),
       },
     }));
     this.updateFilter();
@@ -62,11 +63,9 @@ export class FilterableSelectList extends SelectListInput implements Component, 
   private updateFilter(): void {
     const query = this.input.getValue().normalize("NFC");
     const items = fuzzyFilter(this.allItems, query, (entry) => entry.searchText);
-    this.selectList = new SelectList(
-      items.map((entry) => entry.item),
-      this.maxVisible,
-      this.theme,
-    );
+    this.visibleItems = items.map((entry) => entry.item);
+    this.windowStart = undefined;
+    this.selectList = new SelectList(this.visibleItems, this.maxVisible, this.theme);
   }
 
   override invalidate(): void {
@@ -76,12 +75,31 @@ export class FilterableSelectList extends SelectListInput implements Component, 
 
   render(width: number): string[] {
     const safeWidth = Math.max(0, width);
-    const rows = this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")];
-    return [
+    const header = [
       this.renderInput(safeWidth, this.theme.filterLabel("Filter: ")),
-      chalk.dim("─".repeat(safeWidth)),
-      ...rows.map((line) => truncateToWidth(line, safeWidth, "")),
+      ...(this.screenReader ? [] : [chalk.dim("─".repeat(safeWidth))]),
     ];
+    const selected = this.screenReader && this.selectList?.getSelectedItem();
+    const { start, end } = this.optionWindow(
+      header,
+      this.maxVisible,
+      selected ? this.visibleItems.indexOf(selected) : 0,
+      this.visibleItems.length,
+    );
+    const rows = selected
+      ? this.visibleItems
+          .slice(start, end)
+          .map((item, offset) =>
+            renderScreenReaderOption(
+              safeWidth,
+              item === selected,
+              start + offset + 1,
+              item.label,
+              item.description,
+            ),
+          )
+      : (this.selectList?.render(safeWidth) ?? [this.theme.noMatch("Loading sessions...")]);
+    return [...header, ...rows.map((line) => truncateToWidth(line, safeWidth, ""))];
   }
 
   handleInput(keyData: string): void {

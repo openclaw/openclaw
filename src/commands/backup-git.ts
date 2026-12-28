@@ -214,6 +214,13 @@ export async function backupGitLogCommand(
   return entries;
 }
 
+function resolveGitBackupRef(ref: string | undefined): string | undefined {
+  if (ref !== undefined && !ref.trim()) {
+    throwExpectedCliError("--ref must not be blank");
+  }
+  return ref;
+}
+
 export async function backupGitVerifyCommand(
   runtime: RuntimeEnv,
   options: BackupGitScopeOptions & { repository?: string; ref?: string; json?: boolean },
@@ -221,7 +228,7 @@ export async function backupGitVerifyCommand(
   const result = await verifyGitBackupRef({
     repositoryPath: resolveRequiredBackupPath(options.repository, "--repository"),
     identity: resolveOneIdentity(options),
-    ref: options.ref,
+    ref: resolveGitBackupRef(options.ref),
   });
   if (options.json) {
     writeRuntimeJson(runtime, result);
@@ -248,7 +255,7 @@ export async function backupGitRestoreCommand(
   const result = await restoreGitBackupRef({
     repositoryPath: resolveRequiredBackupPath(options.repository, "--repository"),
     identity: resolveOneIdentity(options),
-    ref: options.ref,
+    ref: resolveGitBackupRef(options.ref),
     targetPath: resolveRequiredBackupPath(options.target, "--target"),
   });
   if (options.json) {

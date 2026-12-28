@@ -268,6 +268,14 @@ describe("gateway-cli coverage", () => {
       args: ["usage-cost", "--agent", "alpha", "--all-agents"],
       message: "Use --agent or --all-agents, not both",
     },
+    {
+      args: ["usage-cost", "--agent", "  "],
+      message: expect.stringContaining("--agent must not be blank"),
+    },
+    {
+      args: ["usage-cost", "--agent=", "--all-agents"],
+      message: expect.stringContaining("--agent must not be blank"),
+    },
     { args: ["usage-cost", "--days", "7d"], message: expect.stringContaining("Invalid --days") },
     { args: ["health", "--timeout", "abc"], message: expect.stringContaining("Invalid --timeout") },
     {
