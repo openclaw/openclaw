@@ -61,11 +61,11 @@ it("does not retry a send when the connection drops", async () => {
   expect(attempts).toBe(1);
 });
 
-it("keeps a reaction in order across rooms when preparing the first message fails", async () => {
+it("keeps a reaction behind its room's message when preparation fails", async () => {
   const scheduler = createScheduler();
   const first = message();
   const reaction = new MatrixEvent({
-    room_id: "!second:example.org",
+    room_id: first.getRoomId(),
     type: "m.reaction",
     content: { "m.relates_to": { rel_type: "m.annotation", event_id: "$target", key: "ok" } },
   });
@@ -257,10 +257,8 @@ it.each([
     );
     const signal = await Promise.race([started.promise, first.then(() => undefined)]);
     expect.assert(signal);
-    const results = Promise.allSettled([
-      first,
-      client.sdk.sendTextMessage("!second:example.org", "second"),
-    ]);
+    const second = client.sdk.sendTextMessage("!second:example.org", "second");
+    const results = Promise.allSettled([first, second]);
     const left = phase === "left in flight" || phase === "left during backoff";
     const retire = () => {
       if (left) {
@@ -274,12 +272,14 @@ it.each([
       const other = new Room("!unrelated:example.org", client.sdk, userId);
       other.updateMyMembership("leave");
       await vi.advanceTimersByTimeAsync(0);
-      expect(sent).toHaveLength(0);
+      // Even an active key claim must not delay a ready message in another room.
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain("/rooms/!second:example.org/send/m.room.message/");
+      await expect(second).resolves.toEqual({ event_id: "$second" });
       if (phase === "in flight" || phase === "left in flight") {
         retire();
         await vi.advanceTimersByTimeAsync(0);
-        // A single claim can also repair sessions for unrelated devices. The
-        // next room can send before this response arrives, without losing it.
+        // A single claim can also repair sessions for unrelated devices.
         expect(signal.aborted).toBe(false);
         expect(sent).toHaveLength(1);
         expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
@@ -298,7 +298,7 @@ it.each([
         }
         await vi.advanceTimersByTimeAsync(16_999);
         expect(claims).toBe(1);
-        expect(sent).toHaveLength(phase === "active during backoff" ? 0 : 1);
+        expect(sent).toHaveLength(1);
         expect(room.getEventForTxnId("txn-first")?.status).toBe(EventStatus.ENCRYPTING);
         await vi.advanceTimersByTimeAsync(1);
       }
@@ -307,7 +307,7 @@ it.each([
         expect(initial).toEqual({ status: "fulfilled", value: "$first" });
         expect(claims).toBe(2);
         expect(sent).toHaveLength(2);
-        expect(sent[0]).toContain("/rooms/!first:example.org/send/m.room.encrypted/");
+        expect(sent[1]).toContain("/rooms/!first:example.org/send/m.room.encrypted/");
       } else {
         expect.assert(initial.status === "rejected");
         if (left) {
@@ -323,7 +323,6 @@ it.each([
       }
       expect(next).toEqual({ status: "fulfilled", value: { event_id: "$second" } });
       expect(room.listenerCount(RoomEvent.MyMembership)).toBe(membershipListeners);
-      expect(sent.at(-1)).toContain("/rooms/!second:example.org/send/m.room.message/");
     } finally {
       response.resolve(Response.json({ one_time_keys: {} }));
       await vi.advanceTimersByTimeAsync(17_000);
@@ -431,7 +430,7 @@ it.each(["room state", "crypto memory", "SDK", "dispatch", "crypto at dispatch"]
       const alreadyEncrypted = source === "SDK";
       const original = { ...image };
       const pending = Promise.allSettled([
-        client.sdk.sendTextMessage("!other:example.org", "first"),
+        client.sdk.sendTextMessage(room.roomId, "first"),
         client.sendMessage(room.roomId, original, "txn", async () => {
           if (source === "dispatch") {
             room.currentState.setStateEvents([encryption]);

@@ -69,7 +69,7 @@ export async function withMatrixLiveEncryptedRoom<T>(
   }
   assertCurrent();
   // Losing membership retires this send even if the bot rejoins while a shared
-  // key claim is pending. The scheduler can release other rooms immediately.
+  // key claim is pending. Other devices may still need the claim to finish.
   const room = params.client.getRoom(params.roomId);
   const onMembership = () => {
     if (room?.getMyMembership() !== "join") {

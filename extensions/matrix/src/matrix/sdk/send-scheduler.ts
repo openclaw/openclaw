@@ -4,7 +4,6 @@ import { ConnectionError, HTTPError } from "matrix-js-sdk/lib/http-api/index.js"
 import { EventStatus } from "matrix-js-sdk/lib/models/event-status.js";
 import type { MatrixEvent } from "matrix-js-sdk/lib/models/event.js";
 import { MatrixScheduler } from "matrix-js-sdk/lib/scheduler.js";
-import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
 import type { MatrixMessageWireDispatchGuards } from "./message-wire-dispatch.js";
 import {
   captureMatrixSendContext,
@@ -17,8 +16,6 @@ type SendOutcome =
   | { kind: "sent"; result: ISendEventResponse }
   | { kind: "rejected"; error: unknown };
 
-type QueueOutcome = SendOutcome | { kind: "draining"; completion: Promise<SendOutcome> };
-
 export class MatrixSendScheduler extends MatrixScheduler {
   // Matrix deduplicates by request path as well as transaction ID. A redirect
   // or lost response must not let a resend switch to the encrypted endpoint.
@@ -27,7 +24,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
     MatrixEvent,
     { resume: ReturnType<typeof AsyncLocalStorage.snapshot>; retry?: boolean }
   >();
-  private readonly queue = new MatrixScheduler<QueueOutcome>((event, attempts, error) => {
+  private readonly queue = new MatrixScheduler<SendOutcome>((event, attempts, error) => {
     const delay = this.retryAlgorithm(event, attempts, error);
     // Only a retry within this enqueue reuses the dispatched ciphertext.
     // An explicit resend can already be encrypted, but starts a new enqueue.
@@ -42,11 +39,9 @@ export class MatrixSendScheduler extends MatrixScheduler {
     private readonly client: object,
     private readonly guards: MatrixMessageWireDispatchGuards,
   ) {
-    // SDK 45 splits messages by room and retries connection failures. OpenClaw
-    // preserves the shared FIFO and the original retry policy across rooms.
-    super(MatrixScheduler.RETRY_BACKOFF_RATELIMIT.bind(MatrixScheduler), (event) =>
-      MatrixScheduler.QUEUE_MESSAGES(event) === null ? null : "message",
-    );
+    // SDK 45 queues before encryption. Keep its per-room FIFO so a key claim
+    // cannot stall other rooms, but never replay a send after a lost response.
+    super(MatrixScheduler.RETRY_BACKOFF_RATELIMIT.bind(MatrixScheduler));
   }
 
   override setProcessFunction(
@@ -109,7 +104,7 @@ export class MatrixSendScheduler extends MatrixScheduler {
         return { kind: "sent", result };
       } catch (error) {
         // SDK 45 prepares events inside the queue. A key request can fail with
-        // the same error as a send, but must not clear other rooms’ messages.
+        // the same error as a send, but must not clear later events in this room.
         // The SDK wraps refusals inside its fetch function as connection errors.
         // Keep a proven unsent marker on the local echo for fresh media preparation.
         if (
@@ -136,23 +131,9 @@ export class MatrixSendScheduler extends MatrixScheduler {
       if (!queued) {
         return { kind: "rejected", error: new Error("Matrix send left the queue") };
       }
-      return queued.resume(async (): Promise<QueueOutcome> => {
-        const sender = captureMatrixSendContext(this.client);
-        const completion = processInContext(event, sender, queued.retry);
-        try {
-          return await racePromiseWithAbortSignal(completion, sender?.abortSignal);
-        } catch (error) {
-          if (!sender?.abortSignal?.aborted) {
-            throw error;
-          }
-          // Key claims can include other devices and sleep between retries. Release
-          // the queue without canceling shared work or making this transaction
-          // reusable too early. A dispatched message still owns its receipt.
-          return event.status === EventStatus.ENCRYPTING
-            ? { kind: "draining", completion }
-            : completion;
-        }
-      });
+      return queued.resume(() =>
+        processInContext(event, captureMatrixSendContext(this.client), queued.retry),
+      );
     });
   }
 
@@ -165,7 +146,6 @@ export class MatrixSendScheduler extends MatrixScheduler {
     // Restore each caller's own room, monitor and request context, even when empty.
     this.senders.set(event, { resume: AsyncLocalStorage.snapshot() });
     return queued
-      .then((entry) => (entry.kind === "draining" ? entry.completion : entry))
       .then((outcome) => {
         if (outcome.kind === "rejected") {
           throw outcome.error;

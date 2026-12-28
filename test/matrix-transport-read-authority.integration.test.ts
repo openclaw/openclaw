@@ -187,7 +187,7 @@ it("reuses an SDK fetch without poisoning a valid read or reviving its closed fi
   ]);
 });
 
-it("keeps each Matrix sender's own scope across rooms and rate-limit retries", async () => {
+it("keeps each queued Matrix sender's own scope through rate-limit retries", async () => {
   const { client, runtimeFetch } = createReader("SDK fetch");
   const dns = deferDns();
   const callers: ReturnType<typeof captureChannelReadAuthority>[] = [];
@@ -202,14 +202,14 @@ it("keeps each Matrix sender's own scope across rooms and rate-limit retries", a
     }
     return Response.json({ event_id: `$sent-${requests.length}` });
   });
-  const send = (room: string) => {
+  const send = () => {
     callers.push(captureChannelReadAuthority());
-    return client.queueText(room);
+    return client.queueText("!room:matrix.test");
   };
-  const first = withRead(() => send("!first:matrix.test"));
+  const first = withRead(send);
   await dns.started;
-  const second = withRead(() => send("!second:matrix.test"));
-  const third = send("!third:matrix.test");
+  const second = withRead(send);
+  const third = send();
   dns.release();
   const results = await Promise.allSettled([first, second, third]);
   expect(callers[0]).toBeDefined();

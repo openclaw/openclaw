@@ -251,7 +251,7 @@ export abstract class MatrixClientCore extends MatrixClientBase {
       return await this.withLiveEncryptedRoom(roomId, send, context);
     }
     // SDK 45 chooses encryption at dequeue. A changed room needs fresh media
-    // and live sync preparation outside the shared queue, even for unscoped sends.
+    // and live sync preparation outside the SDK queue, even for unscoped sends.
     const room = this.client.getRoom(roomId);
     const crypto = this.client.getCrypto();
     let encrypted = false;
