@@ -70,7 +70,7 @@ it("asks a removed person's restored commands to stop even while another command
     context: () => context,
     log: { warn: vi.fn() },
   });
-  const stopping = effects.stopRemovedMember!("removed-person");
+  const stopping = effects.stopRemovedMember!("removed-person", new Set(["other-grant"]));
   await vi.waitFor(() => expect(removed.cancel).toHaveBeenCalledOnce());
   // Logged while the stops are still waiting, so one that fails can't hide it.
   await vi.waitFor(() => expect(context.logGateway.warn).toHaveBeenCalledOnce());
@@ -120,14 +120,16 @@ it("reports at once that background commands can't be restored, and keeps waitin
     }),
   );
   let done = false;
-  void effects.stopRemovedMember!("removed-person").then(() => (done = true));
+  void effects.stopRemovedMember!("removed-person", new Set(["other-grant"])).then(
+    () => (done = true),
+  );
   failRestoringServices(new Error("unreadable"));
   await vi.waitFor(() => expect(warn).toHaveBeenCalledWith(expect.stringContaining("unreadable")));
   expect(done).toBe(false);
   resetProcessRegistryForTests();
   resetRestoredServices();
   warn.mockClear();
-  const closing = effects.stopRemovedMember!("removed-person");
+  const closing = effects.stopRemovedMember!("removed-person", new Set(["other-grant"]));
   resetRestoredServices();
   await closing;
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("The Gateway closed"));
@@ -148,6 +150,21 @@ it("stops a restored command of someone whose profile was merged after they star
     operatorSource: { kind: "gateway", snapshot: { profileId: before.id } },
   });
   addSession(session);
+  // The same person's other account is still a member.
+  const other = createProcessSessionFixture({ id: "other-account", backgrounded: true });
+  const cancelOther = vi.fn(async () => {});
+  // SAFETY: stopping reads only the requester and these durable functions.
+  Object.assign(other, {
+    durable: { cancel: cancelOther, observe: async () => {} },
+    operatorSource: {
+      kind: "gateway",
+      snapshot: {
+        profileId: after.id,
+        openclawIdPrincipal: { authority: { v: 2, grantId: "other-grant" } },
+      },
+    },
+  });
+  addSession(other);
   finishRestoringServices();
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
@@ -159,8 +176,9 @@ it("stops a restored command of someone whose profile was merged after they star
     context: () => context,
     log: { warn: vi.fn() },
   });
-  await effects.stopRemovedMember!(after.id);
+  await effects.stopRemovedMember!(after.id, new Set(["other-grant"]));
   expect(cancel).toHaveBeenCalledOnce();
+  expect(cancelOther).not.toHaveBeenCalled();
 });
 
 it("stops nobody else's commands when the profile is merged into another one during the removal", async ({
@@ -195,7 +213,7 @@ it("stops nobody else's commands when the profile is merged into another one dur
     context: () => context,
     log: { warn },
   });
-  await effects.stopRemovedMember!(before.id);
+  await effects.stopRemovedMember!(before.id, new Set(["other-grant"]));
   expect(removed).toHaveBeenCalledOnce();
   expect(other).not.toHaveBeenCalled();
   expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining("merged into another one"));

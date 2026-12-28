@@ -128,7 +128,10 @@ export function createOpenClawIdAuthority(
     write: writeStoredClaw,
   },
   memberRolesEnabled: () => boolean = () => true,
-  onMemberAccessReduced?: (profileId: string, removed?: "removed") => Promise<void>,
+  onMemberAccessReduced?: (
+    profileId: string,
+    activeGrantIds?: ReadonlySet<string>,
+  ) => Promise<void>,
   resetScheduler?: () => ResetScheduler | undefined,
   readStartup?: () => Promise<StoredClaw | undefined>,
 ) {

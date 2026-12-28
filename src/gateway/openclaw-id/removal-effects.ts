@@ -50,7 +50,7 @@ function runOwnerConnections(): Set<string> {
   return owners;
 }
 
-async function stopRestoredServicesOf(profileId: string) {
+async function stopRestoredServicesOf(profileId: string, activeGrantIds: ReadonlySet<string>) {
   // Commands started under a profile that was merged into this one since carry its former ID.
   const reading = prepareUserProfileCatalog().then((profiles) => {
     try {
@@ -66,12 +66,17 @@ async function stopRestoredServicesOf(profileId: string) {
   await stopRestoredExecServices(
     reading
       .catch(() => undefined)
-      .then(
-        (aliases) => (source) =>
-          source.kind === "gateway" &&
-          (source.snapshot.profileId === profileId ||
-            aliases?.has(source.snapshot.profileId) === true),
-      ),
+      .then((aliases) => (source) => {
+        if (source.kind !== "gateway") {
+          return false;
+        }
+        const { profileId: saved, openclawIdPrincipal } = source.snapshot;
+        const authority = openclawIdPrincipal?.authority;
+        return (
+          (saved === profileId || aliases?.has(saved) === true) &&
+          !(authority && "grantId" in authority && activeGrantIds.has(authority.grantId))
+        );
+      }),
   );
   await reading;
 }
@@ -109,7 +114,7 @@ export function createOpenClawIdRemovalEffects(params: {
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
-    async stopRemovedMember(profileId) {
+    async stopRemovedMember(profileId, activeGrantIds) {
       const parts = [
         stopWorkStartedBy(params.context(), { profileId, stopReason: "access-removed" }).then(
           (result) => {
@@ -121,7 +126,7 @@ export function createOpenClawIdRemovalEffects(params: {
             }
           },
         ),
-        stopRestoredServicesOf(profileId),
+        stopRestoredServicesOf(profileId, activeGrantIds),
         listServicesWithoutRequester().then(
           (units) => {
             if (units.length > 0) {
@@ -131,7 +136,6 @@ export function createOpenClawIdRemovalEffects(params: {
                   `openclaw-id: a member was removed, but ${units.length} background command(s) from before an update don't record who started them and keep running. To stop one: ${process.platform === "darwin" ? "launchctl bootout gui/$(id -u)/<unit>" : "systemctl --user stop <unit>"}. Units: ${units.join(", ")}`,
                 );
             }
-            // The stop above reports a failed restoration.
           },
           () => {},
         ),
