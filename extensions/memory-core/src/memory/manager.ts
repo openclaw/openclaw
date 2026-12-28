@@ -15,7 +15,9 @@ import {
   type MemorySyncParams,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveMemorySearchSourceConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
@@ -421,6 +423,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           return await this.syncAdmitted(params, options);
         }
         throw err;
+      }
+    }
+    if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
+      const current = getRuntimeConfigSnapshot();
+      if (current && current !== this.cfg) {
+        const search = resolveMemorySearchSourceConfig(current, this.agentId);
+        if (!search.enabled || !search.sources.includes("sessions")) {
+          return;
+        }
       }
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
