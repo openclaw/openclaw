@@ -1,3 +1,4 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
 import { lstatIfExists } from "../../../infra/path-existence.js";
@@ -85,6 +86,18 @@ export function buildCurrentInboundPrompt(params: {
   return [prefix, params.prompt].filter(Boolean).join(params.context?.promptJoiner ?? "\n\n");
 }
 
+async function lockfileWillChange(workspaceDir: string, sourceWorkspaceDir: string | undefined) {
+  if (!sourceWorkspaceDir) {
+    return false;
+  }
+  const [source, copy] = await Promise.all(
+    [sourceWorkspaceDir, workspaceDir].map((dir) =>
+      fs.readFile(path.join(dir, "pnpm-lock.yaml")).catch(() => undefined),
+    ),
+  );
+  return source !== undefined && !(copy && source.equals(copy));
+}
+
 export async function appendWorkspaceDependencyNotice(
   context: CurrentInboundPromptContext | undefined,
   sandbox: SandboxContext | null | undefined,
@@ -93,7 +106,8 @@ export async function appendWorkspaceDependencyNotice(
     return context;
   }
   const lockfile = await lstatIfExists(path.join(sandbox.workspaceDir, "pnpm-lock.yaml"));
-  if (!lockfile?.isFile()) {
+  const changing = await lockfileWillChange(sandbox.workspaceDir, sandbox.sourceWorkspaceDir);
+  if (!lockfile?.isFile() && !changing) {
     return context;
   }
   // A sandbox cloned from an older template keeps that template's install; checking out the
@@ -102,7 +116,7 @@ export async function appendWorkspaceDependencyNotice(
   const installed = missing
     ? undefined
     : await lstatIfExists(path.join(sandbox.workspaceDir, "node_modules", ".modules.yaml"));
-  if (!missing && (!installed || installed.mtimeMs >= lockfile.mtimeMs)) {
+  if (!missing && !changing && (!installed || !lockfile || installed.mtimeMs >= lockfile.mtimeMs)) {
     return context;
   }
   const installCommand =

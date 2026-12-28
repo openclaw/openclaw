@@ -44,7 +44,11 @@ import { finishLocalWorkspaceHandoff } from "./local-workspace-handoff.js";
 import { assertLocalWorkspaceProjectionOwner } from "./local-workspace-owner-identity.js";
 import { runLocalWorkspaceProjection } from "./local-workspace-projection-operation.js";
 import { projectionOperations } from "./local-workspace-state.js";
-import { withLocalWorkspaceStore, type LocalWorkspaceStore } from "./local-workspace-store.js";
+import {
+  withLocalWorkspaceStore,
+  type LocalWorkspaceProjection,
+  type LocalWorkspaceStore,
+} from "./local-workspace-store.js";
 import type { LocalWorkspaceCustody, LocalWorkspaceOwner } from "./local-workspace-types.js";
 
 type PendingWorkspaceOperation<T> = {
@@ -430,6 +434,9 @@ export async function withSettledLocalWorkspacePath<T>(
     : await operation();
 }
 
+const ownsProjectionRow = (row: LocalWorkspaceProjection, owner: LocalWorkspaceOwner) =>
+  row.session_id === owner.sessionId && row.lifecycle_revision === owner.lifecycleRevision;
+
 /** Returns the sandbox copy when only its unchanged check is left, without taking the workspace lease. */
 export async function readSettledLocalWorkspaceProjection(
   owner: LocalWorkspaceOwner,
@@ -453,8 +460,7 @@ export async function readSettledLocalWorkspaceProjection(
     row.journal_json ||
     row.paused_runtimes_json ||
     row.rejectedResult ||
-    row.session_id !== owner.sessionId ||
-    row.lifecycle_revision !== owner.lifecycleRevision
+    !ownsProjectionRow(row, owner)
   ) {
     return undefined;
   }
@@ -512,11 +518,7 @@ export function reuseLocalWorkspaceProjection(
 
 async function liveProjectionOperations(owner: LocalWorkspaceOwner, store: LocalWorkspaceStore) {
   const row = store.get();
-  if (
-    !row ||
-    row.session_id !== owner.sessionId ||
-    row.lifecycle_revision !== owner.lifecycleRevision
-  ) {
+  if (!row || !ownsProjectionRow(row, owner)) {
     return undefined;
   }
   return projectionOperations(owner, store, row, await localWorkspaceProjectionPath(owner));
