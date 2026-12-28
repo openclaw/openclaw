@@ -37,6 +37,7 @@ import { recordModelFallbackStop } from "../model-fallback-stop.js";
 import { isIndexedSessionEntry, parseOpaqueLeafEntry } from "./session-manager-codec.js";
 import { prepareSessionManagerSync } from "./session-manager-incognito-scope.js";
 import { prepareSessionManagerHydration } from "./session-manager-incognito.js";
+import { keepsLateNotices } from "./session-manager-late-notices.js";
 import { receiveSessionManagerCommit } from "./session-manager-persistence-error.js";
 import { SessionManagerPersistence } from "./session-manager-persistence.js";
 import type { SessionEntry } from "./session-manager-types.js";
@@ -336,6 +337,7 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
     let expectedMutationAt = this.transcriptMutationAt;
     let lateLeafId: string | undefined;
     const lateNoticeIds =
+      !keepsLateNotices(options) ||
       useFullTranscriptFallback ||
       this.pendingDeliberateAppend ||
       this.appendMode ||
@@ -348,10 +350,12 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         worker ? () => worker.read({ operation: "version" }) : undefined,
       );
       const loaded = this.transcriptVersion;
-      // Steering a queued message to another run keeps the generation, so check it here.
+      // Metadata edits keep the generation, so also refuse when any row, removed or kept, was
+      // rewritten after this view loaded.
       if (
         loaded &&
         facts?.version &&
+        (facts.rewrittenAt ?? 0) <= (loaded.updatedAt ?? 0) &&
         countAppendedTranscriptRows(loaded, facts.version) === lateNoticeIds.length &&
         expectedPersistedEntries.every(
           (entry) =>

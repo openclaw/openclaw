@@ -26,6 +26,7 @@ import { rewriteTranscriptEntriesInSessionManager } from "../embedded-agent-runn
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { installSessionToolResultGuard } from "../session-tool-result-guard.js";
 import { withSessionCompactionPersistenceAsync } from "./session-compaction-persistence.js";
+import { keepLateNotices } from "./session-manager-late-notices.js";
 import { SessionTranscriptMessageCommittedError } from "./session-manager-message-error.js";
 import {
   appendSessionTranscriptNote,
@@ -153,7 +154,7 @@ it("trims around a late notice and refuses a late user message on the memory own
   const kept = await manager.appendMessageAsync(makeUserMessage("keep", 1));
   const removed = await manager.appendMessageAsync(makeUserMessage("temporary", 2));
   const trim = (id: string | undefined) =>
-    manager.removeTrailingEntriesAsync((entry) => entry.id === id);
+    manager.removeTrailingEntriesAsync((entry) => entry.id === id, keepLateNotices({}));
   const notice = await (
     await SessionManager.openAsync(target)
   ).appendMessageAsync({

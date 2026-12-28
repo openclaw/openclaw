@@ -2,6 +2,7 @@ import type { AssistantMessage, AssistantMessageEventStreamLike } from "../../..
 import { readToolTurnHandoff } from "../../agent-tools.abort.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import type { SessionManager } from "../../sessions/index.js";
+import { keepLateNotices } from "../../sessions/session-manager-late-notices.js";
 import { buildUsageWithNoCost } from "../../stream-message-shared.js";
 import { isRunnerAbortError } from "../abort.js";
 import { preserveTrailingTranscriptMetadata } from "./transcript-tail-metadata.js";
@@ -102,9 +103,7 @@ export async function stripSessionsYieldArtifacts(activeSession: {
       remainingAssistantCount -= 1;
       return true;
     },
-    {
-      preserveTrailing: preserveTrailingTranscriptMetadata,
-    },
+    keepLateNotices({ preserveTrailing: preserveTrailingTranscriptMetadata }),
   );
   activeSession.agent.state.messages = strippedMessages;
   return removedEntries > 0;

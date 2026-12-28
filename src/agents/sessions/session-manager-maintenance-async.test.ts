@@ -22,6 +22,7 @@ import {
 import { withRestoredMocks } from "../../test-utils/vitest-spies.js";
 import { isRecordedModelFallbackStop } from "../model-fallback-stop.js";
 import { customData, opaqueEntry, sessionScope } from "./session-manager-fixtures.test-support.js";
+import { keepLateNotices } from "./session-manager-late-notices.js";
 import * as metadataRuntime from "./session-manager-metadata-runtime.js";
 import { SessionManager } from "./session-manager.js";
 
@@ -296,6 +297,7 @@ it.each([false, true])(
             entry.type === "message" &&
             entry.message.role === "user" &&
             entry.message.content === "tail",
+          keepLateNotices({}),
         ),
       ).rejects.toThrow("changed during suffix preparation"),
     );
@@ -321,7 +323,8 @@ it.each(["suffix", "version"] as const)(
       },
     );
     const before = structuredClone(manager.getPersistedEntries());
-    const trim = () => manager.removeTrailingEntriesAsync((entry) => entry.id === removed);
+    const trim = () =>
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({}));
     await withRestoredMocks([observer], () =>
       expect(trim()).rejects.toThrow("changed while preparing suffix removal"),
     );
@@ -342,26 +345,45 @@ it.each(["suffix", "version"] as const)(
   },
 );
 
-it("refuses to trim a row that was steered to another run before a late notice", async () => {
+it.each(["removed", "earlier"] as const)(
+  "refuses a trim when the %s message was steered to another run before a late notice",
+  async (edited) => {
+    const { scope, manager } = await openSession();
+    await appendUser(manager, "keep");
+    const queued = await manager.appendMessageWithTranscriptAnchorAsync(userMessage("queued", 1));
+    const removed = edited === "removed" ? queued.entryId : await appendUser(manager, "temporary");
+    const { anchor } = queued;
+    assert(anchor, "Missing user anchor");
+    const rewrite = await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
+      ...queued.message,
+      __openclaw: { steerTargetRunId: "steered-run" },
+    }));
+    expect(rewrite?.generation).toBe(anchor.generation);
+    await appendLateNotice(scope);
+    const before = await loadTranscriptEvents(scope);
+
+    await expect(
+      manager.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({})),
+    ).rejects.toThrow("changed while preparing suffix removal");
+
+    expect(await loadTranscriptEvents(scope)).toEqual(before);
+    expect(manager.getLeafId()).toBe(removed);
+  },
+);
+
+it("refuses a late notice for callers that did not ask to keep it", async () => {
   const { scope, manager } = await openSession();
   await appendUser(manager, "keep");
-  const selected = await manager.appendMessageWithTranscriptAnchorAsync(userMessage("queued", 1));
-  const { anchor } = selected;
-  assert(anchor, "Missing user anchor");
-  const edited = await rewritePreparedTranscriptMessageAtAnchor(anchor, () => ({
-    ...selected.message,
-    __openclaw: { steerTargetRunId: "steered-run" },
-  }));
-  expect(edited?.generation).toBe(anchor.generation);
+  const removed = await appendUser(manager, "temporary");
   await appendLateNotice(scope);
   const before = await loadTranscriptEvents(scope);
 
   await expect(
-    manager.removeTrailingEntriesAsync((entry) => entry.id === selected.entryId),
+    manager.removeTrailingEntriesAsync((entry) => entry.id === removed, {}),
   ).rejects.toThrow("changed while preparing suffix removal");
 
   expect(await loadTranscriptEvents(scope)).toEqual(before);
-  expect(manager.getLeafId()).toBe(selected.entryId);
+  expect(manager.getLeafId()).toBe(removed);
 });
 
 it("trims at the edge of a bounded view and keeps a late notice", async () => {
@@ -379,7 +401,9 @@ it("trims at the edge of a bounded view and keeps a late notice", async () => {
   await expect(bounded.removeTrailingEntriesAsync(() => true)).rejects.toThrow(
     "cannot cross the hydrated removal window",
   );
-  expect(await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed)).toBe(1);
+  expect(
+    await bounded.removeTrailingEntriesAsync((entry) => entry.id === removed, keepLateNotices({})),
+  ).toBe(1);
 
   expect(bounded.getLeafId()).toBe(notice);
   const next = await appendUser(bounded, "next");

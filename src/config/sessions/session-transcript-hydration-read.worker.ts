@@ -24,8 +24,24 @@ export async function readSessionTranscriptHydrationRequest(
       await import("../../state/openclaw-agent-db-readonly.js");
     const { readSessionTranscriptMaintenance } =
       await import("./session-transcript-maintenance-read.js");
+    const { executeSqliteQueryTakeFirstSync } = await import("../../infra/kysely-sync.js");
+    const { getSessionKysely } = await import("./session-accessor.sqlite-scope.js");
     const result = withOpenClawAgentDatabaseReadOnly(
-      (database) => readSessionTranscriptMaintenance(database, request.target, request.request),
+      (database) => {
+        const facts = readSessionTranscriptMaintenance(database, request.target, request.request);
+        if (request.request.operation !== "version") {
+          return facts;
+        }
+        // Read after the version, so an edit between the two reads is seen as newer.
+        const rewrite = executeSqliteQueryTakeFirstSync(
+          database.db,
+          getSessionKysely(database.db)
+            .selectFrom("transcript_rewrite_watermarks")
+            .select("updated_at")
+            .where("session_id", "=", request.target.sessionId),
+        );
+        return { ...facts, rewrittenAt: rewrite?.updated_at };
+      },
       { ...request.database, env: request.target.env },
     );
     if (!result.found) {

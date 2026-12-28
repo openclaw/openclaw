@@ -16,6 +16,7 @@ import type { OpenClawConfig } from "../../../config/types.openclaw.js";
 import { sanitizeCompactionReplayMessages } from "../../compaction-replay.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { guardSessionManager } from "../../session-tool-result-guard-wrapper.js";
+import { keepLateNotices } from "../../sessions/session-manager-late-notices.js";
 import { sessionManagerReadTranscriptBranch } from "../../sessions/session-manager-view-types.js";
 import { log } from "../logger.js";
 import { canContinueFromMessage, trimToContinuableTail } from "./compaction-timeout.js";
@@ -72,9 +73,7 @@ export async function removeTrailingRequestBoundaryCompactedMessage(params: {
     hasPersistedError &&
     (await params.sessionManager.removeTrailingEntriesAsync(
       (entry) => entry.type === "message" && isRequestBoundaryCompactedMessage(entry.message),
-      {
-        preserveTrailing: preserveTrailingTranscriptMetadata,
-      },
+      keepLateNotices({ preserveTrailing: preserveTrailingTranscriptMetadata }),
     )) > 0;
   if (removedActiveError) {
     params.activeSession.agent.state.messages = messages.slice(0, -1);
@@ -98,7 +97,7 @@ export async function normalizeCompactionRecoveryTranscriptTail(params: {
 
   const removedEntries = await params.sessionManager.removeTrailingEntriesAsync(
     (entry) => entry.type === "message" && !canContinueFromMessage(entry.message),
-    { preserveTrailing: preserveTrailingTranscriptMetadata },
+    keepLateNotices({ preserveTrailing: preserveTrailingTranscriptMetadata }),
   );
   params.activeSession.agent.state.messages =
     removedEntries > 0
