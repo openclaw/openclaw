@@ -26,6 +26,7 @@ import {
   pluginActionSendRecorded,
   runPluginActionHistoryScope,
 } from "../../sessions/confirmed-visible-message.js";
+import { isAmbiguousDeliveryTransportError } from "../delivery-recovery.shared.js";
 import { formatErrorMessage } from "../errors.js";
 import { throwIfAborted } from "./abort.js";
 import type { NormalizedOutboundPayload } from "./deliver.js";
@@ -148,7 +149,37 @@ async function tryHandleWithPluginAction(params: {
   };
 }
 
-export async function executeSendAction(params: SendActionParams): Promise<{
+export async function executeSendAction(params: SendActionParams) {
+  const { ctx } = params;
+  const { onPlatformSendDispatch, messageActionAuthorization, actionOrigin } = ctx.input;
+  const report = messageActionAuthorization?.deliveryAttempt?.onUnconfirmedSend;
+  if (ctx.dryRun || actionOrigin !== "message-tool" || !report || !onPlatformSendDispatch) {
+    return dispatchSendAction(params);
+  }
+  let dispatched = false;
+  const input = {
+    ...ctx.input,
+    onPlatformSendDispatch: async () => {
+      await onPlatformSendDispatch();
+      dispatched = true;
+    },
+  };
+  try {
+    return await dispatchSendAction({ ...params, ctx: { ...ctx, input } });
+  } catch (error) {
+    if (dispatched && isAmbiguousDeliveryTransportError(error)) {
+      report({
+        provider: ctx.channel,
+        accountId: ctx.accountId ?? undefined,
+        to: params.to,
+        threadId: params.threadId?.toString(),
+      });
+    }
+    throw error;
+  }
+}
+
+async function dispatchSendAction(params: SendActionParams): Promise<{
   handledBy: "plugin" | "core";
   payload: unknown;
   deliveredText?: string;
