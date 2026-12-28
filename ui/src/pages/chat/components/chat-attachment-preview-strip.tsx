@@ -4,6 +4,7 @@ import { useScrollState } from "../../../components/solid/scroll-state.ts";
 import "../../../components/tooltip.ts";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { registerSessionNavigationEnglish } from "../../../i18n/locales/en-session-navigation.ts";
 import type { BrowserAnnotationAttachment, ChatAttachment } from "../../../lib/chat/chat-types.ts";
 import { t, registerEnglishCatalog } from "../../../lib/reactive/i18n.ts";
 import { getChatAttachmentPreviewUrl } from "../attachment-payload-store.ts";
@@ -21,6 +22,8 @@ import { ChatSelectionAnnotations } from "./chat-selection-annotations.tsx";
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
+
+registerEnglishCatalog(registerSessionNavigationEnglish);
 
 function AttachmentImage(props: {
   attachment: ChatAttachment;
@@ -361,7 +364,19 @@ export function CatalogAttachmentCards(props: {
         const download = async () => {
           setPending(true);
           try {
-            await props.onDownload?.(file);
+            await props.onDownload?.(file, (payload) => {
+              if (
+                payload?.digest !== file.digest ||
+                payload.data.length !== Math.ceil(file.sizeBytes / 3) * 4
+              ) {
+                throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+              }
+              const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
+              if (bytes.byteLength !== file.sizeBytes) {
+                throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
+              }
+              return new Blob([bytes], { type: file.mimeType });
+            });
           } finally {
             setPending(false);
           }

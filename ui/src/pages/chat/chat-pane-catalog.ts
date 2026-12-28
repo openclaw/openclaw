@@ -188,6 +188,7 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
 
   protected async downloadCatalogAttachment(
     file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+    decode: (payload: SessionsCatalogReadResult["downloadedAttachment"]) => Blob,
   ) {
     const scope = this.captureConnectionScope();
     const sessionKey = this.sessionKey;
@@ -225,21 +226,9 @@ export abstract class ChatPaneCatalog extends ChatPaneSharing {
         limit: 1,
         downloadAttachmentDigest: file.digest,
       });
-      if (!isCurrent()) {
-        return;
+      if (isCurrent()) {
+        downloadBlobFile(file.name, decode(page.downloadedAttachment));
       }
-      const payload = page.downloadedAttachment;
-      if (
-        payload?.digest !== file.digest ||
-        payload.data.length !== Math.ceil(file.sizeBytes / 3) * 4
-      ) {
-        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
-      }
-      const bytes = Uint8Array.from(atob(payload.data), (char) => char.charCodeAt(0));
-      if (bytes.byteLength !== file.sizeBytes) {
-        throw new Error(t("chat.sessionRoute.catalogShareUnavailable"));
-      }
-      downloadBlobFile(file.name, new Blob([bytes], { type: file.mimeType }));
     } catch (error) {
       if (isCurrent()) {
         scope.state.lastError = formatUiError(error);

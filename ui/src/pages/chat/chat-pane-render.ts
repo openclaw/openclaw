@@ -513,7 +513,7 @@ export class ChatPaneRuntime extends ChatPaneLayoutRender {
       catalogPreviewImage: catalog ? this.history.catalogPreviewImage : undefined,
       catalogAttachments: catalog ? this.history.catalogAttachments : undefined,
       onDownloadCatalogAttachment: catalog
-        ? (file) => this.downloadCatalogAttachment(file)
+        ? (file, decode) => this.downloadCatalogAttachment(file, decode)
         : undefined,
       messages,
       toolMessages: catalog ? emptyTranscriptItems : state.chatToolMessages,

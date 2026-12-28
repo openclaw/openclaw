@@ -101,6 +101,7 @@ export type ChatProps = Omit<
     catalogAttachments?: SessionsCatalogReadResult["attachments"];
     onDownloadCatalogAttachment?: (
       file: NonNullable<SessionsCatalogReadResult["attachments"]>[number],
+      decode: (payload: SessionsCatalogReadResult["downloadedAttachment"]) => Blob,
     ) => Promise<void>;
     onOpenSidebar?: (content: SidebarContent) => SidebarOpenResult;
     onConversationFrameRef?: (element: HTMLElement) => void | (() => void);
