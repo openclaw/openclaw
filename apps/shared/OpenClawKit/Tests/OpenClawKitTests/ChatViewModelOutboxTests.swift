@@ -1697,6 +1697,7 @@ struct ChatViewModelOutboxTests {
         let relaunched = await makeOutboxViewModel(transport: transport, outbox: store, retryDelaysMs: [60000])
         defer { relaunched.detachTransport() }
         relaunched.load()
+        try await waitForOutboxState { !relaunched.isLoading && relaunched.sessions.count == 2 }
         try await waitForOutboxState { relaunched.outboxStatesByMessageID.values.first?.isFailed == true }
         let messageID = try #require(relaunched.outboxStatesByMessageID.keys.first)
         relaunched.retryOutboxMessage(messageID)
@@ -1709,7 +1710,6 @@ struct ChatViewModelOutboxTests {
             $0.branchListingBehavior = replaced
             $0.branchListGate = lookup
         }
-        try await waitForOutboxState { relaunched.sessions.count == 2 }
         relaunched.retryOutboxMessage(messageID)
         await lookup.waitUntilStarted()
         relaunched.switchSession(to: "other")
