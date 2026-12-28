@@ -554,6 +554,35 @@ export function createReplyMediaSourcePreparer(
   };
 }
 
+export async function prepareReplyPayloadMedia(
+  payloads: readonly ReplyPayload[],
+  prepare: ReturnType<typeof createReplyMediaSourcePreparer>,
+): Promise<PreparedReplyMedia> {
+  const sources = [
+    ...new Set(payloads.flatMap((payload) => resolveSendableOutboundReplyParts(payload).mediaUrls)),
+  ];
+  const prepared = await prepare(sources);
+  const results: PreparedReplyMedia[number][] = [];
+  for (const entry of prepared) {
+    if ("failure" in entry.outcome && entry.outcome.failure.code === "file-not-found") {
+      const parts = payloads
+        .map((payload) => getReplyPayloadMetadata(payload)?.relativeMediaSplits?.get(entry.source))
+        .find(Boolean);
+      if (parts) {
+        const split = await prepare(parts);
+        if (split.some(({ outcome }) => !("failure" in outcome))) {
+          for (const { outcome } of split) {
+            results.push({ source: entry.source, outcome });
+          }
+          continue;
+        }
+      }
+    }
+    results.push(entry);
+  }
+  return results;
+}
+
 export function applyPreparedReplyMedia(
   payload: ReplyPayload,
   prepared: PreparedReplyMedia,
@@ -562,7 +591,7 @@ export function applyPreparedReplyMedia(
   if (!mediaList.length || !prepared.length) {
     return payload;
   }
-  const bySource = new Map(prepared.map(({ source, outcome }) => [source, outcome]));
+  const bySource = Map.groupBy(prepared, ({ source }) => source);
   const normalizedMedia: string[] = [];
   const normalizedAttachments: NonNullable<ReplyPayload["attachments"]> = [];
   const previousSourceUrls = getReplyPayloadMetadata(payload)?.replyMediaSourceUrls;
@@ -571,12 +600,13 @@ export function applyPreparedReplyMedia(
   let hasTrustedLocalMedia = payload.trustedLocalMedia === true;
   const mediaFailures: ReplyMediaFailure[] = [];
   const failureSources = new Map(getReplyPayloadMetadata(payload)?.assistantMediaFailureSources);
-  const mediaEntries = collectReplyMediaEntries(payload, mediaList);
-  for (const { url: media, attachment } of mediaEntries) {
-    const normalized: PreparedReplyMedia[number]["outcome"] = bySource.get(media) ?? {
-      mediaUrl: media,
-      trustedLocalMedia: false,
-    };
+  const mediaEntries = collectReplyMediaEntries(payload, mediaList).flatMap(({ url, attachment }) => {
+    const preparedEntries = bySource.get(url) ?? [
+      { source: url, outcome: { mediaUrl: url, trustedLocalMedia: false } },
+    ];
+    return preparedEntries.map(({ outcome }) => ({ media: url, attachment, normalized: outcome }));
+  });
+  for (const { media, attachment, normalized } of mediaEntries) {
     if ("failure" in normalized) {
       mediaFailures.push(normalized.failure);
       failureSources.set(normalized.failure, media);
@@ -656,10 +686,7 @@ export function createReplyMediaPathNormalizer(
 ): (payload: ReplyPayload) => Promise<ReplyPayload> {
   const prepare = createReplyMediaSourcePreparer(params, readSource);
   return async (payload) =>
-    applyPreparedReplyMedia(
-      payload,
-      await prepare(resolveSendableOutboundReplyParts(payload).mediaUrls),
-    );
+    applyPreparedReplyMedia(payload, await prepareReplyPayloadMedia([payload], prepare));
 }
 
 export type ReplyMediaContext = {

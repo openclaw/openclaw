@@ -123,6 +123,7 @@ export function stripAssistantMediaDirectivesForDisplay(
   const managed = new Set(managedMediaUrls.map((url) => url.trim()).filter(Boolean));
   const parsed = splitMediaOutput(text, {
     extractAudioDirectives: false,
+    knownMediaUrls: managed,
   });
   if (
     !parsed.mediaUrls?.some(

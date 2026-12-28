@@ -270,6 +270,7 @@ export type ReplyPayloadMetadata = {
   ttsExplicit?: true;
   ttsTextFallback?: true;
   assistantTranscriptMediaUrls?: string[];
+  relativeMediaSplits?: ReadonlyMap<string, readonly string[]>;
   replyMediaSourceUrls?: ReadonlyMap<string, readonly string[]>;
   imageComparison?: { explicit: ReadonlySet<string>; inspected: ReadonlySet<string> };
   replyMediaSelectionChanged?: true;
@@ -378,10 +379,17 @@ export function stripReplyPayloadResponsePrefix(payload: object, text: string): 
   return prefix && text.startsWith(prefix) ? text.slice(prefix.length) : text;
 }
 
-export function addReplyPayloadMediaFailures<T extends object>(
+export function applyReplyMediaDirectives<T extends object>(
   payload: T,
-  failures: readonly ReplyMediaFailure[] | undefined,
+  directives?: {
+    mediaFailures?: readonly ReplyMediaFailure[];
+    relativeMediaSplits?: ReplyPayloadMetadata["relativeMediaSplits"];
+  },
 ): T {
+  const failures = directives?.mediaFailures;
+  if (directives?.relativeMediaSplits) {
+    setReplyPayloadMetadata(payload, { relativeMediaSplits: directives.relativeMediaSplits });
+  }
   if (!failures?.length) {
     return payload;
   }

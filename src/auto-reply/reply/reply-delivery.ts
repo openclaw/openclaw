@@ -2,7 +2,7 @@ import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { logVerbose } from "../../globals.js";
 import { trimTextPreservingCode } from "../../shared/text/text-projection.js";
 import {
-  addReplyPayloadMediaFailures,
+  applyReplyMediaDirectives,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   isRenderablePayload,
@@ -80,7 +80,7 @@ export function normalizeReplyPayloadDirectives(params: {
   const mediaUrl = payload.mediaUrl ?? parsed?.mediaUrls?.[0] ?? mediaUrls?.[0];
 
   return {
-    payload: addReplyPayloadMediaFailures(
+    payload: applyReplyMediaDirectives(
       copyReplyPayloadMetadata(payload, {
         ...payload,
         text,
@@ -91,7 +91,7 @@ export function normalizeReplyPayloadDirectives(params: {
         replyToCurrent: payload.replyToCurrent || parsed?.replyToCurrent,
         audioAsVoice: Boolean(payload.audioAsVoice || parsed?.audioAsVoice),
       }),
-      parsed?.mediaFailures,
+      parsed,
     ),
   };
 }

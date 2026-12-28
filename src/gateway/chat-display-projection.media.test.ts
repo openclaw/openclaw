@@ -319,6 +319,23 @@ it("hides a managed relative MEDIA line with emphasis before the attachment arri
   expect(payloadFor(source)?.message).toMatchObject({ content: [text("Video\nLearned")] });
 });
 
+it.each([
+  { mediaUrls: ["art/cover", "other/detail.png"], visible: "Artwork" },
+  { mediaUrls: ["art/cover other/detail.png"], visible: "Artwork" },
+  { mediaUrls: ["art/cover"], visible: "Artwork\nMEDIA:other/detail.png" },
+  { mediaUrls: ["other/detail.png"], visible: "Artwork\nMEDIA:art/cover" },
+])("hides only the saved relative paths $mediaUrls in chat history", ({ mediaUrls, visible }) => {
+  const source = assistant({
+    openclawDelivery: { mediaUrls },
+    content: [text("Artwork\nMEDIA:art/cover other/detail.png")],
+  });
+  const before = structuredClone(source);
+  const message = payloadFor(source)?.message;
+  expect(message).toMatchObject({ content: [text(visible)] });
+  expect(message).not.toHaveProperty("openclawDelivery.mediaUrls");
+  expect(source).toEqual(before);
+});
+
 it("withholds only relative directives from a mixed legacy batch with LF lines", () => {
   const visibleLines = [
     "Prepared the mixed batch.",

@@ -1,5 +1,5 @@
 import {
-  addReplyPayloadMediaFailures,
+  applyReplyMediaDirectives,
   setReplyPayloadMetadata,
   type ReplyPayload,
 } from "../reply-payload.js";
@@ -19,7 +19,7 @@ export function prepareCliReplyPayload(
     ...(parsed.replyToTag ? { replyToTag: true } : {}),
     audioAsVoice: parsed.audioAsVoice,
   };
-  addReplyPayloadMediaFailures(reply, parsed.mediaFailures);
+  applyReplyMediaDirectives(reply, parsed);
   if (assistantMessageIndex !== undefined) {
     setReplyPayloadMetadata(reply, { assistantMessageIndex });
   }

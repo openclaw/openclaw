@@ -405,10 +405,17 @@ function readQuotedMediaReferenceList(rawPayload: string): string[] | null {
   return tokens.length >= 2 ? tokens : null;
 }
 
-function splitMediaDirectiveParts(payload: string): string[] {
+type RelativeMediaOptions = {
+  knownMediaUrls?: ReadonlySet<string>;
+  onRelativeMediaGroup?: (source: string, parts: string[]) => void;
+};
+
+function splitMediaDirectiveParts(payload: string, options?: RelativeMediaOptions): string[] {
   const parts: string[] = [];
+  let pending: { start: number; index: number } | undefined;
   let previousEnd = 0;
   for (const match of payload.matchAll(/\S+/g)) {
+    const end = match.index + match[0].length;
     const candidate = normalizeMediaSource(cleanCandidate(match[0]));
     const previous = parts.at(-1);
     const previousCandidate = previous ? normalizeMediaSource(cleanCandidate(previous)) : "";
@@ -418,10 +425,36 @@ function splitMediaDirectiveParts(payload: string): string[] {
       (!HAS_FILE_EXT.test(previousCandidate) || !isValidMedia(candidate))
     ) {
       parts[parts.length - 1] = `${previous}${payload.slice(previousEnd, match.index)}${match[0]}`;
+      pending = undefined;
     } else {
       parts.push(match[0]);
+      if (
+        candidate !== match[0] ||
+        beginsIndependentMediaSource(candidate) ||
+        hasTraversalOrUnsupportedHomeDirPrefix(candidate)
+      ) {
+        pending = undefined;
+      } else if (HAS_FILE_EXT.test(candidate) && !/\.\d+$/.test(candidate)) {
+        if (pending) {
+          const source = payload.slice(pending.start, end);
+          const fragments = parts.slice(pending.index);
+          const known = options?.knownMediaUrls;
+          if (
+            isValidMedia(source, { allowSpaces: true }) &&
+            (known?.has(source) || !fragments.some((part) => known?.has(part)))
+          ) {
+            parts.splice(pending.index, fragments.length, source);
+            if (fragments.every((part) => isValidMedia(part))) {
+              options?.onRelativeMediaGroup?.(source, fragments);
+            }
+          }
+          pending = undefined;
+        }
+      } else if (!pending && looksLikeLocalFilePath(candidate)) {
+        pending = { start: match.index, index: parts.length - 1 };
+      }
     }
-    previousEnd = match.index + match[0].length;
+    previousEnd = end;
   }
   return parts;
 }
@@ -441,12 +474,13 @@ function unwrapQuoted(value: string): string | undefined {
 function parseMediaReferences(
   payload: string,
   onReference?: (filename: string, start: number, quoted: boolean) => void,
+  options?: RelativeMediaOptions,
 ) {
   const quotedList = readQuotedMediaReferenceList(payload);
   const stripped = unwrapQuoted(payload);
   const unwrapped = quotedList ? undefined : stripped;
   const payloadValue = unwrapped ?? payload;
-  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload));
+  const parts = quotedList ?? (unwrapped ? [unwrapped] : splitMediaDirectiveParts(payload, options));
   const media: string[] = [];
   let rejected = 0;
   let cursor = 0;
@@ -483,6 +517,7 @@ function parseMediaReferences(
     !unwrapped &&
     media.length === 1 &&
     invalidParts.length > 0 &&
+    !/\s/.test(media[0] ?? "") &&
     !parts.slice(1).some(beginsIndependentMediaSource) &&
     /\s/.test(payloadValue) &&
     looksLikeLocalPath
@@ -729,7 +764,7 @@ export function createInlineMediaExtractor(
 
 export function splitMediaOutput(
   raw: string,
-  options: {
+  options: RelativeMediaOptions & {
     extractAudioDirectives: false | typeof parseInlineDirectives;
     extractMediaDirectives?: MediaDirectiveMode;
     preserveTrailingWhitespace?: boolean;
@@ -846,7 +881,7 @@ export function splitMediaOutput(
     }
 
     const payload = expectDefined(match[1], "parse regex capture 1");
-    const references = parseMediaReferences(payload);
+    const references = parseMediaReferences(payload, undefined, options);
     rejectedMediaCount += references.rejected;
     let cleanedLine: string;
     if (references.media.length > 0) {

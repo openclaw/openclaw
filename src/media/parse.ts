@@ -58,6 +58,7 @@ export function splitMediaFromOutput(
     preserveTrailingWhitespace?: boolean;
     markdownImageAllowlist?: readonly string[];
     keepFileLink?: (destination: string) => boolean;
+    onRelativeMediaGroup?: (source: string, parts: string[]) => void;
     onAudioDirective?: () => void;
   } = {},
 ): ReturnType<typeof splitMediaOutput> {

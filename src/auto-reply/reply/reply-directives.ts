@@ -9,6 +9,7 @@ import { appendReplyMediaFailures, type ReplyMediaFailure } from "../reply-paylo
 export type ReplyDirectiveParseResult = {
   text: string;
   mediaUrls?: string[];
+  relativeMediaSplits?: ReadonlyMap<string, readonly string[]>;
   mediaFailures?: ReplyMediaFailure[];
   replyToId?: string;
   replyToCurrent?: boolean;
@@ -25,7 +26,11 @@ export function parseReplyDirectives(
     onAudioDirective?: () => void;
   } = {},
 ): ReplyDirectiveParseResult {
+  let relativeMediaSplits: Map<string, string[]> | undefined;
   const split = splitMediaFromOutput(raw, {
+    onRelativeMediaGroup: (source, parts) => {
+      (relativeMediaSplits ??= new Map()).set(source, parts);
+    },
     extractMarkdownImages: options.extractMarkdownImages,
     preserveTrailingWhitespace: options.preserveTrailingWhitespace,
     onAudioDirective: options.onAudioDirective,
@@ -56,6 +61,7 @@ export function parseReplyDirectives(
   return {
     text: appendReplyMediaFailures(text, mediaFailures) ?? "",
     mediaUrls: split.mediaUrls?.map((source) => trySafeFileURLToPath(source) ?? source),
+    ...(relativeMediaSplits ? { relativeMediaSplits } : {}),
     ...(mediaFailures.length ? { mediaFailures } : {}),
     replyToId: replyParsed?.replyToId,
     replyToCurrent: replyParsed?.replyToCurrent || undefined,

@@ -3,7 +3,7 @@ import { TOOL_REPEAT_LIMIT_CODE } from "../../../../packages/agent-core/src/tool
 import type { SourceReplyDeliveryMode } from "../../../auto-reply/get-reply-options.types.js";
 import { buildProviderLoginRecovery } from "../../../auto-reply/provider-login-recovery.js";
 import {
-  addReplyPayloadMediaFailures,
+  applyReplyMediaDirectives,
   copyReplyPayloadMetadata,
   getReplyPayloadMetadata,
   hasReplyPayloadSpeechContent,
@@ -466,7 +466,7 @@ export function buildEmbeddedRunPayloads(params: {
           },
           storedDelivery?.sourceMessageId,
         );
-        addReplyPayloadMediaFailures(replyPayload, mediaFailures);
+        applyReplyMediaDirectives(replyPayload, directives);
         const assistantTranscriptSource =
           mediaUrls?.length || mediaFailures?.length
             ? readAgentAssistantSource(assistantForPayload)

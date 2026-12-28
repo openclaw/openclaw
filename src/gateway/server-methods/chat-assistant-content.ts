@@ -252,7 +252,9 @@ export async function buildAssistantReplyContentFromInputs(
       continueOnPrepareError: true,
       onPrepared: (item, blocks) => {
         for (const url of [item.url, ...(sourceMedia.get(item.url.trim()) ?? [])]) {
-          mediaBySource.set(normalizeMediaReferenceForComparison(url), blocks);
+          const key = normalizeMediaReferenceForComparison(url);
+          const previous = mediaBySource.get(key);
+          mediaBySource.set(key, previous ? [...previous, ...blocks] : blocks);
         }
       },
       onPrepareError: (error) => {
