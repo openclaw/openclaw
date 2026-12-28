@@ -116,7 +116,7 @@ export async function prepareUpdate(params: {
   firstDevSwitch?: { devTarget?: DevUpdateTarget; reapplyLocalOverrides?: boolean };
   node?: string;
   restart?: boolean;
-  admitTarget?: (current: boolean) => Promise<void>;
+  admitTarget?: (current: boolean, version?: string) => Promise<void>;
   restoreChannel?: () => Promise<void>;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
@@ -417,7 +417,7 @@ export async function prepareUpdate(params: {
       }
       const sameVersion = packageTarget?.version === serving.version;
       if (!sameVersion) {
-        await params.admitTarget?.(false);
+        await params.admitTarget?.(false, packageTarget?.version);
       }
       if (!(await canWriteUpdatePackage(runningRoot, install.kind, env))) {
         return await fail(
