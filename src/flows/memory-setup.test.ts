@@ -403,18 +403,11 @@ it.each<{ label: string; search: NonNullable<NonNullable<OpenClawConfig["memory"
     expect(pinned).toMatchObject({
       provider: "remote-a",
       model: "previous-model",
-      remote:
-        search.remote?.baseUrl !== undefined
-          ? {
-              baseUrl: search.remote.baseUrl,
-              apiKey: "",
-              headers: {},
-            }
-          : {
-              baseUrl: "https://shared.example/v1",
-              apiKey: search.remote?.apiKey ?? secretRef("PREVIOUS_EMBED_KEY"),
-              headers: search.remote?.headers ?? { "X-Owner": "previous" },
-            },
+      remote: {
+        baseUrl: search.remote?.baseUrl ?? "https://shared.example/v1",
+        apiKey: search.remote?.apiKey ?? secretRef("PREVIOUS_EMBED_KEY"),
+        headers: search.remote?.headers ?? { "X-Owner": "previous" },
+      },
     });
     expect(pinned?.enabled).toBe(search.enabled);
     expect(result.agents?.entries?.plain).toEqual({});

@@ -276,3 +276,98 @@ it("keeps provider-only embeddings on the agent endpoint without inherited defau
     }
   }
 });
+
+it("does not borrow memory credentials when case-distinct provider entries disagree", async () => {
+  const exactRequests: unknown[] = [];
+  const otherRequests: unknown[] = [];
+  const createRecorder = (target: unknown[]) =>
+    createServer((request, response) => {
+      void readRequestText(request)
+        .then((text) => {
+          target.push({ url: request.url, body: JSON.parse(text) });
+          respondJson(response, { data: [{ index: 0, embedding: [1, 0, 0, 0] }] });
+        })
+        .catch((error: unknown) =>
+          response.destroy(error instanceof Error ? error : new Error(String(error))),
+        );
+    });
+  const exactFixture = await reserveTestPortListener({
+    offsets: [0],
+    createListener: () => createRecorder(exactRequests),
+  });
+  try {
+    const otherFixture = await reserveTestPortListener({
+      offsets: [0],
+      createListener: () => createRecorder(otherRequests),
+    });
+    try {
+      const exactBaseUrl = `http://127.0.0.1:${exactFixture.claim.port}/v1`;
+      const otherBaseUrl = `http://127.0.0.1:${otherFixture.claim.port}/v1`;
+      await withOpenClawTestState({ label: "embedding-case-distinct-provider" }, async (state) => {
+        await state.writeConfig({
+          agents: { ownership: "explicit", entries: { main: {} } },
+          memory: {
+            search: {
+              enabled: true,
+              provider: "Embedding",
+              model: "bge-m3",
+              remote: {
+                baseUrl: otherBaseUrl,
+                apiKey: "synthetic-other-memory-key",
+              },
+            },
+          },
+          models: {
+            providers: {
+              embedding: {
+                api: "openai-completions",
+                baseUrl: exactBaseUrl,
+                apiKey: "synthetic-exact-key",
+                models: [],
+              },
+              Embedding: {
+                api: "openai-completions",
+                baseUrl: otherBaseUrl,
+                apiKey: "synthetic-other-key",
+                models: [],
+              },
+            },
+          },
+          plugins: { enabled: false },
+        });
+        const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+        const errors = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
+        vi.spyOn(defaultRuntime, "exit").mockImplementation((code) => {
+          throw new Error(`exit ${code}`);
+        });
+        const argv =
+          "infer embedding create --agent main --provider embedding --text hello --json".split(" ");
+        const program = new Command();
+        await registerCapabilityCli(program, ["node", "openclaw", ...argv]);
+        await expect(program.parseAsync(argv, { from: "user" })).rejects.toThrow("exit 1");
+        expect(errors.mock.calls.at(-1)?.[0]).toContain(
+          "openai-compatible embeddings: missing model",
+        );
+        expect(output).not.toHaveBeenCalled();
+        expect(exactRequests).toEqual([]);
+        expect(otherRequests).toEqual([]);
+      });
+    } finally {
+      vi.restoreAllMocks();
+      vi.unstubAllEnvs();
+      otherFixture.listener.closeAllConnections();
+      try {
+        await otherFixture.releaseListener();
+      } finally {
+        await otherFixture.claim.release();
+      }
+    }
+  } finally {
+    exactFixture.listener.closeAllConnections();
+    try {
+      await exactFixture.releaseListener();
+    } finally {
+      await exactFixture.claim.release();
+    }
+  }
+});
