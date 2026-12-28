@@ -98,7 +98,8 @@ describe("provider normalization through catalog planning", () => {
       existingRaw: published.contents,
       existingParsed: JSON.parse(published.contents),
     });
-    expect(repeated).toEqual({ action: "noop", pluginCatalogWrites: {} });
+    const { plannedCatalogs: _plannedCatalogs, ...writeIntent } = repeated;
+    expect(writeIntent).toEqual({ action: "noop", pluginCatalogWrites: {} });
 
     const existing = {
       providers: { google: { ...providers.google, apiKey: "stale-inline-google-key" } },

@@ -91,5 +91,6 @@ it("keeps a non-empty existing models.json baseUrl when merge mode regenerates t
     existingParsed: existing,
   });
 
-  expect(plan).toEqual({ action: "noop", pluginCatalogWrites: {} });
+  const { plannedCatalogs: _plannedCatalogs, ...writeIntent } = plan;
+  expect(writeIntent).toEqual({ action: "noop", pluginCatalogWrites: {} });
 });
