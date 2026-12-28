@@ -41,6 +41,7 @@ type AssistantEventTiming = {
   first: number;
   last: number;
   firstTextLength?: number;
+  singleLiveTail?: boolean;
   trackTextAppends?: boolean;
   liveAppend?: LiveAppend;
   snapshotAt?: number;
@@ -50,6 +51,14 @@ type AssistantEventTiming = {
   pendingOutput?: "text" | "tool" | { confirmed?: boolean };
 };
 const assistantEventTimes = new WeakMap<object, AssistantEventTiming>();
+
+function textArrivals(times: AssistantEventTiming, length: number, buffered?: boolean): LiveAppend {
+  const end = times.firstTextLength ?? length;
+  const first = { first: times.first, buffered, end, snapshotsSeen: times.snapshotsSeen };
+  return end < length
+    ? { first: times.last, end: length, buffered: !times.singleLiveTail, previous: first }
+    : first;
+}
 
 function markBuffered(event: object): void {
   const existing = Object.getOwnPropertyDescriptor(event, "buffered");
@@ -166,12 +175,15 @@ export function updateAssistantTextPrefix(
             return projectPrefix(prior?.end ?? sourceEnd, start, sourceStart, prior?.text);
           }
         : undefined;
-      const proof = !first ? project?.() : undefined;
+      let proof = !first ? project?.() : undefined;
       const unproven = proof !== undefined && proof.end <= start;
       if (unproven && !split) {
         markBuffered(event);
         assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
         return;
+      }
+      if (unproven && typeof event.delta === "string") {
+        proof = { text: event.delta, end: event.delta.length };
       }
       live = {
         first: unproven ? times.last : part.first,
@@ -457,32 +469,33 @@ export class AssistantMessageEventStream
           markBuffered(combined);
         }
         if (start && end) {
-          const firstTracked =
-            previous.delta && (start.trackTextAppends || (end.liveAppend && !start.pendingOutput));
+          const tracking =
+            start.trackTextAppends || end.trackTextAppends || start.liveAppend || end.liveAppend;
+          const firstTracked = tracking && !start.pendingOutput;
           let liveAppend = start.liveAppend;
           if (
-            (start.pendingOutput === "text" ||
-              liveAppend ||
-              end.liveAppend ||
-              firstTracked ||
-              (previous.buffered && end.trackTextAppends)) &&
+            (start.pendingOutput === "text" || firstTracked) &&
             !end.pendingOutput &&
-            (!event.buffered || end.trackTextAppends || end.liveAppend) &&
             event.delta &&
             previous.delta
           ) {
             liveAppend ??= firstTracked
-              ? {
-                  first: start.first,
-                  buffered: previous.buffered,
-                  end: previous.delta.length,
-                  snapshotsSeen: start.snapshotsSeen,
-                }
+              ? textArrivals(start, previous.delta.length, previous.buffered)
               : undefined;
-            if (end.liveAppend) {
+            if (end.liveAppend || end.firstTextLength) {
               const additions: LiveAppend[] = [];
-              for (let part: LiveAppend | undefined = end.liveAppend; part; part = part.previous) {
+              const incoming =
+                end.liveAppend ?? textArrivals(end, event.delta.length, event.buffered);
+              for (let part: LiveAppend | undefined = incoming; part; part = part.previous) {
                 additions.push(part);
+              }
+              if (end.liveAppend && end.firstTextLength) {
+                additions.push({
+                  first: end.first,
+                  end: end.firstTextLength,
+                  buffered: event.buffered,
+                  snapshotsSeen: end.snapshotsSeen,
+                });
               }
               const prefix = previous.delta;
               for (const part of additions.toReversed()) {
@@ -519,6 +532,11 @@ export class AssistantMessageEventStream
           assistantEventTimes.set(combined, {
             first: start.first,
             last: end.last,
+            singleLiveTail:
+              !liveAppend &&
+              start.firstTextLength === undefined &&
+              end.firstTextLength === undefined &&
+              !event.buffered,
             firstTextLength:
               liveAppend && !start.liveAppend
                 ? firstTracked

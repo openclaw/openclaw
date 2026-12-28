@@ -151,6 +151,7 @@ function rewrittenPrefixLength(
   from: string | RegExp,
   to: string,
   context?: string,
+  sourceStart = 0,
 ) {
   const initial =
     typeof from === "string"
@@ -169,6 +170,11 @@ function rewrittenPrefixLength(
     }
     retained += start - cursor;
     const standalone = initial?.next();
+    if (start < sourceStart && end <= sourceStart) {
+      retained += replacementWidth(spans, spans, text, text.length, to).retained;
+      cursor = end;
+      continue;
+    }
     if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
       const { copied } = replacementWidth(spans, spans, text, text.length, to);
       return retained + Math.min(copied ?? 0, length - start);
@@ -218,6 +224,7 @@ export function applyPluginTextReplacements(
         from,
         to,
         queuedPrefix.standalone,
+        queuedPrefix.sourceStart,
       );
       if (queuedPrefix.sourceStart || queuedPrefix.pending) {
         const start = queuedPrefix.sourceStart ?? 0;
@@ -368,7 +375,13 @@ function transformAssistantEventText(
         prefix.liveRange,
         initial
           ? (sourceEnd, outputStart, sourceStart, standalone) => {
-              const proven: QueuedPrefix = { length: sourceEnd, sourceStart, standalone };
+              const proven: QueuedPrefix = {
+                length: sourceEnd,
+                sourceStart,
+                standalone:
+                  standalone ??
+                  (liveRange && sourceEnd < source.length ? source.slice(0, sourceEnd) : undefined),
+              };
               if (liveRange) {
                 applyPluginTextReplacements(
                   source,
@@ -396,7 +409,7 @@ function transformAssistantEventText(
                 rewritten.length,
                 liveRange ? proven.length : prefix.length,
               );
-              let end = 0;
+              let end = outputStart;
               while (end < limit && early.codePointAt(end) === rewritten.codePointAt(end)) {
                 const width = rewritten.codePointAt(end)! > 0xffff ? 2 : 1;
                 if (end + width > limit) {

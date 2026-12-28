@@ -2702,6 +2702,64 @@ it.each(
 
 it.each([
   {
+    name: "coalesced untracked before split",
+    leading: "ready",
+    draft: true,
+    releaseOnly: true,
+    inner: { from: "missing", to: "" },
+    outer: { from: "absent", to: "" },
+    expected: "ready<this>",
+    first: 20,
+  },
+  {
+    name: "buffered leading requeued",
+    leading: "ready",
+    buffered: true,
+    requeue: true,
+    releaseOnly: true,
+    inner: { from: "missing", to: "" },
+    outer: { from: "absent", to: "" },
+    expected: "readyok",
+    bound: 20,
+  },
+  {
+    name: "mismatched held prefix discarded",
+    inner: { from: /^<(?=this>!)/u, to: "X" },
+    outer: { from: /^[<X]/u, to: "" },
+    noMiddleChunk: true,
+    expected: "this>!",
+    first: 70,
+  },
+  {
+    name: "shared lookahead same wrapper",
+    inner: { from: /this>(?=!)/u, to: "Z>" },
+    second: { from: /^<(?=[A-Za-z]+>)/u, to: "X" },
+    outer: { from: "absent", to: "" },
+    noMiddleChunk: true,
+    expected: "XZ>!",
+    bound: 70,
+  },
+  {
+    name: "established bound requeued",
+    leading: "ready",
+    releaseOnly: true,
+    tail: true,
+    inner: { from: /^ready$/u, to: "" },
+    outer: { from: "absent", to: "" },
+    expected: "ready<this>!",
+    bound: 70,
+  },
+  {
+    name: "new bound requeued",
+    leading: "ready",
+    releaseOnly: true,
+    tail: true,
+    inner: { from: /^ready$/u, to: "" },
+    outer: { from: /^ready(?=<this>!)/u, to: "X" },
+    expected: "X<this>!",
+    bound: 90,
+  },
+  {
     name: "whole release",
     inner: { from: "<this>", to: "X" },
     outer: { from: "X", to: "" },
@@ -2853,6 +2911,10 @@ it.each([
     noMiddleChunk,
     leading,
     releaseOnly,
+    draft,
+    buffered,
+    second,
+    tail,
   }) => {
     const start = 1_800_000_000_000;
     const clock = vi.spyOn(Date, "now").mockReturnValue(start);
@@ -2873,7 +2935,10 @@ it.each([
         nextCallId: () => "projection",
       },
     )(model, { messages: [] });
-    const base = wrapStreamFnTextTransforms({ streamFn: () => source, output: [inner] });
+    const base = wrapStreamFnTextTransforms({
+      streamFn: () => source,
+      output: second ? [inner, second] : [inner],
+    });
     const wrapped = await (
       middle ? wrapStreamFnTextTransforms({ streamFn: base, output: [middle] }) : base
     )(model, { messages: [] });
@@ -2882,17 +2947,26 @@ it.each([
       clock.mockReturnValue(start + 10);
       queue.push(delta("DRAFT"), requeue === "plain" ? undefined : { trackTextAppends: true });
     }
+    if (draft) {
+      clock.mockReturnValue(start + 10);
+      source.push(delta("DRAFT"));
+    }
     if (leading) {
       clock.mockReturnValue(start + 20);
-      source.push(delta(leading));
+      source.push(buffered ? { ...delta(leading), buffered: true } : delta(leading));
     }
-    clock.mockReturnValue(start + 70);
-    const release = { ...delta("<this>"), buffered: true as const };
-    recordAssistantEventSnapshot(release, undefined, false, undefined, undefined, {
-      held: 1,
-      length: 6,
-    });
-    source.push(release);
+    if (buffered) {
+      clock.mockReturnValue(start + 30);
+      source.push(delta("ok"), { trackTextAppends: true });
+    } else {
+      clock.mockReturnValue(start + 70);
+      const release = { ...delta("<this>"), buffered: true as const };
+      recordAssistantEventSnapshot(release, undefined, false, undefined, undefined, {
+        held: 1,
+        length: 6,
+      });
+      source.push(release);
+    }
     if (!releaseOnly && !noMiddleChunk) {
       clock.mockReturnValue(start + 80);
       source.push(delta("ok"), { trackTextAppends: true });
@@ -2906,9 +2980,13 @@ it.each([
       throw new Error("missing transformed release");
     }
     queue.push(event.value);
+    if (tail) {
+      clock.mockReturnValue(start + 90);
+      queue.push(delta("!"), { trackTextAppends: true });
+    }
     clock.mockReturnValue(start + 100);
     const message = createAssistantOutput(model);
-    message.content = [{ type: "text", text: event.value.delta }];
+    message.content = [{ type: "text", text: event.value.delta + (tail ? "!" : "") }];
     finalizeTransportStream({ stream: queue, output: message, terminalAt: start + 100 });
     const received = [];
     for await (const value of stream) {
