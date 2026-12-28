@@ -787,7 +787,14 @@ class OpenShellSandboxBackendImpl {
         this.runWorkspaceOperation(() => bridge.statCopySource(params), params.signal),
       copySourceAdmission: {
         readPublishedDirectory: async ({ filePath, signal }) => {
-          const guest = createRemoteShellSandboxFsBridge({ sandbox, runtime: this.asHandle() });
+          if (!bridge.usesPublishedDirectory(filePath)) {
+            return undefined;
+          }
+          const guest = createRemoteShellSandboxFsBridge({
+            sandbox,
+            runtime: this.asHandle(),
+            mirrorListing: true,
+          });
           if (!guest.copySourceAdmission) {
             throw new Error("OpenShell guest directory admission is unavailable");
           }

@@ -2174,6 +2174,36 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
 });
 
+it("keeps direct skills tool mounts on the host through the production mirror wrapper", async () => {
+  const workspaceDir = await createWorkspace();
+  const agentWorkspaceDir = await createWorkspace("agent-direct");
+  await writeFiles(agentWorkspaceDir, { "skills/SKILL.md": "direct" });
+  const backend = await createBackend("agent:direct-tool-mount", workspaceDir, {
+    agentWorkspaceDir,
+    workspaceAccess: "rw",
+  });
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "mirror bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "admission");
+  const filePath = "/sandbox/skills";
+  const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+  const published = expectDefined(admission.readPublishedDirectory, "published listing");
+  await expect(published({ filePath })).resolves.toBeUndefined();
+  await expect(
+    admission.readDirectory({ filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths }),
+  ).resolves.toEqual([{ name: "SKILL.md", isDirectory: false, isFile: true }]);
+  expect(sdkMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+});
+
 it.runIf(process.platform === "linux")(
   "scopes invalid legacy guest names to their containing skills subtree using the real probe",
   async () => {
@@ -2189,6 +2219,18 @@ it.runIf(process.platform === "linux")(
         "invalid",
       );
     await addInvalid("other");
+    const invalid = (name: string) =>
+      Buffer.concat([Buffer.from(path.join(guest, "demo", name)), Buffer.from([0xff])]);
+    await fs.symlink("SKILL.md", invalid("link-"));
+    const stage = invalid("stage-");
+    await fs.mkdir(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner")]), {
+      recursive: true,
+    });
+    await fs.writeFile(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner/.git")]), "");
+    const locked = path.join(guest, "locked");
+    await fs.mkdir(locked);
+    await fs.mkdir(path.join(skillsWorkspaceDir, "locked"));
+    await fs.chmod(locked, 0);
     const scope = "agent:legacy-invalid-guest";
     const original = await createBackend(scope, workspaceDir, {
       skillsWorkspaceDir,
@@ -2241,6 +2283,10 @@ it.runIf(process.platform === "linux")(
     await expect(bridge.readFile(await authorize(root + "/demo/SKILL.md"))).resolves.toEqual(
       Buffer.from("published"),
     );
+    if (process.getuid?.() !== 0) {
+      await expect(authorize(root + "/locked")).rejects.toThrow("publication is incomplete");
+    }
+    await fs.chmod(locked, 0o700);
     await addInvalid("demo");
     await expect(admission.readDirectory(dir)).rejects.toThrow("changed after authorization");
     await expect(authorize(root + "/demo")).rejects.toThrow("publication is incomplete");

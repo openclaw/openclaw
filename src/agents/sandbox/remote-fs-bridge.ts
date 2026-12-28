@@ -80,8 +80,9 @@ export type RemoteShellSandboxHandle = {
 export function createRemoteShellSandboxFsBridge(params: {
   sandbox: SandboxFsBridgeContext;
   runtime: RemoteShellSandboxHandle;
+  mirrorListing?: boolean;
 }): SandboxFsBridge {
-  return new RemoteShellSandboxFsBridge(params.sandbox, params.runtime);
+  return new RemoteShellSandboxFsBridge(params.sandbox, params.runtime, params.mirrorListing);
 }
 
 class RemoteShellSandboxFsBridge implements SandboxFsBridge {
@@ -98,6 +99,7 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   constructor(
     private readonly sandbox: SandboxFsBridgeContext,
     private readonly runtime: RemoteShellSandboxHandle,
+    private readonly mirrorListing = false,
   ) {}
 
   resolvePath(params: { filePath: string; cwd?: string }): SandboxResolvedPath {
@@ -605,7 +607,12 @@ class RemoteShellSandboxFsBridge implements SandboxFsBridge {
   ): Promise<AdmittedDirectoryEntry[]> {
     const result = await this.runtime.runRemoteShellScript({
       script: buildAdmittedDirectoryShellScript(ADMITTED_DIRECTORY_PYTHON),
-      args: [mountRootPath, relativeParentPath, expectedPath],
+      args: [
+        mountRootPath,
+        relativeParentPath,
+        expectedPath,
+        ...(this.mirrorListing ? ["mirror"] : []),
+      ],
       signal,
       allowFailure: true,
     });

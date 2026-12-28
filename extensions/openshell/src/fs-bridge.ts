@@ -664,6 +664,14 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     return publishedRoot && !publishedRoot.hostBacked ? publishedRoot : undefined;
   }
 
+  usesPublishedDirectory(filePath: string): boolean {
+    const { containerPath } = this.resolveTarget({ filePath });
+    return Boolean(
+      this.mirrorPublishedRootFor(containerPath) ||
+      this.mirrorClearOnlyPublicationRootFor(containerPath),
+    );
+  }
+
   private mirrorPublishedRootFor(containerPath: string):
     | {
         remote: string;

@@ -549,6 +549,38 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "checks mirror entry eligibility before decoding pinned guest names",
+    async () => {
+      const fixture = await createFixture();
+      const dir = fixture.at("listing");
+      await fixture.put("listing/good.txt", "ok");
+      const invalid = (name: string) =>
+        Buffer.concat([Buffer.from(path.join(dir, name)), Buffer.from([0xff])]);
+      await fs.symlink("good.txt", invalid("link-"));
+      const stage = invalid("stage-");
+      await fs.mkdir(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner")]), {
+        recursive: true,
+      });
+      await fs.writeFile(Buffer.concat([stage, Buffer.from("/.openclaw-mirror-owner/.git")]), "");
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: true,
+      });
+      const list = () =>
+        bridge.copySourceAdmission!.readDirectory({ filePath: "listing", expectedPolicyPath: dir });
+      await expect(list()).resolves.toEqual([
+        { name: "good.txt", isFile: true, isDirectory: false },
+      ]);
+      await fs.writeFile(invalid("regular-"), "x");
+      await expect(list()).rejects.toThrow("cannot be represented losslessly as UTF-8");
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "rejects admitted listings that contain names not round-trippable as UTF-8",
     async () => {
       const fixture = await createFixture();

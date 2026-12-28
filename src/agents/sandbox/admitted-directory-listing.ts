@@ -18,10 +18,34 @@ dir_flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLO
 path_flags = (o_path if o_path is not None else os.O_RDONLY) | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
 segments = [segment for segment in relative.split("/") if segment and segment != "."]
 
+def owned_stage(fd, name):
+    child = os.open(name, path_flags, dir_fd=fd)
+    try:
+        try:
+            owner_stat = os.stat(".openclaw-mirror-owner", dir_fd=child, follow_symlinks=False)
+            if not stat.S_ISDIR(owner_stat.st_mode):
+                return False
+            owner = os.open(".openclaw-mirror-owner", path_flags, dir_fd=child)
+            try:
+                marker = os.stat(".git", dir_fd=owner, follow_symlinks=False)
+                return stat.S_ISREG(marker.st_mode) and marker.st_size == 0
+            finally:
+                os.close(owner)
+        except FileNotFoundError:
+            return False
+    finally:
+        os.close(child)
+
 def list_fd(fd):
     entries = []
     for name in os.listdir(fd):
         entry_stat = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if sys.argv[4:] == ["mirror"]:
+            if stat.S_ISDIR(entry_stat.st_mode):
+                if owned_stage(fd, name):
+                    continue
+            elif not stat.S_ISREG(entry_stat.st_mode):
+                continue
         entries.append({
             "name": name,
             "isDirectory": stat.S_ISDIR(entry_stat.st_mode),
@@ -121,6 +145,6 @@ export function buildAdmittedDirectoryShellScript(script: string): string {
     ),
     'if [ -z "$python_cmd" ]; then python_cmd=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true); fi',
     "if [ -z \"$python_cmd\" ]; then echo >&2 'sandbox directory listing requires python3 or python'; exit 127; fi",
-    `exec "$python_cmd" -c '${escapedPython}' "$1" "$2" "$3"`,
+    `exec "$python_cmd" -c '${escapedPython}' "$@"`,
   ].join("\n");
 }
