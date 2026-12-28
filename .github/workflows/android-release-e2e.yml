@@ -54,14 +54,11 @@ jobs:
           export PROOF_PATH="$RUNNER_TEMP/android-release-e2e-proof.json"
           echo "PROOF_PATH=$PROOF_PATH" >> "$GITHUB_ENV"
           echo "GATEWAY_SELECTION_DIR=$RUNNER_TEMP/android-release-gateway-selection" >> "$GITHUB_ENV"
-          python3 - <<'PY'
-          import json, os, re
-          sha = os.environ["TARGET_SHA"]
-          with open(os.environ["PROOF_PATH"], "w") as out:
-              json.dump({"schema": 1, "status": "failed",
-                         "targetSha": sha if re.fullmatch(r"[a-f0-9]{40}", sha) else None,
-                         "errors": ["workflow-setup-incomplete"]}, out)
-          PY
+          jq -nc '{
+            schema: 1, status: "failed",
+            targetSha: ($ENV.TARGET_SHA | select(test("\\A[a-f0-9]{40}\\z")) // null),
+            errors: ["workflow-setup-incomplete"]
+          }' > "$PROOF_PATH"
           [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]
           if [[ -n "$CLIENT_SHA" || -n "$CLIENT_RELEASE_TAG" ]]; then
             [[ -n "$CLIENT_SHA" && -n "$CLIENT_RELEASE_TAG" ]] || exit 1

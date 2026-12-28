@@ -77,20 +77,16 @@ jobs:
           start_epoch="$(date +%s)"
           echo "epoch=$start_epoch" >> "$GITHUB_OUTPUT"
           echo "capability-deadline-ms=$(( (start_epoch + 75 * 60) * 1000 ))" >> "$GITHUB_OUTPUT"
-          python3 - <<'PY'
-          import json, os, re
-          sha = os.environ["TARGET_SHA"]
-          mode = os.environ["E2E_MODE"]
-          capabilities = os.environ["CAPABILITY_FIDELITY"] == "1"
-          with open(os.environ["PROOF_PATH"], "w") as out:
-              json.dump({"schema": 1 if capabilities else 2,
-                         "kind": "simulator-capabilities" if capabilities else "qualification",
-                         "status": "failed", "trials": [],
-                         "targetSha": sha if re.fullmatch(r"[a-f0-9]{40}", sha) else None,
-                         "harnessSha": None,
-                         "mode": mode if mode in ("stock", "compare") else None,
-                         "errors": ["workflow-setup-incomplete"]}, out)
-          PY
+          jq -nc '
+            (if $ENV.CAPABILITY_FIDELITY == "1" then {schema: 1, kind: "simulator-capabilities"}
+             else {schema: 2, kind: "qualification"} end) + {
+              status: "failed", trials: [],
+              targetSha: ($ENV.TARGET_SHA | select(test("\\A[a-f0-9]{40}\\z")) // null),
+              harnessSha: null,
+              mode: ($ENV.E2E_MODE | select(. == "stock" or . == "compare") // null),
+              errors: ["workflow-setup-incomplete"]
+            }
+          ' > "$PROOF_PATH"
           [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]] || exit 1
           [[ "$E2E_MODE" == stock || "$E2E_MODE" == compare ]] || exit 1
           [[ "$CAPABILITY_FIDELITY" != 1 || ( "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$CLIENT_SHA" && -z "$CLIENT_RELEASE_TAG" ) ]] || exit 1
@@ -286,18 +282,18 @@ jobs:
           INSTALL_END: ${{ steps.install-end.outputs.epoch }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          python3 - <<'PY'
-          import json, os, time
-          path = os.environ["PROOF_PATH"]
-          with open(path) as source:
-              proof = json.load(source)
-          proof["workflowSha"] = os.environ["WORKFLOW_SHA"]
-          proof["overallMs"] = round((time.time() - int(os.environ["START_EPOCH"])) * 1000)
-          start, end = os.environ["INSTALL_START"], os.environ["INSTALL_END"]
-          proof["sharedInstallerMs"] = (int(end) - int(start)) * 1000 if start and end else None
-          with open(path, "w") as out:
-              json.dump(proof, out, indent=2)
-          PY
+          # Read and update the complete proof before opening its path for writing.
+          timed_proof="$(jq -Rse '
+            fromjson | objects
+            | .workflowSha = $ENV.WORKFLOW_SHA
+            | .overallMs = (((now - ($ENV.START_EPOCH | tonumber)) * 1000) | round)
+            | .sharedInstallerMs = (
+                if $ENV.INSTALL_START != "" and $ENV.INSTALL_END != "" then
+                  (($ENV.INSTALL_END | tonumber) - ($ENV.INSTALL_START | tonumber)) * 1000
+                else null end
+              )
+          ' "$PROOF_PATH")"
+          printf '%s\n' "$timed_proof" > "$PROOF_PATH"
 
       - name: Upload sanitized proof only
         timeout-minutes: ${{ inputs.capability_fidelity && 5 || 240 }}

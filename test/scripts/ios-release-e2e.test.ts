@@ -1,4 +1,4 @@
-import { spawnSync, type ChildProcess } from "node:child_process";
+import { execFileSync, spawnSync, type ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
 import {
   chmodSync,
@@ -6,6 +6,7 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
@@ -31,7 +32,11 @@ import { createNativeDependencies } from "../../scripts/lib/ios-release-e2e-nati
 import { ensureGatewaySupportsRequiredFeatures } from "../../src/gateway/call-required-features.js";
 import { GatewayTransportError } from "../../src/gateway/transport-error.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
-import { evaluateWorkflow, requiredWorkflowStep } from "./ci-workflow.test-support.js";
+import {
+  evaluateWorkflow,
+  readWorkflowOutputs,
+  requiredWorkflowStep,
+} from "./ci-workflow.test-support.js";
 
 const nativeMocks = vi.hoisted(() => ({
   command: vi.fn(),
@@ -774,6 +779,7 @@ describe("release qualification workflow authority", () => {
     const output = path.join(root, "outputs");
     const sha = "a".repeat(40);
     const target = "target" in options ? options.target : sha;
+    const mode = "mode" in options ? options.mode : "stock";
     const repository = "openclaw/openclaw";
     const ref = "refs/heads/main";
     const first = qualificationSteps[0];
@@ -793,17 +799,12 @@ describe("release qualification workflow authority", () => {
         TARGET_SHA: target,
         CLIENT_SHA: "client" in options ? options.client : "",
         CLIENT_RELEASE_TAG: "client" in options ? "v2026.12.1" : "",
-        E2E_MODE: "mode" in options ? options.mode : "stock",
+        E2E_MODE: mode,
         CAPABILITY_FIDELITY: "capabilities" in options && options.capabilities ? "1" : "0",
       },
     });
     expect(execution.status === 0).toBe(admitted);
-    const clocks = Object.fromEntries(
-      readFileSync(output, "utf8")
-        .trim()
-        .split("\n")
-        .map((line) => line.split("=")),
-    );
+    const clocks = readWorkflowOutputs(output);
     expect(Number(clocks["capability-deadline-ms"]) - Number(clocks.epoch) * 1000).toBe(
       75 * 60_000,
     );
@@ -812,7 +813,79 @@ describe("release qualification workflow authority", () => {
       `GATEWAY_SELECTION_DIR=${root}/ios-release-gateway-selection\n`,
     );
     const proof = JSON.parse(readFileSync(path.join(root, "ios-release-e2e-proof.json"), "utf8"));
-    expect(proof).toMatchObject({ status: "failed", trials: [] });
+    const capabilities = "capabilities" in options && options.capabilities;
+    expect(proof).toEqual({
+      schema: capabilities ? 1 : 2,
+      kind: capabilities ? "simulator-capabilities" : "qualification",
+      status: "failed",
+      trials: [],
+      targetSha: target === "main" ? null : target,
+      harnessSha: null,
+      mode: mode === "unknown" ? null : mode,
+      errors: ["workflow-setup-incomplete"],
+    });
+  });
+  it("writes both pre-checkout failures and completes iOS timing without a toolchain", () => {
+    const root = tempDirs.make("mobile-proof-");
+    const bin = path.join(root, "bin");
+    mkdirSync(bin);
+    for (const tool of ["date", "jq"]) {
+      const executable = execFileSync("/bin/sh", ["-c", 'command -v "$1"', "sh", tool], {
+        encoding: "utf8",
+      }).trim();
+      symlinkSync(executable, path.join(bin, tool));
+    }
+    const env = {
+      PATH: bin,
+      GITHUB_ENV: path.join(root, "env"),
+      GITHUB_OUTPUT: path.join(root, "outputs"),
+      RUNNER_TEMP: root,
+      TARGET_SHA: "a".repeat(40) + "\n",
+      E2E_MODE: "unknown",
+      CAPABILITY_FIDELITY: "0",
+    };
+    for (const platform of ["android", "ios"]) {
+      const { jobs } = parse(readFileSync(`.github/workflows/${platform}-release-e2e.yml`, "utf8"));
+      const result = spawnSync("/bin/bash", ["-e", "-c", jobs.qualify.steps[0].run], {
+        cwd: root,
+        env,
+      });
+      expect(result.status).toBe(1);
+      const proofPath = path.join(root, `${platform}-release-e2e-proof.json`);
+      const initial = JSON.parse(readFileSync(proofPath, "utf8"));
+      expect(initial).toMatchObject({
+        targetSha: null,
+        status: "failed",
+        errors: ["workflow-setup-incomplete"],
+      });
+      if (platform === "ios") {
+        const finish = requiredWorkflowStep(qualificationSteps, "Complete sanitized timing proof");
+        expect(finish.if).toBe("always()");
+        const start = Number(readWorkflowOutputs(env.GITHUB_OUTPUT).epoch);
+        const workflowSha = "b".repeat(40);
+        const before = Date.now();
+        execFileSync("/bin/bash", ["-e", "-c", finish.run], {
+          cwd: root,
+          env: {
+            ...env,
+            PROOF_PATH: proofPath,
+            START_EPOCH: String(start),
+            INSTALL_START: "",
+            INSTALL_END: "",
+            WORKFLOW_SHA: workflowSha,
+          },
+        });
+        const finished = JSON.parse(readFileSync(proofPath, "utf8"));
+        expect(finished).toEqual({
+          ...initial,
+          workflowSha,
+          overallMs: expect.any(Number),
+          sharedInstallerMs: null,
+        });
+        expect(finished.overallMs).toBeGreaterThanOrEqual(before - start * 1000 - 1);
+        expect(finished.overallMs).toBeLessThanOrEqual(Date.now() - start * 1000 + 1);
+      }
+    }
   });
   it("bounds capability setup and finalization within the workflow deadline", () => {
     const context = { inputs: { capability_fidelity: true, client_sha: "", mode: "compare" } };
