@@ -79,6 +79,7 @@ export type PreparedSessionSourceAuthority = {
   hasOpaqueCheck?: boolean;
   assertCurrent: () => void;
   assertPreparedCurrent?: () => void;
+  renewable?: false;
   checks: {
     predicate: SessionSourcePredicate;
     refuse: (facts: SessionSourcePredicateFacts) => never;
@@ -286,21 +287,25 @@ export async function prepareSessionSourceScope(
   return assertion?.prepareSessionSourceScope?.();
 }
 
-const renewedSourceScopes = new WeakMap<object, PreparedSessionSourceAuthority[]>();
+const heldSourceScopes = new WeakMap<object, PreparedSessionSourceAuthority[]>();
 
 export async function renewSessionSourceScope(
   assertion: SessionSourceAssertion | undefined,
 ): Promise<void> {
   const scopes = sessionSourceScopes.getStore();
-  const renewed = scopes && renewedSourceScopes.get(scopes);
-  if (!assertion || !renewed || !scopes.has(assertion)) {
+  const held = scopes && heldSourceScopes.get(scopes);
+  if (!assertion || !held || !scopes.has(assertion)) {
+    return;
+  }
+  const sources = held.flatMap((source) => [source, ...(source.scopedSources?.values() ?? [])]);
+  if (sources.some((source) => source.renewable === false)) {
     return;
   }
   const prepared = await prepareSessionSourceScope(assertion);
   if (!prepared) {
     return;
   }
-  renewed.push(prepared);
+  held.push(prepared);
   for (const [source, authority] of prepared.scopedSources ?? []) {
     scopes.set(source, authority);
   }
@@ -329,8 +334,8 @@ export async function runWithSessionSourceScope<T>(
     ...(prepared.scopedSources ?? []),
   ]);
   scopes.set(assertion, prepared);
-  const renewed: PreparedSessionSourceAuthority[] = [];
-  renewedSourceScopes.set(scopes, renewed);
+  const held = [prepared];
+  heldSourceScopes.set(scopes, held);
   const errors: unknown[] = [];
   try {
     return await runWithAsyncStore(sessionSourceScopes, scopes, async () => {
@@ -345,7 +350,7 @@ export async function runWithSessionSourceScope<T>(
     errors.push(error);
     throw error;
   } finally {
-    await releaseSessionSourceAuthorities([prepared, ...renewed], errors);
+    await releaseSessionSourceAuthorities(held, errors);
   }
 }
 
