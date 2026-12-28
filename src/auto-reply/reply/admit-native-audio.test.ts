@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { admitNativeAudio } from "./admit-native-audio.js";
+import { ORIGINAL_AUDIO_FACT } from "../../media/media-facts.js";
+import { admitNativeAudio, admitQueuedAudio } from "./admit-native-audio.js";
 
 const clip = {
   nativeAudio: true,
@@ -23,4 +24,37 @@ it("honors a switch to direct replies at admission", () => {
     undefined,
     true,
   ]);
+});
+
+it("restores the original file rather than the temporary conversion on denial", () => {
+  const original = { path: "/tmp/voice.ogg", contentType: "audio/ogg" };
+  const converted = { ...clip, [ORIGINAL_AUDIO_FACT]: original };
+  expect(
+    admitNativeAudio([converted], { tools: { media: { audio: { native: "off" } } } }, {}),
+  ).toEqual([original]);
+});
+
+it("projects only newly downgraded untranscribed files, once, after a queue edit", () => {
+  const original = { path: "/tmp/voice.ogg", contentType: "audio/ogg" };
+  const queued = {
+    prompt: "edited",
+    transcriptPrompt: "edited transcript",
+    media: [
+      { ...clip, [ORIGINAL_AUDIO_FACT]: original },
+      {
+        ...clip,
+        [ORIGINAL_AUDIO_FACT]: { ...original, path: "/tmp/spoken.ogg", transcribed: true },
+      },
+      direct,
+      { path: "/tmp/already-shown.png" },
+    ],
+  };
+  const cfg = { tools: { media: { audio: { native: "quoted" as const } } } };
+  admitQueuedAudio(queued, cfg, {});
+  admitQueuedAudio(queued, cfg, {});
+  expect(queued.prompt).toBe("[media attached: /tmp/voice.ogg (audio/ogg)]\nedited");
+  expect(queued.transcriptPrompt).toBe(
+    "[media attached: /tmp/voice.ogg (audio/ogg)]\nedited transcript",
+  );
+  expect(queued.media[2]).toBe(direct);
 });

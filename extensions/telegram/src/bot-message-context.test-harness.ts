@@ -29,6 +29,7 @@ type TelegramTestSessionRuntime = NonNullable<BuildTelegramMessageContextParams[
 type BuildTelegramMessageContextForTestParams = {
   message: Record<string, unknown>;
   allMedia?: TelegramMediaRef[];
+  replyMedia?: TelegramMediaRef[];
   resolveBufferedReplyMedia?: BuildTelegramMessageContextParams["resolveBufferedReplyMedia"];
   replyChain?: BuildTelegramMessageContextParams["replyChain"];
   promptContext?: BuildTelegramMessageContextParams["promptContext"];
@@ -111,6 +112,7 @@ export async function buildTelegramMessageContextForTest(
       me: { id: 7, username: "bot" },
     } as never,
     allMedia: params.allMedia ?? [],
+    replyMedia: params.replyMedia ?? [],
     resolveBufferedReplyMedia: params.resolveBufferedReplyMedia,
     replyChain: params.replyChain ?? [],
     promptContext: params.promptContext ?? [],

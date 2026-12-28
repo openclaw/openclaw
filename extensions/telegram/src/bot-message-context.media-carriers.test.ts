@@ -270,3 +270,26 @@ it("keeps a buffered member's direct voice reply distinct from older chain audio
     ["/tmp/older.ogg", false],
   ]);
 });
+
+it("keeps a visible external voice reply without an ID distinct from unattributed history", async () => {
+  const voice = { kind: "audio" as const, path: "/tmp/direct.ogg", contentType: "audio/ogg" };
+  const ctx = await build({
+    message: {
+      chat: directChat,
+      text: "listen",
+      external_reply: {
+        origin: { type: "user", sender_user: sender, date: 1700000000 },
+        voice: { ...file, duration: 2 },
+      },
+    },
+    replyMedia: [voice],
+  });
+  expect(ctx?.media).toMatchObject([{ path: "/tmp/direct.ogg", replyTarget: true }]);
+  const history = await build({
+    message: { chat: directChat, text: "listen" },
+    replyChain: [
+      { sender: "Pat", mediaKind: "audio", mediaType: "audio/ogg", mediaPath: "/tmp/older.ogg" },
+    ],
+  });
+  expect(history?.media).toMatchObject([{ path: "/tmp/older.ogg", replyTarget: false }]);
+});

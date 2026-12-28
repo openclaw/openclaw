@@ -248,6 +248,7 @@ export async function buildTelegramInboundContextPayload(
   const inheritedReplyChain =
     replyChain.length > 0 ? replyChain : visibleReplyTargetEntry ? [visibleReplyTargetEntry] : [];
   const directReplyIds = new Set<string>();
+  const directEntries = new Set<TelegramReplyChainEntry>();
   if (visibleReplyTarget?.id) {
     directReplyIds.add(visibleReplyTarget.id);
   }
@@ -280,6 +281,9 @@ export async function buildTelegramInboundContextPayload(
       directReplyIds.add(visible.id);
     }
     const entry = appendReplyChainEntry(visible ? replyTargetToChainEntry(visible) : undefined);
+    if (entry) {
+      directEntries.add(entry);
+    }
     if (entry && visible && resolveBufferedReplyMedia) {
       const media = await resolveBufferedReplyMedia(bufferedMessage);
       Object.assign(entry, replyTargetToChainEntry(visible, media));
@@ -315,6 +319,13 @@ export async function buildTelegramInboundContextPayload(
       delete visibleEntry.forwardedFromId;
       delete visibleEntry.forwardedFromUsername;
       delete visibleEntry.forwardedDate;
+    }
+    if (
+      entry === visibleReplyTargetEntry ||
+      directEntries.has(entry) ||
+      (entry.messageId !== undefined && directReplyIds.has(entry.messageId))
+    ) {
+      directEntries.add(visibleEntry);
     }
     return [visibleEntry];
   });
@@ -462,7 +473,7 @@ export async function buildTelegramInboundContextPayload(
       ? {
           ...(entry.mediaPath ? { path: entry.mediaPath, url: entry.mediaPath } : {}),
           ...resolveReplyChainMediaType(entry),
-          replyTarget: entry.messageId !== undefined && directReplyIds.has(entry.messageId),
+          replyTarget: directEntries.has(entry),
         }
       : undefined;
   const seenReplyMediaPaths = new Set<string>();
