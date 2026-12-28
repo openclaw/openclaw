@@ -92,8 +92,9 @@ another disk. If `agent/` or `sessions/` is itself a mount point, Doctor leaves
 the folder in place before moving anything.
 
 The originals that the import keeps stay in `session-sqlite-import-archive/` in
-the same folder, at the paths the import recorded. Restoring the chats of an
-archived folder is not supported.
+the same folder, at the paths the import recorded. `doctor --session-sqlite restore`
+does not bring these chats back; see
+[Use an archived database again](#use-an-archived-database-again).
 
 Let Doctor archive the folder instead of deleting it yourself: deleting the old
 database removes its chat history for good. To keep your own copy, stop the
@@ -127,6 +128,31 @@ current schema, under the owner the database records. It works on a copy, checks
 its integrity, and replaces the archived file only on success. The database is
 not registered, so its chats stay hidden. Updates skip this step. Schemas older
 than 17 also need a media migration and are left as they are.
+
+### Use an archived database again
+
+OpenClaw does not merge two agent databases and has no command for it. An agent
+uses one database, so you can show either the current chats or the archived ones.
+If you need both histories together, you have to combine them yourself, on copies,
+at your own risk.
+
+To use the archived database in place of the current one, with the default SQLite
+engine:
+
+1. Stop the Gateway: `openclaw gateway stop`.
+2. Move `openclaw-agent.sqlite` of the current agent, together with any
+   `openclaw-agent.sqlite-wal` and `openclaw-agent.sqlite-shm` beside it, to a
+   backup folder. By default they are in
+   `<state directory>/agents/<agent>/agent/`. Keep this backup: the replacement
+   removes everything this database holds from the app, including its chats and
+   sign-in data.
+3. Copy `database-archive/<number>/agent/openclaw-agent.sqlite` from the former
+   agent folder to where the current database was. Copy it; do not move it, so
+   the archive stays complete.
+4. Run `openclaw doctor --fix`, then start the Gateway: `openclaw gateway start`.
+
+To go back, stop the Gateway, move the database you copied away, and return the
+files from your backup.
 
 ## Session SQLite migration
 
