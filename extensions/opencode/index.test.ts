@@ -343,6 +343,8 @@ describe("opencode provider plugin", () => {
       id: modelId,
       api: "anthropic-messages",
       baseUrl: "https://opencode.ai/zen",
+      maxTokens: 131072,
+      maxTokensSource: "discovered",
     });
     expect(fetchMock).toHaveBeenCalledOnce();
     const request = fetchMock.mock.calls[0];

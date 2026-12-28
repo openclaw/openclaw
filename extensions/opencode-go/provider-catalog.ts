@@ -109,10 +109,9 @@ export function listOpencodeGoModelCatalogEntries(): ModelCatalogEntry[] {
 }
 
 export function resolveOpencodeGoModel(modelId: string): ProviderRuntimeModel | undefined {
-  const model = toProjectedCatalogRuntimeModel(
+  return toProjectedCatalogRuntimeModel(
     OPENCODE_GO_SEED_CATALOG.get(modelId.trim().toLowerCase())?.model,
   );
-  return model ? { ...model, maxTokensSource: "discovered" } : undefined;
 }
 
 export function normalizeOpencodeGoResolvedModel(

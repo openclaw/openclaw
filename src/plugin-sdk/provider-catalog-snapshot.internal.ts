@@ -1,4 +1,5 @@
 import type { ModelCatalogEntry } from "../agents/model-catalog.types.js";
+import { copyModelOutputLimit, modelOutputLimitSource } from "../config/model-provider-rows.js";
 import { normalizeModelCompat } from "../plugins/provider-model-compat.js";
 import type { ProviderRuntimeModel } from "../plugins/provider-runtime-model.types.js";
 import {
@@ -19,11 +20,13 @@ export function normalizeProjectedCatalogModelCompat(
       (kind): kind is "text" | "image" => kind === "text" || kind === "image",
     ),
   });
-  return {
+  const projected = {
     ...model,
     baseUrl: normalized.baseUrl,
     ...(normalized.compat !== undefined ? { compat: normalized.compat } : {}),
   };
+  copyModelOutputLimit(model, projected);
+  return projected;
 }
 
 export function toProjectedCatalogRuntimeModel(
@@ -32,6 +35,7 @@ export function toProjectedCatalogRuntimeModel(
   if (!model) {
     return undefined;
   }
+  const outputLimit = modelOutputLimitSource(model, model);
   const { inference: existingInference, ...base } = model;
   let inference = existingInference;
   if (existingInference?.audioInput !== undefined) {
@@ -40,6 +44,8 @@ export function toProjectedCatalogRuntimeModel(
   }
   return {
     ...base,
+    maxTokensSource:
+      outputLimit.maxTokens === undefined ? undefined : (outputLimit.source ?? "discovered"),
     ...(inference ? { inference } : {}),
     input: model.input.filter(
       (entry): entry is "text" | "image" => entry === "text" || entry === "image",
@@ -155,11 +161,13 @@ export function projectProviderCatalogSnapshotRows(
         models.push(entry.model);
       } else {
         const { inference: _existingInference, ...modelWithoutInference } = entry.model;
-        models.push({
+        const projected = {
           ...modelWithoutInference,
           ...(nextInput !== entry.model.input ? { input: nextInput } : {}),
           ...(nextInference ? { inference: nextInference } : {}),
-        });
+        };
+        copyModelOutputLimit(entry.model, projected);
+        models.push(projected);
       }
     }
   }
