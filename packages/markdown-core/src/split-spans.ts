@@ -1,6 +1,6 @@
 import { fromMarkdown, type CompileContext, type Token } from "mdast-util-from-markdown";
 import { findFenceSpanAt, scanFenceSpans, type FenceScanState, type FenceSpan } from "./fences.js";
-import { findMarkdownLinkSourceSpans } from "./link-spans.js";
+import { isMarkdownLinkNode } from "./link-spans.js";
 
 type MarkdownRoot = ReturnType<typeof fromMarkdown>;
 type MarkdownNode = MarkdownRoot | MarkdownRoot["children"][number];
@@ -54,10 +54,15 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
       },
     ],
   });
+  const links: Array<[number, number]> = [];
   const listItems: SourceSpan[] = [];
   const nestedFences: MarkdownSplitFence[] = [];
   const pending: MarkdownNode[] = [tree];
   for (let node = pending.pop(); node; node = pending.pop()) {
+    if (isMarkdownLinkNode(node)) {
+      links.push([node.position?.start.offset ?? 0, node.position?.end.offset ?? 0]);
+      continue;
+    }
     if (node.type === "listItem") {
       const start = node.position?.start.offset ?? 0;
       listItems.push({ start, end: findContentEnd(markdown, node, fencedCode) });
@@ -75,7 +80,7 @@ export function findMarkdownSplitSpans(markdown: string): MarkdownSplitSpans {
 
   const containerLines = [...lines.values()].filter((line) => line.containers.length > 0);
   return {
-    links: findMarkdownLinkSourceSpans(markdown, tree),
+    links: links.toSorted((left, right) => left[0] - right[0]),
     fences: scanFencesAround(
       markdown,
       nestedFences.toSorted((left, right) => left.start - right.start),

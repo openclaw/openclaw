@@ -1,6 +1,4 @@
 import { describe, expect, it } from "vitest";
-import { scanFenceSpans } from "../../packages/markdown-core/src/fences.js";
-import { findMarkdownSplitSpans } from "../../packages/markdown-core/src/split-spans.js";
 import { hasBalancedFences } from "../test-utils/chunk-test-helpers.js";
 import {
   chunkByNewline,
@@ -364,14 +362,11 @@ describe("chunkMarkdownText", () => {
 
   it("treats backticks followed by a nonbreaking space as code inside a list fence", () => {
     const text = `10. Run:\n    \`\`\`sh\n    ${"x".repeat(4_100)}\n    \`\`\`\u00a0\n11. Done`;
-    const chunks = chunkMarkdownText(text, 4_000);
 
-    expect(findMarkdownSplitSpans(text).fences[0]?.endsWithContainer).toBe(true);
-    expect(chunks.at(-1)).toContain("\n```\u00a0\n```\n11. Done");
-    for (const chunk of chunks) {
-      expect(scanFenceSpans(chunk).state.open).toBeUndefined();
-      expect(chunk.length).toBeLessThanOrEqual(4_000);
-    }
+    expect(chunkMarkdownText(text, 4_000)).toEqual([
+      `10. Run:\n    \`\`\`sh\n    ${"x".repeat(3_969)}\n    \`\`\``,
+      `\`\`\`sh\n${"x".repeat(131)}\n\`\`\`\u00a0\n\`\`\`\n11. Done`,
+    ]);
   });
 
   runChunkCases(chunkMarkdownText, [
