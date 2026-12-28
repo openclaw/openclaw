@@ -27,7 +27,10 @@ export type OpenShellMirrorBackend = {
    * and path is relative to the materialized skills workspace root.
    */
   skillsWorkspacePublicationAvailableEntries?: () => ReadonlySet<string> | undefined;
-  resolveLegacySkillsWorkspacePublication?: (signal?: AbortSignal) => Promise<void>;
+  resolveLegacySkillsWorkspacePublication?: (
+    signal?: AbortSignal,
+    allowTransient?: boolean,
+  ) => Promise<void>;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

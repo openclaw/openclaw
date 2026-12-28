@@ -102,8 +102,16 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     OpenShellSkillsWorkspacePublication | undefined
   >();
 
+  private readonly recursiveInventories = new WeakMap<readonly string[], ReadonlySet<string>>();
   readonly copySourceAdmission: CopySourceAdmissionContract = {
-    resolvePolicyPaths: (params) => this.resolveCopySourcePolicyPaths(params),
+    resolvePolicyPaths: async (params) => {
+      const paths = await this.resolveCopySourcePolicyPaths(params);
+      const inventory = this.mirrorSkillsWorkspaceAvailableEntries();
+      if (params.recursive && inventory?.has("d:")) {
+        this.recursiveInventories.set(paths, inventory);
+      }
+      return paths;
+    },
     readDirectory: (params) => this.readAdmittedDirectory(params),
   };
 
@@ -241,13 +249,33 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   ): Promise<[string, ...string[]]> {
     const rawTarget = this.resolveTarget(params);
     if (this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)) {
-      await this.backend.resolveLegacySkillsWorkspacePublication?.(params.signal);
+      await this.backend.resolveLegacySkillsWorkspacePublication?.(
+        params.signal,
+        params.expectedPolicyPath === undefined || params.expectedPolicyPaths !== undefined,
+      );
     }
     const target = this.resolveCopySourceTarget(params);
     const publicationState = this.mirrorSkillsPublicationAffectsPath(rawTarget.containerPath)
       ? this.mirrorSkillsWorkspacePublicationState()
       : undefined;
-    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
+    const admittedInventory =
+      params.expectedPolicyPaths && this.recursiveInventories.get(params.expectedPolicyPaths);
+    if (admittedInventory) {
+      const current = this.mirrorSkillsWorkspaceAvailableEntries();
+      if (
+        !current ||
+        current.size !== admittedInventory.size ||
+        (current !== admittedInventory && [...current].some((key) => !admittedInventory.has(key)))
+      ) {
+        throw new Error(`Sandbox copy source changed after authorization: ${target.containerPath}`);
+      }
+    }
+    if (
+      this.mirrorSkillsPublicationIncompleteFor(
+        target.containerPath,
+        params.recursive || Boolean(admittedInventory),
+      )
+    ) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
     if (this.mirrorSkillsPublicationAffectsPath(target.containerPath)) {
@@ -512,7 +540,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     );
   }
 
-  private mirrorSkillsPublicationIncompleteFor(containerPath: string): boolean {
+  private mirrorSkillsPublicationIncompleteFor(containerPath: string, recursive = false): boolean {
     if (this.sandbox.workspaceAccess !== "rw" || !this.sandbox.skillsWorkspaceDir) {
       return false;
     }
@@ -528,7 +556,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       return true;
     }
     const relative = path.posix.relative(skillsRemote, containerPath);
-    // A partial inventory proves individual files, never a complete directory.
+    if (recursive && availableEntries.has("d:") && availableEntries.has(`d:${relative}`)) {
+      return false;
+    }
     return !availableEntries.has(`f:${relative}`);
   }
 
@@ -733,7 +763,9 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     if (!policyPaths.includes(expectedPolicyPath)) {
       throw new Error(`Sandbox directory changed after authorization: ${target.containerPath}`);
     }
-    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath)) {
+    const inventory =
+      params.expectedPolicyPaths && this.recursiveInventories.get(params.expectedPolicyPaths);
+    if (this.mirrorSkillsPublicationIncompleteFor(target.containerPath, Boolean(inventory))) {
       throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
     }
     const clearOnlyRoot = this.mirrorClearOnlyPublicationRootFor(target.containerPath);
@@ -793,7 +825,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
           `Sandbox copy listing failed (file not found): cannot list ${target.containerPath}. Select a readable source or ask the operator to check mirror directory permissions.`,
         );
       }
-      return await listMirrorAdmittedDirectory({
+      const entries = await listMirrorAdmittedDirectory({
         hostRoot: listingHostRoot,
         relativeDir: rootDirectory ? "" : relativeDir,
         rootDirectory,
@@ -806,6 +838,31 @@ export class OpenShellFsBridge implements SandboxFsBridge {
         hostDirectoryMissing: !hostDirectoryVisible,
         applyPublicationExclusions,
       });
+      const skillsRoot = this.mirrorMaterializedSkillsRemotePath();
+      if (!inventory || !isOpenShellRemotePathInside(skillsRoot, target.containerPath)) {
+        return entries;
+      }
+      const relative = path.posix.relative(skillsRoot, target.containerPath);
+      const prefix = relative ? relative + "/" : "";
+      const visible = entries.filter((entry) => {
+        const kind = entry.isDirectory ? "d" : entry.isFile ? "f" : undefined;
+        return kind && inventory.has(`${kind}:${prefix}${entry.name}`);
+      });
+      let expected = 0;
+      for (const key of inventory) {
+        const name = key.slice(2);
+        if (
+          name.startsWith(prefix) &&
+          name.length > prefix.length &&
+          !name.includes("/", prefix.length)
+        ) {
+          expected++;
+        }
+      }
+      if (visible.length !== expected) {
+        throw this.mirrorSkillsPublicationIncompleteError(target.containerPath);
+      }
+      return visible;
     } catch (error) {
       if (error instanceof Error && error.message.startsWith("Sandbox copy listing failed")) {
         throw error;
@@ -997,7 +1054,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     const publicationState = this.mirrorSkillsWorkspacePublicationState();
     if (
       this.mirrorSkillsWorkspaceAvailableEntries() !== undefined &&
-      this.mirrorSkillsPublicationIncompleteFor(rawTarget.containerPath)
+      this.mirrorSkillsPublicationIncompleteFor(rawTarget.containerPath, true)
     ) {
       return null;
     }

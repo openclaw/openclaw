@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { setImmediate } from "node:timers/promises";
@@ -1805,6 +1806,110 @@ it("settles runtime removal even when publication metadata cleanup fails", async
   await expect(manager.removeRuntime({ entry, config: {} })).resolves.toBeUndefined();
   expect(publicationStore.deleteAttempts).toBe(1);
 });
+
+it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
+  "traverses the complete guest-backed subset after upgrade from %s",
+  async (stored) => {
+    const workspaceDir = await createWorkspace();
+    await writeFiles(workspaceDir, { ".openclaw/settings.json": "{}" });
+    const skillsWorkspaceDir = await createWorkspace("upgrade-host");
+    await writeFiles(skillsWorkspaceDir, {
+      "demo/SKILL.md": "host skill",
+      "demo/EXTRA.md": "not in guest",
+    });
+    const scope = "agent:upgrade-" + String(stored);
+    const legacy = await createBackend(scope, workspaceDir, { skillsWorkspaceDir, gateway: "old" });
+    const publicationStore = createMemoryPublicationStore();
+    // Pre-publication releases have no row. Earlier keyed stores used a bare
+    // string at the SHA-256 of this JSON tuple, not an inventory object.
+    const key = createHash("sha256")
+      .update(JSON.stringify(["", "upgrade", "fixture", legacy.runtimeId]))
+      .digest("hex");
+    if (stored) {
+      publicationStore.values.set(key, stored);
+    }
+    const guest = await createWorkspace("upgrade-guest");
+    await writeFiles(guest, { "demo/SKILL.md": "guest edit" });
+    let probe = await skillsProbeOutput(guest);
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+      const command = String(remoteCommand);
+      return sshResult(
+        command.includes("python3 -c")
+          ? probe
+          : command.includes("openclaw-validate-workdir")
+            ? "/sandbox\n"
+            : "",
+      );
+    });
+    const backend = await createBackend(scope, workspaceDir, {
+      skillsWorkspaceDir,
+      gateway: "upgrade",
+      workspace: "fixture",
+      publicationStore,
+      registeredRuntimeIds: [legacy.runtimeId],
+    });
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        backend,
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: backend.workdir,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "upgrade bridge");
+    const admission = expectDefined(bridge.copySourceAdmission, "upgrade admission");
+    const root = "/sandbox/.openclaw/sandbox-skills";
+    const authorize = async (filePath: string) => {
+      const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+      return { filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths };
+    };
+    const traverse = async (filePath: string): Promise<string[]> => {
+      const request = await authorize(filePath);
+      const stat = await bridge.statCopySource?.({ filePath });
+      if (stat?.type === "file") {
+        return [filePath + "=" + (await bridge.readFile(request)).toString()];
+      }
+      expect(stat?.type).toBe("directory");
+      const result: string[] = [];
+      for (const child of await admission.readDirectory(request)) {
+        result.push(...(await traverse(filePath + "/" + child.name)));
+      }
+      return result;
+    };
+    publicationStore.failRegister = true;
+    const expected = [
+      root + "/demo/SKILL.md=host skill",
+      "/sandbox/.openclaw/settings.json={}",
+    ].toSorted();
+    expect((await traverse("/sandbox/.openclaw")).toSorted()).toEqual(expected);
+    expect(publicationStore.values.get(key)).toBe(stored);
+    await expect(authorize(root + "/demo/EXTRA.md")).rejects.toThrow("publication is incomplete");
+    const partialProbe = probe;
+    probe = await skillsProbeOutput(skillsWorkspaceDir);
+    const attempts = publicationStore.registerAttempts;
+    await expect(bridge.readFile(await authorize(root + "/demo/EXTRA.md"))).resolves.toEqual(
+      Buffer.from("not in guest"),
+    );
+    expect(publicationStore.registerAttempts).toBeGreaterThan(attempts);
+    expect(publicationStore.values.get(key)).toBe(stored);
+    probe = partialProbe;
+    await expect(authorize(root + "/demo/EXTRA.md")).rejects.toThrow("publication is incomplete");
+    const before = await authorize(root);
+    await writeFiles(guest, { "guest-only.md": "not on host" });
+    probe = await skillsProbeOutput(guest);
+    await expect(admission.readDirectory(before)).rejects.toThrow("changed after authorization");
+    await expect(authorize(root)).rejects.toThrow("publication is incomplete");
+    publicationStore.failRegister = false;
+    await expect(bridge.readFile(await authorize(root + "/demo/SKILL.md"))).resolves.toEqual(
+      Buffer.from("host skill"),
+    );
+    expect([...publicationStore.values]).toEqual([[key, "incomplete"]]);
+    expect(publicationStore.lookupAttempts).toBeGreaterThan(0);
+  },
+);
 
 it("admits a verified legacy file before and after reattaching with a stored incomplete row", async () => {
   const workspaceDir = await createWorkspace();

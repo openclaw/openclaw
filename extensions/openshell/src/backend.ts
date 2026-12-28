@@ -542,7 +542,10 @@ class OpenShellSandboxBackendImpl {
     return signal ? AbortSignal.any([signal, deadline]) : deadline;
   }
 
-  async resolveLegacySkillsWorkspacePublication(signal?: AbortSignal): Promise<void> {
+  async resolveLegacySkillsWorkspacePublication(
+    signal?: AbortSignal,
+    allowTransient = false,
+  ): Promise<void> {
     const runtimeKey = openShellRuntimeIdentityKey(this.params.execContext);
     if (!openShellLegacySkillsInspectionPending.has(runtimeKey)) {
       return;
@@ -560,6 +563,7 @@ class OpenShellSandboxBackendImpl {
       openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
       return;
     }
+    let persisted = true;
     if (this.params.publicationStore) {
       try {
         await this.params.publicationStore.register(
@@ -567,12 +571,20 @@ class OpenShellSandboxBackendImpl {
           inspection.state,
         );
       } catch {
-        openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
-        openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
-        return;
+        // A read-only probe, unlike a destructive publication, needs no durable
+        // commit to describe the current view. Reinspect on every subsequent use.
+        persisted = false;
+        if (!allowTransient) {
+          openShellSkillsPublicationStates.set(runtimeKey, "incomplete");
+          openShellSkillsPublicationAvailableEntries.delete(runtimeKey);
+          return;
+        }
       }
     }
-    openShellLegacySkillsInspectionPending.delete(runtimeKey);
+    signal?.throwIfAborted();
+    if (persisted) {
+      openShellLegacySkillsInspectionPending.delete(runtimeKey);
+    }
     openShellSkillsPublicationStates.set(runtimeKey, inspection.state);
     if (inspection.state === "incomplete" && inspection.availableEntries !== undefined) {
       openShellSkillsPublicationAvailableEntries.set(runtimeKey, inspection.availableEntries);
@@ -675,6 +687,11 @@ class OpenShellSandboxBackendImpl {
     if (availableEntries.size === hostEntries.length) {
       return { state: "uploaded" };
     }
+    // A verified directory view requires coverage in the other direction too.
+    // Never present a mixed or empty partial transfer as a complete skills tree.
+    if (guestKeys.size > 0 && availableEntries.size === guestKeys.size) {
+      availableEntries.add("d:");
+    }
     return { state: "incomplete", availableEntries };
   }
 
@@ -744,8 +761,8 @@ class OpenShellSandboxBackendImpl {
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
       skillsWorkspacePublicationAvailableEntries: () =>
         this.getSkillsWorkspacePublicationAvailableEntries(),
-      resolveLegacySkillsWorkspacePublication: (signal) =>
-        this.resolveLegacySkillsWorkspacePublication(signal),
+      resolveLegacySkillsWorkspacePublication: (signal, allowTransient) =>
+        this.resolveLegacySkillsWorkspacePublication(signal, allowTransient),
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),

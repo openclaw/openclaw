@@ -98,6 +98,7 @@ async function authorizePhysicalCopySourceReadPath(
   fsBridge: OpenClawExecServer["fsBridge"],
   policy: ResolvedFsSandboxPolicy | undefined,
   sourcePath: string,
+  recursive: boolean,
   signal?: AbortSignal,
 ): Promise<{ expectedPolicyPath?: string; expectedPolicyPaths?: readonly string[] }> {
   if (!policy || policy.unrestricted) {
@@ -109,7 +110,11 @@ async function authorizePhysicalCopySourceReadPath(
     return {};
   }
   try {
-    const policyPaths = await resolveCopySourcePolicyPaths({ filePath: sourcePath, signal });
+    const policyPaths = await resolveCopySourcePolicyPaths({
+      filePath: sourcePath,
+      recursive,
+      signal,
+    });
     const [requiredPolicyPath, ...alternatePolicyPaths] = policyPaths;
     if (!requiredPolicyPath) {
       throw new Error(
@@ -636,6 +641,7 @@ export class CodexSandboxExecSession {
       fsBridge,
       params.fsSandboxPolicy,
       params.sourcePath,
+      params.recursive,
       params.signal,
     );
     const { expectedPolicyPath, expectedPolicyPaths } = readPolicy;

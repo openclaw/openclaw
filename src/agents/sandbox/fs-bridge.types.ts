@@ -56,6 +56,8 @@ export type CopySourceAdmission = {
    * this admission, `expectedPolicyPath` reads, and admitted listings.
    */
   resolvePolicyPaths(params: {
+    /** Caller will traverse admitted directories and authorize every child separately. */
+    recursive?: boolean;
     filePath: string;
     cwd?: string;
     signal?: AbortSignal;
