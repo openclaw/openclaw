@@ -10,8 +10,20 @@ const SCAN_UNAVAILABLE_MESSAGE = "Sandbox process scan requires tr and grep";
 
 export class SandboxScanUnavailableError extends Error {
   constructor() {
-    super(SCAN_UNAVAILABLE_MESSAGE);
+    super(
+      `${SCAN_UNAVAILABLE_MESSAGE}. Cleanup is unconfirmed. Inspect remaining processes manually, then install tr and grep in the image and recreate the sandbox.`,
+    );
     this.name = "SandboxScanUnavailableError";
+  }
+}
+
+function checkScanCapability(result: { code: number | null; stderr: Buffer }) {
+  // A backend exit code alone does not prove the image lacks scanner tools.
+  if (
+    result.code === SCAN_UNAVAILABLE_EXIT_CODE &&
+    result.stderr.toString("utf8").trim() === SCAN_UNAVAILABLE_MESSAGE
+  ) {
+    throw new SandboxScanUnavailableError();
   }
 }
 
@@ -49,13 +61,7 @@ export function createSandboxProcessCleanup(
         if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
           return true;
         }
-        // A backend exit code alone does not prove the image lacks scanner tools.
-        if (
-          result.code === SCAN_UNAVAILABLE_EXIT_CODE &&
-          result.stderr.toString("utf8").trim() === SCAN_UNAVAILABLE_MESSAGE
-        ) {
-          throw new SandboxScanUnavailableError();
-        }
+        checkScanCapability(result);
         if (result.code !== 0) {
           throw new Error("Could not check sandbox process completion");
         }
@@ -69,6 +75,7 @@ export function createSandboxProcessCleanup(
         allowFailure: true,
         signal: AbortSignal.timeout(timeoutMs),
       });
+      checkScanCapability(result);
       if (result.code === SANDBOX_REMOTE_PROCESS_PENDING_EXIT_CODE) {
         return false;
       }
@@ -84,6 +91,7 @@ export function createSandboxProcessCleanup(
         allowFailure: true,
         signal: AbortSignal.timeout(SANDBOX_PROCESS_REAP_TIMEOUT_MS),
       });
+      checkScanCapability(result);
       if (result.code !== 0) {
         const detail =
           result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim();

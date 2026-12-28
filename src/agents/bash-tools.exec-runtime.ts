@@ -536,7 +536,8 @@ export async function runExecProcess({
             return release;
           },
           (result) => {
-            sandboxTerminationHandled = true;
+            // A Stop first requested during artifact cleanup is not covered by this probe.
+            sandboxTerminationHandled = sandboxTermination !== undefined;
             releasePendingStop?.(result);
             releasePendingStop = undefined;
           },

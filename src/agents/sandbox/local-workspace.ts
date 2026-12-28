@@ -318,14 +318,14 @@ export function bindLocalSandboxWorkspace(
       const probe = getSandboxSurvivors(cleanup)?.probe;
       // The backend can finish before the projection checkpoints final writes.
       // Retry under the same cleanup lease without signaling the group again.
-      let terminated = false;
+      let groupFinished = false;
       let settlement: Promise<void> | undefined;
       const terminate = () =>
         (settlement ??= projection
           .terminate(async () => {
-            if (!terminated) {
+            if (!groupFinished) {
               await cleanup.terminate();
-              terminated = true;
+              groupFinished = true;
             }
           })
           .catch((error: unknown) => {
@@ -341,7 +341,11 @@ export function bindLocalSandboxWorkspace(
                   const running = await (projection.probeCleanup
                     ? projection.probeCleanup(probe)
                     : projection.provision(probe));
-                  if (terminated) {
+                  // Natural exit also needs a final checkpoint, but never a signal.
+                  if (!running) {
+                    groupFinished = true;
+                  }
+                  if (groupFinished) {
                     await terminate();
                   }
                   return running;

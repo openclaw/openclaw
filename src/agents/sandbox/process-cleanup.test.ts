@@ -71,8 +71,11 @@ describe.skipIf(process.platform === "win32")("sandbox process scan", () => {
   ])("reports missing %s without confirming an empty group", async (_, available) => {
     const { cleanup, signals } = fixture(`PATH=/nonexistent\n${available}`);
     await expect(cleanup[sandboxSurvivors]!.probe()).rejects.toThrow(SandboxScanUnavailableError);
-    await expect(cleanup.interrupt(1_000)).rejects.toThrow("interrupt failed");
-    await expect(cleanup.terminate()).rejects.toThrow("requires tr and grep");
+    for (const attempt of [() => cleanup.interrupt(1_000), () => cleanup.terminate()]) {
+      await expect(attempt()).rejects.toThrow(
+        /requires tr and grep.*unconfirmed.*recreate the sandbox/,
+      );
+    }
     expect(signals).toEqual([]);
   });
 

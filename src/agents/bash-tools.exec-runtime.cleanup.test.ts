@@ -691,6 +691,7 @@ it.each([
   ["manual-cancel", false, true, "none"],
   ["manual-cancel", false, true, "capture"],
   ["manual-cancel", true, true, "capture"],
+  ["manual-cancel", true, true, "capture after empty probe"],
 ] as const)(
   "starts and joins targeted sandbox cleanup for %s (cleanupFails=%s, duringFinalize=%s, requestStop=%s)",
   async (reason, cleanupFails, duringFinalize, requestStop) => {
@@ -704,6 +705,7 @@ it.each([
       authority,
     } = createExecOperatorSource("guest");
     const cleanupError = new Error("targeted process cleanup failed");
+    const probe = vi.fn(async () => false);
     const makeSandbox = (marker: string) => {
       const terminate = vi.fn(async () => {
         await termination.promise;
@@ -718,6 +720,7 @@ it.each([
         prepareProcessCleanup: (env: Record<string, string>) => ({
           env: { ...env, CODEX_SANDBOX_EXEC_ID: marker },
           terminate,
+          ...(requestStop === "capture after empty probe" ? { [sandboxSurvivors]: { probe } } : {}),
           interrupt: async () => false,
         }),
         buildExecSpec: vi.fn(
@@ -785,6 +788,9 @@ it.each([
       if (duringFinalize) {
         guestExit.resolve(createRunExit());
         await artifacts.entered;
+        if (requestStop === "capture after empty probe") {
+          expect(probe).toHaveBeenCalledOnce();
+        }
         if (request) {
           expect(request.cancellation.cancel()).toBe(true);
           expect(originalSource.signal.aborted).toBe(false);

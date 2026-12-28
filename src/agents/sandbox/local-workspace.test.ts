@@ -98,10 +98,15 @@ it("guards managed sandbox survivor checks with the projection lease", async () 
   expect(probe).toHaveBeenCalledOnce();
 });
 
-it.each(["probe", "Stop"])(
-  "keeps an empty group unsettled until %s retries its workspace checkpoint",
-  async (retry) => {
-    const probe = vi.fn(async () => false);
+it.each([
+  { exit: "natural", retry: "probe" },
+  { exit: "natural", retry: "Stop" },
+  { exit: "forced", retry: "probe" },
+  { exit: "forced", retry: "Stop" },
+])(
+  "keeps a $exit exit unsettled until $retry retries its workspace checkpoint",
+  async ({ exit, retry }) => {
+    const probe = vi.fn(async () => false).mockResolvedValueOnce(true);
     const terminate = vi.fn(async () => {});
     const release = vi.fn();
     const checkpoint = vi
@@ -130,9 +135,12 @@ it.each(["probe", "Stop"])(
     const cleanup = backend.prepareProcessCleanup!({});
     const survivors = getSandboxSurvivors(cleanup)!;
     const releaseCleanup = survivors.retain!();
-    await expect(cleanup.terminate()).rejects.toThrow("checkpoint failed");
+    await expect(survivors.probe()).resolves.toBe(true);
+    expect(checkpoint).not.toHaveBeenCalled();
+    const finish = exit === "natural" ? survivors.probe() : cleanup.terminate();
+    await expect(finish).rejects.toThrow("checkpoint failed");
     await expect(survivors.probe()).rejects.toThrow("still pending");
-    expect(probe).toHaveBeenCalledOnce();
+    expect(probe).toHaveBeenCalledTimes(exit === "natural" ? 3 : 2);
     expect(release).not.toHaveBeenCalled();
     if (retry === "Stop") {
       await cleanup.terminate();
@@ -140,7 +148,7 @@ it.each(["probe", "Stop"])(
     await expect(survivors.probe()).resolves.toBe(false);
     await expect(survivors.probe()).resolves.toBe(false);
     expect(checkpoint).toHaveBeenCalledTimes(3);
-    expect(terminate).toHaveBeenCalledOnce();
+    expect(terminate).toHaveBeenCalledTimes(exit === "natural" ? 0 : 1);
     releaseCleanup();
     expect(release).toHaveBeenCalledOnce();
   },
