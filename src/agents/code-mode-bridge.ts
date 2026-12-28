@@ -177,6 +177,11 @@ export function isCodeModeSwarmAvailable(
   );
 }
 
+function catalogToolAccepts(ctx: ToolSearchToolContext, id: string, property: string): boolean {
+  const schema = ctx.catalogRef?.current?.entries.find((entry) => entry.id === id)?.parameters;
+  return isRecord(schema) && isRecord(schema.properties) && property in schema.properties;
+}
+
 function requireCodeModeSwarmEnabled(ctx: ToolSearchToolContext): void {
   if (!resolveSwarmConfig(ctx.runtimeConfig ?? ctx.config, ctx.agentId).enabled) {
     throw new ToolInputError("code mode swarm globals are disabled.");
@@ -385,7 +390,7 @@ export async function runBridgeRequest(params: {
         } else if (
           binding.source === "openclaw" &&
           binding.name === "exec" &&
-          binding.input?.includes("yieldMs") === true &&
+          catalogToolAccepts(params.ctx, binding.id, "yieldMs") &&
           isRecord(input) &&
           input.background !== true &&
           input.yieldMs === undefined
