@@ -63,7 +63,8 @@ import {
   retireOutboxPayload,
 } from "./outbox-payloads.ts";
 
-export type PromptReceipt = { item: ChatQueueItem; current?(): boolean; removed?(): boolean };
+type PromptReceipt = { item: ChatQueueItem; current?(): boolean; removed?(): boolean };
+export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 type Composer = ChatComposerScope & { outboxRecovery?: ChatOutboxReloadBinding };
 type LiveProjection = ChatOutboxLiveProjection<Host> & { onSubmissionReleased?: () => void };
 type VolatileInput = { scope: Scope; item: ChatQueueItem; owner: Host };
@@ -794,11 +795,14 @@ class ChatOutboxGatewayOwner {
         located.scope.agentId,
         options?.discard ? true : undefined,
         undefined,
-        this.savedInputs.get(id),
+        this.savedInputs.get(id) ?? projectedPrompts.get(located.item),
       );
       // The row can disappear before failed verification; retirement needs the recorded outcome.
       options?.onPersistence?.(outcome);
       if (outcome !== "committed") {
+        if (outcome === "unverified" && projectedPrompts.has(located.item)) {
+          this.projectLive(host, located.scope, id);
+        }
         this.syncHost(host);
         return null;
       }

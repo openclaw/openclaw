@@ -102,9 +102,8 @@ it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", a
   ui.request.mockImplementationOnce(() => {
     chat.deliver();
     vi.stubGlobal("sessionStorage", phase === "read" ? undefined : sessionStorage);
-    return storage
-      ? Promise.reject(new Timeout({ method: "chat.send", timeoutMs: 30_000, requestSent: true }))
-      : { runId, status: "started" };
+    const timeout = { method: "chat.send", timeoutMs: 30_000, requestSent: true };
+    return storage ? Promise.reject(new Timeout(timeout)) : { runId, status: "started" };
   });
   await handleSendChat(ui, user.content);
   expect(ui.chatDisplayedLeafEntryId).toBe("input");

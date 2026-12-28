@@ -1,4 +1,4 @@
-import { sleepWithAbort } from "@openclaw/retry";
+import { sleepWithAbort as sleep } from "@openclaw/retry";
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
@@ -125,9 +125,8 @@ export async function loadChatHistory(
   const run = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
   const defer = run && !requests.historyRead && opts.completedRun?.() === run;
   if (defer) {
-    const { signal } = (requests.historyRead = new AbortController());
-    const done = (): undefined => void pendingHistoryReads.delete(state);
-    const request = sleepWithAbort(64, signal).then(done, done);
+    const end = (): undefined => void pendingHistoryReads.delete(state);
+    const request = sleep(64, (requests.historyRead = new AbortController()).signal).then(end, end);
     previous = { ...connection, phase: "in-flight", key: run, startup, request, promise: request };
   }
   if (

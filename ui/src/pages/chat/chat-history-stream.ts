@@ -7,7 +7,6 @@ import { resolveStoredUiConversationIdentity } from "../../lib/sessions/session-
 import { hasTerminalRunOutcome } from "./chat-assistant-reply.ts";
 import type { prepareHistoryStream } from "./chat-history-live-stream.ts";
 import type { ObservedChatHistoryResult } from "./chat-history-snapshot.ts";
-import type { PromptReceipt } from "./chat-outbox-owner.ts";
 import { isContextCompactionMessage } from "./chat-progress.ts";
 import { retainReconnectReply } from "./chat-reconnect-reply.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
@@ -84,13 +83,13 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
 }
 
 export const receivedTails = new WeakMap<object, unknown>();
-export const projectedPrompts = new WeakMap<object, PromptReceipt>();
+export { projectedPrompts } from "./chat-outbox-owner.ts";
 export const submittedChatLeaves = new WeakMap<object, (leaf?: string | null) => boolean>();
 export function applyHistoryRun(
   state: ChatHistoryHost,
   {
     kind,
-    messages,
+    messages: rows,
     inFlightRun: run,
     sessionInfo,
     observation: { run: historyRun },
@@ -122,8 +121,7 @@ export function applyHistoryRun(
     ) {
       return;
     }
-    const tail = messages?.at(-1);
-    receivedTails.set(sessionInfo, kind === "delta" ? asOptionalRecord(tail)?.message : tail);
+    receivedTails.set(sessionInfo, kind ? asOptionalRecord(rows?.at(-1))?.message : rows?.at(-1));
     const localRunId = state.chatRunId?.trim();
     if (
       localRunId &&
