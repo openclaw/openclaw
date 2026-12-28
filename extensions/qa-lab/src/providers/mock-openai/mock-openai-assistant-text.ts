@@ -78,14 +78,16 @@ export function isCanonicalCompactionRetryWriteResult(
   if (!output) {
     return false;
   }
+  const plannedWrite =
+    completion.completedToolName === "write" &&
+    completion.completedToolArgs?.path === "compaction-retry-summary.txt" &&
+    completion.completedToolArgs.content === "Replay safety: unsafe after write.\n";
   if (/^Successfully wrote \d+ bytes to compaction-retry-summary\.txt\.?$/i.test(output.trim())) {
-    return true;
+    // Direct writes can return text alone. A linked read can echo the very
+    // same words, so never let text override the recorded target.
+    return plannedWrite || (!completion.hasCodeModeControlOutput && !completion.completedToolName);
   }
-  if (
-    completion.completedToolName !== "write" ||
-    completion.completedToolArgs?.path !== "compaction-retry-summary.txt" ||
-    completion.completedToolArgs.content !== "Replay safety: unsafe after write.\n"
-  ) {
+  if (!plannedWrite) {
     return false;
   }
   const receipt = parseToolOutputJson(output);

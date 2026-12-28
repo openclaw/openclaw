@@ -1239,6 +1239,7 @@ describe("qa mock openai server", () => {
       result({ ...compactionWriteResult, error: "write failed" }),
       result({ ...compactionWriteResult, value: { ...created, error: "write failed" } }),
       { ...rendered, is_error: true },
+      { ...rendered, is_error: false, isError: true },
       { ...rendered, call_id: "unrelated" },
     ]) {
       expect(await openAiReply(server, [invalid], options)).not.toBe(marker);
@@ -1256,6 +1257,28 @@ describe("qa mock openai server", () => {
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
     expect(await openAiReply(server, [resumed], options)).toBe(marker);
+  });
+
+  it("rejects write text from a linked native read after compaction", async () => {
+    const server = await startMockServer();
+    const options = {
+      tools: NATIVE_CODE_MODE_TOOLS,
+      client_metadata: { session_id: "other-read" },
+    };
+    const exec = outputItem(await respondOpenAi(server, reasoningRecoveryPrompt, options));
+    expect(exec).toMatchObject({ type: "custom_tool_call", name: "exec" });
+    expect(exec.input).toContain("QA_KICKOFF_TASK.md");
+    const read = {
+      type: "custom_tool_call_output",
+      call_id: callIdOf(exec, "native-read"),
+      output: [
+        textBlock("Script completed\nWall time: 0.1 seconds\nOutput:\n"),
+        textBlock(JSON.stringify("Successfully wrote 41 bytes to compaction-retry-summary.txt")),
+      ],
+    };
+    expect(await openAiReply(server, [read], options)).not.toBe(
+      "Protocol note: replay unsafe after write.",
+    );
   });
 
   it("finishes the compaction write across a continuation and releases it for the next task", async () => {
