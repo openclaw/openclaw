@@ -694,7 +694,6 @@ it.each([undefined, "another-parent"])(
         parentSessionKey,
         sessionEntry: entry,
         alreadyForked: false,
-        config: {},
         readEntry: (key) => loadSessionEntry({ ...scope, sessionKey: key }),
         warn: () => {},
       });
