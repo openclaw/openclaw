@@ -365,7 +365,10 @@ function transformAssistantEventText(
               const early =
                 sourceEnd === source.length
                   ? rewritten
-                  : applyPluginTextReplacements(source.slice(0, sourceEnd), initial);
+                  : applyPluginTextReplacements(
+                      source.slice(0, sourceEnd),
+                      copyReplacementState(initial),
+                    );
               const limit = Math.min(
                 early.length,
                 rewritten.length,

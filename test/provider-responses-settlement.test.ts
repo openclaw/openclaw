@@ -2491,7 +2491,17 @@ it.each(
     },
   ].flatMap(({ parser, prefix, suffix, model }) =>
     ["immediate", "queued"].flatMap((schedule) =>
-      ["keep", "delete", "delete both", "replay", "previous", "two splits"].map((mode) => ({
+      [
+        "keep",
+        "delete",
+        "delete both",
+        "replay",
+        "previous",
+        "two splits",
+        "replace",
+        "regex replace",
+        "dependent",
+      ].map((mode) => ({
         parser,
         prefix,
         suffix,
@@ -2511,7 +2521,13 @@ it.each(
       wrapStreamFnTextTransforms({
         streamFn: () => source,
         output: [
-          { from: mode === "keep" ? "absent" : prefix, to: "" },
+          mode === "replace"
+            ? { from: prefix + suffix, to: "X" }
+            : mode === "regex replace"
+              ? { from: /^<[^>]+>/u, to: "X" }
+              : mode === "dependent"
+                ? { from: /^<[^>]+>(?=!)/u, to: "X" }
+                : { from: mode === "keep" ? "absent" : prefix, to: "" },
           ...(mode === "two splits"
             ? [
                 { from: "<", to: "" },
@@ -2581,18 +2597,35 @@ it.each(
     });
     finalizeTransportStream({ stream: source, output: message, terminalAt });
     while (await readDelta()) {}
-    const part = mode === "keep" ? prefix + suffix : mode === "delete both" ? "" : suffix;
+    const replacing = mode.endsWith("replace");
+    const dependent = mode === "dependent";
+    const part =
+      replacing || dependent
+        ? "X"
+        : mode === "keep"
+          ? prefix + suffix
+          : mode === "delete both"
+            ? ""
+            : suffix;
     expect(received).toEqual(
       schedule === "queued"
         ? [part + "!"]
-        : [...(mode === "previous" || mode === "two splits" ? [""] : []), part, "!"],
+        : [
+            ...(mode === "previous" || mode === "two splits" ? [""] : []),
+            dependent ? prefix + suffix : part,
+            "!",
+          ],
     );
     expect((await stream.result()).content).toMatchObject([{ type: "text", text: part + "!" }]);
     const first =
-      mode === "keep" || mode === "replay" ? undefined : mode === "delete both" ? 90 : 70;
+      replacing || dependent || mode === "keep" || mode === "replay"
+        ? undefined
+        : mode === "delete both"
+          ? 90
+          : 70;
     expect(await exportedTiming()).toEqual({
       first,
-      bound: first === undefined ? 70 : undefined,
+      bound: dependent && schedule === "queued" ? 90 : first === undefined ? 70 : undefined,
       generation: first === undefined ? undefined : 100 - first,
     });
   },

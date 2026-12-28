@@ -28,6 +28,7 @@ const eventStreamCompletions = new WeakMap<object, Promise<unknown>>();
 type LiveAppend = {
   first: number;
   end: number;
+  releaseEnd?: number;
   buffered?: boolean;
   possibleEnd?: number;
   snapshotsSeen?: number;
@@ -99,7 +100,12 @@ export function recordAssistantEventSnapshot(
           liveAppend: {
             first: now,
             end: trackTextAppends.length,
-            previous: { first: now, end: trackTextAppends.held, buffered: true },
+            previous: {
+              first: now,
+              end: trackTextAppends.held,
+              buffered: true,
+              releaseEnd: trackTextAppends.length,
+            },
           },
         }
       : {}),
@@ -134,13 +140,18 @@ export function updateAssistantTextPrefix(
         break;
       }
       if (independentEnd && latestEnd !== undefined && latestEnd > start) {
-        end = Math.min(
-          latestEnd,
-          independentEnd(part.end, start, part.previous?.end ?? times.firstTextLength),
-        );
+        const sourceStart = part.previous?.end ?? times.firstTextLength;
+        end = Math.min(latestEnd, independentEnd(part.end, start, sourceStart));
         if (end <= start) {
+          const released =
+            part.releaseEnd !== undefined &&
+            independentEnd(part.releaseEnd, start, sourceStart) > start;
           markBuffered(event);
-          assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
+          assistantEventTimes.set(event, {
+            ...replayTiming(times),
+            first: released ? part.first : times.last,
+            pendingOutput: undefined,
+          });
           return;
         }
       }
@@ -453,6 +464,10 @@ export class AssistantMessageEventStream
                 liveAppend = {
                   ...part,
                   end: previous.delta.length + part.end,
+                  releaseEnd:
+                    part.releaseEnd === undefined
+                      ? undefined
+                      : previous.delta.length + part.releaseEnd,
                   previous: liveAppend,
                 };
               }
