@@ -117,6 +117,13 @@ export async function closeDefaultRetainedNativeWorkerSource(): Promise<void> {
   await lifetime.defaultSource?.close();
 }
 
+export async function confirmDefaultNativeBrokerRetired(): Promise<void> {
+  await lifetime.defaultBroker.closing;
+  if (lifetime.defaultBroker.host || lifetime.defaultBroker.closing) {
+    throw new Error("Native resource broker still has active or process-lifetime claims.");
+  }
+}
+
 function forgetNativeSource(source: NativeSource): void {
   if (source.runtimeGeneration) {
     if (lifetime.sources.get(source.runtimeGeneration) === source) {

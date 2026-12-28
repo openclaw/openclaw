@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { Command } from "commander";
@@ -8,11 +9,16 @@ import {
   getCliPluginInvocationResources,
   withCliProcessScope,
 } from "../cli/runtime-cleanup-scope.js";
-import { runCliDisposer } from "../cli/runtime-cleanup.js";
+import { closeCliInvocationResources } from "../cli/runtime-cleanup.js";
+import * as exitBarrier from "../cli/signal-exit-barrier.js";
 import { settleWithCleanup } from "../infra/error-graph-internal.js";
+import * as signalBridge from "../infra/process-signal-bridge.js";
 import { captureRetainedNativeWorkerSource } from "../infra/worker-native-lifecycle.js";
 import { createPluginCaptureOwner } from "../plugins/plugin-capture-native-resource.client.js";
+import * as brokerCompletion from "../process/spawn-broker/child-completion.js";
 import { defaultRuntime, ExitError } from "../runtime.js";
+import { createDeferredCore } from "../shared/deferred.js";
+import { settlesWithin } from "../shared/settle-within.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 
 const agent = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
@@ -20,17 +26,35 @@ const agent = vi.hoisted(() => vi.fn<() => Promise<unknown>>());
 // and native broker all keep their normal allocation and release contracts.
 vi.mock("./agent.js", () => ({ agentCommand: agent }));
 
-it.each(["release", "failed-retirement", "replaced-root"] as const)(
+it.each(["release", "failed-retirement", "replaced-root", "stalled", "stalled-interrupt"] as const)(
   "keeps the temporary agent state under CLI custody through %s",
   async (mode) => {
     await withOpenClawTestState({ label: "agent-exec-broker", applyEnv: true }, async (state) => {
+      const stalled = mode === "stalled" || mode === "stalled-interrupt";
+      const unblock = createDeferredCore();
+      const closing = createDeferredCore();
+      const exitGates = vi.spyOn(exitBarrier, "registerSignalExitGate");
+      let ownerFinished: Promise<void> | undefined;
+      const createSignalBridge = signalBridge.createProcessSignalBridge;
+      const signals = vi.spyOn(signalBridge, "createProcessSignalBridge");
+      if (mode === "stalled-interrupt") {
+        signals.mockImplementation(() => ({
+          ...createSignalBridge(),
+          getReceivedSignal: () => "SIGINT",
+        }));
+      }
       let root: string | undefined;
       let generation = "";
       let journalAtRelease = false;
       let generationGone = false;
       let ownedIdentity: Awaited<ReturnType<typeof fs.lstat>> | undefined;
       const original = path.join(state.root, "original");
-      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {});
+      let admittedBroker: ChildProcess | undefined;
+      let joinedAtOutput = false;
+      const childJoins = vi.spyOn(brokerCompletion, "waitForBrokerChildCompletion");
+      const output = vi.spyOn(defaultRuntime, "writeJson").mockImplementation(() => {
+        joinedAtOutput = admittedBroker?.exitCode === 0 && !admittedBroker.connected;
+      });
       const stderr = vi.spyOn(defaultRuntime, "error").mockImplementation(() => {});
       agent.mockImplementationOnce(async () => {
         root = process.env.OPENCLAW_STATE_DIR;
@@ -41,6 +65,11 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         const resources = getCliPluginInvocationResources();
         if (!resources) {
           throw new Error("Missing command resource owner");
+        }
+        if (stalled) {
+          // Real admitted work keeps the CLI resource owner live after the command returns.
+          resources.register(() => unblock.promise);
+          vi.stubEnv("OPENCLAW_AGENT_CLEANUP_TIMEOUT_MS", "250");
         }
         const native = captureRetainedNativeWorkerSource({ runtimeGeneration: undefined });
         const owner = await createPluginCaptureOwner(native);
@@ -78,6 +107,13 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
           "openclaw-model-catalog-",
         );
         sourceCreated = true;
+        const live = childJoins.mock.calls
+          .map(([child]) => child)
+          .filter(
+            (child) => child.connected && child.exitCode === null && child.signalCode === null,
+          );
+        expect(live).toHaveLength(1);
+        [admittedBroker] = live;
         generation = path.dirname(path.dirname(capture.directory));
         journal = path.join(generation, "owner.sqlite-journal");
         expect((await fs.lstat(journal)).isFile()).toBe(true);
@@ -92,6 +128,7 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         registerAgentTurnCommand(program, { agentChannelOptions: "last" });
         const completion = withCliProcessScope(() =>
           withCliPluginInvocation(false, async (cleanup) => {
+            ownerFinished = exitGates.mock.calls.at(-1)?.[0];
             const resources = cleanup!.pluginResources!;
             try {
               await resources.run(() =>
@@ -101,11 +138,44 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
                 ),
               );
             } finally {
-              await runCliDisposer("plugin-registration-resources", () => resources.release());
+              closing.resolve();
+              await closeCliInvocationResources(cleanup, true);
             }
           }),
         );
-        if (mode === "release") {
+        if (stalled) {
+          try {
+            expect(
+              await settlesWithin(
+                completion.catch(() => {}),
+                10_000,
+              ),
+            ).toBe(true);
+            await expect(completion).rejects.toMatchObject({
+              code: mode === "stalled-interrupt" ? 130 : 1,
+            });
+            expect(admittedBroker?.connected).toBe(true);
+            expect((await fs.lstat(path.join(generation, "owner.sqlite-journal"))).isFile()).toBe(
+              true,
+            );
+            expect((await fs.lstat(root!)).isDirectory()).toBe(true);
+            expect(stderr).toHaveBeenCalledWith(expect.stringContaining("CLI capture retirement"));
+            if (mode === "stalled") {
+              expect(output).toHaveBeenCalledWith(
+                expect.objectContaining({
+                  ok: false,
+                  error: expect.objectContaining({ kind: "cleanup" }),
+                }),
+                expect.any(Number),
+              );
+            }
+          } finally {
+            unblock.resolve();
+            if (ownerFinished) {
+              expect(await settlesWithin(ownerFinished, 10_000)).toBe(true);
+            }
+          }
+        } else if (mode === "release") {
           await completion;
         } else {
           await expect(completion).rejects.toBeInstanceOf(ExitError);
@@ -113,6 +183,9 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
         expect(agent).toHaveBeenCalledOnce();
         expect(journalAtRelease).toBe(true);
         expect(generationGone).toBe(true);
+        if (!stalled) {
+          expect(joinedAtOutput).toBe(true);
+        }
         expect(root).toBeDefined();
         if (mode === "release") {
           await expect(fs.stat(root!)).rejects.toMatchObject({ code: "ENOENT" });
@@ -121,11 +194,20 @@ it.each(["release", "failed-retirement", "replaced-root"] as const)(
           expect((await fs.stat(original)).isDirectory()).toBe(true);
         } else {
           expect((await fs.stat(root!)).isDirectory()).toBe(true);
-          expect(stderr).toHaveBeenCalledWith(
-            expect.stringContaining("CLI resource failed to retire"),
-          );
+          if (!stalled) {
+            expect(stderr).toHaveBeenCalledWith(
+              expect.stringContaining("CLI resource failed to retire"),
+            );
+          }
         }
       } finally {
+        unblock.resolve();
+        exitGates.mockRestore();
+        signals.mockRestore();
+        if (stalled) {
+          vi.unstubAllEnvs();
+        }
+        childJoins.mockRestore();
         output.mockRestore();
         stderr.mockRestore();
         agent.mockReset();

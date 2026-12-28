@@ -177,21 +177,29 @@ ${theme.muted("Docs:")} ${formatDocsLink("/cli/agent", "docs.openclaw.ai/cli/age
       const [
         { defaultRuntime },
         { runCommandWithRuntime },
-        { agentExecCommand },
+        { prepareAgentExecCommand },
+        { deferCliCommandCompletion },
         { requestExitAfterOneShotOutput },
       ] = await Promise.all([
         import("../../runtime.js"),
         import("../cli-utils.js"),
         import("../../commands/agent-exec.js"),
+        import("../runtime-cleanup-scope.js"),
         import("../one-shot-exit.js"),
       ]);
       await runCommandWithRuntime(defaultRuntime, async () => {
-        const result = await agentExecCommand(message, execOpts, defaultRuntime);
-        if (result.exitCode !== 0) {
-          defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
-          return;
+        const complete = await prepareAgentExecCommand(message, execOpts, defaultRuntime);
+        const publish = async (joinCliResources?: () => Promise<void>) => {
+          const result = await complete(joinCliResources);
+          if (result.exitCode !== 0) {
+            defaultRuntime.exit(result.exitCode, { resetStream: process.stderr });
+            return;
+          }
+          requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
+        };
+        if (execOpts.stateDir || !deferCliCommandCompletion(publish)) {
+          await publish();
         }
-        requestExitAfterOneShotOutput(defaultRuntime, result.exitCode);
       });
     });
 }
