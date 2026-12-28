@@ -41,8 +41,8 @@ the previous sandboxes. Give the new directory the same owner and group as the s
 `agents.defaults.sandbox.docker.user` and give that account the required access. You can
 prepare the directory before upgrading, including any custom permissions needed for shared files.
 
-The Gateway checks the configured Docker and Podman engines and the original engines of
-registered previous shared sandboxes. The first sandboxed reply can wait for this check, even
+The Gateway checks the configured Docker and Podman engines and the recorded original engines of
+previous shared sandboxes. The first sandboxed reply can wait for this check, even
 if it needs no tools or uses a remote backend that prepares files on the Gateway. The Gateway
 waits for active work in previous shared sandboxes, then stops those sandboxes. This includes
 shared sandboxes with `workspaceAccess: "rw"`. Their agent workspace
@@ -55,16 +55,21 @@ upgrading.
 If OpenClaw can't identify or stop a previous shared sandbox, Files and sandboxed chats may
 wait for recovery. An administrator can see the runtime name and recovery instructions in the
 Gateway log or in **Files** or **Changes** when the view needs the affected workspace. OpenClaw
-retains previous shared runtimes until recovery finishes. Their registrations can identify
-other runtimes that still use the old workspace. Other sandboxes remain eligible for ordinary
-pruning. If several Gateways share an engine, give each one distinct Docker and browser
-container prefixes and nonoverlapping workspace roots. Before
-changing engines or prefixes, retire any unregistered shared sandboxes through the original
-engine. A previous shared Docker runtime with no recorded daemon also requires its original Docker
-connection. Retire it before switching daemons, including when it has already stopped. Stop
-the Gateway before restoring old containers or changing the selected engine connection.
-For named recovery of an unpinned Docker or browser runtime, verify the original daemon's ID
-with `docker info --format '{{.ID}}'` and pass it as `--original-docker-daemon <id>`.
+retains shared Docker and Podman runtimes until the check succeeds. Their registrations can identify
+other runtimes that still use the old workspace. Private sandboxes remain eligible for ordinary
+pruning while the Gateway waits for recovery or active shared work.
+
+Previous shared browsers and Docker sandboxes with no recorded daemon require named recovery,
+even when the Docker connection is unchanged. This includes shared browsers from 2026.12.22 and
+shared Docker sandboxes created through TCP or SSH. Stop the Gateway, select the original Docker
+connection, and verify the daemon's ID with `docker info --format '{{.ID}}'`. Run
+`openclaw sandbox recreate --runtime <name> --original-docker-daemon <id>`, adding `--browser`
+for a browser. Save any needed files from the runtime before recreating it.
+
+If several Gateways share an engine, give each one distinct Docker and browser container prefixes
+and nonoverlapping workspace roots. Before changing engines or prefixes, retire any unregistered
+shared sandboxes through the original engine. Stop the Gateway before restoring old containers or
+changing the selected engine connection.
 If a registered Podman sandbox is missing, restore the original Podman
 account and storage configuration before running the recovery command. Use separate,
 nonoverlapping directories for managed sandboxes and agent workspaces. Files inside an

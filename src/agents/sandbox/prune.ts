@@ -6,7 +6,6 @@ import { defaultRuntime } from "../../runtime.js";
 import type { WorkspaceStateGuard } from "../workspace-state-store.worker-contract.js";
 import { getSandboxBackendManager, usesSandboxRuntimeReservations } from "./backend.js";
 import { stopCachedBrowserBridgesForContainer } from "./browser-bridges.js";
-import { SHARED_SANDBOX_CONFIG_HASH_PREFIX } from "./config-hash.js";
 import { resolveSandboxConfigForAgent, resolveSandboxWorkspaceAdmissionConfig } from "./config.js";
 import { SandboxContainerEngineNotFoundError } from "./container-engine.js";
 import { withSandboxContainerLifecycle } from "./container-lifecycle.js";
@@ -53,7 +52,7 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   assertCurrent?: () => void;
   entries: TEntry[];
   startAfter?: string;
-  retainLegacyShared?: boolean;
+  retainShared?: boolean;
   remove: (
     entry: TEntry,
     prune: SandboxRegistryPrune,
@@ -78,10 +77,9 @@ async function pruneSandboxRegistryEntries<TEntry extends SandboxRegistryEntry>(
   for (let offset = 0; offset < params.entries.length; offset++) {
     const entry = params.entries[(start + offset) % params.entries.length]!;
     if (
-      params.retainLegacyShared &&
+      params.retainShared &&
       entry.sessionKey === "shared" &&
-      (!entry.backendId || entry.backendId === "docker" || entry.backendId === "podman") &&
-      !entry.configHash?.startsWith(SHARED_SANDBOX_CONFIG_HASH_PREFIX)
+      (!entry.backendId || entry.backendId === "docker" || entry.backendId === "podman")
     ) {
       continue;
     }
@@ -126,7 +124,7 @@ async function pruneSandboxContainers(
   guard: WorkspaceStateGuard,
   entries: SandboxRegistryEntry[],
   cursor: SandboxPruneCursor,
-  retainLegacyShared: boolean,
+  retainShared: boolean,
 ) {
   const assertCurrent = guard.beforeLegacyApply;
   let idleStops = 0;
@@ -136,7 +134,7 @@ async function pruneSandboxContainers(
     assertCurrent,
     entries,
     startAfter: cursor.afterContainerName,
-    retainLegacyShared,
+    retainShared,
     stopIdle: (entry, prune, assertPruneCurrent) => {
       if (idleStops >= MAX_IDLE_STOPS_PER_PASS) {
         return Promise.resolve();
@@ -242,13 +240,13 @@ async function pruneSandboxBrowsers(
   config: OpenClawConfig,
   assertCurrent?: () => void,
   guard?: WorkspaceStateGuard,
-  retainLegacyShared = false,
+  retainShared = false,
 ) {
   await pruneSandboxRegistryEntries({
     config,
     assertCurrent,
     entries: (await readBrowserRegistry()).entries,
-    retainLegacyShared,
+    retainShared,
     remove: async (entry, prune, assertPruneCurrent) => {
       const assertRemovalCurrent = () => {
         assertCurrent?.();
@@ -328,7 +326,7 @@ export async function runSandboxPrune(
     assertCurrent,
     assertCurrent,
     { stateOwnerPath: owner.stateOwnerPath, prepareHost: owner.prepareCurrent },
-    admission === "recovery",
+    admission === "pending",
   );
 }
 
@@ -362,7 +360,7 @@ async function pruneSandboxes(
   assertCurrent?: () => void,
   assertHost?: () => void,
   prepared?: WorkspaceStateGuard,
-  retainLegacyShared = false,
+  retainShared = false,
 ) {
   using phases = observeDiagnosticsTimelinePhases("attempt.setup.sandbox.prune.import");
   try {
@@ -383,11 +381,11 @@ async function pruneSandboxes(
       { ...prepared, assertHost, beforeLegacyApply: assertCurrent },
       entries,
       cursor,
-      retainLegacyShared,
+      retainShared,
     );
     assertCurrent?.();
     phases.mark("attempt.setup.sandbox.prune.browsers");
-    await pruneSandboxBrowsers(currentConfig, assertCurrent, prepared, retainLegacyShared);
+    await pruneSandboxBrowsers(currentConfig, assertCurrent, prepared, retainShared);
     assertCurrent?.();
   } catch (error) {
     assertCurrent?.();

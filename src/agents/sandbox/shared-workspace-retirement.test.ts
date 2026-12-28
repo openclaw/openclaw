@@ -457,6 +457,8 @@ it.each(["browser", "container"] as const)(
       }
       return original(engine, args, options);
     });
+    await expect(prepare()).rejects.toThrow(/--original-docker-daemon <id>/u);
+    expect({ running, restart }).toEqual({ running: true, restart: "always" });
     await expect(remove(name)).rejects.toThrow(/--original-docker-daemon <id>/u);
     await expect(remove(name, undefined, {})).rejects.toThrow(/--original-docker-daemon <id>/u);
     await expect(remove(name, undefined, { originalDockerDaemon: "different" })).rejects.toThrow(
@@ -470,6 +472,7 @@ it.each(["browser", "container"] as const)(
     await remove(name, undefined, { originalDockerDaemon: "original" });
     expect(removed).toEqual(kind === "browser" ? [id] : []);
     expect(await registered()).toBe(false);
+    await expect(prepare()).resolves.toBeDefined();
   },
 );
 
@@ -579,102 +582,55 @@ it("checks a current registry owner against a previous runtime on the selected e
   expect(running).toBe(true);
 });
 
-it.each([
-  ["browser", "docker", "previous"],
-  ["container", "docker", "previous"],
-  ["browser", "podman", "previous"],
-  ["browser", "podman", "ambient"],
-] as const)(
-  "requires the selected Docker daemon for an unpinned %s with %s configured on the %s daemon",
-  async (kind, backend, placement) => {
-    config.agents!.defaults!.sandbox!.backend = backend;
-    const previous = {
-      key: "docker:previous",
-      globalArgs: ["--host", "unix:///tmp/previous.sock"],
-    };
-    await updateRegistry({
-      ...legacy(),
-      containerName: "previous-parent",
-      backendTarget: previous,
-    });
-    const runtimeName = kind === "browser" ? "old-browser-shared" : name;
-    const unpinned = { ...legacy(), containerName: runtimeName, backendTarget: undefined };
+it.each(["browser", "container"] as const)(
+  "keeps an unpinned previous shared %s when an unrecorded daemon has matching labels",
+  async (kind) => {
+    const unpinned = { ...legacy(), backendTarget: undefined };
     if (kind === "browser") {
       await updateBrowserRegistry({ ...unpinned, cdpPort: 0 });
     } else {
       await updateRegistry(unpinned);
     }
-    restart = "no";
-    let duplicate = false;
+    vi.stubEnv("DOCKER_HOST", "unix:///tmp/other-shared-test.sock");
     const original = vi.mocked(execContainer).getMockImplementation()!;
     vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
-      if (engine.id === "podman") {
-        return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+      if (args[0] === "info") {
+        return result("other");
       }
-      const onPrevious = engine.globalArgs?.[1] === previous.globalArgs[1];
-      const ownsRuntime = onPrevious === (placement === "previous");
-      if (backend === "podman" && placement === "previous" && !onPrevious && !duplicate) {
-        throw new Error("unconfigured Docker daemon unavailable");
+      if (args[0] === "update") {
+        restart = "no";
+        return result();
       }
-      if (args[0] === "info" && onPrevious) {
-        return result("previous");
-      }
-      if (args[0] === "ps" && args.includes("label=openclaw.sessionKey=shared")) {
-        return result(
-          ownsRuntime || duplicate
-            ? `${ownsRuntime ? id : "b".repeat(64)}\t${runtimeName}\t${hash}\n`
-            : "",
-        );
-      }
-      if (args[0] === "inspect") {
-        if (args.at(-1) !== id) {
-          return { stdout: "", stderr: `No such container: ${args.at(-1)}`, code: 1 };
-        }
-        if (args[2]?.includes("RestartPolicy")) {
-          return result(
-            JSON.stringify({
-              Name: "/" + runtimeName,
-              AutoRemove: false,
-              RestartPolicy: { Name: "no" },
-            }),
-          );
-        }
-      }
-      if (args[0] === "stop" && onPrevious) {
-        expect(args).toEqual(["stop", "--time", "10", id]);
+      if (args[0] === "stop") {
         running = false;
         return result();
       }
       return original(engine, args, options);
     });
-    if (placement === "previous") {
-      await expect(prepare()).rejects.toThrow(
-        new RegExp(`${runtimeName}.*(?:original Docker daemon|different Docker daemon)`, "u"),
-      );
-      expect(running).toBe(true);
-      vi.stubEnv("DOCKER_HOST", previous.globalArgs[1]);
-    }
-    await expect(prepare()).resolves.toBeDefined();
-    expect(running).toBe(false);
-    expect(
-      vi
-        .mocked(execContainer)
-        .mock.calls.some(
-          ([engine, args]) =>
-            engine.globalArgs?.[1] ===
-              (placement === "previous" ? previous : target).globalArgs[1] &&
-            args[0] === "stop" &&
-            args.at(-1) === id,
-        ),
-    ).toBe(true);
-    duplicate = true;
-    running = true;
-    await updateRegistry({ ...legacy(), containerName: "ambient-parent" });
-    config.agents!.defaults!.sandbox!.docker!.containerPrefix = "new-";
-    await expect(prepare()).rejects.toThrow(/different Docker daemon/u);
-    expect(running).toBe(true);
+    await expect(prepare()).rejects.toThrow(/--original-docker-daemon <id>/u);
+    expect({ running, restart }).toEqual({ running: true, restart: "always" });
   },
 );
+
+it("retires a recorded runtime independently of a previous browser with no recorded daemon", async () => {
+  config.agents!.defaults!.sandbox!.backend = "podman";
+  await updateRegistry(legacy());
+  await updateBrowserRegistry({ ...legacy(), containerName: "old-browser-shared", cdpPort: 0 });
+  vi.stubEnv("DOCKER_HOST", "unix:///tmp/other-shared-test.sock");
+  const original = vi.mocked(execContainer).getMockImplementation()!;
+  vi.mocked(execContainer).mockImplementation(async (engine, args, options) => {
+    if (engine.id === "podman") {
+      return result(args[0] === "info" ? "false\tfalse\t\t5.0.0" : "");
+    }
+    expect(engine.globalArgs).toEqual(target.globalArgs);
+    return original(engine, args, options);
+  });
+  await expect(prepare()).rejects.toThrow(/old-browser-shared.*--original-docker-daemon <id>/u);
+  expect({ running, restart }).toEqual({ running: false, restart: "no" });
+  expect((await readBrowserRegistry()).entries.map((entry) => entry.containerName)).toEqual([
+    "old-browser-shared",
+  ]);
+});
 
 it.each(["unregistered", "different configuration", "automatic removal"] as const)(
   "keeps workspace admission closed for a previous shared runtime with %s",

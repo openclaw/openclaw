@@ -56,8 +56,10 @@ The selected sandbox's backend must be reachable. If `sandbox list` fails becaus
 restore the original connection, or use `recreate --session` with the exact key. Do not guess a key or fall back
 to `--all`.
 
-For a previous shared Docker or browser registration without a recorded daemon, restore the original Docker
-connection and verify the daemon's ID with `docker info --format '{{.ID}}'`. Pass that ID with
+Previous shared Docker or browser registrations without a recorded daemon require named recovery, even when
+the Docker connection is unchanged. This includes shared browsers from 2026.12.22 and shared Docker sandboxes
+created through TCP or SSH. Select the original Docker connection and verify the daemon's ID with
+`docker info --format '{{.ID}}'`. Save any needed files from the runtime. Pass that ID with
 `--original-docker-daemon` and the runtime name with `--runtime`. Add `--browser` for a browser. OpenClaw checks
 the daemon and the registered container labels and removes the matching container by its ID. If the original
 daemon confirms that the container is gone, the command clears the stale registration. Bulk and live recreation

@@ -46,7 +46,13 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
   let workspaceChecks = new Set<EngineId>();
   let workspaceInventoryComplete = false;
   let workspaceSelection = "";
-  let workspaceCheck: Promise<{ error: unknown } | undefined> | undefined;
+  let workspaceCheck:
+    | {
+        privatePrune: Promise<true | { error: unknown } | undefined>;
+        result: Promise<{ error: unknown } | undefined>;
+        assertCurrent: () => void;
+      }
+    | undefined;
   let workspaceController = new AbortController();
   let updateCanary = false;
   const resetWorkspaceChecks = () => {
@@ -136,7 +142,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
       assertCurrent: () => void,
       signal?: AbortSignal,
       maintenance = false,
-    ): Promise<boolean | "recovery"> {
+    ): Promise<boolean | "pending"> {
       assertCurrent();
       if (updateCanary) {
         if (maintenance) {
@@ -171,6 +177,7 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
         if (!workspaceCheck) {
           const controller = workspaceController;
           const gatewayOwned = work.hasGateways;
+          const privatePrune = createDeferredCore<true | { error: unknown } | undefined>();
           const checkSignal =
             signal && !gatewayOwned
               ? AbortSignal.any([controller.signal, signal])
@@ -193,7 +200,9 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             const { retireLegacySharedSandboxes } =
               await import("./shared-workspace-retirement.js");
             try {
-              await retireLegacySharedSandboxes(config, assertCheckCurrent, checkSignal);
+              await retireLegacySharedSandboxes(config, assertCheckCurrent, checkSignal, () =>
+                privatePrune.resolve(undefined),
+              );
             } catch (error) {
               assertCheckCurrent();
               return { error };
@@ -206,20 +215,47 @@ function createLifetime({ admission }: OpenClawStateWorkerContext) {
             return undefined;
           };
           const broker = getSpawnBroker();
-          workspaceCheck = (
+          const result = (
             gatewayOwned
               ? runInDetachedAsyncContext(() => runWithSpawnBroker(broker, () => owner.run(check)))
               : owner.run(check)
           ).finally(() => {
             workspaceCheck = undefined;
           });
+          workspaceCheck = {
+            privatePrune: privatePrune.promise,
+            result,
+            assertCurrent: assertCheckCurrent,
+          };
+          void result.then(
+            (failure) => {
+              privatePrune.resolve(failure ? undefined : true);
+              if (gatewayOwned && maintenance && failure) {
+                log.error(`Sandbox recovery failed: ${String(failure.error)}`);
+              }
+            },
+            (error: unknown) => privatePrune.resolve({ error }),
+          );
         }
-        const failure = await racePromiseWithAbortSignal(workspaceCheck, signal);
+        if (maintenance && work.hasGateways) {
+          const check = workspaceCheck;
+          const progress = await racePromiseWithAbortSignal(check.privatePrune, signal);
+          assertCurrent();
+          check.assertCurrent();
+          if (progress === true) {
+            continue;
+          }
+          if (progress) {
+            throw progress.error;
+          }
+          return "pending";
+        }
+        const failure = await racePromiseWithAbortSignal(workspaceCheck.result, signal);
         assertCurrent();
         if (failure) {
           if (maintenance) {
             log.error(`Sandbox recovery failed: ${String(failure.error)}`);
-            return "recovery";
+            return "pending";
           }
           throw failure.error;
         }
@@ -405,7 +441,7 @@ export function prepareSandboxWorkspaceAdmission(
   assertCurrent: () => void,
   signal?: AbortSignal,
   maintenance = false,
-): Promise<boolean | "recovery"> {
+): Promise<boolean | "pending"> {
   const context = captureOpenClawStateWorkerContext();
   context.admission.assertCurrent();
   return lifetime(context).prepareWorkspaces(config, assertCurrent, signal, maintenance);
