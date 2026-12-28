@@ -507,33 +507,23 @@ export function prepareChatSessionAbort(
     result,
     abort: abortAuthorizedRuns,
     async finish() {
-      let stopFailure: unknown;
-      params.markPhase?.("stopSettlement");
-      try {
-        await stopExecution?.completed;
-      } catch (error) {
-        stopFailure = error;
-      }
-      params.markPhase?.("terminalPersistence");
-      const outcomes = await waitForChatAbortAcknowledgment(
-        Promise.allSettled([
-          workerCancellationPersistence,
-          ...terminalWrites,
-          ...Array.from(stoppedSources, waitForChatAbortTerminalPersistence),
-          commands.settle(),
-          waitingTurns.settle(),
-        ]),
-      );
-
       const failures = new Set<unknown>();
-      if (stopFailure !== undefined) {
-        failures.add(stopFailure);
-      }
-      for (const settled of outcomes) {
-        if (settled.status === "rejected") {
-          failures.add(settled.reason);
-        }
-      }
+      const recordFailure = (error: unknown) => {
+        failures.add(error);
+      };
+      params.markPhase?.("stopSettlement");
+      await stopExecution?.completed.catch(recordFailure);
+      params.markPhase?.("terminalPersistence");
+      const pending = [
+        ...(workerCancellationPersistence ? [workerCancellationPersistence] : []),
+        ...terminalWrites,
+        ...Array.from(stoppedSources, waitForChatAbortTerminalPersistence),
+        commands.settle(),
+        waitingTurns.settle(),
+      ];
+      await waitForChatAbortAcknowledgment(
+        Promise.all(pending.map((write) => write.catch(recordFailure))),
+      ).catch(recordFailure);
       if (params.session && !params.session.ok) {
         failures.add(params.session.error);
       }

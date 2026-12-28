@@ -476,7 +476,7 @@ it("reports one session-wide Stop outcome for a shared operation across the clea
   });
 });
 
-it.each(["late", "competing"] as const)(
+it.each(["late", "competing", "timed-out"] as const)(
   "joins a queued cancellation during session Stop with a %s source",
   async (mode) => {
     await withAbortSession(async ({ context, controllerTarget }) => {
@@ -505,18 +505,21 @@ it.each(["late", "competing"] as const)(
           undefined,
         );
       const early = mode === "late" ? prepare() : undefined;
-      if (mode === "competing") {
+      if (mode !== "late") {
         const active = register("active");
         const release = await claimRpcSourceForTest(active);
         resources.defer(release);
         active.input.abortSignal.addEventListener("abort", release, { once: true });
         const projection = createDeferred();
         active.adapter.projectSessionTerminalPersistence = projection.promise;
-        active.input.abortSignal.addEventListener("abort", () => {
-          projection.reject(
-            Object.assign(new Error("session read failed"), { code: "SQLITE_IOERR" }),
-          );
-        });
+        resources.defer(projection.resolve);
+        if (mode === "competing") {
+          active.input.abortSignal.addEventListener("abort", () => {
+            projection.reject(
+              Object.assign(new Error("session read failed"), { code: "SQLITE_IOERR" }),
+            );
+          });
+        }
       }
       const queued = register("queued");
       const cancellation = createDeferred();
@@ -526,6 +529,12 @@ it.each(["late", "competing"] as const)(
       const plan = early ?? prepare();
       expect(plan.abort().runIds).toContain("queued");
       expect(queued.adapter.pendingInputCancellation).toBe(cancellation.promise);
+      if (mode === "timed-out") {
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        resources.defer(() => {
+          vi.useRealTimers();
+        });
+      }
       let settled = false;
       const result = plan
         .finish()
@@ -540,6 +549,12 @@ it.each(["late", "competing"] as const)(
         await expect(result).resolves.toBeUndefined();
       } else {
         cancellation.reject(Object.assign(new Error("write failed"), { code: "SQLITE_FULL" }));
+        if (mode === "timed-out") {
+          await vi.advanceTimersByTimeAsync(14_999);
+          expect(settled).toBe(false);
+          await vi.advanceTimersByTimeAsync(1);
+          expect(settled).toBe(true);
+        }
         const response = errorShapeFromError("UNAVAILABLE", await result);
         expect(response.message).toMatch(/disk is full.*may still run/i);
         expect(response.retryable).toBe(false);
