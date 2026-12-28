@@ -61,6 +61,8 @@ it("serves the publisher's routes and assets over loopback", async () => {
   write("other/index.htm", "<p>Other page</p>");
   write("assets/site.mjs", "export default 1;");
   write("assets/guide.pdf", "%PDF-1.7");
+  const media = { "intro.mp4": "video/mp4", "clip.webm": "video/webm", "diagram.bmp": "image/bmp" };
+  for (const file of Object.keys(media)) write(`assets/${file}`, "asset");
   write("assets/Guide & Notes.txt", "notes");
   if (process.platform !== "win32") {
     write("linked/content", "<p>Linked page</p>");
@@ -91,6 +93,10 @@ it("serves the publisher's routes and assets over loopback", async () => {
     expect((await fetch(`${base}/assets/guide.pdf`)).headers.get("content-type")).toBe(
       "application/pdf",
     );
+    for (const [file, type] of Object.entries(media)) {
+      const response = await fetch(`${base}/assets/${file}`, { method: "HEAD" });
+      expect(response.headers.get("content-type")).toBe(type);
+    }
     const asset = await fetch(`${base}/assets/site.mjs`, { method: "HEAD" });
     expect(asset.status).toBe(200);
     expect(asset.headers.get("content-type")).toMatch(/javascript/);
