@@ -1151,22 +1151,30 @@ pr_start_dependency_lifetime() {
 }
 
 pr_collect_dependencies() {
+  local mode="${2:-collect}" policy
   if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION+x}" = x ]; then
     case "$OPENCLAW_PR_DEFER_CACHE_COLLECTION" in
-      1) return 0 ;;
+      1) [ "$mode" = handoff ] || return 0 ;;
       *)
         echo "OPENCLAW_PR_DEFER_CACHE_COLLECTION must be 1 or unset." >&2
         return 2
         ;;
     esac
   fi
-  [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
+  [ "$mode" = handoff ] || [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
   # Recovery must retain its target and lock-recover needs no Node toolchain.
-  case "$requested_subcommand" in
-    workspace | *-recover | worktree-recovery-plan | dependency-hold-release) ;;
+  case "$requested_subcommand:$mode" in
+    workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing) ;;
     *)
-      [ "${2:-}" != materializing ] || return 0
-      node "$1" collect
+      [ "$mode" != materializing ] || return 0
+      local pr_bootstrap_root="${1%/scripts/pr-lib/cache-lifetime.mjs}" pr_bootstrap_revision="${3:-}"
+      policy=$(pr_dependency_tooling "$mode" "") || return $?
+      case "$policy" in
+        defer) export OPENCLAW_PR_DEFER_CACHE_COLLECTION=1 ;;
+        current) ;;
+        *) echo "Cannot verify PR dependency cache collection policy." >&2; return 1 ;;
+      esac
+      [ "$mode" != handoff ] || return 0
       ;;
   esac
   export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
@@ -1178,6 +1186,13 @@ pr_materialize_dependencies() {
   case "$requested_subcommand" in workspace | dependency-cache-recover | dependency-hold-release) return 0 ;; esac
   pr_verify_bootstrap || { echo "Refusing unauthenticated parent dependency helpers." >&2; return 1; }
   pr_collect_dependencies "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" materializing || return $?
+  pr_dependency_tooling "$@" || return $?
+  if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" != 1 ]; then
+    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
+  fi
+}
+
+pr_dependency_tooling() {
   node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1195,8 +1210,42 @@ function repository(url, root) {
 }
 
 const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
-const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
-const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const handoff = process.argv[2] === "handoff";
+const standalone = process.argv[2] === "collect";
+const control = handoff || standalone;
+const { bindGitInvocation } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
+const { assertDependencyInstallSpace = checkLegacyInstallSpace, projectDependencyInputs } = control ? {} : await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
+const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
+const deferred = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION === "1";
+const alreadyCollected = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID === String(process.ppid);
+const collectionPending = canCollectAndHold && !deferred && !alreadyCollected;
+
+function collect() {
+  if (!collectionPending) return;
+  try { sweepDependencyCaches(); }
+  catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
+}
+
+function deferLegacyCollection() {
+  const source = /^[a-f0-9]{40}$/.test(process.argv[7] ?? "") ? ` at ${process.argv[7]}` : "";
+  if (handoff) {
+    const bytes = readFileSync(process.argv[6]);
+    const blob = createHash("sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+    if (![
+      "32fbe461eb81d0a2eb2e83884a9e782f88260949",
+      "9aedbef38aadaad0e031a0f1a912011b3589d300",
+      "a413b93b7a6b88f868a0c15dedebb416963df352",
+      "91b7ec301b29e7bd9fcc2f3b1ab1b87b2e4962ad",
+      "c9daf447e88f5ff6ebe65748151b66eda918d667",
+      "942c3d02b06a52a5cae980d98ea12f275cd761cc",
+    ].includes(blob)) {
+      throw new Error(`Cannot verify cache collection deferral for the authenticated workflow${source}. Select a qualified workflow with safe cache collection before retrying.`);
+    }
+  }
+  if (!deferred && (handoff || !alreadyCollected)) {
+    console.error(`Skipping PR dependency cache collection: authenticated helper${source} cannot collect and hold the requested installation together. If interrupted records block reuse, refresh the owner's qualified origin/main to a revision supporting safe replay and start a fresh invocation, or select a matching installed OPENCLAW_PR_TOOLING_ROOT.`);
+  }
+}
 
 function checkLegacyInstallSpace(directory) {
   let available;
@@ -1236,14 +1285,6 @@ function dependencyKey(rows, tree, audit) {
 }
 
 function materializeDependencies(owner, canonicalPath, destination, revision) {
-  const collectionPending = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION !== "1" &&
-    process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid);
-  const collect = () => {
-    if (collectionPending) {
-      try { sweepDependencyCaches(); }
-      catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
-    }
-  };
   const canonical = realpathSync(canonicalPath);
   destination = resolve(destination);
   const gitBinary = process.env.OPENCLAW_PR_GIT;
@@ -1322,12 +1363,7 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
-  if (collectionPending && !canCollectAndHold) {
-    const source = /^[a-f0-9]{40}$/.test(process.argv[7] ?? "") ? ` at ${process.argv[7]}` : "";
-    console.error(`Skipping PR dependency cache collection: authenticated helper${source} cannot collect and hold the requested installation together. If interrupted records block reuse, refresh the owner's qualified origin/main to a revision supporting safe replay and start a fresh invocation, or select a matching installed OPENCLAW_PR_TOOLING_ROOT.`);
-  }
-  const held = collectionPending && canCollectAndHold &&
+  const held = collectionPending &&
     collectAndHoldDependencyCache(cache, entry, anchor);
   const holdOrCheckSpace = (lock, directory) => {
     if (holdDependencyCache(lock, entry, anchor)) return true;
@@ -1398,17 +1434,18 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
 }
 
 try {
-  materializeDependencies(...process.argv.slice(2));
+  if (!canCollectAndHold) deferLegacyCollection();
+  if (control) {
+    if (standalone) collect();
+    process.stdout.write(canCollectAndHold ? "current" : "defer");
+  } else {
+    materializeDependencies(...process.argv.slice(2));
+  }
 } catch (error) {
   console.error(`Dependency materialization refused: ${error.message}`);
   process.exitCode = 1;
 }
 EOF_TOOLING
-  local status=$?
-  [ "$status" -eq 0 ] || return "$status"
-  if [ "${OPENCLAW_PR_DEFER_CACHE_COLLECTION:-}" != 1 ]; then
-    export OPENCLAW_PR_CACHE_COLLECTION_PID="$$"
-  fi
 }
 
 # Select trusted wrapper code independently from the canonical repository root;
@@ -1541,6 +1578,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
           hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
+          pr_batch_wrapper_git verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib || exit 1
+          pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" || exit $?
           echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
           pr_bind_git_invocation || exit 1
           exec "$canonical_self" "$@"
@@ -1602,6 +1641,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
+            pr_collect_dependencies "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" || exit $?
             if ! pr_materialize_dependencies "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" "$anchor_commit"
             then
               exit 1

@@ -226,12 +226,22 @@ By default, ordinary wrappers collect once per Bash process. Frozen dependency
 bootstrap excludes its requested installation from idle eviction and acquires its
 hold under the same metadata lock. Interrupted transitions can finish first, and
 an older matching install remains reusable when space is too low for a new one.
-If the authenticated helper cannot collect and hold together, bootstrap
-reports its revision when available and skips collection. Ordinary holds and
+If the authenticated helper cannot collect and hold together, the wrapper
+reports its revision when available and skips collection before checking any
+existing projection, installed donor, or private installation. Ordinary holds and
 cold installs still work, but interrupted records cannot be replayed safely
 with that helper. If they block reuse, refresh the owner's qualified
 `origin/main` to a revision supporting safe replay and start a fresh
 invocation, or select a matching installed `OPENCLAW_PR_TOOLING_ROOT`.
+
+Before executing a retained workflow, the launcher carries collection deferral
+through the handoff and supervised children when the selected helper lacks
+combined collection and hold. Six authenticated legacy helper blobs from
+`7ea78eb47719` through `7f961d1da26f` honor that flag. The launcher checks the
+selected bytes directly so shallow checkouts need no extra history. It refuses
+other legacy collectors because they may remove unrecorded staging data.
+Remove this compatibility check once retained workflows all support combined
+collection and hold.
 
 Installed checkouts and matching donors also collect. Same-process anchor handoff
 keeps the collection marker. Supervised reentry uses its own process marker while

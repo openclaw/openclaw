@@ -391,20 +391,30 @@ test(
           false,
         );
       }
-      const older = join(f.root, "older-helper");
-      mkdirSync(older);
+      const older = join(f.root, "older-helper/scripts/pr-lib");
+      mkdirSync(older, { recursive: true });
       for (const name of ["cache-lifetime-process.py", "git-invocation.mjs"]) {
         symlinkSync(resolve("scripts/pr-lib", name), join(older, name));
       }
       const olderLifetime = join(older, "cache-lifetime.mjs");
+      const unrecorded = join(cache, "install-1-unrecorded");
+      const marker = join(unrecorded, "retain");
       const lifetimeSource = readFileSync(lifetime, "utf8");
       assert.ok(lifetimeSource.includes("export function collectAndHoldDependencyCache("));
       writeFileSync(
         olderLifetime,
-        lifetimeSource.replace(
-          "export function collectAndHoldDependencyCache(",
-          "function collectAndHoldDependencyCache(",
-        ),
+        lifetimeSource
+          .replace(
+            "export function collectAndHoldDependencyCache(",
+            "function collectAndHoldDependencyCache(",
+          )
+          .replace(
+            "export function sweepDependencyCaches() {",
+            `export function sweepDependencyCaches() {
+  if (deferCacheCollection !== "1" && existsSync(${JSON.stringify(unrecorded)})) {
+    rmSync(${JSON.stringify(unrecorded)}, {recursive: true});
+  }`,
+          ),
       );
       const source = readFileSync(owner, "utf8");
       assert.ok(source.includes("export function assertDependencyInstallSpace("));
@@ -452,10 +462,27 @@ test(
       succeeded(hit, "cache or donor hit");
       assert.match(hit.stderr, /Skipping PR dependency cache collection: authenticated helper/);
       assert.match(hit.stderr, /capacity-probes=0/);
+      const seedUnrecorded = () => {
+        mkdirSync(unrecorded, { mode: 0o700 });
+        writeFileSync(marker, "retain");
+      };
+      seedUnrecorded();
+      succeeded(f.run(process.execPath, [olderLifetime, "collect"]));
+      assert.equal(existsSync(marker), false);
+      seedUnrecorded();
       const projected = run([], olderLifetime);
       succeeded(projected, "existing projection");
-      assert.doesNotMatch(projected.stderr, /Skipping PR dependency cache collection/);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.match(projected.stderr, /Skipping PR dependency cache collection/);
       assert.match(projected.stderr, /capacity-probes=0/);
+      rmSync(join(anchor, "node_modules"), { recursive: true });
+      const donor = join(f.repo, "node_modules");
+      mkdirSync(donor);
+      const installed = run([], olderLifetime);
+      succeeded(installed, "installed donor");
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      assert.match(installed.stderr, /Skipping PR dependency cache collection/);
+      rmSync(donor, { recursive: true });
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
       const api = await import(pathToFileURL(lifetime));
       const before = identity(requested);
@@ -493,6 +520,49 @@ test(
         wrapper.indexOf("\n# Select trusted wrapper code"),
       );
       assert.ok(functions.startsWith("pr_collect_dependencies() {"));
+      const standalone = (body, env = {}) =>
+        f.run(
+          "/bin/bash",
+          [
+            "-c",
+            `set -eu
+${functions}
+requested_subcommand=ls
+canonical_repo_root="$1"
+${body}`,
+            "fixture",
+            f.repo,
+            olderLifetime,
+          ],
+          { env: { ...f.env, ...env } },
+        );
+      const inherited = standalone(`pr_collect_dependencies "$2"
+pr_collect_dependencies "$2"
+node "$2" collect`);
+      succeeded(inherited);
+      assert.equal(inherited.stderr.match(/Skipping PR dependency cache collection/g)?.length, 1);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
+      for (const value of ["", "0"]) {
+        const badFlag = standalone('pr_collect_dependencies "$2"', {
+          OPENCLAW_PR_DEFER_CACHE_COLLECTION: value,
+        });
+        assert.equal(badFlag.status, 2);
+        assert.match(badFlag.stderr, /must be 1 or unset/);
+      }
+      for (const subcommand of ["ls", "worktree-recovery-plan"]) {
+        const unknown = standalone(
+          `requested_subcommand=${subcommand}
+pr_collect_dependencies "$2" handoff`,
+          { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
+        );
+        assert.notEqual(unknown.status, 0);
+        assert.match(unknown.stderr, /cannot verify.*deferral/i);
+      }
+      writeFileSync(olderLifetime, "process.exit(0);\n");
+      const incomplete = standalone('pr_collect_dependencies "$2" handoff');
+      assert.notEqual(incomplete.status, 0);
+      assert.match(incomplete.stderr, /cannot verify.*collection policy/i);
+      assert.equal(readFileSync(marker, "utf8"), "retain");
       const runBootstrap = (readings, expected = readings, blockedRetired = "") =>
         measured(
           f.run(
@@ -789,12 +859,12 @@ for (const route of ["standalone", "related", "unrelated"]) {
       for (const first of [true, false]) {
         const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
         seedInstallations(cache, db, 1, 6);
-        const [retired] = api.withDependencyCacheLock(cache, (lock) =>
-          api.collectUnusedDependencyCaches(lock),
+        const [retired] = api.withDependencyCacheLock(cache, (cacheLock) =>
+          api.collectUnusedDependencyCaches(cacheLock),
         );
         const detached = identity(retired);
         const stages = [stage("a"), stage("b")].toSorted((a, b) => a.path.localeCompare(b.path));
-        const [publisher, competitor] = first ? stages : stages.reverse();
+        const [publisher, competitor] = first ? stages : stages.toReversed();
         api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
         publisher.release();
         competitor.release();
