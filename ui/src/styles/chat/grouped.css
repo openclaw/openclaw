@@ -504,6 +504,14 @@
 }
 
 .chat-group-messages
+  > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
+  + .chat-context-attachment
+  + .chat-message-actions-row,
+.chat-group-messages
+  > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
+  + .chat-context-attachment
+  + .chat-message-footer,
+.chat-group-messages
   > :is(.chat-bubble, .chat-message--reply):hover
   + :is(.chat-message-actions-row, .chat-message-footer),
 .chat-message-actions-row:hover,

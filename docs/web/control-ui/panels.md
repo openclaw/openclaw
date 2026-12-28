@@ -108,7 +108,8 @@ Home, Ask OpenClaw, or another conversation dock.
 
 An attached reference shows its title below your sent message, or **Context attached**
 if it has no title. Select it to inspect the context captured when you sent the message.
-In your agent's main conversation, these labels don't appear.
+In your agent's main conversation, only card and question references show a label.
+The page you're viewing stays hidden.
 
 ## Operator terminal
 
