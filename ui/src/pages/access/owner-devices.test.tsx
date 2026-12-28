@@ -112,10 +112,10 @@ it("protects the owner chain and confirms descendant tools before submitting the
   }
   await open("Office Mac");
   expect(button(container, "Remove this device")).toBeDefined();
-  expect(container.textContent).toContain("Office Mac stops running tools.");
+  expect(container.textContent).toContain("Your claw can’t run anything new on Office Mac.");
   await open("Old browser");
   expect(container.textContent).toContain("This also removes devices it approved: Office Mac.");
-  expect(container.textContent).toContain("Office Mac stops running tools.");
+  expect(container.textContent).toContain("Your claw can’t run anything new on Office Mac.");
   button(container, "Remove this device")!.click();
   flush();
   expect(container.textContent).toContain("Remove Old browser?");

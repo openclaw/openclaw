@@ -8,7 +8,7 @@ const enAccess = {
     members: "Members",
     linkedNode: "Linked to an owner device",
     linkedNodeRemoval:
-      "This device stops running tools for the claw but stays signed in. Turn tools on again from that device to reconnect it.",
+      "Your claw can’t run anything new on this device, but it stays signed in. Something already running there may continue. Turn tools on again from that device to reconnect it.",
     linkedNodeReview:
       "This node replaces tool access for its linked owner device. Removing that device also disconnects this node.",
     changeRole: "Change role",
@@ -166,9 +166,9 @@ const enAccess = {
     blockedHere: "The role “{role}” no longer exists. Choose another role to restore access.",
     removeDevice: "Remove this device",
     removeDeviceEffect:
-      "It’s signed out right away, and anything running from it stops. Finished work and conversations stay.",
+      "It’s signed out right away. What’s running from it stops, but some background commands may keep running. Finished work and conversations stay.",
     removeAlso: "This also removes devices it approved: {devices}.",
-    removeAlsoTools: "{device} stops running tools.",
+    removeAlsoTools: "Your claw can’t run anything new on {device}.",
     removeConfirm: "Remove {name}?",
     remove: "Remove",
     removed: "{name} was removed.",
@@ -185,7 +185,7 @@ const enAccess = {
     roleChanged: "{name} is now {role}.",
     removePerson: "Remove {name}",
     removePersonEffect:
-      "Their devices are signed out right away. What they’re running is stopped too, but some background commands may take longer or keep running. Finished work and conversations stay. They need a new invite to come back.",
+      "Their devices are signed out right away. What they’re running is stopped too, but some background commands may take longer or keep running. Finished work and conversations stay. They need an invite to come back.",
     kitOffEffect: "The kit stops working right away. Their devices stay signed in.",
     kitOffOwnEffect: "The kit stops working right away. Your devices stay signed in.",
     kitOffQuestion: "Turn off this recovery kit?",
@@ -248,7 +248,7 @@ const enAccess = {
     waitingToConnect: "Waiting for it to connect",
     removeComputer: "Remove this computer",
     removeComputerEffect:
-      "It disconnects and stops running tools. It needs a new invite to return.",
+      "It disconnects, and your claw can’t run anything new on it. Something already running there may continue. It needs an invite to return.",
     stopTools: "Stop running tools",
     kitOwnerBody:
       "Open your claw’s address on a new device and choose {kit}. You saved the kit when you set up remote access, and it can’t be shown again.",
