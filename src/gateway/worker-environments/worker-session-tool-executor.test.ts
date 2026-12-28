@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, expect, it, vi } from "vitest";
+import { GatewayProtocolRequestTimeoutError } from "../../../packages/gateway-client/src/protocol-request.js";
 import {
   getAdmittedRunDelegatedAuthority,
   prepareSystemAgentRunAdmission,
@@ -17,6 +18,7 @@ import {
 } from "../../config/sessions/session-accessor.js";
 import { captureSessionTranscriptTargetBinding } from "../../config/sessions/transcript-target-binding.js";
 import { unwrapGatewayMethodDispatchResponse } from "../server-in-process-dispatch.js";
+import { createGatewayTimeoutTransportError } from "../transport-error.js";
 import { createWorkerConnectionIdentity } from "./connection-identity.test-support.js";
 import { advancePlacementFixtureToActive } from "./placement-test-fixtures.js";
 import * as capabilities from "./placement-turn-claim-events.js";
@@ -37,21 +39,28 @@ installLauncherTest();
 afterEach(() => vi.restoreAllMocks());
 
 it.each([
-  { refusal: "forbidden", lost: false },
-  { refusal: "forbidden", lost: true },
-  { refusal: "superseded", lost: false },
-  { refusal: "superseded", lost: true },
-  { refusal: "unavailable", lost: false },
+  { refusal: "forbidden", lost: false, expected: "not-sent" },
+  { refusal: "forbidden", lost: true, expected: "unknown" },
+  { refusal: "invalid", lost: false, expected: "not-sent" },
+  { refusal: "with-payload", lost: false, expected: "unknown" },
+  { refusal: "superseded", lost: false, expected: "not-sent" },
+  { refusal: "superseded", lost: true, expected: "unknown" },
+  { refusal: "unavailable", lost: false, expected: "unknown" },
+  { refusal: "transport-unsent", lost: false, expected: "not-sent" },
+  { refusal: "transport-sent", lost: false, expected: "unknown" },
+  { refusal: "protocol-unsent", lost: false, expected: "not-sent" },
+  { refusal: "protocol-sent", lost: false, expected: "unknown" },
+  { refusal: "disabled", lost: false, expected: "unknown" },
 ] as const)(
   "binds and settles the worker executor initial turn at cap one ($refusal, lost acknowledgement=$lost)",
-  async ({ refusal, lost }) => {
+  async ({ refusal, lost, expected }) => {
     const cfg = {
       session: { store: sessionTarget.storePath },
       agents: {
         defaults: {
           workspace: root,
           model: "mock-provider/primary",
-          subagents: { maxLaunchesPerTask: 1 },
+          ...(refusal === "disabled" ? {} : { subagents: { maxLaunchesPerTask: 1 } }),
         },
         entries: { main: {} },
       },
@@ -187,15 +196,37 @@ it.each([
               });
               return unwrapGatewayMethodDispatchResponse("agent", response);
             }
+            if (refusal === "transport-unsent" || refusal === "transport-sent") {
+              throw createGatewayTimeoutTransportError({
+                timeoutMs: 1000,
+                requestDispatched: refusal === "transport-sent",
+                connectionDetails: {
+                  url: "ws://example.test",
+                  urlSource: "fixture",
+                  message: "fixture",
+                },
+              });
+            }
+            if (refusal === "protocol-unsent" || refusal === "protocol-sent") {
+              throw new GatewayProtocolRequestTimeoutError({
+                method: "agent",
+                timeoutMs: 1000,
+                requestSent: refusal === "protocol-sent",
+              });
+            }
             unwrapGatewayMethodDispatchResponse("agent", {
               ok: false,
+              ...(refusal === "with-payload" ? { payload: { runId: params.idempotencyKey } } : {}),
               error:
                 refusal === "unavailable"
                   ? resolveAgentRunAdmissionError(
                       "UNAVAILABLE",
                       new PreparedModelRuntimePublicationSupersededError(),
                     )
-                  : { code: "FORBIDDEN", message: "initial turn refused" },
+                  : {
+                      code: refusal === "invalid" ? "INVALID_REQUEST" : "FORBIDDEN",
+                      message: "initial turn refused",
+                    },
             });
           }
           return { status: "accepted", runId: params.idempotencyKey };
@@ -237,6 +268,18 @@ it.each([
         expect(loadRuntime).toHaveBeenCalledTimes(lost ? 1 : 2);
         expect(started).not.toHaveBeenCalled();
       }
+      if (refusal === "disabled") {
+        expect(first.details).toMatchObject({
+          error: expect.stringContaining("outcome is unknown"),
+        });
+        expect(first.details).not.toHaveProperty("initialTaskStatus");
+        expect(requests()).toBeUndefined();
+        expect(observations).toHaveLength(2);
+        expect(observations[0]).toMatchObject({ origin: undefined });
+        expect((await invoke("retry")).details).toMatchObject({ status: "accepted" });
+        expect(requests()).toBeUndefined();
+        return;
+      }
       expect(holds).toEqual([[expect.any(String)]]);
       const origin = {
         taskId: runId,
@@ -251,7 +294,7 @@ it.each([
         requests: holds[0],
       });
       expect(observations[1]).toEqual(observations[0]);
-      const charged = lost || refusal === "unavailable";
+      const charged = expected === "unknown";
       const remaining = requests();
       expect(register).not.toHaveBeenCalled();
       const retry = await invoke("retry");
@@ -269,14 +312,21 @@ it.each([
         expect(register).toHaveBeenCalledOnce();
         expect(requests()).toEqual(holds[1]);
       }
-      expect(first.details).toMatchObject(
-        refusal === "superseded" && !lost
-          ? {
-              initialTaskStatus: "not-sent",
-              error: expect.stringContaining("Model runtime changed"),
-            }
-          : { error: expect.stringContaining("outcome is unknown") },
-      );
+      if (charged) {
+        expect(first.details).not.toHaveProperty("initialTaskStatus");
+        expect(first.details).toMatchObject({
+          error: expect.stringContaining("outcome is unknown"),
+        });
+      } else {
+        expect(first.details).toMatchObject({
+          initialTaskStatus: "not-sent",
+          error: expect.stringMatching(
+            refusal === "superseded"
+              ? /Model runtime changed/
+              : /initial turn refused|timed out|timeout/,
+          ),
+        });
+      }
       expect(create).toHaveBeenCalledTimes(charged ? 1 : 2);
       expect(send).toHaveBeenCalledTimes(charged ? 2 : 3);
     } finally {

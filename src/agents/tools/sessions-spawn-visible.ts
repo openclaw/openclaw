@@ -11,7 +11,6 @@ import type { SessionEntry } from "../../config/sessions.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { attributeDelegatedSessionCreator } from "../../config/sessions/session-entry-provenance.js";
 import { composeSessionSourceAssertion } from "../../config/sessions/session-source-authority.js";
-import { isSubagentLaunchRefusal } from "../../gateway/agent-turn/agent-admission-refusal.js";
 import { buildDashboardSessionTitleSource } from "../../gateway/dashboard-session-title.js";
 import { ADMIN_SCOPE } from "../../gateway/method-scopes.js";
 import { resolveWorkspacePathContainment } from "../../gateway/server-methods/workspace-path-containment.js";
@@ -48,6 +47,7 @@ import { resolveSpawnBillingRoute } from "../subagents/spawn/subagent-spawn-bill
 import { terminateAcceptedCollectorRun } from "../subagents/spawn/subagent-spawn-cleanup.js";
 import {
   callNativeSubagentGateway,
+  confirmedSubagentNonStart,
   trackLaunchAttempt,
   captureSubagentSpawnGatewayContext,
   resolveSubagentAgentGatewayTimeoutMs,
@@ -549,7 +549,7 @@ export async function maybeSpawnVisibleSession(
         taskLaunch &&
         !taskLaunch.wasDispatched() &&
         error instanceof Error &&
-        isSubagentLaunchRefusal(error.cause)
+        confirmedSubagentNonStart(error.cause)
       ) {
         return {
           status: "error",
