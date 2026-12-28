@@ -244,10 +244,12 @@ function assembleWorkspaceSkillCommandSpecs(
           return { kind: "tool", toolName, argMode: "raw" } as const;
         })();
 
+    const fileHost = resolveSkillFileHost(entry.skill);
     const spec: SkillCommandSpec = {
       name: unique,
       displayName: entry.skill.displayName ?? rawName,
-      skillFile: canonicalizePath(entry.skill.filePath),
+      skillFile:
+        fileHost === "workspace" ? entry.skill.filePath : canonicalizePath(entry.skill.filePath),
       skillName: rawName,
       description,
       modelVisible: isSkillPromptVisible(entry),
@@ -255,7 +257,6 @@ function assembleWorkspaceSkillCommandSpecs(
       ...(entry.librarySlug ? { librarySlug: entry.librarySlug } : {}),
       ...(dispatch ? { dispatch } : {}),
     };
-    const fileHost = resolveSkillFileHost(entry.skill);
     if (fileHost) {
       recordSkillCommandFileHost(spec, fileHost, workspaceDir);
     }

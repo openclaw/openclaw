@@ -7,19 +7,24 @@ import type { SkillResourceDelivery } from "../../../packages/gateway-protocol/s
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { readInstalledSkill } from "../../agents/installed-skill-catalog.js";
 import { prepareInstalledSkillCatalog } from "../../agents/installed-skill-runtime.js";
+import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import * as temporaryRoot from "../../infra/tmp-openclaw-dir.js";
 import { resetLogger, setLoggerOverride } from "../../logging/logger.js";
 import { loggingState } from "../../logging/state.js";
+import { skillCommandsToExplicitSelections } from "../discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../discovery/command-specs.js";
 import { prepareSkillBundle } from "../library/bundle.js";
 import { escapeSkillXml, formatSkillsCompactForPrompt } from "../loading/skill-contract.js";
 import { loadSkillRootRecords } from "../loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../loading/workspace-skill-prompt.js";
+import { recordSkillFileHost } from "../skill-file-host.js";
 import { closeSkillsWatchers } from "./refresh.js";
 import {
   materializeSkillResources,
   prepareSkillResourceDelivery as prepareDelivery,
+  readSkillResourceFiles,
   resolveExplicitSkillResource,
 } from "./resources.js";
 import { prepareSkillReadResources, resolveSkillReadIndex } from "./skill-read-index.js";
@@ -43,7 +48,8 @@ beforeEach(async () => {
 const prepare = (
   snapshot: Parameters<typeof prepareDelivery>[0],
   selections: Parameters<typeof prepareDelivery>[2] = [],
-) => prepareDelivery(snapshot, () => {}, selections);
+  workspaceDir?: string,
+) => prepareDelivery(snapshot, () => {}, selections, workspaceDir);
 const markdown = "---\ndescription: Workspace procedure\n---\n# Guide\nRun scripts/check.sh.\n";
 const read = (file: string) => fs.readFile(file, "utf8");
 const selected = (name: string, dir: string) => ({ name, path: path.join(dir, "SKILL.md") });
@@ -896,28 +902,152 @@ it("excludes Git and dependency trees before spending the traversal budget", asy
   expect(delivery?.skills[0]?.files.map((file) => file.path)).toEqual(["SKILL.md"]);
 });
 
-it("delivers only selected resources from a large discovery catalog and admits explicit hidden skills without changing the snapshot", async () => {
-  await writeSkill("visible");
-  const hiddenMarkdown = markdown.replace("---\n", "---\ndisable-model-invocation: true\n");
-  const hiddenDir = await writeSkill("hidden", hiddenMarkdown);
-  const omittedDir = await writeSkill("z-omitted");
-  const snapshot = await loadSnapshot({ skills: { limits: { maxSkillsInPrompt: 1 } } });
-  const omitted = snapshot.discoverySkills!.find((skill) => skill.name === "z-omitted")!;
-  snapshot.discoverySkills!.push(
-    ...Array.from({ length: 300 }, (_, index) => ({ ...omitted, name: `extra-${index}` })),
-  );
-  await fs.rm(omittedDir, { recursive: true });
-  const before = structuredClone(snapshot);
-  const ordinary = await prepare(snapshot);
-  expect(ordinary?.skills.map((skill) => skill.name)).toEqual(["visible"]);
-  const explicit = await prepare(snapshot, [selected("hidden", hiddenDir)]);
-  expect(explicit?.skills.map((skill) => skill.name)).toEqual(["visible", "hidden"]);
-  expect(explicit?.skills[1]?.modelVisible).toBe(true);
-  expect(snapshot).toEqual(before);
-  expect(await prepare(snapshot)).toEqual(ordinary);
-  const worker = await materialize(ordinary!);
-  expect(worker.snapshot.discoverySkills?.map((skill) => skill.name)).toEqual(["visible"]);
-  const delivered = worker.snapshot.discoverySkills![0]!;
-  expect(delivered.filePath).not.toBe(snapshot.resolvedSkills![0]!.filePath);
-  expect(await read(delivered.filePath)).toBe(markdown);
-});
+it.each([
+  ["directory", "gateway", "SKILL.md", "manual-review", "manual_review"],
+  ["flat", "gateway", "manual-review.md", "manual-review", "manual_review"],
+  ["flat", "workspace", "manual-review.md", "manual-review", "manual_review"],
+  ["flat", "workspace", "SKILL.md", "SKILL", "skill"],
+] as const)(
+  "delivers only selected resources from a large discovery catalog and admits explicit hidden skills without changing the snapshot (%s, %s, %s)",
+  async (layout, fileHost, fileName, canonicalName, commandAlias) => {
+    await writeSkill("visible");
+    const hiddenMarkdown = markdown.replace(
+      "---\n",
+      "---\nuser-invocable: true\ndisable-model-invocation: true\n",
+    );
+    const hiddenRoot = path.join(workspace, "hidden-real");
+    const hiddenAlias = path.join(workspace, "hidden-alias");
+    await fs.mkdir(hiddenRoot);
+    await fs.symlink(hiddenRoot, hiddenAlias, process.platform === "win32" ? "junction" : "dir");
+    const hiddenFile =
+      layout === "directory"
+        ? path.join(hiddenAlias, "manual-review", "SKILL.md")
+        : path.join(hiddenAlias, fileName);
+    await fs.mkdir(path.dirname(hiddenFile), { recursive: true });
+    await fs.writeFile(hiddenFile, hiddenMarkdown);
+    const companion = path.join(path.dirname(hiddenFile), "reference.txt");
+    await fs.writeFile(companion, "Hidden companion");
+    const omittedDir = await writeSkill("z-omitted");
+    const entries = loadWorkspaceSkills(workspace, { workspaceOnly: true })
+      .concat(
+        loadSkillRootRecords({
+          dir: layout === "directory" ? path.dirname(hiddenFile) : hiddenFile,
+          source: "openclaw-extra",
+          ...(layout === "flat" ? { markdown: true as const } : {}),
+        }),
+      )
+      .map((entry) =>
+        fileHost === "workspace"
+          ? Object.assign({}, entry, {
+              skill: recordSkillFileHost(Object.assign({}, entry.skill), "workspace"),
+            })
+          : entry,
+      );
+    const snapshot = await buildSkillSnapshot(workspace, {
+      entries,
+      config: { skills: { limits: { maxSkillsInPrompt: 1 } } },
+    });
+    expect(snapshot.resolvedSkills?.some((skill) => skill.name === canonicalName)).toBe(false);
+    expect(snapshot.discoverySkills?.some((skill) => skill.name === canonicalName)).toBe(false);
+    expect(snapshot.skills.find((skill) => skill.name === canonicalName)?.source?.filePath).toBe(
+      hiddenFile,
+    );
+    const commands = buildWorkspaceSkillCommandSpecs(workspace, { entries });
+    const manualCommand = commands.find((command) => command.skillName === canonicalName);
+    assert(manualCommand);
+    expect(manualCommand.name).toBe(commandAlias);
+    const selections = skillCommandsToExplicitSelections([manualCommand]);
+    const canonicalFile = await fs.realpath(hiddenFile);
+    expect(canonicalFile).not.toBe(hiddenFile);
+    expect(selections).toEqual([
+      { name: commandAlias, path: fileHost === "workspace" ? hiddenFile : canonicalFile },
+    ]);
+    const resolveOwnedSkill = vi.fn(resolveExplicitSkillResource);
+    if (fileHost === "workspace") {
+      const unexpected = async () => {
+        throw new Error("Unexpected workspace discovery or generic bridge access");
+      };
+      releases.push(
+        registerAgentWorkspaceAccess(workspace, {
+          bridge: { readFile: unexpected, writeFile: unexpected, stat: unexpected },
+          loadSkills: unexpected,
+          skillResources: {
+            readInstructions: (file, options) =>
+              fs.readFile(file, { encoding: "utf8", signal: options.signal }),
+            resolveExplicitSkill: resolveOwnedSkill,
+            readSkillFiles: readSkillResourceFiles,
+          },
+        }),
+      );
+    }
+    const beforeSelections = structuredClone(selections);
+    const omitted = snapshot.discoverySkills!.find((skill) => skill.name === "z-omitted")!;
+    snapshot.discoverySkills!.push(
+      ...Array.from({ length: 300 }, (_, index) => ({ ...omitted, name: `extra-${index}` })),
+    );
+    await fs.rm(omittedDir, { recursive: true });
+    const beforeSnapshot = structuredClone(snapshot);
+    const ordinary = await prepare(snapshot, [], workspace);
+    expect(ordinary?.skills.map((skill) => skill.name)).toEqual(["visible"]);
+    const explicit = await prepare(snapshot, selections, workspace);
+    assert(explicit);
+    if (fileHost === "workspace") {
+      expect(resolveOwnedSkill).toHaveBeenCalledWith(
+        expect.objectContaining({ name: canonicalName, path: hiddenFile }),
+      );
+    }
+    expect(explicit.skills.map((skill) => skill.name)).toEqual(["visible", canonicalName]);
+    expect(explicit.skills[1]?.modelVisible).toBe(true);
+    expect(explicit.skills[1]?.files.map((file) => file.path)).toEqual(
+      layout === "directory" ? ["SKILL.md", "reference.txt"] : ["SKILL.md"],
+    );
+    const explicitWorker = await materialize(explicit);
+    const hidden = explicitWorker.snapshot.resolvedSkills.find(
+      (skill) => skill.name === canonicalName,
+    );
+    assert(hidden);
+    expect(path.basename(hidden.filePath)).toBe("SKILL.md");
+    expect(await read(hidden.filePath)).toBe(hiddenMarkdown);
+    if (layout === "directory") {
+      expect(await read(path.join(hidden.baseDir, "reference.txt"))).toBe("Hidden companion");
+      const legacySnapshot = structuredClone(snapshot);
+      const legacyEntry = legacySnapshot.skills.find((skill) => skill.name === canonicalName);
+      assert(legacyEntry);
+      delete legacyEntry.source;
+      const legacyBefore = structuredClone(legacySnapshot);
+      const legacyDelivery = await prepare(legacySnapshot, selections, workspace);
+      expect(legacyDelivery?.skills.map((skill) => skill.name)).toEqual(["visible", canonicalName]);
+      expect(legacySnapshot).toEqual(legacyBefore);
+    } else {
+      await expect(read(path.join(hidden.baseDir, "reference.txt"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      const hiddenParents = new Set([path.dirname(hiddenFile), path.dirname(canonicalFile)]);
+      expect(
+        prepareSkillReadResources(snapshot, [])?.hostRoots.some((root) =>
+          hiddenParents.has(root.directoryPath),
+        ),
+      ).toBe(false);
+    }
+    expect(snapshot).toEqual(beforeSnapshot);
+    expect(selections).toEqual(beforeSelections);
+    expect(await read(hiddenFile)).toBe(hiddenMarkdown);
+    expect(await read(companion)).toBe("Hidden companion");
+    expect(await prepare(snapshot, [], workspace)).toEqual(ordinary);
+    const worker = await materialize(ordinary!);
+    expect(worker.snapshot.discoverySkills?.map((skill) => skill.name)).toEqual(["visible"]);
+    const delivered = worker.snapshot.discoverySkills![0]!;
+    expect(delivered.filePath).not.toBe(snapshot.resolvedSkills![0]!.filePath);
+    expect(await read(delivered.filePath)).toBe(markdown);
+    await fs.writeFile(hiddenFile, hiddenMarkdown.replace("---\n", "---\nname: changed-name\n"));
+    try {
+      await expect(prepare(snapshot, selections, workspace)).rejects.toThrow(
+        "Explicit skill no longer matches the prepared catalog",
+      );
+    } finally {
+      await fs.writeFile(hiddenFile, hiddenMarkdown);
+    }
+    expect(snapshot).toEqual(beforeSnapshot);
+    expect(selections).toEqual(beforeSelections);
+  },
+);

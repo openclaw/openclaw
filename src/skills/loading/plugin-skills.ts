@@ -354,23 +354,13 @@ function resolvePluginSkillRecords(
     }
   }
   const candidates = [...records.values()];
-  const nameCounts = new Map<string, number>();
-  for (const { skill } of candidates) {
-    nameCounts.set(skill.name, (nameCounts.get(skill.name) ?? 0) + 1);
-  }
-  const configured =
-    config?.skills?.limits && declaredRoots.some(({ markdown }) => markdown)
-      ? resolveConfiguredPluginSkillRecords(record, config, metadataSnapshot)
-      : undefined;
+  const configured = declaredRoots.some(({ markdown }) => markdown)
+    ? resolveConfiguredPluginSkillRecords(record, config, metadataSnapshot)
+    : [];
   const flatNames = new Set(
-    [
-      ...candidates.filter(
-        ({ skill }) =>
-          skill.resourceScope === "file" &&
-          (configured !== undefined || nameCounts.get(skill.name)! > 1),
-      ),
-      ...(configured ?? []),
-    ].map(({ skill }) => skill.name),
+    [...candidates.filter(({ skill }) => skill.resourceScope === "file"), ...configured].map(
+      ({ skill }) => skill.name,
+    ),
   );
   if (!flatNames.size) {
     return candidates;
@@ -415,8 +405,7 @@ function resolvePluginSkillRecords(
   if (!pluginRoot) {
     throw new Error("Installed plugin root not found.");
   }
-  for (const entry of configured ??
-    resolveConfiguredPluginSkillRecords(record, config, metadataSnapshot)) {
+  for (const entry of configured) {
     if (!flatNames.has(entry.skill.name)) {
       continue;
     }

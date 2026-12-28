@@ -180,8 +180,13 @@ it("resolves explicit hidden Skills on the host before native catalog validation
     name: "command-alias",
     path: path.join(f.gateway, "skills", "hidden", "SKILL.md"),
   };
+  const before = { ...selected };
   const delivery = await f.deliver([selected]);
-  expect(f.skillResources.resolveExplicitSkill).toHaveBeenCalledWith(selected);
+  expect(f.skillResources.resolveExplicitSkill).toHaveBeenCalledWith({
+    name: "hidden",
+    path: before.path,
+  });
+  expect(selected).toEqual(before);
   expect(delivery?.skills.map((skill) => skill.name)).toEqual(["guide", "hidden"]);
   expect(delivery?.skills[1]).toMatchObject({ sourcePath: selected.path, modelVisible: true });
 });

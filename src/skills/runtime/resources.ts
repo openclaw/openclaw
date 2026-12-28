@@ -13,6 +13,7 @@ import {
   SKILL_RESOURCE_MAX_SKILLS,
   type SkillResourceDelivery,
 } from "../../../packages/gateway-protocol/src/schema/skill-resources.js";
+import { canonicalizePath } from "../../agents/utils/paths.js";
 import {
   getAgentWorkspaceAccess,
   WorkspaceAccessUnavailableError,
@@ -42,6 +43,7 @@ import {
   captureSkillLibraryPreparation,
   prepareSkillLibrarySelection,
 } from "../library/selection.js";
+import { CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS } from "../lifecycle/clawhub-store.js";
 import { loadSingleSkillDirectory } from "../loading/local-loader.js";
 import { createSyntheticSourceInfo, type Skill } from "../loading/skill-contract.js";
 import { readSkillSourceInstall } from "../loading/skill-entry-metadata.js";
@@ -270,9 +272,20 @@ export async function prepareSkillResourceDelivery(
     ) {
       continue;
     }
-    const skillDir = path.dirname(selected.path);
+    const pathSyntax =
+      !selected.path.startsWith("/") && path.win32.isAbsolute(selected.path)
+        ? path.win32
+        : path.posix;
+    const skillDir = pathSyntax.dirname(selected.path);
     const selectedFileHost = resolveExplicitSkillSelectionFileHost(selected);
-    const gatewayOwned = snapshot.skills.some((skill) => skill.gatewayFilePath === selected.path);
+    const gatewayOwned = snapshot.skills.some(
+      (entry) =>
+        entry.gatewayFilePath !== undefined &&
+        entry.source?.fileHost !== "workspace" &&
+        (entry.gatewayFilePath === selected.path ||
+          (selectedFileHost === undefined &&
+            canonicalizePath(entry.gatewayFilePath) === selected.path)),
+    );
     let fileHost = selectedFileHost ?? (gatewayOwned ? "gateway" : undefined);
     if (!fileHost) {
       const sourceWorkspace = snapshot.skillRoots?.agentWorkspaceDir ?? workspaceDir;
@@ -281,11 +294,37 @@ export async function prepareSkillResourceDelivery(
         : false;
       fileHost = hasRemoteWorkspace ? "workspace" : "gateway";
     }
+    const catalogSources = snapshot.skills.flatMap((entry) => {
+      const sourcePath = entry.gatewayFilePath ?? entry.source?.filePath;
+      return sourcePath !== undefined &&
+        (entry.source?.fileHost === undefined || entry.source.fileHost === fileHost) &&
+        (fileHost === "gateway"
+          ? entry.gatewayFilePath !== undefined || selectedFileHost === undefined
+          : entry.gatewayFilePath === undefined)
+        ? [{ entry, sourcePath }]
+        : [];
+    });
+    const preparedCatalog = (
+      catalogSources.find((source) => source.sourcePath === selected.path) ??
+      (fileHost === "gateway"
+        ? catalogSources.find((source) => canonicalizePath(source.sourcePath) === selected.path)
+        : undefined)
+    )?.entry;
+    const readSelection = copyExplicitSkillSelectionFileHost(selected, {
+      ...selected,
+      name:
+        preparedCatalog?.name ??
+        (CLAWHUB_SKILL_ARCHIVE_ROOT_MARKERS.some(
+          (marker) => marker === pathSyntax.basename(selected.path),
+        )
+          ? pathSyntax.basename(skillDir).trim()
+          : selected.name),
+    });
     let loaded: Skill | null;
     try {
       loaded = await (
         fileHost === "gateway" ? localSkillResourceReader : getSourceReader()
-      ).resolveExplicitSkill(selected);
+      ).resolveExplicitSkill(readSelection);
       if (loaded) {
         loaded = recordSkillFileHost({ ...loaded }, fileHost);
       }
@@ -296,10 +335,12 @@ export async function prepareSkillResourceDelivery(
     const admitted = snapshot.skills.find(
       (skill) =>
         skill.name === loaded?.name &&
-        (fileHost === "gateway"
-          ? skill.gatewayFilePath === selected.path ||
-            (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
-          : skill.gatewayFilePath === undefined),
+        (preparedCatalog
+          ? skill === preparedCatalog
+          : fileHost === "gateway"
+            ? skill.gatewayFilePath === selected.path ||
+              (selectedFileHost === undefined && skill.gatewayFilePath === undefined)
+            : skill.gatewayFilePath === undefined),
     );
     if (
       !loaded ||

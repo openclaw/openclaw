@@ -30,6 +30,7 @@ import {
   resolvePluginSkillRoots,
 } from "./plugin-skills.js";
 import { mergeSkillRecords } from "./skill-precedence.js";
+import { resolveSkillDiscoveryLimits } from "./skill-root-discovery.js";
 import { loadSkillRootRecords } from "./skill-root-loader.js";
 import { loadWorkspaceSkills } from "./workspace-skill-loader.js";
 
@@ -854,9 +855,18 @@ describe("resolvePluginSkillRoots", () => {
       }
     },
   );
-  it("keeps each deferred flat agent ahead of lower-priority plugin skills", async () => {
+  it.each(["set", "default"])("keeps deferred plugin priority (%s limits)", async (mode) => {
     const agents = path.join(f.p, "agents");
     await fs.mkdir(agents);
+    if (mode === "default") {
+      const { maxSkillsLoadedPerSource } = resolveSkillDiscoveryLimits();
+      for (let index = 0; index < maxSkillsLoadedPerSource; index += 1) {
+        await fs.writeFile(
+          path.join(agents, `0-helper-${index}.md`),
+          "---\nname: helper-" + index + "\ndescription: Capacity helper\n---\n",
+        );
+      }
+    }
     for (const name of ["a", "b", "c", "d", "e"]) {
       const shared = name === "d" || name === "e";
       await fs.writeFile(
@@ -888,7 +898,7 @@ describe("resolvePluginSkillRoots", () => {
     register(firstPlugin, secondPlugin);
     const config = {
       ...enabled("helper", "other"),
-      skills: { limits: { maxSkillsLoadedPerSource: 1 } },
+      ...(mode === "set" ? { skills: { limits: { maxSkillsLoadedPerSource: 1 } } } : {}),
     };
     await withPluginInstallRoots(
       { ...resolvePluginInstallRoots(), stateDir: path.join(f.w, "deferred-preview-state") },
