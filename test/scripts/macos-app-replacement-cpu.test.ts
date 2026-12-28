@@ -1,23 +1,27 @@
 import { mkdirSync, symlinkSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { expect } from "vitest";
 import { createCommandTest } from "../helpers/command-fixture.js";
 
 const test = createCommandTest();
-const monitor = "scripts/perf/macos-app-replacement-cpu.swift";
+const monitor = fileURLToPath(
+  new URL("../../scripts/perf/macos-app-replacement-cpu.swift", import.meta.url),
+);
 
 test.skipIf(process.platform !== "darwin")(
   "reports CPU time and zero install-directory events for an idle linked bundle without Python",
   async ({ command }) => {
     const root = command.createTempDir("openclaw-app-cpu-");
-    const bundle = path.join(root, "installed.app");
+    const bundle = path.join(root, "--help");
     const target = path.join(root, "actual.app");
     mkdirSync(target);
     symlinkSync(target, bundle);
     const result = await command.run(
       "/usr/bin/swift",
-      [monitor, String(process.pid), bundle + "/.", "1"],
+      [monitor, String(process.pid), "--", "--help", "1"],
       {
+        cwd: root,
         env: { ...process.env, PATH: root },
       },
     );

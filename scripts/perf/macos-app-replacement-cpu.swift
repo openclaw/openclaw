@@ -45,11 +45,19 @@ func positiveInteger(_ argument: String) -> Int? {
     return value
 }
 
-let args = Array(CommandLine.arguments.dropFirst())
-if args.contains("-h") || args.contains("--help") {
+let arguments = CommandLine.arguments.dropFirst()
+let separator = arguments.firstIndex(of: "--") ?? arguments.endIndex
+let beforeSeparator = arguments[..<separator]
+if beforeSeparator.contains(where: { ["-h", "--h", "--he", "--hel", "--help"].contains($0) }) {
     print(usage)
     exit(0)
 }
+for argument in beforeSeparator where argument.utf8.first == 0x2D && argument != "-" {
+    guard argument.range(of: #"^-(?:\p{Nd}+|\p{Nd}*\.\p{Nd}+)$"#, options: .regularExpression) != nil else {
+        fail(usage, status: 2)
+    }
+}
+let args = Array(beforeSeparator) + arguments.dropFirst(beforeSeparator.count + 1)
 guard args.count == 3, let pid = positiveInteger(args[0]), let duration = positiveInteger(args[2]) else {
     fail(usage, status: 2)
 }
@@ -60,8 +68,9 @@ guard FileManager.default.fileExists(atPath: bundle, isDirectory: &isDirectory),
 }
 
 // Watch the containing directory itself. A bundle can be replaced by rename or installed as a symlink.
-let components = bundle.split(separator: "/").filter { $0 != "." }
-let parent = (bundle.hasPrefix("/") ? "/" : "") + components.dropLast().joined(separator: "/")
+let scalars = bundle.unicodeScalars
+let components = scalars.split(separator: "/").map(String.init).filter { $0 != "." }
+let parent = (scalars.first == "/" ? "/" : "") + components.dropLast().joined(separator: "/")
 let directory = open(parent.isEmpty ? "." : parent, O_RDONLY | O_CLOEXEC)
 guard directory >= 0 else { fail("open install directory: \(String(cString: strerror(errno)))") }
 let queue = kqueue()
