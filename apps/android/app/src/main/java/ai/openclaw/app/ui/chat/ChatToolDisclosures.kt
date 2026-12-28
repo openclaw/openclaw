@@ -109,7 +109,7 @@ internal class ChatToolDisclosures(
 
   operator fun get(group: ChatTimelineItem.ToolActivity): ChatToolDisclosure? {
     val saved = groups[savedKey(group)] ?: return null
-    val limit = maxOf(saved.limit, group.restoredToolLimit(saved.limit, saved.boundary))
+    val limit = group.restoredToolLimit(saved.limit, saved.boundary)
     return if (limit == saved.limit) saved else saved.copy(limit = limit)
   }
 

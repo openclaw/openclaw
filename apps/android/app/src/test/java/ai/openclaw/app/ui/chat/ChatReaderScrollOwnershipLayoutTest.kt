@@ -68,6 +68,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -474,22 +475,36 @@ class ChatReaderScrollOwnershipLayoutTest {
   @GraphicsMode(GraphicsMode.Mode.NATIVE)
   fun clippedManagedImageWaitsForTheGatewayPreview() = checkImageRestore(managed = true)
 
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun aMissingImageBetweenTextBlocksKeepsTheFirstVisibleBlock() = checkImageRestore(splitText = true)
+
   private fun checkImageRestore(
+    splitText: Boolean = false,
     managed: Boolean = false,
     failDecode: Boolean = false,
     jump: Boolean = false,
   ) {
-    val bitmap = Bitmap.createBitmap(240, 56, Bitmap.Config.ARGB_8888)
+    val bitmap = Bitmap.createBitmap(240, if (splitText) 144 else 56, Bitmap.Config.ARGB_8888)
     val bytes = ByteArrayOutputStream()
     assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, bytes))
     bitmap.recycle()
     val image =
       if (managed) ChatMessageContent(type = "image", artifactId = "photo", alt = "image/png") else ChatMessageContent(type = "image", mimeType = "image/png", base64 = Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP))
     val managedBytes = bytes.toByteArray().takeIf { managed }
-    val cached = (1..30).map { message("Row $it", if (it % 2 == 0) "assistant" else "user", it) }
+    val cached =
+      (1..30).map {
+        val message = message("Row $it", if (it % 2 == 0) "assistant" else "user", it)
+        if (splitText && it == 24) message.copy(content = message.content + ChatMessageContent(type = "text", text = "After the image")) else message
+      }
     val live =
       cached.map { row ->
-        val content = if (row.role == "assistant") listOf(image) + row.content + image else row.content
+        val content =
+          when {
+            splitText && row.id == "Row 24" -> listOf(row.content.first(), image, row.content.last())
+            !splitText && row.role == "assistant" -> listOf(image) + row.content + image
+            else -> row.content
+          }
         row.copy(id = "live-" + row.id, entryId = "entry-" + row.id, content = content)
       }
     val saved = if (managed) live.map { it.copy(id = "cached-" + it.id, entryId = null) } else cached
@@ -540,7 +555,7 @@ class ChatReaderScrollOwnershipLayoutTest {
 
     fun position() =
       composeRule
-        .onNodeWithText(if (failDecode) "Row 24" else "Row 23", useUnmergedTree = true)
+        .onNodeWithText(if (failDecode || splitText) "Row 24" else "Row 23", useUnmergedTree = true)
         .assertIsDisplayed()
         .fetchSemanticsNode()
         .positionInRoot.y
@@ -555,7 +570,12 @@ class ChatReaderScrollOwnershipLayoutTest {
           .size
       }
     assertTrue(height > with(composeRule.density) { 160.dp.roundToPx() })
-    val offset = if (failDecode) height / 2 else height - 29
+    val offset =
+      when {
+        splitText -> height - with(composeRule.density) { 38.dp.roundToPx() }
+        failDecode -> height / 2
+        else -> height - 29
+      }
     scroll(offset)
     decode()
     val before = position()
@@ -564,6 +584,11 @@ class ChatReaderScrollOwnershipLayoutTest {
     restoration.emulateSavedInstanceStateRestore()
     composeRule.waitForIdle()
     composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)
+    if (managed) {
+      composeRule.runOnIdle { assertFalse(reader.navigation.isNavigating) }
+      assertNotEquals(ViewportPosition(6, 0), viewport().position)
+    }
+    if (splitText) assertEquals(before, position(), 1f)
     composeRule.runOnIdle { reconnected = true }
     composeRule.waitForIdle()
     composeRule.onAllNodesWithContentDescription("image/png", useUnmergedTree = true).assertCountEquals(0)

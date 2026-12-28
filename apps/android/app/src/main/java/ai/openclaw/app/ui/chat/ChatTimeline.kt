@@ -26,7 +26,7 @@ internal sealed class ChatTimelineItem {
     val hasUnresolvedTools: Boolean = false,
     val knownRunIds: Set<String> = message.runId?.let { setOf(it) }.orEmpty(),
     val historyIndex: Int = 0,
-    val readingTurn: String? = null,
+    val readingTurn: ChatMessage? = null,
   ) : ChatTimelineItem()
 
   /** Durable queued/failed offline command shown below the transcript until acked or deleted. */
@@ -304,7 +304,7 @@ private fun buildTranscriptTimeline(
       if (toolScope != toolScopes[index] || message.startsToolScope()) {
         flushToolActivity()
         toolScope = toolScopes[index]
-        prompt = message.takeIf { it.role.equals("user", ignoreCase = true) && it.hasReadingIdentity() }
+        prompt = message.takeIf { it.role.equals("user", ignoreCase = true) }
       }
       if (message.turnBoundary || message.isForwardedBoundary()) {
         flushToolActivity()
@@ -337,7 +337,7 @@ private fun buildTranscriptTimeline(
           add(
             classified.copy(
               historyIndex = index,
-              readingTurn = if (message.hasReadingIdentity()) null else prompt?.readingVersion(),
+              readingTurn = if (message.hasReadingIdentity() || message === prompt) null else prompt,
               turnBoundary = pendingTurnBoundary || classified.turnBoundary,
               hasUnresolvedTools = projection.relatedTools.any { it.pending || it.activity.requiresReply },
               knownRunIds = projection.relatedTools.mapNotNull { it.runId }.toSet() + listOfNotNull(message.runId),
@@ -457,7 +457,7 @@ private inline fun ChatTimelineItem.readingVersion(
   version: (ChatMessage) -> String?,
 ): String? =
   when (this) {
-    is ChatTimelineItem.Message -> version(message)?.let { if (canonical || readingTurn == null) it else "$it:turn:$readingTurn" }
+    is ChatTimelineItem.Message -> version(message)
     is ChatTimelineItem.WorkedSummary -> version(identity)?.let { "worked:$it" }
     is ChatTimelineItem.ToolActivity -> sources.lastOrNull { it.entryId != null || it.hasReadingIdentity() }?.toolSourceVersion(canonical)
     else -> null
@@ -473,10 +473,22 @@ private fun ChatMessage.readingVersion(hasPrompt: Boolean = false): String {
 internal fun chatTimelineItemVersion(item: ChatTimelineItem): String? =
   when (item) {
     is ChatTimelineItem.WorkedSummary -> item.disclosureKey.takeIf { it != item.key }
-    else -> item.readingVersion { it.readingVersion(hasPrompt = item is ChatTimelineItem.Message && item.readingTurn != null) }
+    is ChatTimelineItem.Message -> item.replyVersion(canonicalSource = item.message.entryId != null)
+    else -> item.readingVersion { it.readingVersion() }
   }
 
-internal fun ChatTimelineItem.Message.matchesReadingVersion(version: String?): Boolean = message.hasReadingIdentity() || chatTimelineItemVersion(this) == version || (readingTurn != null && message.readingVersion() == version)
+private fun ChatTimelineItem.Message.replyVersion(canonicalSource: Boolean): String {
+  val prompt = readingTurn?.takeIf { !canonicalSource || it.hasReadingIdentity() }
+  val reply = message.readingVersion(hasPrompt = prompt != null)
+  return if (prompt == null) reply else "$reply:turn:${prompt.readingVersion()}"
+}
+
+internal fun ChatTimelineItem.Message.matchesReadingVersion(state: ChatReaderState): Boolean {
+  val version = state.readingItemVersion ?: return false
+  if (replyVersion(canonicalSource = state.readingItemCanonicalVersion != null) == version) return true
+  if (state.readingItemCanonicalVersion != null) return false
+  return (readingTurn != null && message.readingVersion() == version) || message.withoutInlineImagesVersion() == version
+}
 
 internal fun ChatTimelineItem.WorkedSummary.toggleWorkKeys(keys: Set<String>): Set<String> = if (expanded) keys - key - disclosureKey - identity.id else keys + disclosureKey
 
@@ -491,8 +503,6 @@ internal fun ChatMessage.toolSourceVersion(canonical: Boolean): String? =
     hasReadingIdentity() -> "tools:${readingVersion()}"
     else -> null
   }
-
-internal fun chatTimelineItemWithoutInlineImagesVersion(item: ChatTimelineItem): String? = item.readingVersion { it.withoutInlineImagesVersion() }
 
 internal fun ChatTimelineItem.Message.hasImages(): Boolean = message.content.any { it.type == "image" }
 

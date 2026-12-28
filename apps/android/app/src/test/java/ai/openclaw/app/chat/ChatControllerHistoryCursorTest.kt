@@ -494,6 +494,45 @@ class ChatControllerHistoryCursorTest {
     }
 
   @Test
+  fun invalidReaderCursorReopensTheSameTailWithFreshProgress() =
+    runTest {
+      val requests = mutableListOf<String?>()
+      val controller =
+        backgroundScope.createChatController { method, params ->
+          if (method != "chat.history") {
+            emptyChatGatewayResponse(method)
+          } else {
+            val cursor =
+              chatControllerTestJson
+                .parseToJsonElement(requireNotNull(params))
+                .jsonObject["cursor"]
+                ?.jsonPrimitive
+                ?.content
+            requests += cursor
+            when (cursor) {
+              null -> pageWithOlder(if (requests.size == 1) "stale" else "fresh", row("tail"))
+              "stale" -> """{"windowReset":true}"""
+              "fresh" -> page(row("head"))
+              else -> error("unexpected cursor $cursor")
+            }
+          }
+        }
+      controller.load(key)
+      runCurrent()
+      val first = controller.historyPaging.value
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      val reopened = controller.historyPaging.value
+      assertTrue(reopened.hasOlder && reopened.windowRevision != first.windowRevision)
+      assertEquals(0, reopened.olderPagesLoaded)
+      controller.loadHistoryPage(older = true, restoring = true)
+      runCurrent()
+      assertEquals(listOf(null, "stale", null, "fresh"), requests)
+      assertEquals(listOf("head", "tail"), controller.messages.value.map { it.entryId })
+      assertEquals(reopened.windowRevision, controller.historyPaging.value.windowRevision)
+    }
+
+  @Test
   fun automaticReaderRestoreCannotWalkEveryHiddenCursorInOneRequest() =
     runTest {
       val requests = mutableListOf<String?>()

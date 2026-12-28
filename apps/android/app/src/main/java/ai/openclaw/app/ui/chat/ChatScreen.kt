@@ -1882,6 +1882,7 @@ private fun ChatMessageList(
       historyFromCache = historyFromCache || gatewayOffline || historyPaging.awaitingReconnect,
       ownerKey = remember(workOwner) { chatReaderOwnerKey(workOwner) },
       olderPagesLoaded = historyPaging.olderPagesLoaded,
+      windowRevision = historyPaging.windowRevision,
       onRestoreOlderHistory = onRestoreOlderHistory.takeIf { !gatewayOffline && historyPaging.hasOlder },
       olderRestoreFailed = historyPaging.failed && !historyPaging.loading,
       onRevealReadingItem = { state ->
@@ -2468,6 +2469,8 @@ internal fun ChatBubble(
     var imageOffset = 0
     var transcriptShown = false
     val firstTextGroup = if (codeReaders == null) -1 else groups.indexOfFirst { parts -> parts.any { it.type == "text" } }
+    val trackTextRuns = !isUser && orderedContent.count { it.type == "text" } > 1
+    var textOffset = 0
     caption?.let {
       Text(it, modifier = Modifier.padding(horizontal = CHAT_MESSAGE_TEXT_INSET_DP.dp), style = ClawTheme.type.caption, color = ClawTheme.colors.textMuted)
     }
@@ -2486,60 +2489,68 @@ internal fun ChatBubble(
           loadMedia = loadMediaArtifact,
         )
       } else {
-        ChatMessageTextSurface(isUser) {
-          if (collapsibleUserText && messageText.isNotBlank()) {
-            ChatUserMessageText(
-              textParts = displayableContent.mapNotNull { it.text },
-              plainText = messageText,
-              expanded = userMessageExpanded,
-              onExpandedChange = { userMessageExpanded = it },
-            )
-          }
-          val firstTextIndex = if (groupIndex == firstTextGroup) parts.indexOfFirst { it.type == "text" } else -1
-          parts.forEachIndexed { partIndex, part ->
-            when {
-              part.type == "text" && !collapsibleUserText -> {
-                CompositionLocalProvider(LocalChatCodeReaderHandoff provides codeReaders.takeIf { partIndex == firstTextIndex }) {
-                  ChatMarkdown(
-                    text = part.text.orEmpty(),
-                    textColor = ClawTheme.colors.text,
-                    isStreaming = live,
-                    bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+        val firstRun = textOffset
+        if (trackTextRuns) textOffset += parts.count { it.type == "text" }
+        key(if (trackTextRuns) messageId else null, firstRun, textOffset) {
+          ChatMessageTextSurface(isUser) {
+            var run = firstRun
+            if (collapsibleUserText && messageText.isNotBlank()) {
+              ChatUserMessageText(
+                textParts = displayableContent.mapNotNull { it.text },
+                plainText = messageText,
+                expanded = userMessageExpanded,
+                onExpandedChange = { userMessageExpanded = it },
+              )
+            }
+            val firstTextIndex = if (groupIndex == firstTextGroup) parts.indexOfFirst { it.type == "text" } else -1
+            parts.forEachIndexed { partIndex, part ->
+              when {
+                part.type == "text" && !collapsibleUserText -> {
+                  val ordinal = if (trackTextRuns) run++ else -1
+                  CompositionLocalProvider(LocalChatCodeReaderHandoff provides codeReaders.takeIf { partIndex == firstTextIndex }) {
+                    ChatReaderTextBlock(ordinal) {
+                      ChatMarkdown(
+                        text = part.text.orEmpty(),
+                        textColor = ClawTheme.colors.text,
+                        isStreaming = live,
+                        bodyStyle = ClawTheme.type.body.copy(fontWeight = FontWeight.Normal),
+                      )
+                    }
+                  }
+                }
+
+                part.type == "text" -> {}
+
+                (part.isAudioAttachment() || part.isVideoAttachment()) && part.hasPlayableMediaArtifact() -> {
+                  ChatMediaPlayerCard(
+                    content = part,
+                    kind = if (part.isAudioAttachment()) GatewayMediaKind.Audio else GatewayMediaKind.Video,
+                    playbackBlocked = inlineMediaPlaybackBlocked,
+                    loadMedia = loadMediaArtifact,
                   )
                 }
-              }
 
-              part.type == "text" -> {}
+                part.isAudioAttachment() || part.isVideoAttachment() -> {
+                  ChatMediaAttachmentLabel(content = part)
+                }
 
-              (part.isAudioAttachment() || part.isVideoAttachment()) && part.hasPlayableMediaArtifact() -> {
-                ChatMediaPlayerCard(
-                  content = part,
-                  kind = if (part.isAudioAttachment()) GatewayMediaKind.Audio else GatewayMediaKind.Video,
-                  playbackBlocked = inlineMediaPlaybackBlocked,
-                  loadMedia = loadMediaArtifact,
-                )
-              }
+                part.type == "canvas" && normalizedRole == "assistant" -> {
+                  ChatInlineWidget(
+                    preview = checkNotNull(part.widget),
+                    resolverReady = inlineWidgetResolverReady,
+                    resolveResource = resolveInlineWidgetResource,
+                  )
+                }
 
-              part.isAudioAttachment() || part.isVideoAttachment() -> {
-                ChatMediaAttachmentLabel(content = part)
-              }
-
-              part.type == "canvas" && normalizedRole == "assistant" -> {
-                ChatInlineWidget(
-                  preview = checkNotNull(part.widget),
-                  resolverReady = inlineWidgetResolverReady,
-                  resolveResource = resolveInlineWidgetResource,
-                )
-              }
-
-              else -> {
-                Text(text = part.fileName ?: nativeString("Attachment"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+                else -> {
+                  Text(text = part.fileName ?: nativeString("Attachment"), style = ClawTheme.type.body, color = ClawTheme.colors.textMuted)
+                }
               }
             }
-          }
-          if (transcript != null && !transcriptShown) {
-            transcriptShown = true
-            ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
+            if (transcript != null && !transcriptShown) {
+              transcriptShown = true
+              ChatVoiceTranscriptBlock(transcript = transcript, stateKey = messageId)
+            }
           }
         }
       }

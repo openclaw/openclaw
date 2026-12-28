@@ -39,6 +39,7 @@ internal class ChatReaderAnchors(
   ) {
     val points = mutableSetOf<ChatReaderAnchor>()
     var textTail: Int? = null
+    val textRuns = mutableMapOf<Int, ChatReaderTextRun>()
     var pendingImages by mutableStateOf(emptySet<Any>())
   }
 
@@ -86,7 +87,18 @@ internal class ChatReaderAnchors(
     revision++
   }
 
-  fun textTail(key: Any): Int? = rows[key]?.textTail
+  fun textRun(
+    key: Any,
+    offset: Int,
+  ): Int = rows[key]?.textRuns?.entries?.maxOfOrNull { (index, run) -> if ((run.distance ?: -1) > offset) index else -1 } ?: -1
+
+  fun textTail(
+    key: Any,
+    run: Int,
+  ): Int? {
+    val row = rows[key] ?: return null
+    return if (run < 0) row.textTail else row.textRuns[run]?.distance
+  }
 
   fun decodingImages(key: Any): Boolean = !rows[key]?.pendingImages.isNullOrEmpty()
 

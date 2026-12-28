@@ -533,6 +533,26 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
+  fun aClippedPreviewDoesNotExposeCallsBeyondItsSavedCutoff() {
+    val rows = (1..25).map { i -> row(i).copy(content = listOf(ChatMessageContent(type = "toolCall", toolActivity = ChatToolActivity("read-$i", "read", "report-$i", "done", false)))) }
+    var history = timeline(rows)
+    val tools = ChatToolDisclosures { history }
+    val group = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    tools[group] = 20
+    history = timeline(rows.drop(5))
+    val current = history.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val limit = checkNotNull(tools[current]).limit
+    assertEquals(15, limit)
+    assertEquals(
+      "read-20",
+      current.tools
+        .take(limit)
+        .last()
+        .activity.toolCallId,
+    )
+  }
+
+  @Test
   fun aNewOpenCallSurvivesGrowthAndClipping() = checkToolGrowth(rekey = false)
 
   @Test
@@ -890,10 +910,26 @@ class ChatHistoryReaderLayoutTest {
   }
 
   @Test
-  fun aTimestampFreeReplyDoesNotStopOnTheSameTextInANewerTurn() {
+  fun aTimestampFreeReplyDoesNotStopOnTheSameTextInANewerTurn() = checkRepeatedReply(timedPrompt = true)
+
+  @Test
+  fun anUntimedPromptStillDistinguishesRepeatedRepliesAcrossPages() = checkRepeatedReply(timedPrompt = false)
+
+  @Test
+  fun aClippedUntimedReplyCanGainItsPromptAndImageTogether() {
+    val cached = row(2).copy(entryId = null, timestampMs = null)
+    val selected = ChatTimelineItem.Message(cached)
+    val state = ChatReaderState(readingItemKey = chatTimelineItemKey(selected), readingItemVersion = chatTimelineItemVersion(selected))
+    val reply = cached.copy(id = "live-2", entryId = "entry-2", content = cached.content + ChatMessageContent(type = "image", base64 = "YQ=="))
+    val live = reconcileMessageIds(listOf(cached), listOf(row(1, "user"), reply))
+    assertTrue(live.last().id != cached.id)
+    assertEquals(0, timeline(live).readingIndex(state))
+  }
+
+  private fun checkRepeatedReply(timedPrompt: Boolean) {
     fun message(i: Int) =
       when (i) {
-        19, 49 -> row(i, "user")
+        19, 49 -> row(i, "user").copy(timestampMs = i.toLong().takeIf { timedPrompt })
         20, 50 -> row(i).copy(timestampMs = null, content = listOf(ChatMessageContent(text = "Done")))
         else -> row(i)
       }
@@ -953,12 +989,27 @@ class ChatHistoryReaderLayoutTest {
 
   private fun timeline(messages: List<ChatMessage>) = prepareChatHistory(messages, "session", "session").buildTimeline(0, emptyList(), null)
 
+  @Test
+  fun aReplacementCursorCanReachTheSavedRowAfterTheSameTailReopens() {
+    val full = (1..30).map { row(it) }
+    val tail = full.takeLast(8)
+    checkCollapsedHistoryRestore(full, listOf(tail, tail, full), reopen = true)
+  }
+
+  @Test
+  fun repeatedWindowResetsConsumeTheExistingBoundedProbeBudget() {
+    val full = (1..30).map { row(it) }
+    checkCollapsedHistoryRestore(full, List(7) { full.takeLast(8) }, restoredKey = "message:row-30", reopen = true, expectedLoads = 5)
+  }
+
   private fun checkCollapsedHistoryRestore(
     original: List<ChatMessage>,
     pages: List<List<ChatMessage>>,
     key: String = "message:row-20",
     restoredKey: String = key,
     disconnectAt: Int? = null,
+    reopen: Boolean = false,
+    expectedLoads: Int = pages.lastIndex,
   ) {
     var restarted = false
     var reconnected by mutableStateOf(false)
@@ -973,7 +1024,8 @@ class ChatHistoryReaderLayoutTest {
           history,
           historyLoading = false,
           historyFromCache = disconnected,
-          olderPagesLoaded = if (disconnected) 0 else loads,
+          olderPagesLoaded = if (disconnected || reopen) 0 else loads,
+          windowRevision = if (reopen) loads.toLong() else 0,
           onRestoreOlderHistory = if (!disconnected && loads < pages.lastIndex) ({ loads++ }) else null,
         )
       readerScope = rememberCoroutineScope()
@@ -998,7 +1050,7 @@ class ChatHistoryReaderLayoutTest {
       }
       composeRule.waitForIdle()
     }
-    assertEquals(pages.lastIndex, loads)
+    assertEquals(expectedLoads, loads)
     composeRule.onNodeWithText(restoredKey).assertIsDisplayed()
     composeRule.runOnIdle {
       val visible = reader.listState.layoutInfo.visibleItemsInfo

@@ -126,12 +126,45 @@ internal fun ChatBubbleContainer(
 
 private val ChatTextBottom = HorizontalAlignmentLine(::maxOf)
 
+internal class ChatReaderTextRun {
+  val top = HorizontalAlignmentLine(::minOf)
+  var distance: Int? = null
+}
+
+@Composable
+internal fun ChatReaderTextBlock(
+  index: Int,
+  content: @Composable () -> Unit,
+) {
+  val row = LocalChatReaderRow.current
+  if (row == null || index < 0) {
+    content()
+    return
+  }
+  val run = remember(row, index) { ChatReaderTextRun() }
+  DisposableEffect(run) {
+    row.textRuns[index] = run
+    onDispose { row.textRuns.remove(index, run) }
+  }
+  Box(
+    modifier =
+      Modifier.layout { measurable, constraints ->
+        val text = measurable.measure(constraints)
+        layout(text.width, text.height, mapOf(run.top to 0)) { text.placeRelative(0, 0) }
+      },
+  ) { content() }
+}
+
 internal fun Modifier.measureChatTextTail(row: ChatReaderAnchors.Row?): Modifier {
   if (row == null) return this
   return layout { measurable, constraints ->
     val content = measurable.measure(constraints)
     val bottom = content[ChatTextBottom]
     row.textTail = if (bottom in 0..content.height) content.height - bottom else null
+    for (run in row.textRuns.values) {
+      val top = content[run.top]
+      run.distance = if (top in 0..content.height) content.height - top else null
+    }
     layout(content.width, content.height) { content.placeRelative(0, 0) }
   }
 }

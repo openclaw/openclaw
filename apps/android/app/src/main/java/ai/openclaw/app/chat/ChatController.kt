@@ -3327,9 +3327,12 @@ class ChatController internal constructor(
       optimisticMessagesByRunId.values + _messages.value.filter { it.id in sideAnswerState.value }
     }
 
-  private fun clearHistoryWindow(awaitingReconnect: Boolean = false) {
+  private fun clearHistoryWindow(
+    awaitingReconnect: Boolean = false,
+    windowRevision: Long = 0,
+  ) {
     historyWindow = null
-    historyPagingMutable.value = ChatHistoryPaging(awaitingReconnect = awaitingReconnect)
+    historyPagingMutable.value = ChatHistoryPaging(awaitingReconnect = awaitingReconnect, windowRevision = windowRevision)
   }
 
   /** Page reads never reconcile branch/run/outbox state from an older slice. */
@@ -3405,6 +3408,7 @@ class ChatController internal constructor(
                     loading = true,
                     olderComplete = merged.olderComplete,
                     olderPagesLoaded = historyPagingMutable.value.olderPagesLoaded + if (older) 1 else 0,
+                    windowRevision = historyPagingMutable.value.windowRevision,
                   )
                 enqueueTranscriptCacheWrite(owner.gatewayScope, checkNotNull(owner.agentId), owner.sessionKey, messages, null)
                 true
@@ -4667,7 +4671,7 @@ class ChatController internal constructor(
         // Same-route refresh retains loaded pages. Disconnect/reset/branch paths
         // retire them instead; cached rows never supply cursor authority.
         if (reopenWindow) {
-          clearHistoryWindow()
+          clearHistoryWindow(windowRevision = generation)
         } else {
           historyWindow?.takeIf { it.owner.generation == previousGeneration }?.let {
             historyWindow =
@@ -5040,6 +5044,7 @@ class ChatController internal constructor(
                     olderComplete = history.olderComplete,
                     failed = history.isDelta && previousPaging?.failed == true,
                     olderPagesLoaded = previousPaging?.olderPagesLoaded ?: 0,
+                    windowRevision = historyPagingMutable.value.windowRevision,
                   )
                 _defaultModelRef.value = history.defaultModelRef
                 if (mutationReconciliationState == null && branchSnapshot != null && historyBranchState != previousState) {
