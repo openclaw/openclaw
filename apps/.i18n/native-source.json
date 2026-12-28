@@ -3433,6 +3433,7 @@
     {"path":"apps/ios/WatchApp/Sources/WatchInboxChatDelivery.swift","kind":"ui-localized-call","surface":"apple","id":"native.apple.8e53fa1143c7692c","source":"Refresh this prompt from an updated iPhone before replying."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.c83463d615ab1395","source":"Attachments are too large to queue for one message; remove some and try again."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.d96df2768a3c76a6","source":"Chat failed"},
+    {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.ea9c1738fc0912a9","source":"Could not open the linked thread."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.e977f5a179f9bc52","source":"Could not queue message for later delivery."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.e559007177ac681d","source":"Could not refresh chat metadata. Tap Refresh to try again."},
     {"path":"apps/android/app/src/main/java/ai/openclaw/app/chat/ChatController.kt","kind":"ui-call","surface":"android","id":"native.android.bb36879e775ba73e","source":"Could not refresh models from $providers. Tap Refresh to retry."},

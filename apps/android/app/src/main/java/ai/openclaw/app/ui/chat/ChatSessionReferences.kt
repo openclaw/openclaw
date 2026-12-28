@@ -6,6 +6,7 @@ import ai.openclaw.app.i18n.nativeString
 import ai.openclaw.app.ui.SessionFilter
 import ai.openclaw.app.ui.design.ClawListItem
 import ai.openclaw.app.ui.design.ClawListPanel
+import ai.openclaw.app.ui.relativeSessionTime
 import ai.openclaw.app.ui.rememberSessionBrowserSearchState
 import ai.openclaw.app.ui.resolveSessionBrowserEntries
 import ai.openclaw.app.ui.sessionPresentationTitle
@@ -98,6 +99,7 @@ internal fun SessionReferenceList(
     }
   if (matches.isEmpty()) return
   ClawListPanel(items = matches) { session ->
-    ClawListItem(title = title(session), maxLines = 1, onClick = { onSelect(title(session), session.key) })
+    val time = (session.lastActivityAt ?: session.updatedAtMs)?.let { relativeSessionTime(it) }
+    ClawListItem(title = title(session), metadata = time, maxLines = 1, onClick = { onSelect(title(session), session.key) })
   }
 }

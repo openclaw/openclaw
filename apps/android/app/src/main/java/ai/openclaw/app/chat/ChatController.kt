@@ -3215,6 +3215,20 @@ class ChatController internal constructor(
     }
   }
 
+  /** Whether the session a tapped link names still exists; shows a notice when it cannot be opened. */
+  internal suspend fun findLinkedSession(sessionKey: String): Boolean {
+    if (_sessions.value.any { it.key == sessionKey }) return true
+    val selection = chatSelectionGeneration.value
+    val gatewayId = currentCacheScope()?.gatewayId
+    val agentId = _sessionOwnerAgentId.value.takeUnless { sessionKey.startsWith("agent:") }
+    val found =
+      runCatchingCancellable {
+        fetchSessionDescription(sessionKey, agentId) { method, params -> requestGatewayBound(gatewayId, method, params) } != null
+      }.getOrDefault(false)
+    if (!found && chatSelectionGeneration.value == selection) updateLocalizedErrorText(nativeText("Could not open the linked thread."))
+    return found
+  }
+
   /** Switches to another gateway chat session and starts a fresh history load. */
   fun switchSession(
     sessionKey: String,

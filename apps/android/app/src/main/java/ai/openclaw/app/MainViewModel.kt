@@ -1916,6 +1916,8 @@ class MainViewModel internal constructor(
     ownerAgentId: String? = null,
   ): Unit = ensureRuntime().switchChatSession(sessionKey, ownerAgentId)
 
+  fun openLinkedChatSession(sessionKey: String): Unit = ensureRuntime().openLinkedChatSession(sessionKey)
+
   fun refreshSessionCatalog(agentId: String?): Unit = ensureRuntime().refreshSessionCatalog(agentId)
 
   fun loadMoreSessionCatalog(catalogId: String): Unit = ensureRuntime().loadMoreSessionCatalog(catalogId)

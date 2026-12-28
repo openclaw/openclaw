@@ -1163,7 +1163,7 @@ internal fun ChatScreen(
     },
     onStarterPrompt = { prompt -> if (viewModel.isCurrentChatComposerOwner(composerOwner)) inputDrafts[composerOwner] = prompt },
     onReplyMessage = { value -> viewModel.setChatReplyDraft(value, composerOwner) },
-    onOpenSession = { key -> viewModel.switchChatSession(key) },
+    onOpenSession = viewModel::openLinkedChatSession,
     sessionActionsEnabled =
       pendingRunCount == 0 &&
         !sessionBranchSwitching &&
@@ -2053,7 +2053,7 @@ private fun ChatMessageList(
     modifier = modifier,
     header = { compact, tabletop -> header(onJumpToLatest, compact, tabletop) },
     status = conversationStatus,
-    composer = { compact, tabletop -> composer(onJumpToLatest, compact, tabletop) },
+    composer = { compact, tabletop -> CompositionLocalProvider(LocalUriHandler provides uriHandler) { composer(onJumpToLatest, compact, tabletop) } },
     transcript = {
       CompositionLocalProvider(LocalChatReaderNavigation provides readerScroll.navigation, LocalUriHandler provides uriHandler) {
         ChatMessageDisclosure(

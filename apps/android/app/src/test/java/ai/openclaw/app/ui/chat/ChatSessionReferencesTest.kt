@@ -61,10 +61,10 @@ class ChatSessionReferencesTest {
         ChatSessionEntry("agent:main:release", 4, displayName = "Groceries"),
         ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
         ChatSessionEntry("agent:main:exact", 1, displayName = "Release"),
-        ChatSessionEntry("agent:main:notes", 3, displayName = "Release notes"),
+        ChatSessionEntry("agent:main:notes", 2, displayName = "Old release notes"),
       )
     val found = matchingSessionReferences(sessions, "agent:main:current", "release ") { it.displayName.orEmpty() }
-    assertEquals(listOf("agent:main:exact", "agent:main:notes"), found.map { it.key })
+    assertEquals(listOf("Release", "Release notes"), found.map { it.displayName })
   }
 
   @Test

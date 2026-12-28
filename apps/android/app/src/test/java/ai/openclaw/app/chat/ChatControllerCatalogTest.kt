@@ -11,6 +11,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -20,6 +21,18 @@ import org.robolectric.RobolectricTestRunner
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
 class ChatControllerCatalogTest {
+  @Test
+  fun aLinkedSessionOpensOnlyWhileItExists() =
+    runTest {
+      var row = """{"key":"agent:main:old"}"""
+      val controller = createScriptedChatController { respond("sessions.describe") { """{"session":$row}""" } }
+      assertTrue(controller.findLinkedSession("agent:main:old"))
+      assertNull(controller.errorText.value)
+      row = "null"
+      assertFalse(controller.findLinkedSession("agent:main:old"))
+      assertNotNull(controller.errorText.value)
+    }
+
   @Test
   fun healthObservationsDoNotSupersedeInFlightCatalogSuccess() =
     runTest {
