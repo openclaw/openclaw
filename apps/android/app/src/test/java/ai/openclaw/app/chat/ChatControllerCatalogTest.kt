@@ -171,7 +171,10 @@ class ChatControllerCatalogTest {
       for ((payload, retained) in listOf(
         """{"agentId":" MAIN ","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
         """{"modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
-        """{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
+        """{"agentId":"main","modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
+        """{"agentId":"main","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""" to emptyList(),
+        """{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""" to listOf("previous"),
+        """{"agentId":"other","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""" to listOf("previous"),
         """{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""" to listOf("previous"),
         """{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""" to listOf("previous"),
       )) {
@@ -214,6 +217,50 @@ class ChatControllerCatalogTest {
         assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
         assertNull(controller.errorText.value)
       }
+    }
+
+  @Test
+  fun configChangeRefreshesTheWarmCatalogOnceAndRejectsStaleRows() =
+    runTest {
+      val late = CompletableDeferred<String>()
+      var reads = 0
+      val (controller, requests) =
+        chatControllerTestSetup {
+          respond("models.list") {
+            when (++reads) {
+              1 -> """{"models":[{"id":"previous","name":"Previous","provider":"fixture"}]}"""
+              2 -> """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
+              3 -> late.await()
+              4 -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true))
+              else -> """{"models":[]}"""
+            }
+          }
+        }
+      controller.load("agent:main:work")
+      advanceUntilIdle()
+      assertEquals(listOf("previous"), controller.modelCatalog.value.map { it.id })
+      controller.handleGatewayEvent("config.changed", "{}")
+      advanceUntilIdle()
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      assertEquals(2, reads)
+      controller.refreshCommands()
+      runCurrent()
+      assertEquals(3, reads)
+      controller.handleGatewayEvent("config.changed", "{}")
+      runCurrent()
+      assertEquals(4, reads)
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      late.complete("""{"models":[{"id":"stale","name":"Stale","provider":"fixture"}]}""")
+      advanceUntilIdle()
+      assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+      assertTrue(controller.errorOffersRefresh.value)
+      controller.handleGatewayEvent("config.changed", "{}")
+      advanceUntilIdle()
+      assertTrue(controller.modelCatalog.value.isEmpty())
+      assertNull(controller.errorText.value)
+      assertEquals(5, reads)
+      assertEquals(5, requests.count { it.first == "chat.metadata" })
+      assertTrue(catalogRefreshFlags(requests).all { it == null })
     }
 
   @Test

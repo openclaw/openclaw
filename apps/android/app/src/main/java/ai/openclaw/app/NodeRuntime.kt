@@ -1217,7 +1217,8 @@ class NodeRuntime internal constructor(
   private var modelCatalogRefresh: ModelCatalogRefresh? = null
   private var modelCatalogNeedsStatusRefresh = false
   private var legacyMetadataRefreshJob: Job? = null
-  private var legacyMetadataRefreshPending = false
+  private var legacySettingsRefreshPending = false
+  private var legacyChatRefreshAgent: String? = null
   val modelCatalog: StateFlow<List<GatewayModelSummary>> = _modelCatalog.asStateFlow()
   private val _providerModelCatalog = MutableStateFlow<List<GatewayModelSummary>>(emptyList())
   val providerModelCatalog: StateFlow<List<GatewayModelSummary>> = _providerModelCatalog.asStateFlow()
@@ -2424,7 +2425,11 @@ class NodeRuntime internal constructor(
       autoLabel = buildAndroidAppSessionLabel(prefs.displayName.value, identityStore.loadOrCreate().deviceId),
     )
 
-  private fun modelCatalogAgentId(): String? = selectedChatAgentId ?: resolveAgentIdFromMainSessionKey(_mainSessionKey.value).takeIf { gatewayAdvertisesCapability("session-scoped-model-catalog") == true }
+  private fun modelCatalogAgentId(): String? {
+    selectedChatAgentId?.let { return it }
+    if (gatewayAdvertisesCapability("session-scoped-model-catalog") != true) return null
+    return resolveAgentIdFromMainSessionKey(_mainSessionKey.value)
+  }
 
   private fun invalidateModelCatalogs(clear: Boolean = true) =
     synchronized(gatewayDataScopeLock) {
@@ -6086,27 +6091,37 @@ class NodeRuntime internal constructor(
 
   private fun resetLegacyMetadataRefresh() =
     synchronized(gatewayDataScopeLock) {
-      legacyMetadataRefreshPending = false
+      legacySettingsRefreshPending = false
+      legacyChatRefreshAgent = null
       legacyMetadataRefreshJob?.cancel()
       legacyMetadataRefreshJob = null
     }
 
-  private fun refreshLegacyMetadata() {
+  private fun refreshLegacyMetadata(change: JsonObject?) {
     synchronized(gatewayDataScopeLock) {
       if (!operatorConnected || mode == NodeRuntimeMode.ScreenshotFixture) return
-      legacyMetadataRefreshPending = true
-      if (legacyMetadataRefreshJob != null) return
+      if (change.targetsCatalogAgent(resolveActiveAgentId())) legacySettingsRefreshPending = true
+      val chatAgent = chat.metadataAgentId()
+      if (chatAgent != null && change.targetsCatalogAgent(chatAgent)) legacyChatRefreshAgent = chatAgent
+      if (legacyMetadataRefreshJob != null || (!legacySettingsRefreshPending && legacyChatRefreshAgent == null)) return
       lateinit var refresh: Job
       refresh =
         scope.launch(start = CoroutineStart.LAZY) {
           try {
             while (true) {
               synchronized(gatewayDataScopeLock) {
-                if (!legacyMetadataRefreshPending) return@launch
-                legacyMetadataRefreshPending = false
-                launch { refreshModelCatalogFromGateway(legacyHint = true) }
-                launch { refreshProviderModelsFromGateway(legacyHint = true) }
-                if (!chat.refreshCommandsFromLegacyHint()) legacyMetadataRefreshPending = true
+                if (!legacySettingsRefreshPending && legacyChatRefreshAgent == null) {
+                  legacyMetadataRefreshJob = null
+                  return@launch
+                }
+                if (legacySettingsRefreshPending) {
+                  legacySettingsRefreshPending = false
+                  launch { refreshModelCatalogFromGateway(legacyHint = true) }
+                  launch { refreshProviderModelsFromGateway(legacyHint = true) }
+                }
+                legacyChatRefreshAgent?.let { agent ->
+                  if (chat.refreshCommandsFromLegacyHint(agent)) legacyChatRefreshAgent = null
+                }
               }
               // Stable 2026.9.6 publishes unflagged hints even for read completion. A fixed
               // window bounds that feedback without postponing changes until it goes quiet.
@@ -6167,19 +6182,19 @@ class NodeRuntime internal constructor(
             it == "modelCatalogChanged" || it == "modelCatalogStatusChanged" ||
               it == "authChanged" || it == "commandsChanged" || it == "modelSelectionChanged"
           }
-      val selectionChanged = change.boolean("modelSelectionChanged")
-      val refresh = !legacyHint && (selectionChanged || change.boolean("authChanged") || change?.get("modelCatalogChanged") != JsonPrimitive(false))
-      val affectsSelectedAgent =
-        synchronized(gatewayDataScopeLock) {
-          val affects = change.chatMetadataAffectsAgent(modelCatalogAgentId()) || (legacyHint && chat.acceptsMetadataChange(change))
-          if (affects && refresh) invalidateModelCatalogs(clear = selectionChanged)
-          affects
-        }
       if (legacyHint) {
-        // Filter before coalescing: another agent's hint cannot replace a relevant one.
-        if (affectsSelectedAgent) refreshLegacyMetadata()
+        refreshLegacyMetadata(change)
         return
       }
+      val selectionChanged = change.boolean("modelSelectionChanged")
+      val refresh = selectionChanged || change.boolean("authChanged") || change?.get("modelCatalogChanged") != JsonPrimitive(false)
+      val affectsSelectedAgent =
+        synchronized(gatewayDataScopeLock) {
+          val agentId = resolveActiveAgentId()
+          val affects = change.chatMetadataAffectsAgent(agentId)
+          if (affects && refresh) invalidateModelCatalogs(clear = selectionChanged && change.targetsCatalogAgent(agentId))
+          affects
+        }
       // Usage publications do not change catalogs; retain auth and selection invalidation.
       if (affectsSelectedAgent && refresh) {
         refreshModelCatalog()
@@ -7383,7 +7398,7 @@ class NodeRuntime internal constructor(
         gatewayScope = captureGatewayDataScope() ?: return
         agentId = modelCatalogAgentId()
         if (legacyHint && modelCatalogRefresh != null) {
-          legacyMetadataRefreshPending = true
+          legacySettingsRefreshPending = true
           return
         }
         if (statusOnly) {
@@ -7437,7 +7452,7 @@ class NodeRuntime internal constructor(
         gatewayScope = captureGatewayDataScope() ?: return
         agentId = modelCatalogAgentId()
         if (legacyHint && providerModelCatalogRefresh != null) {
-          legacyMetadataRefreshPending = true
+          legacySettingsRefreshPending = true
           return
         }
         if (statusOnly) {

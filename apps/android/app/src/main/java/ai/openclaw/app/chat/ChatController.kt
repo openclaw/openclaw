@@ -42,6 +42,7 @@ import ai.openclaw.app.parseGatewayModelCatalog
 import ai.openclaw.app.providerQualifiedRef
 import ai.openclaw.app.resolveAgentIdFromMainSessionKey
 import ai.openclaw.app.selectedChatModelSendBlockingReason
+import ai.openclaw.app.targetsCatalogAgent
 import android.util.Log
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -2625,10 +2626,11 @@ class ChatController internal constructor(
     refreshChatMetadata(ChatMetadataRefreshReason.Invalidation)
   }
 
-  internal fun acceptsMetadataChange(change: JsonObject?): Boolean = change.chatMetadataAffectsAgent(resolveAgentIdForSessionKey(_sessionKey.value))
+  internal fun metadataAgentId(): String? = resolveAgentIdForSessionKey(_sessionKey.value)
 
-  internal fun refreshCommandsFromLegacyHint(): Boolean =
+  internal fun refreshCommandsFromLegacyHint(agentId: String): Boolean =
     synchronized(gatewayScopeApplyLock) {
+      if (!agentId.equals(metadataAgentId(), ignoreCase = true)) return@synchronized true
       val active = chatMetadataRefresh
       if (
         active?.sequence == chatMetadataRequestSequence.get() &&
@@ -2657,7 +2659,7 @@ class ChatController internal constructor(
       synchronized(gatewayScopeApplyLock) {
         val metadataScope = currentChatMetadataScope() ?: return null
         if (!change.chatMetadataAffectsAgent(metadataScope.agentId)) return null
-        if (change?.get("modelSelectionChanged").asBooleanOrNull() == true) {
+        if (change?.get("modelSelectionChanged").asBooleanOrNull() == true && change.targetsCatalogAgent(metadataScope.agentId)) {
           _modelCatalog.value = emptyList()
           _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::publishSelectedSessionSettings)
         }
@@ -4198,7 +4200,7 @@ class ChatController internal constructor(
 
       "chat.metadata.changed" -> {
         val change = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() }
-        val affectsSelectedAgent = acceptsMetadataChange(change)
+        val affectsSelectedAgent = change.chatMetadataAffectsAgent(metadataAgentId())
         // Usage publications leave commands and model choices unchanged. Missing
         // flags retain the full refresh used by older Gateways.
         if (
@@ -4220,6 +4222,9 @@ class ChatController internal constructor(
       }
 
       "config.changed" -> {
+        synchronized(gatewayScopeApplyLock) {
+          if (hasCurrentChatMetadata() || chatMetadataRefresh != null) refreshCommands()
+        }
         refreshHistoryForRecovery(invalidateDefaultModel = true)
       }
 

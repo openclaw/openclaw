@@ -189,9 +189,61 @@ class NodeRuntimeAgentSelectionTest {
         publishMetadataChange(runtime, """{"agentId":"other","modelCatalogChanged":true,"commandsChanged":false}""")
         runBlocking { gateway.await { commands.value.singleOrNull()?.name == "command-2" && ReflectionHelpers.getField<Any?>(runtime.chat, "chatMetadataRefresh") == null } }
         assertEquals(4, runtimeModelRequests(gateway).size)
+        val chatReads = modelReadCounts(gateway).getValue("chat")
+        val authReads = gateway.requests.count { it.method == "models.authStatus" }
+        val chatHint = """{"agentId":"other"}"""
+        val settingsHint = """{"agentId":"main"}"""
+
+        fun expectBatch(
+          chatRevision: Int,
+          settingsRevision: Int,
+          chatBatches: Int,
+          settingsBatches: Int,
+        ) {
+          runBlocking {
+            gateway.await {
+              (chatRevision != revision.get() || commands.value.singleOrNull()?.name == "command-$chatRevision") &&
+                (settingsRevision != revision.get() || runtime.modelAuthProviders.value.map { it.id } == listOf("credential-$settingsRevision")) &&
+                ReflectionHelpers.getField<Any?>(runtime.chat, "chatMetadataRefresh") == null && modelCatalogsSettled(runtime)
+            }
+            gateway.awaitWire()
+          }
+          assertEquals(mapOf("general" to 2 + settingsBatches, "provider" to 2 + settingsBatches, "chat" to chatReads + chatBatches), modelReadCounts(gateway))
+          assertEquals(authReads + settingsBatches, gateway.requests.count { it.method == "models.authStatus" })
+          assertEquals("command-$chatRevision", commands.value.singleOrNull()?.name)
+          assertEquals(listOf("credential-$settingsRevision"), runtime.modelAuthProviders.value.map { it.id })
+        }
+
         revision.set(3)
-        publishMetadataChange(runtime, """{"agentId":"other"}""")
-        runBlocking { gateway.await { commands.value.singleOrNull()?.name == "command-3" && runtimeModelRequests(gateway).size == 6 } }
+        publishMetadataChange(runtime, chatHint)
+        expectBatch(chatRevision = 3, settingsRevision = 1, chatBatches = 1, settingsBatches = 0)
+        revision.set(4)
+        repeat(5) { publishMetadataChange(runtime, settingsHint) }
+        advanceTimeBy(29_999)
+        expectBatch(chatRevision = 3, settingsRevision = 1, chatBatches = 1, settingsBatches = 0)
+        advanceTimeBy(1)
+        expectBatch(chatRevision = 3, settingsRevision = 4, chatBatches = 1, settingsBatches = 1)
+        revision.set(5)
+        repeat(5) { publishMetadataChange(runtime, chatHint) }
+        advanceTimeBy(30_000)
+        expectBatch(chatRevision = 5, settingsRevision = 4, chatBatches = 2, settingsBatches = 1)
+        revision.set(6)
+        publishMetadataChange(runtime, settingsHint)
+        publishMetadataChange(runtime, chatHint)
+        publishMetadataChange(runtime, """{"agentId":"unrelated"}""")
+        advanceTimeBy(30_000)
+        expectBatch(chatRevision = 6, settingsRevision = 6, chatBatches = 3, settingsBatches = 2)
+        revision.set(7)
+        publishMetadataChange(runtime)
+        advanceTimeBy(30_000)
+        expectBatch(chatRevision = 7, settingsRevision = 7, chatBatches = 4, settingsBatches = 3)
+        publishMetadataChange(runtime, chatHint)
+        runtime.switchChatSession("agent:third:work")
+        expectBatch(chatRevision = 7, settingsRevision = 7, chatBatches = 5, settingsBatches = 3)
+        revision.set(8)
+        advanceTimeBy(30_000)
+        runCurrent()
+        expectBatch(chatRevision = 7, settingsRevision = 7, chatBatches = 5, settingsBatches = 3)
       } finally {
         firstResponse.complete("""{"models":[]}""")
         laterResponse.complete("""{"models":[]}""")
@@ -541,7 +593,10 @@ class NodeRuntimeAgentSelectionTest {
   fun catalogNotificationsReplaceOnlyTheAffectedAgentsRows() {
     checkCatalogChange("""{"agentId":" BETA ","modelSelectionChanged":true,"modelCatalogChanged":true,"commandsChanged":false}""", emptyList())
     checkCatalogChange("""{"modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
-    checkCatalogChange("""{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
+    checkCatalogChange("""{"agentId":"beta","modelSelectionChanged":true,"commandsChanged":false}""", emptyList())
+    checkCatalogChange("""{"agentId":"beta","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""", emptyList())
+    checkCatalogChange("""{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""", listOf("previous"))
+    checkCatalogChange("""{"agentId":"other","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""", listOf("previous"))
     val discovery = """{"agentId":"beta","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}"""
     checkCatalogChange(discovery, listOf("previous"))
     checkCatalogChange(discovery, listOf("previous"), discovered = true)

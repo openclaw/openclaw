@@ -50,9 +50,11 @@ enum class GatewayModelUnavailableReason {
   Cooldown,
 }
 
-internal fun JsonObject?.chatMetadataAffectsAgent(selectedAgentId: String?): Boolean {
-  if (boolean("modelSelectionChanged") && this?.get("modelCatalogChanged") != JsonPrimitive(true)) return true
-  return selectedAgentId == null || nonBlankString("agentId")?.equals(selectedAgentId, ignoreCase = true) != false
+internal fun JsonObject?.targetsCatalogAgent(agentId: String?): Boolean = nonBlankString("agentId")?.equals(agentId, ignoreCase = true) != false
+
+internal fun JsonObject?.chatMetadataAffectsAgent(agentId: String?): Boolean {
+  if (targetsCatalogAgent(agentId)) return true
+  return boolean("modelSelectionChanged") && this?.get("modelCatalogChanged") != JsonPrimitive(true)
 }
 
 internal data class GatewayModelCatalogResult(
