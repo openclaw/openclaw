@@ -146,6 +146,14 @@ export function presentToolError(
 
 type ErrorJson = { prefix: string; body: string; suffix: string; value: object };
 
+const MAX_TOOL_STATUS_CHARS = 600;
+
+export function shortenToolStatus(text: string): string {
+  return isOversizedToolErrorText(text, MAX_TOOL_STATUS_CHARS)
+    ? shortenToolErrorText(text, "", MAX_TOOL_STATUS_CHARS)
+    : text;
+}
+
 export function presentToolErrors(source: ToolErrorSource, reasons: string[]): string {
   const text = reasons.join("\n");
   if (!isOversizedToolErrorText(text)) {
@@ -208,6 +216,21 @@ function readErrorFields(value: object): Record<string, unknown> {
   };
 }
 
+function collapseErrorFields(
+  fields: Record<string, unknown>,
+  note: string,
+  maxChars: number,
+): string {
+  const share = Math.floor(maxChars / 2 / Object.keys(fields).length);
+  const reasons = Object.entries(fields).map(([key, field]) => {
+    const text = typeof field === "string" ? field : JSON.stringify(field);
+    return isOversizedToolErrorText(text, share)
+      ? [key, shortenToolErrorText(text, note, share)]
+      : [key, field];
+  });
+  return JSON.stringify(Object.fromEntries(reasons));
+}
+
 function shortenErrorJson(
   text: string,
   { prefix, body, suffix, value }: ErrorJson,
@@ -216,26 +239,26 @@ function shortenErrorJson(
   const { note, maxChars } = options;
   const rebuild = (shown: string) =>
     `${prefix}${suffix ? sanitizeExternalContentText(shown) : shown}${suffix}`;
-  if (options.whole) {
-    return isOversizedToolErrorText(text, maxChars)
-      ? rebuild(shortenJsonText(body, note, maxChars - encodedLength(prefix + suffix)))
-      : text;
-  }
   const fields = readErrorFields(value);
+  if (options.whole) {
+    if (!isOversizedToolErrorText(text, maxChars)) {
+      return text;
+    }
+    const bodyChars = maxChars - encodedLength(prefix + suffix);
+    const shown = shortenJsonText(body, note, bodyChars);
+    return rebuild(
+      isOversizedToolErrorText(shown, bodyChars) && Object.keys(fields).length > 0
+        ? collapseErrorFields(fields, note, bodyChars)
+        : shown,
+    );
+  }
   const encoded = JSON.stringify(fields);
   if (!isOversizedToolErrorText(encoded, maxChars)) {
     return text;
   }
   let shown = shortenJsonText(encoded, note, maxChars);
   if (isOversizedToolErrorText(shown, maxChars)) {
-    const share = Math.floor(maxChars / 2 / Object.keys(fields).length);
-    const reasons = Object.entries(fields).map(([key, field]) => {
-      const fieldText = typeof field === "string" ? field : JSON.stringify(field);
-      return isOversizedToolErrorText(fieldText, share)
-        ? [key, shortenToolErrorText(fieldText, note, share)]
-        : [key, field];
-    });
-    shown = JSON.stringify(Object.fromEntries(reasons));
+    shown = collapseErrorFields(fields, note, maxChars);
   }
   return rebuild(JSON.stringify({ ...value, ...JSON.parse(shown) }));
 }

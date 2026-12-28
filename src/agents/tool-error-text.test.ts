@@ -318,6 +318,25 @@ describe("presentToolErrorResult", () => {
     expect(text).toMatch(/^\{"field_0":"bad"[\s\S]*"field_499":"bad"\}\n\[Shortened/u);
   });
 
+  it("keeps the message when MCP JSON has to collapse", () => {
+    const errors = Array.from({ length: 500 }, (_, index) => `field_${index}`);
+    const text = JSON.stringify({ errors, message: `Sign in again. ${long}` });
+    const result = projectMcpCallToolResult(
+      {
+        content: [{ type: "text", text: wrapExternalContent(text, { source: "api" }) }],
+        isError: true,
+      },
+      { mcpServer: "docs" },
+    );
+    const shown = textOf(presentToolErrorResult(result, source));
+    const [frame] = findExternalContentFrames(shown);
+
+    expect(JSON.stringify(shown).length).toBeLessThanOrEqual(2_002);
+    expect(JSON.parse(shown.slice(frame?.bodyStart, frame?.bodyEnd)).message).toMatch(
+      /^Sign in again\. FIRST/u,
+    );
+  });
+
   it("stays within the reader budget of the smallest context window", async () => {
     const raw = jsonResult({
       status: "error",

@@ -41,7 +41,7 @@ import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
 import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
-import { presentToolErrorResult, presentToolErrors } from "./tool-error-text.js";
+import { presentToolErrorResult, presentToolErrors, shortenToolStatus } from "./tool-error-text.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -214,7 +214,13 @@ export async function followMcpTask(
   const complete = async (result: McpTaskResult) => {
     const reported =
       result.isError && finalStatus
-        ? { ...result, content: [{ type: "text" as const, text: finalStatus }, ...result.content] }
+        ? {
+            ...result,
+            content: [
+              { type: "text" as const, text: shortenToolStatus(finalStatus) },
+              ...result.content,
+            ],
+          }
         : result;
     const text = session.backgrounded ? await renderResult(reported, session, call) : "";
     session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
@@ -241,7 +247,7 @@ export async function followMcpTask(
       const result = await task.settle({
         signal: stopController.signal,
         onStatus: (message, status) => {
-          if (status === "failed" || status === "completed") {
+          if (status !== undefined && status !== "working") {
             finalStatus = message;
           } else {
             appendOutput(session, "stdout", `${message}\n`);

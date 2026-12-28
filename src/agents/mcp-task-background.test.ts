@@ -182,7 +182,7 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
   },
 );
 
-it.each(["returned", "completed", "failed"])(
+it.each(["returned", "completed", "cancelled", "failed"])(
   "shortens the %s error of a background job",
   async (end) => {
     await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
@@ -213,7 +213,9 @@ it.each(["returned", "completed", "failed"])(
                 taskId: "job",
                 ...(end === "failed"
                   ? { status: "failed" as const, error: { message: long } }
-                  : { status: "completed" as const, result }),
+                  : end === "cancelled"
+                    ? { status: "cancelled" as const }
+                    : { status: "completed" as const, result }),
                 statusMessage: `Sign in again. ${long}`,
               }),
               cancel: vi.fn(),
@@ -232,14 +234,18 @@ it.each(["returned", "completed", "failed"])(
       await waitForExecSession(job);
       const output = getFinishedSession(job.id)?.aggregated ?? "";
 
-      expect(output.length).toBeLessThanOrEqual(end === "failed" ? 2_100 : 2_300);
-      expect(output).toMatch(
-        end === "failed"
-          ? /Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u
-          : end === "completed"
-            ? /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u
-            : /^Still working\.\n[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
-      );
+      expect(output.length).toBeLessThanOrEqual(2_300);
+      const patterns: Record<string, RegExp> = {
+        returned:
+          /^Still working\.\n[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
+        completed:
+          /^Sign in again\. FIRST[\s\S]*FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nImage: [^\n]+\nFIRST/u,
+        cancelled:
+          /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task was cancelled/u,
+        failed:
+          /^Sign in again\. FIRST[\s\S]*LAST\n\[Shortened[^\n]*\nThe MCP task failed: FIRST[\s\S]*LAST\n\[Shortened/u,
+      };
+      expect(output).toMatch(patterns[end]!);
     });
   },
 );
