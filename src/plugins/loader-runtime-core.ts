@@ -65,6 +65,7 @@ import {
   isPluginRecordActive,
   isPluginRecordBorrowed,
   isPluginRegistryActivated,
+  isPluginRegistryRecordSetAdmitting,
   isPluginRegistryRetired,
   markPluginRecordBorrowed,
   withPluginRegistryPreparationScope,
@@ -256,7 +257,9 @@ export function* loadOpenClawPluginsSteps(
     if (
       cached &&
       !isPluginRegistryRetired(cached) &&
-      (!options.borrowRegistry || !isPluginRegistryRetired(options.borrowRegistry))
+      (!options.borrowRegistry ||
+        (!isPluginRegistryRetired(options.borrowRegistry) &&
+          isPluginRegistryRecordSetAdmitting(cached)))
     ) {
       maybeThrowOnPluginLoadError(cached, options.throwOnLoadError);
       if (context.shouldActivate) {

@@ -309,3 +309,30 @@ it("reuses cached borrowed registries across worktrees and interleaved configs w
   expect(counts[lenderId]).toBe(2);
   expect(counts[freshId]).toBe(4);
 });
+
+it("does not reuse a cached registry while a reload has stopped a plugin it borrowed", async () => {
+  const { gatewayRecord, gatewayInstance, borrowOptions } = setupLender();
+  const { cache: _cache, ...cachedBorrow } = borrowOptions;
+  const load = async () => {
+    const registry = await loadOpenClawPluginsAsync(cachedBorrow);
+    registries.push(registry);
+    return registry;
+  };
+  const lenderRecord = (registry: PluginRegistry) =>
+    registry.plugins.find((record) => record.id === lenderId);
+  expect(lenderRecord(await load())).toBe(gatewayRecord);
+
+  gatewayInstance.quiesce();
+  try {
+    const during = await load();
+    expect(lenderRecord(during)).not.toBe(gatewayRecord);
+    await expect(bindProbe(during, lenderId).execute("during", {})).resolves.toMatchObject({
+      content: [{ type: "text", text: "2" }],
+    });
+    expect(getPluginRegistryResourceOwner(await load())).toBe(
+      getPluginRegistryResourceOwner(during),
+    );
+  } finally {
+    gatewayInstance.resume();
+  }
+});
