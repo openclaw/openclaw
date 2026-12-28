@@ -445,6 +445,50 @@ describe("memory maintenance reindex backoff", () => {
     },
   );
 
+  it("leaves an older sessions-only index with a changed model for the next search", async () => {
+    const config = {
+      provider: "openai",
+      sources: ["sessions" as const],
+      sessionMemory: true,
+      minScore: 0,
+      cacheEnabled: false,
+    };
+    let manager = await fixture.getPersistentManager(fixture.createConfig(config));
+    await fixture.seedSessionTranscript({
+      sessionId: "changed-model",
+      sessionKey: "agent:main:chat:changed-model",
+      messages: [{ role: "user", timestamp: 1, content: "Amethyst upgrade marker." }],
+    });
+    await manager.sync({ reason: "baseline", force: true });
+    memoryIndexFixtureWriter(manager).exec(oldChunking);
+    await manager.close();
+    await memory.closeAllMemorySearchManagers();
+    manager = await fixture.getFreshManager(
+      fixture.createConfig({ ...config, model: "changed-model" }),
+    );
+    const scheduler = manager as unknown as {
+      sessionRecoveryAt: number;
+      scheduleSessionIndexPass(): void;
+      hasPendingFormatUpgrade(): Promise<boolean>;
+      awaitManagerIdle(): Promise<void>;
+    };
+    const inspection = vi.spyOn(scheduler, "hasPendingFormatUpgrade");
+    const embedding = vi.fn(async () => {});
+    fixture.provider.beforeEmbedBatch = embedding;
+    scheduler.sessionRecoveryAt = 0;
+    scheduler.scheduleSessionIndexPass();
+    await vi.waitFor(() => expect(inspection).toHaveBeenCalledTimes(1));
+    await expect(inspection.mock.results[0]?.value).resolves.toBe(false);
+    await scheduler.awaitManagerIdle();
+    expect(embedding).not.toHaveBeenCalled();
+
+    expect(await manager.search("amethyst")).toEqual([
+      expect.objectContaining({ source: "sessions" }),
+    ]);
+    expect(embedding).toHaveBeenCalled();
+    expect(manager.status().custom?.indexIdentity).toEqual({ status: "valid" });
+  });
+
   it.each([false, true])("publishes queued sessions during backoff (force=%s)", async (force) => {
     const sessionId = "queued-cooldown";
     const sessionKey = `agent:main:chat:${sessionId}`;
