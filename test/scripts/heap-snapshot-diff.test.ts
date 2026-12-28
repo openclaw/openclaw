@@ -125,6 +125,91 @@ function run(
   );
 }
 
+it.each([
+  { registryEdge: 2, expectedCount: "1", status: 0 },
+  { registryEdge: 1, expectedCount: "1", status: 1 },
+  { registryEdge: 2, expectedCount: "0", status: 1 },
+])(
+  "reports the dispatcher path before checking its count and reachability (case %#)",
+  ({ registryEdge, expectedCount, status }) => {
+    const directory = tempDirs.make("dispatcher-retention-");
+    const file = path.join(directory, "settled.heapsnapshot");
+    const marker = "DispatcherRetentionProbeContext";
+    const registry = "Symbol(openclaw.activeReplyDispatchers)";
+    writeFileSync(
+      file,
+      snapshot([
+        [1, "root", 0, properties({ 1: registry, 2: registry })],
+        [3, "first 🦊", 0, [[registryEdge, 3, "first"]]],
+        [5, "second", 0, [[registryEdge, 3, "second"]]],
+        [7, marker, 8, properties({ 4: "payload", 6: "unrelated" })],
+        [
+          9,
+          "Array",
+          16,
+          [
+            [3, 5, "elements"],
+            [0, 6, "elements"],
+          ],
+        ],
+        [11, "elements", 64, [], "array"],
+        [13, marker, 4096, [], "string"],
+      ]),
+    );
+    const result = spawnSync(
+      process.execPath,
+      ["scripts/perf/dispatcher-retention-snapshot.mjs", file, expectedCount],
+      { encoding: "utf8" },
+    );
+    expect(result.status).toBe(status);
+    expect(JSON.parse(result.stdout)).toEqual({
+      snapshot: "settled.heapsnapshot",
+      marker_objects: 1,
+      payload_backing_store_bytes: 64,
+      registry_to_marker_strong_path:
+        registryEdge === 1
+          ? []
+          : [
+              {
+                from_type: "object",
+                from_name: "first 🦊",
+                edge_type: "shortcut",
+                edge: "first",
+                to_type: "object",
+                to_name: marker,
+              },
+            ],
+    });
+    if (status !== 0) {
+      expect(result.stderr).toContain("[dispatcher-retention-snapshot] FAILED (exit 1)");
+    }
+  },
+);
+
+it("requires a dispatcher registry even when no synthetic markers remain", () => {
+  const directory = tempDirs.make("dispatcher-retention-");
+  const file = path.join(directory, "settled.heapsnapshot");
+  const args = ["scripts/perf/dispatcher-retention-snapshot.mjs", file, "0"];
+  writeFileSync(file, snapshot([[1, "root", 0]]));
+  let result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  expect(result.status).toBe(1);
+  expect(result.stdout).toBe("");
+  expect(result.stderr).toContain("No production dispatcher registry");
+  writeFileSync(
+    file,
+    snapshot([
+      [1, "root", 0, properties({ 1: "Symbol(openclaw.activeReplyDispatchers)" })],
+      [3, "Set", 0],
+    ]),
+  );
+  result = spawnSync(process.execPath, args, { encoding: "utf8" });
+  expect(result.status).toBe(0);
+  expect(JSON.parse(result.stdout)).toMatchObject({
+    marker_objects: 0,
+    registry_to_marker_strong_path: [],
+  });
+});
+
 it("counts run tools by property shape and the first shortest strong owner path", () => {
   const directory = tempDirs.make("run-tool-retention-");
   const file = path.join(directory, "settled.heapsnapshot");
