@@ -251,12 +251,12 @@ function toolPaths({ count, starts, edgeKind, target, label, name }, tools) {
     }
     const trail = [];
     for (let node = tool; ; node = parents[node]) {
-      const label = name(node);
-      if (label === "AsyncContextFrame") {
+      const owner = name(node);
+      if (owner === "AsyncContextFrame") {
         frames.add(node);
       }
-      if (owners.has(label)) {
-        trail.push(label);
+      if (owners.has(owner)) {
+        trail.push(owner);
       }
       if (node === 0) {
         break;
@@ -274,7 +274,9 @@ function toolPaths({ count, starts, edgeKind, target, label, name }, tools) {
   return {
     strongReachableToolsExcludingEphemerons: found,
     toolRetainingAsyncContextFramesOnSelectedPaths: frames.size,
-    toolRootPathKnownOwners: [...paths.values()].sort((left, right) => right.tools - left.tools),
+    toolRootPathKnownOwners: [...paths.values()].toSorted(
+      (left, right) => right.tools - left.tools,
+    ),
   };
 }
 
