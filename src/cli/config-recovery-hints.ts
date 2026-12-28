@@ -15,7 +15,7 @@ export function formatSnapshotRecoveryCommand(
   ]).OPENCLAW_PROFILE;
   return formatConfigRecoveryCommand(command, process.env, {
     profile: fileProfile,
-    port: snapshot.sourceConfig.gateway?.port,
+    port: snapshot.sourceConfig?.gateway?.port,
   });
 }
 
