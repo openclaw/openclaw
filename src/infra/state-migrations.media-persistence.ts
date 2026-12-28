@@ -487,6 +487,7 @@ export async function migrateLegacyMediaPersistence(
   let leaseLoss: MigrationMessages["leaseLoss"];
   let recoverableWarningCount = 0;
   const refusedAgentDatabasePaths: string[] = [];
+  const refusedArchiveDirectories = new Set<string>();
   const recoveredAgentDatabasePaths = new Set<string>();
   const preparedRepairTargets: AgentDatabaseMigrationTarget[] = [];
   const admittedTargets: AgentDatabaseMigrationTarget[] = [];
@@ -496,6 +497,18 @@ export async function migrateLegacyMediaPersistence(
       configuredAgentDatabaseTargets: params.configuredAgentDatabaseTargets ?? [],
       preparedDiscovery: params.preparedDiscovery,
     });
+    for (const corrupt of preparedDiscovery.discovery.corruptTargets) {
+      refusedAgentDatabasePaths.push(corrupt.path);
+      refusedArchiveDirectories.add(resolveSqliteTranscriptArchiveDirectory(corrupt));
+      warnings.push(
+        formatSchemaMigrationFailure(
+          "Skipped agent database migration",
+          corrupt.path,
+          corrupt.refusal,
+        ),
+      );
+      notices.push(corrupt.refusal.refusal.repairHint);
+    }
     const advisory = agentDatabaseMigrationAdvisory(preparedDiscovery.discovery);
     if (advisory) {
       params.onPreparedRepairTargets?.([]);
@@ -516,9 +529,7 @@ export async function migrateLegacyMediaPersistence(
     };
     if (unchanged.all) {
       unchanged.targets.forEach(recordUnchanged);
-      params.onPreparedRepairTargets?.(preparedRepairTargets);
-      params.onAdmittedTargets?.(admittedTargets);
-      return { changes, warnings };
+      return finish();
     }
     const { discovery, recoveries } = await withAgentDatabaseMaintenanceLease(
       { env, processBound: true },
@@ -558,7 +569,6 @@ export async function migrateLegacyMediaPersistence(
     const seenPaths = new Set<string>();
     const archiveDirectories = new Set<string>();
     const canonicalArchivePaths = new Set<string>();
-    const refusedArchiveDirectories = new Set<string>();
     for (const entry of discovery.targets) {
       inspectionSignal?.throwIfAborted();
       const pathname = entry.path;
@@ -691,21 +701,25 @@ export async function migrateLegacyMediaPersistence(
     warnings.push(`Agent database maintenance deferred: ${formatErrorMessage(error)}`);
     leaseLoss ??= createUpdateErrorFact("media-persistence", error, env).leaseLoss;
   }
-  params.onPreparedRepairTargets?.(preparedRepairTargets);
-  params.onAdmittedTargets?.(admittedTargets);
-  return {
-    changes,
-    warnings,
-    ...(leaseLoss ? { leaseLoss } : {}),
-    ...(notices.length > 0 ? { notices } : {}),
-    ...(recoveredAgentDatabasePaths.size > 0
-      ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
-      : {}),
-    ...(warnings.length > 0 && warnings.length === recoverableWarningCount
-      ? { warningDisposition: "recoverable" as const }
-      : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
-          refusedAgentDatabasePaths.length > 0
-        ? { refusedAgentDatabasePaths }
+  return finish();
+
+  function finish(): MigrationMessages {
+    params.onPreparedRepairTargets?.(preparedRepairTargets);
+    params.onAdmittedTargets?.(admittedTargets);
+    return {
+      changes,
+      warnings,
+      ...(leaseLoss ? { leaseLoss } : {}),
+      ...(notices.length > 0 ? { notices } : {}),
+      ...(recoveredAgentDatabasePaths.size > 0
+        ? { recoveredAgentDatabasePaths: [...recoveredAgentDatabasePaths] }
         : {}),
-  };
+      ...(warnings.length > 0 && warnings.length === recoverableWarningCount
+        ? { warningDisposition: "recoverable" as const }
+        : warnings.length === recoverableWarningCount + refusedAgentDatabasePaths.length &&
+            refusedAgentDatabasePaths.length > 0
+          ? { refusedAgentDatabasePaths }
+          : {}),
+    };
+  }
 }

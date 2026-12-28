@@ -15,7 +15,9 @@ import {
   type MemorySyncParams,
   type MemoryWorkspaceFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveMemorySearchSourceConfig } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
+import { getRuntimeConfigSnapshot } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { createPluginRuntimeStore } from "openclaw/plugin-sdk/runtime-store";
 import type { openOpenClawAgentSqliteWorkerStoreV2 } from "openclaw/plugin-sdk/sqlite-runtime";
 import { getMemoryManagerLifecycle, markMemoryIndexingLive } from "./lifecycle.js";
@@ -100,10 +102,12 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     agentId: string;
     purpose?: MemoryIndexManagerPurpose;
     inspectSources?: boolean;
+    signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
     maintenanceSource?: MemoryIndexManager;
   }): Promise<MemoryIndexManager | null> {
+    params.signal?.throwIfAborted();
     const source = params.maintenanceSource;
     const memoryFiles = source?.memoryFiles ?? params.memoryFiles;
     memoryFiles?.assertCurrent();
@@ -146,6 +150,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
               let manager: MemoryIndexManager | undefined;
               let publishedDatabase: MemoryIndexDatabase | undefined;
               try {
+                params.signal?.throwIfAborted();
                 if (source && (!source.publishedDatabase.isOpen || purpose !== "maintenance")) {
                   throw new Error("Memory maintenance source connection is unavailable");
                 }
@@ -172,6 +177,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                   settings,
                   providerRequirement,
                   purpose,
+                  signal: params.signal,
                   acquireLocalService: params.acquireLocalService,
                   runInBackgroundContext: source?.backgroundRunner ?? params.runInBackgroundContext,
                   maintenanceSource: source,
@@ -180,9 +186,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
                 });
                 managerRegistry.track(manager, key);
                 await manager.memoryWatcherReady;
+                params.signal?.throwIfAborted();
                 if (params.inspectSources) {
                   await manager.inspectDiagnosticSourceState();
                 }
+                params.signal?.throwIfAborted();
                 memoryFiles?.assertCurrent();
                 return manager;
               } catch (error) {
@@ -228,13 +236,17 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     settings: ResolvedMemorySearchConfig;
     providerRequirement: MemoryEmbeddingProviderRequirement;
     purpose: MemoryIndexManagerPurpose;
+    signal?: AbortSignal;
     acquireLocalService?: AcquireConfiguredProviderLocalService;
     runInBackgroundContext?: MemoryCoreRuntimeHost["runInBackgroundContext"];
     maintenanceSource?: MemoryIndexManager;
     databaseOptions: Parameters<typeof openOpenClawAgentSqliteWorkerStoreV2>[0] & { path: string };
     publishedDatabase: MemoryIndexDatabase;
   }) {
-    super(params.maintenanceSource?.automaticRebuildNotice);
+    super(
+      params.maintenanceSource?.automaticRebuildNotice,
+      params.purpose === "cli" ? params.signal : undefined,
+    );
     this.managerRegistry = params.managerRegistry;
     const effectiveSettings = resolveEffectiveMemorySearchSettings(params.settings);
     this.cacheKey = params.cacheKey;
@@ -311,6 +323,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
   }
 
   async sync(params?: MemorySyncParams): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (this.purpose === "status") {
       throw new Error("Memory status managers are read-only");
     }
@@ -335,7 +348,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         reason: params.reason,
         owner: this,
         isOwnerClosing: () => this.closing || this.closed,
-        syncManager: (manager, syncParams) => manager.syncBackground(syncParams),
+        syncManager: async (manager, syncParams) => {
+          if (this.fallbackFrom) {
+            await manager.withManagerOperation(async () => {
+              await manager.ensureProviderInitialized();
+              await manager.adoptPublishedFallbackProviderIfMatched();
+            });
+          }
+          await manager.syncBackground(syncParams);
+        },
         abortManager: (manager) => manager.beginClosing(),
         takeDirtyGeneration: () => this.takeSearchMaintenanceRequest(),
         restoreDirtyGeneration: (generation) => this.adoptReindexRetryState(generation),
@@ -364,6 +385,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
       background?: boolean;
     },
   ): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (this.syncing) {
       if (hasTargetedSessionSyncParams(params)) {
         if (options?.queuedSessionOwner) {
@@ -389,6 +411,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
         return;
       } catch (err) {
+        this.cliSignal?.throwIfAborted();
         if (
           options?.allowEmbeddingBootstrapFallback &&
           this.providerRequirement.mode === "optional" &&
@@ -400,6 +423,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           return await this.syncAdmitted(params, options);
         }
         throw err;
+      }
+    }
+    if ((options?.background || options?.queuedSessionOwner) && this.sources.has("sessions")) {
+      const current = getRuntimeConfigSnapshot();
+      if (current && current !== this.cfg) {
+        const search = resolveMemorySearchSourceConfig(current, this.agentId);
+        if (!search.enabled || !search.sources.includes("sessions")) {
+          return;
+        }
       }
     }
     this.syncingMemoryWatchGeneration = this.memoryWatchGeneration;
@@ -415,6 +447,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
           try {
             await this.ensureProviderInitialized();
           } catch (err) {
+            this.cliSignal?.throwIfAborted();
             if (this.providerRequirement.mode !== "optional") {
               throw err;
             }
@@ -428,9 +461,11 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         }
 
         const runGeneration = async (keywordOnly: boolean) => {
+          this.cliSignal?.throwIfAborted();
           const dbPath = resolveUserPath(this.settings.store.databasePath);
           const lock = await waitForMemoryReindexLock(dbPath, { waitForActive: true });
           try {
+            this.cliSignal?.throwIfAborted();
             try {
               await this.publishedDatabase.refreshFacts();
             } catch (error) {
@@ -475,6 +510,7 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
         try {
           outcome = await runGeneration(forceFtsOnly);
         } catch (err) {
+          this.cliSignal?.throwIfAborted();
           const canDegrade =
             this.providerRequirement.mode === "optional" && isMemoryEmbeddingOperationError(err);
           if (!canDegrade) {
@@ -654,12 +690,15 @@ export class MemoryIndexManager extends MemorySearchOrchestration implements Mem
     this.closePromise = this.withPublishedDatabase(() =>
       this.publishedDatabaseReleased ? this.retryFailedClose() : this.closeOnce(),
     );
+    const endStopGrace = this.stopSyncWithGateway(this.managerRegistry.gatewaySignal);
     try {
       await this.closePromise;
       this.managerRegistry.deleteIfCurrent(this.cacheKey, this);
     } catch (err) {
       this.closePromise = null;
       throw err;
+    } finally {
+      endStopGrace();
     }
   }
 

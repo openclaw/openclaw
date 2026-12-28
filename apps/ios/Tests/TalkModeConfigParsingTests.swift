@@ -27,8 +27,15 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
             self.client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        Self.requests.withLock { $0.append(url) }
-        print("TALK_ENDPOINT_REQUEST \(url.absoluteString)")
+        let body = Self.body(of: self.request)
+        if let body, let payload = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let model = payload["model_id"] as? String
+        {
+            local.queryItems = (local.queryItems ?? []) + [URLQueryItem(name: "model_id", value: model)]
+        }
+        let recorded = local.url ?? url
+        Self.requests.withLock { $0.append(recorded) }
+        print("TALK_ENDPOINT_REQUEST \(recorded.absoluteString)")
         local.scheme = endpoint.scheme
         local.host = endpoint.host
         local.port = endpoint.port
@@ -38,6 +45,7 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
         }
         var request = self.request
         request.url = localURL
+        request.httpBody = body
         let task = URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
             guard let self else { return }
             if let error {
@@ -56,6 +64,21 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
         task.resume()
     }
 
+    private static func body(of request: URLRequest) -> Data? {
+        if let body = request.httpBody { return body }
+        guard let stream = request.httpBodyStream else { return nil }
+        stream.open()
+        defer { stream.close() }
+        var body = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while stream.hasBytesAvailable {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count > 0 else { break }
+            body.append(buffer, count: count)
+        }
+        return body
+    }
+
     override func stopLoading() {
         let task = self.loadTask.withLock { value in
             let task = value
@@ -69,6 +92,7 @@ private final class TalkEndpointURLProtocol: URLProtocol, @unchecked Sendable {
 @MainActor
 private final class TalkEndpointAudioSink: PCMStreamingAudioPlaying, StreamingAudioPlaying {
     private(set) var playedAudio: [Data] = []
+    var interrupt: (() -> Void)?
 
     func play(stream: AsyncThrowingStream<Data, Error>, sampleRate: Double) async -> StreamingPlaybackResult {
         await self.play(stream: stream)
@@ -77,9 +101,15 @@ private final class TalkEndpointAudioSink: PCMStreamingAudioPlaying, StreamingAu
     func play(stream: AsyncThrowingStream<Data, Error>) async -> StreamingPlaybackResult {
         do {
             var audio = Data()
-            for try await chunk in stream { audio.append(chunk) }
+            for try await chunk in stream {
+                if let interrupt = self.interrupt {
+                    interrupt()
+                    return StreamingPlaybackResult(finished: false, interruptedAt: 0.01)
+                }
+                audio.append(chunk)
+            }
             self.playedAudio.append(audio)
-            return StreamingPlaybackResult(finished: !audio.isEmpty, interruptedAt: nil)
+            return StreamingPlaybackResult(finished: audio.count > 3, interruptedAt: nil)
         } catch {
             return StreamingPlaybackResult(finished: false, interruptedAt: nil)
         }
@@ -154,6 +184,15 @@ struct TalkModeManagerTests {
                     headers: ["Content-Type": "application/json"],
                     body: Data(#"{"voices":[{"voice_id":"EXAVITQu4vr4xnSDxMaL","name":"Fixture"}]}"#.utf8))
             }
+            if request.target.contains("/deletedVoice/") {
+                return .init(status: 404)
+            }
+            if request.target.contains("model_id=rejectedModel") {
+                return .init(status: 400)
+            }
+            if request.target.contains("model_id=silentModel") {
+                return .init(headers: ["Content-Type": "audio/mpeg"], body: Data([0xFF, 0xFB, 0x90]))
+            }
             let mp3 = request.target.contains("output_format=mp3_")
             return .init(
                 headers: ["Content-Type": mp3 ? "audio/mpeg" : "application/octet-stream"],
@@ -180,6 +219,43 @@ struct TalkModeManagerTests {
         } else {
             await manager._test_playAssistant(text: "Endpoint check.")
         }
+        if mode == 1 {
+            sink.interrupt = { manager._test_stopSpeaking() }
+            await manager._test_playAssistant(text: #"{"voice":"acceptedVoice"}"# + "\nSwitch.")
+            sink.interrupt = nil
+            await manager._test_playAssistant(text: #"{"voice":"temporaryVoice","once":true}"# + "\nOnce.")
+            await manager._test_playAssistant(text: "Resume.")
+            let generation = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"deletedVoice"}"# + "\nTry.", speechGeneration: generation)
+            await manager._test_playAssistant(text: "Continue.")
+            await manager._test_playAssistant(text: #"{"voice":"deletedVoice"}"# + "\nRetry.")
+            await manager._test_playAssistant(text: "Continue.")
+            let persistent = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"streamVoice"}"# + "\nSwitch.", speechGeneration: persistent)
+            let revised = manager._test_beginIncrementalSpeechOwnership()
+            await manager._test_playIncrementalDelta(#"{"voice":"revisedVoice"}"# + "\nFirst sentence.")
+            await manager._test_playIncrementalDelta("First sentence.")
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"voice":"revisedVoice","once":true}"# + "\nFirst sentence.", speechGeneration: revised)
+            await manager._test_playAssistant(text: "Continue.")
+            let modelSwitch = manager._test_beginIncrementalSpeechOwnership()
+            await manager._test_playIncrementalDelta(#"{"model":"acceptedModel"}"# + "\nOne.")
+            await manager._test_playIncrementalDelta(#"{"model":"otherModel"}"# + "\nOne. Two.")
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"model":"acceptedModel"}"# + "\nOne. Two.", speechGeneration: modelSwitch)
+            await manager._test_playAssistant(text: "Continue.")
+            await manager._test_playAssistant(text: #"{"model":"rejectedModel"}"# + "\nTry model.")
+            await manager._test_playAssistant(text: "Continue.")
+            let modelStream = manager._test_beginIncrementalSpeechOwnership()
+            _ = await manager._test_handleIncrementalAssistantFinal(
+                text: #"{"model":"rejectedModel"}"# + "\nTry streamed model.", speechGeneration: modelStream)
+            await manager._test_playAssistant(text: "Continue.")
+            await manager._test_playAssistant(
+                text: #"{"model":"silentModel","output_format":"mp3_44100_128"}"# + "\nSilent.")
+            await manager._test_playAssistant(text: "Continue.")
+        }
         if mode == 0 {
             config["baseUrl"] = "https://api.eu.residency.elevenlabs.io/changed"
             manager._test_applyLoadedTalkConfig(Self.parse([
@@ -198,6 +274,25 @@ struct TalkModeManagerTests {
         #expect(targets.contains {
             $0.hasPrefix("/proxy/v1/text-to-speech/EXAVITQu4vr4xnSDxMaL/stream?")
         })
+        if mode == 1 {
+            let speech = requests.filter { $0.query?.contains("output_format=pcm_") == true }
+            let voices = speech.map { $0.deletingLastPathComponent().lastPathComponent }
+            #expect(voices == [
+                "EXAVITQu4vr4xnSDxMaL", "acceptedVoice", "temporaryVoice",
+                "acceptedVoice", "deletedVoice", "acceptedVoice",
+                "deletedVoice", "acceptedVoice",
+                "streamVoice", "revisedVoice", "streamVoice",
+            ] + Array(repeating: "streamVoice", count: 8))
+            let models = speech.suffix(8).map {
+                URLComponents(url: $0, resolvingAgainstBaseURL: false)?
+                    .queryItems?.first { $0.name == "model_id" }?.value
+            }
+            #expect(requests.contains { $0.query?.contains("output_format=mp3_44100_128&model_id=silentModel") == true })
+            #expect(models == [
+                "acceptedModel", "otherModel", "acceptedModel", "rejectedModel",
+                "acceptedModel", "rejectedModel", "acceptedModel", "acceptedModel",
+            ])
+        }
         if mode == 2 {
             #expect(targets.contains { $0.contains("output_format=mp3_44100_128") })
             #expect(targets.filter { $0.contains("/text-to-speech/") }.count == 2)

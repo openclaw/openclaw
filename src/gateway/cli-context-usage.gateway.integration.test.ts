@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { withinTest } from "../../test/helpers/promise.js";
 import { testing as cliBackends } from "../agents/cli-backends.test-support.js";
 import { claudeStreamEvent, claudeTextDelta } from "../agents/cli-output.test-helpers.js";
@@ -9,12 +9,58 @@ import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/g
 import { loadSessionEntry } from "../config/sessions/session-accessor.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import type { CliBackendExecute, CliBackendExecuteV2 } from "../plugins/cli-backend.types.js";
+import { onSessionLifecycleEvent } from "../sessions/session-lifecycle-events.js";
 import { createDeferredCore } from "../shared/deferred.js";
-import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
+import {
+  type OpenClawTestState,
+  withOpenClawTestState,
+} from "../test-utils/openclaw-test-state.js";
 import { resetGatewayTestState } from "./gateway.test-support.js";
+import * as projections from "./session-row-projection.js";
 import type { SessionsListResult } from "./session-utils.types.js";
 import { disconnectGatewayClient, startGatewayWithClient } from "./test-helpers.e2e.js";
 import { createAuthorityGatewayTestEnv } from "./test-helpers.env.js";
+
+function startCliGateway(
+  state: OpenClawTestState,
+  {
+    storePath,
+    model,
+    runtime,
+    token,
+    ...events
+  }: {
+    storePath: string;
+    model: string;
+    runtime: string;
+    token: string;
+    onEvent?: Parameters<typeof startGatewayWithClient>[0]["onEvent"];
+  },
+) {
+  return startGatewayWithClient({
+    token,
+    scopes: ["operator.admin"],
+    configPath: state.configPath,
+    ...events,
+    cfg: {
+      gateway: { mode: "local", auth: { mode: "token", token } },
+      diagnostics: { enabled: false },
+      session: { store: storePath },
+      agents: {
+        entries: { main: {} },
+        defaults: {
+          workspace: state.workspaceDir,
+          skipBootstrap: true,
+          model,
+          models: { [model]: { agentRuntime: { id: runtime } } },
+        },
+      },
+      plugins: { enabled: false },
+      cron: { enabled: false },
+      update: { checkOnStart: false },
+    },
+  });
+}
 
 afterEach(() => {
   cliBackends.resetDepsForTest();
@@ -29,11 +75,14 @@ it(
       { label: "cli-context", env: createAuthorityGatewayTestEnv() },
       async (state) => {
         const key = "agent:main:cli-context";
-        const model = "anthropic/claude-sonnet-4-6";
-        const token = "synthetic-cli-context-token";
         let publishedTokens: number | undefined;
         const storePath = state.path("agent", "openclaw-agent.sqlite");
-        const gateway = await startGatewayWithClient({
+        using startProjection = vi.spyOn(projections, "createSessionRowProjection");
+        const gateway = await startCliGateway(state, {
+          storePath,
+          model: "anthropic/claude-sonnet-4-6",
+          runtime: "claude-cli",
+          token: "synthetic-cli-context-token",
           onEvent: ({ event, payload }) => {
             const session = asNullableRecord(asNullableRecord(payload)?.session);
             if (
@@ -45,29 +94,15 @@ it(
               publishedTokens = session.totalTokens;
             }
           },
-          token,
-          scopes: ["operator.admin"],
-          configPath: state.configPath,
-          cfg: {
-            gateway: { mode: "local", auth: { mode: "token", token } },
-            diagnostics: { enabled: false },
-            session: { store: storePath },
-            agents: {
-              entries: { main: {} },
-              defaults: {
-                workspace: state.workspaceDir,
-                skipBootstrap: true,
-                model,
-                models: { [model]: { agentRuntime: { id: "claude-cli" } } },
-              },
-            },
-            plugins: { enabled: false },
-            cron: { enabled: false },
-            update: { checkOnStart: false },
-          },
         });
         try {
           await gateway.server.startupSettled;
+          const started = startProjection.mock.results[0];
+          if (started?.type !== "return") {
+            throw new Error("Gateway session projection was not created");
+          }
+          const projection = await started.value;
+          const query = { agentId: "main", key };
           const row = async () =>
             (
               await gateway.client.request<SessionsListResult>("sessions.list", {
@@ -162,11 +197,29 @@ it(
                 cache_read_input_tokens: cacheRead + turnOffset,
                 output_tokens: 4,
               };
+              const before = projection.sharingTarget(query);
+              expect(before).toBeTruthy();
+              let atUpdate: ReturnType<typeof projection.sharingTargetState> | undefined;
+              using listeners = new DisposableStack();
+              listeners.defer(
+                onSessionLifecycleEvent((event) => {
+                  if (event.sessionKey === key && event.reason === "metadata") {
+                    atUpdate ??= projection.sharingTargetState(query);
+                  }
+                }),
+              );
               yield claudeStreamEvent({ type: "message_start", message: { id, usage } });
               yield claudeTextDelta("Progress " + index);
               await expect
                 .poll(() => publishedTokens, { timeout: 3_000 })
                 .toBe(14 + cacheRead + turnOffset);
+              expect(atUpdate).toMatchObject({
+                status: "ready",
+                target: {
+                  generation: before?.generation,
+                  entry: { sessionId: before?.entry.sessionId },
+                },
+              });
               yield {
                 type: "assistant",
                 message: {
@@ -347,8 +400,6 @@ it(
       { label: "gemini-goal", env: createAuthorityGatewayTestEnv() },
       async (state) => {
         const key = "agent:main:gemini-goal";
-        const model = "google/gemini-2.5-pro";
-        const token = "synthetic-gemini-goal-token";
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         let stats: Record<string, number> = { total_tokens: 0 };
         let perCall: Record<string, number> | undefined;
@@ -378,27 +429,11 @@ it(
             },
           ],
         });
-        const gateway = await startGatewayWithClient({
-          token,
-          scopes: ["operator.admin"],
-          configPath: state.configPath,
-          cfg: {
-            gateway: { mode: "local", auth: { mode: "token", token } },
-            diagnostics: { enabled: false },
-            session: { store: storePath },
-            agents: {
-              entries: { main: {} },
-              defaults: {
-                workspace: state.workspaceDir,
-                skipBootstrap: true,
-                model,
-                models: { [model]: { agentRuntime: { id: "google-gemini-cli" } } },
-              },
-            },
-            plugins: { enabled: false },
-            cron: { enabled: false },
-            update: { checkOnStart: false },
-          },
+        const gateway = await startCliGateway(state, {
+          storePath,
+          model: "google/gemini-2.5-pro",
+          runtime: "google-gemini-cli",
+          token: "synthetic-gemini-goal-token",
         });
         try {
           await gateway.server.startupSettled;
@@ -504,8 +539,6 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
       { label: wire, env: createAuthorityGatewayTestEnv() },
       async (state) => {
         const key = "agent:main:vendor-stdout";
-        const model = "google/gemini-2.5-pro";
-        const token = "synthetic-vendor-stdout-token";
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         const script = state.path("vendor-stdout.cjs");
         const payload = state.path("vendor-stdout.txt");
@@ -540,27 +573,11 @@ it.each(["gemini-json", "codex-jsonl", "codex-plugin"] as const)(
             },
           ],
         });
-        const gateway = await startGatewayWithClient({
-          token,
-          scopes: ["operator.admin"],
-          configPath: state.configPath,
-          cfg: {
-            gateway: { mode: "local", auth: { mode: "token", token } },
-            diagnostics: { enabled: false },
-            session: { store: storePath },
-            agents: {
-              entries: { main: {} },
-              defaults: {
-                workspace: state.workspaceDir,
-                skipBootstrap: true,
-                model,
-                models: { [model]: { agentRuntime: { id: "vendor-fixture-cli" } } },
-              },
-            },
-            plugins: { enabled: false },
-            cron: { enabled: false },
-            update: { checkOnStart: false },
-          },
+        const gateway = await startCliGateway(state, {
+          storePath,
+          model: "google/gemini-2.5-pro",
+          runtime: "vendor-fixture-cli",
+          token: "synthetic-vendor-stdout-token",
         });
         try {
           await gateway.server.startupSettled;
@@ -669,13 +686,12 @@ it.for([
       { label: "rejected-cli-" + failure, env: createAuthorityGatewayTestEnv() },
       async (state) => {
         const key = "agent:main:rejected-cli";
-        const model = "google/gemini-2.5-pro";
-        const token = "synthetic-rejected-cli-token";
         const storePath = state.path("agent", "openclaw-agent.sqlite");
         const script = state.path("rejected-cli.cjs");
         const marker = state.path("provider-started");
         let firstTurn = true;
         const reasoning = failure === "reasoning" || failure === "reasoning-tokens";
+        const pluginExecution = failure === "launch" || reasoning;
         const metered = reasoning || failure === "submitted" || failure === "started";
         const measured =
           failure === "terminal-positive" ? 45 : failure === "terminal-zero" ? 0 : undefined;
@@ -709,7 +725,7 @@ it.for([
                 }
                 return {
                   toolAvailabilityEnforced: true,
-                  ...(failure === "launch" || reasoning
+                  ...(pluginExecution
                     ? {
                         async *execute() {
                           if (firstTurn) {
@@ -760,32 +776,16 @@ it.for([
           ],
         });
         const terminals = new Map<string, ReturnType<typeof createDeferredCore<void>>>();
-        const gateway = await startGatewayWithClient({
-          token,
-          scopes: ["operator.admin"],
-          configPath: state.configPath,
+        const gateway = await startCliGateway(state, {
+          storePath,
+          model: "google/gemini-2.5-pro",
+          runtime: "rejected-fixture-cli",
+          token: "synthetic-rejected-cli-token",
           onEvent({ event, payload }) {
             const chat = asNullableRecord(payload);
             if (event === "chat" && ["final", "error", "aborted"].includes(String(chat?.state))) {
               terminals.get(String(chat?.runId))?.resolve();
             }
-          },
-          cfg: {
-            gateway: { mode: "local", auth: { mode: "token", token } },
-            diagnostics: { enabled: false },
-            session: { store: storePath },
-            agents: {
-              entries: { main: {} },
-              defaults: {
-                workspace: state.workspaceDir,
-                skipBootstrap: true,
-                model,
-                models: { [model]: { agentRuntime: { id: "rejected-fixture-cli" } } },
-              },
-            },
-            plugins: { enabled: false },
-            cron: { enabled: false },
-            update: { checkOnStart: false },
           },
         });
         try {
@@ -832,14 +832,19 @@ it.for([
             expectedGoal,
           );
           firstTurn = false;
-          await fs.writeFile(
-            script,
-            'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Done."})+"\\n"+JSON.stringify({type:"result",status:"success",stats:{total_tokens:0}})+"\\n"); });',
-          );
+          if (!pluginExecution) {
+            await fs.writeFile(
+              script,
+              'process.stdin.resume(); process.stdin.on("end", () => { process.stdout.write(JSON.stringify({type:"message",role:"assistant",content:"Done."})+"\\n"+JSON.stringify({type:"result",status:"success",stats:{total_tokens:0}})+"\\n"); });',
+            );
+          }
           await chat();
           expect(loadSessionEntry({ storePath, sessionKey: key })?.goal).toMatchObject(
             expectedGoal,
           );
+          if (pluginExecution) {
+            await expect(fs.access(marker)).rejects.toMatchObject({ code: "ENOENT" });
+          }
         } finally {
           await disconnectGatewayClient(gateway.client);
           await gateway.server.close({ reason: "Rejected CLI proof complete" });

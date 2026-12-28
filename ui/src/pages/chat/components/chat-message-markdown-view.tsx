@@ -3,7 +3,6 @@ import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { onSettled, Show } from "solid-js";
 import { CHAT_PENDING_INPUT_MESSAGE_PREFIX } from "../../../../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import { CopyButton } from "../../../components/solid/copy-button.tsx";
-import { Icon } from "../../../components/solid/icon.tsx";
 import { registerChatMessageMetadataEnglish } from "../../../i18n/locales/en-chat-message-metadata.ts";
 import type { ChatItem, NormalizedMessage } from "../../../lib/chat/chat-types.ts";
 import {
@@ -21,12 +20,14 @@ import {
   resolveSourceMessageId,
 } from "../chat-message-recovery.ts";
 import { persistedMessageEntryId } from "../chat-thread-items.ts";
+import { MESSAGE_ACTION_BUTTON_CLASS, MessageActionButton } from "./chat-message-action-button.tsx";
 import {
   registerMessageActionElements,
   type MessageActionElements,
 } from "./chat-message-action-elements.ts";
 import type { MessageActionDetails, MessageReplyTarget } from "./chat-message-markdown.types.ts";
 import { extractMessageMediaText } from "./chat-message-media-projection.ts";
+import { MessagePluginActions } from "./chat-message-plugin-actions.tsx";
 import {
   hasActionRowReactionPicker,
   ownReactionEmoji,
@@ -165,7 +166,7 @@ export function MessageActions(props: {
       <Show when={props.details?.markdown}>
         <CopyButton
           text={props.details!.markdown!}
-          class="chat-footer-btn"
+          class={MESSAGE_ACTION_BUTTON_CLASS}
           bare
           ref={(element) => {
             elements.copy = element;
@@ -194,6 +195,15 @@ export function MessageActions(props: {
           }
         />
       </Show>
+      <Show when={props.options.sessionKey && props.details?.pluginMessageId} keyed>
+        {(messageId) => (
+          <MessagePluginActions
+            sessionKey={props.options.sessionKey!}
+            agentId={props.options.agentId}
+            messageId={messageId}
+          />
+        )}
+      </Show>
     </>
   );
 }
@@ -203,15 +213,12 @@ export function ReplyButton(props: {
   onReply: (target: MessageReplyTarget) => void;
 }) {
   return (
-    <openclaw-tooltip prop:content={t("chat.messages.reply")} prop:describe={false}>
-      <button
-        class="chat-reply-btn chat-footer-btn"
-        type="button"
-        aria-label={t("chat.messages.replyToMessage")}
-        onClick={() => props.onReply(props.target)}
-      >
-        <Icon name="messageSquare" />
-      </button>
-    </openclaw-tooltip>
+    <MessageActionButton
+      class="chat-reply-btn"
+      label={t("chat.messages.replyToMessage")}
+      tooltip={t("chat.messages.reply")}
+      icon="messageSquare"
+      onClick={() => props.onReply(props.target)}
+    />
   );
 }

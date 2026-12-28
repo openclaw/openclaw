@@ -135,6 +135,7 @@ let runtimeConfigSnapshotRefreshHandler: RuntimeConfigSnapshotRefreshHandler | n
 type ManagedRuntimeConfigWritePreflight = (
   sourceConfig: OpenClawConfig,
   refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+  baseSnapshot?: ConfigFileSnapshot,
 ) => MaybePromise<RuntimeConfigWritePreparedCandidate>;
 const managedRuntimeConfigWriteOwners = new Map<
   string,
@@ -492,6 +493,7 @@ export async function preflightManagedRuntimeConfigWrite(
   configPath: string,
   sourceConfig: OpenClawConfig,
   refreshOptions?: RuntimeConfigSnapshotRefreshOptions,
+  baseSnapshot?: ConfigFileSnapshot,
 ): Promise<Map<symbol, RuntimeConfigWritePreparedCandidate>> {
   const owners = managedRuntimeConfigWriteOwners.get(configPath);
   if (!owners) {
@@ -505,7 +507,10 @@ export async function preflightManagedRuntimeConfigWrite(
   const preparedCandidates = new Map<symbol, RuntimeConfigWritePreparedCandidate>();
   for (const owner of owners) {
     if (owner.preflight) {
-      preparedCandidates.set(owner.id, await owner.preflight(sourceConfig, refreshOptions));
+      preparedCandidates.set(
+        owner.id,
+        await owner.preflight(sourceConfig, refreshOptions, baseSnapshot),
+      );
     }
   }
   return preparedCandidates;

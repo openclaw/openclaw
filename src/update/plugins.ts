@@ -3,7 +3,8 @@ import { createPostCorePluginUpdateResult } from "../cli/update-cli/update-comma
 import { updatePluginsAfterCoreUpdate } from "../cli/update-cli/update-command-plugins.js";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
-import { loadInstalledPluginIndexInstallRecords } from "../plugins/installed-plugin-index-records.js";
+import { pluginIndexWriteLeaseOptions } from "../plugins/plugin-lifecycle-lease-identity.js";
+import { withPluginLifecycleLease } from "../plugins/plugin-lifecycle-lease.js";
 import { withCommandProcessScope } from "../process/exec-spawn.js";
 import { createNonExitingRuntime } from "../runtime.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
@@ -39,11 +40,7 @@ export async function maintainPlugins(
       });
     }
   }
-  const root = await resolveOpenClawPackageRoot({
-    moduleUrl: import.meta.url,
-    argv1: process.argv[1],
-    cwd: process.cwd(),
-  });
+  const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (!root) {
     throw new Error("This release's package root was not found.");
   }
@@ -51,15 +48,16 @@ export async function maintainPlugins(
   return await withCommandProcessScope(async (stop) => {
     bootInput?.once("end", stop).resume();
     try {
-      return await updatePluginsAfterCoreUpdate({
-        ...opts,
-        root,
-        assertCurrent: () => signal?.throwIfAborted(),
-        ...(await preparePostCorePluginConfig({ requestedChannel: null })),
-        json: true,
-        pluginInstallRecords: await loadInstalledPluginIndexInstallRecords(),
-        runtime: createNonExitingRuntime(),
-      });
+      return await withPluginLifecycleLease(pluginIndexWriteLeaseOptions, async () =>
+        updatePluginsAfterCoreUpdate({
+          ...opts,
+          root,
+          assertCurrent: () => signal?.throwIfAborted(),
+          ...(await preparePostCorePluginConfig({ requestedChannel: null })),
+          json: true,
+          runtime: createNonExitingRuntime(),
+        }),
+      );
     } finally {
       bootInput?.off("end", stop).pause();
     }

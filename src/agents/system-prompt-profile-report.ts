@@ -34,7 +34,11 @@ const toolFields = ownerDefaults.flatMap(([tool, defaults]) =>
     field: `/openclaw.ai/embedded/chat/defaults/tools/${tool}/${key}`,
   })),
 );
+const catalogPath = "/openclaw.ai/embedded/chat/defaults/tools/catalog";
+const workspacePath = "/openclaw.ai/embedded/chat/defaults/workspaceContext";
 const fields = new Set([
+  catalogPath,
+  workspacePath,
   "/behavior/chat/defaults/cache/retention",
   "/behavior/chat/defaults/reasoning/level",
   "/behavior/chat/defaults/generation/verbosity",
@@ -109,6 +113,12 @@ export function buildModelProfileReport(profile: PreparedModelProfile): Selectio
     if (origin) {
       origins.push({ ...origin, field });
     }
+  }
+  if (profile.toolCatalog) {
+    origins.push({ ...profile.toolCatalog.origin, field: catalogPath });
+  }
+  if (profile.workspaceContext) {
+    origins.push({ ...profile.workspaceContext.origin, field: workspacePath });
   }
   for (const field in resolved.origins) {
     const origin = resolved.origins[field];

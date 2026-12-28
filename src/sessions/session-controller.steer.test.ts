@@ -1,5 +1,6 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -96,6 +97,8 @@ function startTurn(
     mailboxClaim?: Parameters<typeof createReplyOperation>[0]["mailboxClaim"];
     direct?: boolean;
     turnKind?: "direct";
+    backendKind?: "embedded" | "cli";
+    messageInjectionV2?: Injection;
     replyContract?: Pick<
       ReplyBackendHandle,
       "toolAuthorityFingerprint" | "terminalReplyExpectation"
@@ -119,19 +122,26 @@ function startTurn(
     return params.queueMessage?.(options ?? {}, text) ?? Promise.resolve();
   };
   const backend = {
-    kind: "embedded",
+    kind: params.backendKind ?? "embedded",
     runId: "steer-run",
     cancel() {},
     isCompacting: () => params.compacting === true,
     ...params.replyContract,
     ...(params.injection === "legacy"
       ? { messageInjection: { isAvailable: () => true, queueMessage } }
-      : { messageInjectionV2: { version: 2, isAvailable: () => true, queueMessage } }),
+      : {
+          messageInjectionV2: params.messageInjectionV2 ?? {
+            version: 2,
+            isAvailable: () => true,
+            queueMessage,
+          },
+        }),
   } satisfies ReplyBackendHandle;
   operation.attachBackend(backend);
   if (params.nativeCommitSupport !== undefined) {
     const native = {
       ...backend,
+      kind: "embedded" as const,
       queueMessage,
       isStreaming: () => true,
       abort: () => {},
@@ -278,6 +288,48 @@ it("a child's report still joins its completion owner's narrowed turn", async ()
   expect(injected).toEqual(["done"]);
 });
 
+it("starts incompatible corrections in click order before ordinary sends", async () => {
+  const { input: older, operation } = startTurn();
+  const delivered: string[] = [];
+  const enqueue = (input: SessionControllerInput, prompt: string) => {
+    const source = createQueueTestRun({ prompt });
+    bindSessionControllerSource(input, source);
+    expect(
+      enqueueFollowupRun(key, source, { mode: "followup", debounceMs: 0 }, "none", async (run) => {
+        delivered.push(run.prompt);
+      }),
+    ).toBe(true);
+  };
+  const selected = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  const later = reserveSessionControllerSource(key, { policy: { mode: "followup" } });
+  enqueue(older, "dates");
+  enqueue(selected, "budget");
+  enqueue(later, "venue");
+  const release = createDeferredCore();
+  selected.steer = {
+    timing: "after-tool",
+    retry: async () => {
+      await release.promise;
+      return { status: "rejected", reason: "incompatible" };
+    },
+  };
+  later.steer = { ...selected.steer };
+  const first = sendSessionControllerSteer(later, () => {});
+  const second = sendSessionControllerSteer(selected, () => {});
+  expect(operation.abortSignal.aborted).toBe(false);
+  expect(delivered).toEqual([]);
+  operation.complete();
+  release.resolve();
+  await Promise.all([
+    first,
+    second,
+    later.settlement.promise,
+    selected.settlement.promise,
+    older.settlement.promise,
+  ]);
+  expect(delivered).toEqual(["venue", "budget", "dates"]);
+});
+
 it("reports a promoted queue row while it waits without granting tool interruption", async () => {
   const release = createDeferredCore();
   const { input } = startTurn({
@@ -310,6 +362,106 @@ it("reports a promoted queue row while it waits without granting tool interrupti
     await input.injection?.settled;
   }
   expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
+
+it("keeps a clicked message steering until the runtime reads it after the running command", async () => {
+  const commandEnded = createDeferredCore();
+  const { input } = startTurn({
+    queueMessage: async ({ onQueueAccepted }) => {
+      await commandEnded.promise;
+      onQueueAccepted?.(true);
+    },
+  });
+  const source = createQueueTestRun({ prompt: "Change the label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    timing: "after-tool",
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  try {
+    await vi.waitFor(() => expect(input.phase).toBe("injecting"));
+    expect(readSessionControllerSteerNow(input)).toEqual({ status: "blocked", tools: [] });
+  } finally {
+    commandEnded.resolve();
+  }
+  expect(await sent).toEqual({ status: "accepted" });
+  await input.injection?.settled;
+  expect(readSessionControllerSteerNow(input)).toBeUndefined();
+});
+
+it.each([
+  { withdrawn: "before", written: [], result: { status: "queued", reason: "unavailable" } },
+  { withdrawn: "after", written: ["Use the blue label"], result: { status: "accepted" } },
+])("returns a steer withdrawn $withdrawn the CLI write", async ({ withdrawn, written, result }) => {
+  const preparing = createDeferredCore();
+  const proceed = createDeferredCore();
+  const writing = createDeferredCore();
+  const read = createDeferredCore();
+  const lines: string[] = [];
+  const { input } = startTurn({
+    backendKind: "cli",
+    messageInjectionV2: createSteeredCliMessageInjection({
+      getInjection: () => ({
+        isAvailable: () => true,
+        queueMessage: async (text, withCurrent) => {
+          await withCurrent(() => lines.push(text));
+          writing.resolve();
+          await read.promise;
+        },
+      }),
+      signal: new AbortController().signal,
+      context: {
+        params: { runId: "steer-run", cwd: process.cwd(), workspaceDir: process.cwd() },
+        backendResolved: { id: "claude-cli" },
+        beforeModelRequest: async (request) => {
+          preparing.resolve();
+          await proceed.promise;
+          return request;
+        },
+      },
+    }),
+  });
+  const source = createQueueTestRun({ prompt: "Use the blue label" });
+  bindSessionControllerSource(input, source);
+  enqueueFollowupRun(key, source, { mode: "followup" }, "none", undefined, false);
+  input.steer = {
+    timing: "after-tool",
+    retry: (target, assertCurrent) =>
+      beginSessionControllerQueuedSteer({
+        input,
+        target,
+        text: source.prompt,
+        options: { assertCurrent },
+      }),
+  };
+  const sent = sendSessionControllerSteer(input, () => {});
+  await preparing.promise;
+  const { withdrawal } = expectDefined(input.injection, "pending steer");
+  if (withdrawn === "before") {
+    withdrawal.abort();
+    proceed.resolve();
+  } else {
+    proceed.resolve();
+    await writing.promise;
+    withdrawal.abort();
+  }
+  read.resolve();
+  expect(await sent).toEqual(result);
+  await input.injection?.settled;
+  expect(lines).toEqual(written);
+  if (withdrawn === "before") {
+    expect(input).toMatchObject({ phase: "waiting", custody: { enqueued: true } });
+  } else {
+    expectNoInput(input);
+  }
 });
 
 describe("submitSessionControllerSteer", () => {
@@ -368,6 +520,7 @@ describe("submitSessionControllerSteer", () => {
         expect(result).toMatchObject(acceptedSteer);
         await input.settlement.promise;
         expect(input.phase).toBe("consumed");
+        expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
         expect(injected).toEqual(["steer"]);
         expectNoInput(input);
       } else {
@@ -378,6 +531,55 @@ describe("submitSessionControllerSteer", () => {
       expect(operation.result).toBeNull();
     },
   );
+
+  it.each([
+    { input: "transcribed voice", backend: "embedded", expected: "accepted" },
+    { input: "raw audio", backend: "embedded", expected: "audio_input_unsupported" },
+    { input: "transcribed voice", backend: "cli", expected: "audio_input_unsupported" },
+  ] as const)(
+    "steers a direct turn with $input on a $backend backend: $expected",
+    async ({ input: kind, backend, expected }) => {
+      const { operation, input, injected } = startTurn({
+        turnKind: "direct",
+        backendKind: backend,
+        queueMessage: acceptQueue,
+      });
+      const result = await steer(input, {
+        inboundAudio: true,
+        ...(kind === "raw audio"
+          ? { media: [{ path: "/tmp/voice.ogg", contentType: "audio/ogg" }] }
+          : {}),
+      });
+
+      if (expected === "accepted") {
+        expect(result).toMatchObject(acceptedSteer);
+        await input.settlement.promise;
+        expect(injected).toEqual(["steer"]);
+        expectNoInput(input);
+        expect(operation.acceptedSteeredInboundAudio).toBe(true);
+      } else {
+        await expectRejected(Promise.resolve(result), expected);
+        expect(injected).toEqual([]);
+        expectQueued(input);
+        expect(operation.acceptedSteeredInboundAudio).toBe(false);
+      }
+    },
+  );
+
+  it("tracks the receiving turn after a queued steer retires without a steer-now control", async () => {
+    const { operation, input } = startTurn({ queueMessage: acceptQueue });
+    const target = expectDefined(captureCurrentReplyMessageInjectionTarget(key), "active turn");
+    const attempt = await beginSessionControllerQueuedSteer({
+      input,
+      target,
+      text: "Read this attachment.",
+      options: {},
+    });
+    await expect(attempt?.outcome).resolves.toMatchObject({ status: "accepted" });
+    await input.settlement.promise;
+    expect(operation.result).toBeNull();
+    expect(input.consumingTurnSettlement).toBe(operation.ownerSettlement);
+  });
 
   it("preserves the published backend transcript-wait contract without a native capability observation", async () => {
     const received: unknown[] = [];

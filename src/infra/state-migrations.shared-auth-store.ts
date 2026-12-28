@@ -29,8 +29,16 @@ import {
   resolveAuthProfileDatabaseOwnerId,
 } from "../agents/auth-profiles/sqlite.js";
 import { resolveLegacyInheritedAuthAgentId } from "../agents/legacy-inherited-auth-dir.js";
+import {
+  resolveConfiguredAgentDatabaseTargets,
+  selectConfiguredAgentDatabaseOwner,
+} from "../config/sessions/targets.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { normalizeAgentId } from "../routing/session-key.js";
+import {
+  AgentDatabaseAdmissionError,
+  skipUnownedAgentDatabaseCorruption,
+} from "../state/agent-database-admission.js";
 import { createRetainedAgentDatabaseMatcher } from "../state/agent-deletion-discovery.js";
 import type { DB as OpenClawAgentKyselyDatabase } from "../state/openclaw-agent-db.generated.js";
 import {
@@ -55,6 +63,7 @@ import {
   getNodeSqliteKysely,
 } from "./kysely-sync.js";
 import type { EngineConnection } from "./sql-connection.js";
+import { isSqliteCorruptionError } from "./sqlite-error-diagnostics.js";
 import { resolveSqliteInspectionSignal } from "./sqlite-readonly-worker-context.js";
 import { withLegacyMigrationStateLock } from "./state-migrations.lock.js";
 import {
@@ -497,12 +506,54 @@ export function resolveSharedAuthMigrationSources(
       ];
 }
 
-function rowsHaveCredentials({ store }: AuthRows): boolean {
-  if (!store) {
+function rowsHaveCredentials(rows: AuthRows | undefined): boolean {
+  if (!rows?.store) {
     return false;
   }
-  const profiles = safeParseJsonRecord(store.store_json)?.profiles;
+  const profiles = safeParseJsonRecord(rows.store.store_json)?.profiles;
   return !isRecord(profiles) || Object.keys(profiles).length > 0;
+}
+
+export async function readSharedAuthSourceRows(
+  source: Pick<SharedAuthStoreMigrationDetection, "sourcePath" | "ownerId">,
+  params: {
+    config?: OpenClawConfig;
+    env: NodeJS.ProcessEnv;
+    skipCorruptAgentStores?: boolean;
+    artifactPreservingReadOnly?: boolean;
+  },
+): Promise<AuthRows | undefined> {
+  const behavior =
+    params.artifactPreservingReadOnly === undefined
+      ? {}
+      : { artifactPreservingReadOnly: params.artifactPreservingReadOnly };
+  if (!params.skipCorruptAgentStores) {
+    return await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, behavior);
+  }
+  const agentId = source.ownerId ?? "main";
+  const owner = params.config
+    ? selectConfiguredAgentDatabaseOwner(
+        resolveConfiguredAgentDatabaseTargets(params.config, { env: params.env }),
+        source.sourcePath,
+        agentId,
+      )
+    : agentId;
+  try {
+    return await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, {
+      ...behavior,
+      ...(owner && { agentId: owner }),
+    });
+  } catch (error) {
+    if (
+      !owner &&
+      error instanceof SharedAuthStoreSourceInspectionError &&
+      isSqliteCorruptionError(error.cause)
+    ) {
+      skipUnownedAgentDatabaseCorruption(source.sourcePath, error.cause, params.env);
+      return undefined;
+    }
+    throw error;
+  }
 }
 
 async function retainedSource(source: SharedAuthStoreMigrationDetection, env: NodeJS.ProcessEnv) {
@@ -548,6 +599,7 @@ export async function detectSharedAuthStoreMigration(params: {
   config?: OpenClawConfig;
   doctorOnlyStateMigrations?: boolean;
   artifactPreservingReadOnly?: boolean;
+  skipCorruptAgentStores?: boolean;
 }): Promise<SharedAuthStoreMigrationDetection> {
   const env = { ...(params.env ?? process.env), OPENCLAW_STATE_DIR: params.stateDir };
   const [main, owner] = resolveSharedAuthMigrationSources(params.config, env);
@@ -555,6 +607,8 @@ export async function detectSharedAuthStoreMigration(params: {
   if (params.doctorOnlyStateMigrations !== true) {
     return source;
   }
+  const readRows = (candidate: Pick<SharedAuthStoreMigrationDetection, "sourcePath" | "ownerId">) =>
+    readSharedAuthSourceRows(candidate, { ...params, env });
   const inspect = () =>
     withOpenClawStateDatabaseReadSnapshot(
       async () => {
@@ -566,18 +620,10 @@ export async function detectSharedAuthStoreMigration(params: {
           owner &&
           !isSameOpenClawAgentDatabasePath(owner.sourcePath, source.sourcePath) &&
           (hasPendingSharedAuthCleanup(env, owner.sourcePath, params) ||
-            (ownership.location === "legacy-main" &&
-              rowsHaveCredentials(
-                await inspectSharedAuthLegacyRowsReadOnlyAsync(owner.sourcePath, params),
-              )))
+            (ownership.location === "legacy-main" && rowsHaveCredentials(await readRows(owner))))
         ) {
           source = { ...owner, hasLegacy: false };
-          if (
-            ownership.location === "legacy-main" &&
-            rowsHaveCredentials(
-              await inspectSharedAuthLegacyRowsReadOnlyAsync(main.sourcePath, params),
-            )
-          ) {
+          if (ownership.location === "legacy-main" && rowsHaveCredentials(await readRows(main))) {
             source.conflictingSourcePath = main.sourcePath;
           }
         }
@@ -587,16 +633,23 @@ export async function detectSharedAuthStoreMigration(params: {
         source.hasLegacy =
           ownership.location === "legacy-main" ||
           hasPendingSharedAuthCleanup(env, source.sourcePath, params);
-        if (source.hasLegacy) {
-          await inspectSharedAuthLegacyRowsReadOnlyAsync(source.sourcePath, params);
+        if (source.hasLegacy && !(await readRows(source))) {
+          source.hasLegacy = false;
         }
         return source;
       },
       { env, signal: resolveSqliteInspectionSignal() },
     );
-  return params.artifactPreservingReadOnly
-    ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
-    : inspect();
+  return (
+    params.artifactPreservingReadOnly
+      ? withArtifactPreservingStateReads(inspect, { agentDatabases: true })
+      : inspect()
+  ).catch((error: unknown) => {
+    if (params.skipCorruptAgentStores && error instanceof AgentDatabaseAdmissionError) {
+      return { ...source, hasLegacy: true, refusal: error };
+    }
+    throw error;
+  });
 }
 
 export async function migrateSharedAuthStore(params: {
@@ -612,6 +665,11 @@ export async function migrateSharedAuthStore(params: {
   const heldWarning = `Shared auth migration skipped: store held for agent ${params.detected.ownerId ?? "main"} at ${sanitizeForLog(params.detected.sourcePath)}; run openclaw doctor --fix after restoring the agent.`;
   if (params.detected.held) {
     return skipSharedAuthMigration(heldWarning);
+  }
+  if (params.detected.refusal) {
+    return skipSharedAuthMigration(
+      `Shared auth migration skipped: ${params.detected.refusal.message}`,
+    );
   }
   if (params.detected.conflictingSourcePath) {
     return skipSharedAuthMigration(

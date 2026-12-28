@@ -78,7 +78,7 @@ it("collects media refs in capability order", () => {
   );
 });
 
-it.each<[string, ConfiguredModelRef["kind"]?]>([
+it.each<[string]>([
   ["agents.defaults.utilityModel"],
   ["agents.entries.custom.model"],
   ["agents.entries.custom.utilityModel"],
@@ -88,8 +88,8 @@ it.each<[string, ConfiguredModelRef["kind"]?]>([
   ["agents.list.0.tools.exec.reviewer.model"],
   ["agents.entries.worker.tts.summaryModel"],
   ["channels.discord.accounts.work.voice.tts.summaryModel"],
-])("collects %s with its field-owned syntax", (path, kind = "selector") => {
-  expect(collectConfiguredModelRefs(nested(path, "p/model"))).toEqual([ref(path, "p/model", kind)]);
+])("collects %s with its field-owned syntax", (path) => {
+  expect(collectConfiguredModelRefs(nested(path, "p/model"))).toEqual([ref(path, "p/model")]);
 });
 
 it.each(["image", "video", "music"])(

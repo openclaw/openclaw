@@ -80,6 +80,73 @@ describe("specialized Vitest discovery", () => {
     ]);
   });
 
+  it.each([
+    "src/commands/**/*.e2e.test.ts",
+    "src/commands/**/*.test.ts",
+    "src/commands/**/*.test.*",
+    "src/commands/*.e2e.test.ts",
+  ])("keeps the E2E inventory inside an inherited nested scope: %s", (pattern) => {
+    const root = tempDirs.make("openclaw-e2e-selection-");
+    const selected = ["src/commands/example.e2e.test.ts", "src/commands/nested/other.e2e.test.ts"];
+    writeTestFiles(root, [
+      ...selected,
+      "src/commands/ordinary.test.ts",
+      "src/unrelated/outside.e2e.test.ts",
+    ]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual(pattern.includes("**") ? selected : [selected[0]]);
+  });
+
+  it.each(["**/*.e2e.test.ts", "src/gateway/*.test.ts"])(
+    "matches literal E2E-owned files separately from globs: %s",
+    (pattern) => {
+      const root = tempDirs.make("openclaw-e2e-mixed-selection-");
+      const ordinary = "src/gateway/gateway.test.ts";
+      const gateway = "src/gateway/example.e2e.test.ts";
+      const unrelated = "src/commands/other.e2e.test.ts";
+      writeTestFiles(root, [ordinary, gateway, unrelated]);
+      const includeFile = path.join(root, "include.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+      expect(discover(config.test, root)).toEqual(
+        (pattern.startsWith("**") ? [gateway, unrelated] : [ordinary, gateway]).toSorted(),
+      );
+    },
+  );
+
+  it.each(["src/commands/models*.test.ts", "src/commands/models.*.test.ts"])(
+    "preserves basename prefixes in inherited E2E globs: %s",
+    (pattern) => {
+      const root = tempDirs.make("openclaw-e2e-prefix-selection-");
+      const selected = [
+        "src/commands/models.e2e.test.ts",
+        "src/commands/models.list.e2e.test.ts",
+        "src/commands/models.set.e2e.test.ts",
+      ];
+      writeTestFiles(root, [
+        ...selected,
+        "src/commands/models.ordinary.test.ts",
+        "src/commands/unrelated.e2e.test.ts",
+      ]);
+      const includeFile = path.join(root, "include.json");
+      fs.writeFileSync(includeFile, JSON.stringify([pattern]));
+      const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+      expect(discover(config.test, root)).toEqual(selected);
+    },
+  );
+
+  it("keeps an E2E match when another inherited scope is disjoint", () => {
+    const root = tempDirs.make("openclaw-e2e-disjoint-selection-");
+    const selected = "src/commands/models.set.e2e.test.ts";
+    writeTestFiles(root, [selected, "src/commands/other.e2e.test.ts", "ui/src/example.test.ts"]);
+    const includeFile = path.join(root, "include.json");
+    fs.writeFileSync(includeFile, JSON.stringify([selected, "ui/src/*.test.ts"]));
+    const config = createE2EVitestConfig({ OPENCLAW_VITEST_INCLUDE_FILE: includeFile });
+    expect(discover(config.test, root)).toEqual([selected]);
+  });
+
   it("preserves each Control UI E2E project inventory", () => {
     const root = tempDirs.make("openclaw-specialized-ui-");
     const files = [

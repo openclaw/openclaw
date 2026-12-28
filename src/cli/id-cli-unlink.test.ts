@@ -55,6 +55,16 @@ const write = (json: unknown, text: string) => {
 };
 
 describe("openclaw id unlink", () => {
+  it("directs v2 owners to fresh account confirmation even with --yes", async () => {
+    const accountUnlinkUrl = "https://claws.example.test/?unlink=example";
+    vi.mocked(callGatewayFromCli).mockResolvedValueOnce({ accountUnlinkUrl });
+    await runUnlink({ yes: true }, write);
+    expect(callGatewayFromCli).toHaveBeenCalledTimes(1);
+    expect(promptYesNo).not.toHaveBeenCalled();
+    expect(output).toContain(accountUnlinkUrl);
+    expect(output).not.toContain("Unlinked");
+  });
+
   it("warns with the counts, the address and the retired name", async () => {
     vi.mocked(promptYesNo).mockResolvedValue(false);
     await runUnlink({}, write);

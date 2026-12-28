@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { cleanupTempDirs } from "../../test/helpers/temp-dir.js";
+import { withEnvAsync } from "../test-utils/env.js";
 import { createPluginSecretProviderFixture } from "./plugin-secret-provider.test-support.js";
 
 const mocks = vi.hoisted(() => ({
@@ -56,6 +57,44 @@ it("does not load auth-profiles when running providers-only", async () => {
     "No secrets changes were selected.",
   );
 });
+
+it("fails closed without a TTY with a typed remedy naming real non-interactive paths", async () => {
+  Object.defineProperty(process.stdin, "isTTY", { value: false, configurable: true });
+  // formatCliCommand prefixes `--profile`/`--container` from inherited env; clear them so the
+  // assertions pin the default invocation.
+  await withEnvAsync(
+    { OPENCLAW_PROFILE: undefined, OPENCLAW_CONTAINER_HINT: undefined },
+    async () => {
+      const err = await runSecretsConfigureInteractive({}).catch((e: unknown) => e);
+      expect(err).toMatchObject({ name: "ExpectedCliError" });
+      const { humanOutput, machineOutput } = err as {
+        humanOutput: string;
+        machineOutput: string;
+      };
+      // The remedy must name a command that can actually run without a TTY.
+      expect(humanOutput).toContain("openclaw secrets store import --from <file> --yes");
+      expect(humanOutput).toContain("openclaw secrets apply --from <plan>");
+      // No stray `audit`-only remedy, and no doubled terminal punctuation.
+      expect(humanOutput).not.toContain("secrets audit");
+      expect(machineOutput).not.toMatch(/[.。]{2}/u);
+    },
+  );
+});
+
+it.each(["", "ops 中文"])(
+  "rejects --agent %j instead of configuring another agent's credentials",
+  async (agentId) => {
+    mocks.io.mockReturnValue({
+      readConfigFileSnapshotForWrite: async () => ({
+        snapshot: { valid: true, config: { agents: { entries: { ops: {} } } }, resolved: {} },
+      }),
+    });
+    await expect(
+      runSecretsConfigureInteractive({ skipProviderSetup: true, agentId }),
+    ).rejects.toThrow(`Unknown agent id "${agentId}". Known agents: ops.`);
+    expect(mocks.auth).not.toHaveBeenCalled();
+  },
+);
 
 it("adds a plugin preset provider through providers-only configure", async () => {
   const { rootDir, manifestRegistry } = createPluginSecretProviderFixture();

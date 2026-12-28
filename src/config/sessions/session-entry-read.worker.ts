@@ -6,6 +6,7 @@ import {
   needsSessionRowFallbackTitle,
   readStoredSessionRowTranscriptProjection,
 } from "../../gateway/session-row-transcript-preview.js";
+import { runOwnedReadSnapshotSync } from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -13,7 +14,6 @@ import {
 } from "../../infra/kysely-sync.js";
 import { sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { withSqlitePostCommitPublications } from "../../infra/sqlite-post-commit.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
 import {
   assertExistingDatabaseIdentity,
   readDatabasePathIdentitySync,
@@ -63,6 +63,7 @@ import type {
   SessionExactEntriesWorkerInput,
   SessionExactEntriesWorkerResult,
 } from "./session-entry-read.types.js";
+import { projectSessionRowEntry } from "./session-entry-snapshot-values.js";
 import { sessionMemberSharingFacts } from "./session-member-access-facts.js";
 import type { SessionRowDatabaseFacts } from "./session-row-facts.types.js";
 import { listSessionMembersInDatabase } from "./session-sharing-store.kernel.js";
@@ -635,7 +636,11 @@ export function readSessionRowDatabaseFacts(
                 !request.transcript ||
                 (storedTranscript &&
                   storedTranscript.lastAssistantMessage !== "unknown" &&
-                  storedTranscript.hasMessages !== undefined)
+                  storedTranscript.hasMessages !== undefined &&
+                  (entry.status !== "done" ||
+                    !entry.lastRunId ||
+                    !entry.fallbackNotice ||
+                    storedTranscript.terminalModel !== null))
                   ? storedTranscript
                   : (readSessionRowTranscriptFieldsInDatabase(database, {
                       ...transcriptScope,
@@ -644,7 +649,7 @@ export function readSessionRowDatabaseFacts(
                     }) ?? storedTranscript);
               const facts: SessionRowDatabaseFacts = {
                 sessionKey,
-                entry,
+                entry: projectSessionRowEntry(entry),
                 hasBoard:
                   selected.row.session_key === sessionKey && selected.row.board_present === 1,
                 transcriptPreview: transcript
@@ -685,7 +690,7 @@ export function readSessionRowDatabaseFacts(
           };
         };
         return withSqlitePostCommitPublications(sqlPublicationAnchor(database.db), () =>
-          database.db.isTransaction ? read() : runSqliteReadSnapshotSync(database.db, read),
+          database.db.isTransaction ? read() : runOwnedReadSnapshotSync(database.db, read),
         );
       }),
     { ...request.database, env: request.env },

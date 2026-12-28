@@ -15,9 +15,21 @@ import type { ResourceLoader } from "./resource-loader.js";
 import type { SessionManager } from "./session-manager.js";
 import type { SettingsManager } from "./settings-manager.js";
 
+// Cold checkpoints read the deferred tool catalog the active transport will declare.
+export const agentSessionDeferredToolNames: unique symbol = Symbol(
+  "openclaw.agent-session.deferred-tool-names",
+);
+
 export const agentSessionRunWarmCompaction: unique symbol = Symbol(
   "openclaw.agent-session.run-warm-compaction",
 );
+
+/** Shows a compaction as started while its request waits for a summary already being written. */
+export const agentSessionAnnounceCompaction: unique symbol = Symbol(
+  "openclaw.agent-session.announce-compaction",
+);
+
+export type AnnouncedCompaction = Disposable & { itemId: string; open: boolean };
 
 export const agentSessionRecoverPreparedCompaction: unique symbol = Symbol(
   "openclaw.agent-session.recover-prepared-compaction",
@@ -31,6 +43,7 @@ type AgentSessionCompactionOutcome =
       willRetry: boolean;
       qualityDegraded?: true;
       summaryRefused?: true;
+      historyDropped?: true;
     }
   | { status: "skipped"; reason: string }
   | { status: "failed"; reason: string }
@@ -40,7 +53,7 @@ type AgentSessionCompactionEndEvent = {
   type: "compaction_end";
   hooksHandled?: boolean;
   itemId?: string;
-  reason: "manual" | "threshold" | "overflow";
+  reason: "manual" | "threshold" | "overflow" | "history_guard";
   outcome: AgentSessionCompactionOutcome;
 };
 
@@ -57,7 +70,7 @@ export type AgentSessionEvent =
   | { type: "agent_handoff" }
   | {
       type: "compaction_start";
-      reason: "manual" | "threshold" | "overflow";
+      reason: "manual" | "threshold" | "overflow" | "history_guard";
       itemId?: string;
       hooksHandled?: boolean;
     }
@@ -84,6 +97,7 @@ export interface AgentSessionConfig {
   extensionRunnerRef?: { current?: ExtensionRunner };
   withSessionWriteSettlement?: AgentSessionWriteSettlementRunner;
   preserveSignedThinkingBeforeCompaction?: boolean;
+  rejectedCompactionRequests?: ReadonlyMap<string, Error>;
   resolveCompactionThinkingLevel?: (
     model: Model & { compactionThinkingDefault?: ThinkLevel },
   ) => ThinkingLevel;

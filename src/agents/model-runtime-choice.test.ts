@@ -27,6 +27,7 @@ import {
 } from "./prepared-model-runtime-auth.js";
 import { prepareConfiguredModelAliases } from "./prepared-model-runtime.configured-completion.js";
 import type { PreparedModelRuntimeSnapshot } from "./prepared-model-runtime.types.js";
+import { resolveSubagentModelAndThinkingPlan } from "./subagents/spawn/subagent-spawn-plan.js";
 import { buildConfiguredAgentSystemPrompt } from "./system-prompt-config.js";
 import { makeProviderModelFixture } from "./test-helpers/provider-model-fixture.js";
 import { createSessionsSpawnTool } from "./tools/sessions-spawn-tool.js";
@@ -264,6 +265,37 @@ describe("prepared model support admission", () => {
   ])("$name", async ({ current, config, request, expected }) => {
     publish(() => current, config);
     await expectChoice(config, request).toMatchObject(expected);
+  });
+
+  it("starts an automatic child on the first usable account for the same model", async () => {
+    const model = {
+      primary: "fixture/new-model@fixture:missing",
+      fallbacks: ["fixture/new-model@fixture:offline", "fixture/new-model@fixture:account"],
+    };
+    const config = {
+      ...cfg,
+      ...configFor("fixture", "https://custom.invalid/v1", {
+        api: "openai-completions",
+        models: [modelDefinition("new-model", { compat: { supportsTools: false } })],
+      }),
+      agents: { defaults: { subagents: { model } } },
+    };
+    publish(() => true, config);
+    const request = { cfg: config, targetAgentId: "main" };
+    await expect(resolveSubagentModelAndThinkingPlan(request)).resolves.toMatchObject({
+      status: "ok",
+      resolvedModel: "fixture/new-model",
+      initialSessionPatch: {
+        authProfileOverride: "fixture:account",
+        authProfileOverrideSource: "auto",
+      },
+    });
+    await expect(
+      resolveSubagentModelAndThinkingPlan({ ...request, requiresTools: true }),
+    ).resolves.toMatchObject({
+      status: "error",
+      error: expect.stringContaining("requires a tool-capable target model"),
+    });
   });
 
   it("rejects an unsupported explicit selection even with a viable fallback", async () => {
@@ -679,11 +711,7 @@ describe("prepared model support admission", () => {
   }
   const implicitNative = runtimeConfig("fixture/native");
 
-  it.each([
-    ["linked", { authProfileOverrideSource: "user-link" as const }, "unavailable"],
-    ["legacy", {}, "unavailable"],
-    ["automatic", { authProfileOverrideCompactionCount: 0 }, "ready"],
-  ])("applies a %s account pin to a shared native runtime", async (_name, provenance, kind) => {
+  function publishSharedNative(config: OpenClawConfig, saved = "available", vouched = true) {
     vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
       kind: "routes",
       routes: [
@@ -692,27 +720,48 @@ describe("prepared model support admission", () => {
           baseUrl: "https://native.invalid/v1",
           authRequirement: "api-key",
           requestTransportOverrides: "none",
-          runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
+          runtimePolicy: { compatibleIds: vouched ? ["openclaw", "native-test"] : ["openclaw"] },
         },
       ],
     });
-    const registry = harnessRegistry("native-test", {
-      label: "Native test",
-      authBootstrap: "harness",
-      modelCatalogProviderIds: ["native-test", "fixture"],
-      autoSelection: { providerIds: ["native-test"] },
-      supports: ({ modelProvider }) => ({
-        supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
-      }),
-      readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
-    });
-    const owner = publish(() => true, cfg, {
+    const registry =
+      saved === "unloaded"
+        ? createEmptyPluginRegistry()
+        : harnessRegistry("native-test", {
+            label: "Native test",
+            authBootstrap: "harness",
+            modelCatalogProviderIds: ["native-test", "fixture"],
+            autoSelection: { providerIds: ["native-test"] },
+            supports: ({ modelProvider }) =>
+              saved === "disabled"
+                ? { supported: false, reason: "Native test is disabled in Models settings." }
+                : saved === "no longer compatible"
+                  ? { supported: false, reason: "Native test cannot use this route." }
+                  : {
+                      supported:
+                        modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") ===
+                        true,
+                    },
+            readModelCatalogReadiness: () => ({
+              accountType: "subscription",
+              authMode: "oauth",
+            }),
+          });
+    return publish(() => true, config, {
       pluginRegistry: registry,
       modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
       configuredRuntimeModels: runtimeModel(
         responseModel("fixture", "native", "https://native.invalid/v1"),
       ),
     });
+  }
+
+  it.each([
+    ["linked", { authProfileOverrideSource: "user-link" as const }, "unavailable"],
+    ["legacy", {}, "unavailable"],
+    ["automatic", { authProfileOverrideCompactionCount: 0 }, "ready"],
+  ])("applies a %s account pin to a shared native runtime", async (_name, provenance, kind) => {
+    const owner = publishSharedNative(cfg);
     bindPreparedModelRuntimeAuth(owner, {
       store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
     });
@@ -738,35 +787,7 @@ describe("prepared model support admission", () => {
     "chooses an explicit-only shared native runtime only when configured (%s)",
     async (configured, expected) => {
       const config = configured ? runtimeConfig("fixture/native", configured) : cfg;
-      vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
-        kind: "routes",
-        routes: [
-          {
-            api: "openai-responses",
-            baseUrl: "https://native.invalid/v1",
-            authRequirement: "api-key",
-            requestTransportOverrides: "none",
-            runtimePolicy: { compatibleIds: ["openclaw", "native-test"] },
-          },
-        ],
-      });
-      const registry = harnessRegistry("native-test", {
-        label: "Native test",
-        authBootstrap: "harness",
-        modelCatalogProviderIds: ["native-test", "fixture"],
-        autoSelection: { providerIds: ["native-test"] },
-        supports: ({ modelProvider }) => ({
-          supported: modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") === true,
-        }),
-        readModelCatalogReadiness: () => ({ accountType: "subscription", authMode: "oauth" }),
-      });
-      const owner = publish(() => true, config, {
-        pluginRegistry: registry,
-        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
-        configuredRuntimeModels: runtimeModel(
-          responseModel("fixture", "native", "https://native.invalid/v1"),
-        ),
-      });
+      const owner = publishSharedNative(config);
       bindPreparedModelRuntimeAuth(owner, { store: makeAuthStore({}) });
       const choice = await preparePublishedModelRuntimeChoice({
         cfg: config,
@@ -797,48 +818,7 @@ describe("prepared model support admission", () => {
   ] as const)(
     "keeps a saved runtime that is $saved on a model-only switch",
     async ({ saved, vouched, expected }) => {
-      vi.spyOn(providerModelRoutes, "resolveProviderModelRoutes").mockReturnValue({
-        kind: "routes",
-        routes: [
-          {
-            api: "openai-responses",
-            baseUrl: "https://native.invalid/v1",
-            authRequirement: "api-key",
-            requestTransportOverrides: "none",
-            runtimePolicy: { compatibleIds: vouched ? ["openclaw", "native-test"] : ["openclaw"] },
-          },
-        ],
-      });
-      const registry =
-        saved === "unloaded"
-          ? createEmptyPluginRegistry()
-          : harnessRegistry("native-test", {
-              label: "Native test",
-              authBootstrap: "harness",
-              modelCatalogProviderIds: ["native-test", "fixture"],
-              autoSelection: { providerIds: ["native-test"] },
-              supports: ({ modelProvider }) =>
-                saved === "disabled"
-                  ? { supported: false, reason: "Native test is disabled in Models settings." }
-                  : saved === "no longer compatible"
-                    ? { supported: false, reason: "Native test cannot use this route." }
-                    : {
-                        supported:
-                          modelProvider?.runtimePolicy?.compatibleIds?.includes("native-test") ===
-                          true,
-                      },
-              readModelCatalogReadiness: () => ({
-                accountType: "subscription",
-                authMode: "oauth",
-              }),
-            });
-      const owner = publish(() => true, cfg, {
-        pluginRegistry: registry,
-        modelCatalog: { entries: [nativeRow], routeVariants: [nativeRow] },
-        configuredRuntimeModels: runtimeModel(
-          responseModel("fixture", "native", "https://native.invalid/v1"),
-        ),
-      });
+      const owner = publishSharedNative(cfg, saved, vouched);
       bindPreparedModelRuntimeAuth(owner, {
         store: makeAuthStore({ "fixture:account": apiKey("fixture") }),
       });

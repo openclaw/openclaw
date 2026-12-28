@@ -1,12 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred } from "../../../test/helpers/promise.js";
 import type { CliBackendExecuteV2 } from "../../plugins/cli-backend.types.js";
 import { PluginInstanceDrainTimeoutError } from "../../plugins/plugin-instance-error.js";
 import { PluginInstance } from "../../plugins/plugin-instance.js";
+import { createTestCheckpoint } from "../entered-gate.test-support.js";
 import {
   closePluginTestAdmissions,
   createExecution,
@@ -23,7 +20,7 @@ afterEach(() => {
 it("delivers a turn that outlives its backend instance's retirement", async ({ signal }) => {
   const owner = new PluginInstance("anthropic");
   const finish = createDeferred();
-  const started = createDeferred();
+  const started = createTestCheckpoint();
   const execute = owner.wrap<CliBackendExecuteV2>(async function* () {
     yield { type: "system", subtype: "init", session_id: "sdk-session" };
     started.resolve();
@@ -51,10 +48,7 @@ it("delivers a turn that outlives its backend instance's retirement", async ({ s
   let disposal: ReturnType<typeof owner.dispose> | undefined;
   let settlement: Promise<void> | undefined;
   try {
-    await withinTest(
-      awaitGateBeforeSettlement(started.promise, run, "CLI turn settled before its stream started"),
-      signal,
-    );
+    await started.waitBefore(run, "CLI turn settled before its stream started", signal);
 
     vi.useFakeTimers({ shouldClearNativeTimers: true });
     disposal = owner.dispose();

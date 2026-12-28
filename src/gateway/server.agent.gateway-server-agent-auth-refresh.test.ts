@@ -147,10 +147,8 @@ async function prepareAuthDispatchAgents(affectedAgentId: string) {
   testState.agentsConfig = { entries: { main: {}, [affectedAgentId]: {} } };
   agentDiscoveryMock.enabled = true;
   agentDiscoveryMock.models = [{ id: "claude-opus-4-6", provider: "anthropic", input: ["text"] }];
-  const { clearConfigCache, clearRuntimeConfigSnapshot, getRuntimeConfig } =
-    await import("../config/io.js");
+  const { clearRuntimeConfigSnapshot, getRuntimeConfig } = await import("../config/io.js");
   clearRuntimeConfigSnapshot();
-  clearConfigCache();
   await prepareGatewayReplyRuntimeForTest({ force: true });
   const config = getRuntimeConfig();
   return {

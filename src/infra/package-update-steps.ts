@@ -115,6 +115,17 @@ export async function runGlobalPackageUpdateSteps(params: {
   let cleanupUncertain = false;
   let packageRollbackVerified: boolean | undefined;
   const steps: UpdateStepResult[] = [];
+  let failedOperation = "package-update";
+  async function runOperation<T>(name: string, run: () => T): Promise<Awaited<T>> {
+    try {
+      return await run();
+    } catch (error) {
+      failedOperation = name;
+      throw error;
+    }
+  }
+  const runStep: PackageUpdateStepRunner = (step) =>
+    runOperation(step.name, () => params.runStep(step));
   const cleanupStage = async (): Promise<UpdateStepResult | null> => {
     if (
       !stagedInstall ||
@@ -310,7 +321,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       installTarget: installCommandTarget,
       installSpec: params.installSpec,
       packageName: params.packageName,
-      runStep: params.runStep,
+      runStep,
       onPackDir: (packDir) => (packedInstallDir = packDir),
       timeoutMs: workTimeoutMs,
       env: params.env,
@@ -338,7 +349,7 @@ export async function runGlobalPackageUpdateSteps(params: {
       extraArgs: string[] = [],
     ) =>
       classifyPackageUpdatePermissionFailure(
-        await params.runStep({
+        await runStep({
           name,
           argv: [
             ...globalInstallArgs(
@@ -462,7 +473,9 @@ export async function runGlobalPackageUpdateSteps(params: {
     if (publicationAdmission) {
       return await packageUpdateFailure(publicationAdmission, [...steps, publicationAdmission]);
     }
-    await params.beforeVerifyCandidate?.(verificationPackageRoot);
+    await runOperation("package-verify", () =>
+      params.beforeVerifyCandidate?.(verificationPackageRoot),
+    );
     if (packageRoot && params.beforeVerifyCandidate) {
       await cleanupGlobalRenameDirs({
         globalRoot: path.dirname(packageRoot),
@@ -565,7 +578,10 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
     let failedVerification = verificationErrors.length > 0;
     if (verificationErrors.length === 0) {
-      const validation = (await params.validateCandidate?.(verificationPackageRoot)) ?? [];
+      const validation =
+        (await runOperation("package-verify", () =>
+          params.validateCandidate?.(verificationPackageRoot),
+        )) ?? [];
       steps.push(...validation);
       const rejectedCandidate = validation.find(isFailedUpdateStep);
       if (rejectedCandidate) {
@@ -667,7 +683,7 @@ export async function runGlobalPackageUpdateSteps(params: {
     }
     const failedStep = await classifyPackageUpdatePermissionFailure(
       {
-        name: "package-update",
+        name: failedOperation,
         command: "update installed package",
         cwd: activePackageRoot ?? params.installCwd ?? process.cwd(),
 

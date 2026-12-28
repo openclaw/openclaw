@@ -9,7 +9,7 @@ import {
 } from "openclaw/plugin-sdk/provider-http-test-mocks";
 import { expectExplicitVideoGenerationCapabilities } from "openclaw/plugin-sdk/provider-test-contracts";
 import type { VideoGenerationRequest } from "openclaw/plugin-sdk/video-generation";
-import { beforeAll, describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 
 const {
   postJsonRequestMock: post,
@@ -78,6 +78,26 @@ describe("pixverse video generation provider", () => {
     return { models: { providers: { pixverse } } };
   }
 
+  it("declares audio unsupported only for template requests", async () => {
+    const provider = buildPixVerseVideoGenerationProvider();
+    const resolve = (providerOptions?: Record<string, unknown>) =>
+      provider.resolveModelCapabilities?.({
+        provider: "pixverse",
+        model: "v6",
+        cfg: {},
+        providerOptions,
+      });
+    const templateCapabilities = {
+      generate: { supportsAudio: false },
+      imageToVideo: { enabled: true, supportsAudio: false },
+    };
+    expect(await resolve({ templateId: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ template_id: 302325299692608 })).toEqual(templateCapabilities);
+    expect(await resolve({ templateId: 0 })).toBeUndefined();
+    expect(await resolve({ seed: 7 })).toBeUndefined();
+    expect(await resolve()).toBeUndefined();
+  });
+
   it("redacts the configured tenant from a rejected submission", async () => {
     post.mockResolvedValueOnce(
       releasedResponse(new Response("bad tenant studio", { status: 400 })),
@@ -86,6 +106,56 @@ describe("pixverse video generation provider", () => {
       "PixVerse video generation failed (HTTP 400): bad tenant ***",
     );
   });
+
+  it("names the submitted task when generation times out", async () => {
+    let monotonicMs = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => monotonicMs);
+    onTestFinished(() => clock.mockRestore());
+    post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+    poll.mockImplementationOnce(async () => {
+      monotonicMs = 7_000;
+      return successfulResponse({ id: 123, status: 5 });
+    });
+
+    await expect(generateVideo({ timeoutMs: 7_000 })).rejects.toThrow(
+      "PixVerse video generation task 123 timed out after 7000ms",
+    );
+  });
+
+  it.each([503, 401, "connection"] as const)(
+    "keeps the submitted task ID and error details after %s poll failures",
+    async (failure) => {
+      vi.useFakeTimers();
+      onTestFinished(() => {
+        vi.useRealTimers();
+      });
+      post.mockResolvedValueOnce(releasedResponse(successfulResponse({ video_id: 123 })));
+      const connectionError = new TypeError("fetch failed", { cause: new Error("ECONNRESET") });
+      poll.mockImplementation(async () => {
+        if (failure !== "connection") {
+          return new Response("bad tenant studio", { status: failure });
+        }
+        throw connectionError;
+      });
+
+      const result = generateVideo({ cfg: mockTenantConfig() }).catch((error: unknown) => error);
+      await vi.runAllTimersAsync();
+      const error = await result;
+      expect(error).toMatchObject({
+        message:
+          failure === "connection"
+            ? "PixVerse video generation task 123: fetch failed"
+            : `PixVerse video generation task 123: PixVerse video status request failed (HTTP ${failure}): bad tenant ***`,
+      });
+      if (failure === "connection") {
+        expect(error).toBe(connectionError);
+      } else {
+        expect(error).toMatchObject({ status: failure });
+      }
+      expect(post).toHaveBeenCalledOnce();
+      expect(poll).toHaveBeenCalledTimes(failure === 401 ? 1 : 2);
+    },
+  );
 
   it("submits text-to-video, releases before polling, and returns the output URL", async () => {
     const release = mockTask({ seed: 42, outputWidth: 960, outputHeight: 540 });
@@ -169,45 +239,53 @@ describe("pixverse video generation provider", () => {
     expect(poll).not.toHaveBeenCalled();
   });
 
-  it.each([false, true])("uploads image input (remote: %s) before submission", async (remote) => {
-    upload.mockResolvedValue(releasedResponse(successfulResponse({ img_id: 456 })));
-    mockTask();
-    const inputImages = remote
-      ? [{ url: "https://example.com/input.png" }]
-      : [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }];
-    await generateVideo(
-      remote
-        ? { inputImages }
-        : {
-            model: "c1",
-            prompt: "animate the product",
-            inputImages,
-            durationSeconds: 99,
-            providerOptions: { motionMode: "fast", templateId: 302325299692608 },
-          },
-    );
-    expect(upload).toHaveBeenCalledOnce();
-    const uploaded = request<FormData>(upload);
-    expect(uploaded.url).toBe(`${baseUrl}/image/upload`);
-    expect(uploaded.headers?.get("Content-Type")).toBeNull();
-    if (remote) {
-      expect(uploaded.body?.get("image_url")).toBe("https://example.com/input.png");
-      expect(request().body?.img_id).toBe(456);
-    } else {
-      expect(uploaded.body?.get("image")).toBeInstanceOf(File);
-      expect(post).toHaveBeenCalledOnce();
-      expect(request().url).toBe(`${baseUrl}/video/img/generate`);
-      expect(request().body).toEqual({
-        duration: 15,
-        model: "c1",
-        prompt: "animate the product",
-        quality: "540p",
-        img_id: 456,
-        motion_mode: "fast",
-        template_id: 302325299692608,
-      });
-    }
-  });
+  it.each([
+    { remote: true, model: "v6", audio: undefined },
+    { remote: false, model: "c1", audio: undefined },
+    { remote: false, model: "v6", audio: true },
+  ])(
+    "uploads image input (remote: $remote, model: $model, audio: $audio) before submission",
+    async ({ remote, model, audio }) => {
+      upload.mockResolvedValue(releasedResponse(successfulResponse({ img_id: 456 })));
+      mockTask();
+      const inputImages = remote
+        ? [{ url: "https://example.com/input.png" }]
+        : [{ buffer: Buffer.from("png-bytes"), mimeType: "image/png" }];
+      await generateVideo(
+        remote
+          ? { inputImages }
+          : {
+              model: `pixverse/${model}`,
+              audio,
+              prompt: "animate the product",
+              inputImages,
+              durationSeconds: 99,
+              providerOptions: { motionMode: "fast", templateId: 302325299692608 },
+            },
+      );
+      expect(upload).toHaveBeenCalledOnce();
+      const uploaded = request<FormData>(upload);
+      expect(uploaded.url).toBe(`${baseUrl}/image/upload`);
+      expect(uploaded.headers?.get("Content-Type")).toBeNull();
+      if (remote) {
+        expect(uploaded.body?.get("image_url")).toBe("https://example.com/input.png");
+        expect(request().body?.img_id).toBe(456);
+      } else {
+        expect(uploaded.body?.get("image")).toBeInstanceOf(File);
+        expect(post).toHaveBeenCalledOnce();
+        expect(request().url).toBe(`${baseUrl}/video/img/generate`);
+        expect(request().body).toEqual({
+          duration: 15,
+          model,
+          prompt: "animate the product",
+          quality: "540p",
+          img_id: 456,
+          motion_mode: "fast",
+          template_id: 302325299692608,
+        });
+      }
+    },
+  );
 
   it.each([
     [6, "PixVerse video generation was deleted before completion"],

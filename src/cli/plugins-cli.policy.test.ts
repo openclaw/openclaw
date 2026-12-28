@@ -201,6 +201,7 @@ it.each([
   }) => {
     resolveGateway.mockResolvedValue(gateway);
     const receipt = {
+      pluginIds: ids,
       restartRequired,
       runtime: {
         generation: 2,
@@ -261,6 +262,18 @@ it.each([
     expect(configWriteMock).not.toHaveBeenCalled();
   },
 );
+
+it("names only applied plugins when a busy target was skipped", async () => {
+  resolveGateway.mockResolvedValue(gateway);
+  gateway.mockResolvedValue({
+    pluginIds: ["beta"],
+    runtime: { generation: 3, pluginIds: ["beta"] },
+    warnings: ["Skipped busy plugin alpha."],
+  });
+  await runPluginCli("reload", "alpha", "beta");
+  expect(logs.join("\n")).toContain("Skipped busy plugin alpha.");
+  expect(logs.at(-1)).toBe('Reloaded plugin "beta" (generation 3).');
+});
 
 it("refuses offline reload without modifying config or dispatching a mutation", async () => {
   resolveGateway.mockResolvedValue(null);

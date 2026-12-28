@@ -20,9 +20,9 @@ import type {
   MemoryEntryOriginBinding,
   MemoryEntryOriginOperations,
 } from "./memory-entry-origins-task.js";
+import { extractPromotionKeys } from "./memory-file-write.js";
 import { markMemoryForgotten, purgeForgottenMemory } from "./memory-forget-kernel.js";
 import { ensureMemorySessionTombstones } from "./memory-session-tombstones.js";
-import { extractPromotionKeys } from "./short-term-promotion-memory-write.js";
 
 export function bindSqliteWorkerBackend(
   input: MemoryEntryOriginBinding,

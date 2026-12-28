@@ -37,6 +37,8 @@ export type RunCronAgentTurnParams = {
   signal?: AbortSignal;
   onExecutionStarted?: (info?: CronAgentExecutionStarted) => void;
   onExecutionPhase?: (info: CronAgentExecutionPhaseUpdate) => void;
+  onPotentialSideEffects?: () => void;
+  onSessionAbort?: (reason: Error) => void;
   onLaneWait?: CronLaneWaitCallback;
   providerRunSlot?: import("../service/timer-execution-timeout.js").CronProviderRunSlot;
   sessionKey: string;

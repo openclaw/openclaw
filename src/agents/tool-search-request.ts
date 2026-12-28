@@ -138,7 +138,12 @@ export function readToolSearchRequest(args: unknown, config: ToolSearchConfig): 
     }
     return { kind: "single", search: readToolSearchArgs(params, query, config) };
   }
-  if (singleQuery === undefined && (params.limit != null || params.options !== undefined)) {
+  const { limit, options } = params;
+  if (
+    singleQuery === undefined &&
+    (options !== undefined ||
+      (limit != null && batchEntries.some((entry) => !isRecord(entry) || entry.limit !== limit)))
+  ) {
     throw new ToolInputError("set limit on each batch query, not on the batch request.");
   }
   const searches = batchEntries.map((value, index) =>

@@ -20,6 +20,7 @@ import { createMatrixDraftStream } from "./draft-stream.js";
 import { markdownToMatrixBody, markdownToMatrixHtml } from "./format.js";
 import { createBundledReplacementEvent } from "./monitor/test-events.js";
 import { matrixEventToRaw } from "./sdk/event-helpers.js";
+import { MatrixUnsentPlaintextError } from "./sdk/send-currentness.js";
 import {
   chunkMatrixText,
   editMessageMatrix,
@@ -70,7 +71,8 @@ vi.mock("openclaw/plugin-sdk/reply-chunking", () => ({
   resolveTextChunkLimit: resolveTextChunkLimitMock,
 }));
 
-vi.mock("openclaw/plugin-sdk/outbound-media", () => ({
+vi.mock("openclaw/plugin-sdk/outbound-media", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("openclaw/plugin-sdk/outbound-media")>()),
   loadOutboundMediaFromUrl: loadOutboundMediaFromUrlMock,
 }));
 
@@ -188,7 +190,10 @@ function edit(text: string, opts: Partial<Parameters<typeof editMessageMatrix>[3
   return editMessageMatrix("room:!room:example", "$original", text, { client, cfg: {}, ...opts });
 }
 
-function mockDurableSend(accept: (transactionId: string) => string) {
+function mockDurableSend(
+  accept: (transactionId: string) => string,
+  eventType: "m.room.message" | "m.room.encrypted" = "m.room.message",
+) {
   sendMessage.mockImplementation(async (...args: Parameters<typeof client.sendMessage>) => {
     const [roomId, , transactionId, beforeWireDispatch] = args;
     if (!transactionId || !beforeWireDispatch) {
@@ -196,9 +201,9 @@ function mockDurableSend(accept: (transactionId: string) => string) {
     }
     await beforeWireDispatch({
       roomId,
-      eventType: "m.room.message",
+      eventType,
       transactionId,
-      requestPath: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/m.room.message/${transactionId}`,
+      requestPath: `/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/send/${eventType}/${transactionId}`,
     });
     return accept(transactionId);
   });
@@ -242,13 +247,15 @@ describe("Matrix formatted chunk boundaries", () => {
     const markdown = `||<u><ins>nested</ins> ${"nested ".repeat(8).trim()}</u>||`;
     const chunks = chunksFor(markdown, 24);
 
-    expect(chunks.every((chunk) => chunk.length <= 24)).toBe(true);
-    expect(
-      chunks.every((chunk) => {
-        const html = markdownToMatrixHtml(chunk);
-        return html.includes("<span data-mx-spoiler>") && html.includes("<u>");
-      }),
-    ).toBe(true);
+    expect(chunks.length).toBeGreaterThan(1);
+    const text = chunks.map((chunk) => {
+      expect(chunk.length).toBeLessThanOrEqual(24);
+      const html = markdownToMatrixHtml(chunk);
+      const match = html.match(/^<p><span data-mx-spoiler><u>([^<]+)<\/u><\/span><\/p>$/u);
+      expect(match).not.toBeNull();
+      return match?.[1];
+    });
+    expect(text.join("")).toBe("nested ".repeat(9).trim());
   });
 
   it("preserves indentation after a native table segment", () => {
@@ -343,6 +350,61 @@ describe("sendMessageMatrix durable delivery", () => {
     expect(dispatch).toHaveBeenCalledOnce();
     expect(sendMessage.mock.calls[0]?.[2]).toMatch(/^oc_/);
   });
+
+  it.each([false, true])(
+    "rebuilds refused media only if no earlier send could have reached the room (lost response=%s)",
+    async (lostResponse) => {
+      const opts = {
+        accountId: "default",
+        mediaUrl: "photo.png",
+        deliveryQueueId: "retry-media",
+        deliveryPartIndex: 0,
+        deliveryPartCount: 1,
+        onPlatformSendDispatch: vi.fn(async () => {}),
+        onDeliveryResult: vi.fn(),
+      };
+      if (lostResponse) {
+        mockDurableSend(() => {
+          throw new Error("response lost");
+        });
+        await expect(send("photo", opts)).rejects.toThrow("response lost");
+        await resetMatrixTestStores();
+      }
+      mockDurableSend(() => {
+        throw new MatrixUnsentPlaintextError("encryption changed");
+      });
+      const refused = send("photo", opts);
+      if (lostResponse) {
+        await expect(refused).rejects.toBeInstanceOf(MatrixUnsentPlaintextError);
+      } else {
+        await expect(refused).rejects.toMatchObject({
+          code: "OPENCLAW_PLATFORM_MESSAGE_NOT_DISPATCHED",
+          retryable: true,
+        });
+      }
+      expect(opts.onPlatformSendDispatch).toHaveBeenCalledTimes(lostResponse ? 2 : 1);
+      expect(opts.onDeliveryResult).not.toHaveBeenCalled();
+      const txn = sendMessage.mock.calls[0]?.[2];
+      expect(txn).toMatch(/^oc_/);
+      await resetMatrixTestStores();
+      ({ client, sendMessage, uploadContent } = makeEncryptedMediaClient());
+      mockDurableSend(() => "$encrypted", "m.room.encrypted");
+      const retry = send("photo", opts);
+      if (lostResponse) {
+        await expect(retry).rejects.toThrow("no longer matches the active delivery target");
+        expect(uploadContent).not.toHaveBeenCalled();
+        expect(sendMessage).not.toHaveBeenCalled();
+        return;
+      }
+      await expect(retry).resolves.toMatchObject({ messageId: "$encrypted" });
+      expect(uploadContent).toHaveBeenCalledOnce();
+      expect(sendMessage).toHaveBeenCalledOnce();
+      expect(sendMessage.mock.calls[0]?.[2]).toBe(txn);
+      expect(sentContent()).not.toHaveProperty("url");
+      expect(sentContent()).toMatchObject({ file: { url: "mxc://example/file" } });
+      expect(opts.onDeliveryResult).toHaveBeenCalledOnce();
+    },
+  );
 
   it("recovers actual media reply relations after losing the overflow response", async () => {
     resolveTextChunkLimitMock.mockReturnValue(6);

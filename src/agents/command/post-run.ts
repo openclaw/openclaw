@@ -281,6 +281,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
     let deliverySource = compactionFact?.target ?? params.admittedDeliverySource;
     const pendingFinalDeliveryMarker = await persistPendingFinalDeliveryMarker({
       admittedSource: deliverySource,
+      sourceRunId: runId,
       assertCurrent: () => {
         assertSourceCurrent?.();
         assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
@@ -620,7 +621,14 @@ export async function finalizeEmbeddedAgentCommand(params: {
     !hasResultError &&
     classifyAgentRunTerminalOutcome(outcome) === "success" &&
     (params.opts.deliver !== true || deliveryResult?.deliverySucceeded === true);
-  recordGoalCommandSettlement({ runId, sessionKey, result, succeeded });
+  recordGoalCommandSettlement({
+    runId,
+    sessionKey,
+    storePath,
+    agentId: sessionAgentId,
+    result,
+    succeeded,
+  });
   return {
     maintenance: succeeded ? maintenanceRequest : undefined,
     deliveryResult: recordAgentRunTerminalOutcome(

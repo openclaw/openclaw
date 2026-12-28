@@ -1,6 +1,16 @@
 import { expect, it } from "vitest";
-import { parseWorkerRuntimeResult } from "./worker-process-protocol.js";
+import { parseWorkerProcessMessage } from "./worker-process-protocol.js";
 import { projectWorkerToolFailureEvidence } from "./worker-tool-failure-evidence.js";
+
+function parseRuntimeResult(result: unknown) {
+  const message = parseWorkerProcessMessage({
+    type: "result",
+    turnId: "turn-1",
+    result,
+    retainWorker: false,
+  });
+  return message?.type === "result" ? message.result : null;
+}
 
 it("projects only the warning facts, bounded so the result still parses", () => {
   const evidence = projectWorkerToolFailureEvidence({
@@ -19,7 +29,7 @@ it("projects only the warning facts, bounded so the result still parses", () => 
   });
   expect(evidence?.error).toHaveLength(2_000);
   expect(
-    parseWorkerRuntimeResult({
+    parseRuntimeResult({
       status: "failed",
       reason: "turn-failed",
       transcriptLeafId: "leaf",

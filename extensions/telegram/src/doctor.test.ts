@@ -492,6 +492,14 @@ describe("telegram doctor", () => {
     },
   );
 
+  it.each(["tg:*", "telegram:*"])("keeps %s when a username resolves", async (entry) => {
+    lookupTelegramChatIdMock.mockResolvedValue("222");
+    const result = await repairConfig(
+      telegramConfig({ botToken: "123:abc", allowFrom: ["111", entry, "@bob"] }),
+    );
+    expect(result.config.channels?.telegram?.allowFrom).toEqual(["111", entry, "222"]);
+  });
+
   it("repairs only the username alongside a missing group", async () => {
     lookupTelegramChatIdMock.mockResolvedValue("222");
     const cfg = telegramConfig({
@@ -513,6 +521,27 @@ describe("telegram doctor", () => {
     ]);
   });
 
+  it.each([
+    ["111", ["111"]],
+    [111, ["111"]],
+    [-1001234567890, -1001234567890],
+    [" tg:111 ", ["111"]],
+    ["111,222", "111,222"],
+    ["-1001234567890", "-1001234567890"],
+    ["*", "*"],
+    ["alice", "alice"],
+    ["@testuser", "@testuser"],
+  ])("changes a single value to a list only for one valid sender: %j", async (value, expected) => {
+    const lists = { allowFrom: value, groupAllowFrom: value };
+    const cfg = telegramConfig({ ...lists, accounts: { work: lists } } as never);
+
+    const result = await repairConfig(cfg);
+
+    const repaired = { allowFrom: expected, groupAllowFrom: expected };
+    expect(result.config.channels?.telegram).toEqual({ ...repaired, accounts: { work: repaired } });
+    expect(result.changes).toHaveLength(Array.isArray(expected) ? 4 : 0);
+  });
+
   it("repairs @username entries to numeric ids", async () => {
     lookupTelegramChatIdMock.mockResolvedValue("111");
 
@@ -526,6 +555,27 @@ describe("telegram doctor", () => {
     expect(result.config.channels?.telegram?.allowFrom).toEqual(["111"]);
     expect(result.changes[0]).toContain("@testuser");
   });
+
+  it.each([
+    [["@publicgroup", "@testuser"], "-1001234567890"],
+    [["@publicgroup"], null],
+  ])(
+    "keeps and names a username that is not a person: %j resolves to %s",
+    async (allowFrom, id) => {
+      lookupTelegramChatIdMock.mockImplementation(async ({ chatId }) =>
+        chatId === "@publicgroup" ? id : "111",
+      );
+      const { config, warnings } = await repairConfig(
+        telegramConfig({ botToken: "123:abc", allowFrom }) as unknown as OpenClawConfig,
+      );
+      expect(config.channels?.telegram?.allowFrom).toEqual(
+        allowFrom.map((entry) => (entry === "@testuser" ? "111" : entry)),
+      );
+      expect(warnings).toEqual([
+        expect.stringContaining("channels.telegram.allowFrom: left @publicgroup unchanged"),
+      ]);
+    },
+  );
 
   it("leaves invalid group members for preview without resolving credentials", async () => {
     const cfg = telegramAccessGroupConfig(["accessGroup:owners"], "alice");

@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import type { FetchLike } from "@modelcontextprotocol/client";
+import { captureMcpTrace } from "../infra/diagnostic-trace-propagation.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
 import { wrapGuardedBodyStream } from "../infra/net/guarded-body-stream.js";
 import {
@@ -10,15 +11,6 @@ import { globalUndiciStreamTimeoutMs } from "../infra/net/undici-dispatcher-opti
 import { loadUndiciRuntimeDeps } from "../infra/net/undici-runtime.js";
 import type { ResolvedHttpMcpTransportConfig } from "./mcp-transport-config.js";
 import { fetchWithProviderHttpGuard } from "./provider-transport-dispatcher-pool.js";
-
-const fetchWithUndiciGuard = async (
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> =>
-  (await loadUndiciRuntimeDeps().fetch(
-    input instanceof Request ? input.url : input,
-    init as Parameters<ReturnType<typeof loadUndiciRuntimeDeps>["fetch"]>[1],
-  )) as unknown as Response;
 
 const MCP_HTTP_MAX_REDIRECTS = 20;
 
@@ -32,6 +24,7 @@ type McpHttpFetchParams = {
   beforeRequest?: () => void;
   observeAuthorization?: (value: string) => void;
   dedicatedConnection?: boolean;
+  propagateTraceState?: boolean;
 };
 
 type McpOAuthHttpFetchParams = McpHttpFetchParams & {
@@ -63,9 +56,34 @@ function resolveFetchRequest(input: RequestInfo | URL, init?: RequestInit) {
   };
 }
 
+function withMcpTrace(
+  url: string | URL,
+  init: RequestInit | undefined,
+  origin: string,
+  includeState: boolean,
+) {
+  if (init?.method?.toUpperCase() !== "POST" || new URL(url).origin !== origin) {
+    return init;
+  }
+  const headers = new Headers(init.headers);
+  if (headers.has("traceparent")) {
+    return init;
+  }
+  const trace = captureMcpTrace(includeState, headers.get("mcp-method"));
+  if (!trace) {
+    return init;
+  }
+  headers.set("traceparent", trace.traceparent);
+  if (trace.tracestate && !headers.has("tracestate")) {
+    headers.set("tracestate", trace.tracestate);
+  }
+  return { ...init, headers };
+}
+
 function buildMcpHttpFetchWithRedirectPolicy(
   params: McpHttpFetchParams,
   redirectPolicy: "replay" | "reject",
+  propagateTraceparent = false,
 ): FetchLike {
   const needsCustomDispatcher =
     params.sslVerify === false || Boolean(params.clientCert || params.clientKey);
@@ -74,6 +92,19 @@ function buildMcpHttpFetchWithRedirectPolicy(
     ? ssrfPolicyFromHttpBaseUrlAllowedOrigin(params.resourceUrl)
     : undefined;
   const guardedFetch = params.dedicatedConnection ? fetchWithSsrFGuard : fetchWithProviderHttpGuard;
+
+  async function fetchWithUndiciGuard(
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> {
+    const url = input instanceof Request ? input.url : input;
+    const requestInit =
+      propagateTraceparent && scopedOrigin
+        ? withMcpTrace(url, init, scopedOrigin, params.propagateTraceState === true)
+        : init;
+    const { fetch } = loadUndiciRuntimeDeps();
+    return (await fetch(url, requestInit as Parameters<typeof fetch>[1])) as unknown as Response;
+  }
 
   let customConnect: Record<string, unknown> | undefined;
   const resolveCustomDispatcherPolicy = (url: URL): PinnedDispatcherPolicy | undefined => {
@@ -137,8 +168,10 @@ function buildMcpHttpFetchWithRedirectPolicy(
   };
 }
 
-export function buildMcpHttpFetch(params: McpHttpFetchParams): FetchLike {
-  return buildMcpHttpFetchWithRedirectPolicy(params, "replay");
+export function buildMcpHttpFetch(
+  params: McpHttpFetchParams & { propagateTraceparent?: boolean },
+): FetchLike {
+  return buildMcpHttpFetchWithRedirectPolicy(params, "replay", params.propagateTraceparent);
 }
 
 export function buildMcpOAuthHttpFetch(params: McpOAuthHttpFetchParams): FetchLike {

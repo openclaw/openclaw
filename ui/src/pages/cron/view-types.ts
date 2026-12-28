@@ -3,6 +3,8 @@ import type { buildCronViewProps } from "./view-props.ts";
 
 type CronViewProps = ReturnType<typeof buildCronViewProps>;
 type OptionalViewProp =
+  | "attached"
+  | "connectionStatus"
   | "sessions"
   | "conversationAgentId"
   | "canLinkReport"
@@ -15,6 +17,8 @@ type OptionalViewProp =
   | "channelMeta"
   | "highlightedRunId"
   | "onRunMount"
+  | "transferConflict"
+  | "sharedOwnerVerificationUnavailable"
   | "onAcceptTransfer";
 
 export type CronProps = Omit<CronViewProps, OptionalViewProp | "gateway"> &

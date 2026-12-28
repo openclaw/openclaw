@@ -111,10 +111,18 @@ extension OpenClawChatViewModel {
     /// Session lists publish canonical agent keys even when the UI presents `main`.
     /// Keep visible model metadata on the same exact-then-alias read path.
     public func currentSessionEntry() -> OpenClawChatSessionEntry? {
-        if let draft = self.newChatDraft, draft.key == self.sessionKey { return draft.entry }
-        let roster = self.indexedSessionRoster()
+        let draft = self.newChatDraft.flatMap { $0.key == self.sessionKey ? $0 : nil }
+        if let draft, !draft.settingsApplied { return draft.entry }
+        _ = self.openSessionRowRevision
+        let roster = self.indexedSessionRoster(observesRows: false)
         let index = roster.index.exact[self.sessionKey] ?? self.aliasIndex(for: self.sessionKey, in: roster.index)
-        return index.map { roster.rows[$0] }
+        if index == nil, let draft { return draft.entry }
+        var entry = index.map { roster.rows[$0] }
+        if let started = self.startedChatTitle, started.key == self.sessionKey, entry?.derivedTitle == nil {
+            entry = entry ?? OpenClawChatSessionEntry(key: started.key)
+            entry?.derivedTitle = started.title
+        }
+        return entry
     }
 
     /// The open chat's row, including one the capped roster leaves out, such as an older chat.
@@ -193,7 +201,7 @@ extension OpenClawChatViewModel {
         else { return }
         self.updateActiveSessionRunWithoutChatSnapshot(
             entry.hasActiveRun == true && self.activeSessionRunIDs.isEmpty && self.pendingRuns.isEmpty &&
-                Self.hasUnansweredLatestUser(in: self.messages))
+                Self.hasUnansweredLatestUser(in: self.conversationMessages))
     }
 
     func ownsLiveTelemetryRun(_ runID: String) -> Bool {
@@ -477,7 +485,7 @@ extension OpenClawChatViewModel {
             current: current)
     }
 
-    func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
+    public func matchesCurrentSessionKey(incoming: String, agentId: String?, current: String) -> Bool {
         Self.matchesCurrentSessionKey(
             incoming: incoming,
             agentId: agentId,

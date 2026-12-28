@@ -1,6 +1,7 @@
 import type { Model, OpenAICompletionsCompat } from "@openclaw/llm-core";
 import { resolveOpenAIThinkingApi } from "@openclaw/model-catalog-core/model-catalog-types";
 import { normalizeOpenRouterModelFamilyId } from "@openclaw/model-catalog-core/provider-model-id-normalize";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import type { AiProviderRequestCapabilities, AiProviderRequestPolicyInput } from "../host.js";
 import {
   resolveOpenAIModelReasoningEfforts,
@@ -63,6 +64,21 @@ export type ResolvedOpenAICompletionsCompat = Omit<
     thinkingOffControlUndeclared: boolean;
     seedField?: OpenAICompletionsSeedField;
   };
+
+export function allowsNativeToolReplay(
+  supportsTools: unknown,
+  strictMessageKeys?: boolean,
+): boolean {
+  return supportsTools !== false && !strictMessageKeys;
+}
+
+export function canReplayCompletionsTools(model: Pick<Model, "api" | "compat">): boolean {
+  if (model.api !== "openai-completions") {
+    return false;
+  }
+  const compat = isRecord(model.compat) ? model.compat : undefined;
+  return allowsNativeToolReplay(compat?.supportsTools, compat?.strictMessageKeys === true);
+}
 
 function isDefaultRouteProvider(provider: string | undefined, ...ids: string[]) {
   return provider !== undefined && ids.includes(provider);
@@ -142,12 +158,20 @@ function isNativeOpenAICodexResponsesBaseUrl(baseUrl?: string): boolean {
   ].includes(pathname);
 }
 
+export function resolveCodexEndpointPolicy(baseUrl?: string) {
+  const native = isNativeOpenAICodexResponsesBaseUrl(baseUrl);
+  return {
+    native,
+    audioInput: native || !baseUrl?.trim() ? "audio_url" : "input_audio",
+  };
+}
+
 export function usesNativeOpenAICodexResponsesBackend(model: {
   provider?: string;
   api?: string;
   baseUrl?: string;
 }): boolean {
-  return isOpenAICodexResponsesModel(model) && isNativeOpenAICodexResponsesBaseUrl(model.baseUrl);
+  return isOpenAICodexResponsesModel(model) && resolveCodexEndpointPolicy(model.baseUrl).native;
 }
 
 export function resolveOpenAIPromptCacheKeySupport(model: {
@@ -165,9 +189,13 @@ export function resolveOpenAIPromptCacheKeySupport(model: {
   );
 }
 
+export function resolveCompletionsReasoningField(provider: string, field: string | undefined) {
+  return provider === "opencode-go" && field === "reasoning" ? "reasoning_content" : field;
+}
+
 export function detectOpenAICompletionsCompat(
   model: Pick<Model<"openai-completions">, "provider" | "baseUrl" | "id" | "reasoning"> & {
-    compat?: { supportsStore?: boolean } | null;
+    compat?: Model["compat"] | null;
   },
   resolveCapabilities?: (input: AiProviderRequestPolicyInput) => AiProviderRequestCapabilities,
 ) {
@@ -203,15 +231,14 @@ export function detectOpenAICompletionsCompat(
   const publicOpenAIRoute =
     endpointClass === "openai-public" ||
     (isDefaultRoute && isDefaultRouteProvider(provider, "openai"));
-  const usesConfiguredNonOpenAIEndpoint =
-    endpointClass !== "default" && endpointClass !== "openai-public";
+  const usesConfiguredNonOpenAIEndpoint = !isDefaultRoute && !publicOpenAIRoute;
   const isMoonshot = knownProviderFamily === "moonshot" || endpointClass === "moonshot-native";
-  const isMoonshotLike =
-    isMoonshot || knownProviderFamily === "modelstudio" || endpointClass === "modelstudio-native";
-  const isModelStudioLike =
-    knownProviderFamily === "modelstudio" ||
-    endpointClass === "modelstudio-native" ||
-    (isDefaultRoute && isDefaultRouteProvider(provider, "dashscope", "modelstudio", "qwen"));
+  const isModelStudioEndpoint = endpointClass === "modelstudio-native";
+  const isModelStudioFamily = knownProviderFamily === "modelstudio" || isModelStudioEndpoint;
+  const isMoonshotLike = isMoonshot || isModelStudioFamily;
+  const isDefaultModelStudio =
+    isDefaultRoute && isDefaultRouteProvider(provider, "dashscope", "modelstudio", "qwen");
+  const isModelStudioLike = isModelStudioFamily || isDefaultModelStudio;
   const isZai =
     endpointClass === "zai-native" || (isDefaultRoute && isDefaultRouteProvider(provider, "zai"));
   const isDeepSeek =
@@ -227,11 +254,12 @@ export function detectOpenAICompletionsCompat(
   const isXiaomi =
     endpointClass === "xiaomi-native" ||
     (isDefaultRoute && isDefaultRouteProvider(provider, "xiaomi"));
+  const isMistralEndpoint = endpointClass === "mistral-public";
   const isNonStandard =
     endpointClass === "cerebras-native" ||
     endpointClass === "chutes-native" ||
     endpointClass === "deepseek-native" ||
-    endpointClass === "mistral-public" ||
+    isMistralEndpoint ||
     endpointClass === "opencode-native" ||
     endpointClass === "opencode-go-native" ||
     endpointClass === "xai-native" ||
@@ -239,16 +267,19 @@ export function detectOpenAICompletionsCompat(
     isZai ||
     (isDefaultRoute &&
       isDefaultRouteProvider(provider, "cerebras", "chutes", "deepseek", "opencode", "xai"));
-  const isOpenRouterLike = provider === "openrouter" || endpointClass === "openrouter";
+  const isOpenRouterEndpoint = endpointClass === "openrouter";
+  const isOpenRouterProvider = provider === "openrouter";
+  const isOpenRouterLike = isOpenRouterProvider || isOpenRouterEndpoint;
   const openRouterModelId = normalizeOpenRouterModelFamilyId(modelId);
   const isVerifiedOpenRouterRoute =
-    endpointClass === "openrouter" || (isDefaultRoute && provider === "openrouter");
+    isOpenRouterEndpoint || (isDefaultRoute && isOpenRouterProvider);
   const isOpenRouterGemini =
     isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("google/gemini") === true;
   const isOpenRouterAnthropic =
     isVerifiedOpenRouterRoute && openRouterModelId?.startsWith("anthropic/") === true;
+  const isCustomEndpoint = endpointClass === "custom";
   const isLocalEndpoint = endpointClass === "local";
-  const isMistral = knownProviderFamily === "mistral" || endpointClass === "mistral-public";
+  const isMistral = knownProviderFamily === "mistral" || isMistralEndpoint;
   const modelStudioEndpoint = isModelStudioLike ? URL.parse(baseUrl ?? "") : null;
   const usesMaxTokens =
     endpointClass === "chutes-native" ||
@@ -292,14 +323,14 @@ export function detectOpenAICompletionsCompat(
               : "openai",
     visibleReasoningDetailTypes: isOpenRouterLike ? ["response.output_text", "response.text"] : [],
     supportsStrictMode:
-      publicOpenAIRoute || endpointClass === "azure-openai" || endpointClass === "openrouter",
+      publicOpenAIRoute || endpointClass === "azure-openai" || isOpenRouterEndpoint,
     requiresTypedUnionBranches: isMoonshot,
     supportsJsonSchemaResponseFormat: publicOpenAIRoute && !lacksOpenAIJsonSchemaSupport(modelId),
     requiresReasoningContentOnAssistantMessages: isDeepSeek || isXiaomi,
     requiresNonEmptyUserOrAssistantMessage: isModelStudioLike,
     cacheControlFormat:
       isOpenRouterGemini ||
-      (isModelStudioLike && endpointClass !== "custom") ||
+      (isModelStudioLike && !isCustomEndpoint) ||
       isOpenRouterAnthropic ||
       (openRouterModelId?.startsWith("anthropic/") === true && provider === "deepinfra")
         ? "anthropic"
@@ -307,9 +338,7 @@ export function detectOpenAICompletionsCompat(
     cacheControlSystemOnly: isOpenRouterGemini,
     cacheControlSharedSystem: isOpenRouterAnthropic,
     sessionAffinityFormat: isOpenRouterLike ? "openrouter" : "openai",
-    returnsTruncatedOutput:
-      usesConfiguredNonOpenAIEndpoint ||
-      (isDefaultRoute && !isDefaultRouteProvider(provider, "openai")),
+    returnsTruncatedOutput: !publicOpenAIRoute,
     supportsLongCacheRetention:
       !isOpenRouterGemini &&
       !isModelStudioLike &&
@@ -321,7 +350,16 @@ export function detectOpenAICompletionsCompat(
       !baseUrl?.includes("api.together.ai") &&
       !baseUrl?.includes("api.together.xyz"),
   };
-  return { capabilities, defaults };
+  return {
+    capabilities,
+    defaults,
+    route: {
+      openRouterCache: isVerifiedOpenRouterRoute,
+      markTools: !isModelStudioEndpoint && !isDefaultModelStudio,
+      replayMistralThinking: isMistralEndpoint,
+      customOrLocal: isCustomEndpoint || isLocalEndpoint,
+    },
+  };
 }
 
 function resolveSessionAffinity(

@@ -11,11 +11,8 @@ import {
 } from "../../../test/helpers/gateway-integration-fixtures.js";
 import { writeOpenAiResponsesText } from "../../../test/helpers/openai-responses-sse.js";
 import { createOpenClawTestInstance } from "../../../test/helpers/openclaw-test-instance.js";
-import {
-  awaitGateBeforeSettlement,
-  createDeferred,
-  withinTest,
-} from "../../../test/helpers/promise.js";
+import { createDeferred, withinTest } from "../../../test/helpers/promise.js";
+import { createTestCheckpoint } from "../../agents/entered-gate.test-support.js";
 import { cliRecoveryEntrypoints } from "../../cli/cli-entrypoint.test-support.js";
 import type { InternalSessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -79,7 +76,7 @@ it("keeps RPC final-delivery custody after the runner claims an existing session
     });
   }
 
-  const entered = createDeferred();
+  const entered = createTestCheckpoint();
   const release = createDeferred();
   const sends: unknown[] = [];
   const reply = "RPC_WRITER_HANDOFF_COMPLETE";
@@ -204,14 +201,7 @@ it("keeps RPC final-delivery custody after the runner claims an existing session
     { runId: run.runId, timeoutMs: 60_000 },
     { timeoutMs: 65_000 },
   );
-  await withinTest(
-    awaitGateBeforeSettlement(
-      entered.promise,
-      completion,
-      "RPC finished without reaching final transport",
-    ),
-    signal,
-  );
+  await entered.waitBefore(completion, "RPC finished without reaching final transport", signal);
   const [claimed] = await readSession();
   expect(claimed).toMatchObject({ sessionId: before?.sessionId, activeWriterRunId: run.runId });
   expect(claimed?.activeWriterRunId).not.toBe(before?.activeWriterRunId);

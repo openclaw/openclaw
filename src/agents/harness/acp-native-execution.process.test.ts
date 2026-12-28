@@ -52,7 +52,7 @@ import {
 import { AgentHarnessPreflightError } from "./errors.js";
 import { runAgentHarnessAttempt } from "./selection.js";
 
-useNativeProcessFixture();
+const fixture = useNativeProcessFixture();
 
 let receipts: FixtureReceiptChannel;
 beforeAll(async () => {
@@ -73,8 +73,13 @@ async function withNativeAttempt(
   peer: Parameters<typeof registerNative>[3] = {},
   agent = "opencode",
 ) {
-  const env = { OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1" };
-  await withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
+  const env = {
+    OPENCLAW_SKIP_ACPX_RUNTIME_PROBE: "1",
+    // Vibe builds its loopback tool catalog before session creation. registerNative
+    // registers the real ACPX facade; unrelated checkout plugins are not peer fixtures.
+    ...(agent === "vibe" ? { OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" } : {}),
+  };
+  const work = withOpenClawTestState({ label: "acp-native-execution", env }, async (state) => {
     const config = {
       ...overrides,
       session: { store: path.join(state.sessionsDir(), "sessions.json") },
@@ -88,6 +93,7 @@ async function withNativeAttempt(
       await native.service.stop?.(native.context);
     }
   });
+  await fixture.track(work);
 }
 
 async function fixtureEnteredBeforeSettlement(
@@ -188,7 +194,9 @@ it.each([
         const outcome = await runAgentHarnessAttempt(attempt.input);
         assert(outcome.terminal.kind === "failed");
         expect(outcome.terminal.error).toMatchObject({
-          userMessage: expect.stringContaining(
+          userMessage:
+            "Google Antigravity could not start for this conversation. Please ask the operator to check the Gateway setup.",
+          desktopMessage: expect.stringContaining(
             "Google Antigravity could not start a contained session for this restricted turn",
           ),
         });
@@ -410,7 +418,7 @@ it.each(
   60000,
 );
 
-it("routes a failed ACP turn to a new peer and restores its profile across compaction", async () => {
+async function verifyRestoredFallback(compaction: "default" | "disabled") {
   await withNativeAttempt(
     async ({ state, config, native, attempt }) => {
       const primary = "acp-antigravity";
@@ -571,11 +579,22 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
           currentModelId: "selected",
           effort: "low",
           controlsAfterLoad: expect.arrayContaining(["model:selected", "thinking_level:low"]),
-          compactSettings: { model: "selected", effort: "low" },
           loadedMcpServers: expect.any(Array),
-          history: [reply.history[0], "/compact", expect.stringContaining(next.input.prompt)],
         });
-        expect(loaded.history[2]?.split("<persona_latch>")).toHaveLength(2);
+        // The peer records command delivery, not completion of the remote compaction.
+        const automatic = compaction === "default";
+        expect(loaded.history).toEqual([
+          reply.history[0],
+          ...(automatic ? ["/compact"] : []),
+          expect.stringContaining(next.input.prompt),
+        ]);
+        if (automatic) {
+          expect(loaded).toMatchObject({ compactSettings: { model: "selected", effort: "low" } });
+        } else {
+          expect(loaded).not.toHaveProperty("compactSettings");
+        }
+        expect(loaded.history.at(-1)?.split("<persona_latch>")).toHaveLength(2);
+        expect(loaded.history.at(-1)?.split(next.input.prompt)).toHaveLength(2);
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheRead");
         expect(resumed.attemptUsage ?? {}).not.toHaveProperty("cacheWrite");
         expect(resumed.currentAttemptAssistant?.usage).toMatchObject({
@@ -590,7 +609,15 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
         next.close();
       }
     },
-    { agents: { defaults: { modelProfile: "openclaw/gpt-5" } }, tools: { profile: "full" } },
+    {
+      agents: {
+        defaults: {
+          modelProfile: "openclaw/gpt-5",
+          ...(compaction === "disabled" ? { compaction: { enabled: false } } : {}),
+        },
+      },
+      tools: { profile: "full" },
+    },
     {
       agentArgs: {
         antigravity: ["--antigravity", "--backend-error=1:PERMISSION_DENIED:403"],
@@ -599,7 +626,13 @@ it("routes a failed ACP turn to a new peer and restores its profile across compa
     },
     "antigravity",
   );
-}, 60000);
+}
+
+it.each(["default", "disabled"] as const)(
+  "routes a failed ACP turn to a new peer and restores its profile after restart (compaction %s)",
+  verifyRestoredFallback,
+  60000,
+);
 
 it("switches ACP profile guidance across automatic compaction, cold resume and warm reuse", async () => {
   await withNativeAttempt(
@@ -640,6 +673,7 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
           }
           previous = selected;
           const events: Array<string | { stream: string; data: Record<string, unknown> }> = [];
+          const executionPhases: string[] = [];
           const rule = `Caller rule ${index}`;
           const result = await runAgentHarnessAttempt({
             ...turn.input,
@@ -655,6 +689,9 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
               harnessRuntime: provider,
               preparedModelProfile: selected,
             }),
+            onExecutionPhase: ({ phase }) => {
+              executionPhases.push(phase);
+            },
             onExecutionStarted: () => {
               events.push("start");
             },
@@ -668,6 +705,11 @@ it("switches ACP profile guidance across automatic compaction, cold resume and w
             },
           });
           expect(result.terminal.kind).toBe("ok");
+          expect(executionPhases).toEqual([
+            "context_assembled",
+            "turn_accepted",
+            "assistant_output_started",
+          ]);
           const text = result.assistantTexts.join("");
           const key = result.assistantTranscriptIdempotencyKey;
           assert(key);
@@ -1081,7 +1123,11 @@ it.each([
           expect(config.tools?.deny).toEqual(["browser"]);
         } else {
           await expect(runAgentHarnessAttempt(attempt.input)).rejects.toThrow(
-            mandatorySandbox ? "requires a sandbox" : "OpenCode cannot block `browser`",
+            mandatorySandbox === "exec"
+              ? "review the execution host setting"
+              : mandatorySandbox === "session"
+                ? "requires a sandbox"
+                : "OpenCode cannot block `browser`",
           );
           expect(await fs.readdir(path.join(native.peerDirectory, "effects"))).toEqual([]);
         }

@@ -1,3 +1,4 @@
+type ChangedFiles = { paths: string[]; addedOrModified: ReadonlySet<string> };
 type ChangedScope = {
   runNode: boolean;
   runMacos: boolean;
@@ -26,7 +27,10 @@ export function detectChangedScope(
   changedPaths: string[],
   workflowEventName?: string,
 ): ChangedScope;
-export function shouldRunIosScreenshots(changedPaths: string[] | null): boolean;
+export function shouldRunIosScreenshots(
+  changedPaths: string[] | null,
+  addedOrModified?: ReadonlySet<string>,
+): boolean;
 export function assertControlUiGeneratedArtifactsIsolated(
   changedPaths: string[],
   branchName?: string,
@@ -44,18 +48,18 @@ export function resolveAllowedGeneratedMixBranch(
 export function hasMlxNativeProofInputs(changedPaths: readonly string[] | null): boolean;
 export function shouldRunNativeI18n(changedPaths: string[] | null | undefined): boolean;
 export function detectNodeFastScope(changedPaths: string[]): NodeFastScope;
-export function listChangedPaths(
+export function listChangedFiles(
   base: string,
   head?: string,
   cwd?: string,
   preferMergeHeadFirstParent?: boolean,
-): string[];
+): ChangedFiles;
 export function writeGitHubOutput(
   scope: ChangedScope,
   outputPath?: string,
   nodeFastScope?: NodeFastScope,
   runNativeI18n?: boolean,
-  changedPaths?: string[] | null,
+  changes?: ChangedFiles | null,
   workflowEventName?: string,
 ): void;
 export function parseArgs(argv: string[]): {

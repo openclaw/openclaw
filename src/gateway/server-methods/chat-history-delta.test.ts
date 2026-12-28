@@ -135,7 +135,11 @@ function budgetContent(content: string) {
   ];
 }
 
-async function readContents(contents: string[], requestedMaxBytes?: number) {
+async function readContents(
+  contents: string[],
+  requestedMaxBytes?: number,
+  omitSessionSnapshot = false,
+) {
   const byteLimit = Math.min(requestedMaxBytes ?? maxBytes, maxBytes);
   const { scope, cursor } = await createTranscript();
   for (const [index, content] of contents.entries()) {
@@ -169,6 +173,7 @@ async function readContents(contents: string[], requestedMaxBytes?: number) {
     agentId: "main",
     cursor,
     maxBytes: requestedMaxBytes,
+    omitSessionSnapshot,
     scope,
     sessionKey,
     sessionSnapshot: {
@@ -367,6 +372,24 @@ it.each([
     );
     expect(serialized).not.toContain("PRIVATE_REPLAY");
     expect(serialized).not.toContain("PRIVATE_UPSTREAM");
+  },
+);
+it.each(["short", "large"] as const)(
+  "accounts for compact %s message bytes without dropping content",
+  async (size) => {
+    const content = size === "large" ? '漢字 "\\\n'.repeat(4_000) : "short";
+    const result = await readContents([content, "tail"], undefined, true);
+    assert(result.kind === "delta");
+    const bytes = Buffer.byteLength(JSON.stringify(result.messages), "utf8");
+    expect(result.messagesBytes).toBe(bytes);
+    expect(result.messages).toHaveLength(2);
+    expect(result.messages[0]).not.toHaveProperty("session");
+    expect(JSON.stringify(result.messages)).toContain(
+      JSON.stringify(content.slice(0, 20)).slice(1, -1),
+    );
+    expect(await readContents([content, "tail"], bytes + result.activityBytes - 1, true)).toEqual({
+      kind: "reset",
+    });
   },
 );
 const assistant = {
@@ -660,6 +683,16 @@ it.each([false, true])("reconciles keyed commentary (tool=%s)", async (withTool)
   await appendMessage(scope, savedMessage, "commentary-and-tool");
 
   expect(await readResponse(scope, cursor)).toEqual({ kind: "reset" });
+  expect(
+    await readChatHistoryDelta({
+      agentId: "main",
+      cursor,
+      scope,
+      sessionKey,
+      sessionSnapshot,
+      omitSessionSnapshot: true,
+    }),
+  ).toEqual({ kind: "reset" });
   const refreshed = await readTail(scope);
   expect(refreshed.messages).toMatchObject([
     {
@@ -710,6 +743,34 @@ it("enriches reply previews on refresh, then resumes the cursor", async () => {
   assert(page.deltaCursor, "Reply page must resume incremental history");
   expect(await readDelta(scope, page.deltaCursor)).toMatchObject({ messages: [] });
 });
+it("restores hidden activity when delivery arrives after a silent snapshot", async () => {
+  const { scope } = await createTranscript();
+  const run = { __openclaw: { runId: "check" } };
+  await appendMessage(scope, { ...processCall("poll"), ...run, stopReason: "toolUse" }, "call");
+  await appendMessage(scope, {
+    ...run,
+    role: "assistant",
+    content: "NO_REPLY",
+    stopReason: "stop",
+  });
+  const silent = await readTail(scope);
+  assert(silent.deltaCursor);
+  expect(silent.messages[0]).toHaveProperty("__openclaw.silentTurnActivity", true);
+  const delivery = {
+    ...textMessage("assistant", mirrorText),
+    ...run,
+    provider: "openclaw",
+    model: "delivery-mirror",
+  };
+  await appendMessage(scope, delivery, "delivered");
+  expect(await readResponse(scope, silent.deltaCursor)).toEqual({ kind: "reset" });
+  const live = projectSessionMessagePayload({ sessionKey, message: delivery });
+  expect(live.requiresHistoryReset).toBe(true);
+  const refreshed = await readTail(scope);
+  expect(refreshed.messages).toMatchObject(historyIds("call", "delivered"));
+  expect(refreshed.messages[0]).not.toHaveProperty("__openclaw.silentTurnActivity");
+});
+
 it.each([
   ["before answer", true, false, false, true, ["source"]],
   ["after answer", false, false, false, true, ["source"]],

@@ -7,7 +7,7 @@ import { bundledModuleRegions } from "./bundled-module-regions.mjs";
 import { createNativeTypeScriptParser } from "./native-typescript.mts";
 import { controlUiBuildSiblingPid } from "./output-root-guard.mjs";
 import { isRecord as object } from "./record-shared.mjs";
-import { parseReleaseVersion } from "./release-version.mjs";
+import { compareReleaseVersions, parseReleaseVersion } from "./release-version.mjs";
 import {
   getStandaloneRuntimeProcessOutputOptions,
   standaloneRuntimeProcessBuildEntries,
@@ -442,6 +442,28 @@ function chunkOrigin(graph: ModuleGraph, file: string, exported: string) {
   return binding?.origin;
 }
 
+function usesRetainedReleaseUpdater(packageDir: string, version: string, files: string[]): boolean {
+  if (
+    (compareReleaseVersions(version, "2026.12.1-beta.1") ?? -1) < 0 ||
+    !fs.existsSync(path.join(packageDir, "release-launcher-forward.mjs"))
+  ) {
+    return false;
+  }
+  const required = new Set(["src/update/run.ts", "src/infra/update-retained-runtime-imports.ts"]);
+  for (const file of files) {
+    const source = fs.readFileSync(file, "utf8");
+    if (isUpdateCompatibilityChunk(source)) {
+      continue;
+    }
+    for (const [, owner] of bundledModuleRegions(source)) {
+      if (owner && required.delete(owner) && required.size === 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function recordUpdateCompatibilityRelease(params: {
   packageDir: string;
   integrity: string;
@@ -461,6 +483,17 @@ export function recordUpdateCompatibilityRelease(params: {
       "Update compatibility inventory requires an OpenClaw release build and npm SHA-512 integrity",
     );
   }
+  const identity = {
+    version: packageJson.version,
+    buildId: build.buildId,
+    commit: build.commit,
+    integrity: params.integrity,
+    schemaVersions: packageJson.openclaw?.schemaVersions,
+  };
+  const files = moduleFiles(distDir);
+  if (usesRetainedReleaseUpdater(packageDir, packageJson.version, files)) {
+    return { ...identity, chunks: [] };
+  }
   const matchesRelease = (
     release: Pick<UpdateCompatibilityRelease, "version" | "buildId" | "commit" | "integrity">,
   ) =>
@@ -473,7 +506,7 @@ export function recordUpdateCompatibilityRelease(params: {
   using parser = createNativeTypeScriptParser({ cwd: packageDir });
   const graph = new ModuleGraph(parser);
   const chunks = new Map<string, UpdateCompatibilityChunk>();
-  for (const file of moduleFiles(distDir)) {
+  for (const file of files) {
     const source = fs.readFileSync(file, "utf8");
     if (
       !source.includes("import(") ||
@@ -556,11 +589,7 @@ export function recordUpdateCompatibilityRelease(params: {
     visit(sourceFile);
   }
   return {
-    version: packageJson.version,
-    buildId: build.buildId,
-    commit: build.commit,
-    integrity: params.integrity,
-    schemaVersions: packageJson.openclaw?.schemaVersions,
+    ...identity,
     chunks: [...chunks.values()]
       .toSorted((a, b) => a.path.localeCompare(b.path))
       .map((chunk) => ({

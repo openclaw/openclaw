@@ -52,6 +52,7 @@ import {
   updateSlackSuggestedPrompts,
 } from "./suggested-prompts.js";
 import { createSlackSystemEventRouteResolver } from "./system-event-session.js";
+import { isTransientSlackApiError } from "./transient-api-error.js";
 
 export { buildSlackAssistantThreadMetadata } from "./assistant-thread-context.js";
 export type { SlackAssistantThreadContext } from "./assistant-thread-context.js";
@@ -81,7 +82,13 @@ type SlackChannelInfo = {
   type?: SlackMessageEvent["channel_type"];
   topic?: string;
   purpose?: string;
-  lookupFailureCategory?: "rate_limited" | "not_found" | "permission" | "network" | "other";
+  lookupFailureCategory?:
+    | "rate_limited"
+    | "not_found"
+    | "permission"
+    | "network"
+    | "unavailable"
+    | "other";
 };
 
 function classifySlackChannelLookupFailure(
@@ -91,11 +98,12 @@ function classifySlackChannelLookupFailure(
     return "rate_limited";
   }
   if (error instanceof WebAPIHTTPError) {
-    return error.statusCode === 429
-      ? "rate_limited"
-      : error.statusCode === 404
-        ? "not_found"
-        : "other";
+    if (error.statusCode === 429) {
+      return "rate_limited";
+    }
+    if (error.statusCode === 404) {
+      return "not_found";
+    }
   }
   if (error instanceof WebAPIPlatformError) {
     if (error.data.error === "ratelimited") {
@@ -113,7 +121,7 @@ function classifySlackChannelLookupFailure(
       ? "rate_limited"
       : "network";
   }
-  return "other";
+  return isTransientSlackApiError(error) ? "unavailable" : "other";
 }
 
 type SlackChannelPolicyContext = {
@@ -142,7 +150,13 @@ type SlackSessionTitleParams = Omit<SlackSessionStatusParams, "status"> & {
   title: string;
 };
 
-type SlackUserInfo = { name?: string; imageUrl?: string; error?: unknown };
+type SlackUserInfo = {
+  name?: string;
+  imageUrl?: string;
+  error?: unknown;
+  inactive?: true;
+  missingProfileScope?: true;
+};
 
 const SLACK_CHANNEL_CACHE_MAX_ENTRIES = 1024;
 const SLACK_AVATAR_CACHE_MAX_ENTRIES = 128;
@@ -389,10 +403,14 @@ function createSlackMonitorContextFields(
     recallSlackChannelType,
   });
 
-  const resolveChannelName = async (channelId: string, eventScope?: SlackEventScope) => {
+  const resolveChannelName = async (
+    channelId: string,
+    eventScope?: SlackEventScope,
+    mode?: "fresh",
+  ): Promise<SlackChannelInfo> => {
     const cacheKey = scopedKey(channelId, eventScope);
     const cached = readLruMapEntry(channelCache, cacheKey);
-    if (cached?.metadataLoaded) {
+    if (mode !== "fresh" && cached?.metadataLoaded) {
       return cached.info;
     }
     try {
@@ -402,6 +420,9 @@ function createSlackMonitorContextFields(
       });
       const name = info.channel && "name" in info.channel ? info.channel.name : undefined;
       const channel = info.channel ?? undefined;
+      if (mode === "fresh" && (!info.ok || channel?.id !== channelId || !name?.trim())) {
+        return { lookupFailureCategory: "other" };
+      }
       const type: SlackMessageEvent["channel_type"] | undefined = channel?.is_im
         ? "im"
         : channel?.is_mpim
@@ -422,16 +443,17 @@ function createSlackMonitorContextFields(
       return entry.info;
     } catch (error) {
       return {
-        ...cached?.info,
+        ...(mode === "fresh" ? {} : cached?.info),
         lookupFailureCategory: classifySlackChannelLookupFailure(error),
       };
     }
   };
 
+  let warnedMissingProfileScope = false;
   const resolveUserName = async (
     userId: string,
     eventScope?: SlackEventScope,
-    mode?: "cache-only",
+    mode?: "cache-only" | "interaction" | "fresh",
   ): Promise<SlackUserInfo> => {
     try {
       const scope = {
@@ -445,14 +467,31 @@ function createSlackMonitorContextFields(
           : await resolveSlackUserProfile({
               ...scope,
               userId,
+              refresh: mode === "fresh",
               client: eventScope?.client ?? params.app.client,
             });
       if (!profile) {
         return {};
       }
+      if (profile.inactive) {
+        return { inactive: true };
+      }
       const name = profile.displayName || profile.realName || profile.handle;
       return { name, imageUrl: profile.imageUrl };
     } catch (error) {
+      if (
+        (mode === "interaction" || mode === "fresh") &&
+        error instanceof WebAPIPlatformError &&
+        error.data.error === "missing_scope"
+      ) {
+        if (!warnedMissingProfileScope) {
+          warnedMissingProfileScope = true;
+          logger.warn(
+            "OpenClaw can't verify the Slack interaction sender. Add the users:read scope to the Slack app and reauthorize it in your workspace.",
+          );
+        }
+        return { error, missingProfileScope: true };
+      }
       return { error };
     }
   };
@@ -720,6 +759,7 @@ function createSlackMonitorContextFields(
 type SlackMonitorContextFields = ReturnType<typeof createSlackMonitorContextFields>["fields"];
 
 export type SlackMonitorContext = SlackMonitorContextFields & {
+  isInstallationCurrent: () => boolean;
   readRuntimeContext: () => Promise<SlackMonitorContext>;
   isRuntimePolicyCurrent: () => boolean;
 };
@@ -731,6 +771,7 @@ export function createSlackMonitorContext(
   const built = createSlackMonitorContextFields(contextParams);
   const ctx: SlackMonitorContext = {
     ...built.fields,
+    isInstallationCurrent: () => false,
     readRuntimeContext: async () => ctx,
     isRuntimePolicyCurrent: () => false,
   };

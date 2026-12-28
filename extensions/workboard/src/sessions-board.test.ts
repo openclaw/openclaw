@@ -109,6 +109,7 @@ async function createFixture(
     listener?.({ agentId: "main", sessionKey: key, factsInvalidated });
   return {
     store,
+    repair,
     read: service.read.bind(service, BOARD_ID),
     stored: (id = BOARD_ID) => store.getSessionsBoard(id),
     selectOnce: (snapshot: Partial<SelectedFacts>) =>
@@ -544,6 +545,19 @@ it.each([false, true])(
     }
   },
 );
+
+it("retries placement readiness once for concurrent reads after a failed open", async () => {
+  const repair = Promise.withResolvers<{ placements: number; boards: number }>();
+  const board = await createFixture([], { repair: repair.promise });
+  const failure = new Error("migration failed");
+  const first = expect(board.read()).rejects.toBe(failure);
+  repair.reject(failure);
+  await first;
+  expect(board.repair).toHaveBeenCalledOnce();
+  await Promise.all([board.read(), board.read()]);
+  await board.read();
+  expect(board.repair).toHaveBeenCalledTimes(2);
+});
 
 it("repairs only old-default rules at startup, preserves custom boards and ordering, and is idempotent", async () => {
   const board = await createFixture();

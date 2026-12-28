@@ -93,15 +93,7 @@ describe("gateway agent handler", () => {
       },
     );
 
-    const callArgs = await waitForAgentCommandCall<{
-      channel?: string;
-      deliver?: boolean;
-      to?: string;
-      accountId?: string;
-      threadId?: string;
-      messageChannel?: string;
-      runContext?: { messageChannel?: string; accountId?: string; currentThreadTs?: string };
-    }>();
+    const callArgs = await waitForAgentCommandCall();
     expect(callArgs.channel).toBe(testCase.external ? "telegram" : "webchat");
     expect(callArgs.deliver).toBe(testCase.external);
     expect(callArgs.to).toBe(testCase.external ? "12345" : undefined);

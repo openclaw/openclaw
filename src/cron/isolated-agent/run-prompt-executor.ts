@@ -14,7 +14,10 @@ import { runEmbeddedAgentEntry } from "../../agents/embedded-agent-runner/run-en
 import { createDeferredEmbeddedRunLifecycleManager } from "../../agents/embedded-agent-runner/run/deferred-lifecycle-owner.js";
 import type { FastModeAutoProgressState } from "../../agents/fast-mode.js";
 import { runAgentHarnessBeforeMessageWriteHook } from "../../agents/harness/hook-helpers.js";
-import { scheduledKnowledgeScribeBindings } from "../../agents/knowledge-scribe-scope.js";
+import {
+  keepsLearning,
+  scheduledKnowledgeScribeBindings,
+} from "../../agents/knowledge-scribe-scope.js";
 import {
   getGeneratedMediaTaskIdsForSessionKey,
   hasNewGeneratedMediaTaskForSessionKey,
@@ -75,7 +78,12 @@ const cronEmbeddedRuntimeLoader = createLazyImportLoader<CronEmbeddedRuntime>(
 export function createCronPromptExecutor(
   params: Omit<
     CronRunExecutionParams,
-    "commandBody" | "isAborted" | "agentVerboseDefault" | "runStartedAt" | "onPromptCompleted"
+    | "commandBody"
+    | "workspaceNotice"
+    | "isAborted"
+    | "agentVerboseDefault"
+    | "runStartedAt"
+    | "onPromptCompleted"
   > & {
     resolvedVerboseLevel: VerboseLevel;
     onPromptCompleted: (run: CronCompletedPromptRun) => void;
@@ -149,17 +157,21 @@ export function createCronPromptExecutor(
     })
       ? params.liveSelection
       : undefined;
-  return async (promptText: string, runStartedAt: number): Promise<CronCompletedPromptRun> => {
+  return async (
+    promptText: string,
+    runStartedAt: number,
+    workspaceNotice?: string,
+  ): Promise<CronCompletedPromptRun> => {
     let currentContextSnapshot: CronCompletedPromptRun["currentContextSnapshot"];
     let canReusePreparedSession = preparedSessionAvailable;
     preparedSessionAvailable = false;
     params.lifecycle.beginAttempt();
-    const sessionTarget = {
+    const currentSessionTarget = () => ({
       agentId: params.agentId,
       sessionId: params.cronSession.sessionEntry.sessionId,
       sessionKey: params.runSessionKey,
       storePath: params.cronSession.storePath,
-    };
+    });
     const userTurn =
       pendingUserTurn?.promptText === promptText
         ? pendingUserTurn
@@ -168,12 +180,12 @@ export function createCronPromptExecutor(
             canReadmitRuntime: true,
             recorder: createUserTurnTranscriptRecorder({
               input: { text: promptText, provenance: params.inputProvenance },
-              target: {
-                ...sessionTarget,
+              target: () => ({
+                ...currentSessionTarget(),
                 sessionEntry: params.cronSession.sessionEntry,
                 cwd: params.workspaceDir,
                 config: params.cfgWithAgentDefaults,
-              },
+              }),
               beforeMessageWrite: runAgentHarnessBeforeMessageWriteHook,
               errorContext: "cron user turn transcript",
             }),
@@ -353,7 +365,7 @@ export function createCronPromptExecutor(
             cwd: params.cwd,
             sessionId: params.cronSession.sessionEntry.sessionId,
             sessionKey: params.runSessionKey,
-            sessionTarget,
+            sessionTarget: currentSessionTarget(),
             agentId: params.agentId,
             trigger,
             jobId: params.job.id,
@@ -362,6 +374,9 @@ export function createCronPromptExecutor(
             messageActionTurnCapability: cronAdmission.messageActionTurnCapability,
             config: params.cfgWithAgentDefaults,
             prompt: promptText,
+            runtimeContextFragments: workspaceNotice
+              ? [{ kind: "runtime-instruction" as const, text: workspaceNotice }]
+              : undefined,
             inputProvenance: params.inputProvenance,
             finalizePromptForResolvedTools,
             model: modelOverride,
@@ -392,12 +407,14 @@ export function createCronPromptExecutor(
                 model: modelOverride,
               });
             },
-            onExecutionPhase: (info) =>
-              params.onExecutionPhase?.({
+            onExecutionPhase: (info) => {
+              runOptions.observeMeteredPhase?.(info.phase);
+              return params.onExecutionPhase?.({
                 ...info,
                 provider: providerOverride,
                 model: modelOverride,
-              }),
+              });
+            },
             bootstrapContextMode,
             bootstrapContextRunKind: "cron",
             bootstrapPromptWarningSignaturesSeen,
@@ -408,6 +425,7 @@ export function createCronPromptExecutor(
             fastModeAutoProgressState,
             isFinalFallbackAttempt: runOptions.isFinalFallbackAttempt,
             modelRoutingProvenance: runOptions.modelRoutingProvenance,
+            modelWorkState: runOptions.modelWorkState,
             contextEngineLogicalTurnLease: runOptions.contextEngineLogicalTurnLease,
             onContextEngineTurnCandidate: runOptions.onContextEngineTurnCandidate,
             userTurnTranscriptRecorder,
@@ -540,6 +558,7 @@ export function createCronPromptExecutor(
         const { runCronEmbeddedAgent } = await cronEmbeddedRuntimeLoader.load();
         const embeddedRunParams: Parameters<CronEmbeddedRuntime["runCronEmbeddedAgent"]>[0] = {
           ...buildCommonRunParams(),
+          ...(keepsLearning(job) ? { retryTransientErrors: false } : {}),
           cleanupBundleMcpOnRunEnd: params.usesDetachedRunSession,
           allowGatewaySubagentBinding: true,
           messageTo: params.resolvedDelivery.to,
@@ -549,6 +568,7 @@ export function createCronPromptExecutor(
           provider: providerOverride,
           agentHarnessRuntimeOverride: sessionRuntimeOverride,
           modelThinkingCapability: plan.modelThinkingCapability,
+          requestedThinkLevel: plan.requestedThinkLevel,
           requestedRouteResolution: "resolved",
           modelFallbacksOverride: runOptions.modelFallbacksOverride,
           resolvedModelSelection: runOptions.resolvedModelSelection,

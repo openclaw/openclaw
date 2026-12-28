@@ -10,14 +10,21 @@ import {
 } from "../../../logging/diagnostic-runtime.js";
 import { channelRouteDedupeKey } from "../../../plugin-sdk/channel-route.js";
 import { defaultRuntime } from "../../../runtime.js";
-import type { SessionControllerSourceInjection } from "../../../sessions/session-controller.contracts.js";
-import { settleSessionControllerSourceInjectionOrder } from "../../../sessions/session-controller.mailbox-source.js";
+import {
+  isWaitingForegroundDirectTurn,
+  type SessionControllerSourceInjection,
+} from "../../../sessions/session-controller.contracts.js";
+import {
+  publishSessionControllerTurn,
+  settleSessionControllerSourceInjectionOrder,
+} from "../../../sessions/session-controller.mailbox-source.js";
 import {
   beginSessionControllerSourceInjection,
   submitSessionControllerInput,
   retireSessionControllerInput,
   findSessionControllerSourceMailbox,
 } from "../../../sessions/session-controller.mailbox.js";
+import { notifyListeners } from "../../../shared/listeners.js";
 import { applyQueueDropPolicy, countPendingQueueItems } from "../../../utils/queue-helpers.js";
 import {
   capturePendingGroupHistory,
@@ -43,6 +50,9 @@ import {
   type QueueDedupeMode,
   type QueueSettings,
 } from "./types.js";
+
+type QueuedInput = NonNullable<FollowupRun["controllerInput"]>;
+const displacedGoals = new WeakMap<QueuedInput, (replacement: QueuedInput[]) => void>();
 
 const RECENT_MESSAGE_ID_TTL = 5 * 60 * 1000;
 const MAX_RECENT_MESSAGE_IDS = 10_000;
@@ -80,7 +90,7 @@ export function enqueueFollowupRun(
   dedupeMode: QueueDedupeMode = "message-id",
   runFollowup?: (run: FollowupRun) => Promise<void>,
   restartIfIdle = true,
-  options: EnqueueFollowupRunOptions = {},
+  options: EnqueueFollowupRunOptions & { onGoalDisplaced?: (inputs: QueuedInput[]) => void } = {},
 ): boolean {
   if (isFollowupRunAborted(run)) {
     return false;
@@ -142,7 +152,7 @@ export function enqueueFollowupRun(
         !queue.items.some((item) => !queue.inFlight.has(item) && isDiscardableRoomEvent(item)))
     ) {
       if (isDiscardableRoomEvent(run)) {
-        discardOverflowRoomEvent(run, "queue-cap-new", queue);
+        discardOverflowRoomEvent(run, queue);
       } else {
         settleFollowupQueueRefusal(queue, run);
       }
@@ -160,6 +170,7 @@ export function enqueueFollowupRun(
       goal.controllerInput!.payload = "unbound";
     }
     for (const goal of superseded) {
+      displaceGoal(goal.controllerInput!, [input]);
       completeFollowupRunLifecycle(goal);
     }
     if (!deferOverflow && !applyFollowupQueueOverflow(queue, run)) {
@@ -172,6 +183,7 @@ export function enqueueFollowupRun(
     run.queueAbortSignal = queue.abortController.signal;
     const queuedInput = run.controllerInput!;
     queuedInput.payload = "ready";
+    publishSessionControllerTurn(queuedInput, "agent.input.queued");
     if (front) {
       queue.priority = queuedInput;
     }
@@ -195,6 +207,15 @@ export function enqueueFollowupRun(
         inputInstance,
         expires: now + RECENT_MESSAGE_ID_TTL,
       });
+      const displaced = options.onGoalDisplaced;
+      if (displaced) {
+        displacedGoals.set(recentInput, (replacement) => {
+          if (mailbox.recentSources.get(recentMessageIdKey)?.inputInstance === inputInstance) {
+            mailbox.recentSources.delete(recentMessageIdKey);
+          }
+          displaced(replacement);
+        });
+      }
       const lifecycle = run.turnAdoptionLifecycle;
       if (lifecycle) {
         const onAbandoned = lifecycle.onAbandoned;
@@ -287,19 +308,30 @@ function isDiscardableRoomEvent(run: FollowupRun): boolean {
   );
 }
 
+function retireOverflowInput(run: FollowupRun, replacement?: FollowupRun) {
+  const input = run.controllerInput;
+  if (input) {
+    input.payload = "unbound";
+    const listeners = input.mailbox.replyTakeovers;
+    if (listeners?.size && replacement?.controllerInput) {
+      notifyListeners(listeners, { replaced: input, replacement: replacement.controllerInput });
+    }
+  }
+  const disposition = replacement ? "queue-cap-old" : "queue-cap-new";
+  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
+  run.onQueueDisposition?.(disposition);
+  return disposition;
+}
+
 function discardOverflowRoomEvent(
   run: FollowupRun,
-  disposition: "queue-cap-old" | "queue-cap-new",
   queue: ReturnType<typeof getFollowupQueue>,
   candidates: FollowupRun[] = [],
+  replacement?: FollowupRun,
 ): void {
   const contextPreserved =
     queue.dropPolicy === "summarize" && preserveAmbientOverflowContext(run, candidates, queue.cap);
-  if (run.controllerInput) {
-    run.controllerInput.payload = "unbound";
-  }
-  run.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-  run.onQueueDisposition?.(disposition);
+  const disposition = retireOverflowInput(run, replacement);
   diagnosticLogger.info("followup queue discarded ambient room event at capacity", {
     sessionId: run.run.sessionId,
     disposition,
@@ -329,7 +361,6 @@ function applyFollowupQueueOverflow(
     if (isDiscardableRoomEvent(run) && (queue.dropPolicy === "new" || ambient.length < needed)) {
       discardOverflowRoomEvent(
         run,
-        "queue-cap-new",
         queue,
         queue.items.filter((item) => !queue.inFlight.has(item)),
       );
@@ -339,7 +370,7 @@ function applyFollowupQueueOverflow(
       (item) => !queue.inFlight.has(item) && !ambient.includes(item),
     );
     for (const item of ambient) {
-      discardOverflowRoomEvent(item, "queue-cap-old", queue, [...survivors, run]);
+      discardOverflowRoomEvent(item, queue, [...survivors, run], run);
     }
   }
   const survivors: InternalFollowupRun[] = queue.items;
@@ -364,11 +395,7 @@ function applyFollowupQueueOverflow(
         }
       }
       for (const item of dropped) {
-        if (item.controllerInput) {
-          item.controllerInput.payload = "unbound";
-        }
-        item.userTurnTranscriptRecorder?.finishPendingInput?.("cancelled", "overflow");
-        item.onQueueDisposition?.("queue-cap-old");
+        retireOverflowInput(item, run);
         completeFollowupRunLifecycle(item, { kind: "dropped", reason: "queue-cap-old" });
       }
       const latest = dropped.at(-1);
@@ -398,6 +425,41 @@ function applyFollowupQueueOverflow(
     settleFollowupQueueRefusal(queue, run);
   }
   return shouldEnqueue;
+}
+
+function displaceGoal(input: QueuedInput, replacements: QueuedInput[]) {
+  const displaced = displacedGoals.get(input);
+  if (!displaced) {
+    return;
+  }
+  displacedGoals.delete(input);
+  try {
+    displaced(replacements);
+  } catch {
+    defaultRuntime.error?.("Could not defer the displaced goal continuation");
+  }
+}
+
+export function yieldToWaitingFollowup(key: string, run: FollowupRun): boolean {
+  const input = run.controllerInput;
+  const queue = input?.mailbox ?? getExistingFollowupQueue(key);
+  if (!queue) {
+    return false;
+  }
+  const waiting = queue.entries.filter(
+    (item) =>
+      isWaitingForegroundDirectTurn(item) ||
+      (item.source &&
+        item.payload !== "unbound" &&
+        !item.claim &&
+        item.phase !== "consumed" &&
+        !item.retirementRequested &&
+        !isFollowupRunAborted(item.source)),
+  );
+  if (input && run.goalContinuation && waiting.length) {
+    displaceGoal(input, waiting);
+  }
+  return waiting.length > 0;
 }
 
 export function getFollowupQueueDepth(key: string): number {
@@ -457,6 +519,7 @@ function reapplyDeferredOverflow(queue: ReturnType<typeof getFollowupQueue>): vo
 
 type MailboxSteerReservation = {
   admit: () => Promise<"steer" | "fallback" | "cancelled">;
+  submitted: SessionControllerSourceInjection["submitted"];
   accepted: SessionControllerSourceInjection["accepted"];
   fallback: () => void;
   consume: (disposition?: "consumed") => void;
@@ -542,6 +605,7 @@ export function reserveSteerCandidate(
         throw error;
       }
     },
+    submitted: () => injection.submitted(),
     accepted: (accepted, steerNow) => injection.accepted(accepted, steerNow),
     fallback: () => finish(false),
     consume: (disposition) => finish(true, disposition),

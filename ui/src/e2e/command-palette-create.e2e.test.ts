@@ -42,6 +42,46 @@ async function changePicker(
 }
 
 suite.define(() => {
+  it("keeps SSH machines out of the workspace choices for admins", async () => {
+    await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      await installMockGateway(page, {
+        ...scenario({
+          "environments.list": {
+            environments: [
+              {
+                id: "node:paired",
+                type: "node",
+                label: "Paired",
+                status: "available",
+                sessionHost: true,
+                workerSlots: { total: 2, available: 1 },
+              },
+              {
+                id: "node:ssh:Cedar",
+                type: "node",
+                label: "Cedar",
+                status: "available",
+                capabilities: ["ssh", "system.run"],
+                sessionHost: false,
+              },
+            ],
+            profiles: [],
+          },
+        }),
+        operatorScopes: ["operator.admin", "operator.read", "operator.write"],
+      });
+      const { palette, input } = await openFromForeground(page, suite.server.baseUrl);
+      await input.press("Tab");
+      await palette.getByRole("button", { name: "New session settings", exact: true }).click();
+      const workspace = palette.locator(".palette-session-settings__workspace");
+      const panel = palette.locator(".palette-session-project");
+      await changePicker(panel, "overlay-after-show", () => workspace.click());
+      const choice = panel.locator('[data-machine="device:ssh:Cedar"]');
+      await panel.locator('[data-machine="device:paired"][data-project=""]').waitFor();
+      expect(await choice.count()).toBe(0);
+    });
+  });
+
   it.each([
     { width: 1280, colorScheme: "dark", reducedMotion: "no-preference" },
     { width: 390, colorScheme: "light", reducedMotion: "reduce" },

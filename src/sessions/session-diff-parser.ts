@@ -4,38 +4,19 @@ import { unquoteGitPath } from "../infra/git-path-quote.js";
 
 type FileStatus = SessionDiffFile["status"];
 type NameStatusEntry = { path: string; oldPath?: string; status: FileStatus };
-type NumstatEntry = { additions: number; deletions: number; binary: boolean };
+type NumstatEntry = { additions: number; deletions: number; binary: boolean; oldPath?: string };
 
-export function parseNameStatusZ(text: string): NameStatusEntry[] {
-  return parseNameStatusTokens(text.split("\0"));
+function pathCount(code: string) {
+  return code[0] === "R" || code[0] === "C" ? 2 : 1;
 }
 
-function parseNameStatusTokens(tokens: readonly string[]): NameStatusEntry[] {
-  const entries: NameStatusEntry[] = [];
-  for (let i = 0; i < tokens.length; i += 1) {
-    const code = tokens[i];
-    if (!code) {
-      continue;
-    }
-    const letter = code[0];
-    if (letter === "R" || letter === "C") {
-      const oldPath = tokens[i + 1];
-      const path = tokens[i + 2];
-      i += 2;
-      if (path) {
-        entries.push({ path, oldPath, status: letter === "R" ? "renamed" : "added" });
-      }
-      continue;
-    }
-    const path = tokens[i + 1];
-    i += 1;
-    if (!path) {
-      continue;
-    }
-    const status: FileStatus = letter === "A" ? "added" : letter === "D" ? "deleted" : "modified";
-    entries.push({ path, status });
+function nameStatusEntry(code: string, source: string, path: string): NameStatusEntry {
+  const letter = code[0];
+  if (letter === "R" || letter === "C") {
+    return { path, oldPath: source, status: letter === "R" ? "renamed" : "added" };
   }
-  return entries;
+  const status = letter === "A" ? "added" : letter === "D" ? "deleted" : "modified";
+  return { path, status };
 }
 
 function parseNumstatTokens(tokens: readonly string[], start: number): Map<string, NumstatEntry> {
@@ -60,18 +41,20 @@ function parseNumstatTokens(tokens: readonly string[], start: number): Map<strin
       byPath.set(inlinePath, entry);
       continue;
     }
+    const oldPath = tokens[i + 1];
     const path = tokens[i + 2];
     i += 2;
-    if (path) {
-      byPath.set(path, entry);
+    if (oldPath && path) {
+      byPath.set(path, { ...entry, oldPath });
     }
   }
   return byPath;
 }
 
-export function parseDiffInventoryZ(text: string) {
-  const tokens = text.split("\0");
-  const nameStatus: string[] = [];
+export function parseDiffInventoryZ(text: string, prefixFiles?: number) {
+  const tokens = text.split("\0", prefixFiles === undefined ? undefined : prefixFiles * 3 + 1);
+  const entries: NameStatusEntry[] = [];
+  const removedObjects = new Map<string, string>();
   let index = 0;
   while (index < tokens.length) {
     const header = tokens[index];
@@ -79,13 +62,35 @@ export function parseDiffInventoryZ(text: string) {
       break;
     }
     const code = header.slice(header.lastIndexOf(" ") + 1);
-    const pathCount = code[0] === "R" || code[0] === "C" ? 2 : 1;
-    nameStatus.push(code, ...tokens.slice(index + 1, index + pathCount + 1));
-    index += pathCount + 1;
+    const count = pathCount(code);
+    const source = tokens[index + 1];
+    const path = tokens[index + count];
+    if (!source || !path || index + count + 1 >= tokens.length) {
+      index = tokens.length;
+      break;
+    }
+    if (code === "D" || code[0] === "R") {
+      const [, mode, object, target] =
+        /^:([0-7]{6}) [0-7]{6} ([0-9a-f]{40}(?:[0-9a-f]{24})?) ([0-9a-f]+) (?:D|R\d+)$/.exec(
+          header,
+        ) ?? [];
+      if (
+        mode &&
+        mode !== "000000" &&
+        object &&
+        target?.length === object.length &&
+        !/^0+$/.test(object)
+      ) {
+        removedObjects.set(source, `${mode}\0${object}`);
+      }
+    }
+    entries.push(nameStatusEntry(code, source, path));
+    index += count + 1;
   }
   return {
-    entries: parseNameStatusTokens(nameStatus),
+    entries,
     numstat: parseNumstatTokens(tokens, index),
+    removedObjects,
   };
 }
 
@@ -121,14 +126,14 @@ function chunkPath(chunk: string): string | null {
     : decodeGitPath(`"${header[1]}"`);
 }
 
-export function splitPatchByFile(patch: string): Map<string, string> {
+export function splitPatchByFile(patch: string, clipped = false): Map<string, string> {
   const byPath = new Map<string, string>();
   if (!patch.trim()) {
     return byPath;
   }
   const parts = patch.split(/(?<=\n)(?=diff --git )/);
-  for (const part of parts) {
-    if (!part.startsWith("diff --git ")) {
+  for (const [index, part] of parts.entries()) {
+    if ((clipped && index === 0) || !part.startsWith("diff --git ")) {
       continue;
     }
     const path = chunkPath(part);

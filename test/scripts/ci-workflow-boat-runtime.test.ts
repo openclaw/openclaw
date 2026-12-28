@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { expectDefined } from "@openclaw/normalization-core";
@@ -74,16 +74,26 @@ const routes = [
   },
 ] as const;
 
-it.each(routes)("runs $name Node tests through the correct permission boundary", (route) => {
+it.each(
+  routes.flatMap((route) =>
+    ["Run Node test shard", "Evaluate adaptive CI observations"].map((stepName) =>
+      Object.assign({}, route, { stepName }),
+    ),
+  ),
+)("runs $name $stepName through the correct permission boundary", (route) => {
   const root = dirs.make("openclaw-boat-node-step-");
   const bin = path.join(root, "bin");
   mkdirSync(bin);
   mkdirSync(path.join(root, "scripts"));
   writeFileSync(path.join(root, "scripts/ci-run-node-test-shard.mts"), "");
+  const observationRoot = path.join(root, "observations");
+  mkdirSync(path.join(observationRoot, "node"), { recursive: true });
+  writeFileSync(path.join(observationRoot, "node/observations.json"), "{}");
   const calls = path.join(root, "calls");
   writeExecutable(path.join(bin, "node"), [
     "#!/bin/bash",
     'printf "node %s\\n" "$*" >> "$CALLS"',
+    'if [[ "$1" == "scripts/ci-adaptive-evaluate.mjs" ]]; then printf partial > "${@: -1}"; fi',
     "exit 7",
   ]);
   writeExecutable(path.join(bin, "setpriv"), [
@@ -94,7 +104,7 @@ it.each(routes)("runs $name Node tests through the correct permission boundary",
   ]);
   const step = requiredWorkflowStep(
     readCiWorkflow().jobs["checks-node-core-test-nondist-shard"].steps,
-    "Run Node test shard",
+    route.stepName,
   );
   const selected = evaluateWorkflowExpression(step.env.BOAT_TEST_RUNNER ?? "${{ false }}", {
     eventName: "pull_request",
@@ -105,13 +115,23 @@ it.each(routes)("runs $name Node tests through the correct permission boundary",
   const result = runWorkflowShellScript(step.run, {
     linuxWorkflow: true,
     cwd: root,
-    env: { PATH: `${bin}:/usr/bin:/bin`, CALLS: calls, BOAT_TEST_RUNNER: String(selected) },
+    env: {
+      PATH: `${bin}:/usr/bin:/bin`,
+      CALLS: calls,
+      BOAT_TEST_RUNNER: String(selected),
+      OBSERVATION_ROOT: observationRoot,
+    },
   });
-  expect(result.status, result.stderr).toBe(7);
+  const evaluates = route.stepName === "Evaluate adaptive CI observations";
+  expect(result.status, result.stderr).toBe(evaluates ? 1 : 7);
   expect(readFileSync(calls, "utf8").trim().split("\n")).toEqual([
     ...(route.boat ? ["setpriv --inh-caps=-dac_read_search --ambient-caps=-dac_read_search"] : []),
-    "node --import tsx scripts/ci-run-node-test-shard.mts",
+    evaluates
+      ? `node scripts/ci-adaptive-evaluate.mjs --input ${observationRoot}/node/observations.json --output ${observationRoot}/node/evaluation.json.tmp`
+      : "node --import tsx scripts/ci-run-node-test-shard.mts",
   ]);
+  expect(readFileSync(path.join(observationRoot, "node/observations.json"), "utf8")).toBe("{}");
+  expect(readdirSync(path.join(observationRoot, "node"))).toEqual(["observations.json"]);
 });
 
 it.each(["extensions-batch", "extension-file-shard"])(
@@ -351,6 +371,40 @@ it("keeps baseline memory and retry routing independent", () => {
     ).toBe(attempt === 1 ? "boat-large" : "ubuntu-24.04");
   }
 });
+
+it.each(["blacksmith", "hybrid"] as const)(
+  "keeps the full baseline compiler on a 16-GB %s runner",
+  (backend) => {
+    const baseline = readCiWorkflow().jobs["checks-baseline-ratchets"];
+    const context = {
+      eventName: "pull_request" as const,
+      repository: "openclaw/openclaw",
+      headRepository: "openclaw/openclaw",
+      runAttempt: 1,
+      runnerBackend: backend,
+      preflightOutputs: {
+        effective_runner_backend: backend,
+        placement_runner_backend: backend,
+        node_runner_backend: "blacksmith",
+        ci_qualification: "true",
+      },
+    };
+    expect(evaluateWorkflowExpression(baseline["runs-on"], context)).toBe(
+      "blacksmith-4vcpu-ubuntu-2404",
+    );
+    expect(
+      evaluateWorkflowExpression(baseline["runs-on"], {
+        ...context,
+        eventName: "workflow_dispatch",
+        dispatchId: "full-release-validation-fixture",
+        releaseRunnerGroup: "fixture-group",
+      }),
+    ).toEqual({ group: "fixture-group", labels: "blacksmith-4vcpu-ubuntu-2404" });
+    expect(evaluateWorkflowExpression(baseline["runs-on"], { ...context, runAttempt: 2 })).toBe(
+      "ubuntu-24.04",
+    );
+  },
+);
 
 it.each(["boat", "hybrid"] as const)(
   "keeps the %s lint shell aligned with its matrix",

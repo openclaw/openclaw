@@ -1,7 +1,8 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterAll, afterEach, beforeAll, expect, it, vi, onTestFinished } from "vitest";
-import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
+import { createEnteredGate, createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import type { ChannelMessagingAdapter } from "../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { beginConversationDeliveryOperation } from "../config/sessions/conversation-delivery-store.js";
@@ -90,6 +91,28 @@ function seedConversation(peerId: string) {
   });
   return { scope, sessionKey, conversationRef };
 }
+
+it("reports unavailable for a configured route before its adapter registers", async () => {
+  installReefPlugin({
+    ...createChannelTestPluginBase({ id: "reef" }),
+    conversationBindings: { supportsCurrentConversationBinding: true, bindingStore: "adapter" },
+  });
+  await expect(
+    resolveConversationRouteEligibilitiesForAgent({
+      config,
+      agentId: "main",
+      conversations: [
+        {
+          channel: "reef",
+          accountId: "default",
+          kind: "channel",
+          peerId: "starting",
+          target: "reef:starting",
+        },
+      ],
+    }),
+  ).resolves.toEqual(["unavailable"]);
+});
 
 it("expires plugin binding inspection when async route preparation settles", async () => {
   const conversation = {
@@ -193,25 +216,21 @@ it.each(["final", "queued"] as const)(
       const changeRoute = initialForeign.prepare(
         "UPDATE conversations SET native_channel_id = ? WHERE conversation_id = ?",
       );
-      const held = createDeferred();
-      const releaseAdmission = createDeferred();
+      const heldGate = createEnteredGate();
       const blocker = runOpenClawAgentWriteAdmission(
         { agentId: "main", path: storePath },
-        async () => {
-          held.resolve();
-          await releaseAdmission.promise;
-        },
+        heldGate.wait,
       );
-      await held.promise;
+      await heldGate.entered;
       const waiting = attempt(async () => undefined);
       const observed = waiting.catch((error: unknown) => error);
       try {
         changeRoute.run("native-foreign", conversationRef);
-        releaseAdmission.resolve();
+        heldGate.release();
         await blocker;
         await expect(waiting).rejects.toThrow("Conversation is no longer available");
       } finally {
-        releaseAdmission.resolve();
+        heldGate.release();
         await blocker;
         await observed;
       }
@@ -236,17 +255,13 @@ it.each(["final", "queued"] as const)(
     installReefPlugin(
       createOutboundTestPlugin({ id: "reef", outbound: { deliveryMode: "direct", sendText } }),
     );
-    const prepareEntered = createDeferred();
-    const releasePreparation = createDeferred();
+    const prepareEnteredGate = createEnteredGate();
     const handler = await createChannelHandler({
       cfg: config,
       channel: "reef",
       to: `reef:${phase}`,
       withDirectAdapterHandoff: attempt,
-      onDirectAdapterHandoff: async () => {
-        prepareEntered.resolve();
-        await releasePreparation.promise;
-      },
+      onDirectAdapterHandoff: prepareEnteredGate.wait,
     });
     const foreign = new (requireNodeSqlite().DatabaseSync)(storePath);
     const changeRoute = foreign.prepare(
@@ -255,13 +270,9 @@ it.each(["final", "queued"] as const)(
     const revoked = handler.sendText("revoked during preparation");
     const revokedOutcome = revoked.catch((error: unknown) => error);
     try {
-      await awaitGateBeforeSettlement(
-        prepareEntered.promise,
-        revoked,
-        "Platform preparation was not reached",
-      );
+      await prepareEnteredGate.waitForEntry(revoked, "Platform preparation was not reached");
       changeRoute.run("native-revoked", conversationRef);
-      releasePreparation.resolve();
+      prepareEnteredGate.release();
       await expect(revoked).rejects.toThrow("Conversation is no longer available");
       expect(sendText).not.toHaveBeenCalled();
       changeRoute.run("native-original", conversationRef);
@@ -297,7 +308,7 @@ it.each(["final", "queued"] as const)(
         sendText.mockImplementation(() => effect.promise);
       }
 
-      const entered = createDeferred();
+      const entered = createTestCheckpoint();
       const release = createDeferred();
       const run = workerStore.runSqliteWorkerStoreOperation;
       vi.spyOn(workerStore, "runSqliteWorkerStoreOperation").mockImplementation(
@@ -328,7 +339,7 @@ it.each(["final", "queued"] as const)(
         })
         .catch((error: unknown) => error);
       try {
-        await awaitGateBeforeSettlement(entered.promise, pending, "Authority reply was not held");
+        await entered.waitBefore(pending, "Authority reply was not held");
         expect(sendText).toHaveBeenCalledOnce();
         changeRoute.run("native-revoked", conversationRef);
         release.resolve();
@@ -347,7 +358,7 @@ it.each(["final", "queued"] as const)(
         await outcome;
       }
     } finally {
-      releasePreparation.resolve();
+      prepareEnteredGate.release();
       await revokedOutcome;
       foreign.close();
     }

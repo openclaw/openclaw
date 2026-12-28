@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import path from "node:path";
+import { isatty } from "node:tty";
 import { threadId } from "node:worker_threads";
 import { withEngineStoreAdmission } from "../infra/database-engine/admission-scope.js";
 import {
@@ -252,11 +253,7 @@ function claimAgentDatabaseLeaseInDatabase(
 export function releaseOpenClawAgentDatabaseLease(
   leaseId: string,
   options: OpenClawStateDatabaseOptions = {},
-  closeOutcome?:
-    | { path: string; publishSeal: () => boolean }
-    | "read-only"
-    | "uncheckpointed"
-    | "postgres-closed",
+  closeOutcome?: { path: string } | "read-only" | "uncheckpointed" | "postgres-closed",
   timing?: OpenClawAgentDatabase["closeTiming"],
 ): string {
   const leaseStartedAt = performance.now();
@@ -296,11 +293,7 @@ export function releaseOpenClawAgentDatabaseLease(
       receipt = "path-mismatch";
     } else {
       blockingLease = findAgentDatabasePathLease(database, closeOutcome.path);
-      receipt = blockingLease
-        ? "active-leases"
-        : closeOutcome.publishSeal()
-          ? "written"
-          : "verification-missing";
+      receipt = blockingLease ? "active-leases" : "clean";
     }
     const publish = () => {
       const blockingLeaseKind =
@@ -346,6 +339,7 @@ export function releaseOpenClawAgentDatabaseLease(
       log.info(
         `agent database clean-close receipt: ${receipt}; agent=${held?.agent_id ?? "unknown"}${blockingLease ? `; blockingLeaseId=${blockingLease.lease_id}; ownerPid=${blockingLease.owner_pid}; blockingLeaseKind=${blockingLeaseKind}` : ""}${phases ? `; db=${dbHash}; thread=${threadId}; close=${JSON.stringify(phases)}` : ""}`,
         {
+          ...(threadId !== 0 && isatty(2) ? { consoleMessage: false } : {}),
           agentId: held?.agent_id,
           path: held?.path,
           leaseId,

@@ -1,6 +1,7 @@
 import { createRequireRecord } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { createDeferred, withinTest } from "../../test/helpers/promise.js";
+import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import type { NodeHostStats } from "../shared/node-host-stats.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../state/openclaw-state-db-cache.js";
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
@@ -308,15 +309,11 @@ describe("node surface approvals", () => {
   }) => {
     await withNodePairingDir(async (baseDir) => {
       const pending = await setupPendingExpansion(baseDir);
-      const entered = createDeferred();
-      const release = createDeferred();
-      const writer = withDevicePairingLock(async () => {
-        entered.resolve();
-        await release.promise;
-      });
+      const enteredGate = createEnteredGate();
+      const writer = withDevicePairingLock(enteredGate.wait);
       let snapshot: Awaited<ReturnType<typeof beginNodePairingConnect>> | undefined;
       try {
-        await withinTest(entered.promise, signal);
+        await withinTest(enteredGate.entered, signal);
         snapshot = await withinTest(beginNodePairingConnect("node-1", baseDir), signal);
         expect(snapshot.pairedNode?.commands).toEqual(["system.run"]);
         expect(snapshot.cleanupClaim).toBeDefined();
@@ -330,7 +327,7 @@ describe("node surface approvals", () => {
           created: false,
         });
       } finally {
-        release.resolve();
+        enteredGate.release();
         await writer;
         if (snapshot?.cleanupClaim) {
           await releaseNodePairingCleanupClaim(snapshot.cleanupClaim);

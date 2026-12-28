@@ -180,8 +180,11 @@ struct ChatSendAck {
 
 impl ChatSendAck {
     fn completed_run(&self) -> bool {
-        self.status == "ok"
-            || (self.status == "timeout" && self.summary.as_deref() == Some("aborted"))
+        self.status == "ok" || self.aborted_run()
+    }
+
+    fn aborted_run(&self) -> bool {
+        self.status == "timeout" && self.summary.as_deref() == Some("aborted")
     }
 }
 
@@ -227,6 +230,10 @@ impl ChatSendResult {
 
     pub(crate) fn completed_run(&self) -> bool {
         matches!(&self.ack, QuickChatAck::Run(run) if run.completed_run())
+    }
+
+    pub(crate) fn aborted_run(&self) -> bool {
+        matches!(&self.ack, QuickChatAck::Run(run) if run.aborted_run())
     }
 
     pub(crate) fn side_reply(&self) -> Option<Value> {
@@ -604,6 +611,18 @@ impl GatewayClient {
 
     pub(crate) fn generation(&self) -> GatewayGeneration {
         GatewayGeneration(self.inner.config_generation.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn configuration(
+        &self,
+        generation: GatewayGeneration,
+    ) -> Result<GatewayWsConfig, String> {
+        self.with_config_state(generation, |state| {
+            state
+                .config
+                .clone()
+                .ok_or_else(|| "Gateway configuration is unavailable.".to_string())
+        })
     }
 
     pub(crate) fn with_generation<T>(
@@ -2594,6 +2613,13 @@ pub(crate) mod tests {
             let generation = self.client.generation();
             let socket = connect_test_session(&url).await;
             self.driver = Self::start_driver(&self.client, generation.0, socket);
+        }
+
+        pub(crate) async fn restart(&mut self) {
+            let config = self.client.inner.config.lock().unwrap().config.clone();
+            self.client.replace_configuration(None);
+            self.client.replace_configuration(config);
+            self.reconnect().await;
         }
 
         pub(crate) async fn request(

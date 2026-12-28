@@ -81,6 +81,7 @@ function expectLifecycle(operation: string, options: Record<string, unknown>) {
   );
 }
 const timeoutError = "--timeout must be a positive integer (milliseconds).";
+const activeKeyError = "--active-key must not be blank";
 const key = "agent:work:main";
 const request = "eyJzZXNzaW9uS2V5IjoiYWdlbnQ6bWFpbjp0ZWxlZ3JhbTpkaXJlY3Q6b3duZXIifQ";
 
@@ -101,6 +102,20 @@ it("dispatches bulk trajectory exports with their own bounded controls", async (
   });
 });
 
+it("passes the archive listing range without selecting an output directory", async () => {
+  await run(
+    "sessions export-trajectories --agent main --list --raw --after 13 --limit-runs 2 --json",
+  );
+  expectOptions(mocks.exportTrajectories, {
+    agent: "main",
+    list: true,
+    raw: true,
+    after: "13",
+    limitRuns: "2",
+    json: true,
+  });
+});
+
 it("rejects a parent store override before sending a bulk acknowledgement", async () => {
   await expect(
     run("sessions --store /other export-trajectories --agent main --ack cursor"),
@@ -109,6 +124,13 @@ it("rejects a parent store override before sending a bulk acknowledgement", asyn
 });
 
 it.each([
+  ["sessions cleanup --enforce --active-key= --json", mocks.cleanup, activeKeyError],
+  ["sessions cleanup --enforce --active-key=\t", mocks.cleanup, activeKeyError],
+  [
+    "sessions --status-only --json cleanup",
+    mocks.cleanup,
+    "`sessions cleanup` does not support the parent `sessions` option --status-only; session-list filters cannot scope session maintenance.",
+  ],
   [
     "sessions --active 5 cleanup",
     mocks.cleanup,
@@ -201,6 +223,14 @@ it.each([
   if (owner === mocks.list) {
     expect(mocks.setVerbose).toHaveBeenCalledWith(true);
   }
+});
+
+it.each([
+  "--status-only list --json --all-agents --limit all",
+  "--json --all-agents --limit all list --status-only",
+])("forwards the session status projection with %s", async (args) => {
+  await run(["sessions", ...args.split(" ")]);
+  expectOptions(mocks.list, { json: true, statusOnly: true, allAgents: true, limit: "all" });
 });
 
 it("compact inherits parent agent and JSON options (#91378)", async () => {

@@ -392,6 +392,9 @@ suite.define(() => {
         expect(url.searchParams.get("source")).toBe(source);
         const metadata = url.searchParams.get("meta") === "1";
         metadataRequested ||= metadata;
+        if (!metadata) {
+          expect(url.searchParams.get("mediaTicket")).toBe("initial-prompt-ticket");
+        }
         await mediaGate;
         await route.fulfill(
           metadata
@@ -538,7 +541,7 @@ suite.define(() => {
         await pollLocatorText(userRow).toContain(message);
         await pollLocatorText(userRow).not.toContain("Attached image");
         releaseMedia();
-        await pollAttribute(userImage, "src").toContain("initial-prompt-ticket");
+        await pollAttribute(userImage, "src").not.toBe(initialImageSrc);
         await expectDecodedThumbnail(userImage, 180);
         expect(await userImage.getAttribute("data-initial-image-node")).toBe("true");
         expect((await captureThumbnail()).equals(initialPixels)).toBe(true);
@@ -716,6 +719,7 @@ suite.define(() => {
         const message = "Keep this rejected message";
         const runError = "send blocked by session policy";
         const gateway = await installMockGateway(page, {
+          sessions: [{ key: sessionKey, sessionId }],
           methodResponses: {
             ...(quota ? {} : LOCAL_GIT_WORKSPACE_RESPONSES),
             "sessions.list": quota
@@ -735,7 +739,7 @@ suite.define(() => {
             "chat.history": {
               messages: [],
               sessionId,
-              sessionInfo: { hasActiveRun: false, key: sessionKey, status: "done" },
+              sessionInfo: { sessionId, hasActiveRun: false, key: sessionKey, status: "done" },
             },
             "chat.send": { runId: "retry-run", status: "started" },
           },
@@ -764,7 +768,14 @@ suite.define(() => {
         }
         await page.getByRole("button", { name: "Retry queued message" }).click();
         const retry = await gateway.waitForRequest("chat.send");
-        expect(retry.params).toMatchObject({ sessionKey, message, attachments: [pngAttachment] });
+        const retriedSession = await gateway.getSessionRow(sessionKey);
+        expect(retriedSession.sessionId).toBe(sessionId);
+        expect(retry.params).toMatchObject({
+          sessionKey,
+          sessionId: retriedSession.sessionId,
+          message,
+          attachments: [pngAttachment],
+        });
         const retriedTurn = page.locator(".chat-group.user", { hasText: message });
         await pollCount(retriedTurn.locator(".chat-send-status")).toBe(0);
         await retriedTurn.locator("time.chat-group-timestamp").waitFor();

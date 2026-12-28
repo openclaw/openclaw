@@ -4,8 +4,7 @@ import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { readSessionArchiveText } from "../../../test/helpers/session-archive.js";
 import { beginSessionEffect } from "../../sessions/session-controller.lifecycle.js";
 import { sessionChanges } from "../../sessions/session-row-changes.js";
-import { closeOpenClawAgentDatabasesForTest } from "../../state/openclaw-agent-db.js";
-import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { createFixtureSuite } from "../../test-utils/fixture-suite.js";
 import { isRetainedSessionTranscriptArchiveName } from "./artifacts.js";
 import { loadSessionEntry, loadTranscriptEvents, replaceSessionEntry } from "./session-accessor.js";
@@ -14,7 +13,10 @@ import * as lifecycleProjection from "./session-accessor.sqlite-projection.js";
 import { appendTranscriptEventSync } from "./session-accessor.sqlite-transcript-write.test-support.js";
 import * as childRead from "./session-entry-children-read.js";
 import * as entryReadRuntime from "./session-entry-read-maintenance.js";
-import { runSessionRegistryMaintenanceForStore } from "./session-registry-maintenance.js";
+import {
+  runSessionRegistryMaintenanceForStore,
+  SessionAncestryChangedError,
+} from "./session-registry-maintenance.js";
 import { resolveSqliteTargetFromSessionStorePath } from "./session-sqlite-target.js";
 import type { SessionEntry } from "./types.js";
 
@@ -25,8 +27,7 @@ beforeAll(() => fixtureSuite.setup());
 afterEach(() => vi.restoreAllMocks());
 
 afterAll(async () => {
-  closeOpenClawAgentDatabasesForTest();
-  closeOpenClawStateDatabaseForTest();
+  await closeAgentAndStateDatabasesForTest();
   await fixtureSuite.cleanup();
 });
 
@@ -199,9 +200,7 @@ it("retains a cron session whose cold snapshot changes after pruning was planned
     await replaceSessionEntry(scope, changedEntry);
     return applyRemoval(params);
   });
-  await expect(maintain(scope.storePath)).rejects.toThrow(
-    "Session ancestry changed before cron registry cleanup",
-  );
+  await expect(maintain(scope.storePath)).rejects.toThrow(SessionAncestryChangedError);
   expect(mutation).toHaveBeenCalledOnce();
   expect(read()).toEqual(changedEntry);
   await expect(transcripts()).resolves.toEqual([event]);
@@ -217,9 +216,7 @@ it("defers cleanup when a live child is created after the ancestry read", async 
     );
     return applyRemoval(params);
   });
-  await expect(maintain(scope.storePath)).rejects.toThrow(
-    "Session ancestry changed before cron registry cleanup",
-  );
+  await expect(maintain(scope.storePath)).rejects.toThrow(SessionAncestryChangedError);
   expect(read()?.sessionId).toBe(scope.sessionId);
   expect((await maintain(scope.storePath)).pruned).toBe(0);
 });

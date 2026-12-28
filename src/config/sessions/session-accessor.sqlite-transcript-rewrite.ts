@@ -1,4 +1,5 @@
-import { prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
+import { engineGreatest } from "../../infra/database-engine/scalar.js";
+import { executeSqliteQuerySync, prepareSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { carryTranscriptUsageAcrossRewriteInTransaction } from "../../infra/session-cost-usage-write-through.js";
 import {
   sqliteSessionIdWriteScope,
@@ -154,6 +155,21 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
         }
       }
       rewriteSessionActorContextStats(database, resolved, rewrites, projectionUnchanged);
+      if (admissionUnchanged && !options.legacyTextStorage) {
+        // Metadata edits keep the generation but can change the byte count of any earlier page.
+        executeSqliteQuerySync(
+          database.db,
+          db
+            .updateTable("transcript_rewrite_watermarks")
+            .set((eb) => ({
+              updated_at: engineGreatest(database.db, [
+                eb.val(Date.now()),
+                eb("updated_at", "+", 1),
+              ]),
+            }))
+            .where("session_id", "=", resolved.sessionId),
+        );
+      }
       const generation = admissionUnchanged
         ? undefined
         : rotateTranscriptGenerationInTransaction(database, resolved.sessionId);
@@ -217,7 +233,7 @@ export function rewriteSqliteTranscriptEventRowsInTransaction(
 export function updateSqliteTranscriptEventJsonInTransaction(
   database: OpenClawAgentDatabase,
   sessionId: string,
-  updates: ReadonlyArray<{ seq: number; eventJson: string }>,
+  updates: ReadonlyArray<{ seq: number; eventJson: string | (() => string) }>,
   options: { indexUnchanged?: boolean } = {},
 ): void {
   if (updates.length === 0) {
@@ -230,7 +246,8 @@ export function updateSqliteTranscriptEventJsonInTransaction(
       shouldRebuildSessionTranscriptIndexSynchronously(database.db, sessionId);
     const update = createTranscriptPayloadUpdater(database.db, sessionId);
     for (const row of updates) {
-      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, row.eventJson) });
+      const eventJson = typeof row.eventJson === "string" ? row.eventJson : row.eventJson();
+      update({ seq: row.seq, ...prepareTranscriptPayload(database.db, eventJson) });
     }
     const generation = rotateTranscriptGenerationInTransaction(database, sessionId);
     priorWorkspace?.commit(generation);

@@ -17,7 +17,15 @@ import {
   readClaudeCliCredentialsCached as readClaude,
 } from "./provider-auth.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useAutoCleanupTempDirTracker((cleanup) =>
+  afterEach(async () => {
+    const { closeOpenClawAgentDatabasesAsync } = await vi.importActual<
+      typeof import("../state/openclaw-agent-db-lifecycle.js")
+    >("../state/openclaw-agent-db-lifecycle.js");
+    await closeOpenClawAgentDatabasesAsync();
+    cleanup();
+  }),
+);
 
 async function writeJson(file: string, value: unknown) {
   await fs.writeFile(file, JSON.stringify(value));

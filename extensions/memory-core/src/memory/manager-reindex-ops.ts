@@ -106,6 +106,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
     progress?: MemorySyncProgressState,
     postgresStage?: MemoryIndexDatabase,
   ): Promise<void> {
+    this.cliSignal?.throwIfAborted();
     if (this.publishedDatabase.admission?.engine === "postgres" && !postgresStage) {
       return withPostgresMemoryReindex(this.publishedDatabase, (stage) =>
         this.runInPlaceReindex(progress, stage),
@@ -125,6 +126,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       if (!postgresStage && !resuming) {
         await cleanupAgedMemoryReindexTempFiles(dbPath);
       }
+      this.cliSignal?.throwIfAborted();
       const originalRevision = resuming?.originalRevision ?? this.database.facts.revision;
       const shadow =
         resuming?.shadow ??
@@ -155,6 +157,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         shadow.fts.enabled = this.fts.enabled;
       }
       const rebuilt = await this.withReindexDatabase(shadow, async () => {
+        this.cliSignal?.throwIfAborted();
         if (!resuming) {
           await shadow.admitSchema({
             cacheEnabled: this.cache.enabled,
@@ -216,6 +219,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
           nextMeta.vectorDims = this.vector.dims;
         }
 
+        this.cliSignal?.throwIfAborted();
         await this.database.writeMetadata(nextMeta);
         return {
           nextMeta,
@@ -227,8 +231,10 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
       }
       await shadow.closeShadow();
 
+      const publication = { kind: "write", signal: this.cliSignal } as const;
       await withMemoryWorkspaceLock(this.workspaceDir, async () => {
-        await withMemoryIndexGeneration(dbPath, "write", async () => {
+        await withMemoryIndexGeneration(dbPath, publication, async () => {
+          this.cliSignal?.throwIfAborted();
           const assertCurrent = () => {
             weightsChanged?.throwIfAborted();
             if (
@@ -250,6 +256,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               originalRevision,
               rebuilt.vectorIndexComplete,
               assertCurrent,
+              this.cliSignal,
             );
             return;
           }
@@ -264,6 +271,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
               extensionPath: shadow.vector.extensionPath,
             },
             assertCurrent,
+            this.cliSignal ? { signal: this.cliSignal } : undefined,
           );
         });
       });
@@ -284,7 +292,7 @@ export abstract class MemoryManagerReindexOps extends MemoryManagerSourceSyncOps
         memory: shouldRetryMemoryOnFailure,
         sessions: shouldRetrySessionsOnFailure,
       });
-      if (!(err instanceof MemoryBackgroundRebuildInterruptedError)) {
+      if (!this.cliSignal?.aborted && !(err instanceof MemoryBackgroundRebuildInterruptedError)) {
         this.recordFullReindexFailure(withEmbeddings);
       }
       throw err;

@@ -336,6 +336,42 @@ struct GatewayChannelDeviceTokenRetryTests {
         }
     }
 
+    private func rejectedTokenChannel(_ recorder: ConnectAuthRecorder) throws
+        -> (GatewayTestWebSocketSession, GatewayChannelActor)
+    {
+        let session = GatewayTestWebSocketSession(taskFactory: {
+            GatewayTestWebSocketTask(
+                sendHook: { _, message, sendIndex in
+                    if sendIndex == 0 { recorder.append(from: message) }
+                },
+                receiveHook: { task, receiveIndex in
+                    if receiveIndex == 0 {
+                        return .data(GatewayWebSocketTestSupport.connectChallengeData())
+                    }
+                    return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
+                        id: task.snapshotConnectRequestID() ?? "connect",
+                        detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
+                        canRetryWithDeviceToken: true,
+                        recommendedNextStep: "retry_with_device_token"))
+                })
+        })
+        let channel = try GatewayChannelActor(
+            url: #require(URL(string: "ws://127.0.0.1:18789")),
+            token: "wrong-shared-token",
+            session: WebSocketSessionBox(session: session),
+            connectOptions: GatewayConnectOptions(
+                role: "operator",
+                scopes: ["operator.read"],
+                caps: [],
+                commands: [],
+                permissions: [:],
+                clientId: "openclaw-macos-test",
+                clientMode: "ui",
+                clientDisplayName: "macOS Test",
+                includeDeviceIdentity: true))
+        return (session, channel)
+    }
+
     @Test func `explicit token mismatch without a stored device token pauses reconnect`() async throws {
         let tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -345,36 +381,7 @@ struct GatewayChannelDeviceTokenRetryTests {
         try await DeviceIdentityStore.withStateDirectory(tempDir) {
             // A new route has no device token yet, but the gateway still offers the device-token retry.
             let recorder = ConnectAuthRecorder()
-            let session = GatewayTestWebSocketSession(taskFactory: {
-                GatewayTestWebSocketTask(
-                    sendHook: { _, message, sendIndex in
-                        if sendIndex == 0 { recorder.append(from: message) }
-                    },
-                    receiveHook: { task, receiveIndex in
-                        if receiveIndex == 0 {
-                            return .data(GatewayWebSocketTestSupport.connectChallengeData())
-                        }
-                        return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
-                            id: task.snapshotConnectRequestID() ?? "connect",
-                            detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
-                            canRetryWithDeviceToken: true,
-                            recommendedNextStep: "retry_with_device_token"))
-                    })
-            })
-            let channel = try GatewayChannelActor(
-                url: #require(URL(string: "ws://127.0.0.1:18789")),
-                token: "wrong-shared-token",
-                session: WebSocketSessionBox(session: session),
-                connectOptions: GatewayConnectOptions(
-                    role: "operator",
-                    scopes: ["operator.read"],
-                    caps: [],
-                    commands: [],
-                    permissions: [:],
-                    clientId: "openclaw-macos-test",
-                    clientMode: "ui",
-                    clientDisplayName: "macOS Test",
-                    includeDeviceIdentity: true))
+            let (_, channel) = try self.rejectedTokenChannel(recorder)
             await channel._test_setConnectFailureBackoffWaitHandler {}
 
             do {
@@ -410,36 +417,7 @@ struct GatewayChannelDeviceTokenRetryTests {
                 token: "stored-device-token")
             // The gateway rejects the shared token and the stored device token alike.
             let recorder = ConnectAuthRecorder()
-            let session = GatewayTestWebSocketSession(taskFactory: {
-                GatewayTestWebSocketTask(
-                    sendHook: { _, message, sendIndex in
-                        if sendIndex == 0 { recorder.append(from: message) }
-                    },
-                    receiveHook: { task, receiveIndex in
-                        if receiveIndex == 0 {
-                            return .data(GatewayWebSocketTestSupport.connectChallengeData())
-                        }
-                        return .data(GatewayWebSocketTestSupport.connectAuthFailureData(
-                            id: task.snapshotConnectRequestID() ?? "connect",
-                            detailCode: GatewayConnectAuthDetailCode.authTokenMismatch.rawValue,
-                            canRetryWithDeviceToken: true,
-                            recommendedNextStep: "retry_with_device_token"))
-                    })
-            })
-            let channel = try GatewayChannelActor(
-                url: #require(URL(string: "ws://127.0.0.1:18789")),
-                token: "wrong-shared-token",
-                session: WebSocketSessionBox(session: session),
-                connectOptions: GatewayConnectOptions(
-                    role: "operator",
-                    scopes: ["operator.read"],
-                    caps: [],
-                    commands: [],
-                    permissions: [:],
-                    clientId: "openclaw-macos-test",
-                    clientMode: "ui",
-                    clientDisplayName: "macOS Test",
-                    includeDeviceIdentity: true))
+            let (session, channel) = try self.rejectedTokenChannel(recorder)
             await channel._test_setConnectFailureBackoffWaitHandler {}
             let (connectRuns, connectRunFinished) = AsyncStream<Void>.makeStream()
             await channel._test_setConnectRunFinishedHandler { connectRunFinished.yield() }

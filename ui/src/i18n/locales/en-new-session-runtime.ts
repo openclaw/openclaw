@@ -15,20 +15,10 @@ const enNewSessionRuntime = {
     placementCancelled:
       "Session setup was interrupted and the temporary session was cleaned up. Your prompt is kept here.",
     cloud: "Cloud",
-    starting: "Starting",
     followUpCommandsUnavailable: "Commands are available after the session is created.",
     followUpReloadBlocked:
       "Finish starting the session or remove its follow-up messages and draft before reloading.",
-    followUpsPaused:
-      "The first message was not sent. Review it before retrying these follow-up messages.",
-    followUpsAdmissionFailed:
-      "Your follow-up messages are held. Retry them after checking browser storage.",
-    createFailed: "OpenClaw couldn’t confirm the session was created.",
     retrySetup: "Retry setup",
-    preferenceSaveUnconfirmed:
-      "OpenClaw couldn’t confirm it saved your new session choices. Check your choices before starting a session.",
-    worktreeNameClearUnconfirmed:
-      "OpenClaw couldn’t confirm it cleared the saved worktree name. Check Name before creating another worktree.",
   },
 } satisfies TranslationMap;
 

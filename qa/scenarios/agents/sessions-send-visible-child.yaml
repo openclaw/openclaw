@@ -18,7 +18,7 @@ scenario:
   docsRefs:
     - docs/tools/subagents.md
     - docs/concepts/session-tool.md
-    - docs/channels/qa-channel.md
+    - contributing/channels/qa-channel.md
   codeRefs:
     - src/agents/tools/sessions-send-tool.ts
     - src/agents/tools/sessions-send-tool.a2a.ts

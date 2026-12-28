@@ -52,7 +52,7 @@ or candidate backport, never a moving-main fallback.
    `node scripts/check-release-notes-range.mts <tag> <frozen-sha> openclaw/openclaw`
    before creating signed `vYYYY.M.P`.
    After tagging, source changes need a new patch unless the release owner authorizes
-   a tag change under the [release policy](../../../../docs/reference/RELEASING.md#version-naming).
+   a tag change under the [release policy](../../../../contributing/reference/RELEASING.md#version-naming).
 5. Require the saved validation run to be complete and successful, bind its
    manifest target SHA and attempt to the tag, and require the canonical
    `release-ci/<sha12>-<epoch>` producer with trusted tooling identity. Reject

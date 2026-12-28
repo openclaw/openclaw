@@ -60,6 +60,7 @@ export function createMatrixSdkCryptoTransport(
       "drainPendingPersistence" | "buildCryptoCallbacks"
     >;
     dispatchGuards: Pick<MatrixMessageWireDispatchGuards, "beforeRequest">;
+    afterDispatchGuards?: (resource: RequestInfo | URL, init?: RequestInit) => Promise<void>;
     captureUploadState: () => Omit<
       Parameters<typeof persistMatrixKeyUploadIfNeeded>[0],
       "resource" | "init" | "requestAuthority" | "requestSignal"
@@ -71,6 +72,7 @@ export function createMatrixSdkCryptoTransport(
     beforeRequest: async (resource, init) => {
       await params.recoveryKeyStore.drainPendingPersistence();
       await params.dispatchGuards.beforeRequest(resource, init);
+      await params.afterDispatchGuards?.(resource, init);
       await persistMatrixKeyUploadIfNeeded({
         resource,
         init,

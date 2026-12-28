@@ -66,9 +66,7 @@ describe("wrapCloudflareAiGatewayProviderStream", () => {
   });
 
   it("leaves non-Anthropic model APIs on the original stream path", () => {
-    let onPayloadWasInstalled = false;
-    const baseStreamFn: StreamFn = (_model, _context, options) => {
-      onPayloadWasInstalled = typeof options?.onPayload === "function";
+    const baseStreamFn: StreamFn = () => {
       return {} as ReturnType<StreamFn>;
     };
 
@@ -79,7 +77,6 @@ describe("wrapCloudflareAiGatewayProviderStream", () => {
     void wrapped?.({ api: "openai-completions" } as never, {} as never, {});
 
     expect(wrapped).toBe(baseStreamFn);
-    expect(onPayloadWasInstalled).toBe(false);
     expect(warnMock).not.toHaveBeenCalled();
   });
 });

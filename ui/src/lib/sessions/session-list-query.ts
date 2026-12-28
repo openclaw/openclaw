@@ -4,6 +4,7 @@ import { isConversationConfigChange } from "../../../../src/config/read-dependen
 import type { createDeferredCore } from "../../../../src/shared/deferred.js";
 import { sessionActivityTimestamp } from "../../../../src/shared/session-activity-timestamp.js";
 import { SESSIONS_LIST_OWNER_LIMIT } from "../../../../src/shared/session-list-limits.js";
+import { isCronSessionDisplayKey } from "../../../../src/shared/session-list-visibility.ts";
 import type { SessionAgentActivity } from "../../../../src/shared/session-types.ts";
 import type { GatewayEventFrame } from "../../api/gateway.ts";
 import type { GatewaySessionRow, SessionsListResult } from "../../api/types.ts";
@@ -24,6 +25,7 @@ import {
   buildSessionListParams,
   DEFAULT_SESSION_LIST_QUERY,
   normalizeManagedSessionListQuery,
+  supportsWorkerKeyFilter,
   type SessionWindowExpiry,
 } from "./session-requests.ts";
 import {
@@ -45,6 +47,7 @@ import type {
   SessionRefreshOptions,
   SessionRefreshOutcome,
 } from "./session-types.ts";
+import { sidebarChildren } from "./sidebar-placement.ts";
 
 type SessionListRowLookup = (key: string, agentId?: string | null) => GatewaySessionRow | undefined;
 
@@ -80,7 +83,7 @@ export function canApplySessionListSnapshot(
   observedRow?: SessionListRowLookup,
   viewerProfileId?: string,
 ): boolean {
-  const parsed = parseSessionChangedEvent(payload);
+  const parsed = result && parseSessionChangedEvent(payload);
   if (options.unreadAgentsOnly) {
     if (!result?.unreadAgentIds || !parsed) {
       return false;
@@ -106,20 +109,13 @@ export function canApplySessionListSnapshot(
     !parsed ||
     options.archivedFilter === "snoozed" ||
     !isPrimarySessionListQuery({
-      ...options,
-      archivedFilter: "active",
-      excludeSubagents: false,
-      includeDerivedTitles: true,
-      includeLastMessage: true,
-      includeGlobal: true,
-      includeUnknown: true,
-      hasBoard: undefined,
-      boardFace: undefined,
-      spawnedBy: undefined,
-      subagentView: undefined,
-      includeOwnerSessionCounts: false,
-      involvingMe: false,
-      ownerId: undefined,
+      backgroundOnly: options.backgroundOnly,
+      configuredAgentsOnly: options.configuredAgentsOnly,
+      activeMinutes: options.activeMinutes,
+      group: options.group,
+      environmentId: options.environmentId,
+      search: options.search,
+      excludeDock: options.excludeDock,
       excludeCron: countsOnly ? false : options.excludeCron,
       excludeSystem: countsOnly ? false : options.excludeSystem,
     })
@@ -168,14 +164,27 @@ export function canApplySessionListSnapshot(
     const parent = options.spawnedBy;
     if (parent && areUiSessionKeysEquivalent(info.key, parent)) {
       if (index === 0) {
-        const children = source.childSessions;
+        const raw = source.childSessions;
+        if (raw !== undefined && !Array.isArray(raw)) {
+          return false;
+        }
+        let children: readonly unknown[] | undefined = raw;
+        if (options.sidebarChildren && source.sidebarMoves) {
+          const moves = asOptionalRecord(source.sidebarMoves);
+          if (!Array.isArray(moves?.added) || !Array.isArray(moves.removed)) {
+            return false;
+          }
+          children = sidebarChildren({
+            childSessions: raw,
+            sidebarMoves: { added: moves.added, removed: moves.removed },
+          });
+        }
         if (
           options.subagentView ||
           !complete ||
           result.hasMore !== false ||
           !Array.isArray(source.childOwnerSessionKeys) ||
-          (children !== undefined && !Array.isArray(children)) ||
-          (source.isMain === true && children === undefined) ||
+          (source.isMain === true && raw === undefined) ||
           (children ?? []).length !== result.sessions.length
         ) {
           return false;
@@ -200,11 +209,17 @@ export function canApplySessionListSnapshot(
       result.sessions.find(
         createExistingSessionMatcher(info.key, info.agentId ?? options.agentId ?? null),
       ) ?? (countsOnly ? observedRow?.(info.key, info.agentId) : undefined);
-    const subagentExcluded = options.excludeSubagents === true && isSubagentSessionKey(info.key);
+    if (!existing && matchesSidebarDestination(options, source.sidebarParentKey)) {
+      return false;
+    }
+    const subagentExcluded =
+      (options.excludeSubagents === true || options.excludeSubagentKeys === true) &&
+      isSubagentSessionKey(info.key);
     const parentKeys = [
       existing?.spawnedBy ?? source.spawnedBy,
       existing?.controlOwnerSessionKey ?? source.controlOwnerSessionKey,
       existing?.parentSessionKey ?? source.parentSessionKey,
+      existing?.sidebarParentKey ?? source.sidebarParentKey,
     ].filter((key): key is string => typeof key === "string" && Boolean(key));
     if (
       (!complete &&
@@ -220,7 +235,11 @@ export function canApplySessionListSnapshot(
     ) {
       return false;
     }
-    if (subagentExcluded && !countsOnly) {
+    if (
+      !countsOnly &&
+      (subagentExcluded ||
+        (complete && options.excludeCronKeys && isCronSessionDisplayKey(info.key)))
+    ) {
       covered = true;
       continue;
     }
@@ -320,6 +339,9 @@ export function canApplySessionListSnapshot(
     if (
       !existing ||
       !next ||
+      ((existing.sidebarMoves || source.sidebarMoves) &&
+        (!complete ||
+          JSON.stringify(existing.sidebarMoves) !== JSON.stringify(source.sidebarMoves))) ||
       activity?.some(
         ({ reply }) =>
           reply?.key === info.key && (rosterReply(next)?.timestamp ?? -Infinity) < reply.timestamp,
@@ -340,6 +362,8 @@ export function canApplySessionListSnapshot(
       existing.controlOwnerSessionKey !== next.controlOwnerSessionKey ||
       existing.parentSessionKey !== next.parentSessionKey ||
       existing.sidebarRoot !== next.sidebarRoot ||
+      existing.sidebarParentKey !== next.sidebarParentKey ||
+      existing.sidebarParentHidden !== next.sidebarParentHidden ||
       (options.involvingMe === true &&
         (!viewerProfileId ||
           next.hiddenFromInvolvingMe !== false ||
@@ -353,6 +377,7 @@ export function canApplySessionListSnapshot(
           ))) ||
       (countsOnly &&
         (existing.hasActiveRun !== next.hasActiveRun ||
+          existing.waitingForBackgroundProcess !== next.waitingForBackgroundProcess ||
           existing.hasActiveSubagentRun !== next.hasActiveSubagentRun ||
           existing.status !== next.status ||
           existing.subagentRunState !== next.subagentRunState ||
@@ -367,8 +392,11 @@ export function canApplySessionListSnapshot(
               existing.classification !== "heartbeat"
             )))) ||
       (parent &&
-        (!existing.childOwnerSessionKeys?.includes(parent) ||
-          !next.childOwnerSessionKeys?.includes(parent))) ||
+        (options.sidebarChildren &&
+        (next.sidebarRoot || next.sidebarParentHidden || next.sidebarParentKey)
+          ? next.sidebarParentKey !== parent
+          : !existing.childOwnerSessionKeys?.includes(parent) ||
+            !next.childOwnerSessionKeys?.includes(parent))) ||
       (options.hasBoard !== undefined &&
         (existing.hasBoard !== options.hasBoard || next.hasBoard !== options.hasBoard)) ||
       (options.boardFace !== undefined &&
@@ -436,6 +464,15 @@ export function sessionListAgentMatcher(agentId?: string | null) {
     !normalized || !queryAgentId?.trim() || normalizeAgentId(queryAgentId) === normalized;
 }
 
+function matchesSidebarDestination(scope: SessionListScope, key: unknown) {
+  return Boolean(
+    scope.spawnedBy &&
+    (scope.sidebarChildren || scope.source === "sidebar") &&
+    typeof key === "string" &&
+    areUiSessionKeysEquivalent(key, scope.spawnedBy),
+  );
+}
+
 export function sessionListEventMatcher(payload: unknown) {
   const matches = sessionChangedSnapshots(payload).map(sessionListSnapshotMatcher);
   return (scope: SessionListScope, result?: SessionsListResult | null): boolean =>
@@ -478,6 +515,7 @@ function sessionListSnapshotMatcher(payload: unknown) {
       return true;
     }
     if (
+      matchesSidebarDestination(scope, source?.sidebarParentKey) ||
       result?.sessions.some((row) => areUiSessionKeysEquivalent(row.key, info.key)) ||
       owners.some((owner) => typeof owner === "string" && areUiSessionKeysEquivalent(owner, parent))
     ) {
@@ -524,10 +562,12 @@ export type QueuedSessionRefresh = {
   options: SessionRefreshOptions;
   intent: "explicit" | "automatic" | "reconcile" | (() => string | null);
   foreground?: boolean;
+  requiresRoster: boolean;
   bootstrap?: boolean;
   errorOwner: { options: SessionRefreshOptions; isCurrent?: () => boolean };
   completions: Array<{
     options: SessionRefreshOptions;
+    requiresRoster?: boolean;
     reconcile: boolean;
     complete: (refresh: Promise<SessionRefreshAttempt | null> | null) => void;
   }>;
@@ -563,6 +603,7 @@ export function coalesceSessionRefresh(
   ) {
     current.errorOwner = next.errorOwner;
   }
+  current.requiresRoster = current.requiresRoster && next.requiresRoster;
   current.completions.push(...next.completions);
   return current;
 }
@@ -626,6 +667,7 @@ export type ManagedSessionList = ObservedSessionList & {
   readRevision: number;
   coordinator: ReturnType<typeof createSessionEventRefreshCoordinator>;
   pending: Promise<void> | null;
+  failedReplacement?: boolean;
   reads: Set<SessionListRead>;
   queued: ManagedSessionListRefresh | null;
 };
@@ -636,7 +678,7 @@ export function sessionListsNeedingEventRefresh(
   matches: ReturnType<typeof sessionListEventMatcher>,
   observedRow: SessionListRowLookup,
   connectionEpoch: number | null,
-  viewerProfileId?: string,
+  gateway: SessionGateway["snapshot"],
 ): Set<ManagedSessionList> {
   const invalidated = new Set<ManagedSessionList>();
   for (const entry of lists) {
@@ -648,10 +690,10 @@ export function sessionListsNeedingEventRefresh(
         !canApplySessionListSnapshot(
           entry.snapshot.result,
           payload,
-          entry.scope,
+          negotiatedSessionList(entry.scope, gateway),
           "updatedAt",
           observedRow,
-          viewerProfileId,
+          gateway.selfUser?.id,
         ))
     ) {
       invalidated.add(entry);
@@ -696,6 +738,21 @@ export function sessionListReadNeedsEventRefresh(
   );
 }
 
+export function negotiatedSessionList<
+  T extends { excludeSubagentKeys?: boolean; excludeCronKeys?: boolean },
+>(options: T, gateway: SessionGateway["snapshot"]) {
+  if (
+    (options.excludeSubagentKeys === undefined && options.excludeCronKeys === undefined) ||
+    supportsWorkerKeyFilter(gateway)
+  ) {
+    return options;
+  }
+  const copy = { ...options };
+  delete copy.excludeSubagentKeys;
+  delete copy.excludeCronKeys;
+  return copy;
+}
+
 export function isPrimarySessionListQuery(options: SessionListScope): boolean {
   if (
     options.backgroundOnly ||
@@ -716,10 +773,13 @@ export function isPrimarySessionListQuery(options: SessionListScope): boolean {
     !query.search &&
     !query.ownerId &&
     query.group === undefined &&
+    !query.environmentId &&
     query.involvingMe !== true &&
     query.includeOwnerSessionCounts !== true &&
     query.excludeSubagents !== true &&
+    query.excludeSubagentKeys !== true &&
     query.excludeCron !== true &&
+    query.excludeCronKeys !== true &&
     query.excludeSystem !== true &&
     query.excludeDock !== false &&
     query.includeGlobal === true &&
@@ -801,13 +861,16 @@ export function retainSessionPaginationWindow(
   result: SessionsListResult | null,
   nextResult: SessionsListResult,
   snapshot: SessionGateway["snapshot"],
-): SessionListOptions {
+): SessionListOptions & { limit: number } {
   const ownerFirstPage =
     Boolean(snapshot.selfUser?.id.trim()) && isPrimarySessionListQuery(options);
   const retainedListLimit =
-    ownerFirstPage && result && offset !== undefined
-      ? offset + result.sessions.length
-      : nextResult.sessions.length;
+    result?.nextOffset ??
+    (result?.limitApplied !== undefined
+      ? (offset ?? result.offset ?? 0) + Math.min(result.count, result.limitApplied)
+      : ownerFirstPage && result && offset !== undefined
+        ? offset + result.sessions.length
+        : nextResult.sessions.length);
   return {
     ...options,
     limit: Math.max(options.limit ?? DEFAULT_SESSION_LIST_QUERY.limit, retainedListLimit),

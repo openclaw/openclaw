@@ -474,13 +474,21 @@ export async function runExecProcess({
   const finalizeAndSettleSession = async (
     outcome: ExecProcessOutcome,
     stopFailure?: unknown,
+    observedExitCode?: number,
   ): Promise<ExecProcessOutcome> => {
-    secretEgressGrant?.revoke();
     let finalOutcome = outcome;
     session.finalizing = true;
     try {
       if (!opts.sandbox && managedRun?.waitForExtinction) {
-        finalOutcome = await settleHostExecDescendants(session, managedRun, outcome, opts.warnings);
+        finalOutcome = await settleHostExecDescendants(
+          session,
+          managedRun,
+          outcome,
+          opts.warnings,
+          secretEgressGrant?.revoke,
+        );
+      } else {
+        secretEgressGrant?.revoke();
       }
       if (outcome.exitReason !== "exit") {
         beginSandboxTermination();
@@ -528,6 +536,7 @@ export async function runExecProcess({
       finalOutcome = await settleExecProcessExit({
         session,
         outcome: finalOutcome,
+        observedExitCode,
         onSettledBeforeNotify,
         notifyOnExit: (settledSession, status) =>
           maybeNotifyOnExit(
@@ -547,6 +556,9 @@ export async function runExecProcess({
       if (!opts.sandbox.buildExecSpec) {
         throw new Error("sandbox backend does not provide buildExecSpec");
       }
+      if (opts.sandbox.ready) {
+        await opts.sandbox.ready(startupSignal);
+      }
       const cleanup = opts.sandbox.prepareProcessCleanup?.(shellRuntimeEnv);
       terminateSandboxProcess = cleanup?.terminate.bind(cleanup);
       const backendExecSpec = await opts.sandbox.buildExecSpec({
@@ -559,6 +571,14 @@ export async function runExecProcess({
       assertSandboxCurrent = backendExecSpec.assertCurrent;
       prepareSandboxCurrent = backendExecSpec.prepareCurrent;
       sandboxPrepared = true;
+      if (backendExecSpec.launch) {
+        return {
+          mode: "adapter" as const,
+          launch: backendExecSpec.launch,
+          env: backendExecSpec.env,
+          cwd: backendExecSpec.cwd,
+        };
+      }
       return {
         mode: "child" as const,
         argv: backendExecSpec.argv,
@@ -721,13 +741,17 @@ export async function runExecProcess({
       }
     }
     if (!managedRun) {
-      managedRun = await spawn({
-        ...spawnBase,
-        mode: "child",
-        argv: spawnSpec.argv,
-        stdinMode: spawnSpec.stdinMode,
-        ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
-      });
+      managedRun = await spawn(
+        spawnSpec.mode === "adapter"
+          ? { ...spawnBase, mode: "adapter", start: spawnSpec.launch }
+          : {
+              ...spawnBase,
+              mode: "child",
+              argv: spawnSpec.argv,
+              stdinMode: spawnSpec.stdinMode,
+              ...(opts.sandbox ? {} : { releaseOnRootExit: true as const }),
+            },
+      );
     }
     if (durable && requestSignal?.aborted) {
       onRequestCancelled();
@@ -772,6 +796,7 @@ export async function runExecProcess({
     try {
       let outcome: ExecProcessOutcome;
       let stopFailure: unknown;
+      let observedExitCode: number | undefined;
       try {
         const exit = await startedRun.wait().catch((error: unknown) => {
           if (!cancelReason || cancelReason === "manual-cancel") {
@@ -780,6 +805,20 @@ export async function runExecProcess({
           stopFailure = error;
           return buildStoppedRunExit(cancelReason, Date.now() - startedAt);
         });
+        if (
+          !opts.sandbox &&
+          !opts.usePty &&
+          !usingPty &&
+          !cancelReason &&
+          exit.reason === "exit" &&
+          typeof exit.exitCode === "number" &&
+          Number.isFinite(exit.exitCode) &&
+          !exit.exitSignal &&
+          !exit.timedOut &&
+          !exit.noOutputTimedOut
+        ) {
+          observedExitCode = exit.exitCode;
+        }
         outcome = buildExecExitOutcome({
           exit,
           aggregated: session.aggregated.trim(),
@@ -792,7 +831,7 @@ export async function runExecProcess({
       } finally {
         onUpdate = undefined;
       }
-      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure);
+      const finalOutcome = await finalizeAndSettleSession(outcome, stopFailure, observedExitCode);
       emitCompleted(finalOutcome);
       return finalOutcome;
     } finally {

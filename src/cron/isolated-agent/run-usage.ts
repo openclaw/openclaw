@@ -8,6 +8,7 @@ import {
   toNormalizedUsage,
 } from "../../agents/embedded-agent-runner/usage-accumulator.js";
 import { deriveContextPromptTokens, hasBillableUsage } from "../../agents/usage.js";
+import { projectSessionBillingSnapshot } from "../../config/sessions/session-entry-usage.js";
 import { emitTrustedDiagnosticEvent, isDiagnosticsEnabled } from "../../infra/diagnostic-events.js";
 import {
   createChildDiagnosticTraceContext,
@@ -17,7 +18,7 @@ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { projectCronRunUsage } from "../run-telemetry.js";
 import type { CronRunTelemetry } from "../types.js";
 import type { PreparedCronRunContext } from "./run-prepare.js";
-import { DEFAULT_CONTEXT_TOKENS, hasNonzeroUsage } from "./run.runtime.js";
+import { DEFAULT_CONTEXT_TOKENS } from "./run.runtime.js";
 import type { CronCompletedPromptRun } from "./run.types.js";
 
 const cronContextRuntimeLoader = createLazyImportLoader(() => import("./run-context.runtime.js"));
@@ -47,17 +48,9 @@ export function applyCronRunUsage(
   runs: readonly CronCompletedPromptRun[],
 ): CronRunTelemetry["usage"] {
   const usage = resolveCronRunUsage(runs);
-  if (!hasNonzeroUsage(usage) && !hasNonzeroUsage(runs.at(-1)?.runResult.meta?.agentMeta?.usage)) {
-    return undefined;
-  }
-  const input = usage?.input ?? 0;
-  const output = usage?.output ?? 0;
-  const cacheRead = usage?.cacheRead ?? 0;
-  const cacheWrite = usage?.cacheWrite ?? 0;
-  prepared.cronSession.sessionEntry.inputTokens = input;
-  prepared.cronSession.sessionEntry.outputTokens = output;
-  prepared.cronSession.sessionEntry.cacheRead = cacheRead;
-  prepared.cronSession.sessionEntry.cacheWrite = cacheWrite;
+  // Finalization already committed context after compaction. Only replace billing
+  // here, including a measured zero or an explicit report of unavailable usage.
+  Object.assign(prepared.cronSession.sessionEntry, projectSessionBillingSnapshot(usage, undefined));
   return projectCronRunUsage(usage);
 }
 
@@ -160,7 +153,7 @@ export async function recordCronRunUsage(params: {
       durationMs: run.runEndedAt - run.runStartedAt,
     });
   }
-  if (hasSessionUsage) {
+  if (hasSessionUsage && prepared.cronSession.sessionEntry.usageReport?.state !== "unavailable") {
     prepared.cronSession.sessionEntry.estimatedCostUsd = estimatedCostUsd;
   }
 }

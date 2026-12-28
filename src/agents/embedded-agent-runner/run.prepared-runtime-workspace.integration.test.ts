@@ -179,8 +179,8 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
               expect(carriers.length).toBeGreaterThan(0);
             }
             expect(requests[0]?.systemPrompt).toContain("Original workspace instruction.");
-            expect(requests[1]?.systemPrompt).toContain("Updated workspace instruction.");
-            expect(requests[1]?.systemPrompt).not.toContain("Original workspace instruction.");
+            expect(requests[1]?.systemPrompt).toBe(requests[0]?.systemPrompt);
+            expect(requests[1]?.systemPrompt).not.toContain("Updated workspace instruction.");
             expect(
               requests.map(({ messages }) =>
                 messages
@@ -191,7 +191,7 @@ module.exports = { id: ${JSON.stringify(pluginId)}, register(api) {
                   )
                   .map((message) => message.role),
               ),
-            ).toEqual([[], []]);
+            ).toEqual([[], ["user"]]);
           } finally {
             await resetPreparedModelRuntimeSnapshotsForTest();
             resetPluginLoaderTestStateForTest();

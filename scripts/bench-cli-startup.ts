@@ -178,7 +178,11 @@ function sampleTransport(): SampleTransport | undefined {
   }
   const fixedEnv: Record<string, string> = {};
   for (const [key, entry] of Object.entries(env)) {
-    if (!/^[A-Z_][A-Z0-9_]*$/u.test(key) || typeof entry !== "string" || entry.includes("\0")) {
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_]*$/u.test(key) ||
+      typeof entry !== "string" ||
+      entry.includes("\0")
+    ) {
       throw new Error("Invalid benchmark transport environment");
     }
     fixedEnv[key] = entry;

@@ -187,6 +187,7 @@ it("rejects an unsupported SIWC service tier", async () => {
   await expect(request({}, { extraParams: { serviceTier: "auto" } })).rejects.toMatchObject({
     message: expect.stringContaining("Sign in with ChatGPT does not support this service tier"),
     type: "invalid_request_error",
+    code: "unsupported_service_tier",
   });
 });
 import { omitNullRequestHeaders } from "openclaw/plugin-sdk/provider-request-headers";

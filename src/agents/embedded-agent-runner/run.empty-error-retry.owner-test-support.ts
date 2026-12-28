@@ -59,12 +59,12 @@ function makeInput(
       provider: "openai",
       modelId: "gpt-5.6-luna",
       model: { id: "gpt-5.6-luna" },
-      attemptedThinking: new Set(["off"]),
       attemptAuthProfileStore: { version: 1, profiles: {} },
       maybeRefreshRuntimeAuthForAuthError: vi.fn(async () => false),
     },
     runtime: {
       thinkLevel: "off",
+      attemptedThinking: new Set(["off"]),
       lastProfileId: undefined,
       pluginHarnessOwnsTransport: false,
     },
@@ -77,6 +77,7 @@ function makeInput(
     failover: {
       resolveAuthProfileFailureReason: () => null,
       overloadProfileRotationLimit: 1,
+      rateLimitProfileRotations: 0,
       maybeMarkAuthProfileFailure: vi.fn(async () => {}),
       transientRetryCount: 0,
       advanceAuthProfile: vi.fn(async () => false),
