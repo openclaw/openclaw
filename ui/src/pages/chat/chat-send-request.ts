@@ -225,10 +225,9 @@ export async function requestChatSend(
     sent = err instanceof GatewayProtocolRequestTimeoutError && err.requestSent && sent;
     throw err;
   } finally {
-    const saved = sent && projectedPrompts.get(sent);
-    const status = typeof payload === "object" && payload && "status" in payload && payload.status;
-    if (saved && status !== "error" && status !== "timeout") {
-      owner.savedInputs.set(saved.item.id, saved);
+    const hit = sent && projectedPrompts.get(sent);
+    if (hit && !["error", "timeout"].includes(normalizeChatSendAck(payload, params.runId).status)) {
+      owner.savedInputs.set(hit.item.id, hit);
     }
     expectedLeafEntryId = undefined;
     request.release();

@@ -811,6 +811,7 @@ class ChatOutboxGatewayOwner {
       if (!durable && options?.discard && located.item.sendState === "failed") {
         retireChatFailureInMemory(host, located.scope, located.item.supersededFailureRunId);
       }
+      projectedPrompts.delete(located.item);
       this.savedInputs.delete(id);
       this.admissions.release(id);
       this.projectLive(host, located.scope, id);
