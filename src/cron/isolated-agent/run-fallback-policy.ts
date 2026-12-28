@@ -309,6 +309,15 @@ export function resolveCronFallbackPolicy(
         return pin;
       }
       const original = auth.store.profiles[recorded];
+      const usingRecorded = current.authProfileId === recorded && !current.configuredProfileId;
+      if (
+        candidate.routeOrigin !== "requested" &&
+        usingRecorded &&
+        original?.type === "oauth" &&
+        isFailedOAuthRefreshFence(original)
+      ) {
+        return null;
+      }
       const eligibility = resolveAuthProfileEligibility({
         ...auth,
         provider: saved ? candidate.provider : current.provider,
@@ -319,24 +328,25 @@ export function resolveCronFallbackPolicy(
       const replacing =
         retryableRefresh !== undefined ||
         (job.inferenceBinding?.source === "auto" &&
-          current.authProfileId === recorded &&
-          !current.configuredProfileId &&
+          usingRecorded &&
           (!original || original.type === "api_key" || expired));
       if (
         replacing &&
         candidate.configuredFallbackProfileId &&
-        (!credential || credential.type === "api_key")
+        (!credential || (credential.type === "api_key" && (original || retryableRefresh)))
       ) {
         if (!nextCandidate) {
           throw retryableRefresh ?? unavailable(recorded);
         }
         return null;
       }
-      const needsSubscription = saved ? selected === saved : replacing && !selected;
+      const needsSubscription = saved
+        ? selected === saved
+        : !selected && (usingRecorded || replacing);
       if (!needsSubscription) {
         return pin;
       }
-      if (automatic || (retryableRefresh && !selected)) {
+      if (automatic || !selected) {
         const { store } = auth;
         const routes = resolveProviderModelAuthRoutes({
           provider: candidate.provider,

@@ -16,6 +16,7 @@ import {
 import type { RunEmbeddedAgentInternalParams as AgentRequest } from "../agents/embedded-agent-runner/run/internal-params.js";
 import { FailoverError } from "../agents/failover/error.js";
 import { markFallbackCandidateSkipped } from "../agents/fallback-skip-cache.js";
+import { makeAgentAssistantMessage } from "../agents/test-helpers/agent-message-fixtures.js";
 import {
   runFallbackModelAttempt,
   runInitialModelFallbackAttempt,
@@ -24,6 +25,7 @@ import {
 import type { SessionEntry } from "../config/sessions/types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { localProvider } from "../config/utility-model-separation.test-support.js";
+import { createProviderRateLimitRequest } from "../llm/provider-rate-limit.js";
 import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import {
@@ -387,7 +389,11 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     expect(h.runCliAgentMock).not.toHaveBeenCalled();
   });
 
-  async function runSubscriptionJob(cfg: OpenClawConfig, source: "auto" | "user" = "auto") {
+  async function runSubscriptionJob(
+    cfg: OpenClawConfig,
+    source: "auto" | "user" = "auto",
+    profileId = subscriptionId,
+  ) {
     const { resolveSessionAuthSelection } = await vi.importActual<
       typeof import("../agents/auth-profiles/session-override.js")
     >("../agents/auth-profiles/session-override.js");
@@ -401,13 +407,91 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
       makeAuthJob({
         inferenceBinding: {
           source,
-          provider: "openai",
-          profileId: subscriptionId,
+          provider: profileId.split(":")[0],
+          profileId,
           authRequirement: "subscription",
         },
       }),
     );
   }
+
+  it("keeps a refused renewal on the same model when the substitute is rate limited", async () => {
+    const cfg = config();
+    const provider = "anthropic";
+    const baseUrl = "https://api.anthropic.com";
+    const work = "anthropic:work";
+    const token = "synthetic-limited-work";
+    cfg.agents!.defaults!.model = { primary: claudeRef, fallbacks: ["openai/gpt-4.1"] };
+    cfg.models = {
+      providers: {
+        anthropic: {
+          ...localProvider(claudeModel),
+          api: "anthropic-messages",
+          baseUrl,
+          agentRuntime: { id: "openclaw" },
+        },
+      },
+    };
+    cfg.auth!.order!.anthropic = [claudeProfile, work];
+    h.resolveConfiguredModelRefMock.mockReturnValue({ provider, model: claudeModel });
+    await saveProfiles({
+      [platformId]: apiKey(),
+      [claudeProfile]: createFailedOAuthRefreshFence(
+        createOAuthRefreshFence({ profileId: claudeProfile, credential: oauth(provider) }),
+      ),
+      [work]: { type: "token", provider, token },
+    });
+    createProviderRateLimitRequest(
+      { provider, id: claudeModel, baseUrl },
+      { apiKey: token },
+    ).observe?.(
+      makeAgentAssistantMessage({
+        content: [],
+        stopReason: "error",
+        errorMessage: "429 Too Many Requests",
+        retryAfterMs: 120_000,
+      }),
+    );
+    const result = await runSubscriptionJob(cfg, "auto", claudeProfile);
+    expect(result.status, result.error).toBe("ok");
+    expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual([
+      [claudeModel, work],
+    ]);
+  });
+
+  it.each(["incompatible", "deleted", "replaced"])(
+    "respects backup account selection when the subscription is %s",
+    async (kind) => {
+      const cfg = config();
+      const model = "gpt-5.3-codex-spark";
+      const sharing = kind === "incompatible";
+      const account = kind === "deleted" ? platformId : subscriptionId;
+      await saveProfiles({
+        [platformId]: apiKey(),
+        [claudeProfile]: { ...apiKey(), provider: "anthropic" },
+        ...(kind === "deleted"
+          ? {}
+          : {
+              [subscriptionId]: sharing
+                ? { ...oauth(), authFlow: "chatgpt-token-sharing" }
+                : apiKey(),
+            }),
+      });
+      if (kind === "replaced") {
+        cfg.auth!.profiles![subscriptionId] = { provider: "openai", mode: "api_key" };
+      }
+      cfg.agents!.defaults!.model = {
+        primary: `openai/${model}`,
+        fallbacks: sharing ? [claudeRef, "openai/chat-latest"] : [`openai/gpt-4o@${account}`],
+      };
+      h.resolveConfiguredModelRefMock.mockReturnValue({ provider: "openai", model });
+      const result = await runSubscriptionJob(cfg);
+      expect(result.status, result.error).toBe(kind === "replaced" ? "error" : "ok");
+      expect(h.runEmbeddedAgentMock.mock.calls.map(([r]) => [r.model, r.authProfileId])).toEqual(
+        kind === "replaced" ? [] : [[sharing ? "chat-latest" : "gpt-4o", account]],
+      );
+    },
+  );
 
   it.each([
     ["refused", [subscriptionId, backupId], "ok"],
