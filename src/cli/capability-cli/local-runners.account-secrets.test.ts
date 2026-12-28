@@ -185,11 +185,12 @@ it.each(["model", "image", "header", "separate"])("uses %s credentials", async (
     setRuntimeConfigSnapshot(structuredClone(cfg), structuredClone(cfg));
     const file = path.join(state.workspaceDir, "input.png");
     await writeFile(file, createSolidPngBuffer(2, 2, { r: 10, g: 20, b: 30 }));
-    for (const override of [[], ["--model", "ollama/vision"]]) {
+    for (const requested of [undefined, "vision", "vision:latest"]) {
+      const override = requested ? ["--model", `ollama/${requested}`] : [];
       await runLocalCapability(["image", "describe", "--file", file, ...override]);
       expect(describe).toHaveBeenLastCalledWith(
         expect.objectContaining({
-          model: "vision",
+          model: requested ?? "vision",
           requestEndpoint: {
             baseUrl: "http://127.0.0.1:11434",
             headers: { Authorization: `Bearer ${apiKey}`, "X-Vision": apiKey },
