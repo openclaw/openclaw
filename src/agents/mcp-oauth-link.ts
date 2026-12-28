@@ -4,7 +4,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOperatorMcpOAuthConnection } from "../plugins/mcp-auth-status.js";
 import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import { operatorMcpOAuthIdentity } from "./mcp-oauth-identity.js";
-import { isWithinMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
+import { requestsMcpOAuthScopeLimit, resolveMcpOAuthScopeLimit } from "./mcp-oauth-scope-limit.js";
 import { createMcpOAuthSignInError } from "./mcp-oauth-sign-in-failure.js";
 import { readMcpOAuthPendingAuthorization, readMcpOAuthStore } from "./mcp-oauth-store.js";
 import { completeOAuthCallback, startMcpOAuthAuthorization } from "./mcp-oauth.js";
@@ -73,7 +73,7 @@ export async function startOperatorMcpOAuthLink(
       state &&
       stored.redirectUrl === redirectUrl &&
       stored.codeVerifier &&
-      isWithinMcpOAuthScopeLimit(
+      requestsMcpOAuthScopeLimit(
         resolveMcpOAuthScopeLimit(config.oauth),
         requested?.get("scope") ?? undefined,
       ) &&

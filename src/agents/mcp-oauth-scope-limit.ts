@@ -54,6 +54,16 @@ export function isWithinMcpOAuthScopeLimit(
   return names.length > 0 && names.every((name) => limit.includes(name));
 }
 
+export function requestsMcpOAuthScopeLimit(
+  limit: McpOAuthScopeLimit | undefined,
+  scope: string | undefined,
+): boolean {
+  return (
+    !limit ||
+    (isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length)
+  );
+}
+
 export function applyMcpOAuthScopeLimit(
   store: McpOAuthStore,
   limit: McpOAuthScopeLimit | undefined,

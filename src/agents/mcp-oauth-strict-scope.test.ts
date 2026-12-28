@@ -19,7 +19,7 @@ import {
   requesterMcpOAuthIdentity,
   type McpOAuthIdentity,
 } from "./mcp-oauth-identity.js";
-import { startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
+import { completeOperatorMcpOAuthLink, startOperatorMcpOAuthLink } from "./mcp-oauth-link.js";
 import { McpOAuthScopeLimitError } from "./mcp-oauth-scope-limit.js";
 import { readMcpOAuthStoreReadOnly, type McpOAuthStore } from "./mcp-oauth-store.js";
 import {
@@ -662,19 +662,60 @@ it("projects a bearer to external runners only for a grant inside the limit", as
   });
 });
 
-it("replaces a pending sign-in link that asks for more than the limit", async () => {
-  const link = async (oauth: ScopedMcpOAuthConfig) => {
-    const started = await startOperatorMcpOAuthLink({
-      cfg: { mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } } },
-      serverName: "docs",
-    });
-    return started.status === "redirect" ? started.authorizationUrl : started.status;
+const linkParams = (oauth: ScopedMcpOAuthConfig) => ({
+  cfg: { mcp: { servers: { docs: scopedMcpServerConfig(fixture.url, oauth).server } } },
+  serverName: "docs",
+});
+async function linkFor(oauth: ScopedMcpOAuthConfig) {
+  const started = await startOperatorMcpOAuthLink(linkParams(oauth));
+  if (started.status !== "redirect") {
+    throw new Error("Expected a sign-in link");
+  }
+  return started;
+}
+
+it("reuses a pending sign-in link only while it asks for the current list", async () => {
+  const steps = [
+    { scope: "docs.read docs.write", reused: false },
+    { scope: "docs.read docs.write", reused: true },
+    { ...READ_ONLY, reused: false },
+    { ...READ_ONLY, reused: true },
+    { scope: "docs.read docs.write", strictScope: true, reused: false },
+    { scope: "docs.write docs.read docs.write", strictScope: true, reused: true },
+    { scope: "docs.read docs.write offline_access", strictScope: true, reused: false },
+    { scope: "docs.read docs.write offline_access", strictScope: true, reused: true },
+    { scope: "docs.read", reused: true },
+  ];
+  let previous: string | undefined;
+  for (const { reused, ...oauth } of steps) {
+    const { authorizationUrl } = await linkFor(oauth);
+    expect(authorizationUrl === previous).toBe(reused);
+    if (!reused && oauth.strictScope) {
+      expect(new URL(authorizationUrl).searchParams.get("scope")).toBe(oauth.scope);
+    }
+    previous = authorizationUrl;
+  }
+});
+
+it("accepts only the new link after the list grew", async () => {
+  const oauth = { scope: "docs.read docs.write", strictScope: true };
+  seedGrant("docs.read", { pendingAuthorizationChallenge: { requiresAuthorization: true } });
+  const replaced = await linkFor(READ_ONLY);
+  const current = await linkFor(oauth);
+  const finish = ({ authorizationUrl, redirectUrl: callback }: typeof current) => {
+    const requested = new URL(authorizationUrl).searchParams;
+    fixture.authorize(requested.get("scope") ?? "");
+    const callbackUrl = `${callback}?code=fixture-code&state=${requested.get("state")}`;
+    return completeOperatorMcpOAuthLink({ ...linkParams(oauth), callbackUrl });
   };
-  const wide = await link({ scope: "docs.read docs.write" });
-  expect(await link({ scope: "docs.read docs.write" })).toBe(wide);
-  const limited = await link(READ_ONLY);
-  expect(new URL(limited).searchParams.get("scope")).toBe("docs.read");
-  expect(await link(READ_ONLY)).toBe(limited);
+  const pending = await readStore();
+  expect(await finish(replaced)).toBe("expired");
+  expect(await readStore()).toEqual(pending);
+  expect(await finish(current)).toBe("authorized");
+  await using session = openSession(oauth);
+  await expect(session.call("write_page")).resolves.toMatchObject({
+    content: [{ text: "page text" }],
+  });
 });
 
 const READ_WRITE = { scope: "docs.read docs.write", strictScope: true };
