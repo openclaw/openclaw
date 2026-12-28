@@ -56,6 +56,9 @@ class ChatWorkedSummaryTest {
           .items
 
       assertEquals(listOf("message:final", "message:user"), rows(saved).map(::chatTimelineItemKey))
+      val reaction = poll.copy(toolCallId = "react", name = "message", result = "Reaction added")
+      val quietReaction = saved.copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = reaction)))
+      assertEquals(listOf("message:final", "message:user"), rows(quietReaction).map(::chatTimelineItemKey))
       val failed = rows(saved.copy(activity = listOf(failure)))
       assertEquals(listOf("message:final", "worked:final", "message:user"), failed.map(::chatTimelineItemKey))
       assertEquals(

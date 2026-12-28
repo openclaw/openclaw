@@ -140,12 +140,13 @@ internal fun prepareChatHistory(
     val runId = message.runId ?: continue
     for (part in message.content) {
       val tool = part.toolActivity ?: continue
+      val unpairedResult = tool.dispatcher && part.type.equals("toolResult", ignoreCase = true) && message.activity?.any { it.toolCallId == tool.toolCallId && it.unpairedCall } == true
       toolLinks.record(
         runId,
         tool.toolCallId,
         tool.dispatcher,
         tool.parentToolCallId.takeIf { message.role == "custom" },
-        savedDispatcher = tool.takeIf { it.dispatcher },
+        savedDispatcher = tool.takeIf { it.dispatcher && !unpairedResult },
       )
     }
   }

@@ -297,6 +297,44 @@ describe("createWorkerLiveRuntime", () => {
     expect(Buffer.byteLength(JSON.stringify(emitted))).toBeLessThan(32 * 1024);
   });
 
+  it("uses visible dispatcher output, not its nested copy, for large command previews", () => {
+    const { send, emitted } = liveFixture();
+    send({
+      type: "tool_execution_end",
+      toolName: "dispatch_action",
+      toolCallId: "wrapper",
+      isError: false,
+      result: {
+        content: [{ type: "text", text: "Visible draft" }],
+        details: {
+          tool: { id: "openclaw:core:exec", source: "openclaw", name: "exec" },
+          result: {
+            content: [{ type: "text", text: "inner copy".repeat(5_000) }],
+            details: { status: "completed", exitCode: 2 },
+          },
+        },
+      },
+    });
+    expect(emitted[0]).toMatchObject({
+      payload: {
+        result: { preview: "Visible draft", details: { result: { details: { exitCode: 2 } } } },
+      },
+    });
+  });
+
+  it("retains commands supplied via the dispatch input alias on overflowing starts", () => {
+    const { send, emitted } = liveFixture();
+    send({
+      type: "tool_execution_start",
+      toolName: "dispatch_action",
+      toolCallId: "check",
+      args: { id: "openclaw:core:exec", input: { command: "check draft\n".repeat(4_000) } },
+    });
+    expect(emitted[0]).toMatchObject({
+      payload: { args: { args: { command: expect.stringMatching(/^check draft\n/u) } } },
+    });
+  });
+
   it("keeps the catalog target when the dispatcher input is larger than the preview", () => {
     const { send, emitted } = liveFixture();
     send({

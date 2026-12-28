@@ -1,11 +1,16 @@
 import { asOptionalObjectRecord as asRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
+  prepareDispatchArguments,
+  readDispatchCall,
+} from "../../packages/agent-core/src/dispatch-call.js";
+import {
   groupToolCalls,
   type ToolCallGroup,
   type ToolCallIdentity,
 } from "../chat/tool-call-grouping.js";
 import { isAgentPlanProgressToolName } from "../session-cards/progress-card-input.js";
+import { isToolCallDispatcherName } from "./tool-display-call.js";
 
 export function formatSubagentProgressReference(id: string | undefined): string | undefined {
   const uuid = id?.match(/(?:^|:)([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$/i)?.[1];
@@ -46,6 +51,14 @@ export function resolveCompletedActivityWrappers<
     }
   }
   return wrappers;
+}
+
+export function readActivityDispatch(name: string, args: unknown) {
+  if (!isToolCallDispatcherName(name)) {
+    return undefined;
+  }
+  const call = readDispatchCall(prepareDispatchArguments(args));
+  return "id" in call ? { id: call.id, args: call.input } : undefined;
 }
 
 export function isFailedCommandExit(details: Record<string, unknown> | undefined): boolean {

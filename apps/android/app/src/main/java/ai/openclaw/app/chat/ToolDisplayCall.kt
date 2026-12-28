@@ -1,5 +1,7 @@
 package ai.openclaw.app.chat
 
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -13,16 +15,42 @@ private val dispatcherNames = setOf("dispatch_action", "tool_call")
 
 internal fun isToolDispatcher(name: String): Boolean = name.trim().lowercase() in dispatcherNames
 
+internal fun JsonObject?.dispatcherId(): String? {
+  if (this == null) return null
+  val selector = this["id"]?.takeUnless { it == JsonNull } ?: this["toolId"]?.takeUnless { it == JsonNull } ?: this["name"]
+  if (selector !is JsonPrimitive || !selector.isString) return null
+  return selector.content.trim().takeIf(String::isNotEmpty)
+}
+
+private fun JsonObject.dispatcherInput(): JsonObject {
+  val nested = this["args"]?.takeUnless { it == JsonNull } ?: this["input"]
+  if (nested != null && nested != JsonNull && nested !is JsonObject) return JsonObject(emptyMap())
+  val direct = (nested as? JsonObject)?.takeIf { it.isNotEmpty() }
+  if (direct != null && keys.none { it.startsWith("args.") }) return direct
+  val input = mutableMapOf<String, JsonElement>()
+  for ((key, value) in this) {
+    if (key.startsWith("args.") && key.length > 5) input[key.removePrefix("args.")] = value
+  }
+  if (direct != null) {
+    input.putAll(direct)
+  } else {
+    for ((key, value) in this) {
+      if (key != "id" && key != "args" && key != "input" && !key.startsWith("args.")) input[key] = value
+    }
+  }
+  return JsonObject(input)
+}
+
 internal fun unwrapToolCallForDisplay(
   name: String,
   args: JsonObject?,
   preparedName: String? = null,
 ): ToolDisplayCall {
   if (!isToolDispatcher(name)) return ToolDisplayCall(name, args)
-  val id = (args?.get("id") as? JsonPrimitive)?.takeIf { it.isString }?.content?.trim()
-  if (id.isNullOrEmpty()) return ToolDisplayCall(preparedName?.trim()?.takeIf(String::isNotEmpty) ?: name, args)
+  val id = args.dispatcherId()
+  if (args == null || id == null) return ToolDisplayCall(preparedName?.trim()?.takeIf(String::isNotEmpty) ?: name, args)
   return ToolDisplayCall(
     name = catalogToolId.matchEntire(id)?.groupValues?.get(1) ?: id,
-    args = args["args"] as? JsonObject ?: JsonObject(emptyMap()),
+    args = args.dispatcherInput(),
   )
 }

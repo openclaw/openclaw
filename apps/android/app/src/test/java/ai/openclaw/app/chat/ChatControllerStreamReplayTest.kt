@@ -1730,6 +1730,24 @@ class ChatControllerStreamReplayTest {
     }
 
   @Test
+  fun dispatchedInputRetainsTheCommandOnTheObserver() =
+    runTest {
+      val inputs =
+        listOf(
+          """{"id":"openclaw:core:exec","input":{"command":"check draft"}}""",
+          """{"id":"openclaw:core:exec","args.command":"check draft"}""",
+          """{"id":"openclaw:core:exec","command":"check draft"}""",
+          """{"id":"openclaw:core:exec","args.command":"other","args":{"command":"check draft"},"input":{"command":"other"}}""",
+        )
+      for (input in inputs) {
+        val controller = loadSubscribedController()
+        controller.handleGatewayEvent("sessions.changed", remoteActive)
+        controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"call","args":$input}""")
+        assertEquals(input, "check draft", completedCommandText(controller.attachedRows().single()))
+      }
+    }
+
+  @Test
   fun resultOnlyPollAndItsTrimmedDispatcherStayQuiet() =
     runTest {
       val controller = loadSubscribedController()

@@ -551,6 +551,8 @@ class ChatUnifiedToolActivityTest {
     }
 
     assertEquals("live preview", output(listOf(prompt, child, next)))
+    val missing = ChatAgentActivity("tool:dispatch", "tool", "end", "Exec", toolCallId = "dispatch", unpairedCall = true)
+    assertEquals("live preview", output(listOf(prompt, child, receipt.copy(activity = listOf(missing)), next)))
     assertEquals("saved preview", output(listOf(prompt, child, receipt, next)))
     val later = user.copy(id = "later", runId = "later-run")
     assertTrue(bridge.update("later", emptyList(), messages = listOf(prompt, child, receipt, next, later)).isEmpty())

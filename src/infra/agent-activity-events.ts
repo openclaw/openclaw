@@ -5,12 +5,13 @@ import type { AgentActivityItem } from "../../packages/gateway-protocol/src/sche
 import {
   formatSubagentProgressReference,
   projectAgentActivityItem,
+  readActivityDispatch,
   resolveCompletedActivityWrappers,
 } from "../agents/agent-activity-presentation.js";
 import {
   isProcessPollResultDetails,
+  isToolCallDispatcherName,
   readDispatchedCommand,
-  readDispatcherDisplayId,
   unwrapToolCallForDisplay,
 } from "../agents/tool-display-call.js";
 import { isCommandBearingToolCall, resolveToolDisplay } from "../agents/tool-display.js";
@@ -86,7 +87,7 @@ export function projectAgentToolActivity(
 ): AgentItemEventData;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem;
 export function projectAgentToolActivity(tool: ToolActivityInput): AgentActivityItem {
-  const input = { name: tool.name, args: tool.args };
+  const input = { name: tool.name, args: readActivityDispatch(tool.name, tool.args) ?? tool.args };
   const unwrapped = unwrapToolCallForDisplay(input);
   const call =
     unwrapped === input && tool.presentationName
@@ -160,10 +161,19 @@ export function projectStandaloneToolActivity(
     return activity;
   }
   const target = readDispatchedCommand(tool.name, tool.result);
+  const resultOnly = tool.args === undefined && tool.presentationName === undefined;
   if (!target) {
+    if (resultOnly && isToolCallDispatcherName(tool.name)) {
+      const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
+      const entry = asOptionalRecord(details?.tool);
+      const name = normalizeOptionalString(entry?.name);
+      if (name && typeof entry?.id === "string" && entry.id.endsWith(`:${name}`)) {
+        return projectAgentToolActivity({ ...tool, presentationName: name });
+      }
+    }
     return activity;
   }
-  if (tool.args === undefined && tool.presentationName === undefined) {
+  if (resultOnly) {
     const details = asOptionalRecord(asOptionalRecord(target.result)?.details);
     return projectAgentToolActivity({
       ...tool,
@@ -175,13 +185,12 @@ export function projectStandaloneToolActivity(
         : {}),
     });
   }
-  const invocation = asOptionalRecord(tool.args);
-  const id = readDispatcherDisplayId(invocation);
+  const invocation = readActivityDispatch(tool.name, tool.args);
   if (
     activity.status !== "completed" ||
     !invocation ||
     activity.name !== target.name ||
-    (id !== target.id && id !== target.name)
+    (invocation.id !== target.id && invocation.id !== target.name)
   ) {
     return activity;
   }

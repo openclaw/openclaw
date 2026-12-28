@@ -162,6 +162,17 @@ test("keeps the matched command outcome on saved dispatchers without duplicating
   expect(saved.map((entry) => entry.items)).toMatchObject([[failed], [failed]]);
   const padded = call("padded", parent, run, name, { ...args, id: " openclaw:core:exec " });
   expect(projectAgentHistoryActivity([padded, receipt])[1]?.items).toMatchObject([failed]);
+  for (const input of [
+    { id: target.id, input: command },
+    { id: target.id, ...command },
+    { id: target.id, "args.command": command.command },
+    { id: target.id, args: command, "args.command": "other" },
+    { toolId: target.id, args: command },
+    { name: target.id, input: command },
+  ]) {
+    const invocation = call("wrapper", parent, run, name, input);
+    expect(projectAgentHistoryActivity([invocation, receipt])[1]?.items).toMatchObject([failed]);
+  }
   const child = nestedEntry("child", {
     parentToolCallId: parent,
     toolName: "exec",
@@ -221,6 +232,19 @@ test("recognizes a saved core command on a result-only page without guessing fro
   expect(projectAgentHistoryActivity([receipt("mcp:tracker:exec", "mcp")])[0]?.items).toMatchObject(
     [{ toolCallId: "outer", status: "completed" }],
   );
+});
+
+test("projects the identity of a saved catalog result even without its invocation", () => {
+  for (const tool of [
+    { id: "openclaw:core:read", source: "openclaw", name: "read" },
+    { id: "mcp:tracker:exec", source: "mcp", name: "exec" },
+  ]) {
+    const message = toolResult("dispatcher", "dispatch_action", {
+      details: { tool, result: { details: { status: "completed", exitCode: 2 } } },
+    });
+    const entries = projectAgentHistoryActivity([{ messageId: "result", message }]);
+    expect(entries[0]?.items).toMatchObject([{ name: tool.name, status: "completed" }]);
+  }
 });
 
 test("keeps successful polls quiet and failed command names intact on compact result-only pages", () => {

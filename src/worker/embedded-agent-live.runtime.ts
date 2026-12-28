@@ -4,7 +4,10 @@ import type {
   WorkerLiveEvent,
   WorkerToolAttempt,
 } from "../../packages/gateway-protocol/src/schema/worker-admission.js";
-import { isFailedCommandExit } from "../agents/agent-activity-presentation.js";
+import {
+  isFailedCommandExit,
+  readActivityDispatch,
+} from "../agents/agent-activity-presentation.js";
 import {
   mergeAgentRunAttemptTerminal,
   normalizeAgentRunAttemptTerminal,
@@ -21,7 +24,6 @@ import {
   isProcessPollResultDetails,
   isToolCallDispatcherName,
   readDispatchedCommand,
-  readDispatcherDisplayId,
 } from "../agents/tool-display-call.js";
 import { isToolResultError, readToolResultDetails } from "../agents/tool-result-error.js";
 import type { ToolSearchCatalogToolExecutor } from "../agents/tool-search.js";
@@ -74,16 +76,15 @@ function boundLiveValue(value: unknown): unknown {
 }
 
 function boundLiveArgs(name: string, args: unknown): unknown {
-  const input = asOptionalRecord(args);
-  const dispatched = isToolCallDispatcherName(name);
-  const id = dispatched ? readDispatcherDisplayId(input) : name;
-  if (args === null || !id || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
+  const dispatched = readActivityDispatch(name, args);
+  const id = dispatched?.id ?? name;
+  if (args === null || !/^(?:openclaw:core:)?(?:exec|bash|process)$/u.test(id)) {
     const bounded = boundLiveValue(args);
-    return dispatched && id && jsonUtf8BytesOrInfinity(id) <= MAX_LIVE_PREVIEW_BYTES
+    return dispatched && jsonUtf8BytesOrInfinity(id) <= MAX_LIVE_PREVIEW_BYTES
       ? { ...asOptionalRecord(bounded), id }
       : bounded;
   }
-  const source = dispatched ? asOptionalRecord(input?.args) : input;
+  const source = asOptionalRecord(dispatched ? dispatched.args : args);
   const visible = {
     ...(typeof source?.command === "string" ? { command: truncateLiveText(source.command) } : {}),
     ...(typeof source?.action === "string" && source.action.length <= 32
@@ -100,18 +101,15 @@ function boundLiveResult(
 ): { result: unknown; hideFromChannelProgress?: true } {
   const dispatched = readDispatchedCommand(name, result);
   const target = dispatched?.name ?? name;
-  if (target !== "exec" && target !== "bash" && target !== "process") {
-    const text = collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n");
-    return {
-      result: text ? { truncated: true, preview: truncateLiveText(text) } : boundLiveValue(result),
-    };
-  }
-  const command = dispatched?.result ?? result;
-  const details = readToolResultDetails(command);
+  const visible = readToolResultDetails(result);
   const output =
-    collectTextContentBlocks(asOptionalRecord(command)?.content).join("\n") ||
-    (typeof details?.aggregated === "string" ? details.aggregated : undefined);
+    collectTextContentBlocks(asOptionalRecord(result)?.content).join("\n") ||
+    (typeof visible?.aggregated === "string" ? visible.aggregated : undefined);
   const bounded = { truncated: true, ...(output ? { preview: truncateLiveText(output) } : {}) };
+  if (target !== "exec" && target !== "bash" && target !== "process") {
+    return { result: output || isToolCallDispatcherName(name) ? bounded : boundLiveValue(result) };
+  }
+  const details = dispatched ? readToolResultDetails(dispatched.result) : visible;
   const quiet =
     target === "process" &&
     !isError &&

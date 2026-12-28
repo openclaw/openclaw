@@ -7803,7 +7803,7 @@ class ChatController internal constructor(
               when {
                 !dispatcher && !call.dispatcher -> true
                 dispatched != null -> matchesCoreTarget(target, input, "process")
-                else -> input.nonBlankString("id") in processToolIds
+                else -> input.dispatcherId() in processToolIds
               }
           val updated =
             if (activity == null) {
@@ -9969,7 +9969,7 @@ private fun matchesCoreTarget(
   name: String,
 ): Boolean {
   val id = "openclaw:core:$name"
-  val requested = input.nonBlankString("id")
+  val requested = input.dispatcherId()
   return target != null &&
     target.nonBlankString("id") == id &&
     target.nonBlankString("name") == name &&

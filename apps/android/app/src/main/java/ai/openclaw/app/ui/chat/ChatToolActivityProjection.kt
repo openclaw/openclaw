@@ -66,7 +66,7 @@ internal fun ChatTimelineItem.ToolActivity.rowKey(entry: ChatTimelineTool): Pair
 internal fun ChatTimelineItem.ToolActivity.isQuietOnly(): Boolean =
   tools.all { entry ->
     val tool = entry.activity
-    val quietReceipt = tool.activityPrepared && tool.activity == null && (tool.name == "process" || isToolDispatcher(tool.name)) && !tool.isError
+    val quietReceipt = tool.activityPrepared && tool.activity == null && !tool.isError && (tool.name == "process" || tool.name == "message" || isToolDispatcher(tool.name))
     val quiet = quietReceipt || tool.activity?.isVisible == false || liveTools[entry.identity]?.showsProgress == false
     quiet && !tool.hasFailedOutcome && tool.activity?.status !in setOf("blocked", "skipped")
   }
