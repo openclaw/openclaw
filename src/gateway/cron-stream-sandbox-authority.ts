@@ -11,6 +11,7 @@ import { resolveScheduledToolPolicyContext } from "../agents/scheduled-tool-poli
 import { projectEffectiveExecPolicy } from "../agents/session-permission-exec-mode.js";
 import type { SessionSharingEntry } from "../config/sessions/session-accessor.sqlite-entry-cache.types.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { resolveCronOwnerSender } from "../cron/scheduled-owner-sender.js";
 import { resolveCronScheduledToolPolicy } from "../cron/scheduled-tool-policy.js";
 import { parseCronStreamSandboxTarget } from "../cron/stream-sandbox-target.js";
 import type { CronStoredJob } from "../cron/types.js";
@@ -22,6 +23,7 @@ import { onSessionIdentityMutation } from "../sessions/session-lifecycle-events.
 import { sessionChanges } from "../sessions/session-row-changes.js";
 import { resolveCronSkillsSnapshot } from "../skills/runtime/cron-snapshot.js";
 import { readResidentUserProfileAliases } from "../state/user-profile-list.js";
+import { INTERNAL_MESSAGE_CHANNEL } from "../utils/message-channel-constants.js";
 import type { OperatorAdmissionContext } from "./operator-admission.js";
 import { restoreScheduledAutomationOperator } from "./operator-run-recovery.js";
 import { createSyntheticPluginRuntimeClient } from "./server-plugin-runtime-client.js";
@@ -146,6 +148,16 @@ export async function prepareCronStreamSandboxAuthority(params: {
       source: { entry, readSourceEntry: readEntry },
       manifestPlugins: metadata ?? [],
     });
+    const restoredSender = requester?.authority.channelRecoverySource?.sender;
+    const ownerSender = !requester
+      ? resolveCronOwnerSender(currentConfig, params.job)
+      : requester.authority.grant.owner
+        ? undefined
+        : restoredSender
+          ? { messageProvider: restoredSender.channelId, senderId: restoredSender.senderId }
+          : requester.authority.profileId
+            ? { messageProvider: INTERNAL_MESSAGE_CHANNEL, senderId: requester.authority.profileId }
+            : undefined;
     const scheduledToolPolicy = resolveScheduledToolPolicyContext({
       toolsAllow: params.job.payload.toolsAllow,
       scheduledToolPolicy: resolveCronScheduledToolPolicy({
@@ -155,25 +167,32 @@ export async function prepareCronStreamSandboxAuthority(params: {
       }),
       callerOrigin: params.job.toolsAllowProvenance?.callerOrigin,
     });
-    const capability = resolveConversationCapabilityProfile({
-      config: currentConfig,
-      agentId: target.agentId,
-      sessionKey: target.sessionKey,
-      sessionId: entry.sessionId,
-      spawnedBy: entry.spawnedBy,
-      preparedSessionEntry: { sessionKey: target.sessionKey, entry },
-      preparedSessionCapabilityStore: {
-        authoritative: true,
-        get: readEntry,
-        getById: () => undefined,
-      },
-      modelProvider: model?.provider,
-      modelId: model?.model,
-      pluginMetadataSnapshot: metadata,
-      sandboxToolPolicy: currentRuntime.toolPolicy,
-      scheduledToolPolicy,
-    });
-    if (!isConversationToolAllowed(capability, "exec")) {
+    const resolveCapability = (owner: typeof ownerSender) =>
+      resolveConversationCapabilityProfile({
+        config: currentConfig,
+        agentId: target.agentId,
+        sessionKey: target.sessionKey,
+        sessionId: entry.sessionId,
+        spawnedBy: entry.spawnedBy,
+        preparedSessionEntry: { sessionKey: target.sessionKey, entry },
+        preparedSessionCapabilityStore: {
+          authoritative: true,
+          get: readEntry,
+          getById: () => undefined,
+        },
+        modelProvider: model?.provider,
+        modelId: model?.model,
+        pluginMetadataSnapshot: metadata,
+        sandboxToolPolicy: currentRuntime.toolPolicy,
+        scheduledToolPolicy,
+        scheduledOwnerSender: owner,
+      });
+    if (!isConversationToolAllowed(resolveCapability(ownerSender), "exec")) {
+      if (ownerSender && isConversationToolAllowed(resolveCapability(undefined), "exec")) {
+        throw new Error(
+          "This automation's owner isn't allowed to run commands, so its sandbox watcher can't start. Ask an administrator to change the owner's tool limits.",
+        );
+      }
       throw unavailable();
     }
   };
