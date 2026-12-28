@@ -1,0 +1,92 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import { withTempWorkspace } from "@openclaw/fs-safe/temp";
+import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
+import { resolveFfmpegBin, runFfprobe } from "./ffmpeg-exec.js";
+
+const MAX_FRAMES = 8;
+const MAX_SOUND_SECONDS = 30;
+const MAX_PIXELS = 16_777_216;
+const LOCAL_VIDEO = ["-v", "error", "-protocol_whitelist", "file"];
+const run = promisify(execFile);
+
+type VideoPart = {
+  summary: string;
+  frames: { time: number; data: string }[];
+  sound?: Buffer;
+};
+
+/** Decodes frames or sound from part of a local video. */
+export async function readVideoPart(
+  bytes: Buffer,
+  request: { show: "frames" | "sound"; start: number; end?: number; fps: number },
+  signal: AbortSignal,
+): Promise<VideoPart> {
+  const { show, start, fps } = request;
+  if (request.end !== undefined && request.end <= start) {
+    throw new Error("end must be later than start.");
+  }
+  return await withTempWorkspace(
+    { rootDir: resolvePreferredOpenClawTmpDir(), prefix: "openclaw-video-view-" },
+    async ({ dir }) => {
+      const input = path.join(dir, "input");
+      await fs.writeFile(input, bytes, { signal, mode: 0o600 });
+      const probe = "-show_entries format=duration:stream=codec_type,width,height -of json";
+      const probed = JSON.parse(await runFfprobe([...LOCAL_VIDEO, ...probe.split(" "), input])) as {
+        format?: { duration?: string };
+        streams?: { codec_type?: string; width?: number; height?: number }[];
+      };
+      const video = probed.streams?.find((stream) => stream.codec_type === "video");
+      const hasSound = probed.streams?.some((stream) => stream.codec_type === "audio") === true;
+      if (!video?.width || !video.height || video.width * video.height > MAX_PIXELS) {
+        throw new Error("This video cannot be decoded. Ask for an MP4 copy up to 4K.");
+      }
+      if (show === "sound" && !hasSound) {
+        throw new Error("This video has no sound.");
+      }
+      const duration = Number(probed.format?.duration) || undefined;
+      const stop = Math.min(request.end ?? Infinity, duration ?? Infinity);
+      const end = Math.min(
+        stop,
+        start + (show === "frames" ? MAX_FRAMES / fps : MAX_SOUND_SECONDS),
+      );
+      const [output, file] =
+        show === "frames"
+          ? [
+              `-map 0:V:0 -frames:v ${MAX_FRAMES} -vf fps=${fps}:round=up,scale=640:640:force_original_aspect_ratio=decrease`,
+              "frame-%d.png",
+            ]
+          : ["-map 0:a:0 -ac 1 -ar 16000 -c:a pcm_s16le", "sound.wav"];
+      if (end > start) {
+        const seek = `-nostdin -threads 1 -ss ${start} -t ${end - start} -i`;
+        await run(
+          resolveFfmpegBin(),
+          [...LOCAL_VIDEO, ...seek.split(" "), input, ...output.split(" "), path.join(dir, file)],
+          { signal, timeout: 30_000 },
+        );
+      }
+      const frames: VideoPart["frames"] = [];
+      const files = await fs.readdir(dir);
+      for (let index = 1; files.includes(`frame-${index}.png`); index += 1) {
+        const data = await fs.readFile(path.join(dir, `frame-${index}.png`), "base64");
+        frames.push({ time: start + (index - 1) / fps, data });
+      }
+      const sound = files.includes("sound.wav")
+        ? await fs.readFile(path.join(dir, "sound.wav"))
+        : undefined;
+      if (!frames.length && (sound?.length ?? 0) <= 1024) {
+        throw new Error(`Nothing to show at ${start}s.`);
+      }
+      const length = duration ? `${duration.toFixed(1)}s` : "unknown length";
+      const full = sound || frames.length === MAX_FRAMES;
+      const more = full && end < stop ? ` For more, call again with start=${end}.` : "";
+      return {
+        summary: `${length} video ${hasSound ? "with" : "without"} sound. This is ${start}s to ${Number.isFinite(end) ? `${end}s` : "the end"}.${more}`,
+        frames,
+        sound,
+      };
+    },
+  );
+}

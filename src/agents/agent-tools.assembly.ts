@@ -86,6 +86,7 @@ import { createToolSearchTools, resolveToolSearchConfig } from "./tool-search.js
 import { AUTOMATIONS_TOOL_NAME } from "./tools/automations-tool-name.js";
 import { replaceWithEffectiveCronCreatorToolAllowlist } from "./tools/cron-tool-creator-cap.js";
 import { prepareSessionPortalToolAccess } from "./tools/session-portal-target.js";
+import { createVideoViewTool } from "./tools/video-view-tool.js";
 
 export function* assembleOpenClawCodingTools(
   options?: InternalCodingToolsOptions,
@@ -439,14 +440,25 @@ export function* assembleOpenClawCodingTools(
             : tool;
         })
       : coreTools;
+  const videoTools =
+    !skipOrdinaryToolConstruction &&
+    includeOpenClawTools &&
+    options?.videoView &&
+    capabilityProfile.policy.explicitToolAllowlist.includes("video_view")
+      ? [createVideoViewTool(options.videoView)]
+      : [];
   const channelTools =
     !skipOrdinaryToolConstruction && includeChannelTools
       ? yield { channelTools: { cfg: options?.config } }
       : [];
   const existingToolNames = new Set(
-    [...scheduledCoreTools, ...channelTools, ...ringZeroTools, ...toolSearchTools].map(
-      (tool) => tool.name,
-    ),
+    [
+      ...scheduledCoreTools,
+      ...videoTools,
+      ...channelTools,
+      ...ringZeroTools,
+      ...toolSearchTools,
+    ].map((tool) => tool.name),
   );
   const pluginToolsOnly = gateToolsByClientCaps(
     skipOrdinaryToolConstruction || includeOpenClawTools || !includePluginTools
@@ -477,6 +489,7 @@ export function* assembleOpenClawCodingTools(
   });
   const assembledTools: AnyAgentTool[] = [
     ...scheduledCoreTools,
+    ...videoTools,
     ...channelTools,
     ...(!skipOrdinaryToolConstruction && includeOpenClawTools
       ? mergeAgentRingZeroTools(

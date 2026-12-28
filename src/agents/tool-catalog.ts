@@ -118,6 +118,7 @@ const CORE_TOOL_DESCRIPTIONS = {
   image_generate: "Image generation",
   music_generate: "Music generation",
   video_generate: "Video generation",
+  video_view: "Look at and listen to part of an attached video",
   transcripts: "Inspect and manage meeting transcript captures",
   tts: "Text-to-speech conversion",
   pdf: "PDF reading and extraction",

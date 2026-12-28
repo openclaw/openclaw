@@ -41,6 +41,17 @@ For live voice conversations, use [Talk mode](/nodes/talk).
   </Card>
 </CardGroup>
 
+
+## Look at a video attachment
+
+`video_view` lets the reply model look at or listen to part of a video someone sent, such as "what happens at second 3?". It is off until you allow it by name:
+
+```json5
+{ tools: { alsoAllow: ["video_view"] } }
+```
+
+It needs a model on `openai-responses` or `openai-chatgpt-responses` with image and audio input, and `ffmpeg` on the Gateway host. Each call returns up to 8 frames or 30 seconds of sound. OpenClaw decodes that part locally and sends it to the reply model's provider. Frames stay in the conversation like other images. Sound is sent only in the current turn. Videos in quoted messages are not available.
+
 ## Local media files
 
 `view_image`, `pdf`, and reference inputs for `image_generate`, `music_generate`, and

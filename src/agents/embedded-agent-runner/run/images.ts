@@ -55,6 +55,7 @@ import {
   MAX_IMAGE_INPUT_BYTES,
   sanitizeImageBlocks,
 } from "../../tool-images.js";
+import { prepareVideoView } from "../../tools/video-view-tool.js";
 import { getAgentWorkspaceAccess } from "../../workspace-access.js";
 import { log } from "../logger.js";
 import {
@@ -591,6 +592,8 @@ type PromptMediaOptions = {
   supportsNativeAudio?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
+  videoViewOwner?: AbortSignal;
+  videoView?: ReturnType<typeof prepareVideoView>;
   signal?: AbortSignal;
   onCurrentTurnImageFailure?: (count: number) => void;
   imageSessionKey?: string;
@@ -824,6 +827,24 @@ async function materializePromptMediaMessages(
         } else if (options.provider && fact.nativeAudio) {
           projected.push(recordings.pop()!);
         } else if (isVideoMediaFact(fact)) {
+          const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+          if (options.videoView && uri && !fact.source && !fact.unresolvedThisTurn) {
+            projected.push(
+              options.videoView(uri, async () => {
+                const loaded = await loadMediaFromRef(
+                  { raw: uri, type: "media-uri", resolved: uri },
+                  { ...options, maxBytes: MAX_VIDEO_BYTES },
+                  "Video attachment",
+                  true,
+                );
+                if (loaded?.kind !== "video" || loaded.buffer.length > MAX_VIDEO_BYTES) {
+                  throw new Error("Video attachment unavailable");
+                }
+                return loaded.buffer;
+              }),
+            );
+            continue;
+          }
           projected.push(
             options.provider && options.supportsNativeVideo !== false
               ? await materializeVideoFact(fact, videoBudget, options)
@@ -901,12 +922,18 @@ export async function materializeProviderContext(
     inputTransforms?: Parameters<typeof projectReadAudio>[3];
   },
 ): Promise<ProviderContext> {
-  const owner = params.supportsNativeAudio && params.readAudioOwner;
+  const videoView =
+    params.videoViewOwner && params.supportsNativeVideo === false
+      ? prepareVideoView(params.videoViewOwner)
+      : undefined;
+  const owner =
+    params.supportsNativeAudio && (params.readAudioOwner ?? (videoView && params.videoViewOwner));
   let insertions: ReturnType<typeof projectReadAudio>;
   const messages = await materializePromptMediaMessages(
     params.context.messages as AgentMessage[],
     {
       ...params,
+      videoView,
       model: { input: ["text", "image"] },
       provider: true,
     },

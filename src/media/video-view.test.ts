@@ -1,0 +1,38 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+import { resolveSystemBin } from "../infra/resolve-system-bin.js";
+import { readVideoPart } from "./video-view.js";
+
+const ffmpeg = resolveSystemBin("ffmpeg", { trust: "standard" });
+const ffprobe = resolveSystemBin("ffprobe", { trust: "standard" });
+const signal = new AbortController().signal;
+
+it.skipIf(!ffmpeg || !ffprobe)("reads frames and sound in parts", async () => {
+  const args =
+    "-v error -f lavfi -i color=red:s=96x64:d=12:r=4 -f lavfi -i sine=d=12 " +
+    "-c:v ffv1 -c:a pcm_s16le -f matroska pipe:1";
+  const { stdout: video } = await promisify(execFile)(ffmpeg!, args.split(" "), {
+    encoding: "buffer",
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  const first = await readVideoPart(video, { show: "frames", start: 0, fps: 1 }, signal);
+  expect(first.frames.map((frame) => frame.time)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  expect(first.summary).toContain("with sound");
+  expect(first.summary).toContain("start=8");
+  const last = await readVideoPart(video, { show: "frames", start: 8, fps: 1 }, signal);
+  expect(last.frames).toHaveLength(4);
+  expect(last.summary).not.toContain("call again");
+  const sound = await readVideoPart(video, { show: "sound", start: 2, end: 4, fps: 1 }, signal);
+  expect(sound.sound?.toString("ascii", 0, 4)).toBe("RIFF");
+  expect(sound.sound!.length).toBeGreaterThan(60_000);
+  await expect(readVideoPart(video, { show: "frames", start: 60, fps: 1 }, signal)).rejects.toThrow(
+    "Nothing to show at 60s",
+  );
+});
+
+it("rejects an empty range before decoding", async () => {
+  await expect(
+    readVideoPart(Buffer.alloc(0), { show: "frames", start: 3, end: 2, fps: 1 }, signal),
+  ).rejects.toThrow("end must be later");
+});

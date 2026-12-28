@@ -167,6 +167,15 @@ export const CORE_TOOL_DEFINITIONS = [
     ["image_generate"],
     ["music_generate"],
     ["video_generate"],
+    [
+      "video_view",
+      {
+        profiles: [],
+        includeInSectionGroup: false,
+        includeInOpenClawGroup: false,
+        replay: "both",
+      },
+    ],
     ["transcripts", { profiles: [], includeInSectionGroup: false, includeInOpenClawGroup: false }],
     ["tts", { profiles: [] }],
     ["pdf", { profiles: [], replay: "recorded" }],
