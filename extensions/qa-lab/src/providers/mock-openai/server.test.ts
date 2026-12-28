@@ -4,7 +4,9 @@ import { describe, expect, it } from "vitest";
 import { buildSlackProgressCommentaryRun } from "../../live-transports/slack/slack-live.scenario-fixtures.js";
 import { readQaMockRequestCursor } from "../shared/debug-request-cursor.js";
 import { adaptAnthropicToolCallIds } from "./mock-anthropic-wire.js";
+import { isCanonicalCompactionRetryWriteResult } from "./mock-openai-assistant-text.js";
 import type { StreamEvent } from "./mock-openai-contracts.js";
+import { readScenarioToolCompletion } from "./mock-openai-tool-routing.js";
 import { QA_TOOL_SEARCH_SECONDARY_TARGET, readTargetFromPrompt } from "./mock-openai-tooling.js";
 import {
   expectIncludes,
@@ -1259,6 +1261,13 @@ describe("qa mock openai server", () => {
     );
 
     const pending = result({ status: "waiting", runId: "guest-run" });
+    const failed = await respondOpenAi(
+      server,
+      [{ ...pending, is_error: false, isError: true }],
+      options,
+    );
+    expectNoTool(failed);
+    expect(outputText(failed)).toBe("");
     const wait = findToolCall(await respondOpenAi(server, [pending], options), "wait");
     expect(callArgs(wait)).toEqual({ runId: "guest-run" });
     const resumed = { ...rendered, call_id: callIdOf(wait, "wait") };
@@ -1282,12 +1291,16 @@ describe("qa mock openai server", () => {
     expect(await openAiReply(server, [result(previousWait)], options)).toBe(marker);
     const current = await start();
     expect(current).not.toBe(previous);
+    const late = await respondOpenAi(server, [pending], options);
+    expectNoTool(late);
+    expect(outputText(late)).toBe("");
     for (const stale of [previous, previousWait]) {
       const response = await respondOpenAi(server, [result(stale)], options);
       expectNoTool(response);
       expect(outputText(response)).toBe("");
     }
     expect(await openAiReply(server, [result(current)], options)).toBe(marker);
+    expectNoTool(await respondOpenAi(server, [pending], options));
   });
 
   it("requires the written byte count from a result-only native exec", async () => {
@@ -1308,6 +1321,20 @@ describe("qa mock openai server", () => {
         ),
       ],
     });
+    const failed = await respondOpenAi(
+      server,
+      [
+        {
+          ...receipt(0),
+          is_error: true,
+          isError: false,
+          output: [textBlock("Script running with cell ID stale-cell\nLive output:\n")],
+        },
+      ],
+      options,
+    );
+    expectNoTool(failed);
+    expect(outputText(failed)).toBe("");
     const invalid = await respondOpenAi(server, [receipt(0)], options);
     expectNoTool(invalid);
     expect(outputText(invalid)).toBe("");
@@ -1333,6 +1360,12 @@ describe("qa mock openai server", () => {
         textBlock(JSON.stringify("Successfully wrote 35 bytes to compaction-retry-summary.txt")),
       ],
     };
+    const completion = readScenarioToolCompletion(options, [exec, read], "");
+    expect(completion.completedToolName).toBe("read");
+    expect(completion.toolOutput).toBe(
+      "Successfully wrote 35 bytes to compaction-retry-summary.txt",
+    );
+    expect(isCanonicalCompactionRetryWriteResult(completion, "native")).toBe(false);
     expect(await openAiReply(server, [read], options)).not.toBe(
       "Protocol note: replay unsafe after write.",
     );

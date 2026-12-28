@@ -372,6 +372,7 @@ async function buildResponsesPayload(
     compactionSummaryFaultMode: MockCompactionSummaryFaultMode;
     completion: ReturnType<typeof readScenarioToolCompletion>;
     completedCompactionWrite: boolean;
+    allowCodeModeWait: boolean;
   },
 ) {
   const model = typeof body.model === "string" ? body.model : "";
@@ -421,6 +422,9 @@ async function buildResponsesPayload(
     return allInputText.includes(QA_STALLED_TURN_RECOVERY_NEEDLE)
       ? buildAssistantEvents(QA_STALLED_TURN_RECOVERY_MARKER)
       : buildFailedResponseEvents();
+  }
+  if (codeModeControlJson?.status === "waiting" && !options.allowCodeModeWait) {
+    return buildAssistantEvents("");
   }
   if (QA_RESTART_CODE_MODE_WAIT_PROMPT_RE.test(allInputText)) {
     const progress = readRestartCheckpointProgress(input);
@@ -1883,13 +1887,15 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
     const codeModeExecSurface = resolveCodeModeExecSurface(toolDeclarationBody) ?? undefined;
     const toolOutputStructuredError = extractToolOutputStructuredError(input);
     const toolOutputCallId = extractToolOutputCallId(input);
-    // A session can retry the same write. Resolve wait chains to their root
-    // so a late result from the previous write cannot finish the new one.
+    // A late result must not resume or finish a newer write in this session.
+    // Resolve wait chains to the call that actually started the write.
+    const currentCompactionWrite =
+      scenarioState.compactionRetryWriteCallId !== undefined &&
+      findPlan(toolOutputCallId)?.plannedToolCallId === scenarioState.compactionRetryWriteCallId;
     const completedCompactionWrite =
       !toolOutputStructuredError &&
-      scenarioState.compactionRetryWriteCallId !== undefined &&
-      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface) &&
-      findPlan(toolOutputCallId)?.plannedToolCallId === scenarioState.compactionRetryWriteCallId;
+      currentCompactionWrite &&
+      isCanonicalCompactionRetryWriteResult(completion, codeModeExecSurface);
     if (requestKind !== "compaction-summary") {
       scenarioState.compactionRetryActive =
         activeTask.prompt === undefined
@@ -1989,6 +1995,9 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
           compactionSummaryFaultMode,
           completion,
           completedCompactionWrite,
+          allowCodeModeWait:
+            !toolOutputStructuredError &&
+            (!scenarioState.compactionRetryWriteCallId || currentCompactionWrite),
         });
       }
     } finally {
