@@ -224,9 +224,9 @@ renewing the current one:
 - The provider returns an empty scope or a scope that OpenClaw did not ask for.
 
 The request that needs the account then fails with an error. Sign in again in
-**Settings → MCP** or with `openclaw mcp login <name>`. In a new direct chat, you can
-also ask the agent to connect. A chat that already uses the server does not show the
-**Sign in** button. Automations that use the server fail until someone signs in again.
+**Settings → MCP** or with `openclaw mcp login <name>`. You can also ask the agent to
+connect in a direct chat and use its **Sign in** button. Automations that use the server
+fail until someone signs in again.
 
 `strictScope` relies on the scopes that the provider reports. It does not revoke access
 that you already granted at the provider; do that in the provider's account settings.
