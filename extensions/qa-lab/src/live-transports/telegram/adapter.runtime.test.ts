@@ -627,6 +627,36 @@ it("retains participant recovery state and the lease when observer shutdown is u
 });
 
 it.each([
+  ["proxy startup", mocks.startApiProxy],
+  ["stale-update drain", mocks.proxyDrainUpdates],
+  ["userbot startup", mocks.userbotStart],
+] as const)("identifies a timeout during %s", async (stage, start) => {
+  const timeout = new Error("The operation was aborted due to timeout");
+  start.mockRejectedValueOnce(timeout);
+
+  await expect(createAdapter()).rejects.toMatchObject({
+    message: expect.stringContaining(stage),
+    cause: timeout,
+  });
+  expectOnce(mocks.heartbeatStop, mocks.leaseRelease);
+});
+
+it("keeps the failed setup stage when proxy cleanup also fails", async () => {
+  const timeout = new Error("Timed out");
+  const closeError = new Error("Proxy close failed");
+  mocks.proxyDrainUpdates.mockRejectedValueOnce(timeout);
+  mocks.proxyClose.mockRejectedValueOnce(closeError);
+
+  await expect(createAdapter()).rejects.toMatchObject({
+    message: expect.stringContaining("stale-update drain"),
+    cause: timeout,
+    errors: [closeError],
+  });
+  expect(mocks.userbotStart).not.toHaveBeenCalled();
+  expectOnce(mocks.heartbeatStop, mocks.leaseRelease);
+});
+
+it.each([
   ["userbot startup", "authorization failed"],
   ["scratch creation", "scratch failed"],
   ["proxy cleanup", "proxy close failed"],
