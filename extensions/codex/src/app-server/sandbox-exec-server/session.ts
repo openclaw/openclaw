@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { posix as pathPosix } from "node:path";
 import { pathToFileURL } from "node:url";
-import { resolveSandboxCreationGuidance, type SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
+import { readSandboxPublicGuidance, type SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
@@ -139,6 +139,11 @@ function directoryFailure(message: string, filePath: string): Error {
 }
 
 function directoryCommandFailure(error: unknown, filePath: string): Error {
+  const guidance = readSandboxPublicGuidance(error);
+  if (guidance) {
+    return new Error(guidance, { cause: error });
+  }
+
   if (
     error instanceof Error &&
     "sandboxLaunchFailure" in error &&
@@ -181,12 +186,14 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
         { cause: error },
       );
     }
-    const guidance = resolveSandboxCreationGuidance(error.code);
-    if (guidance) {
+    if (
+      typeof error.code === "string" &&
+      /^SANDBOX_(?:CREATION_|ROOTFS_|POLICY_STORAGE|LOCAL_IMAGE_|UNTRUSTED_CREATION_)/u.test(
+        error.code,
+      )
+    ) {
       return new Error(
-        "publicCreationGuidance" in error && error.publicCreationGuidance === guidance
-          ? guidance
-          : "Sandbox creation failed. Ask the operator to check the configured creation sources.",
+        "Sandbox creation failed. Ask the operator to check the configured creation sources.",
         { cause: error },
       );
     }
@@ -871,6 +878,10 @@ export class CodexSandboxExecSession {
       .catch((error: unknown) => {
         throw directoryCommandFailure(error, filePath);
       });
+    const remedy = readSandboxPublicGuidance(result);
+    if (remedy) {
+      throw new Error(remedy);
+    }
     if (result.sshFailure) {
       throw directoryCommandFailure(
         Object.assign(new Error("Sandbox connection failed"), {

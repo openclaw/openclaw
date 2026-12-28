@@ -15,6 +15,7 @@ import { resolveSandboxConfigForAgent } from "./config.js";
 import type { SandboxContainerEngineTarget } from "./container-engine.js";
 import { writeFakeSystemdScope } from "./container-engine.scope.test-support.js";
 import { containerState } from "./container-inspect.js";
+import { readSandboxPublicGuidance } from "./public-guidance.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(restoreMocksAndEnvs);
@@ -121,6 +122,32 @@ it.each(["EACCES", "EPERM"])(
   },
 );
 
+it.each(["No such container: " + containerId, "Container " + containerId + " is not running"])(
+  "retains lifecycle guidance for %s",
+  async (reason) => {
+    const backend = await createDockerExecBackend();
+    const result = rawResult(1, "Error response from daemon: " + reason);
+    const error = Object.assign(new Error(reason), result);
+    mocks.execContainerRaw
+      .mockRejectedValueOnce(error)
+      .mockResolvedValueOnce(result)
+      .mockResolvedValueOnce(rawResult(1, "No such container: unrelated"));
+    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
+    await expect(backend.runShellCommand({ script: "true", allowFailure: true })).resolves.toBe(
+      result,
+    );
+    for (const failure of [error, result]) {
+      expect(readSandboxPublicGuidance(failure)).toBe(
+        "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
+      );
+    }
+    expect(
+      readSandboxPublicGuidance(
+        await backend.runShellCommand({ script: "true", allowFailure: true }),
+      ),
+    ).toBeUndefined();
+  },
+);
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
 const envFile = (spec: { argv: string[] }) => spec.argv[spec.argv.indexOf("--env-file") + 1]!;

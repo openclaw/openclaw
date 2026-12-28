@@ -52,6 +52,7 @@ import {
   type SandboxPersistentExecCommand,
 } from "./persistent-exec.types.js";
 import { createSandboxProcessCleanup } from "./process-cleanup.js";
+import { registerSandboxPublicGuidance } from "./public-guidance.js";
 import type { SandboxRegistryEntry } from "./registry.js";
 
 type ContainerExecFinalizeToken = () => Promise<void>;
@@ -172,25 +173,59 @@ async function createContainerSandboxBackend(
           }
         }
         assertCommandCurrent?.();
-        return execContainerRaw(
-          boundEngine,
-          [
-            "exec",
-            "-i",
-            containerId,
-            "sh",
-            "-c",
-            command.script,
-            "openclaw-sandbox-fs",
-            ...(command.args ?? []),
-          ],
-          {
-            input: command.stdin,
-            allowFailure: command.allowFailure,
-            signal: command.signal,
-            assertCurrent: assertCommandCurrent,
-          },
-        );
+        const classify = (failure: unknown) => {
+          if (
+            boundEngine.id !== "docker" ||
+            !failure ||
+            typeof failure !== "object" ||
+            !("code" in failure) ||
+            !failure.code ||
+            !("stderr" in failure) ||
+            !Buffer.isBuffer(failure.stderr)
+          ) {
+            return;
+          }
+          const diagnostic = failure.stderr
+            .toString("utf8")
+            .trim()
+            .replace(/^Error response from daemon: /iu, "")
+            .toLowerCase();
+          if (
+            diagnostic === "no such container: " + containerId ||
+            diagnostic === "container " + containerId + " is not running"
+          ) {
+            registerSandboxPublicGuidance(
+              failure,
+              "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
+            );
+          }
+        };
+        try {
+          const result = await execContainerRaw(
+            boundEngine,
+            [
+              "exec",
+              "-i",
+              containerId,
+              "sh",
+              "-c",
+              command.script,
+              "openclaw-sandbox-fs",
+              ...(command.args ?? []),
+            ],
+            {
+              input: command.stdin,
+              allowFailure: command.allowFailure,
+              signal: command.signal,
+              assertCurrent: assertCommandCurrent,
+            },
+          );
+          classify(result);
+          return result;
+        } catch (error) {
+          classify(error);
+          throw error;
+        }
       };
       const prepareGit = gitBinDir
         ? buildAgentGitShimInstallCommand(

@@ -19,6 +19,7 @@ import {
   normalizeContainerPathCore,
   relativePathEscapesContainerRoot,
 } from "./path-utils.js";
+import { readSandboxPublicGuidance } from "./public-guidance.js";
 
 type BoundaryAllowedType = "file" | "directory" | "file-or-directory";
 
@@ -427,6 +428,9 @@ export class SandboxFsPathGuard {
       );
     } catch (error) {
       signal?.throwIfAborted();
+      if (readSandboxPublicGuidance(error)) {
+        throw error;
+      }
       if (
         error instanceof Error &&
         "sandboxLaunchFailure" in error &&

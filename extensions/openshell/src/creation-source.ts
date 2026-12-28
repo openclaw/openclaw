@@ -8,7 +8,7 @@ import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/health";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { CreateSandboxBackendParams, OpenClawConfig } from "openclaw/plugin-sdk/sandbox";
 import {
-  resolveSandboxCreationGuidance,
+  registerSandboxPublicGuidance,
   resolvePreferredOpenClawTmpDir,
   withTempWorkspace,
 } from "openclaw/plugin-sdk/sandbox";
@@ -21,13 +21,40 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
 
+/** Static, path-free OpenShell creation remedies. Never return caller-provided text. */
+function resolveSandboxCreationGuidance(code: unknown): string | undefined {
+  switch (code) {
+    case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
+      return "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.";
+    case "SANDBOX_CREATION_SOURCE_FILE":
+      return "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.";
+    case "SANDBOX_CREATION_SOURCE_PARENT":
+      return "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.";
+    case "SANDBOX_CREATION_SOURCE_UNREADABLE":
+      return "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.";
+    case "SANDBOX_ROOTFS_MISSING":
+      return "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.";
+    case "SANDBOX_CREATION_POLICY_MISSING":
+      return "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.";
+    case "SANDBOX_LOCAL_IMAGE_UNSUPPORTED":
+      return "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.";
+    case "SANDBOX_POLICY_STORAGE":
+      return "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.";
+    default:
+      return undefined;
+  }
+}
+
 function publicCreationFailure(code: string, cause?: unknown) {
   const publicCreationGuidance = resolveSandboxCreationGuidance(code);
   const message =
     code === "SANDBOX_UNTRUSTED_CREATION_SOURCE"
       ? "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path."
       : publicCreationGuidance;
-  return Object.assign(new Error(message, { cause }), { code, publicCreationGuidance });
+  const failure = Object.assign(new Error(message, { cause }), { code, publicCreationGuidance });
+  return publicCreationGuidance
+    ? registerSandboxPublicGuidance(failure, publicCreationGuidance)
+    : failure;
 }
 
 const CREATION_SOURCE_ANNOTATION = "openclaw.ai/creation-source";

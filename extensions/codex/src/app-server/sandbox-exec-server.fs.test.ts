@@ -1,4 +1,4 @@
-import { resolveSandboxCreationGuidance, type SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
+import { registerSandboxPublicGuidance, type SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { ensureCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
@@ -394,6 +394,33 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     });
     socket.close();
   });
+  it.each(["admission", "enumeration"])(
+    "uses only registered recovery text on container refusal during %s",
+    async (phase) => {
+      const remedy =
+        "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.";
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => {
+          if (phase === "admission") {
+            throw registerSandboxPublicGuidance(new Error("private container ID"), remedy);
+          }
+          return "/workspace/reports";
+        },
+        runShellCommand: async () =>
+          registerSandboxPublicGuidance(
+            { code: 1, stdout: Buffer.alloc(0), stderr: Buffer.from("private container ID") },
+            remedy,
+          ),
+      });
+      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+        code: -32603,
+        message:
+          "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
+      });
+      socket.close();
+    },
+  );
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {
@@ -560,12 +587,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   ])("sanitizes %s during admission and enumeration", async (code, message) => {
     for (const admission of [true, false]) {
       const fail = () => {
-        const publicCreationGuidance = resolveSandboxCreationGuidance(code);
-        throw Object.assign(
-          new Error("Permission denied: private.example /secret"),
-          { code },
-          publicCreationGuidance ? { publicCreationGuidance } : {},
-        );
+        const failure = Object.assign(new Error("Permission denied: private.example /secret"), {
+          code,
+        });
+        const remedy = fixtureCreationGuidance(code);
+        if (remedy) {
+          throw registerSandboxPublicGuidance(failure, remedy);
+        }
+        throw failure;
       };
       const socket = await connect({
         resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),
@@ -1631,3 +1660,27 @@ describe("OpenClaw Codex sandbox exec-server filesystem streaming", () => {
     expect(readFile).toHaveBeenCalledTimes(1);
   });
 });
+
+// Independent simulated backend inputs; never copy the expected RPC output into a failure.
+function fixtureCreationGuidance(code: unknown): string | undefined {
+  switch (code) {
+    case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
+      return "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.";
+    case "SANDBOX_CREATION_SOURCE_FILE":
+      return "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.";
+    case "SANDBOX_CREATION_SOURCE_PARENT":
+      return "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.";
+    case "SANDBOX_CREATION_SOURCE_UNREADABLE":
+      return "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.";
+    case "SANDBOX_ROOTFS_MISSING":
+      return "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.";
+    case "SANDBOX_CREATION_POLICY_MISSING":
+      return "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.";
+    case "SANDBOX_LOCAL_IMAGE_UNSUPPORTED":
+      return "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.";
+    case "SANDBOX_POLICY_STORAGE":
+      return "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.";
+    default:
+      return undefined;
+  }
+}
