@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
@@ -274,9 +274,13 @@ with tarfile.open(sys.argv[1], "w") as archive:
           );
         }
         const parse = () =>
-          execFileSync("python3", ["-I", "-S", parser, "evidence", archive, output], {
-            stdio: "pipe",
-          });
+          execFileSync(
+            process.execPath,
+            [path.resolve("scripts/mantis/read-request-evidence.mts"), "evidence", archive, output],
+            {
+              stdio: "pipe",
+            },
+          );
         if (fault === "complete") {
           parse();
           const receipt = createRequestReceipt(
@@ -298,12 +302,17 @@ with tarfile.open(sys.argv[1], "w") as archive:
 
 describe("trusted finalizer CLI", () => {
   const finalizer = path.resolve("scripts/mantis/finalize-request-proof.mts");
-  const parser = path.resolve("scripts/mantis/read-request-archive.py");
   it.each([
     "complete",
+    ...(process.platform === "darwin" ||
+    (process.platform === "linux" &&
+      (process.env.GITHUB_ACTIONS === "true" || existsSync("/usr/lib/7zip/7z")))
+      ? ["mixed-codecs"]
+      : []),
     "qualified-path",
     "wrong-path-ref",
     "redirect",
+    "prior-output",
     "digest-mismatch",
     "wrong-run",
     "stale-head",
@@ -322,11 +331,19 @@ describe("trusted finalizer CLI", () => {
       for (const [name, value] of Object.entries(observations())) {
         zip.file(name, Buffer.from(value, "base64"));
       }
-      const archive = await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
+      // Frozen zipfile fixture uses all four released codecs with the same observations as above.
+      const archive =
+        fault === "mixed-codecs"
+          ? Buffer.from(
+              readFileSync(
+                path.resolve("test/scripts/fixtures/mantis-request-mixed-codecs.zip.base64"),
+                "utf8",
+              ),
+              "base64",
+            )
+          : await zip.generateAsync({ type: "nodebuffer", platform: "UNIX" });
       const archivePath = path.join(temp, "fixture.zip");
       writeFileSync(archivePath, archive);
-      mkdirSync(path.join(temp, "scripts/mantis"), { recursive: true });
-      copyFileSync(parser, path.join(temp, "scripts/mantis/read-request-archive.py"));
       const run = {
         id: 456,
         run_attempt: fault === "wrong-attempt" ? 2 : 1,
@@ -406,13 +423,18 @@ describe("trusted finalizer CLI", () => {
           "};",
         ].join("\n"),
       );
+      const filesPath = path.join(temp, ".artifacts/mantis-request-finalizer/files.json");
+      if (fault === "prior-output") {
+        mkdirSync(path.dirname(filesPath), { recursive: true });
+        writeFileSync(filesPath, "prior output");
+      }
       const invoke = () =>
         execFileSync(process.execPath, ["--import", pathToFileURL(mockPath).href, finalizer], {
           cwd: temp,
           stdio: "pipe",
           timeout: 15_000,
           env: {
-            PATH: process.env.PATH,
+            PATH: temp,
             GH_TOKEN: "test-only-placeholder",
             REQUEST_ID: identity.request_id,
             TARGET_PR: "42",
@@ -438,15 +460,20 @@ describe("trusted finalizer CLI", () => {
         return;
       }
       invoke();
+      if (fault === "prior-output") {
+        expect(readFileSync(filesPath, "utf8")).toBe("prior output");
+      }
       const receipt = requestReceiptSchema.parse(
         JSON.parse(
           readFileSync(path.join(temp, ".artifacts/mantis-request-finalizer/receipt.json"), "utf8"),
         ),
       );
       expect(receipt.assertion_outcome).toBe(
-        ["complete", "redirect", "qualified-path"].includes(fault) ? "pass" : "inconclusive",
+        ["complete", "mixed-codecs", "redirect", "qualified-path"].includes(fault)
+          ? "pass"
+          : "inconclusive",
       );
-      if (["complete", "redirect", "qualified-path"].includes(fault)) {
+      if (["complete", "mixed-codecs", "redirect", "qualified-path"].includes(fault)) {
         expect(receipt.evidence?.sha256).toBe(requestEvidenceDigest(archive));
       }
       if (["digest-mismatch", "wrong-run"].includes(fault)) {

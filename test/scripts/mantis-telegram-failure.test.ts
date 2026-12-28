@@ -77,9 +77,9 @@ it("isolates diagnostic-only archives", async () => {
     const archive = path.join(root, `${variant}.zip`),
       output = path.join(root, `${variant}.json`);
     await writeFile(archive, await zip.generateAsync({ type: "nodebuffer" }));
-    const parser = "scripts/mantis/read-request-archive.py";
-    const args = ["-I", "-S", parser, "telegram-evidence", archive, output];
-    const run = () => execFileSync("python3", args, { stdio: "pipe" });
+    const parser = "scripts/mantis/read-request-evidence.mts";
+    const args = [parser, "telegram-evidence", archive, output];
+    const run = () => execFileSync(process.execPath, args, { stdio: "pipe", env: {} });
     if (variant === "valid") {
       run();
       const files = JSON.parse(await readFile(output, "utf8"));
