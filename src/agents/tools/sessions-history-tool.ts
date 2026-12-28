@@ -203,7 +203,7 @@ const SESSIONS_HISTORY_PENDING_MAX_BYTES = 4096;
 type HistoryPage = Pick<ChatHistoryDeltaResult, "messages" | "pendingInputs" | "activity"> &
   Pick<
     ChatHistoryResponsePage,
-    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor"
+    "nextOffset" | "hasMore" | "totalMessages" | "olderCursor" | "newerCursor" | "omission"
   > & { offset?: number; windowReset?: boolean; sessionId?: string };
 
 function sanitizeHistoryMessage(
@@ -825,6 +825,7 @@ export function createSessionsHistoryTool(opts?: {
             let page = await readPage(segment?.from ? 1 : pageLimit, cursor);
             if (
               segment &&
+              (page.totalMessages !== 0 || page.windowReset) &&
               (segment.from || (opts?.adaptiveRead && (page.totalMessages ?? 0) >= 2000))
             ) {
               const total = page.totalMessages;
@@ -847,22 +848,24 @@ export function createSessionsHistoryTool(opts?: {
                   throw new Error("Current window moved; replan");
                 }
                 const boundary = decodeChatHistoryPageCursor(next.olderCursor ?? next.newerCursor);
-                const index = next.messages.findIndex(
-                  (message) => readChatHistoryMessageSeq(message) === pos,
+                const matched = next.messages.some(
+                  (message) =>
+                    readChatHistoryMessageSeq(message) === pos &&
+                    readChatHistoryMessageId(message) === saved.messageId,
                 );
-                if (index < 0 && (readChatHistoryMessageSeq(next.messages[0]) ?? 0) > pos) {
-                  if (size <= 1) {
-                    throw new Error("Cannot verify the saved history boundary");
-                  }
+                if (!matched && next.omission?.byteLimited && size > 1) {
                   pageLimit = Math.floor(size / 2);
                   continue;
                 }
-                if (
-                  boundary?.source === saved.source &&
-                  index >= 0 &&
-                  readChatHistoryMessageId(next.messages[index]) === saved.messageId
-                ) {
-                  page = { ...next, messages: next.messages.slice(index + 1) };
+                if (boundary?.source === saved.source && matched) {
+                  const messages = next.messages.filter((message) => {
+                    const sequence = readChatHistoryMessageSeq(message);
+                    if (!sequence) {
+                      throw new Error("Missing coverage proof");
+                    }
+                    return sequence > pos;
+                  });
+                  page = { ...next, messages };
                   resumed = true;
                 }
               }
@@ -893,17 +896,19 @@ export function createSessionsHistoryTool(opts?: {
                 }
                 skipped.add(next);
                 page = await readPage(size, next);
-                if (page.windowReset) {
+                if (page.windowReset || page.totalMessages !== total) {
                   throw new Error("Current window moved; replan");
                 }
               }
-              const last = page.messages.at(-1);
-              const seq = readChatHistoryMessageSeq(last);
               const forward = decodeChatHistoryPageCursor(page.newerCursor);
-              if (
-                page.newerCursor &&
-                (!seq || !forward || forward.messageId !== readChatHistoryMessageId(last))
-              ) {
+              const seq =
+                forward &&
+                readChatHistoryMessageSeq(
+                  page.messages.find(
+                    (message) => readChatHistoryMessageId(message) === forward.messageId,
+                  ),
+                );
+              if (page.newerCursor && (!seq || forward?.direction !== "newer")) {
                 throw new Error("Missing coverage proof");
               }
               segment.through = resumed ? segment.previous : undefined;

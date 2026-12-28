@@ -487,7 +487,11 @@ it("keeps a replayed segment pending without advancing the catch-up job", () => 
   )!;
   const observe = (name: string, details: object) => work.observe(name, { details }, false);
   observe("sessions_list", { sessions: [{ key, updatedAt: 2000 }], hasMore: false });
-  work.resumeSegment(work.inventory().sources, key, "A", 1000);
+  const inventory = work.inventory();
+  if (!inventory) {
+    throw new Error("Missing planned inventory");
+  }
+  work.resumeSegment(inventory.sources, key, "A", 1000);
   observe("knowledge_plan_conversations", {
     pending: [key],
     covered: [],
