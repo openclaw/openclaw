@@ -126,27 +126,23 @@ export async function runSessionRowChurnPair(sandbox, argv) {
     }
 
     const running = (child) => child.exitCode === null && child.signalCode === null;
-    // A generic group census may exec ps with the wrapper's sparse lock descriptor.
-    // These detached Linux groups have a bounded kernel-only TERM/KILL teardown.
-    async function stopChild(child, { teardownGraceMs = 2000, onForceKill } = {}) {
-      const groupAlive = () => {
-        try {
-          process.kill(-child.pid, 0);
-          return true;
-        } catch (error) {
-          if (error.code === "ESRCH") return false;
-          throw error;
-        }
-      };
-      if (!running(child) && !groupAlive()) return;
+    // The live detached leader owns its group ID. Once reaped, that number can be reused.
+    // Measured descendants that outlive their launcher belong to the identified scope below.
+    async function stopChild(child, grace = 2000) {
+      if (!running(child)) {
+        return;
+      }
       terminateManagedChild(child, "SIGTERM", { processGroupFallback: "never" });
-      const deadline = performance.now() + teardownGraceMs;
-      while ((running(child) || groupAlive()) && performance.now() < deadline) await delay(50);
-      if (running(child) || groupAlive()) {
-        onForceKill?.();
+      const deadline = performance.now() + grace;
+      while (running(child) && performance.now() < deadline) {
+        await delay(50);
+      }
+      if (running(child)) {
         terminateManagedChild(child, "SIGKILL", { processGroupFallback: "never" });
         const reapDeadline = performance.now() + 2000;
-        while (running(child) && performance.now() < reapDeadline) await delay(50);
+        while (running(child) && performance.now() < reapDeadline) {
+          await delay(50);
+        }
         assert(!running(child), "Pair child did not exit after SIGKILL");
       }
     }
@@ -198,9 +194,10 @@ export async function runSessionRowChurnPair(sandbox, argv) {
     const bank = Array.from({ length: 32 }, (_, i) => start + i);
     const order = pair % 2 ? sides : sides.toReversed();
     const cpus = Object.fromEntries(
-      order.map((side, half) => [side, bank.filter((_, i) => i % 2 === half).join(",")]),
+      sides.map((side) => [side, bank.filter((_, i) => i % 2 === order.indexOf(side)).join(",")]),
     );
     const prefix = join(root, "start");
+    // PID-based names are visible to the operator. Only this scope generation is ours to stop.
     const description = `Session row churn pair ${randomUUID()}`;
     const unit = (side) => `session-row-churn-${process.pid}-${side}.scope`;
     const load = () => readFileSync("/proc/loadavg", "utf8").trim();
@@ -256,6 +253,7 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       if (retention) {
         measure.push("--retention");
       }
+      // Preparation can run at nice 19. Reset before starting the scope so nice +10 is absolute 10.
       return await launch(
         "/bin/sh",
         ["-c", 'renice 0 -p "$$" >/dev/null && exec "$@"', "pair", ...measure],
@@ -271,20 +269,44 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       const options = { stdio: stdio("ignore"), timeout: 5000, killSignal: "SIGKILL" };
       const capture = stdio("ignore");
       capture[1] = "pipe";
-      const ownsScope = () =>
-        spawnSync("systemctl", ["show", "--property=Description", "--value", scope], {
-          ...options,
-          stdio: capture,
-          encoding: "utf8",
-        }).stdout?.trim() === description;
+      const ownsScope = () => {
+        const result = spawnSync(
+          "systemctl",
+          ["show", "--property=LoadState,Description,ActiveState", scope],
+          {
+            ...options,
+            stdio: capture,
+            encoding: "utf8",
+          },
+        );
+        const fields = result.stdout?.trim().split("\n") ?? [];
+        if (fields.includes("LoadState=not-found")) return false;
+        assert(!result.error && result.status === 0, `Could not inspect scope ${scope}`);
+        return (
+          fields.includes(`Description=${description}`) &&
+          !fields.includes("ActiveState=inactive") &&
+          !fields.includes("ActiveState=failed")
+        );
+      };
       const killScope = (signal) => {
         if (ownsScope()) {
           spawnSync("systemctl", ["kill", `--signal=${signal}`, scope], options);
         }
       };
-      killScope("SIGTERM");
-      await stopChild(child, { teardownGraceMs: 20_000, onForceKill: () => killScope("SIGKILL") });
-      killScope("SIGKILL");
+      try {
+        killScope("SIGTERM");
+      } finally {
+        try {
+          await stopChild(child, 20_000);
+        } finally {
+          killScope("SIGKILL");
+        }
+      }
+      const deadline = performance.now() + 5000;
+      while (ownsScope()) {
+        assert(performance.now() < deadline, `Scope did not drain: ${scope}`);
+        await delay(50);
+      }
     }
 
     async function runPair() {
@@ -372,7 +394,7 @@ export async function runSessionRowChurnPair(sandbox, argv) {
       closeSync(discard);
     }
   } finally {
-    closeSync(lockFd);
+    if (supplied === undefined) closeSync(lockFd);
   }
 }
 
