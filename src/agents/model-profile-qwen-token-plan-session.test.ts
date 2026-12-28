@@ -366,6 +366,26 @@ it.each([
   expect(extraParams.extra_body).toEqual(body);
 });
 
+it.each(["off", "high"] as const)(
+  "preserves a null template switch and filters copied effort at %s",
+  async (level) => {
+    const template = { enable_thinking: null, preserve_thinking: false };
+    const body = {
+      ...clearEffort,
+      chat_template_kwargs: { ...template, reasoning_effort: "high" },
+    };
+    const { completion, stream, extraParams } = captureQwenTemplate(level, body);
+    const direct = await completion.send(stream);
+    assert(direct && typeof direct === "object");
+    expect(direct).toMatchObject(body);
+    expect(await completion.sendCopies(stream)).toEqual({
+      ...direct,
+      chat_template_kwargs: level === "off" ? template : body.chat_template_kwargs,
+    });
+    expect(extraParams.extra_body).toEqual(body);
+  },
+);
+
 it.each([
   ["off", clearEffort, false],
   ["high", clearEffort, true],
@@ -707,7 +727,7 @@ it.each([
     "high",
     binaryTemplate,
     { ...templateWithClear, enable_thinking: false },
-    selectedLanguageTemplate(true),
+    { ...templateWithClear, enable_thinking: false },
     null,
   ],
   [
@@ -905,9 +925,16 @@ it.each([
         "chat_template_kwargs" in expected
       ) {
         assert(body && typeof body === "object");
+        if ("enable_thinking" in expected) {
+          expect(body).toHaveProperty("chat_template_kwargs", expected.chat_template_kwargs);
+        }
         const normalized = {
           ...body,
-          chat_template_kwargs: { preserve_thinking: true, ...expected.chat_template_kwargs },
+          chat_template_kwargs: {
+            preserve_thinking: true,
+            ...("enable_thinking" in expected && { enable_thinking: reasoning === "high" }),
+            ...expected.chat_template_kwargs,
+          },
         };
         Reflect.deleteProperty(normalized, "enable_thinking");
         expect(copy).toEqual(normalized);

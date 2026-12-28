@@ -348,7 +348,7 @@ function readQwenThinkingFormatFromModel(
 function setThinkingEnabled(
   payload: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
-  enabled: boolean,
+  enabled: boolean | null,
 ) {
   if (selection.format === "qwen-chat-template") {
     delete payload.enable_thinking;
@@ -356,9 +356,17 @@ function setThinkingEnabled(
     if (payload.chat_template_kwargs === null) {
       return;
     }
-    const template = setQwenChatTemplateThinking(payload, enabled);
+    // A copied null switch must stay null. The selected level still governs
+    // nested effort cleanup, without modifying the template seen by the hook.
+    let template: Record<string, unknown>;
+    if (enabled === null) {
+      template = { ...asPayloadRecord(payload.chat_template_kwargs) };
+      payload.chat_template_kwargs = template;
+    } else {
+      template = setQwenChatTemplateThinking(payload, enabled);
+    }
     if (
-      !enabled ||
+      !(enabled ?? selection.enabled) ||
       isExcludedEffort(selection, template.reasoning_effort) ||
       (selection.efforts &&
         (typeof template.reasoning_effort !== "string" ||
@@ -467,17 +475,19 @@ export function createQwenThinkingWrapper(
         onCopiedClear(payload) {
           if (selection.format === "qwen-chat-template") {
             const enabled = asPayloadRecord(payload.chat_template_kwargs)?.enable_thinking;
-            if (typeof enabled === "boolean") {
-              setThinkingEnabled(payload, selection, enabled);
-            } else {
-              delete payload.enable_thinking;
-            }
+            setThinkingEnabled(
+              payload,
+              selection,
+              enabled === null || typeof enabled === "boolean" ? enabled : selection.enabled,
+            );
           }
           delete payload.reasoningEffort;
           retainOpenAICompatibleReasoningOptions(payload);
         },
         onConfiguredClear(payload) {
-          if (selection.format !== "qwen-chat-template") {
+          // A direct request can already have a configured root switch.
+          // Only a replacement converts that request to the template format.
+          if (selection.format !== "qwen-chat-template" || payload.enable_thinking !== undefined) {
             return;
           }
           const template = asPayloadRecord(payload.chat_template_kwargs);
