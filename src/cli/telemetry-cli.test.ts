@@ -88,7 +88,7 @@ describe("telemetry cli", () => {
     mocks.resolveTelemetryStatus.mockResolvedValue(enabledStatus);
   });
 
-  it("prints exactly the canonical payload when feature statistics are enabled", async () => {
+  it("labels the request as a local preview and prints the canonical payload", async () => {
     await runTelemetryCli(["show"]);
 
     expect(mocks.buildTelemetryPayload).toHaveBeenCalledWith(config, { surface: "gateway" });
@@ -99,7 +99,7 @@ describe("telemetry cli", () => {
     );
     expect(mocks.runtimeLogs).toContain("Last ping: 2026-08-22T12:00:00.000Z");
     expect(mocks.runtimeLogs).toContain(
-      "Request: POST https://telemetry.openclaw.ai/api/latest-version",
+      "Request (local preview): POST https://telemetry.openclaw.ai/api/latest-version",
     );
   });
 
@@ -205,7 +205,7 @@ describe("telemetry cli", () => {
         `Endpoint: ${endpoint}`,
         "Last ping: never",
         ...(method
-          ? [`Request: ${method} ${endpoint}`, `User-Agent: ${userAgent}`]
+          ? [`Request (local preview): ${method} ${endpoint}`, `User-Agent: ${userAgent}`]
           : [`Request: none (${label})`]),
       ]);
     },
