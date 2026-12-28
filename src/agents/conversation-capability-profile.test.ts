@@ -608,29 +608,46 @@ describe("requester conversation policy admission", () => {
     },
   );
 
-  it("offers no optional tools when one possible channel allows everything only by default", () => {
-    const plugin = {
-      ...createChannelTestPluginBase({ id: "discord" }),
-      groups: {
-        resolvePossibleChannelNames: () => [undefined, "ops"] as const,
-        resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) =>
-          groupChannel ? { alsoAllow: ["read"] } : { allow: ["*", "read"] },
-      },
-    };
-    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
-    const { policy } = resolveProfile({
-      config: {},
-      requesterOrigin: {
+  it.each([
+    { scope: "alone", ceiling: undefined },
+    {
+      scope: "with a ceiling that allows everything",
+      ceiling: {
         sessionKey: "agent:main:discord:channel:room",
         messageProvider: "discord",
-        chatType: "channel",
+        chatType: "channel" as const,
         conversationId: "room",
-        senderId: "carol",
-        senderNamesAtStart: {},
       },
-    });
-    expect(policy.explicitToolAllowlist).toEqual(["read", DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY]);
-  });
+    },
+  ])(
+    "offers no optional tools a possible channel allows only by default, $scope",
+    ({ ceiling }) => {
+      const plugin = {
+        ...createChannelTestPluginBase({ id: "discord" }),
+        groups: {
+          resolvePossibleChannelNames: () => [undefined, "ops"] as const,
+          resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) =>
+            groupChannel ? { alsoAllow: ["read"] } : { allow: ["*", "read"] },
+        },
+      };
+      setActivePluginRegistry(
+        createTestRegistry([{ pluginId: "discord", source: "test", plugin }]),
+      );
+      const { policy } = resolveProfile({
+        config: {},
+        requesterOrigin: {
+          sessionKey: "agent:main:discord:channel:room",
+          messageProvider: "discord",
+          chatType: "channel",
+          conversationId: "room",
+          senderId: "carol",
+          senderNamesAtStart: {},
+        },
+        toolPolicyCeilingOrigin: ceiling,
+      });
+      expect(policy.explicitToolAllowlist).toEqual(["read", DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY]);
+    },
+  );
 
   it.each([
     ["a deny", { deny: ["exec"] }, ["exec"]],

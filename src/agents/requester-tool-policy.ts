@@ -50,6 +50,7 @@ import {
   attachToolExecutionAllowlist,
   collectExplicitAllowlist,
   readToolAllowlistIntersection,
+  type ToolPolicyLike,
   toolPolicyRestrictsTools,
 } from "./tool-policy.js";
 
@@ -336,10 +337,17 @@ function intersectToolPolicies(
     );
   });
   const deny = [...(policy.deny ?? []), ...(ceiling.deny ?? [])];
-  return {
-    ...(limits.length > 0 ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) } : {}),
-    ...(deny.length > 0 ? { deny } : {}),
-  };
+  const narrowed: ToolPolicyLike = policy;
+  return Object.defineProperty(
+    {
+      ...(limits.length > 0
+        ? { allow: attachToolAllowlistIntersection(limits.flat(), limits) }
+        : {}),
+      ...(deny.length > 0 ? { deny } : {}),
+    },
+    TOOL_OPT_INS,
+    { value: narrowed[TOOL_OPT_INS] ?? collectExplicitAllowlist([policy, ceiling]) },
+  );
 }
 
 /** Compares the opt-ins too: an implied `*` differs from a written one only in a hidden mark. */
