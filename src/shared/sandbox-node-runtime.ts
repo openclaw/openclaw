@@ -2,7 +2,7 @@ import {
   LINUX_NODE_RUNTIME_TARGETS,
   NODE_RUNTIME_VERSION,
   type LinuxNodeRuntimeArch,
-} from "./node-runtime-release.js";
+} from "./node-runtime-release.ts";
 
 export const SANDBOX_NODE_DIRECTORY = ".openclaw-runtime";
 export const SANDBOX_NODE_ASSETS = "dist/assets/sandbox-node";
