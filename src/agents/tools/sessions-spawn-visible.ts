@@ -521,13 +521,11 @@ export async function maybeSpawnVisibleSession(
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
-            : createGatewayCall(
-                "sessions.create",
-                createParams,
-                taskLaunch && params.options?.callGateway
-                  ? { bindSubagentTask: taskLaunch.bind }
-                  : undefined,
-              ),
+            : taskLaunch && params.options?.callGateway
+              ? createGatewayCall("sessions.create", createParams, {
+                  bindSubagentTask: taskLaunch.bind,
+                })
+              : createGatewayCall("sessions.create", createParams),
       );
     } catch (error) {
       const missingScope = readMissingScopeErrorDetails(
