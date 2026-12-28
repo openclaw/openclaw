@@ -121,7 +121,9 @@ function isSshFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "SANDBOX_SSH_CONFIG_PROVIDER" ||
+    (error.code === "SANDBOX_OPENSHELL_CLI_MISSING" ||
+      error.code === "SANDBOX_OPENSHELL_LAUNCH" ||
+      error.code === "SANDBOX_SSH_CONFIG_PROVIDER" ||
       error.code === "SANDBOX_BACKEND_SETUP" ||
       error.code === "SANDBOX_SETUP_STORAGE" ||
       error.code === "SANDBOX_SSH_CONFIG" ||
@@ -872,9 +874,9 @@ class OpenShellSandboxBackendImpl {
     ]).catch((cause: unknown) => {
       throw providerFailure("SANDBOX_PROVIDER_LOOKUP", cause);
     });
-    if (getResult.launchErrorCode === "ENOENT") {
-      throw Object.assign(new Error(getResult.stderr || "OpenShell CLI not found"), {
-        code: "SANDBOX_OPENSHELL_CLI_MISSING",
+    if (getResult.launchFailure) {
+      throw Object.assign(new Error(getResult.stderr || "OpenShell CLI could not start"), {
+        code: getResult.launchFailure,
       });
     }
     if (getResult.code === 0) {

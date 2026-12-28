@@ -1,3 +1,4 @@
+import { stat } from "node:fs/promises";
 import {
   createSshSandboxSessionFromConfigText,
   runPluginCommandWithTimeout,
@@ -51,13 +52,41 @@ export async function runOpenShellCli(params: {
   cwd?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
-}): Promise<{ code: number; stdout: string; stderr: string; launchErrorCode?: string }> {
-  return await runPluginCommandWithTimeout({
+}): Promise<{
+  code: number;
+  stdout: string;
+  stderr: string;
+  launchErrorCode?: string;
+  launchFailure?:
+    | "SANDBOX_OPENSHELL_WORKDIR"
+    | "SANDBOX_OPENSHELL_CLI_MISSING"
+    | "SANDBOX_OPENSHELL_LAUNCH";
+}> {
+  const result = await runPluginCommandWithTimeout({
     argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
     cwd: params.cwd,
     timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
     env: params.env ?? process.env,
   });
+  if (!result.launchErrorCode) {
+    return result;
+  }
+  if (
+    params.cwd &&
+    !(await stat(params.cwd).then(
+      (info) => info.isDirectory(),
+      () => false,
+    ))
+  ) {
+    return { ...result, launchFailure: "SANDBOX_OPENSHELL_WORKDIR" };
+  }
+  return {
+    ...result,
+    launchFailure:
+      result.launchErrorCode === "ENOENT"
+        ? "SANDBOX_OPENSHELL_CLI_MISSING"
+        : "SANDBOX_OPENSHELL_LAUNCH",
+  };
 }
 
 export async function createOpenShellSshSession(params: {
@@ -69,7 +98,7 @@ export async function createOpenShellSshSession(params: {
   });
   if (result.code !== 0) {
     throw Object.assign(new Error(result.stderr.trim() || "openshell sandbox ssh-config failed"), {
-      code: "SANDBOX_SSH_CONFIG_PROVIDER",
+      code: result.launchFailure ?? "SANDBOX_SSH_CONFIG_PROVIDER",
     });
   }
   return await createSshSandboxSessionFromConfigText({

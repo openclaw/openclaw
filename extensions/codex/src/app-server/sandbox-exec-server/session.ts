@@ -248,6 +248,14 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Sandbox connection failed. Retry or ask the operator to check connectivity.",
           { cause: error },
         );
+      case "SANDBOX_OPENSHELL_WORKDIR":
+        return new Error(
+          "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",
+        );
+      case "SANDBOX_OPENSHELL_LAUNCH":
+        return new Error(
+          "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
+        );
       case "SANDBOX_OPENSHELL_CLI_MISSING":
         return new Error(
           "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",

@@ -367,6 +367,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],
     [
+      "SANDBOX_OPENSHELL_WORKDIR",
+      "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",
+    ],
+    [
+      "SANDBOX_OPENSHELL_LAUNCH",
+      "OpenShell CLI could not start. Ask the operator to check the Gateway command path and execution permissions.",
+    ],
+    [
       "SANDBOX_OPENSHELL_CLI_MISSING",
       "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
     ],

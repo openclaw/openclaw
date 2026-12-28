@@ -44,6 +44,28 @@ describe("openshell cli helpers", () => {
     Object.assign(process.env, originalEnv);
   });
 
+  it("distinguishes a missing cwd from a missing executable during startup", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    const context = {
+      sandboxName: "demo",
+      config: resolveOpenShellPluginConfig({ command: process.execPath }),
+    };
+    await expect(
+      runOpenShellCli({ context, args: ["--version"], cwd: path.join(workspace.dir, "missing") }),
+    ).resolves.toMatchObject({ launchFailure: "SANDBOX_OPENSHELL_WORKDIR" });
+  });
+  it("keeps local executable failures separate from SSH config provider failures", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    const context = {
+      sandboxName: "demo",
+      config: resolveOpenShellPluginConfig({
+        command: path.join(workspace.dir, "missing-openshell"),
+      }),
+    };
+    await expect(createOpenShellSshSession({ context })).rejects.toMatchObject({
+      code: "SANDBOX_OPENSHELL_CLI_MISSING",
+    });
+  });
   it("distinguishes local launch failure from provider stderr", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     await expect(
