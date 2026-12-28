@@ -66,25 +66,34 @@ class LocalStateOwnerError extends Error {
   }
 }
 
-export type LocalWorkRetirement = (disposeMcp: () => Promise<void>) => Promise<void>;
+export type LocalWorkRetirement = (work: {
+  waitForAdmittedWork: () => Promise<void>;
+  disposeMcp: () => Promise<void>;
+}) => Promise<void>;
 
 export async function waitForLocalBackgroundWork(
   signal: AbortSignal | undefined,
   retire?: LocalWorkRetirement,
 ): Promise<void> {
-  await waitForGatewayRootWorkIdle({
-    signal,
-    onWaiting: (count) =>
-      process.stderr.write(
-        `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish. Press Ctrl-C to stop.\n`,
-      ),
-  });
+  const waitForAdmittedWork = () =>
+    waitForGatewayRootWorkIdle({
+      signal: retire ? undefined : signal,
+      onWaiting: (count) =>
+        process.stderr.write(
+          `Waiting for ${count} background ${count === 1 ? "task" : "tasks"} to finish.${retire ? "" : " Press Ctrl-C to stop."}\n`,
+        ),
+    });
   const disposeMcp = async () => {
     const { peekSessionMcpRuntimeManager } =
       await import("../agents/agent-bundle-mcp-manager-cleanup.js");
     await peekSessionMcpRuntimeManager()?.disposeAll();
   };
-  await (retire ? retire(disposeMcp) : disposeMcp());
+  if (retire) {
+    await retire({ waitForAdmittedWork, disposeMcp });
+    return;
+  }
+  await waitForAdmittedWork();
+  await disposeMcp();
 }
 
 export async function runWithLocalStateOwner<T>(params: {

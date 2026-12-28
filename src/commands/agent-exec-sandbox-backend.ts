@@ -14,10 +14,7 @@ import { acquirePluginRegistryForInspection } from "../plugins/loader.js";
 import { hasRetainedPluginRuntimeCloseError } from "../plugins/runtime-close-error.js";
 import { buildPluginRuntimeLoadOptions } from "../plugins/runtime/load-context.js";
 import { resolvePluginRuntimeLoadContext } from "../plugins/runtime/load-context.resolve.js";
-import {
-  getActiveGatewayRootWorkCount,
-  waitForGatewayRootWorkIdle,
-} from "../process/gateway-work-admission.js";
+import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
 
 const log = createSubsystemLogger("agent/exec");
@@ -69,7 +66,7 @@ export async function withAgentExecSandboxBackend<T>(
         throw error;
       });
     params.setRetirement(
-      AsyncLocalStorage.bind(async (disposeMcp: () => Promise<void>) => {
+      AsyncLocalStorage.bind<LocalWorkRetirement>(async ({ waitForAdmittedWork, disposeMcp }) => {
         const settle = (step: string, cleanup: () => Promise<void>) =>
           work.run(() =>
             runOwnedAgentCleanup({
@@ -84,7 +81,7 @@ export async function withAgentExecSandboxBackend<T>(
           );
         try {
           if (getActiveGatewayRootWorkCount({ excludeCurrent: true }) > 0) {
-            await settle("sandbox background work", () => waitForGatewayRootWorkIdle({}));
+            await settle("sandbox background work", waitForAdmittedWork);
           }
           await settle("sandbox session MCP retirement", disposeMcp);
           await settle("sandbox plugin retirement", () =>
