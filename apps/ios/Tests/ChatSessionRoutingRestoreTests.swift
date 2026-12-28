@@ -1030,6 +1030,111 @@ struct ChatSessionRoutingRestoreTests {
         reopened.focusChatSession(nil)
     }
 
+    @Test(arguments: [false, true], ["owner", "replacement"])
+    @MainActor func `gateway round trip restores the bare sidebar row only for its owner`(
+        tokenless: Bool,
+        profile: String) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let other = gatewayID + "-other"
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        if !tokenless { _ = fixture.connectionLocalPairing(tokenless: false) }
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.gatewayDefaultAgentId == "alpha")
+        try #require(app.newChatAgents?.map(\.id) == ["bravo"])
+        try #require(app.selectedAgentId == nil)
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+
+        let cache = fixture.databases.store(gatewayID: gatewayID)
+        let key = "reopened"
+        let entries = [OpenClawChatSessionEntry(key: key, agentId: "bravo")]
+        await cache.storeSessions(entries, agentID: "bravo")
+        let rows = await cache.loadSessions(agentID: "bravo")
+        let row = try #require(rows.first { $0.key == key })
+        app.openChat(sessionKey: row.key, preview: row)
+        app.chatPresentation.sync(appModel: app)
+        await app.chatPresentation.viewModel?.bootstrapTask?.value
+        try #require(app.chatPresentation.viewModel?.activeAgentId == "bravo")
+        try #require(app.chatSessionKey == key)
+        if let binding = app.sidebarCredentialBinding {
+            await cache.storeSidebarSessions(
+                entries, agentID: "bravo",
+                roster: .init(profileID: "owner", credentialBinding: binding, pinKeys: [key]))
+        }
+
+        _ = try await fixture.seed("other-main", gatewayID: other)
+        app.prepareForGatewayConnect(stableID: other)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.chatPresentation.sync(appModel: app)
+        try #require(app.chatPresentation.viewModel?.sessionKey == "other-main")
+        if !tokenless {
+            let drawer = RootSidebarModel()
+            app.confirmedSidebarDrawer = drawer
+            var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+            options.allowStoredDeviceAuth = true
+            options.deviceAuthGatewayID = gatewayID
+            let config = try GatewayConnectConfig(
+                url: #require(URL(string: "ws://127.0.0.1:29475")), stableID: gatewayID, nodeOptions: options)
+            let sidebar = await app.loadConfirmedSidebar(switchingTo: config)
+            #expect(sidebar?.owner.agentID == "bravo")
+            #expect(sidebar?.snapshot.sessions.map(\.key) == [key])
+            withExtendedLifetime(drawer) {}
+        }
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        app.chatPresentation.sync(appModel: app)
+        if !tokenless {
+            #expect(app.chatSessionKey == key)
+            #expect(app.chatDeliveryAgentId == "bravo")
+            #expect(app.chatPresentation.viewModel?.activeAgentId == "bravo")
+        }
+        try await fixture.connectRoster { profile == "owner" ? "bravo" : "alpha" }
+        app.apply(.connected(.init(profileID: profile)), to: .operator, route: nil)
+        if profile == "replacement" {
+            #expect(!app.canStartNewChat)
+            #expect(app.chatSessionKey == "main")
+            #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == nil)
+        }
+        await app.refreshGatewayOverviewIfConnected()
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        app.chatPresentation.sync(appModel: app)
+        let chat = try #require(app.chatPresentation.viewModel)
+        await chat.pendingCachedSelection?.task.value
+        await chat.bootstrapTask?.value
+        #expect(app.selectedAgentId == nil)
+        #expect(GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID) == nil)
+        if profile == "replacement" {
+            #expect(app.chatSessionKey == "main")
+            #expect(chat.sessionKey == "main")
+            #expect(chat.activeAgentId == "alpha")
+            app.focusChatSession(key)
+            #expect(app.chatDeliveryAgentId == "alpha")
+            return
+        }
+        #expect(app.chatSessionKey == key)
+        #expect(app.chatDeliveryAgentId == "bravo")
+        #expect(chat.sessionKey == key)
+        #expect(chat.activeAgentId == "bravo")
+        try #require(app.allowsChatSubmission(in: chat))
+        chat.input = "Reply after switching gateways"
+        await chat.send()?.value
+        let commands = await cache.loadCommands()
+        #expect(commands.map(\.status) == [.queued])
+        #expect(commands.first?.sessionKey == key)
+        #expect(commands.first?.agentID == "bravo")
+        #expect(commands.first?.deliverySessionKey == "agent:bravo:reopened")
+    }
+
     @Test(arguments: ["owner", "replacement"], ["reopened", "agent:bravo:reopened"])
     @MainActor func `tokenless reconnect checks a later users self before restoring preferences`(
         recovered: String, key: String) async throws

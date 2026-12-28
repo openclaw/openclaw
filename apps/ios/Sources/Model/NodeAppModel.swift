@@ -610,6 +610,16 @@ final class NodeAppModel {
     private var gatewaySessionScope: String?
     @ObservationIgnored private var chatSessionRoutingGatewayKey: GatewayStableIdentifier.Key?
     var gatewayAccentColorHex: String?
+    // A bare key alone cannot identify its agent when switching back to a gateway.
+    // Remember only the tapped row, never a Home preference or an access grant.
+    private struct BareRowFocus {
+        let sessionKey: String
+        let agentID: String
+        let profileID: String?
+        let binding: String?
+    }
+
+    @ObservationIgnored private var bareRowFocus: [GatewayStableIdentifier.Key: BareRowFocus] = [:]
     private var explicitChatFocus: (ownerID: String, rowAgentID: String?)?
     private var focusedChatSessionKey: String? {
         didSet { self.explicitChatFocus = nil }
@@ -1284,6 +1294,7 @@ final class NodeAppModel {
     private func retireSelectableAgentRoster(gatewayID: String) {
         let key = GatewayStableIdentifier.Key(gatewayID)
         GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+        self.bareRowFocus[key] = nil
         self.pendingRosterRetirements.insert(key)
         self.deferredRosterFocus = nil
         self.discardAgentRoster()
@@ -1319,11 +1330,14 @@ final class NodeAppModel {
             self.discardAgentRoster()
             return
         }
+        let gatewayKey = GatewayStableIdentifier.Key(gatewayID)
         guard let roster = state.roster else {
+            self.bareRowFocus[gatewayKey] = nil
             self.offlineAgentAccess = .legacy
             return
         }
         guard let owner = roster.owner else {
+            self.bareRowFocus[gatewayKey] = nil
             self.deferredRosterFocus = nil
             self.discardAgentRoster()
             return
@@ -1363,6 +1377,15 @@ final class NodeAppModel {
                 self.discardAgentRoster()
             }
             return
+        }
+        // A tokenless pairing may defer the saved key until the live profile is known.
+        defer {
+            if self.explicitChatFocus == nil, let focus = self.bareRowFocus[gatewayKey],
+               focus.binding == currentBinding, focus.profileID == owner.profileID,
+               self.focusedChatSessionKey?.utf8.elementsEqual(focus.sessionKey.utf8) == true
+            {
+                self.explicitChatFocus = (self.chatViewModelOwnerID, focus.agentID)
+            }
         }
         if self.lastKnownSelectableAgents != nil {
             if case let .connectionLocal(_, binding, home) = roster {
@@ -1503,6 +1526,7 @@ final class NodeAppModel {
         guard let gatewayKey = GatewayStableIdentifier.key(gatewayID),
               let clientDatabases
         else { return false }
+        self.bareRowFocus[gatewayKey] = nil
         if self.savedDrafts?.gateway == gatewayKey { self.savedDrafts = nil }
         defer { self.activeChatOfflineRemovals.withLock { _ = $0.remove(gatewayKey) } }
         do {
@@ -1629,6 +1653,7 @@ final class NodeAppModel {
     private func closeClientDatabases() throws {
         defer {
             self.savedDrafts = nil
+            self.bareRowFocus.removeAll()
             self.clientDatabases = nil
             self.clientDatabasePreparation = nil
             self.hasPreparedClientDatabases = false
@@ -2810,6 +2835,7 @@ final class NodeAppModel {
             if !preservingFocusedChatSession {
                 self.focusedChatSessionKey = nil
                 if let stableID {
+                    self.bareRowFocus[GatewayStableIdentifier.Key(stableID)] = nil
                     GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: stableID, sessionKey: nil)
                 }
             }
@@ -4280,6 +4306,17 @@ extension NodeAppModel {
            !self.isHomeChat, !preview.key.lowercased().hasPrefix("agent:"), preview.key.lowercased() != "unknown"
         {
             self.explicitChatFocus?.rowAgentID = sourceAgentID
+            if let gatewayID = self.chatTranscriptCacheGatewayID,
+               let owner = try? self.clientDatabases?.loadSessionRoutingState(gatewayID: gatewayID).roster?.owner,
+               owner.credentialBinding != nil || owner.profileID != nil,
+               owner.credentialBinding == self.sidebarCredentialBinding
+            {
+                self.bareRowFocus[GatewayStableIdentifier.Key(gatewayID)] = BareRowFocus(
+                    sessionKey: preview.key,
+                    agentID: sourceAgentID,
+                    profileID: owner.profileID,
+                    binding: owner.credentialBinding)
+            }
         }
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
@@ -4288,6 +4325,16 @@ extension NodeAppModel {
             self.chatPresentation.sync(appModel: self)
         }
         self.openChatRequestID &+= 1
+    }
+
+    func savedSidebarFocus(gatewayID: String, sessionKey: String?, binding: String) -> IOSSidebarOwner? {
+        let key = GatewayStableIdentifier.Key(gatewayID)
+        guard let focus = self.bareRowFocus[key], let profileID = focus.profileID,
+              focus.binding == binding, sessionKey?.utf8.elementsEqual(focus.sessionKey.utf8) == true,
+              let owner = try? self.clientDatabases?.loadSessionRoutingState(gatewayID: gatewayID).roster?.owner,
+              owner.credentialBinding == binding, owner.profileID == profileID else { return nil }
+        return IOSSidebarOwner(
+            gatewayOwner: self.chatViewModelOwnerID(for: gatewayID), agentID: focus.agentID, profileID: profileID)
     }
 
     /// The tapped row for this chat, when it came from the same Gateway.
@@ -4520,6 +4567,9 @@ extension NodeAppModel {
             self.focusedChatSessionKey = nil
         }
         if let stableID = self.connectedGatewayID {
+            if self.explicitChatFocus?.rowAgentID == nil {
+                self.bareRowFocus[GatewayStableIdentifier.Key(stableID)] = nil
+            }
             GatewaySettingsStore.saveGatewayFocusedChatSessionKey(
                 stableID: stableID, sessionKey: self.focusedChatSessionKey)
         }
