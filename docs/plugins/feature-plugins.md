@@ -177,9 +177,9 @@ plugin state changes a contribution's appearance.
 Check `signal` after awaits: removal aborts it and retires host handles.
 
 **Files.** `host.ui.registerFilePreviewRenderer?.({id,extensions,mount})` previews
-workspace files up to 16 MiB by extension (`["stl"]`). Return a disposer from
-`mount(container,{name,bytes,signal})`. Files passes a filename and `Uint8Array`;
-failed previews fall back to source or download.
+workspace files (16 MiB maximum) by extension (`["stl"]`). Return a disposer from
+`mount(container,{name,bytes,signal,reportError})`. For asynchronous failures,
+call `reportError?.(error)` to restore source or download.
 
 **Session identity.** Use the view or action’s `sessionKey` and `agentId`, not
 the selected agent. Changing either retires view handles. Hiding the pane aborts pending header, composer, and message actions.

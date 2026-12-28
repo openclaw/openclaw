@@ -231,8 +231,21 @@ export function SidebarPanel(props: SidebarPanelProps) {
   const mobileMedia = () =>
     props.filePresentation === "mobile" &&
     (props.content?.kind === "image" || props.content?.kind === "attachment");
+  const downloadScope = (path: string) =>
+    [
+      props.content?.kind === "markdown" ? props.content.fileLinkSessionKey : undefined,
+      path,
+      props.attachmentRuntime.connectionEpoch,
+    ].join("\0");
+  const mobilePreview = () =>
+    props.filePresentation === "mobile" &&
+    props.content?.kind === "markdown" &&
+    props.fileView?.filePreviewRenderer &&
+    props.content.fileDownload;
   const mobileReader = () =>
-    mobileMedia() || (props.filePresentation === "mobile" && props.content?.kind === "file");
+    mobileMedia() ||
+    Boolean(mobilePreview()) ||
+    (props.filePresentation === "mobile" && props.content?.kind === "file");
   const markdownPresented = createMemo(() => props.content?.kind !== "attachment");
   return (
     <div
@@ -271,12 +284,28 @@ export function SidebarPanel(props: SidebarPanelProps) {
             </div>
           </div>
         </Show>
-        <Show when={props.filePresentation === "mobile" && props.content?.kind === "image"}>
+        <Show
+          when={
+            mobilePreview() ||
+            (props.filePresentation === "mobile" && props.content?.kind === "image")
+          }
+        >
           <SidebarFileMobileRail
             name={title()}
             identity={title()}
             back={props.fileBack}
             attachment={props.fileView?.fileAttachment}
+            actions={
+              <Show when={mobilePreview()}>
+                {(file) => (
+                  <FileDownloadButton
+                    scopeKey={downloadScope(file().path)}
+                    download={file().download}
+                    class="sidebar-file-mobile__button"
+                  />
+                )}
+              </Show>
+            }
           />
         </Show>
         <div
@@ -505,8 +534,14 @@ export function SidebarPanel(props: SidebarPanelProps) {
               </Match>
               <Match when={props.content?.kind === "markdown" ? props.content : undefined}>
                 {(content) => (
-                  <section class="sidebar-markdown-shell">
-                    <Show when={content().fileDownload}>
+                  <section
+                    class={
+                      mobilePreview()
+                        ? "sidebar-file-view sidebar-file-view--mobile"
+                        : "sidebar-markdown-shell"
+                    }
+                  >
+                    <Show when={!mobilePreview() && content().fileDownload}>
                       {(file) => (
                         <div class="sidebar-file-view__path-bar">
                           <div class="sidebar-file-view__path-field">
@@ -524,11 +559,7 @@ export function SidebarPanel(props: SidebarPanelProps) {
                           </div>
                           <div class="sidebar-file-view__actions">
                             <FileDownloadButton
-                              scopeKey={[
-                                content().fileLinkSessionKey,
-                                file().path,
-                                props.attachmentRuntime.connectionEpoch,
-                              ].join("\0")}
+                              scopeKey={downloadScope(file().path)}
                               download={(signal) => file().download(signal)}
                               class="btn btn--sm sidebar-file-view__action"
                             />
@@ -609,15 +640,17 @@ export function SidebarPanel(props: SidebarPanelProps) {
                         }}
                       </Show>
                     </FilePluginPreview>
-                    <Show when={props.filePresentation === "mobile" && content().fileDownload}>
+                    <Show
+                      when={
+                        props.filePresentation === "mobile" &&
+                        !mobilePreview() &&
+                        content().fileDownload
+                      }
+                    >
                       {(file) => (
                         <div class="sidebar-file-mobile__fallback-download">
                           <FileDownloadButton
-                            scopeKey={[
-                              content().fileLinkSessionKey,
-                              file().path,
-                              props.attachmentRuntime.connectionEpoch,
-                            ].join("\0")}
+                            scopeKey={downloadScope(file().path)}
                             download={(signal) => file().download(signal)}
                             class="btn btn--sm"
                             showLabel

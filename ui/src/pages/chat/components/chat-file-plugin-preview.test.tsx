@@ -2,13 +2,14 @@ import { createSignal } from "solid-js";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ControlUiViewContext } from "../../../../../src/plugin-sdk/control-ui.js";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import type { SessionFileDownload } from "../../../api/session-file-download.ts";
 import { createViewRuntime, replacement } from "../../../plugins/control-ui-view.test-support.ts";
 import { mountSolid } from "../../../test-helpers/mount-solid.ts";
 import { createSolidApplicationContextProvider } from "../../../test-helpers/solid-application-context.tsx";
 import { flush, waitForSolid } from "../../../test-helpers/solid-settle.ts";
 import { createInitializationContext } from "../chat-application-context.test-support.ts";
 import { ChatDetailPanel } from "./chat-detail-panel.tsx";
-import type { ChatDetailPanelContent, FilePreviewSource } from "./chat-sidebar-content-types.ts";
+import type { ChatDetailPanelContent } from "./chat-sidebar-content-types.ts";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -42,7 +43,7 @@ function previewPanel(initial: ChatDetailPanelContent, fail = false) {
 }
 
 function binary(
-  download: FilePreviewSource["download"],
+  download: (signal: AbortSignal) => Promise<SessionFileDownload | null>,
   sizeBytes = 1,
   name = "part.model",
 ): ChatDetailPanelContent {

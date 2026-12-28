@@ -28,7 +28,7 @@ export type FileViewControls = {
   workspace?: FileReaderWorkspace;
   onCloseSearch?: (reason: MobileFileFindCloseReason) => void;
   readingMode?: FileReadingMode;
-  filePreviewRenderer?: string;
+  filePreviewRenderer?: { key: string; signal: AbortSignal };
   imagePreview?: { content: string };
   markdown?: { content: string; options: MarkdownRenderOptions };
   onReadingModeChange?: (mode: FileReadingMode) => void;

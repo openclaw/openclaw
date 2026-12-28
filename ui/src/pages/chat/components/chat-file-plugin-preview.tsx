@@ -10,6 +10,7 @@ import {
   DOCUMENT_PREVIEW_TIMEOUT_MS,
   readDocumentPreviewBytes,
 } from "./chat-document-preview.ts";
+import type { FileViewControls } from "./chat-file-reader-controls.ts";
 import { isHtmlDocument } from "./chat-html-preview.ts";
 import type {
   ChatDetailPanelContent,
@@ -30,7 +31,7 @@ export function createFilePreviewRenderer(content: () => ChatDetailPanelContent 
         isHtmlDocument(file.mimeType ?? "", file.name) ||
         isSvgImageMediaPath(file.name, file.mimeType)
       ) {
-        return;
+        return undefined;
       }
       name = file.name;
     } else if (
@@ -41,33 +42,43 @@ export function createFilePreviewRenderer(content: () => ChatDetailPanelContent 
     ) {
       name = file.fileDownload.name;
     } else {
-      return;
+      return undefined;
     }
     const extension = name.match(/\.([a-z0-9_-]+)$/i)?.[1]?.toLowerCase();
-    return (
-      extension &&
-      runtime
-        ?.read()
-        .registrations("filePreviewRenderers")
-        .find((entry) => entry.value.extensions.includes(extension))?.key
-    );
+    if (!extension) {
+      return undefined;
+    }
+    const match = runtime
+      ?.read()
+      .registrations("filePreviewRenderers")
+      .find((entry) => entry.value.extensions.includes(extension));
+    return match && { key: match.key, signal: match.signal };
   });
 }
 
 export function FilePluginPreview(props: {
-  renderer?: string;
+  renderer?: FileViewControls["filePreviewRenderer"];
   name: string;
   source?: FilePreviewSource | FileSidebarContent;
   active?: boolean;
   onFailure?: () => void;
   children?: Element;
 }) {
-  const source = createMemo(() =>
-    props.active !== false && props.renderer ? props.source : undefined,
+  const source = createMemo(
+    () =>
+      props.active !== false && props.renderer && props.source
+        ? { file: props.source, renderer: props.renderer }
+        : undefined,
+    {
+      equals: (a, b) =>
+        a?.file === b?.file &&
+        a?.renderer.key === b?.renderer.key &&
+        a?.renderer.signal === b?.renderer.signal,
+    },
   );
   return (
     <Show when={source()} keyed fallback={props.children}>
-      {(file) => {
+      {({ file, renderer }) => {
         const [bytes, setBytes] = createSignal<Uint8Array>();
         const [failed, setFailed] = createSignal(false);
         const fail = () => {
@@ -82,7 +93,7 @@ export function FilePluginPreview(props: {
             } else {
               setBytes(encoded);
             }
-            return;
+            return undefined;
           }
           const controller = new AbortController();
           const signal = AbortSignal.any([
@@ -109,7 +120,7 @@ export function FilePluginPreview(props: {
               {(value) => (
                 <PluginView
                   kind="filePreviewRenderers"
-                  contributionKey={props.renderer!}
+                  contributionKey={renderer.key}
                   props={{ name: pathDisplayName(props.name), bytes: value() }}
                   mountDefaultView={() => {
                     fail();

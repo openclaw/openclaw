@@ -30,7 +30,8 @@ type FilePresentationState = {
   fileSearchOpen: boolean;
   fileWrap: boolean;
   fileReadingMode: FileReadingMode;
-  filePreviewRenderer?: string;
+  fileReadingModeExplicit: boolean;
+  filePreviewRenderer?: FileViewControls["filePreviewRenderer"];
   fileWrapBeforeEdit: boolean | null;
   fileReadingModeBeforeEdit: FileReadingMode | null;
   fileReadingModeBeforeSearch: FileReadingMode | null;
@@ -48,6 +49,7 @@ export function createFilePresentationState(mobile: boolean): FilePresentationSt
     fileSearchOpen: false,
     fileWrap: mobile && loadFileWrapPreference(),
     fileReadingMode: "highlighted",
+    fileReadingModeExplicit: false,
     fileWrapBeforeEdit: null,
     fileReadingModeBeforeEdit: null,
     fileReadingModeBeforeSearch: null,
@@ -201,6 +203,7 @@ export function createFilePresentationActions(context: {
     if (mode === "preview") {
       closeFileSearch("outside");
     }
+    presentation.fileReadingModeExplicit = true;
     presentation.fileReadingMode = mode;
     context.invalidate();
   };
@@ -269,6 +272,7 @@ export function createFilePresentationActions(context: {
           content.mimeType !== "text/markdown" &&
           !isSvgImageMediaPath(content.name, content.mimeType);
     presentation.fileWrapBeforeEdit = null;
+    presentation.fileReadingModeExplicit = false;
     presentation.fileReadingMode =
       content?.kind === "file" &&
       navigation?.line == null &&

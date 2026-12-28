@@ -618,7 +618,19 @@ function DetailPanel(props: ChatDetailPanelProps, host: ChatDetailPanelElement) 
     const runtime = props.attachmentRuntime;
     const contentChanged = content !== previousContent;
     const nextRenderer = renderer();
-    if (presentation.filePreviewRenderer && !nextRenderer && !contentChanged) {
+    if (
+      !contentChanged &&
+      content?.kind === "file" &&
+      nextRenderer &&
+      !presentation.filePreviewRenderer &&
+      !presentation.fileReadingModeExplicit &&
+      !presentation.fileSearchOpen &&
+      !fileEditing &&
+      navigation?.line == null &&
+      content.line == null
+    ) {
+      presentation.fileReadingMode = "preview";
+    } else if (presentation.filePreviewRenderer && !nextRenderer && !contentChanged) {
       if (presentation.fileReadingMode === "preview") {
         presentation.fileReadingMode = "highlighted";
       }

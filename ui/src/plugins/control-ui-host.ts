@@ -434,8 +434,8 @@ export function createControlUiPluginHost(
         return registerContribution(runtime, owner, "filePreviewRenderers", {
           id,
           extensions: extensions.map((extension) => extension.toLowerCase()),
-          mount: (container, { props, signal }) => ({
-            dispose: mount(container, { ...props, signal }),
+          mount: (container, { props, signal, reportError }) => ({
+            dispose: mount(container, { ...props, signal, reportError }),
           }),
         });
       },

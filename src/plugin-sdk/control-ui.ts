@@ -191,7 +191,12 @@ type ControlUiFilePreviewRenderer = {
   extensions: readonly string[];
   mount: (
     container: HTMLElement,
-    file: { name: string; bytes: Uint8Array; signal: AbortSignal },
+    file: {
+      name: string;
+      bytes: Uint8Array;
+      signal: AbortSignal;
+      reportError?: (error: unknown) => void;
+    },
   ) => ControlUiDisposer;
 };
 

@@ -323,7 +323,16 @@ function PluginViewContent(props: PluginViewProps, host: PluginViewElement) {
         data-plugin-view-root
         style={
           props.kind === "filePreviewRenderers"
-            ? { flex: "1", "min-width": 0, "min-height": 0, overflow: "auto" }
+            ? {
+                position: "relative",
+                flex: "1 1 0",
+                width: "100%",
+                height: "100%",
+                "min-width": 0,
+                "min-height": 0,
+                overflow: "auto",
+                background: "var(--panel)",
+              }
             : { display: "contents" }
         }
         ref={(element) => {
