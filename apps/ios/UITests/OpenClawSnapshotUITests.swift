@@ -398,12 +398,13 @@ final class OpenClawSnapshotUITests: XCTestCase {
         XCTAssertTrue(keyboard.waitForExistence(timeout: 3))
         let introduction = keyboard.buttons["Continue"]
         let letter = keyboard.keys.matching(NSPredicate(format: "label ==[c] %@", "h")).firstMatch
-        // The keyboard can appear before either QuickPath's introduction or its keys.
+        // The keyboard can appear before either QuickPath or its keys. Query existence
+        // first because checking a missing button's hit point retries until the wait expires.
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            MainActor.assumeIsolated { introduction.isHittable || letter.isHittable }
+            MainActor.assumeIsolated { introduction.exists || letter.exists }
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 3), .completed)
-        if introduction.isHittable { introduction.tap() }
+        if introduction.exists { introduction.tap() }
         XCTAssertTrue(letter.wait(for: \.isHittable, toEqual: true, timeout: 3))
 
         // Repositioning within an already-focused protected field must not let the
