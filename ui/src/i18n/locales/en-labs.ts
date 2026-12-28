@@ -17,7 +17,7 @@ const enLabs = {
       refresh: "Refresh configuration",
     },
     localEmbeddings: {
-      title: "Local embeddings",
+      title: en.labsPage.localEmbeddings.title,
       admin: "Ask an administrator to change this setting.",
       unavailable: "Install, update or enable ONNX, then try again.",
       description:

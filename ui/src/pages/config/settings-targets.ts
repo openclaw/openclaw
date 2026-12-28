@@ -1,7 +1,6 @@
 import type { RouteId } from "../../app-route-paths.ts";
 import type { NativeDeviceSettingsSnapshot } from "../../app/native-device-settings.ts";
 import { registerChatComposerEnglish } from "../../i18n/locales/en-chat-composer.ts";
-import { registerLabsEnglish } from "../../i18n/locales/en-labs.ts";
 import { registerRouteSubtitlesEnglish } from "../../i18n/locales/en-route-subtitles.ts";
 import { registerSessionOrganizationSharedEnglish } from "../../i18n/locales/en-session-organization-shared.ts";
 import {
@@ -14,8 +13,6 @@ import { sessionSourcePresentations } from "./session-source-presentation.ts";
 registerRouteSubtitlesEnglish();
 
 registerChatComposerEnglish();
-
-registerLabsEnglish();
 
 registerSessionOrganizationSharedEnglish();
 
