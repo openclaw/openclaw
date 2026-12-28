@@ -592,8 +592,8 @@ it.each([
     const reads = new Map<string, number>();
     const readFile = fs.readFile.bind(fs);
     vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
-      const file = String(args[0]);
-      if (![wrapper, scriptPath, optional].includes(file)) {
+      const file = args[0];
+      if (typeof file !== "string" || ![wrapper, scriptPath, optional].includes(file)) {
         return readFile(...args);
       }
       const count = (reads.get(file) ?? 0) + 1;
