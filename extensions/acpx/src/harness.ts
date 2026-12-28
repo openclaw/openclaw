@@ -1,5 +1,4 @@
 import { isDeepStrictEqual } from "node:util";
-import { createAgentRegistry } from "acpx/agent-registry";
 import {
   AgentHarnessPreflightError,
   type AgentHarnessCompactParams,
@@ -11,7 +10,11 @@ import { renderAgentCommand } from "./command-line.js";
 import { resolveAcpxPluginConfig } from "./config.js";
 import { harnessSessionKey } from "./harness-session-key.js";
 import { createAcpxAgentRegistry } from "./native-agents.js";
-import { isInstalledAgyCommand, resolveNativeCliLaunch } from "./native-cli-launch.js";
+import {
+  isInstalledAgyCommand,
+  isInstalledAntigravityStandaloneCommand,
+  resolveNativeCliLaunch,
+} from "./native-cli-launch.js";
 import { runNativeCliSignIn } from "./native-cli-sign-in.js";
 import type { CompleteAcpRuntime } from "./runtime-proxy.js";
 import { projectVibeMistralModels } from "./vibe-model.js";
@@ -534,11 +537,10 @@ export function createAcpAgentHarness(params: {
               isInstalledAgyCommand(savedCommand) &&
               isDeepStrictEqual(saved, agyContainedCommand(savedCommand, stateDir));
           } else {
-            const fallback = createAgentRegistry().inspect(params.agent)?.launch;
             restored =
               isDeepStrictEqual(saved, command) ||
               isInstalledAgyCommand(saved) ||
-              (fallback?.kind === "installed" && isDeepStrictEqual(saved, fallback.argv));
+              isInstalledAntigravityStandaloneCommand(saved);
           }
           if (!restored) {
             const message =

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { createAgentRegistry } from "acpx/agent-registry";
+import { createAgentRegistry, resolveAgentArgv } from "acpx/agent-registry";
 
 type NativeCliLaunch = {
   argv: readonly string[];
@@ -49,31 +49,63 @@ export function withNativeCliLaunches(
   return { ...overrides, ...configured };
 }
 
-// A saved native launch can point to a later PATH entry after a CLI install.
+function installedOnPath(command: string[]): boolean {
+  const [executable] = command;
+  if (!executable || !path.isAbsolute(executable)) {
+    return false;
+  }
+  const windows = process.platform === "win32";
+  const comparable = (value: string) => (windows ? value.toLowerCase() : value);
+  if (
+    !(process.env.PATH ?? "").split(path.delimiter).some((entry) => {
+      const directory = windows ? entry.trim() : entry;
+      return (
+        (!windows || directory.length > 0) &&
+        comparable(path.resolve(directory)) === comparable(path.dirname(executable))
+      );
+    })
+  ) {
+    return false;
+  }
+  const launch = createAgentRegistry({ overrides: { antigravity: command } }).inspect(
+    "antigravity",
+  )?.launch;
+  return launch?.kind === "installed";
+}
+
+// Match the stock command, but allow a later PATH entry to satisfy it.
 export function isInstalledAgyCommand(command: readonly string[]): boolean {
   const [cli, subcommand] = command;
   if (!cli || command.length !== 2 || subcommand !== "acp") {
     return false;
   }
-  const current = resolveNativeCliLaunch("antigravity");
-  if (current?.argv[0] === cli) {
+  if (resolveNativeCliLaunch("antigravity")?.argv[0] === cli) {
     return true;
   }
-  const windows = process.platform === "win32";
-  const comparable = (value: string) => (windows ? value.toLowerCase() : value);
-  const filename = comparable(path.basename(cli));
-  if (
-    !path.isAbsolute(cli) ||
-    (filename !== "agy" && !(windows && filename === "agy.exe")) ||
-    !process.env.PATH?.split(path.delimiter).some((entry) => {
-      const directory = windows ? entry.trim().replace(/^"|"$/g, "") : entry;
-      return directory && comparable(path.resolve(directory)) === comparable(path.dirname(cli));
-    })
-  ) {
+  const filename = path.basename(cli);
+  const matchesName =
+    process.platform === "win32"
+      ? (process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD")
+          .split(";")
+          .map((extension) => extension.trim().toLowerCase())
+          .filter(Boolean)
+          .some((extension) => filename.toLowerCase() === `agy${extension}`)
+      : filename === "agy";
+  return matchesName && installedOnPath([cli, subcommand]);
+}
+
+export function isInstalledAntigravityStandaloneCommand(command: string[]): boolean {
+  const [executable] = command;
+  const stock = resolveAgentArgv("antigravity");
+  if (!executable || !stock || command.length !== stock.length) {
     return false;
   }
-  const launch = createAgentRegistry({
-    overrides: { antigravity: [cli, subcommand] },
-  }).inspect("antigravity")?.launch;
-  return launch?.kind === "installed";
+  const filename = path.basename(executable);
+  const executableMatches =
+    process.platform === "win32" ? filename.toLowerCase() === stock[0] : filename === stock[0];
+  return (
+    executableMatches &&
+    stock.slice(1).every((arg, index) => arg === command[index + 1]) &&
+    installedOnPath(command)
+  );
 }
