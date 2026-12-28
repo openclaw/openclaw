@@ -3,8 +3,13 @@ import { createHash } from "node:crypto";
 const CHUNK_BYTES = 1024 * 1024;
 
 async function readInto(file, buffer, position) {
-  for (let offset = 0; offset < buffer.length; ) {
-    const { bytesRead } = await file.read(buffer, offset, buffer.length - offset, position + offset);
+  for (let offset = 0; offset < buffer.length;) {
+    const { bytesRead } = await file.read(
+      buffer,
+      offset,
+      buffer.length - offset,
+      position + offset,
+    );
     if (bytesRead === 0) {
       throw new Error("Checkpoint ended before its declared tensor range.");
     }
@@ -13,7 +18,7 @@ async function readInto(file, buffer, position) {
 }
 
 async function writeAndHash(file, data, hash) {
-  for (let offset = 0; offset < data.length; ) {
+  for (let offset = 0; offset < data.length;) {
     const { bytesWritten } = await file.write(data, offset, data.length - offset);
     if (bytesWritten === 0) {
       throw new Error("Could not write the ONNX graph.");
