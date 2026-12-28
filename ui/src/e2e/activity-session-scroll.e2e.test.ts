@@ -421,7 +421,7 @@ suite.define(() => {
     );
   });
 
-  it.each(["settled", "rapid"] as const)(
+  it.each(["settled", "successive"] as const)(
     "keeps Activity position and focus after %s Back through the mobile chat menu",
     async (timing) => {
       await suite.withPage(
@@ -479,7 +479,7 @@ suite.define(() => {
               .toBe(true);
             await expect.poll(() => page.locator(".shell--nav-drawer-open").count()).toBe(0);
           };
-          if (timing === "rapid") {
+          if (timing === "successive") {
             await returnThroughDrawerWithBrowserBack(page, returned);
           } else {
             await closeDrawerWithBrowserBack(page);

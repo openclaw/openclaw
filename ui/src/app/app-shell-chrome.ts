@@ -163,10 +163,12 @@ export class ShellChromeOwner {
       const canCancelBack = navigator.vendor !== "Apple Computer, Inc.";
       this.listeners.push(
         listen(navigation, "navigate", (event) => {
+          if (event.defaultPrevented) {
+            return;
+          }
           this.cancelNavDrawerFocus();
           const current = navigation.currentEntry;
           if (
-            event.defaultPrevented ||
             event.navigationType !== "traverse" ||
             !event.destination.sameDocument ||
             !current ||

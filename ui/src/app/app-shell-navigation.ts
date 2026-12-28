@@ -122,6 +122,12 @@ export class ShellNavigationOwner {
       return;
     }
     this.closeAssistantSheet();
+    // The synchronous history write retires the previous drawer focus request.
+    // Close afterward so this destination's focus return remains pending.
+    context.navigate(
+      routeId,
+      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
+    );
     if (
       intent !== "sidebar-section" ||
       !isMobileNavLayout() ||
@@ -131,10 +137,6 @@ export class ShellNavigationOwner {
     ) {
       this.host.closeNavDrawer({ restoreFocus: routeId !== "new-session", finishMotion: true });
     }
-    context.navigate(
-      routeId,
-      isSessionRouteId(routeId) ? this.chatNavigationOptions(routeId, options) : options,
-    );
   };
 
   recoverNotFoundRoute(): boolean {

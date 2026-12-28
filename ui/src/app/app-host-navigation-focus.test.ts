@@ -146,6 +146,45 @@ it("lets Apple browser Back commit without restoring drawer focus", () => {
   expect(document.activeElement).toBe(composer);
 });
 
+it.each(["push", "replace"])(
+  "retains destination focus after a synchronous %s",
+  (navigationType) => {
+    const events = navigationEvents();
+    const frames = frameScheduler();
+    const { shell, trigger } = focusableShell();
+    const runtime = bootstrapApplication();
+    onTestFinished(() => runtime.stop());
+    shell.runtime = runtime;
+    const navigate = vi.spyOn(runtime.context, "navigate").mockImplementation(() => {
+      events.attempt({ navigationType });
+    });
+    Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+
+    shell.shellNavigation.navigate("sessions");
+
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("sessions", undefined);
+    expect(shell.navDrawerOpen).toBe(false);
+    expect(frames.pending()).toBe(1);
+    frames.flush();
+    expect(document.activeElement).toBe(trigger);
+  },
+);
+
+it("preserves pending drawer focus when a navigation was already vetoed", () => {
+  const events = navigationEvents();
+  const frames = frameScheduler();
+  const { shell, trigger } = focusableShell();
+  Object.assign(shell, { navDrawerOpen: true, navDrawerTrigger: trigger });
+  shell.closeNavDrawer({ restoreFocus: true });
+
+  events.attempt({ navigationType: "replace", prevented: true });
+
+  expect(frames.pending()).toBe(1);
+  expect(frames.cancel).not.toHaveBeenCalled();
+  frames.flush();
+  expect(document.activeElement).toBe(trigger);
+});
+
 it.each([
   { name: "already prevented", prevented: true, remainsOpen: true },
   { name: "same entry", index: 2, remainsOpen: true },
@@ -180,7 +219,7 @@ it.each(["navigation", "reopen", "disconnect"])("cancels deferred drawer focus o
   shell.closeNavDrawer({ restoreFocus: true });
   expect(frames.pending()).toBe(1);
   if (reason === "navigation") {
-    events.attempt({ navigationType: "replace", prevented: true });
+    events.attempt({ navigationType: "replace" });
   } else if (reason === "reopen") {
     const runtime = bootstrapApplication();
     onTestFinished(() => runtime.stop());

@@ -526,6 +526,64 @@ suite.define(() => {
     });
   });
 
+  it.each(["unvisited", "previously visited"] as const)(
+    "returns keyboard focus after choosing the %s chat from the drawer",
+    async (destination) => {
+      await suite.withPage(phoneBackOptions, async ({ page }) => {
+        const errors: string[] = [];
+        const onError = (error: Error) => errors.push(error.message);
+        page.on("pageerror", onError);
+        await openSessionAFromSessions(page);
+        const target = page.locator(
+          '.shell-nav .sidebar-recent-session[data-session-key="agent:main:session-b"] a.sidebar-recent-session__link',
+        );
+        if (destination === "previously visited") {
+          await navigationDrawerToggle(page).tap();
+          await expectDrawerState(page, true);
+          await target.tap();
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+          await page.goBack();
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-a" });
+        }
+        const toggle = navigationDrawerToggle(page);
+        const trigger = await toggle.elementHandle();
+        if (!trigger) {
+          throw new Error("The drawer opener must be rendered before keyboard navigation");
+        }
+        try {
+          await toggle.tap();
+          await expectDrawerState(page, true);
+          await expect(target).toHaveCount(1);
+          await target.focus();
+          await expect(target).toBeFocused();
+          await page.keyboard.press("Enter");
+          await waitForControlUiRoute(page, { routeId: "chat", pathname: "/chat/main/session-b" });
+          await expectDrawerState(page, false);
+          const hasReturnedFocus = () =>
+            trigger.evaluate((opener) => {
+              const expected =
+                opener.isConnected && opener.checkVisibility()
+                  ? opener
+                  : document.querySelector("main#control-ui-main");
+              return expected !== null && document.activeElement === expected;
+            });
+          await expect.poll(hasReturnedFocus).toBe(true);
+          await page.evaluate(
+            () =>
+              new Promise<void>((resolve) => {
+                requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+              }),
+          );
+          await expect.poll(hasReturnedFocus).toBe(true);
+          expect(errors).toEqual([]);
+        } finally {
+          page.off("pageerror", onError);
+          await trigger.dispose();
+        }
+      });
+    },
+  );
+
   it("closes only the drawer on Back after opening Automations from the menu", async () => {
     await suite.withPage(phoneBackOptions, async ({ page }) => {
       await installMockGateway(page, {
