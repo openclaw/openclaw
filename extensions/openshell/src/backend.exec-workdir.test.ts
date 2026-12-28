@@ -779,10 +779,12 @@ it("keeps the last settled skills publication through failed staging and upload"
   });
   try {
     await expect(prepare(backend)).rejects.toThrow("skills upload failed");
-    await expect(statCopySource({ filePath: rootPath })).resolves.toBeNull();
+    await expect(statCopySource({ filePath: rootPath })).resolves.toMatchObject({
+      type: "directory",
+    });
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).rejects.toThrow("file not found");
+    ).resolves.toEqual([]);
     failSkillsUpload = false;
     await withExec(backend);
     await expect(

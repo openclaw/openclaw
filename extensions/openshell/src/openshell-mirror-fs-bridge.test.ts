@@ -940,6 +940,27 @@ it("treats an absent materialized skills source as an empty published mirror roo
   ).rejects.toThrow("boundary checks failed");
 });
 
+it.runIf(process.platform !== "win32")(
+  "reads direct mirror copy sources through search-only parents",
+  async () => {
+    await seedLocal("search-only/note.txt", "searchable");
+    const dir = local("search-only");
+    await fs.chmod(dir, 0o111);
+    try {
+      const filePath = "/sandbox/search-only/note.txt";
+      await expect(bridge.copySourceAdmission.resolvePolicyPaths({ filePath })).resolves.toContain(
+        filePath,
+      );
+      await expect(bridge.statCopySource({ filePath })).resolves.toMatchObject({ type: "file" });
+      await expect(bridge.readFile({ filePath, expectedPolicyPath: filePath })).resolves.toEqual(
+        Buffer.from("searchable"),
+      );
+    } finally {
+      await fs.chmod(dir, 0o755);
+    }
+  },
+);
+
 it("reuses validated mirror directory inventories across copy checks", async () => {
   const fileNames = Array.from({ length: 10 }, (_, index) => `file-${index}.txt`);
   for (const fileName of fileNames) {

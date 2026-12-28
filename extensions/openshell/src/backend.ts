@@ -951,10 +951,13 @@ class OpenShellSandboxBackendImpl {
     const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
       this.params.remoteWorkspaceDir,
     );
+    const normalizedRemote = normalizeRemotePath(remote);
+    const normalizedRemoteSkills = normalizeRemotePath(remoteSkillsWorkspaceDir);
     if (
       this.params.createParams.cfg.workspaceAccess === "rw" &&
       this.params.createParams.skillsWorkspaceDir &&
-      isOpenShellRemotePathInside(remote, remoteSkillsWorkspaceDir)
+      normalizedRemote !== normalizedRemoteSkills &&
+      isOpenShellRemotePathInside(normalizedRemote, normalizedRemoteSkills)
     ) {
       this.setSkillsWorkspacePublication("absent");
     }
@@ -1002,7 +1005,7 @@ class OpenShellSandboxBackendImpl {
         run({
           publish: async () => {
             await clear();
-            this.setSkillsWorkspacePublication("absent");
+            this.setSkillsWorkspacePublication("empty");
             await plan.publish();
             this.setSkillsWorkspacePublication("uploaded");
           },

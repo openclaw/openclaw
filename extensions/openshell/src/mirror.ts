@@ -213,7 +213,15 @@ async function mirrorResolveEntry(
     }
     throw error;
   }
-  const entries = await mirrorReadDirectoryNames(parentDir);
+  let entries: { names: string[]; nameSet: Set<string> };
+  try {
+    entries = await mirrorReadDirectoryNames(parentDir);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM")) {
+      return { name: requestedName, stats: requestedStats };
+    }
+    throw error;
+  }
   if (entries.nameSet.has(requestedName)) {
     return { name: requestedName, stats: requestedStats };
   }
@@ -221,7 +229,15 @@ async function mirrorResolveEntry(
   if (matched) {
     return matched;
   }
-  const refreshed = await mirrorReadDirectoryNames(parentDir, true);
+  let refreshed: { names: string[]; nameSet: Set<string> };
+  try {
+    refreshed = await mirrorReadDirectoryNames(parentDir, true);
+  } catch (error) {
+    if (hasNodeErrorCode(error, "EACCES") || hasNodeErrorCode(error, "EPERM")) {
+      return { name: requestedName, stats: requestedStats };
+    }
+    throw error;
+  }
   if (refreshed.nameSet.has(requestedName)) {
     return { name: requestedName, stats: requestedStats };
   }
