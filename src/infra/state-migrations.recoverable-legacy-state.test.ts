@@ -182,6 +182,43 @@ it.each([false, true])(
     }),
 );
 
+it.each([
+  ["discord", "discord/thread-bindings.json"],
+  ["device-pair", "device-pair-notify.json"],
+  ["imessage", "imessage/reply-cache.jsonl"],
+])("starts the Gateway with retired %s files while Doctor still refuses", (pluginId, file) =>
+  withOpenClawTestState({ label: "retired-start" }, async ({ stateDir, env }) => {
+    const source = path.join(stateDir, file);
+    await fs.mkdir(path.dirname(source), { recursive: true });
+    await fs.writeFile(source, "{}");
+    const receipts = async (invocationPurpose: "startup" | "doctor") =>
+      (
+        await runPluginMigrations(pluginId, {
+          invocationPurpose,
+          config: {},
+          env,
+          stateDir,
+          oauthDir: path.join(stateDir, "credentials"),
+          context: createPluginDoctorStateMigrationContext({ pluginId, env, config: {} }),
+        })
+      ).map(({ id, result }) => migrationReceipt(id, result));
+
+    const startup = await receipts("startup");
+    expect(startup).toContainEqual(
+      expect.objectContaining({
+        outcome: "warning",
+        warnings: [expect.stringContaining(source)],
+      }),
+    );
+    expect(() => throwIfDoctorStateMigrationRefused(startup)).not.toThrow();
+    const doctor = await receipts("doctor");
+    expect(() => throwIfDoctorStateMigrationRefused(doctor)).toThrow(
+      "Doctor stopped because a state migration refused",
+    );
+    await expectFile(source, "{}");
+  }),
+);
+
 it("keeps a shared source blocked when another cleanup owner does not opt in", () =>
   withOpenClawTestState({ label: "shared-cleanup-policy" }, async ({ stateDir }) => {
     const sourcePath = path.join(stateDir, "shared-cache.json");
