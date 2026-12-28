@@ -401,32 +401,28 @@ it("leaves the refresh request unchanged without strictScope", async () => {
 });
 
 it.each([
-  { scope: "docs.read offline_access", advertised: true, requested: "docs.read offline_access" },
-  { scope: "docs.read offline_access", advertised: false, requested: "docs.read" },
-  { scope: "docs.read", advertised: true, requested: "docs.read" },
-])(
-  "renews with $requested when $scope is allowed and offline_access is advertised: $advertised",
-  async ({ scope, advertised, requested }) => {
-    const oauth = { scope, strictScope: true };
-    const original = "docs.read docs.write offline_access";
-    seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, operator(), original);
-    Object.assign(fixture.control, {
-      expiresIn: 1,
-      offlineAccessAdvertised: advertised,
-      rotatesOnlyForOfflineAccess: true,
-    });
-    expect(await accessToken(oauth)).toBe("fixture-access-1");
-    if (requested.includes("offline_access")) {
-      expect(await accessToken(oauth)).toBe("fixture-access-2");
-      expect(refreshScopesRequested()).toEqual([requested, requested]);
-    } else {
-      await expect(accessToken(oauth)).rejects.toThrow("invalid_grant");
-      expect(refreshScopesRequested()).toEqual([requested]);
-    }
-    expect(fixture.permissionsOf("fixture-access-1")).toBe(requested);
-    expect((await readStore()).tokens?.scope).toBe(requested);
-  },
-);
+  { scope: "docs.read offline_access", granted: "docs.read" },
+  { scope: "docs.read offline_access", granted: "docs.read offline_access" },
+])("renews a sign-in for $granted with those scopes when $scope is allowed", async (entry) => {
+  const oauth = { scope: entry.scope, strictScope: true };
+  seedGrant(entry.granted, { tokenExpiresAt: Date.now() - 1 });
+  Object.assign(fixture.control, { expiresIn: 1, refreshScope: entry.granted });
+  expect(await accessToken(oauth)).toBe("fixture-access-1");
+  expect(await accessToken(oauth)).toBe("fixture-access-2");
+  expect(refreshScopesRequested()).toEqual([entry.granted, entry.granted]);
+  expect((await readStore()).tokens?.scope).toBe(entry.granted);
+});
+
+it("needs a new sign-in when the provider rotates only for an unreported offline_access", async () => {
+  const oauth = { scope: "docs.read offline_access", strictScope: true };
+  const original = "docs.read offline_access";
+  seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 }, operator(), original);
+  Object.assign(fixture.control, { expiresIn: 1, rotatesOnlyForOfflineAccess: true });
+  expect(await accessToken(oauth)).toBe("fixture-access-1");
+  await expect(accessToken(oauth)).rejects.toThrow("invalid_grant");
+  expect(refreshScopesRequested()).toEqual(["docs.read"]);
+  expect(await statusOf(oauth)).toBe("requires-authorization");
+});
 
 it("asks for a new sign-in when the provider rejects the scope of a refresh", async () => {
   seedGrant("docs.read", { tokenExpiresAt: Date.now() - 1 });
@@ -509,6 +505,7 @@ it("keeps a refresh with a wider scope unsaved and requires a new sign-in", asyn
 it.each([
   { name: "no recorded scope", scope: undefined },
   { name: "a wider scope", scope: "docs.read docs.write" },
+  { name: "an unlisted offline_access", scope: "docs.read offline_access" },
   { name: "a differently cased scope", scope: "Docs.Read" },
 ])("requires sign-in for a saved grant with $name", async ({ scope }) => {
   seedGrant(scope);

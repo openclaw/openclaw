@@ -116,13 +116,8 @@ export function limitMcpOAuthRefreshRequest(
   store: McpOAuthStore,
 ): URLSearchParams {
   const recorded = scopeNames(store.tokens?.scope);
-  const offlineAccessOffered =
-    store.discoveryState?.authorizationServerMetadata?.scopes_supported?.includes(OFFLINE_ACCESS);
-  const scope = limit.filter(
-    (name) => recorded.includes(name) || (name === OFFLINE_ACCESS && offlineAccessOffered),
-  );
   const limited = new URLSearchParams(form);
-  limited.set("scope", scope.join(" "));
+  limited.set("scope", limit.filter((name) => recorded.includes(name)).join(" "));
   return limited;
 }
 

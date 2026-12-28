@@ -26,12 +26,10 @@ export async function startScopedMcpServer() {
     refreshScope?: string;
     rejectsRefreshScope?: boolean;
     rotatesOnlyForOfflineAccess?: boolean;
-    offlineAccessAdvertised: boolean;
     expiresIn: number;
     unauthorizedScope?: string;
     writeChallenge: string;
   } = {
-    offlineAccessAdvertised: true,
     expiresIn: 3600,
     writeChallenge: 'error="insufficient_scope", scope="docs.write"',
   };
@@ -56,11 +54,7 @@ export async function startScopedMcpServer() {
         grant_types_supported: ["authorization_code", "refresh_token"],
         token_endpoint_auth_methods_supported: ["none"],
         code_challenge_methods_supported: ["S256"],
-        scopes_supported: [
-          "docs.read",
-          "docs.write",
-          ...(control.offlineAccessAdvertised ? ["offline_access"] : []),
-        ],
+        scopes_supported: ["docs.read", "docs.write", "offline_access"],
       });
     }
     if (path === "/register") {

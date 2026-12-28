@@ -197,13 +197,15 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
 - OpenClaw asks for exactly the listed scopes, separated by spaces. If the server asks
   for another scope, that request fails with an error that names the scope. The current
   sign-in keeps working for everything else.
-- `offline_access` has no exception. List it if your provider needs it to keep you
-  signed in.
+- `offline_access` has no exception. If your provider needs it to keep you signed in,
+  list it before you sign in.
 - Use the scope names that the provider returns, with the same upper and lower case. If
   a sign-in or a token refresh returns a name that is not listed, OpenClaw does not save
   the new token. The error names the scope so that you can add it if you accept it.
-- When OpenClaw renews a sign-in, it asks only for the listed scopes that the sign-in
-  already has. If the provider or OpenClaw refuses the renewal, sign in again.
+- When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
+  reported for it. If the provider grants `offline_access` without reporting it, OpenClaw
+  leaves it out. You may then need to sign in again when the token expires.
+- If the provider or OpenClaw refuses the renewal, sign in again.
 - An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
   its scopes were never recorded. The same happens when you remove a scope from the list.
 - If a sign-in already needed a new sign-in before you set `strictScope`, it still does.
