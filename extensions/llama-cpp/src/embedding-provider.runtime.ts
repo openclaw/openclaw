@@ -19,6 +19,7 @@ import {
   LLAMA_CPP_PROVIDER_ID,
   resolveLlamaCppModelCacheDir,
 } from "./defaults.js";
+import { assertManagedMediaSettings } from "./embedding-media-admission.js";
 import { embeddingMedia, hasInlineMedia } from "./embedding-media.runtime.js";
 import { LLAMA_SERVER_RELEASE } from "./llama-server-assets.js";
 import {
@@ -51,29 +52,6 @@ function resolveProviderPort(provider: ModelProviderConfig): number {
   return port;
 }
 
-function assertCpuMediaDevices(args: readonly string[]) {
-  // b12774 merges the router CLI over each preset. Worker argv overrides inherited device env.
-  const devices = new Map<string, string | undefined>();
-  for (const [index, arg] of args.entries()) {
-    const [flag, inline] = arg.split("=", 2);
-    if (flag === "--device" || flag === "-dev") {
-      devices.set("device", inline ?? args[index + 1]);
-    } else if (flag === "--mmproj-device" || flag === "--mmproj_device" || flag === "-mmdev") {
-      devices.set("mmproj-device", inline ?? args[index + 1]);
-    }
-  }
-  for (const [key, value] of devices) {
-    if (value !== "none") {
-      throw Object.assign(
-        new Error(
-          `Router-wide --${key} overrides CPU placement for local media embeddings. Remove it from models.providers.llama-cpp.localService.args, set ${key} in the desired model's preset section instead, and restart the router.`,
-        ),
-        { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
-      );
-    }
-  }
-}
-
 async function prepareEmbeddingServer(
   options: EmbeddingProviderCreateOptions,
   embeddingSource: string,
@@ -90,16 +68,19 @@ async function prepareEmbeddingServer(
   const media = options.mediaModalities?.length
     ? embeddingMedia(options.mediaModalities, provider, options)
     : undefined;
-  if (media && (!preset || canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL)) {
-    throw new Error("Local media embeddings require the managed loopback EmbeddingGemma 2 preset.");
-  }
+  const cacheDir = resolveLlamaCppModelCacheDir(provider);
   let executable: Awaited<ReturnType<typeof resolveManagedLlamaServerExecutable>> | undefined;
   if (media) {
     const service = provider.localService;
     if (!service || !path.isAbsolute(service.command)) {
       throw new Error("Expected an absolute llama-server path.");
     }
-    assertCpuMediaDevices(service.args ?? []);
+    if (!preset || canonicalSource !== DEFAULT_LLAMA_CPP_EMBEDDING_MODEL) {
+      throw new Error(
+        "Local media embeddings require the managed loopback EmbeddingGemma 2 preset.",
+      );
+    }
+    await assertManagedMediaSettings(service, preset, cacheDir);
     executable = await resolveManagedLlamaServerExecutable({ localService: service, signal });
     const version = await runServerCommand(
       executable.command,
@@ -126,7 +107,6 @@ async function prepareEmbeddingServer(
     }
   }
   const mediaModels = resolveLlamaCppMediaModels(provider);
-  const cacheDir = resolveLlamaCppModelCacheDir(provider);
   const embeddingModelPath = await ensureLlamaCppModel({
     source: embeddingSource,
     signal,

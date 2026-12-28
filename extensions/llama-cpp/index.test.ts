@@ -911,6 +911,100 @@ describe("llama.cpp provider plugin", () => {
     expect(mocks.prepareServer).not.toHaveBeenCalled();
   });
 
+  it.each<{
+    args?: string[];
+    env?: Record<string, string>;
+    inherited?: string;
+    preset?: string;
+    retained?: string;
+    native?: string;
+    cache?: string;
+  }>([
+    { cache: "/models#private-source" },
+    { args: ["--mmproj-url", "https://example.org/private-source"] },
+    { args: ["--mmproj_url=https://example.org/private-source"] },
+    { args: ["-mmu", "https://example.org/private-source"] },
+    { args: ["-mm", "/private-source"] },
+    { args: ["--no-mmproj"] },
+    { args: ["--no_mmproj_auto"] },
+    { args: ["--model-url=https://example.org/private-source"] },
+    { args: ["-mu", "https://example.org/private-source"] },
+    { args: ["-m", "/private-source"] },
+    { args: ["-dr", "private-source"] },
+    { args: ["-hfr", "org/private-source"] },
+    { args: ["--embd-gemma-default"] },
+    { args: ["--models_preset", "private-source.ini"] },
+    { env: { LLAMA_ARG_MMPROJ_URL: "https://example.org/private-source" } },
+    { env: { LLAMA_ARG_NO_MMPROJ_AUTO: "0" } },
+    { env: { LLAMA_ARG_MODEL: "private-source" } },
+    { env: { LLAMA_ARG_SHARD: "private-source" } },
+    { inherited: "LLAMA_ARG_MMPROJ_URL" },
+    { inherited: "LLAMA_ARG_MODEL_URL" },
+    { preset: "[*]\r\nmmu = https://example.org/private-source" },
+    { preset: "[*]\nhf-repo = org/private-source" },
+    { preset: "[*]\nple = private-source" },
+    { preset: "[*]\nembd-gemma-default =" },
+    { preset: "[*]\nno-mmproj = true" },
+    { retained: "LLAMA_ARG_MMPROJ_URL = https://example.org/private-source" },
+    { retained: "model-url = https://example.org/private-source" },
+    { retained: "mmproj-auto = off" },
+    { native: "mmproj-url = https://example.org/private-source" },
+    { native: "[default]\nLLAMA_ARG_DOCKER_REPO = private-source" },
+    { native: "[*]\nvision-gemma-4b-default = true" },
+  ])("rejects unsafe media sources before any preparation: %j", async (input) => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const cwd = tempDirs.make("llama-media-source-");
+    service.cwd = cwd;
+    service.args = ["--models-preset", "models.ini", ...(input.args ?? [])];
+    service.env = { XDG_CONFIG_HOME: cwd, APPDATA: cwd, ...input.env };
+    if (input.cache) {
+      fixture.providerConfig.params = { modelCacheDir: input.cache };
+    }
+    const preset = input.retained
+      ? `[embeddinggemma-2-media]\n; OpenClaw managed media embeddings\n${input.retained}`
+      : (input.preset ?? "version = 1");
+    await fs.writeFile(path.join(cwd, "models.ini"), preset);
+    if (input.native) {
+      await fs.mkdir(path.join(cwd, "llama.cpp"));
+      await fs.writeFile(path.join(cwd, "llama.cpp", "config.ini"), input.native);
+    }
+    if (input.inherited) {
+      vi.stubEnv(input.inherited, "https://example.org/private-source");
+    }
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    try {
+      await expect(
+        createEmbedding({ ...fixture.options, mediaModalities: ["image"] }),
+      ).rejects.toMatchObject({
+        code: "UNSUPPORTED_EMBEDDING_MEDIA",
+        message: expect.stringMatching(/^(?!.*private-source).*verified.*preset.*restart/u),
+      });
+      expect(mocks.queryVersion).not.toHaveBeenCalled();
+      expect(mocks.ensureModel).not.toHaveBeenCalled();
+      expect(mocks.prepareServer).not.toHaveBeenCalled();
+      expect(await fs.readFile(path.join(cwd, "models.ini"), "utf8")).toBe(preset);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("keeps per-chat sources and text-only router settings out of media admission", async () => {
+    const service = expectDefined(fixture.providerConfig.localService, "local service");
+    const preset = path.join(tempDirs.make("llama-media-chat-"), "models.ini");
+    await fs.writeFile(
+      preset,
+      "[*]\n# mmproj-url = ignored\nthreads = 4\n[chat]\nmmproj-url = https://example.org/chat\nhf-repo = org/chat\n",
+    );
+    service.args = [`--models-preset=${preset}`, "--mmproj-auto", "--no-mmproj-offload"];
+    mocks.hashFile.mockResolvedValue(DEFAULT_SHA256);
+    expect(
+      (await createEmbedding({ ...fixture.options, mediaModalities: ["audio"] })).runtime
+        ?.inlineMedia,
+    ).toBeDefined();
+    service.env = { LLAMA_ARG_MMPROJ_URL: "https://example.org/chat" };
+    expect((await createEmbedding(fixture.options)).runtime?.inlineMedia).toBeUndefined();
+  });
+
   it("allows media when the worker's CPU device settings win", async () => {
     const service = expectDefined(fixture.providerConfig.localService, "local service");
     service.env = { LLAMA_ARG_DEVICE: "CUDA0", MTMD_BACKEND_DEVICE: "CUDA0" };

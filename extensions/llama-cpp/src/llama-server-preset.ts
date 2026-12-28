@@ -402,6 +402,9 @@ export function buildLlamaServerPreset(
   // llama.cpp reads for it keeps its load settings.
   const rebuilt = new Set(models.map((model) => resolveModelSectionName(sections, model.id)));
   const mediaId = LLAMA_CPP_EMBEDDING_MEDIA_ID;
+  if (params.embeddingProjectorPath && existing) {
+    assertMediaSourceSettings(existing, false);
+  }
   const mediaSection = sections.get(mediaId);
   const managedMedia = mediaSection?.split(/\r?\n/u).includes(EMBEDDING_MEDIA_MARKER);
   if (
@@ -578,4 +581,65 @@ export function buildLlamaServerPreset(
     orderedSections.map((section) => section.replace(/[\r\n]+$/u, "")).join(newline + newline) +
     newline
   );
+}
+
+const MEDIA_SOURCE_KEYS = new Set(
+  `mmu mmproj-url LLAMA_ARG_MMPROJ_URL mu model-url LLAMA_ARG_MODEL_URL
+  dr docker-repo LLAMA_ARG_DOCKER_REPO hf hfr hf-repo LLAMA_ARG_HF_REPO hff hf-file LLAMA_ARG_HF_FILE
+  shard ple LLAMA_ARG_SHARD`.split(/\s+/u),
+);
+
+const MEDIA_MODEL_SHORTCUTS = new Set(
+  `embd-gemma-default fim-qwen-1.5b-default fim-qwen-3b-default
+  fim-qwen-7b-default fim-qwen-7b-spec fim-qwen-14b-spec fim-qwen-30b-default
+  gpt-oss-20b-default gpt-oss-120b-default vision-gemma-4b-default vision-gemma-12b-default`.split(
+    /\s+/u,
+  ),
+);
+
+export function mediaSourceError(key: string, source: string) {
+  return Object.assign(
+    new Error(
+      `Local media embeddings require the verified model and projector. Remove ${key} from ${source}, move model-specific settings into that model's preset section, and restart the router.`,
+    ),
+    { code: "UNSUPPORTED_EMBEDDING_MEDIA" },
+  );
+}
+
+export function assertMediaSource(
+  key: string,
+  value: string,
+  source: string,
+  managedPaths = false,
+) {
+  const pathKey = PRESET_KEY_ALIASES[key] ?? key;
+  if (
+    MEDIA_MODEL_SHORTCUTS.has(key) ||
+    (value &&
+      (MEDIA_SOURCE_KEYS.has(key) ||
+        (!managedPaths && (pathKey === "model" || pathKey === "mmproj")))) ||
+    ((key === "no-mmproj" || key === "no-mmproj-auto") && /^(?:true|1|on|enabled)$/u.test(value)) ||
+    ((key === "mmproj-auto" || key === "LLAMA_ARG_MMPROJ_AUTO") &&
+      /^(?:false|0|off|disabled)$/u.test(value)) ||
+    key === "LLAMA_ARG_NO_MMPROJ_AUTO"
+  ) {
+    throw mediaSourceError(key, source);
+  }
+}
+
+export function assertMediaSourceSettings(contents: string, native: boolean) {
+  const { header, sections } = readModelSections(contents);
+  const scopes = native
+    ? [sections.get("*"), sections.get("default") ?? header]
+    : [sections.get("*"), sections.get(LLAMA_CPP_EMBEDDING_MEDIA_ID)];
+  for (const scope of scopes) {
+    for (const [, key = "", , value = ""] of (scope ?? "").matchAll(PRESET_SETTING_PATTERN)) {
+      assertMediaSource(
+        key,
+        value,
+        native ? "llama.cpp config.ini" : "the [*] or managed media preset section",
+        !native,
+      );
+    }
+  }
 }

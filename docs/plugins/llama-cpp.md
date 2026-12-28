@@ -496,9 +496,9 @@ managed loopback preset (`openclaw models auth login --provider llama-cpp --meth
 Set `memory.search.multimodal.enabled: true` and `allowPartial: false` for a verified
 555 MB CPU projector. Partial mode stays text-only.
 
-Media indexing rejects router-wide GPU settings. Move `--device` or `--mmproj-device`
-from `localService.args` to individual GPU models' presets as `device` or
-`mmproj-device`, then restart the router.
+Media indexing requires verified files. Move router-wide model and projector
+overrides (including `--mmproj-url` and `LLAMA_ARG_MMPROJ_URL`) and GPU options
+(`--device`, `--mmproj-device`) into individual chat presets, then restart the router.
 
 Without `memory.search.local.modelPath`, existing and hand-written routers assume
 EmbeddingGemma 300M. Direct `--model` services require the loaded model's path

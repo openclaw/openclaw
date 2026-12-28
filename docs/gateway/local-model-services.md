@@ -71,7 +71,7 @@ If `healthUrl` needs the API key from `apiKey` or a saved profile, keep it on th
 
 If readiness must stay on another port or host, configure a limited credential in `models.providers.<id>.headers` or, for chat, `models.providers.<id>.request.headers` or `models.providers.<id>.request.auth` (custom header or explicit bearer). Both servers receive that header, so trust both endpoints. OpenClaw compares the final name and value against provider configuration at dispatch, including SecretRef values. It does not forward model-only headers, caller overrides, or implicit API keys to a separate origin.
 
-**Upgrading an existing service:** If OpenClaw withholds an implicit bearer or API key and the separate check returns HTTP 401 or 403, it tries `/models` under `baseUrl` with the original credentials, without following redirects. A successful response keeps the service available. This fallback does not apply to a rejected explicit Authorization or X-API-Key header or to HTTP 503. If your API does not support this check, update the URL or configure a limited header before upgrading.
+**Upgrading an existing service:** If the separate check returns HTTP 401 or 403 after OpenClaw withheld an implicit bearer or API key, the pending chat or embedding request goes to the configured API as usual. Its response determines access, even if the API has no `/models` endpoint. OpenClaw does not replay the request or send the key to the separate server. A standalone check without a pending request instead tries `/models` under `baseUrl` without redirects. This compatibility behavior does not apply to a rejected explicit Authorization or X-API-Key header or to HTTP 503.
 
 ## Fields
 

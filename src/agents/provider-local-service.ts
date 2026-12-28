@@ -114,12 +114,19 @@ function syncServiceLifecycle() {
   );
 }
 
+type ServiceAcquisition = ProviderLocalServiceTarget & { pendingRequestUrl?: string };
+
 export function createConfiguredProviderLocalServiceAcquirer(
   getConfig: () => OpenClawConfig,
 ): AcquireConfiguredProviderLocalService {
   return async (target, signal) => {
     const resolved = resolveConfiguredProviderLocalServiceTarget(getConfig(), target);
-    return resolved ? await ensureProviderLocalService(resolved, signal) : undefined;
+    return resolved
+      ? await ensureProviderLocalServiceWithDiagnostics(
+          { ...resolved, pendingRequestUrl: resolved.baseUrl },
+          signal,
+        )
+      : undefined;
   };
 }
 
@@ -141,6 +148,7 @@ export async function ensureModelProviderLocalService(
   model: Model,
   probeHeaders?: HeadersInit,
   signal?: AbortSignal | null,
+  pendingRequestUrl?: string,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const headers = buildHealthProbeHeaders(omitNullRequestHeaders(model.headers), probeHeaders);
   const service = getModelProviderLocalService(model);
@@ -169,6 +177,7 @@ export async function ensureModelProviderLocalService(
       {
         providerId: model.provider,
         baseUrl: model.baseUrl,
+        pendingRequestUrl,
         headers,
         service,
         reconcile: getModelProviderLocalServiceReconciler(model),
@@ -189,7 +198,7 @@ export async function ensureProviderLocalService(
 }
 
 async function ensureProviderLocalServiceWithDiagnostics(
-  target: ProviderLocalServiceTarget,
+  target: ServiceAcquisition,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
   requestHeaders?: Headers,
@@ -255,7 +264,7 @@ async function ensureProviderLocalServiceWithDiagnostics(
 }
 
 async function acquireProviderLocalService(
-  target: ProviderLocalServiceTarget,
+  target: ServiceAcquisition,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
 ): Promise<ProviderLocalServiceLease | undefined> {
@@ -325,6 +334,11 @@ async function acquireProviderLocalService(
       !(providerHeaders?.has("authorization") || providerHeaders?.has("x-api-key"))
     ) {
       return { ok: result.ok };
+    }
+    // A denied probe without the API key is inconclusive, not a startup failure.
+    // Let the pending guarded request report its own result, even on inference-only APIs.
+    if (target.pendingRequestUrl && URL.parse(target.pendingRequestUrl)?.origin === origin) {
+      return { ok: true };
     }
     const apiUrl = new URL(target.baseUrl);
     apiUrl.search = "";

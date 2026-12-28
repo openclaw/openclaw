@@ -6,6 +6,7 @@ import {
   listenLoopback,
 } from "../../test/helpers/gateway-integration-fixtures.js";
 import * as runtimeFetch from "../infra/net/runtime-fetch.js";
+import { openAICompatibleEmbeddingProviderAdapter } from "../plugins/openai-compatible-embedding-provider.js";
 import { attachProviderAuthAuthority } from "../plugins/provider-auth-authority.js";
 import { attachModelProviderRuntimePluginHandle } from "../plugins/provider-hook-runtime.js";
 import { mintSecretSentinel } from "../secrets/sentinel.js";
@@ -25,6 +26,7 @@ import {
 import { configuredLocalService } from "./provider-local-service-target.js";
 import {
   attachModelProviderLocalService,
+  createConfiguredProviderLocalServiceAcquirer,
   ensureModelProviderLocalService,
   getManagedProviderLocalServiceDiagnosticsForTest,
   stopManagedProviderLocalServices,
@@ -457,6 +459,110 @@ describe("local service credential authority", () => {
         );
       } finally {
         await closeHttpServer(health);
+      }
+    },
+  );
+
+  it.each([
+    { kind: "chat", denial: 401, result: 200 },
+    { kind: "chat", denial: 403, result: 401 },
+    { kind: "embeddings", denial: 403, result: 200 },
+    { kind: "revoked", denial: 401, result: 200 },
+  ])(
+    "lets the pending $kind request decide access after a split $denial without a models endpoint ($result)",
+    async ({ kind, denial, result }) => {
+      const { state, model } = fixture;
+      const checks: IncomingMessage["headers"][] = [];
+      const requests: [string | undefined, string | undefined][] = [];
+      const health = createServer((req, res) => {
+        checks.push(req.headers);
+        if (kind === "revoked") {
+          state.current = false;
+        }
+        res.writeHead(req.headers.authorization === "Bearer legacy-key" ? 200 : denial).end();
+      });
+      const api = createServer((req, res) => {
+        requests.push([req.url, req.headers.authorization]);
+        if (req.url === "/v1/models") {
+          res.writeHead(404).end();
+          return;
+        }
+        if (req.headers.authorization !== "Bearer legacy-key") {
+          res.writeHead(403).end();
+          return;
+        }
+        res
+          .writeHead(result, { "Content-Type": "application/json" })
+          .end(
+            JSON.stringify(
+              kind === "embeddings"
+                ? { data: [{ index: 0, embedding: [0.6, 0.8] }] }
+                : { status: result },
+            ),
+          );
+      });
+      const healthUrl = await listenLoopback(health);
+      const baseUrl = (await listenLoopback(api)) + "/v1";
+      const localService = { command: process.execPath, args: ["--version"], healthUrl };
+      try {
+        if (kind === "embeddings") {
+          const config = {
+            models: {
+              providers: {
+                [model.provider]: {
+                  api: "openai-completions" as const,
+                  apiKey: "legacy-key",
+                  baseUrl,
+                  localService,
+                  models: [],
+                },
+              },
+            },
+          };
+          const { provider } = await openAICompatibleEmbeddingProviderAdapter.create({
+            config,
+            provider: model.provider,
+            model: "fixture-model",
+            acquireLocalService: createConfiguredProviderLocalServiceAcquirer(() => config),
+          });
+          expect(await provider?.embed("note")).toEqual([0.6, 0.8]);
+        } else {
+          const target = attachProviderAuthAuthority(
+            attachModelProviderLocalService({ ...model, baseUrl }, localService),
+            () => {
+              if (!state.current) {
+                throw new Error(retired);
+              }
+            },
+          );
+          const pending = buildGuardedModelFetch(target)(baseUrl + "/chat/completions", {
+            method: "POST",
+            headers: headers("legacy-key"),
+            body: "{}",
+          });
+          if (kind === "revoked") {
+            await expect(pending).rejects.toThrow(retired);
+          } else {
+            const response = await pending;
+            expect(response.status).toBe(result);
+            expect(await response.json()).toEqual({ status: result });
+          }
+        }
+        expect(checks).toHaveLength(1);
+        expect(checks[0]?.authorization).toBeUndefined();
+        expect(requests).toEqual(
+          kind === "revoked"
+            ? []
+            : [
+                [
+                  kind === "embeddings" ? "/v1/embeddings" : "/v1/chat/completions",
+                  "Bearer legacy-key",
+                ],
+              ],
+        );
+        expect(currentPid()).toBeUndefined();
+      } finally {
+        await Promise.all([closeHttpServer(api), closeHttpServer(health)]);
       }
     },
   );
