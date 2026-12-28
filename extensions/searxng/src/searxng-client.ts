@@ -268,8 +268,11 @@ export async function runSearxngSearch(params: {
         .map((category) => category.trim().toLowerCase())
         .filter((category) => category.length > 0);
       if (normalized.length > 0 && !normalized.includes("general")) {
-        page = await fetchSearxngResults("general");
+        const fallback = await fetchSearxngResults("general");
         signal?.throwIfAborted();
+        if (fallback.results.length > 0 || !page.unresponsiveEngines.timedOut) {
+          page = fallback;
+        }
       }
     }
     const {
