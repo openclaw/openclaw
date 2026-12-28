@@ -50,7 +50,11 @@ function activityFrom(payload: ReplyPayload) {
 }
 
 export function createMatrixToolGroups(
-  write: (text: string, existingId?: string) => Promise<string | undefined>,
+  write: (
+    text: string,
+    existingId?: string,
+    allowFreshNotice?: boolean,
+  ) => Promise<string | undefined>,
 ) {
   let current: Group | undefined;
   let finalDelivered = false;
@@ -128,7 +132,7 @@ export function createMatrixToolGroups(
         .map((o) => `${group.totals[o]} ${o}`);
       const text = `${group.label} × ${group.count} · ${counts.join(" · ")}`;
       if (group.acceptedText !== text) {
-        const eventId = await write(text, group.eventId);
+        const eventId = await write(text, group.eventId, !finalDelivered);
         if (!eventId || eventId === "unknown") {
           return finalDelivered ? ("suppressed" as const) : undefined;
         }

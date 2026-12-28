@@ -69,7 +69,7 @@ export async function createMatrixDraftController(params: {
       )
     : undefined;
   const createGroups = () =>
-    createMatrixToolGroups(async (text, eventId) => {
+    createMatrixToolGroups(async (text, eventId, allowFreshNotice = true) => {
       const api = await loadMatrixSendModule();
       const options = {
         client,
@@ -82,12 +82,23 @@ export async function createMatrixDraftController(params: {
       };
       try {
         if (eventId) {
-          if (await api.editMessageMatrix(roomId, eventId, text, options)) {
-            return eventId;
+          try {
+            if (await api.editMessageMatrix(roomId, eventId, text, options)) {
+              return eventId;
+            }
+            logVerboseMessage(
+              `matrix: grouped tool progress edit rejected for ${eventId}; posting a fresh notice`,
+            );
+          } catch (err) {
+            logVerboseMessage(
+              `matrix: grouped tool progress edit failed for ${eventId}: ${String(err)}`,
+            );
           }
-          logVerboseMessage(
-            `matrix: grouped tool progress edit rejected for ${eventId}; posting a fresh notice`,
-          );
+          if (!allowFreshNotice) {
+            return undefined;
+          }
+        } else if (!allowFreshNotice) {
+          return undefined;
         }
         const sentMessageId = (
           await api.sendSingleTextMessageMatrix(roomId, text, {
