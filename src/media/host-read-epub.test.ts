@@ -5,79 +5,110 @@ import {
   isAllowedHostReadEpub,
 } from "./host-read-epub.js";
 
-type ZipEntry = { name: string; uncompressedSize?: number };
+type ZipEntry = { name: string; data?: Buffer | string; uncompressedSize?: number };
 
-function buildCentralDirectoryZip(
+function buildZip(
   entries: ZipEntry[],
-  options: { comment?: string; totalEntries?: number } = {},
+  options: { comment?: string; centralOnly?: boolean; localOffsetOverride?: number } = {},
 ): Buffer {
-  const parts: Buffer[] = [];
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let localOffset = 0;
   let centralDirectorySize = 0;
   for (const entry of entries) {
     const name = Buffer.from(entry.name, "utf8");
-    const header = Buffer.alloc(46);
-    header.writeUInt32LE(0x02014b50, 0);
-    header.writeUInt16LE(0x031e, 4);
-    header.writeUInt16LE(20, 6);
-    header.writeUInt16LE(0x800, 8);
-    header.writeUInt32LE(entry.uncompressedSize ?? 0, 24);
-    header.writeUInt16LE(name.length, 28);
-    parts.push(header, name);
-    centralDirectorySize += header.length + name.length;
+    const data = Buffer.isBuffer(entry.data) ? entry.data : Buffer.from(entry.data ?? "", "utf8");
+    const compressedSize = data.length;
+    const uncompressedSize = entry.uncompressedSize ?? data.length;
+    const entryLocalOffset = options.centralOnly ? 0 : (options.localOffsetOverride ?? localOffset);
+    if (!options.centralOnly) {
+      const localHeader = Buffer.alloc(30);
+      localHeader.writeUInt32LE(0x04034b50, 0);
+      localHeader.writeUInt16LE(20, 4);
+      localHeader.writeUInt16LE(0x800, 6);
+      localHeader.writeUInt32LE(compressedSize, 18);
+      localHeader.writeUInt32LE(uncompressedSize, 22);
+      localHeader.writeUInt16LE(name.length, 26);
+      localParts.push(localHeader, name, data);
+      localOffset += localHeader.length + name.length + data.length;
+    }
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(0x031e, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x800, 8);
+    centralHeader.writeUInt32LE(compressedSize, 20);
+    centralHeader.writeUInt32LE(uncompressedSize, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt32LE(entryLocalOffset, 42);
+    centralParts.push(centralHeader, name);
+    centralDirectorySize += centralHeader.length + name.length;
   }
   const comment = Buffer.from(options.comment ?? "", "utf8");
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
-  const totalEntries = options.totalEntries ?? entries.length;
-  eocd.writeUInt16LE(totalEntries, 8);
-  eocd.writeUInt16LE(totalEntries, 10);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralDirectorySize, 12);
+  eocd.writeUInt32LE(localOffset, 16);
   eocd.writeUInt16LE(comment.length, 20);
-  return Buffer.concat([...parts, eocd, comment]);
+  return Buffer.concat([...localParts, ...centralParts, eocd, comment]);
 }
 
-const CONTAINER_ENTRY = { name: "META-INF/container.xml" };
+const CONTAINER_ENTRY = { name: "META-INF/container.xml", data: "<container/>" };
 
 describe("isAllowedHostReadEpub", () => {
-  it("accepts a bounded central directory with an EPUB container entry", () => {
-    const epub = buildCentralDirectoryZip([
-      { name: "mimetype" },
+  it("accepts a complete bounded ZIP with an EPUB container entry", () => {
+    const epub = buildZip([
+      { name: "mimetype", data: "application/epub+zip" },
       CONTAINER_ENTRY,
-      { name: "OEBPS/content.opf" },
+      { name: "OEBPS/content.opf", data: "<package/>" },
     ]);
     expect(isAllowedHostReadEpub(epub)).toBe(true);
   });
 
   it("accepts an archive comment and UTF-8 entry names", () => {
-    const epub = buildCentralDirectoryZip([{ name: "OEBPS/第一章.xhtml" }, CONTAINER_ENTRY], {
+    const epub = buildZip([{ name: "OEBPS/第一章.xhtml", data: "<html/>" }, CONTAINER_ENTRY], {
       comment: "comment",
     });
     expect(isAllowedHostReadEpub(epub)).toBe(true);
   });
 
   it("rejects an archive without META-INF/container.xml", () => {
-    expect(isAllowedHostReadEpub(buildCentralDirectoryZip([{ name: "mimetype" }]))).toBe(false);
+    expect(
+      isAllowedHostReadEpub(buildZip([{ name: "mimetype", data: "application/epub+zip" }])),
+    ).toBe(false);
+  });
+
+  it("rejects a central-directory-only archive without local file records", () => {
+    const epub = buildZip([CONTAINER_ENTRY], { centralOnly: true });
+    expect(isAllowedHostReadEpub(epub)).toBe(false);
+  });
+
+  it("rejects a container entry whose local header reference is out of range", () => {
+    const epub = buildZip([CONTAINER_ENTRY], { localOffsetOverride: 0x7fffffff });
+    expect(isAllowedHostReadEpub(epub)).toBe(false);
   });
 
   it.each(["/absolute", "../escape", "dir/../../escape", "C:escape", "dir\\..\\escape"])(
     "rejects unsafe entry name %s",
     (name) => {
-      const epub = buildCentralDirectoryZip([CONTAINER_ENTRY, { name }]);
+      const epub = buildZip([CONTAINER_ENTRY, { name, data: "x" }]);
       expect(isAllowedHostReadEpub(epub)).toBe(false);
     },
   );
 
   it("rejects archives above the entry-count limit", () => {
-    const entries = [CONTAINER_ENTRY];
+    const entries: ZipEntry[] = [CONTAINER_ENTRY];
     for (let index = 0; index < HOST_READ_EPUB_MAX_ENTRIES; index += 1) {
       entries.push({ name: `page-${index}.xhtml` });
     }
     expect(entries).toHaveLength(HOST_READ_EPUB_MAX_ENTRIES + 1);
-    expect(isAllowedHostReadEpub(buildCentralDirectoryZip(entries))).toBe(false);
+    expect(isAllowedHostReadEpub(buildZip(entries))).toBe(false);
   });
 
   it("rejects archives above the declared uncompressed-size limit", () => {
-    const epub = buildCentralDirectoryZip([
+    const epub = buildZip([
       CONTAINER_ENTRY,
       { name: "large.bin", uncompressedSize: HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES + 1 },
     ]);

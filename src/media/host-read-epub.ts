@@ -4,9 +4,11 @@ export const HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
 
 const EOCD_SIGNATURE = 0x06054b50;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
+const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
 const EOCD_MIN_BYTES = 22;
 const EOCD_MAX_COMMENT_BYTES = 0xffff;
 const CENTRAL_DIRECTORY_HEADER_BYTES = 46;
+const LOCAL_FILE_HEADER_BYTES = 30;
 
 function isUnsafeArchivePath(name: string): boolean {
   if (!name || name.includes("\0")) {
@@ -18,7 +20,6 @@ function isUnsafeArchivePath(name: string): boolean {
   return name.split(/[\\/]/).some((segment) => segment === "..");
 }
 
-// Inspect only the ZIP central directory; archive contents are never decompressed.
 export function isAllowedHostReadEpub(buffer?: Buffer): boolean {
   if (!buffer || buffer.length < EOCD_MIN_BYTES) {
     return false;
@@ -79,7 +80,25 @@ export function isAllowedHostReadEpub(buffer?: Buffer): boolean {
     const filenameLength = buffer.readUInt16LE(cursor + 28);
     const extraLength = buffer.readUInt16LE(cursor + 30);
     const commentLength = buffer.readUInt16LE(cursor + 32);
-    if (compressedSize === 0xffffffff || uncompressedSize === 0xffffffff) {
+    const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+    if (
+      compressedSize === 0xffffffff ||
+      uncompressedSize === 0xffffffff ||
+      localHeaderOffset === 0xffffffff
+    ) {
+      return false;
+    }
+    if (localHeaderOffset + LOCAL_FILE_HEADER_BYTES > centralDirectoryOffset) {
+      return false;
+    }
+    if (buffer.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIGNATURE) {
+      return false;
+    }
+    const localFilenameLength = buffer.readUInt16LE(localHeaderOffset + 26);
+    const localExtraLength = buffer.readUInt16LE(localHeaderOffset + 28);
+    const localNameStart = localHeaderOffset + LOCAL_FILE_HEADER_BYTES;
+    const localDataStart = localNameStart + localFilenameLength + localExtraLength;
+    if (localDataStart > centralDirectoryOffset) {
       return false;
     }
     const nameStart = cursor + CENTRAL_DIRECTORY_HEADER_BYTES;
@@ -87,9 +106,15 @@ export function isAllowedHostReadEpub(buffer?: Buffer): boolean {
     if (nextCursor > centralDirectoryEnd) {
       return false;
     }
-    const name = buffer
-      .subarray(nameStart, nameStart + filenameLength)
-      .toString(flags & 0x800 ? "utf8" : "latin1");
+    const nameBytes = buffer.subarray(nameStart, nameStart + filenameLength);
+    const localNameBytes = buffer.subarray(localNameStart, localNameStart + localFilenameLength);
+    if (!nameBytes.equals(localNameBytes)) {
+      return false;
+    }
+    if (localDataStart + compressedSize > centralDirectoryOffset) {
+      return false;
+    }
+    const name = nameBytes.toString(flags & 0x800 ? "utf8" : "latin1");
     if (isUnsafeArchivePath(name)) {
       return false;
     }

@@ -484,7 +484,9 @@ describe("loadWebMedia", () => {
     const epub = await zip.generateAsync({ type: "nodebuffer" });
     const file = await writeFile("missing-container.epub", epub);
     await expectAccessError(loadWithHostRead(file));
-    await expect(loadWithHostRead(file)).rejects.toThrow(/EPUB/);
+    await expect(loadWithHostRead(file)).rejects.toThrow(
+      /Re-export the book or attach another copy/,
+    );
   });
 
   it("admits explicitly published HTML without inventing generated provenance", async () => {

@@ -6,7 +6,11 @@ import {
   mimeTypeFromFilePath,
   normalizeMimeType,
 } from "@openclaw/media-core/mime";
-import { isAllowedHostReadEpub } from "./host-read-epub.js";
+import {
+  HOST_READ_EPUB_MAX_ENTRIES,
+  HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES,
+  isAllowedHostReadEpub,
+} from "./host-read-epub.js";
 import { HostReadMediaTypeError } from "./local-media-access.js";
 import { confirmPatchMime, PATCH_MIME } from "./patch-media.js";
 
@@ -197,8 +201,10 @@ export function assertHostReadMediaAllowed(params: {
       return;
     }
     throw new HostReadMediaTypeError(
-      "Host-local EPUB attachments require a valid ZIP central directory with safe entry paths, " +
-        "a META-INF/container.xml entry, and bounded entry count and declared uncompressed size.",
+      `Host-local EPUB attachments must be a valid EPUB ZIP with safe entry paths, a ` +
+        `META-INF/container.xml entry, at most ${HOST_READ_EPUB_MAX_ENTRIES} entries, and at most ` +
+        `${HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES / (1024 * 1024 * 1024)} GiB of declared uncompressed size. ` +
+        "Re-export the book or attach another copy.",
     );
   }
   if (
