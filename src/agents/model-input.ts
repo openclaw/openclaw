@@ -111,9 +111,14 @@ export function hasAuthoredInputWithoutAudio(params: {
   );
 }
 
-export function configuredModelAcceptsOgg(params: ConfiguredModelRef): boolean {
+export function mayReceiveOggVoiceNotes(params: ConfiguredModelRef): boolean {
   const configured = configuredInput(params);
-  return (params.api ?? configured.api) === "openai-responses" && configured.ogg === true;
+  // A reply can leave through another channel, so any scope denial keeps original recordings here.
+  const scope = params.cfg?.tools?.media?.audio?.scope;
+  const denied = scope?.default === "deny" || scope?.rules?.some((rule) => rule.action === "deny");
+  return (
+    (params.api ?? configured.api) === "openai-responses" && configured.ogg === true && !denied
+  );
 }
 
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {

@@ -48,7 +48,6 @@ type Options = {
       rules?: Array<{ action: "deny"; match: { channel: string } }>;
     };
   };
-  from?: string;
   clip?: Buffer;
   clipFirst?: boolean;
 };
@@ -161,8 +160,8 @@ async function requestsFor(options: Options): Promise<string[]> {
               CommandBody: text,
               From: "telegram:123",
               To: "telegram:123",
-              Provider: options.from ?? "telegram",
-              Surface: options.from ?? "telegram",
+              Provider: "telegram",
+              Surface: "telegram",
               OriginatingChannel: "telegram",
               OriginatingTo: "telegram:123",
               SenderId: "123",
@@ -183,6 +182,8 @@ async function requestsFor(options: Options): Promise<string[]> {
           contentType: "audio/ogg",
           kind: "audio",
           source: options.source,
+          // The Gateway marks stored uploads like this for image handling.
+          hydrationSuppressed: true,
         };
         const clips: object[] = [];
         if (options.clip) {
@@ -247,8 +248,7 @@ it.each([
   { reason: "the note was quoted", source: "quote" as const },
   { reason: "audio is denied for the chat", audio: { scope: { default: "deny" as const } } },
   {
-    reason: "audio is denied where the note came from but not where the reply goes",
-    from: "webchat",
+    reason: "audio is denied for another channel",
     audio: { scope: { rules: [{ action: "deny" as const, match: { channel: "webchat" } }] } },
   },
 ])("does not send the recording when $reason", async ({ reason: _reason, ...options }) => {

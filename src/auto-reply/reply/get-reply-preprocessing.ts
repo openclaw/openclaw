@@ -14,8 +14,6 @@ import { isAbortError } from "../../infra/abort-signal.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import type { ApplyMediaUnderstandingResult } from "../../media-understanding/apply.js";
 import type { MediaExecutionContext } from "../../media-understanding/provider-execution.js";
-import { resolveScopeDecision } from "../../media-understanding/resolve.js";
-import { resolveMediaFactKind } from "../../media/media-facts.js";
 import type { UserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.types.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import {
@@ -58,15 +56,6 @@ export async function applyMediaUnderstandingIfNeeded(params: {
 }): Promise<ApplyMediaUnderstandingResult | undefined> {
   if (!hasInboundMediaForUnderstanding(params.ctx)) {
     return undefined;
-  }
-  const scope = params.cfg.tools?.media?.audio?.scope;
-  if (resolveScopeDecision({ scope, ctx: params.ctx }) === "deny") {
-    // Replies can go to another channel, so the decision for this source stays with the file.
-    params.ctx.media = params.ctx.media?.map((fact) =>
-      resolveMediaFactKind(fact) === "audio" && !fact.nativeAudio
-        ? { ...fact, hydrationSuppressed: true }
-        : fact,
-    );
   }
   try {
     const { applyMediaUnderstanding } = await mediaUnderstandingApplyRuntimeLoader.load();

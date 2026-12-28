@@ -673,12 +673,7 @@ async function loadOggVoiceNote(
   budget: { remaining: number },
 ): Promise<ModelInputContent[]> {
   const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
-  if (
-    !uri ||
-    fact.source ||
-    fact.hydrationSuppressed ||
-    normalizeMimeType(fact.contentType) !== "audio/ogg"
-  ) {
+  if (!uri || fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
     return [];
   }
   const loaded = await loadMediaFromRef(

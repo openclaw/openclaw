@@ -12,7 +12,6 @@ import { formatErrorMessage } from "../../../infra/errors.js";
 import { withGuardedFetchBeforeRequest } from "../../../infra/net/fetch-request-authority.js";
 import { createOpenAIServiceTierObservationWrapper } from "../../../llm/providers/stream-wrappers/openai-service-tier-observation.js";
 import { createCodexNativeWebSearchWrapper } from "../../../llm/providers/stream-wrappers/openai.js";
-import { resolveScopeDecision } from "../../../media-understanding/resolve.js";
 import { promptAudioInput } from "../../../media/prompt-image-input.js";
 import { sessionMediaLocalRoots } from "../../../media/session-media-local-roots.js";
 import type { ProviderRuntimePluginHandle } from "../../../plugins/provider-hook-runtime.js";
@@ -39,7 +38,7 @@ import { resolveUltrafastFallback } from "../../model-fast-mode.js";
 import {
   recordingMatchesAttempt,
   resolveAttemptProviderInput,
-  configuredModelAcceptsOgg,
+  mayReceiveOggVoiceNotes,
 } from "../../model-input.js";
 import { wrapStreamFnTextTransforms } from "../../plugin-text-transforms.js";
 import { registerProviderStreamForModel } from "../../provider-stream.js";
@@ -631,20 +630,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
         supportsNativeAudio,
         sendOggVoiceNotes:
           supportsNativeAudio &&
-          configuredModelAcceptsOgg({
+          mayReceiveOggVoiceNotes({
             cfg: attempt.config,
             provider: attempt.provider,
             modelId: attempt.modelId,
             api: attempt.model.api,
-          }) &&
-          resolveScopeDecision({
-            scope: attempt.config?.tools?.media?.audio?.scope,
-            ctx: {
-              Provider: attempt.messageProvider ?? attempt.messageChannel,
-              ChatType: attempt.chatType,
-              SessionKey: attempt.sessionKey,
-            },
-          }) === "allow",
+          }),
         supportsNativeVideo: providerInput?.includes("video"),
         imageSessionKey: promptImageSessionKey(attempt),
         workspaceDir: input.workspaceDir,
