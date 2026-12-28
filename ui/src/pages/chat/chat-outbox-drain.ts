@@ -152,6 +152,27 @@ export function scheduleStoredChatOutboxRetry(
   );
 }
 
+function captureDrainOwner(host: ChatHost) {
+  const connected = captureChatConnectionOwner(host);
+  const owner = outboxOwnerKey(host);
+  return () => connected() && outboxOwnerKey(host) === owner;
+}
+
+function holdInvalidDestination(host: ChatHost, id: string) {
+  return updateQueuedMessage(host, id, (entry) => ({
+    ...entry,
+    sendState: "held",
+    sendError: t("chat.queue.destinationMismatch"),
+  }));
+}
+
+function waitingForOfflineDelivery(item?: ChatQueueItem) {
+  return (
+    item?.sendAttempts === 0 &&
+    (item.sendState === "waiting-reconnect" || item.sendState === "waiting-idle")
+  );
+}
+
 async function reconcileStoredChatOutboxHead(
   host: ChatHost,
   outbox: StoredChatOutbox,
@@ -162,25 +183,13 @@ async function reconcileStoredChatOutboxHead(
   verifyRetry = false,
 ): Promise<StoredChatOutboxReadiness> {
   const client = host.client;
-  const connectionEpoch = host.connectionEpoch;
   if (!client || !host.connected) {
     return "stop";
   }
-  const ownerKey = outboxOwnerKey(host);
-  const isCurrent = () =>
-    host.connected &&
-    host.client === client &&
-    host.connectionEpoch === connectionEpoch &&
-    outboxOwnerKey(host) === ownerKey;
+  const isCurrent = captureDrainOwner(host);
   const routingSessionKey = item.routingSessionKey;
   if (!hasValidQueuedRoutingSessionKey(item, outbox)) {
-    if (
-      updateQueuedMessage(host, item.id, (entry) => ({
-        ...entry,
-        sendState: "held",
-        sendError: t("chat.queue.destinationMismatch"),
-      }))
-    ) {
+    if (holdInvalidDestination(host, item.id)) {
       return "blocked";
     }
     surfaceChatDeliveryFailure(
@@ -223,8 +232,7 @@ async function reconcileStoredChatOutboxHead(
     item.sessionId &&
     item.expectedLeafEntryId?.trim() &&
     item.sendRunId &&
-    item.sendAttempts === 0 &&
-    (item.sendState === "waiting-reconnect" || item.sendState === "waiting-idle") &&
+    waitingForOfflineDelivery(item) &&
     !item.intent &&
     !item.localCommandName &&
     !/^\s*[!/]/u.test(item.text) &&
@@ -336,12 +344,15 @@ async function drainStoredChatOutbox(
     if (!outbox) {
       return;
     }
-    const eligible = (entry: ChatQueueItem) => {
+    const eligible = (entry: ChatQueueItem, preferred?: string) => {
       if (skippedItemIds.has(entry.id)) {
         return false;
       }
       const key = chatOutboxConversationKey(host, outbox, entry);
-      return key === undefined || !blockedRoutes.has(key);
+      return (
+        (preferred === undefined || key === preferred) &&
+        (key === undefined || !blockedRoutes.has(key))
+      );
     };
     const priorityItem = outbox.queue.find(
       (entry) =>
@@ -352,19 +363,16 @@ async function drainStoredChatOutbox(
     const dispatch = pendingReconnectDispatch(host.client);
     const selected = dispatch && outbox.queue.find((entry) => entry.sendRunId === dispatch.runId);
     const preferred = selected && chatOutboxConversationKey(host, outbox, selected);
+    const head = (route?: string) =>
+      chatOutboxHead(
+        host,
+        outbox.queue,
+        (entry) => eligible(entry, route),
+        scope,
+        lane.freshAdmissions,
+      );
     const storedItem =
-      priorityItem ??
-      (preferred === undefined
-        ? undefined
-        : chatOutboxHead(
-            host,
-            outbox.queue,
-            (entry) =>
-              eligible(entry) && chatOutboxConversationKey(host, outbox, entry) === preferred,
-            scope,
-            lane.freshAdmissions,
-          )) ??
-      chatOutboxHead(host, outbox.queue, eligible, scope, lane.freshAdmissions);
+      priorityItem ?? (preferred === undefined ? undefined : head(preferred)) ?? head();
     if (!storedItem) {
       return;
     }
@@ -377,11 +385,7 @@ async function drainStoredChatOutbox(
       // Durable decoding already records the hold; preserve its existing visible reason.
       if (
         (item.sendState !== "held" || !item.sendError) &&
-        !updateQueuedMessage(host, item.id, (entry) => ({
-          ...entry,
-          sendState: "held",
-          sendError: t("chat.queue.destinationMismatch"),
-        }))
+        !holdInvalidDestination(host, item.id)
       ) {
         return stop();
       }
@@ -398,6 +402,8 @@ async function drainStoredChatOutbox(
     const blockRoute = () => {
       blockedRoutes.add(routeKey);
     };
+    const readLaneItem = (pane: ChatHost) =>
+      readChatOutboxLane(pane, scope)?.queue.find((entry) => entry.id === item.id);
     const pendingOptions = lane.pendingOptions.get(item.id);
     if (deferResumedChatQueueItem(host, scope, item, pendingOptions?.explicitSteer)) {
       blockRoute();
@@ -493,7 +499,7 @@ async function drainStoredChatOutbox(
         const itemIsCurrent = (currentHost: ChatHost) => {
           const current = freshItem
             ? readQueuedMessageById(currentHost, item.id)
-            : readChatOutboxLane(currentHost, scope)?.queue.find((entry) => entry.id === item.id);
+            : readLaneItem(currentHost);
           return current != null && sameQueuedDeliveryVersion(current, item);
         };
         try {
@@ -539,8 +545,7 @@ async function drainStoredChatOutbox(
         // Loading cannot consume admission or claim a command. Re-read the queue and all gates.
         continue;
       }
-      const commandOwnerIsCurrent = captureChatConnectionOwner(host);
-      const commandOwnerKey = outboxOwnerKey(host);
+      const commandOwnerIsCurrent = captureDrainOwner(host);
       const result = await executeQueuedCommand(
         host,
         outbox,
@@ -550,11 +555,7 @@ async function drainStoredChatOutbox(
         () => reconcileStoredChatOutboxHead(host, outbox, item, dependencies),
       );
       // Deferral may outlive its account; never continue the scan in a replacement owner.
-      if (
-        !commandOwnerIsCurrent() ||
-        outboxOwnerKey(host) !== commandOwnerKey ||
-        result === "stop"
-      ) {
+      if (!commandOwnerIsCurrent() || result === "stop") {
         return stop();
       }
       if (result === "blocked") {
@@ -641,12 +642,11 @@ async function drainStoredChatOutbox(
     }
     chatOutboxOwner(host).syncHost(host);
     const waitingForHistory = visible && !currentItem.sendAttempts && host.chatLoading;
-    const sendOwnerIsCurrent = captureChatConnectionOwner(host);
-    const sendOwnerKey = outboxOwnerKey(host);
+    const sendOwnerIsCurrent = captureDrainOwner(host);
     const sendingClient = host.client;
     const verifyBackgroundRetry = backgroundRetry
       ? (current: ChatQueueItem) =>
-          sendOwnerIsCurrent() && outboxOwnerKey(host) === sendOwnerKey
+          sendOwnerIsCurrent()
             ? reconcileStoredChatOutboxHead(
                 host,
                 outbox,
@@ -676,31 +676,25 @@ async function drainStoredChatOutbox(
       },
       outbox.sessionKey,
     );
-    if (!sendOwnerIsCurrent() || outboxOwnerKey(host) !== sendOwnerKey) {
+    let successor: ChatHost | undefined;
+    if (!sendOwnerIsCurrent()) {
       // An unsent offline head follows the pane that still shows its conversation.
-      const next = offlineAdmission && result === "pending" ? offline?.resolve() : undefined;
-      const unsent = next
-        ? readChatOutboxLane(next, scope)?.queue.find((entry) => entry.id === item.id)
-        : undefined;
-      if (
-        !next ||
-        unsent?.sendAttempts !== 0 ||
-        (unsent.sendState !== "waiting-idle" && unsent.sendState !== "waiting-reconnect")
-      ) {
+      successor = offlineAdmission && result === "pending" ? offline?.resolve() : undefined;
+      if (!successor || !waitingForOfflineDelivery(readLaneItem(successor))) {
         return stop();
       }
-      lane.outcomes.set(item.id, result);
-      lane.pendingOptions.delete(item.id);
-      lane.host = next;
-      continue;
     }
     lane.outcomes.set(item.id, result);
     lane.pendingOptions.delete(item.id);
+    if (successor) {
+      lane.host = successor;
+      continue;
+    }
     if (result === "storage-failed") {
       return stop();
     }
     if (result === "pending") {
-      const current = readChatOutboxLane(host, scope)?.queue.find((entry) => entry.id === item.id);
+      const current = readLaneItem(host);
       if (
         offlineAdmission?.mode === "guarded" &&
         current?.sendAttempts === 0 &&
@@ -720,8 +714,7 @@ async function drainStoredChatOutbox(
       }
       if (
         offlineAdmission &&
-        current.sendAttempts === 0 &&
-        (current.sendState === "waiting-idle" || current.sendState === "waiting-reconnect") &&
+        waitingForOfflineDelivery(current) &&
         !offlineAdmission.isCurrent() &&
         transferOfflineHead()
       ) {
