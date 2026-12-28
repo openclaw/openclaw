@@ -456,7 +456,7 @@ With `OPENCLAW_SERVICE_REPAIR_POLICY=external`, the external owner still stops a
 
 ## `update cleanup`
 
-Remove recovery originals and old captures after you verify the upgrade. Preview while the Gateway runs:
+Remove recovery originals and old captures. Preview while the Gateway runs:
 
 ```bash
 openclaw update cleanup --dry-run
@@ -466,7 +466,7 @@ openclaw --profile work update cleanup --dry-run --json
 Cleanup uses the selected profile and `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`, not the managed service's. Confirm the state directory it prints.
 
 <Warning>
-Cleanup permanently removes rollback originals. Doctor cannot recreate them. Keep an independent backup if you may still need to go back.
+Cleanup permanently deletes the copies for going back to the old version. Run it only after the new version works for you. To keep a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) before updating.
 </Warning>
 
 Before applying, stop the Gateway for that state directory and any database readers, including watchers that run `openclaw sessions --all-agents --json`.
@@ -481,23 +481,17 @@ openclaw update cleanup --yes --json
 - `--json`: print `stateDir`, `status`, `artifacts`, `missingOriginals`, and `totals`. Never prompts.
 - `--include-unmanifested <path>`: select an [unmanifested original](#explicitly-retire-an-unmanifested-original). Repeatable.
 
-`--channel`, `--tag`, `--timeout`, `--no-restart`, and `--accept-capabilities` are rejected.
-
 If it fails:
 
 - `Recovery destination database changed; preview cleanup again.`: stop database readers, then preview again.
 - `destination-replaced`, `destination-verification-failed`: the original is kept because its database no longer matches. Run `openclaw doctor --fix` and check it manually.
-- Removal failures exit nonzero. Rerun cleanup.
-
-Sizes are logical bytes, not guaranteed reclaimed space.
+- Removal failures: rerun cleanup.
 
 <a id="what-automatic-cleanup-deletes"></a>
 
 ### Automatic cleanup
 
-After an update with a healthy Gateway, OpenClaw removes the recovery copies of that update and of earlier finished ones. After `--no-restart`, they stay until a later successful update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
-
-It deletes only files that the updater recorded. It keeps:
+An update can leave recovery copies until you run cleanup, and can remove earlier recorded ones, except:
 
 - Doctor cron repair backups (`openclaw.sqlite.doctor-cron-*.bak`)
 - anything that an unfinished update or recovery needs
@@ -510,16 +504,17 @@ It deletes only files that the updater recorded. It keeps:
 
 `update cleanup` lists each copy as `candidate` (it can be removed) or `protected` (it is kept):
 
-| Protected reason                                                    | Why it is kept                                                       |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removed after a later successful update.                             |
-| `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`. |
-| `unresolved-failed-update`                                          | You may need it to recover a failed update.                          |
-| `chats-not-in-database`                                             | Some of its chats are missing from the database.                     |
-| `retained-doctor-capture`                                           | The newest Doctor copy.                                              |
-| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path.                               |
-| `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                       |
-| `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                  |
+| Protected reason                                                    | Why it is kept                                                                                                                                                                       |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `awaiting-later-completed-update`, `awaiting-later-verified-update` | `openclaw update cleanup` can remove it after a later successful update; `verified` also needs a healthy Gateway.                                                                    |
+| `incomplete-recovery-operation`                                     | A repair was not marked complete. Stop the Gateway, run `openclaw doctor --fix`, then start it. After a later successful update, stop the Gateway and run `openclaw update cleanup`. |
+| `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`.                                                                                                                 |
+| `unresolved-failed-update`                                          | You may need it to recover a failed update.                                                                                                                                          |
+| `chats-not-in-database`                                             | Some of its chats are missing from the database.                                                                                                                                     |
+| `retained-doctor-capture`                                           | The newest Doctor copy.                                                                                                                                                              |
+| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path.                                                                                                                                               |
+| `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                                                                                                                                       |
+| `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                                                                                                                                  |
 
 After `database-snapshot-retirement-failed`, rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
 

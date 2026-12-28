@@ -314,8 +314,8 @@ the new Gateway is ready, and roll back if it is not.
 Where possible, migrations run on copies, so a failed start leaves the original databases
 unchanged. This is not a backup: create a
 [verified backup](/cli/update/repair-and-recovery#before-updating-create-a-verified-backup)
-before a significant update. After a successful update, old recovery copies are removed
-automatically; see [`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
+before a significant update. Recovery copies can stay after an update; see
+[`update cleanup`](/cli/update/repair-and-recovery#update-cleanup).
 
 With PostgreSQL, the server needs space for both copies and the role needs `CREATE`.
 Stores too large to copy in time are migrated in place with a warning and have **no
