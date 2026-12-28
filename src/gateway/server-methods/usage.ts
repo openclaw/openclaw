@@ -473,7 +473,7 @@ export const usageHandlers: GatewayRequestHandlers = {
           const unsummarized = summed
             ? { count: summed.pending, of: summed.cachedFiles }
             : overviewSummaries?.summarizing
-              ? { count: overviewSummaries.summarizing, of: overviewSummaries.instances }
+              ? { count: overviewSummaries.summarizing, of: mergedEntries.length }
               : undefined;
           const summarizing: SessionsUsageResult["partial"] = unsummarized?.count
             ? {
@@ -920,6 +920,7 @@ export const usageHandlers: GatewayRequestHandlers = {
       const partial = budget.exhausted()
         ? { reason: "time-budget" as const, message: budget.hint }
         : (result.partial ?? result.cacheStatus?.partial);
+      const markPartial = partial && (!result.overviewUsage || partial.reason !== "summarizing");
       if (partial && "overview" in slice) {
         slice.overview.queryWarnings.push(partial.message);
       }
@@ -940,7 +941,7 @@ export const usageHandlers: GatewayRequestHandlers = {
         startDate: formatDateLabel(startMs, dateInterpretation),
         endDate: formatDateLabel(endMs, dateInterpretation),
         creatorOptions: [...creatorOptions.values()],
-        cacheStatus: partial
+        cacheStatus: markPartial
           ? {
               cachedFiles: 0,
               pendingFiles: 0,

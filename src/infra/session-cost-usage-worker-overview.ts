@@ -704,7 +704,7 @@ export async function projectUsageCostQuartersInWorker(params: {
   }
 
   const batch = createUsageOverviewBatchBuilder();
-  const computing: boolean[] = [];
+  const incompleteInstances = Array<boolean>(instances.length).fill(true);
   const staleSessionFiles = new Set<string>();
   const fold = createUsageOverviewFold(range);
   const foldFromSnapshot = (db: EngineConnection) => {
@@ -718,7 +718,6 @@ export async function projectUsageCostQuartersInWorker(params: {
       for (const family of families) {
         params.throwIfCancelled();
         let covered = 0;
-        let incomplete = false;
         for (const instance of family) {
           if (index === through) {
             loaded.clear();
@@ -771,12 +770,10 @@ export async function projectUsageCostQuartersInWorker(params: {
           const sourceEntry = key === undefined ? undefined : loaded.get(key);
           index++;
           if (key !== undefined && windowDeferred.has(key)) {
-            incomplete = true;
             counts.deferred += 1;
             continue;
           }
           if (key === undefined || !sourceEntry || !file) {
-            incomplete = true;
             counts.pending += 1;
             staleSessionFiles.add(file?.sourcePath ?? instance.sessionFile);
             continue;
@@ -788,7 +785,6 @@ export async function projectUsageCostQuartersInWorker(params: {
           if (appliedAt !== undefined) {
             fresh = (!facts || facts.includesTimedUsage === true) && !pendingPricing?.has(key);
           } else if (!facts || (mutation !== undefined && !checkedState)) {
-            incomplete = true;
             counts.pending += 1;
             staleSessionFiles.add(file.sourcePath);
             continue;
@@ -804,7 +800,6 @@ export async function projectUsageCostQuartersInWorker(params: {
                   generation: file.generation,
                 })
               ) {
-                incomplete = true;
                 counts.pending += 1;
                 staleSessionFiles.add(file.sourcePath);
                 continue;
@@ -812,7 +807,6 @@ export async function projectUsageCostQuartersInWorker(params: {
               fresh = checkpoint.mtimeMs >= file.mtimeMs;
             } else {
               if (!canUseUsageCostRollupForPartial({ checkpoint, file })) {
-                incomplete = true;
                 counts.pending += 1;
                 staleSessionFiles.add(file.sourcePath);
                 continue;
@@ -846,11 +840,11 @@ export async function projectUsageCostQuartersInWorker(params: {
             }
           }
           if (needsExact) {
-            incomplete = true;
             counts.deferred += 1;
             counts.boundary += 1;
             continue;
           }
+          incompleteInstances[index - 1] = false;
           covered += 1;
           counts.cached += 1;
           if (!fresh) {
@@ -872,7 +866,6 @@ export async function projectUsageCostQuartersInWorker(params: {
         } else {
           batch.addEmpty();
         }
-        computing.push(incomplete);
       }
       return true;
     }
@@ -916,7 +909,6 @@ export async function projectUsageCostQuartersInWorker(params: {
     for (const family of families) {
       params.throwIfCancelled();
       let covered = 0;
-      let incomplete = false;
       for (const instance of family) {
         if (index === through) {
           loaded.clear();
@@ -952,7 +944,6 @@ export async function projectUsageCostQuartersInWorker(params: {
         });
         index++;
         if (state.state !== "covered") {
-          incomplete = true;
           if (state.state === "exact") {
             counts.deferred += 1;
             counts.boundary += 1;
@@ -962,6 +953,7 @@ export async function projectUsageCostQuartersInWorker(params: {
           }
           continue;
         }
+        incompleteInstances[index - 1] = false;
         covered += 1;
         counts.cached += 1;
         if (!state.fresh) {
@@ -983,7 +975,6 @@ export async function projectUsageCostQuartersInWorker(params: {
       } else {
         batch.addEmpty();
       }
-      computing.push(incomplete);
     }
     return true;
   };
@@ -998,7 +989,7 @@ export async function projectUsageCostQuartersInWorker(params: {
     return {
       kind: "overview",
       batch: empty.finish(),
-      computing: families.map(() => true),
+      computing: incompleteInstances,
       summarizing: instances.length,
       cacheStatus: {
         status: "stale",
@@ -1032,7 +1023,7 @@ export async function projectUsageCostQuartersInWorker(params: {
   return {
     kind: "overview",
     batch: batch.finish(),
-    computing,
+    computing: incompleteInstances,
     summarizing: counts.pending,
     cacheStatus: cacheStatusOf(),
     staleSessionFiles: [...staleSessionFiles],

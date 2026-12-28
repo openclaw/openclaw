@@ -793,14 +793,25 @@ export async function loadSessionUsageOverviewFromCache(params: {
   if (!params.summedAdmissions) {
     finishUsageProjection(prepared, result, refresh);
   }
-  const { batch, ...status } = result;
+  const { batch, computing: incompleteInstances, ...status } = result;
   const admitted = params.summedAdmissions ?? refresh.admitted;
-  const refreshing =
-    admitted.size > 0 &&
-    Uint8Array.from(params.families, (family) =>
-      Number(family.some(({ sessionFile }) => admitted.has(sessionFile))),
-    );
-  return { ...status, usage: { kind: "packed", batch, refreshing } };
+  const refreshing = admitted.size > 0 && new Uint8Array(params.families.length);
+  let instance = 0;
+  const computing = params.families.map((family, row) => {
+    let incomplete = false;
+    for (const { sessionFile } of family) {
+      const missing = incompleteInstances[instance++];
+      if (refreshing) {
+        if (!admitted.has(sessionFile)) {
+          continue;
+        }
+        refreshing[row] = 1;
+      }
+      incomplete ||= missing === true;
+    }
+    return incomplete;
+  });
+  return { ...status, computing, usage: { kind: "packed", batch, refreshing } };
 }
 
 export type UsageOverviewSqlLoad =

@@ -234,7 +234,6 @@ export async function loadUsageOverviewSummaries(params: {
   }
   let cacheStatus: UsageCacheStatus | undefined;
   let summarizing = 0;
-  let instances = 0;
   await runUsageAgentTasks(
     Array.from(byAgent, ([agentId, indexes]) => async () => {
       const families = indexes.map((index) => params.entries[index]!.instances);
@@ -269,10 +268,12 @@ export async function loadUsageOverviewSummaries(params: {
           },
         }),
       );
-      instances += count;
-      summarizing += loaded.summarizing;
       cacheStatus = mergeUsageCacheStatus(cacheStatus, loaded.cacheStatus);
       const loadedUsage = loaded.usage;
+      const refreshing =
+        loadedUsage.kind === "packed"
+          ? loadedUsage.refreshing
+          : loaded.cacheStatus.status === "refreshing";
       const packedIndex = loadedUsage.kind === "packed" ? usage.packed.push(loadedUsage) - 1 : -1;
       for (const [position, index] of indexes.entries()) {
         const entry = params.entries[index]!;
@@ -291,12 +292,14 @@ export async function loadUsageOverviewSummaries(params: {
         }
         computing[index] =
           (loaded.computing[position] === true || !present) &&
-          (!summedAdmissions ||
-            entry.instances.some(({ sessionFile }) => summedAdmissions.has(sessionFile)));
+          (typeof refreshing === "boolean" ? refreshing : refreshing[position] === 1);
+        if (computing[index]) {
+          summarizing++;
+        }
       }
     }),
   );
-  return { summaries, usage, computing, cacheStatus, summarizing, instances };
+  return { summaries, usage, computing, cacheStatus, summarizing };
 }
 
 export type UsageRequestBudget = {

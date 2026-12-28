@@ -415,15 +415,15 @@ async function readUsageReport(
   target: ReturnType<typeof seedUsage>,
   config: Parameters<typeof costWindow>[0],
   params: Record<string, unknown> = { projection: "overview" },
-  targets = [target],
+  targets: Array<ReturnType<typeof seedUsage> & { usageFamilySessionIds?: string[] }> = [target],
 ) {
   const [ok, payload, error] = usageReply(
     await invokeUsage("sessions.usage", { range: "7d", mode: "specific", ...params }, config, {
       rows: {
         store: Object.fromEntries(
-          targets.map(({ sessionKey, sessionId }) => [
+          targets.map(({ sessionKey, sessionId, usageFamilySessionIds }) => [
             sessionKey,
-            { sessionId, updatedAt: Date.now() },
+            { sessionId, updatedAt: Date.now(), usageFamilySessionIds },
           ]),
         ),
         storePath: resolveOpenClawAgentSqlitePath(target),
@@ -784,6 +784,86 @@ it.each(["unreadable", "memory", "filtered", "detail", "filtered deadline"] as c
     });
   },
 );
+
+it("only reports admitted missing rows as computing in filtered Overview", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
+    const config = mainConfig();
+    setRuntimeConfigSnapshot(config);
+    const held = seedUsage("repair-held");
+    await appendUsage(held, Date.now() - 1_000, 10, "assistant", "file-only");
+    const read = (...targets: Array<typeof held>) =>
+      readUsageReport(held, config, { projection: "overview", query: "repair" }, targets);
+    const refreshAgent = aggregation.refreshCostUsageCacheForAgent;
+    const refresh = vi
+      .spyOn(aggregation, "refreshCostUsageCacheForAgent")
+      .mockImplementationOnce(async (params) => {
+        params.onUnreadableTranscripts?.(params.sessionFiles ?? []);
+        return "refreshed";
+      });
+    await read(held);
+    const partial = await read(held);
+    expect
+      .soft(partial.cacheStatus)
+      .toMatchObject({ status: "partial", pendingFiles: 0, staleFiles: 1 });
+    expect.soft(partial.partial?.reason).not.toBe("summarizing");
+    expect.soft(partial.sessions).toMatchObject([{ sessionId: held.sessionId, usage: null }]);
+    expect.soft(partial.sessions[0]?.computing).not.toBe(true);
+    expect(refresh).toHaveBeenCalledOnce();
+
+    const queued = seedUsage("repair-queued");
+    publishPrice(state.agentDir(), 10_000);
+    await writeUsage(queued, state.workspaceDir, 20, Date.now() - 1_000, 0);
+    vi.spyOn(cacheRuntime, "createUsageCostPublicationDeadline").mockReturnValue(0);
+    const readWhileQueued = async (load: () => Promise<SessionsUsageResult>) => {
+      const work = new AsyncWorkScope();
+      const release = createDeferred();
+      refresh.mockImplementationOnce(async (params) => {
+        await release.promise;
+        return refreshAgent(params);
+      });
+      try {
+        return await work.track(load);
+      } finally {
+        release.resolve();
+        await work.runWhenIdle(() => {});
+        await work.drain();
+      }
+    };
+    const active = await readWhileQueued(() => read(held, queued));
+    expect
+      .soft(active.cacheStatus)
+      .toMatchObject({ status: "refreshing", pendingFiles: 1, staleFiles: 2 });
+    expect.soft(active.partial?.message).toContain("1 of 2");
+    const unavailable = active.sessions.find((row) => row.sessionId === held.sessionId);
+    expect.soft(unavailable?.usage).toBeNull();
+    expect.soft(unavailable?.computing).not.toBe(true);
+    expect(active.sessions.find((row) => row.sessionId === queued.sessionId)).toMatchObject({
+      usage: null,
+      computing: true,
+    });
+    expect(refresh.mock.lastCall?.[0].sessionFiles).toEqual([
+      expect.stringContaining(":repair-queued:"),
+    ]);
+
+    publishPrice(state.agentDir(), 20_000);
+    const family = await readWhileQueued(() =>
+      readUsageReport(
+        queued,
+        config,
+        { projection: "overview", groupBy: "family", key: queued.sessionKey },
+        [{ ...queued, usageFamilySessionIds: [held.sessionId] }],
+      ),
+    );
+    expect(family.cacheStatus).toMatchObject({
+      status: "refreshing",
+      pendingFiles: 1,
+      staleFiles: 2,
+    });
+    expect(family.sessions[0]?.usage).toMatchObject({ totalTokens: 20, refreshing: true });
+    expect(family.sessions[0]?.computing).not.toBe(true);
+    expect(family.partial?.reason).not.toBe("summarizing");
+  });
+});
 
 it("reports stale detail as refreshing only while whole-store repair is active", async ({
   signal,
