@@ -27,12 +27,16 @@ export function initializeTranscriptStorage(
   if (isGatewayMainThread()) {
     throw new SharedTranscriptSyncAccessError();
   }
+  markTranscriptV2(database, scope.sessionId);
+}
+
+export function markTranscriptV2(database: EngineConnection, sessionId: string): void {
   ensureTranscriptV2Schema(database);
   executeSqliteQuerySync(
     database,
     getNodeSqliteKysely<TranscriptV2Database>(database)
       .insertInto("transcript_v2_heads")
-      .values({ session_id: scope.sessionId })
+      .values({ session_id: sessionId })
       .onConflict((conflict) => conflict.column("session_id").doNothing()),
   );
 }

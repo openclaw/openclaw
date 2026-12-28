@@ -30,6 +30,8 @@ import {
 } from "./session-transcript-fixture.test-support.js";
 import { messageEvent } from "./transcript-message.test-support.js";
 import { appendSharedFork } from "./transcript-v2-fork.test-support.js";
+import { shareTranscriptRuns } from "./transcript-v2-ranges.js";
+import { isTranscriptV2 } from "./transcript-v2-read.js";
 
 function initialEvents(sessionId: string) {
   return [
@@ -205,6 +207,72 @@ it("copies a shared fork to another database with its whole history", () =>
         (window) => readSqliteSessionGenerationComparison(source, window).contentFingerprint,
       );
     expect(fingerprint(destination)).toEqual(fingerprint(database));
+  }));
+
+it("trims a fork of a branched chat after moving it to another database", () =>
+  withTranscriptDatabase("parent", async ({ database, scope: parent }) => {
+    const child = transcriptScope(parent.env, "child", database.path);
+    const say = (id: string, parentId: string | null, role: "user" | "assistant") =>
+      messageEvent(id, parentId, { role, content: `Message ${id}` });
+    const root = say("root", null, "user");
+    const kept = say("kept", "root", "assistant");
+    append(
+      database,
+      parent,
+      [
+        { type: "session", version: 3, id: parent.sessionId },
+        root,
+        say("abandoned", "root", "assistant"),
+        say("abandoned-reply", "abandoned", "user"),
+        kept,
+      ],
+      { transcriptStorage: "v2" },
+    );
+    append(database, child, [{ type: "session", version: 3, id: child.sessionId }], {
+      transcriptStorage: "v2",
+    });
+    runSqliteImmediateTransactionSync(database.db, () =>
+      shareTranscriptRuns(database.db, parent.sessionId, child.sessionId, [
+        { first: 1, end: 2 },
+        { first: 4, end: 5 },
+      ]),
+    );
+    const tail = say("tail", "kept", "user");
+    append(database, child, [tail]);
+    const events = await loadTranscriptEvents(child);
+    expect(events.slice(1)).toEqual([root, kept, tail]);
+
+    const destination = openOpenClawAgentDatabase({ agentId: "destination", env: parent.env });
+    const copied = {
+      ...child,
+      agentId: "destination",
+      sessionKey: "agent:destination:child",
+      storePath: destination.path,
+    };
+    append(destination, copied, [events[0]!]);
+    runSqliteImmediateTransactionSync(destination.db, () =>
+      copySqliteSessionGenerationRows({
+        source: database,
+        destination,
+        sessionId: child.sessionId,
+        sourceWindowPresent: true,
+      }),
+    );
+    expect(isTranscriptV2(destination.db, child.sessionId)).toBe(true);
+    const replacement = say("replacement", "kept", "user");
+    runSqliteImmediateTransactionSync(destination.db, () =>
+      replaceSqliteTranscriptSuffixInTransaction(
+        destination,
+        { ...copied, path: destination.path },
+        {
+          expectedEvents: events,
+          nextEvents: [...events.slice(0, 3), replacement],
+          persistedPrefixLength: 3,
+        },
+      ),
+    );
+    expect(await loadTranscriptEvents(copied)).toEqual([...events.slice(0, 3), replacement]);
+    expect(await loadTranscriptEvents(child)).toEqual(events);
   }));
 
 it("rewrites a shared message with logical conflict detection and releases only its owner", () =>

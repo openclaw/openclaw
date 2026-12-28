@@ -466,6 +466,26 @@ export function transcriptSeqAtIndex(
   return seq;
 }
 
+export function copyTranscriptGaps(
+  source: EngineConnection,
+  destination: EngineConnection,
+  sessionId: string,
+): void {
+  const gaps = readGaps(source, sessionId);
+  if (gaps.length) {
+    withSqliteDatabaseWriteScope(destination, [sqliteSessionIdWriteScope(sessionId)], () =>
+      executeSqliteQuerySync(
+        destination,
+        getNodeSqliteKysely<RangeDatabase>(destination)
+          .insertInto("transcript_v2_gaps")
+          .values(
+            gaps.map(({ first_seq, end_seq }) => ({ session_id: sessionId, first_seq, end_seq })),
+          ),
+      ),
+    );
+  }
+}
+
 export function dropTranscriptGaps(
   database: EngineConnection,
   sessionId: string,

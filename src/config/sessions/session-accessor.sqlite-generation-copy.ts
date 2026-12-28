@@ -49,9 +49,14 @@ import {
   type TranscriptPayloadRecord,
 } from "./transcript-payload.js";
 import { deriveTranscriptPredicateFields } from "./transcript-predicate-fields.js";
-import { releaseTranscriptRows } from "./transcript-v2-ranges.js";
-import { assertTranscriptV2Coverage, hasTranscriptV2Storage } from "./transcript-v2-read.js";
+import { copyTranscriptGaps, releaseTranscriptRows } from "./transcript-v2-ranges.js";
+import {
+  assertTranscriptV2Coverage,
+  hasTranscriptV2Storage,
+  isTranscriptV2,
+} from "./transcript-v2-read.js";
 import { getTranscriptKysely } from "./transcript-v2-reads.js";
+import { markTranscriptV2 } from "./transcript-v2.js";
 
 const getGenerationTranscriptKysely = (database: Pick<OpenClawAgentDatabase, "db">) =>
   getTranscriptKysely<Pick<DB, "transcript_events" | "transcript_event_identities">>(database.db);
@@ -328,7 +333,10 @@ export function copySqliteSessionGenerationRows(params: {
     readSqliteSessionGenerationRows(params.source, params.sessionId);
   const destinationDb = getSessionKysely(params.destination.db);
   releaseTranscriptRows(params.destination.db, params.sessionId);
-  if (hasTranscriptV2Storage(params.destination.db)) {
+  if (isTranscriptV2(params.source.db, params.sessionId)) {
+    markTranscriptV2(params.destination.db, params.sessionId);
+    copyTranscriptGaps(params.source.db, params.destination.db, params.sessionId);
+  } else if (hasTranscriptV2Storage(params.destination.db)) {
     executeSqliteQuerySync(
       params.destination.db,
       getTranscriptKysely<TranscriptV2Database>(params.destination.db)
