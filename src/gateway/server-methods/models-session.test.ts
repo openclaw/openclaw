@@ -1,6 +1,7 @@
 import { asNullableRecord, expectDefined } from "@openclaw/normalization-core";
 import { expect, it as baseIt, vi } from "vitest";
 import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
+import * as personalCatalogReads from "../../agents/auth-profiles/sqlite-read.js";
 import type { AgentHarnessSessionRuntimeOwnership } from "../../agents/harness/types.js";
 import { resolvePublishedModelCatalogOwner } from "../../agents/prepared-model-catalog-owner.js";
 import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
@@ -28,6 +29,10 @@ import {
 } from "../../state/user-model-accounts.js";
 import { publishUserProfileAliasChange } from "../../state/user-profile-events.js";
 import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
+import {
+  mergeCanonicalUserProfiles,
+  setCanonicalUserProfileRole,
+} from "../../state/user-profile-writes.js";
 import { ensureProfileForEmail } from "../../state/user-profiles.js";
 import {
   type OpenClawTestState,
@@ -44,9 +49,11 @@ import { buildGatewaySessionRow } from "../session-utils-row.js";
 import { WITHOUT_OPENAI_ENV_AUTH } from "../test-helpers.env.js";
 import {
   connectChatMetadataAccount,
+  createChatMetadataHarness,
   createChatMetadataOwner,
   createOpenAIChatMetadataConfig,
 } from "./chat-metadata-runtime.test-support.js";
+import * as modelResults from "./models-list-result.js";
 import { modelsHandlers } from "./models.js";
 import type { GatewayRequestHandlerOptions, RespondFn } from "./types.js";
 
@@ -136,6 +143,7 @@ function fixture(state: OpenClawTestState) {
     config,
     client,
     clients,
+    owner,
     snapshot,
     context,
     invalidateSnapshot: () => {
@@ -250,6 +258,144 @@ function expectPersonal(respond: Reply, authProfileId: string) {
     accountSelection: personalSelection(authProfileId),
   });
 }
+
+it.each([
+  ["retained saved session", "session", "connect", true],
+  ["retained default", "retained", "connect", false],
+  ["prepared default", "prepared", "connect", false],
+  ["explicit refresh", "refresh", "connect", false],
+  ["incoming profile merge", "prepared", "merge", false],
+  ["retained default on transfer", "retained", "merge", false],
+  ["retained default after an empty merge", "retained", "empty", false],
+  ["retained disconnected default after a merge", "retained", "disconnected", false],
+  ["admitted role", "prepared", "role", true],
+  ["explicit refresh after a role change", "refresh", "role", true],
+] as const)(
+  "guards the %s catalog until the reply is published",
+  async ([, kind, change, unchanged], f) => {
+    const saved = kind === "session";
+    const retained = saved || kind === "retained";
+    const target =
+      change !== "role" && change !== "connect"
+        ? ensureProfileForEmail("recipient@example.test")
+        : undefined;
+    if (target) {
+      if (change === "disconnected") {
+        connectChatMetadataAccount(target.id);
+        clearUserProfileAuthLink({ profileId: target.id, provider: "openai" });
+      }
+      f.client.authenticatedUserProfile = gatewayProfile(
+        target.id,
+        target.displayName,
+        target.updatedAt,
+      );
+    } else {
+      clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+    }
+    const sessionKey = "agent:main:link-during-reply";
+    if (saved) {
+      await f.saveSession(sessionKey);
+    }
+    const params = {
+      view: "configured",
+      ...(saved ? { sessionKey } : { agentId: "main" }),
+      ...(kind === "refresh" ? { refresh: true } : {}),
+    };
+    const harness = createChatMetadataHarness(f.config, { useDefaultProjection: true });
+    let current = true;
+    harness.setOwner({ ...f.owner, isCurrent: () => current });
+    f.context.readPreparedModelsList = harness.runtime.readModelsList;
+    try {
+      await harness.runtime.refresh();
+      const shared = {
+        models: [expect.objectContaining({ provider: "openai", available: false })],
+      };
+      expectReply(await f.request(params), shared);
+      if (retained) {
+        current = false;
+        expectReply(await f.request(params), shared);
+      }
+      const changeSelection = vi.fn(async () => {
+        if (change === "role") {
+          await setCanonicalUserProfileRole(f.person.id, "reader");
+        } else if (target) {
+          const source =
+            change === "empty" ? ensureProfileForEmail("empty@example.test") : f.person;
+          await mergeCanonicalUserProfiles(source.id, target.id);
+          expect(listUserProfileAuthLinks(target.id)).toMatchObject(
+            change === "merge" ? [{ authProfileId: f.authProfileId }] : [],
+          );
+        } else {
+          connectChatMetadataAccount(f.person.id);
+        }
+      });
+      const build = modelResults.buildModelsListResult;
+      using preparation = vi.spyOn(modelResults, "buildModelsListResult");
+      if (kind === "refresh") {
+        preparation.mockImplementationOnce(async (input) => {
+          const result = await build(input);
+          await changeSelection();
+          return result;
+        });
+      } else {
+        f.context.readPreparedModelsList = async (input) => {
+          const result = await harness.runtime.readModelsList(input);
+          expect(result).toBeDefined();
+          f.context.readPreparedModelsList = harness.runtime.readModelsList;
+          await changeSelection();
+          return result;
+        };
+      }
+      // November also retires the requester on role changes and the alias revision on every merge.
+      if (change === "role") {
+        await expect(f.request(params)).rejects.toThrow("Gateway requester profile changed");
+        expect(changeSelection).toHaveBeenCalledOnce();
+        return;
+      }
+      const response = await f.request(params);
+      expect(changeSelection).toHaveBeenCalledOnce();
+      if (unchanged) {
+        expectReply(response, shared);
+        if (saved) {
+          expectReply(await f.request(params), shared);
+        }
+      } else {
+        expectError(response, { code: "UNAVAILABLE", retryable: true });
+      }
+    } finally {
+      await harness.runtime.stop();
+    }
+  },
+);
+
+it.each([
+  ["fallback", "role", false],
+  ["explicit refresh", "role", true],
+  ["explicit refresh", "unlink", true],
+] as const)(
+  "guards %s during an account read with a concurrent %s change",
+  async ([, change, refresh], f) => {
+    const read = personalCatalogReads.readPersonalCatalogProfiles;
+    using lookup = vi
+      .spyOn(personalCatalogReads, "readPersonalCatalogProfiles")
+      .mockImplementationOnce(async (...args) => {
+        const profiles = await read(...args);
+        if (change === "role") {
+          await setCanonicalUserProfileRole(f.person.id, "reader");
+        } else {
+          clearUserProfileAuthLink({ profileId: f.person.id, provider: "openai" });
+        }
+        return profiles;
+      });
+    const response = f.request({ agentId: "main", view: "configured", refresh });
+    if (change === "role") {
+      await expect(response).rejects.toThrow("Gateway requester profile changed");
+    } else {
+      expectError(await response, { code: "UNAVAILABLE", retryable: true });
+    }
+    expect(lookup).toHaveBeenCalledOnce();
+  },
+);
 
 it("shares selection revisions with events, ignoring activity", async (f) => {
   const scope = await f.saveSession("agent:main:catalog-revision", "pinned");

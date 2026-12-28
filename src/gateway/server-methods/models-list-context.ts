@@ -41,6 +41,7 @@ export type BuildModelsListResultParams = {
   >;
   waitForCatalogRefresh?: true;
   preparationAuthority?: CurrentReadAuthority;
+  bindAccountLinks?: PreparedModelsListRequest["bindAccountLinks"];
   params: ModelsListParams;
   includeManualSelection?: boolean;
   preloadedCatalog?: {
@@ -59,7 +60,15 @@ export type PreparedModelsListRequest = {
   includeManualSelection?: boolean;
   requesterProfileId?: string;
   readScope?: ChatMetadataReadParams;
+  bindAccountLinks?: (isCurrent: () => boolean) => void;
 };
+
+export function usesRequesterModelDefaults({
+  params,
+  readScope,
+}: Pick<PreparedModelsListRequest, "params" | "readScope">) {
+  return params.view !== "provider-config" && !readScope?.sessionKey && !readScope?.sessionEntry;
+}
 
 export type StatedRuntimeModelChoice = ModelChoice & {
   agentRuntime: NonNullable<ModelChoice["agentRuntime"]>;

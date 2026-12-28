@@ -57,7 +57,9 @@ export function mergeUserProfiles(
         .where("avatar", "is", null),
     );
   }
-  mergeUserModelAccounts(db, sourceProfileId, targetProfileId);
+  if (mergeUserModelAccounts(db, sourceProfileId, targetProfileId)) {
+    mutation?.modelAccountLinks(targetProfileId);
+  }
   mergeUserGitHubConnection(
     db,
     sourceProfileId,

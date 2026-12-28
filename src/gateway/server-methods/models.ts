@@ -11,7 +11,10 @@ import {
 import { tryResolveAmbientOwnerAgentId } from "../../agents/agent-scope-config.js";
 import { readSessionRuntimeOwnershipAsync } from "../../agents/harness/session-runtime-ownership.js";
 import { getPublishedPreparedModelCatalogOwnerSnapshot } from "../../agents/prepared-model-catalog.js";
-import { isPreparedModelRuntimeMissingOwnerError } from "../../agents/prepared-model-runtime.errors.js";
+import {
+  isPreparedModelRuntimeMissingOwnerError,
+  PreparedModelRuntimePublicationSupersededError,
+} from "../../agents/prepared-model-runtime.errors.js";
 import { applyRemoteModelCatalogUpdate } from "../../agents/prepared-model-runtime.js";
 import { roleScopesAllow } from "../../shared/operator-scope-compat.js";
 import { ModelAccountConnectAuthorityError } from "../model-account-connect-errors.js";
@@ -134,12 +137,16 @@ export const modelsHandlers: GatewayRequestHandlers = {
               client?.connect.caps,
               GATEWAY_CLIENT_CAPS.MODEL_SELECTION_POLICY,
             );
+            let accountLinksCurrent: (() => boolean) | undefined;
             const listParams = () => ({
               agentId: resolved.agentId,
               params,
               includeManualSelection,
               requesterProfileId: preparedScope.requesterProfileId,
               readScope: scope,
+              bindAccountLinks: (isCurrent: () => boolean) => {
+                accountLinksCurrent = isCurrent;
+              },
             });
             const prepared =
               params.refresh !== true
@@ -169,6 +176,11 @@ export const modelsHandlers: GatewayRequestHandlers = {
                 : undefined;
             const publish = () => {
               assertCurrent();
+              if (accountLinksCurrent?.() === false) {
+                throw new PreparedModelRuntimePublicationSupersededError(
+                  "Model account selection changed. Retry the request.",
+                );
+              }
               const currentConfig = context.getRuntimeConfig();
               const projected =
                 params.view !== "provider-config"

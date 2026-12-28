@@ -8,20 +8,19 @@ import { PreparedModelRuntimePublicationSupersededError } from "../../agents/pre
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import type { CurrentReadAuthority } from "../../shared/current-read-authority.js";
-import { captureOpenClawStateReadContext } from "../../state/openclaw-state-worker-context.js";
 import { isUserModelAuthProfileId } from "../../state/user-model-account-id.js";
-import { listUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
-import { captureUserProfileModelAccountLinksAuthority } from "../../state/user-profile-events.js";
+import { readUserProfileAuthLinksAsync } from "../../state/user-model-accounts.js";
 import type { PreparedGenerationFacts } from "./chat-metadata-facts.js";
-import type {
-  GatewayModelCatalogContext,
-  PreparedModelsListRequest,
+import {
+  type GatewayModelCatalogContext,
+  type PreparedModelsListRequest,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import type { prepareModelsListResult } from "./models-list-result.js";
 
 type SharedModelsListRequest = Omit<
   PreparedModelsListRequest,
-  "requesterProfileId" | "readScope"
+  "requesterProfileId" | "readScope" | "bindAccountLinks"
 > & {
   readScope?: Pick<
     NonNullable<PreparedModelsListRequest["readScope"]>,
@@ -187,7 +186,7 @@ export function createChatMetadataModelList(params: {
   };
   return {
     async read(request: PreparedModelsListRequest): Promise<PreparedModels | undefined> {
-      const { requesterProfileId, readScope, ...shared } = request;
+      const { requesterProfileId, readScope, bindAccountLinks, ...shared } = request;
       if (readScope) {
         const entry = readScope.sessionEntry;
         if (
@@ -220,14 +219,9 @@ export function createChatMetadataModelList(params: {
           readScope,
         );
       }
-      if (requesterProfileId && request.params.view !== "provider-config") {
-        const authority = captureUserProfileModelAccountLinksAuthority(
-          captureOpenClawStateReadContext().admission,
-          requesterProfileId,
-        );
-        // Personal-account links are read under the requesting human's authority.
-        const links = await listUserProfileAuthLinksAsync(requesterProfileId);
-        if (!authority()) {
+      if (requesterProfileId && usesRequesterModelDefaults(request)) {
+        const { links, isCurrent } = await readUserProfileAuthLinksAsync(requesterProfileId);
+        if (!isCurrent()) {
           return { isCurrent: () => false, read: () => ({ models: [] }) };
         }
         // Private account credentials and discovery stay within the requesting human's authority.
@@ -236,11 +230,14 @@ export function createChatMetadataModelList(params: {
         }
         const projection = await prepare(shared);
         return {
-          isCurrent: () => authority() && projection.isCurrent(),
-          read: (): ModelsListResult => ({
-            ...projection.read(),
-            accountSelection: { kind: "automatic", label: "Automatic account selection" },
-          }),
+          isCurrent: () => isCurrent() && projection.isCurrent(),
+          read: (): ModelsListResult => {
+            bindAccountLinks?.(isCurrent);
+            return {
+              ...projection.read(),
+              accountSelection: { kind: "automatic", label: "Automatic account selection" },
+            };
+          },
         };
       }
       return prepare(shared);

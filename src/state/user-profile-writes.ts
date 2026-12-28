@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { createSqliteWorkerOperationAdmission } from "../infra/sqlite-worker-operation-admission.js";
 import type { RetainedWorkerTransactionAdmission } from "../infra/sqlite-worker-operation-settlement.js";
+import type { OpenClawStateDatabaseReadAdmission } from "./openclaw-state-db-async-lifecycle.js";
 import type { OpenClawStateDatabaseOptions } from "./openclaw-state-db.js";
 import { resolveDatabasePath } from "./openclaw-state-db.paths.js";
 import { captureOpenClawStateWorkerContext } from "./openclaw-state-worker-context.js";
@@ -15,6 +16,7 @@ import {
 import { normalizeProfileEmail } from "./user-profile-email.kernel.js";
 import {
   emitUserProfilesChanged,
+  fenceUserProfileModelAccountLinks,
   fenceUserProfileMutationAuthority,
   publishUserProfileAliasChange,
 } from "./user-profile-events.js";
@@ -54,6 +56,25 @@ function unwrap<T>(result: UserProfileWriteResult<T>): T {
   throw new UserProfileOwnerError(result.code);
 }
 
+function fenceProfilePublication(
+  admission: OpenClawStateDatabaseReadAdmission,
+  { changes, modelAccountLinks }: UserProfileMutationPublication,
+) {
+  const profile = fenceUserProfileMutationAuthority(admission, changes);
+  if (!modelAccountLinks?.length) {
+    return profile;
+  }
+  const links = modelAccountLinks.map((id) => fenceUserProfileModelAccountLinks(admission, id));
+  return {
+    settle(known: boolean) {
+      profile.settle(known);
+      for (const link of links) {
+        link.settle(known);
+      }
+    },
+  };
+}
+
 async function write<Key extends keyof UserProfileWriteOperations>(
   type: Key,
   input: UserProfileWriteOperations[Key]["input"],
@@ -88,7 +109,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
             {
               facts: UserProfileMutationPublication;
               publication: ReturnType<typeof retainUserProfileMutationPublication>;
-              fence: ReturnType<typeof fenceUserProfileMutationAuthority>;
+              fence: ReturnType<typeof fenceProfilePublication>;
               granted: boolean;
               published: boolean;
             }
@@ -166,7 +187,7 @@ async function write<Key extends keyof UserProfileWriteOperations>(
               facts.before,
               facts.emailBindings,
             );
-            const fence = fenceUserProfileMutationAuthority(context.admission, facts.changes);
+            const fence = fenceProfilePublication(context.admission, facts);
             const entry = { facts, publication, fence, granted: false, published: false };
             pending.set(facts.sequence, entry);
             entry.granted = grant();

@@ -65,10 +65,11 @@ import type { ChatMetadataSessionEntry } from "./chat-metadata-contract.js";
 import { resolveSessionCatalogProfiles } from "./chat-metadata-session-projection.js";
 import { createModelsListProviderFilter, listDecisionModels } from "./models-list-capabilities.js";
 import { readModelsListCatalog } from "./models-list-catalog.js";
-import type {
-  BuildModelsListResultParams,
-  PreparedModelsListResult,
-  StatedRuntimeModelChoice,
+import {
+  type BuildModelsListResultParams,
+  type PreparedModelsListResult,
+  type StatedRuntimeModelChoice,
+  usesRequesterModelDefaults,
 } from "./models-list-context.js";
 import {
   buildPublicModelProjection,
@@ -115,7 +116,6 @@ export async function prepareModelsListResult({
   const sessionEntry: ChatMetadataSessionEntry | undefined = draft
     ? { authProfileOverride: draft.authProfileId, authProfileOverrideSource: "user" }
     : scope?.sessionEntry;
-  const useRequesterDefaults = !scope?.sessionKey && !scope?.sessionEntry;
   draft?.assertCurrent();
   const publishedOwner = source.kind === "published" ? source.owner : undefined;
   const initialConfig =
@@ -247,18 +247,16 @@ export async function prepareModelsListResult({
       preparedSyntheticAuthComplete: publishedOwner
         ? isPreparedModelCatalogFull(publishedOwner.modelCatalog)
         : ownerSnapshot?.catalogComplete === true,
-      // Provider-config inventory describes shared authored configuration, not personal accounts.
-      requesterProfileId:
-        view === "provider-config" || !useRequesterDefaults
-          ? undefined
-          : (draft?.owner ?? params.requesterProfileId),
+      requesterProfileId: usesRequesterModelDefaults(params)
+        ? (draft?.owner ?? params.requesterProfileId)
+        : undefined,
       ...(view === "provider-config" ? {} : profiles),
       routeResolverFactory: params.routeResolverFactory,
     };
     const preloadedProjector = usedPreloadedCatalog ? params.catalogProjector : undefined;
     const projector = preloadedProjector
       ? await withCurrentReadAuthority(authority, () => preloadedProjector)
-      : await prepareModelCatalogDecisions(projectorParams, authority);
+      : await prepareModelCatalogDecisions(projectorParams, authority, params.bindAccountLinks);
     if (view !== "provider-config") {
       await projector.prepareSelectedAccountCatalog(
         () => {

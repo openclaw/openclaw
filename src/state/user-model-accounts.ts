@@ -7,14 +7,10 @@ import { inlineAuthProfileCredentialSchema } from "../agents/auth-profiles/crede
 import { coerceProfileUsageStats } from "../agents/auth-profiles/profile-usage-stats.js";
 import type { AuthProfileCredential, UserModelAuthProfile } from "../agents/auth-profiles/types.js";
 import { executeSqliteQuerySync, getNodeSqliteKysely } from "../infra/kysely-sync.js";
-import { pruneMapToMaxSize } from "../infra/map-size.js";
 import type { EngineConnection } from "../infra/sql-connection.js";
 import { registerSecretValueForRedaction } from "../logging/secret-redaction-registry.js";
 import { SECRET_STORE_VALUE_MAX_BYTES } from "../secrets/store/secret-store-validation-error.js";
-import {
-  executeExistingOpenClawStateRead,
-  withExistingOpenClawStateDatabaseReadOnly,
-} from "./openclaw-state-db-readonly.js";
+import { withExistingOpenClawStateDatabaseReadOnly } from "./openclaw-state-db-readonly.js";
 import { ensureSecretStoreSchema } from "./openclaw-state-db-schema-additive.js";
 import { tableExists } from "./openclaw-state-db-schema-helpers.js";
 import type { DB } from "./openclaw-state-db.generated.js";
@@ -22,8 +18,6 @@ import {
   runOpenClawStateWriteTransaction,
   type OpenClawStateDatabaseOptions,
 } from "./openclaw-state-db.js";
-import { captureOpenClawStateReadWorkerContext } from "./openclaw-state-worker-context.js";
-import type { OpenClawStateWorkerContext } from "./openclaw-state-worker-context.types.js";
 import { personalCredentialPublication } from "./user-model-account-authority.js";
 import { isUserModelAuthProfileId, parseUserModelAuthProfileId } from "./user-model-account-id.js";
 import {
@@ -34,10 +28,7 @@ import {
   userModelAccountRecordValue as accountRecordValue,
   type UserModelAccountRecordName as AccountRecordName,
 } from "./user-model-account-records.kernel.js";
-import {
-  captureUserProfileModelAccountLinksAuthority,
-  publishUserProfileModelAccountLinksChange,
-} from "./user-profile-events.js";
+import { publishUserProfileModelAccountLinksChange } from "./user-profile-events.js";
 import {
   selectResolvedUserProfile,
   selectResolvedUserProfileMetadataById,
@@ -147,9 +138,16 @@ function readLinks(db: EngineConnection, owner: string): UserModelLinks {
   return raw === undefined ? { version: 1, links: {} } : parseRecord(raw, linksSchema);
 }
 
-function writeLinks(db: EngineConnection, owner: string, links: UserModelLinks): void {
+function writeLinks(
+  db: EngineConnection,
+  owner: string,
+  links: UserModelLinks,
+  changed = true,
+): void {
   writeRecord(db, owner, "model-accounts", JSON.stringify(linksSchema.parse(links)));
-  publishUserProfileModelAccountLinksChange(db, owner);
+  if (changed) {
+    publishUserProfileModelAccountLinksChange(db, owner);
+  }
 }
 
 function readProfile(
@@ -521,36 +519,10 @@ export function listUserProfileAuthLinksInDatabase(
   return raw === undefined ? [] : accountLinks(parseRecord(raw, linksSchema));
 }
 
-const userProfileAuthLinks = new Map<
-  string,
-  { links: UserProfileAuthLink[]; isCurrent: () => boolean }
->();
-
-/** The profile writer's receipts invalidate links shared by Gateway readers. */
-export async function listUserProfileAuthLinksAsync(
-  profileId: string,
-  options: Pick<OpenClawStateDatabaseOptions, "path" | "env"> & {
-    context?: OpenClawStateWorkerContext;
-  } = {},
-): Promise<UserProfileAuthLink[]> {
-  const context = options.context ?? captureOpenClawStateReadWorkerContext(options);
-  const key = JSON.stringify([context.admission.databasePath, profileId]);
-  const cached = userProfileAuthLinks.get(key);
-  if (cached?.isCurrent()) {
-    return cached.links.map((link) => Object.assign({}, link));
-  }
-  const isCurrent = captureUserProfileModelAccountLinksAuthority(context.admission, profileId);
-  const reply = await executeExistingOpenClawStateRead(
-    { path: context.admission.databasePath, env: context.environment },
-    { type: "userModelAccounts.links", profileId },
-    { context, current: true, preferIndependentWarmRead: true },
-  );
-  context.admission.assertCurrent();
-  const links = reply?.links ?? [];
-  userProfileAuthLinks.set(key, { links, isCurrent });
-  pruneMapToMaxSize(userProfileAuthLinks, 512);
-  return links.map((link) => Object.assign({}, link));
-}
+export {
+  listUserProfileAuthLinksAsync,
+  readUserProfileAuthLinksAsync,
+} from "./user-model-account-link-reads.js";
 
 /** Apply Doctor's verified credential renames without changing account selections or ownership. */
 export function renameUserProfileAuthLinks(
@@ -678,20 +650,33 @@ export function clearUserProfileAuthLink(
 }
 
 /** Transfer only the current live source; never adopt secrets stranded on old aliases. */
-export function mergeUserModelAccounts(db: EngineConnection, source: string, target: string): void {
+export function mergeUserModelAccounts(
+  db: EngineConnection,
+  source: string,
+  target: string,
+): boolean {
   if (!tableExists(db, "secret_store_entries")) {
-    return;
+    return false;
   }
   if (requireOwner(db, source) !== source || requireOwner(db, target) !== target) {
     throw new Error("Personal model account merge requires current profile owners.");
   }
   const sourceRecord = readLinks(db, source);
   const targetRecord = readLinks(db, target);
-  if (Object.keys(sourceRecord.links).length > 0) {
-    writeLinks(db, target, {
-      version: 1,
-      links: { ...sourceRecord.links, ...targetRecord.links },
-    });
+  const added = Object.keys(sourceRecord.links).filter(
+    (provider) => !Object.hasOwn(targetRecord.links, provider),
+  );
+  const changed = added.some((provider) => sourceRecord.links[provider] !== null);
+  if (added.length) {
+    writeLinks(
+      db,
+      target,
+      {
+        version: 1,
+        links: { ...sourceRecord.links, ...targetRecord.links },
+      },
+      changed,
+    );
   }
   const query = getNodeSqliteKysely<Pick<DB, "secret_store_entries">>(db);
   // Keep exact credential IDs for old session pins without loading every token
@@ -743,5 +728,6 @@ export function mergeUserModelAccounts(db: EngineConnection, source: string, tar
         eb.or([eb("name", "=", "model-accounts"), eb("name", "like", "model-account:%")]),
       ),
   );
-  publishUserProfileModelAccountLinksChange(db, source, target);
+  publishUserProfileModelAccountLinksChange(db, source);
+  return changed;
 }
