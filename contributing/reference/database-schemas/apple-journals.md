@@ -145,10 +145,12 @@ transcript or outbox rewrite, index or roster backfill is needed.
 
 - **Confirmed:** selectable IDs belong to the operator profile and pairing.
   An empty list means no agent is eligible, not “use the default”.
-- **Connection-local:** without both identifiers the list stays in memory.
-  The row records the available pairing context and the Home destination
-  (or no Home). On a cold offline start the same pairing can reply on that
-  established route, but cannot use it to start a new chat.
+- **Connection-local:** if either identifier is missing, the list stays in
+  memory. While the app is running, the same verified pairing can still
+  switch agents and start a new chat after a disconnect. The row records
+  the available pairing context and the Home destination (or no Home),
+  not the list. After a cold offline start, the same pairing can reply on
+  that established route, but must reconnect before starting a new chat.
 - **Retired:** changing accounts invalidates the previous decision. Neither
   Home nor a failed Home message can submit through that route. The user can
   still edit or discard a failed message.
@@ -157,6 +159,15 @@ The app writes a fresh decision and its route in one transaction. Forget
 removes both with the route. The cache contains no credentials. An unknown
 or invalid payload does not grant access. A release row with no payload
 keeps the previous routing behavior until a refresh or retirement.
+
+If saving the roster fails, iOS keeps the open draft and blocks sends and
+retries until recovery. A rejected or ignored write is an error, not a
+reason to replace the route row. If the normal writer cannot retire the
+old row either, a per-Gateway pending-retirement flag in preferences
+prevents iOS from trusting that stale row on restart. The flag cannot
+grant access and contains no agents. A successful save, retirement or
+removal clears it. If all storage is unavailable, the in-memory block
+cannot guarantee persistence across process loss.
 
 An older build does not enforce these restrictions. Its route update
 invalidates an existing decision even when the route fields are unchanged.

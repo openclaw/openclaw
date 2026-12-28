@@ -126,7 +126,7 @@ final class ClientSessionRoutingTests: TemporaryDatabaseTestSuite, @unchecked Se
     }
 
     @Test(arguments: ["ABORT", "IGNORE"])
-    func `rejected updates can only retire eligibility and keep the Watch owner`(_ rejection: String) async throws {
+    func `failed retirement throws and retry preserves the Watch owner`(_ rejection: String) async throws {
         let databases = try OpenClawClientDatabases(directoryURL: self.directory)
         defer { try? databases.close() }
         let route = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|main|main"))
@@ -144,6 +144,16 @@ final class ClientSessionRoutingTests: TemporaryDatabaseTestSuite, @unchecked Se
         #expect(throws: DatabaseError.self) {
             try databases.saveSessionRoutingState(gatewayID: "gw-a", identity: route, roster: self.confirmed)
         }
+        #expect(throws: DatabaseError.self) {
+            try databases.saveSessionRoutingState(gatewayID: "gw-a", identity: nil, roster: .retired)
+        }
+        let unchanged = try databases.loadSessionRoutingState(gatewayID: "gw-a")
+        #expect(unchanged.identity == route)
+        #expect(unchanged.roster == self.confirmed)
+
+        try await databases.stateQueue.write { db in
+            try db.execute(sql: "DROP TRIGGER temp.reject_route")
+        }
         try databases.saveSessionRoutingState(gatewayID: "gw-a", identity: nil, roster: .retired)
         let saved = try databases.loadSessionRoutingState(gatewayID: "gw-a")
         #expect(saved.identity == route)
@@ -153,19 +163,19 @@ final class ClientSessionRoutingTests: TemporaryDatabaseTestSuite, @unchecked Se
         #expect(retired.owner == watch.owner)
     }
 
-    @Test func `roster write failure rolls back the entire route change`() throws {
+    @Test(arguments: ["ABORT", "IGNORE"])
+    func `roster write failure rolls back the entire route change`(_ rejection: String) throws {
         let databases = try OpenClawClientDatabases(directoryURL: self.directory)
         defer { try? databases.close() }
         let route = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|main|main"))
         let next = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|custom|other"))
         try databases.saveSessionRoutingState(gatewayID: "gw-a", identity: route, roster: self.confirmed)
+        let failure = rejection == "ABORT" ? "ABORT, 'roster write failed'" : "IGNORE"
         try databases.stateQueue.write { db in
             try db.execute(sql: """
-            CREATE TRIGGER reject_roster BEFORE UPDATE OF selectable_agent_roster_json ON gateway_routing_identity
+            CREATE TEMP TRIGGER reject_roster BEFORE UPDATE OF selectable_agent_roster_json ON gateway_routing_identity
             WHEN NEW.selectable_agent_roster_json LIKE '%connectionLocal%'
-            BEGIN
-                SELECT RAISE(ABORT, 'roster write failed');
-            END;
+            BEGIN SELECT RAISE(\(failure)); END
             """)
         }
         #expect(throws: DatabaseError.self) {

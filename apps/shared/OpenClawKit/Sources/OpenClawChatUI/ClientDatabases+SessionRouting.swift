@@ -164,29 +164,14 @@ extension OpenClawClientDatabases {
             if let identity {
                 try Self.upsertRoutingIdentity(identity, gatewayID: gatewayID, in: db)
             }
-            do {
-                try db.execute(sql: """
-                INSERT INTO gateway_routing_identity(
-                    gateway_id, scope, main_session_key, default_agent_id, updated_at, selectable_agent_roster_json
-                ) VALUES (?, '', '', '', ?, ?)
-                ON CONFLICT(gateway_id) DO UPDATE SET
-                    selectable_agent_roster_json = excluded.selectable_agent_roster_json
-                """, arguments: [gatewayID, Date().timeIntervalSince1970, json])
-                if db.changesCount == 1 { return }
-            } catch let error as DatabaseError where error.resultCode == .SQLITE_CONSTRAINT {
-                guard identity == nil, roster == .retired else { throw error }
-            }
-            guard identity == nil, roster == .retired else { throw DatabaseError(message: "Roster write ignored") }
             try db.execute(sql: """
-            INSERT OR REPLACE INTO gateway_routing_identity(
-                rowid, gateway_id, scope, main_session_key, default_agent_id, updated_at,
-                watch_route_generation, selectable_agent_roster_json
-            )
-            SELECT rowid, gateway_id, scope, main_session_key, default_agent_id, updated_at,
-                   watch_route_generation, ?
-            FROM gateway_routing_identity WHERE gateway_id = ?
-            """, arguments: [json, gatewayID])
-            guard db.changesCount == 1 else { throw DatabaseError(message: "Roster retirement rejected") }
+            INSERT INTO gateway_routing_identity(
+                gateway_id, scope, main_session_key, default_agent_id, updated_at, selectable_agent_roster_json
+            ) VALUES (?, '', '', '', ?, ?)
+            ON CONFLICT(gateway_id) DO UPDATE SET
+                selectable_agent_roster_json = excluded.selectable_agent_roster_json
+            """, arguments: [gatewayID, Date().timeIntervalSince1970, json])
+            guard db.changesCount == 1 else { throw DatabaseError(message: "Roster write ignored") }
         }
     }
 

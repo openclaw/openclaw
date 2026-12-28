@@ -859,6 +859,11 @@ struct ChatProTab: View {
                         actionTitle: String(localized: "Connect"),
                         action: start)
                 })
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if self.appModel.failedToSaveAgentRoster {
+                        RootSidebar.AgentRosterRetryRow()
+                    }
+                }
                 .environment(\.openClawChatAllowsSubmission, allowsSubmission)
                 .environment(\.openClawChatAllowsRetry, self.appModel.chatRetryAuthorization)
                 .environment(\.openClawChatPluginTile) { id, name in
@@ -994,7 +999,7 @@ struct ChatProTab: View {
                     .font(OpenClawType.footnote)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
-            } else if !self.appModel.canStartNewChat {
+            } else if !self.appModel.canStartNewChat, !self.appModel.failedToSaveAgentRoster {
                 Text(verbatim: self.appModel.newChatUnavailableMessage)
                     .font(OpenClawType.footnote)
                     .foregroundStyle(.secondary)

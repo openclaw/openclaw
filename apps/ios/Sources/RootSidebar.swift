@@ -133,14 +133,14 @@ struct RootSidebar: View {
         return agents.first(where: { $0.id == activeID }) ?? firstAgent
     }
 
-    private struct AgentRosterRetryRow: View {
+    struct AgentRosterRetryRow: View {
         @Environment(NodeAppModel.self) private var appModel
         @Environment(GatewayConnectionController.self) private var gatewayController
         @State private var reconnectFailure: String?
 
         var body: some View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(verbatim: self.reconnectFailure ?? String(
+                Text(verbatim: self.reconnectFailure ?? self.appModel.agentRosterSaveError ?? String(
                     format: String(localized: "Couldn’t load %@. Try again."),
                     String(localized: "Agents")))
                     .font(OpenClawType.captionMedium)
@@ -736,7 +736,7 @@ private struct RootSidebarAgentIdentity: View {
 
     var body: some View {
         let selectedAgent = self.selectedAgent
-        let agents = self.appModel.displayAgents
+        let agents = self.appModel.sidebarAgentChoices ?? []
         if agents.count > 1 {
             Menu {
                 Picker(selection: Binding(
