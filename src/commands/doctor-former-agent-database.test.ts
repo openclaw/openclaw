@@ -188,13 +188,17 @@ it("archives an unreadable session list as it is and says so", async () => {
     fs.mkdirSync(sessions, { recursive: true });
     fs.writeFileSync(path.join(sessions, "sessions.json"), "{ broken");
     const result = await archive(config({ scribe: {} }));
-    expect(result.warnings.join("\n")).toContain("the original is archived");
+    expect(result.warnings.join("\n")).toContain("the originals are archived");
     const kept = path.join(archiveOf(stateDir, 1), "sessions", "sessions.json");
     expect(fs.readFileSync(kept, "utf8")).toBe("{ broken");
   });
 });
 
-it("keeps the folder when the import cannot write, and finishes on the next run", async () => {
+it.each([
+  ["cannot write", "sqlite_import_failed"],
+  ["fails to start", "import_failed"],
+  ["is deferred", "legacy_import_deferred"],
+])("keeps the folder when the import %s, and finishes on the next run", async (_name, code) => {
   await withFormerStore(async ({ stateDir, former }) => {
     const sessions = path.join(stateDir, "agents", "former", "sessions");
     fs.mkdirSync(sessions, { recursive: true });
@@ -205,7 +209,7 @@ it("keeps the folder when the import cannot write, and finishes on the next run"
     );
     const sqlite = await import("./doctor-session-sqlite.js");
     const failure = vi.spyOn(sqlite, "runDoctorSessionSqlite").mockResolvedValueOnce({
-      targets: [{ issues: [{ code: "sqlite_import_failed", message: "disk full" }] }],
+      targets: [{ issues: [{ code, message: "disk full" }] }],
     } as unknown as Awaited<ReturnType<typeof sqlite.runDoctorSessionSqlite>>);
     const first = await archive(config({ scribe: {} }));
     expect(first.warnings.join("\n")).toContain("disk full");
@@ -218,6 +222,19 @@ it("keeps the folder when the import cannot write, and finishes on the next run"
     expect(
       sessionKeys(path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite")),
     ).toContainEqual({ session_key: "agent:scribe:listed" });
+  });
+});
+
+it("hands transcripts without a session list to the importer before archiving", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    const sessions = path.join(stateDir, "agents", "former", "sessions");
+    fs.mkdirSync(sessions, { recursive: true });
+    fs.writeFileSync(path.join(sessions, "lone.jsonl"), "{ broken\n");
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("lone.jsonl");
+    expect(
+      fs.readdirSync(path.join(archiveOf(stateDir, 1), "session-sqlite-import-archive")),
+    ).toEqual([expect.stringContaining("lone.jsonl.imported-")]);
   });
 });
 
@@ -792,6 +809,21 @@ it("leaves an older former store that records another owner", async () => {
   });
 });
 
+it("leaves an older former store that records another schema role", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    setSchemaVersion(former, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    const database = new DatabaseSync(former);
+    database.exec("UPDATE schema_meta SET role = 'global'");
+    database.close();
+    fs.copyFileSync(former, `${former}.next`);
+    fs.renameSync(`${former}.next`, former);
+    const result = await archive(config({ scribe: {} }));
+    expect(result.warnings.join("\n")).toContain("has schema role global");
+    expect(fs.existsSync(former)).toBe(true);
+  });
+});
+
 it("keeps a stale registration whose schema metadata is still old", async () => {
   await withFormerStore(async ({ former }) => {
     await closeOpenClawAgentDatabasesAsync();
@@ -828,6 +860,49 @@ it("keeps a stale registration whose schema metadata is still old", async () => 
     } finally {
       await maintenance.close();
     }
+    expect(find().schemaVersion).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+  });
+});
+
+it("keeps a stale registration whose database records another schema role", async () => {
+  await withFormerStore(async ({ former }) => {
+    await closeOpenClawAgentDatabasesAsync();
+    const database = new DatabaseSync(former);
+    database.exec("UPDATE schema_meta SET role = 'global'");
+    database.close();
+    fs.copyFileSync(former, `${former}.next`);
+    fs.renameSync(`${former}.next`, former);
+    const find = () =>
+      listOpenClawRegisteredAgentDatabases({ includeIncompatibleSchemaVersions: true }).find(
+        (row) => row.path === former,
+      )!;
+    registerOpenClawAgentDatabase({
+      agentId: find().agentId,
+      path: former,
+      schemaVersion: OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+    });
+    await closeOpenClawAgentDatabasesAsync();
+    const maintenance = createOpenClawDatabaseMaintenanceScope({
+      schemaMaintenance: true,
+      assertOwnerCurrent: () => {},
+    });
+    let warnings = "";
+    try {
+      const result = await maintenance.run(() =>
+        prepareDoctorDatabaseMigrations({
+          env: { ...process.env },
+          check: undefined,
+          databasePaths: [],
+          agentDatabaseTargets: [],
+          pendingDatabasePaths: [],
+          verifiedSnapshots: [],
+        }),
+      );
+      warnings = result.warnings.join("\n");
+    } finally {
+      await maintenance.close();
+    }
+    expect(warnings).toContain("has schema role global");
     expect(find().schemaVersion).toBe(OPENCLAW_AGENT_SCHEMA_VERSION - 1);
   });
 });

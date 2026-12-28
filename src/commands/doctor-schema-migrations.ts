@@ -17,6 +17,7 @@ import {
   listOpenClawRegisteredAgentDatabases,
   registerOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
+import { assertExistingAgentSchemaOwner } from "../state/openclaw-agent-db-schema-read.js";
 import {
   ensureOpenClawAgentDatabaseSchemaSteps,
   ensureOpenClawAgentSchema,
@@ -86,6 +87,7 @@ function isCurrentAgentStore(agentId: string, pathname: string): boolean {
       if (engine !== database) {
         try {
           const meta = readExistingAgentSchemaMeta(engine);
+          assertExistingAgentSchemaOwner(meta, agentId, pathname);
           return meta?.schemaVersion === OPENCLAW_AGENT_SCHEMA_VERSION && meta.agentId === agentId;
         } finally {
           engine.close();
@@ -93,6 +95,7 @@ function isCurrentAgentStore(agentId: string, pathname: string): boolean {
       }
     }
     const meta = readExistingAgentSchemaMeta(database);
+    assertExistingAgentSchemaOwner(meta, agentId, pathname);
     return (
       database.prepare("PRAGMA user_version").get()?.user_version ===
         OPENCLAW_AGENT_SCHEMA_VERSION &&

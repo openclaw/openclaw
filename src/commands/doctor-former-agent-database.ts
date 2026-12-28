@@ -25,6 +25,7 @@ import {
   listOpenClawRegisteredAgentDatabases,
   unregisterOpenClawAgentDatabase,
 } from "../state/openclaw-agent-db-registry.js";
+import { assertExistingAgentSchemaOwner } from "../state/openclaw-agent-db-schema-read.js";
 import { ensureOpenClawAgentDatabaseSchema } from "../state/openclaw-agent-db-schema.js";
 import { isSameOpenClawAgentDatabasePath } from "../state/openclaw-agent-db.paths.js";
 import { OPENCLAW_AGENT_SCHEMA_VERSION } from "../state/openclaw-schema-versions.js";
@@ -277,6 +278,7 @@ function findOwnerProblem(candidate: Candidate, env: NodeJS.ProcessEnv): string 
       if (schema.agentId !== candidate.agentId) {
         return `it belongs to agent ${schema.agentId}, not ${candidate.agentId}`;
       }
+      assertExistingAgentSchemaOwner(schema.meta, candidate.agentId, database);
     } else {
       const read = withOpenClawAgentDatabaseReadOnly(({ db }) => readExistingAgentSchemaMeta(db), {
         agentId: candidate.agentId,
@@ -494,9 +496,11 @@ function findArchivedDatabases(env: NodeJS.ProcessEnv, warnings: string[]): stri
 function readSchema(pathname: string) {
   const database = openNodeSqliteDatabase(pathname, { readOnly: true });
   try {
+    const meta = readExistingAgentSchemaMeta(database);
     return {
       version: Number(database.prepare("PRAGMA user_version").get()?.user_version),
-      agentId: readExistingAgentSchemaMeta(database)?.agentId,
+      agentId: meta?.agentId,
+      meta,
     };
   } finally {
     database.close();
@@ -570,8 +574,11 @@ async function upgradeArchivedDatabases(env: NodeJS.ProcessEnv) {
   return { changes, warnings };
 }
 
-// The importer reports these when it could not write the database, not when a source is bad.
-const RETRYABLE_IMPORT_ISSUES = new Set(["import_failed", "sqlite_import_failed"]);
+const UNSETTLED_IMPORT_ISSUES = new Set([
+  "import_failed",
+  "sqlite_import_failed",
+  "legacy_import_deferred",
+]);
 
 async function importSiblingSessionList(
   cfg: OpenClawConfig,
@@ -581,7 +588,7 @@ async function importSiblingSessionList(
 ) {
   const agentRoot = path.dirname(path.dirname(candidate.path));
   const storePath = path.join(agentRoot, "sessions", "sessions.json");
-  if (!fs.existsSync(storePath) || !fs.existsSync(candidate.path)) {
+  if (!fs.existsSync(path.dirname(storePath)) || !fs.existsSync(candidate.path)) {
     return;
   }
   const { runDoctorSessionSqlite } = await import("./doctor-session-sqlite.js");
@@ -592,15 +599,15 @@ async function importSiblingSessionList(
     ownedTarget: { agentId: candidate.agentId, storePath, sqlitePath: candidate.path },
   });
   const issues = report.targets.flatMap((target) => target.issues);
-  const failed = issues.find((issue) => RETRYABLE_IMPORT_ISSUES.has(issue.code));
+  const failed = issues.find((issue) => UNSETTLED_IMPORT_ISSUES.has(issue.code));
   if (failed) {
     throw new Error(
-      `Could not import ${storePath}: ${failed.message}. The folder was left in place; fix the cause and run openclaw doctor --fix again.`,
+      `Could not import ${path.dirname(storePath)}: ${failed.message}. The folder was left in place; fix the cause and run openclaw doctor --fix again.`,
     );
   }
   for (const issue of issues) {
     warnings.push(
-      `Not every chat in ${storePath} was imported; the original is archived: ${issue.message}`,
+      `Not every chat in ${path.dirname(storePath)} was imported; the originals are archived: ${issue.message}`,
     );
   }
 }

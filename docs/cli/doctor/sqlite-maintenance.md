@@ -80,11 +80,12 @@ After an update that archived such a folder, those chats are missing from the ch
 list. This is expected. Doctor's report names the agent, the database, the reason,
 and the archive folder.
 
-If that `sessions/` directory still has a legacy `sessions.json`, Doctor first
-imports it into the database under the recorded owner. Entries it cannot read are
-reported, and the original file is archived. If Doctor cannot write the database,
-it leaves the folder in place and names the cause; fix it and run
-`openclaw doctor --fix` again.
+If the folder still has a `sessions/` directory, Doctor first runs the session
+import on it under the recorded owner, including transcripts that have no
+`sessions.json`. Entries it cannot read are reported, and the original files are
+archived. If the import cannot write the database or is deferred, Doctor leaves
+the folder in place and names the cause; fix it and run `openclaw doctor --fix`
+again.
 
 Doctor reads the whole database before moving it, and copies the files when the
 archive is on another volume. A large history therefore makes this step, and an
