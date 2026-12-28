@@ -479,13 +479,12 @@ async function upgradeArchivedDatabase(
     );
   }
   checkpoint(pathname);
-  const copy = `${pathname}.upgrade`;
-  const removeCopy = () =>
-    ["", "-wal", "-shm", "-journal"].forEach((suffix) =>
-      fs.rmSync(`${copy}${suffix}`, { force: true }),
-    );
-  removeCopy();
+  const staging = path.join(path.dirname(path.dirname(pathname)), "upgrade-staging");
+  const copy = path.join(staging, DATABASE_NAME);
+  const removeStaging = () => fs.rmSync(staging, { recursive: true, force: true });
+  removeStaging();
   try {
+    fs.mkdirSync(staging, { mode: 0o700 });
     fs.copyFileSync(pathname, copy);
     await withAgentDatabaseMaintenanceLease({ env }, async () => {
       const database = openNodeSqliteDatabase(copy);
@@ -506,7 +505,7 @@ async function upgradeArchivedDatabase(
     fs.renameSync(copy, pathname);
     return true;
   } finally {
-    removeCopy();
+    removeStaging();
   }
 }
 

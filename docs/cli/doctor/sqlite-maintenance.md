@@ -95,6 +95,10 @@ The originals that the import keeps stay in `session-sqlite-import-archive/` in
 the same folder, at the paths the import recorded. Restoring the chats of an
 archived folder is not supported.
 
+Let Doctor archive the folder instead of deleting it yourself: deleting the old
+database removes its chat history for good. To keep your own copy, stop the
+Gateway and copy the whole agent folder somewhere else first.
+
 Nothing is deleted, and an existing archive is never overwritten. With a
 PostgreSQL session engine the history stays in PostgreSQL and the archive holds the
 local files that identify it: keep the archive together with that database.

@@ -822,6 +822,19 @@ it("does not upgrade an archived database during an update", async () => {
   });
 });
 
+it("keeps a file the operator put beside an archived database", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const database = path.join(archiveOf(stateDir, 1), "agent", "openclaw-agent.sqlite");
+    fs.writeFileSync(`${database}.upgrade`, "mine");
+    setSchemaVersion(database, OPENCLAW_AGENT_SCHEMA_VERSION - 1);
+    await archive(config({ scribe: {} }));
+    expect(schemaVersion(database)).toBe(OPENCLAW_AGENT_SCHEMA_VERSION);
+    expect(fs.readFileSync(`${database}.upgrade`, "utf8")).toBe("mine");
+    expect(fs.existsSync(path.join(archiveOf(stateDir, 1), "upgrade-staging"))).toBe(false);
+  });
+});
+
 it("leaves an archived database unchanged when its upgrade fails", async () => {
   await withFormerStore(async ({ stateDir }) => {
     await archive(config({ scribe: {} }));
