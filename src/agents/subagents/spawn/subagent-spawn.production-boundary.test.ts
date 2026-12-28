@@ -191,153 +191,176 @@ describe("recursive spawn production boundary", () => {
   registerAccessRequestSpawnCases(boundSpawnFixture);
   registerTalkSpawnCases(boundSpawnFixture);
 
-  it("queues a zero-wait native child followup in the sender's task through Gateway registration", async ({
-    signal,
-  }) => {
-    await boundSpawnFixture.configure((cfg) => ({
-      ...cfg,
-      agents: {
-        ...cfg.agents,
-        defaults: { ...cfg.agents?.defaults, subagents: { maxConcurrentPerTask: 1 } },
-      },
-    }));
-    const bound = await createBoundParent();
-    const { context, runtime } = await createBoundGateway(bound);
-    const childKey = "agent:main:subagent:kept-child";
-    const sessionId = "kept-session";
-    const runId = "followup-run";
-    const root = {
-      sessionKey: "agent:main:main",
-      operationalRunInstance: createOperationalRunInstanceRef("source"),
-    };
-    using launch = prepareSubagentTaskLaunch(1, root.sessionKey, root);
-    launch?.bind(parentRunId, parentSessionKey, "parent-session");
-    const owner = expectDefined(
-      resolveSubagentTaskExecution(
-        bound.admission.operationalRunInstance,
-        parentSessionKey,
-        "parent-session",
-      ),
-      "task owner",
-    );
-    const caller = createAdmittedGatewayToolCallerIdentity({
-      admittedRunContext: bound.admitted,
-      agentId: "main",
-      sessionKey: parentSessionKey,
-    });
-    const decision = createDeferred<"started" | "queued">();
-    let started = 0;
-    let staged = false;
-    let dispatches = 0;
-    const budget = () =>
-      resolveSubagentTaskExecution(createOperationalRunInstanceRef(runId), childKey, sessionId)
-        ?.capacity;
-    const model = holdModelRun(bound, "child finished", async (params) => {
-      const { controller } = createLaneControllerFixture(
-        { ...params, sessionFile: sessionId, sessionPersistence: "detached" },
-        { globalLane: resolveGlobalLane(params.lane, params), configureRuntime: false },
-      );
-      await controller.enqueueGlobal(
-        async () => {
-          started++;
-          decision.resolve("started");
-          return { meta: { durationMs: 1 } };
+  it.for(["registry", "pinned"] as const)(
+    "queues a zero-wait native child followup in the sender's task through Gateway admission (%s)",
+    async (route, { signal }) => {
+      await boundSpawnFixture.configure((cfg) => ({
+        ...cfg,
+        agents: {
+          ...cfg.agents,
+          defaults: { ...cfg.agents?.defaults, subagents: { maxConcurrentPerTask: 1 } },
         },
-        { onQueued: () => decision.resolve("queued") },
-      );
-    });
-    const failures: unknown[] = [];
-    try {
-      await upsertSessionEntryCore(
-        { storePath: bound.storePath, sessionKey: childKey },
-        {
-          sessionId,
-          spawnedBy: parentSessionKey,
+      }));
+      const bound = await createBoundParent();
+      const { context, runtime } = await createBoundGateway(bound);
+      const childKey = "agent:main:subagent:kept-child";
+      const sessionId = "kept-session";
+      const runId = "followup-run";
+      const root = {
+        sessionKey: "agent:main:main",
+        operationalRunInstance: createOperationalRunInstanceRef("source"),
+      };
+      using launch = prepareSubagentTaskLaunch(1, root.sessionKey, root);
+      launch?.bind(parentRunId, parentSessionKey, "parent-session");
+      const owner = expectDefined(
+        resolveSubagentTaskExecution(
+          bound.admission.operationalRunInstance,
           parentSessionKey,
-          spawnedBySessionId: "parent-session",
-          parentSessionId: "parent-session",
-          parentSessionLifecycleRevision: readSession(bound)?.lifecycleRevision,
-          spawnDepth: 2,
-          completionOwnerSessionKey: parentSessionKey,
-        },
+          "parent-session",
+        ),
+        "task owner",
       );
-      await materializeSessionProjection(bound, context);
-      const tool = createSessionsSendTool({
-        agentSessionKey: parentSessionKey,
-        agentSessionId: "parent-session",
-        requesterTurnRunId: parentRunId,
-        config: bound.cfg,
-        idempotencyKey: runId,
-        callGateway: (request) => {
-          if (request.method === "agent") {
-            dispatches++;
-            staged = budget() === owner.capacity;
-          }
-          return callSessionsSendGateway(request);
-        },
+      const caller = createAdmittedGatewayToolCallerIdentity({
+        admittedRunContext: bound.admitted,
+        agentId: "main",
+        sessionKey: parentSessionKey,
       });
-      await enqueueCommandInLane(
-        owner.lane,
-        async () => {
-          const send = (timeoutSeconds: number) =>
-            withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
-              withGatewayToolCallerIdentity(caller, () =>
-                tool.execute("followup", {
-                  message: "continue",
-                  sessionKey: childKey,
-                  mode: "followup",
-                  timeoutSeconds,
-                }),
-              ),
+      const admitted = createDeferred();
+      const decision = createDeferred<"started" | "queued">();
+      let started = 0;
+      let staged = false;
+      let dispatches = 0;
+      const budget = () =>
+        resolveSubagentTaskExecution(createOperationalRunInstanceRef(runId), childKey, sessionId)
+          ?.capacity;
+      const model = holdModelRun(bound, "child finished", async (params) => {
+        await admitted.promise;
+        const { controller } = createLaneControllerFixture(
+          { ...params, sessionFile: sessionId, sessionPersistence: "detached" },
+          { globalLane: resolveGlobalLane(params.lane, params), configureRuntime: false },
+        );
+        await controller.enqueueGlobal(
+          async () => {
+            started++;
+            decision.resolve("started");
+            return { meta: { durationMs: 1 } };
+          },
+          { onQueued: () => decision.resolve("queued") },
+        );
+      });
+      const failures: unknown[] = [];
+      try {
+        await upsertSessionEntryCore(
+          { storePath: bound.storePath, sessionKey: childKey },
+          {
+            sessionId,
+            spawnedBy: parentSessionKey,
+            parentSessionKey,
+            spawnedBySessionId: "parent-session",
+            parentSessionId: "parent-session",
+            parentSessionLifecycleRevision: readSession(bound)?.lifecycleRevision,
+            spawnDepth: 2,
+            completionOwnerSessionKey: parentSessionKey,
+          },
+        );
+        await materializeSessionProjection(bound, context);
+        const tool = createSessionsSendTool({
+          agentSessionKey: parentSessionKey,
+          agentSessionId: "parent-session",
+          ...(route === "pinned"
+            ? {
+                expectedTargetSessionId: sessionId,
+                expectedTargetStorePath: bound.storePath,
+                completionOwner: "caller" as const,
+              }
+            : { requesterTurnRunId: parentRunId }),
+          config: bound.cfg,
+          idempotencyKey: runId,
+          callGateway: (request) => {
+            if (request.method === "agent") {
+              dispatches++;
+              staged = budget() === owner.capacity;
+            }
+            return callSessionsSendGateway(request);
+          },
+        });
+        await enqueueCommandInLane(
+          owner.lane,
+          async () => {
+            const send = (timeoutSeconds: number) =>
+              withPluginRuntimeGatewayRequestScope({ context, isWebchatConnect: () => false }, () =>
+                withGatewayToolCallerIdentity(caller, () =>
+                  tool.execute("followup", {
+                    message: "continue",
+                    sessionKey: childKey,
+                    mode: "followup",
+                    timeoutSeconds,
+                  }),
+                ),
+              );
+            if (route === "registry") {
+              expect((await send(2)).details).toMatchObject({
+                status: "forbidden",
+                error: expect.stringContaining("timeoutSeconds: 0"),
+              });
+              expect(dispatches).toBe(0);
+              expect(budget()).toBeUndefined();
+            }
+            const result = await send(0);
+            admitted.resolve();
+            const details = result.details;
+            if (details && typeof details === "object" && "error" in details) {
+              throw new Error(String(details.error));
+            }
+            expect(details).toMatchObject({
+              status: "accepted",
+              targetDisposition: "queued",
+              runId,
+              delivery: { status: route === "registry" ? "pending" : "skipped" },
+            });
+            if (route === "registry") {
+              expect(subagentRuns.get(runId)).toMatchObject({
+                childSessionKey: childKey,
+                requesterTurnRunId: parentRunId,
+                controllerSessionKey: parentSessionKey,
+              });
+              expect(budget() === owner.capacity).toBe(true);
+            } else {
+              expect(subagentRuns.has(runId)).toBe(false);
+              expect(budget()).toBeUndefined();
+            }
+            expect(dispatches).toBe(1);
+            const outcome = await withinTest(decision.promise, signal);
+            expect(owner.capacity.active).toBe(1);
+            const instance = getRpcSource(runId)?.adapter.operationalRunInstance;
+            const retained =
+              resolveSubagentTaskExecution(instance, childKey, sessionId)?.capacity ===
+              owner.capacity;
+            expect({ outcome, started, staged, retained }).toEqual({
+              outcome: "queued",
+              started: 0,
+              staged: true,
+              retained: true,
+            });
+            await enqueueCommandInLane("subagent:agent:main:independent", async () =>
+              expect(started).toBe(0),
             );
-          expect((await send(2)).details).toMatchObject({
-            status: "forbidden",
-            error: expect.stringContaining("timeoutSeconds: 0"),
-          });
-          expect(dispatches).toBe(0);
-          expect(budget()).toBeUndefined();
-          const result = await send(0);
-          const details = result.details;
-          if (details && typeof details === "object" && "error" in details) {
-            throw new Error(String(details.error));
-          }
-          expect(details).toMatchObject({
-            status: "accepted",
-            targetDisposition: "queued",
-            runId,
-            delivery: { status: "pending" },
-          });
-          expect(subagentRuns.get(runId)).toMatchObject({
-            childSessionKey: childKey,
-            requesterTurnRunId: parentRunId,
-            controllerSessionKey: parentSessionKey,
-          });
-          expect(dispatches).toBe(1);
-          const outcome = await withinTest(decision.promise, signal);
-          expect(owner.capacity.active).toBe(1);
-          expect({ outcome, started, staged, retained: budget() === owner.capacity }).toEqual({
-            outcome: "queued",
-            started: 0,
-            staged: true,
-            retained: true,
-          });
-          await enqueueCommandInLane("subagent:agent:main:independent", async () =>
-            expect(started).toBe(0),
-          );
-        },
-        { subagentTask: owner.capacity },
-      );
-      await withinTest(model.started, signal);
-      expect(started).toBe(1);
-      expect(owner.capacity).toMatchObject({ active: 0, waiting: new Map() });
-    } catch (error) {
-      failures.push(error);
-    } finally {
-      model.finish();
-      failures.push(...(await closeBoundGateway(bound, runtime, runId)));
-      throwBoundFailures(failures);
-    }
-  });
+          },
+          { subagentTask: owner.capacity },
+        );
+        await withinTest(model.started, signal);
+        expect(started).toBe(1);
+        expect(owner.capacity).toMatchObject({ active: 0, waiting: new Map() });
+      } catch (error) {
+        failures.push(error);
+      } finally {
+        admitted.resolve();
+        model.finish();
+        failures.push(...(await closeBoundGateway(bound, runtime, runId)));
+        throwBoundFailures(failures);
+      }
+    },
+  );
 
   it("admits an isolated descendant with current policy, saved thinking, and the active parent turn model", async () => {
     const runtimeConfig = boundSpawnFixture.config();

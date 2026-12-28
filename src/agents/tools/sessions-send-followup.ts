@@ -110,11 +110,9 @@ export async function dispatchSessionsSendFollowup(
   const instance = caller?.operationalRunInstance;
   const sameRequester = replyContext.requesterSessionKey === options.requesterSessionKey;
   const isCronRequester = isCronRunSessionKey(options.requesterSessionKey);
+  const ownedNativeChild = options.nativeChild && sameRequester && options.ownChild;
   const registryTurn =
-    (!params.expectedSessionId || options.persistentChildAccess) &&
-    options.nativeChild &&
-    sameRequester &&
-    options.ownChild
+    ownedNativeChild && (!params.expectedSessionId || options.persistentChildAccess)
       ? options.requesterTurnRunId
       : undefined;
   if (registryTurn && !replyContext.requesterSession) {
@@ -126,9 +124,15 @@ export async function dispatchSessionsSendFollowup(
   }
   const limit = params.cfg.agents?.defaults?.subagents?.maxConcurrentPerTask;
   const target = params.sessionStoreTarget;
-  using launch = registryTurn
-    ? prepareSubagentTaskLaunch(limit, options.requesterSessionKey, caller, registryTurn)
-    : undefined;
+  using launch =
+    ownedNativeChild && instance
+      ? prepareSubagentTaskLaunch(
+          limit,
+          options.requesterSessionKey,
+          caller,
+          options.requesterTurnRunId,
+        )
+      : undefined;
   launch?.bind(params.runId, target.canonicalKey, params.preparedTargetSessionId);
   if (
     options.waitForReply &&

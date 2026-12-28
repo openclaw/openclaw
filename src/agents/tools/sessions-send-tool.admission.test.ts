@@ -328,6 +328,7 @@ describe("sessions_send dispatch admission", () => {
     { mode: undefined, available: false, expected: "forbidden" },
     { mode: "steer", available: false, expected: "queued" },
     { mode: "followup", available: true, expected: "forbidden" },
+    { mode: "followup", available: "idle-pinned", expected: "forbidden" },
   ] as const)(
     "routes positive-timeout task sends once (mode=$mode, injection=$available)",
     async ({ mode, available, expected }) => {
@@ -358,24 +359,32 @@ describe("sessions_send dispatch admission", () => {
         "requester-session",
       );
       expect(owner).toBeDefined();
-      using child = prepareSubagentTaskLaunch(2, requesterSessionKey, caller);
+      const pinned = available === "idle-pinned";
+      using child = pinned ? undefined : prepareSubagentTaskLaunch(2, requesterSessionKey, caller);
       child?.bind("active-child", targetSessionKey, "target-session");
       const { handle, queueMessage } = createDurableSessionsSendTestRun("active-child");
       if (!available) {
         handle.messageInjectionV2 = undefined;
       }
-      const close = await setSessionsSendTestActiveRun(
-        "target-session",
-        handle,
-        targetSessionKey,
-        requesterSessionKey,
-        cfg,
-      );
+      const close = pinned
+        ? undefined
+        : await setSessionsSendTestActiveRun(
+            "target-session",
+            handle,
+            targetSessionKey,
+            requesterSessionKey,
+            cfg,
+          );
       const callGateway = mockAgentGateway(async () => ({ runId }));
       try {
         const result = await withGatewayToolCallerIdentity(caller, () =>
           execute(
-            createTool({ config: cfg, callGateway, completionOwner: "caller" }),
+            createTool({
+              config: cfg,
+              callGateway,
+              completionOwner: "caller",
+              ...(pinned ? { expectedTargetSessionId: "target-session" } : {}),
+            }),
             "steer-task",
             { mode, timeoutSeconds: 2 },
           ),
@@ -392,7 +401,7 @@ describe("sessions_send dispatch admission", () => {
         expect(requestParams(callGateway, "agent")).toHaveLength(expected === "queued" ? 1 : 0);
         expect(requestParams(callGateway, "agent.wait")).toHaveLength(0);
       } finally {
-        await close();
+        await close?.();
       }
     },
   );
