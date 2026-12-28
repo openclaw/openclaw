@@ -93,10 +93,9 @@ async function live(selectedKey = sessionKey, branch?: { activeLeafEntryId: stri
   return { host, deliver, change, settle, reads };
 }
 
-it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", async (phase) => {
+it.each("committed idle add idless cleanup read redirect".split(" "))("echo: %s", async (phase) => {
   const storage = (phase === "cleanup" || phase === "read") && sessionStorage;
   const { host: ui, ...chat } = await live(sessionKey, { activeLeafEntryId: "prior" });
-  Object.assign(ui, { chatRunId: null, chatStream: null });
   vi.stubGlobal("crypto", { randomUUID: vi.fn(() => "next").mockReturnValueOnce(runId) });
   useFakeClock();
   ui.request.mockImplementationOnce(() => {
@@ -105,7 +104,7 @@ it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", a
     const timeout = { method: "chat.send", timeoutMs: 30_000, requestSent: true };
     return storage ? Promise.reject(new Timeout(timeout)) : { runId, status: "started" };
   });
-  await handleSendChat(ui, user.content);
+  await handleSendChat(Object.assign(ui, { chatRunId: null, chatStream: null }), user.content);
   expect(ui.chatDisplayedLeafEntryId).toBe("input");
   if (storage) {
     vi.stubGlobal("sessionStorage", storage);
@@ -130,6 +129,12 @@ it.each(["committed", "idle", "add", "idless", "cleanup", "read"])("echo: %s", a
   ui.request.mockClear().mockReturnValue(io.promise);
   const payload = { sessionKey, runId, state: "final", message };
   handlePageGatewayEvent(ui, { type: "event", event: "chat", payload });
+  if (phase === "redirect") {
+    ui.request.mockResolvedValueOnce({ status: "started", runId: "next" });
+    await handleSendChat(ui, "/redirect Take the bus").then(() => io.resolve(row));
+    await vi.advanceTimersByTimeAsync(64).then(chat.settle);
+    return expect([ui.chatRunId, chat.reads().length]).toEqual(["next", 1]);
+  }
   chat.change("agent.input.settled", { ...session, session, clientRunId: runId });
   const change = phase === "idless" ? "agent.input.settled" : "agent.input.queued";
   chat.change(phase === "idle" ? "mailbox" : change, { ...session, session });

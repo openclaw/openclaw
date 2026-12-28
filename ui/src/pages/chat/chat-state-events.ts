@@ -160,7 +160,7 @@ function reconcileProjectedInput(
     event.activeRunIds[0] !== runId ||
     (event.runId && event.runId !== runId) ||
     (event.clientRunId && event.clientRunId !== runId) ||
-    ((!item || !incoming) && state.pendingSessionMessageReloadSessionKey !== event.key) ||
+    state.pendingSessionMessageReloadSessionKey !== event.key ||
     (item && !(first && !queued && !special && item.sessionId === event.sessionId))
   ) {
     return false;
@@ -314,6 +314,7 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     const item = message?.role === "user" && state.chatQueue[0];
+    state.pendingSessionMessageReloadSessionKey = item ? event.key : null;
     if (item && load && reconcileProjectedInput(state, event, message, previous)) {
       const prompt = state.chatMessages.at(-1);
       const current = () =>
@@ -323,7 +324,6 @@ function handleSessionMessageEvent(
           getAcceptedChatHistorySession(state)?.sessionId === item.sessionId);
       const saved = { item: { ...item, sendState: "waiting-reconnect" as const }, current };
       projectedPrompts.set(load, saved).set(item, saved);
-      state.pendingSessionMessageReloadSessionKey = event.key;
       return true;
     }
     state.pendingSessionMessageReloadSessionKey = null;
