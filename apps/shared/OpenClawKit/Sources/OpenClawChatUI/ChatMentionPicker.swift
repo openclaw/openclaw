@@ -44,6 +44,7 @@ public struct OpenClawChatMentionCandidate: Identifiable, Equatable, Sendable, D
     public let profileId: String
     public let displayName: String
     var sessionKey: String?
+    var lastActive: Date?
     public var id: String {
         self.sessionKey ?? self.profileId
     }
@@ -92,11 +93,12 @@ extension OpenClawChatViewModel {
               }), text[..<hash].last?.isWhitespace != false else { return nil }
         let query = String(text[text.index(after: hash)...])
         let withoutClosedCode = text[..<hash].replacingOccurrences(
-            of: #"(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$"# +
+            of: #"(?m)^ {0,3}(`{3,}|~{3,})[^`\n]*$[\s\S]*?^ {0,3}\1[`~]*[ \t]*$"# +
                 #"|(?<![`\\])(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)"#,
             with: "",
             options: .regularExpression)
-        if withoutClosedCode.range(of: #"(?<!\\)`"#, options: .regularExpression) != nil { return nil }
+        guard withoutClosedCode.range(of: #"(?m)(?<!\\)`|^ {0,3}~{3}"#, options: .regularExpression) == nil
+        else { return nil }
         if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),
               !query.contains(/^\s|^\d+(?![\p{L}\p{N}_\-])|[.,;:!?)}](?:\s|$)/) else { return nil }
@@ -122,7 +124,13 @@ extension OpenClawChatViewModel {
             (ChatSessionSidebarModel.activityTimestamp(for: $0) ?? 0) >
                 (ChatSessionSidebarModel.activityTimestamp(for: $1) ?? 0)
         }.map {
-            OpenClawChatMentionCandidate(profileId: "", displayName: self.sessionTitle($0), sessionKey: $0.key)
+            OpenClawChatMentionCandidate(
+                profileId: "",
+                displayName: self.sessionTitle($0),
+                sessionKey: $0.key,
+                lastActive: ChatSessionSidebarModel.activityTimestamp(for: $0).map {
+                    Date(timeIntervalSince1970: $0 / 1000)
+                })
         }.filter { title.isEmpty || $0.displayName.localizedCaseInsensitiveContains(title) }
         return candidates.filter(isExact) + candidates.filter { !isExact($0) }
     }
@@ -300,6 +308,12 @@ struct ChatMentionPickerList: View {
                         }
                         Text(verbatim: candidate.displayName).lineLimit(1)
                         Spacer(minLength: 0)
+                        if let lastActive = candidate.lastActive {
+                            Text(lastActive, format: .relative(presentation: .named, unitsStyle: .abbreviated))
+                                .font(OpenClawChatTypography.caption)
+                                .foregroundStyle(.secondary)
+                                .fixedSize()
+                        }
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 4)

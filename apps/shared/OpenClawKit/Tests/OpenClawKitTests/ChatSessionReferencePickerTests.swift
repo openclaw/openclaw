@@ -12,6 +12,7 @@ struct ChatSessionReferencePickerTests {
         ("``a ` b`` #rel", "rel"),
         ("a \\` b #rel", "rel"),
         ("```sh\nprintf '```'\n```\nsee #rel", "rel"),
+        ("~~~\na ` b\n~~~\nsee #rel", "rel"),
         ("#12-hour clock", "12-hour clock"),
         ("#v2.1 notes", "v2.1 notes"),
     ])
@@ -34,6 +35,7 @@ struct ChatSessionReferencePickerTests {
         "``a ` #rel",
         "```\n`a` #rel",
         "```\n#rel",
+        "~~~sh\n#rel",
         "```sh\nprintf '```'\n#rel",
     ])
     func `other hashes stay text`(input: String) {
