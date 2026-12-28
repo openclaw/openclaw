@@ -37,10 +37,12 @@ function bundledPluginFile(pluginId: string, relativePath: string, suffix = ""):
 // Package scripts, workflows, Docker scenarios, and documented maintainer commands invoke these
 // files by path. They are executable roots rather than importable library modules.
 const repositoryScriptEntries = [
+  "scripts/compare-release-evidence-zip.mjs!",
   "scripts/lib/npm-packlist-worker.mjs!",
   "scripts/ci-qa-runtime.mts!",
   "scripts/ci-vitest-worker-seed.mts!",
   "scripts/ci-xcodebuild.mjs!",
+  "scripts/swift-build-cache-metadata.mjs!",
   "scripts/install.sh!",
   "scripts/knowledge-recover-device.ts!",
   "scripts/bench-control-ui-http-auth.mts!",
