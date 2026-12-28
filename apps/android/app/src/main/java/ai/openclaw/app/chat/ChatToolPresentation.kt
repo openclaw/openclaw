@@ -60,7 +60,7 @@ internal class LiveToolActivityBridge(
   ) {
     val prompts = mutableMapOf<String, String>()
     val visiblePrompts = mutableSetOf<String>()
-    val saved = mutableSetOf<Pair<String, String>>()
+    val saved = mutableMapOf<Pair<String, String>, ChatToolActivity>()
     val ownerless = mutableSetOf<Pair<String, String>>()
     val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
     for (index in messages.indices.reversed()) {
@@ -73,11 +73,12 @@ internal class LiveToolActivityBridge(
         if (run != null) prompts[run] = key
       }
       for (part in message.content) {
-        val id = part.toolActivity?.toolCallId ?: continue
+        val tool = part.toolActivity ?: continue
+        val id = tool.toolCallId ?: continue
         if (!part.type.equals("toolResult", ignoreCase = true)) continue
         if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
         if (run != null) {
-          saved.add(run to id)
+          saved.putIfAbsent(run to id, tool)
         } else {
           ownerless.add(scopes[index] to id)
         }
@@ -97,16 +98,24 @@ internal class LiveToolActivityBridge(
       if (run == promptRunId) return@removeAll false
       val claim = if (prompts[run] == scope && claims[call.toolCallId] == 1) scope else call.ownerlessReceiptScope
       val matched = claim != null && (claim to call.toolCallId) in ownerless
-      if (matched || (run to call.toolCallId) in saved) {
+      val receipt = saved[run to call.toolCallId]
+      if (matched || receipt != null) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)
         val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
-        if (!matched && args == null && outcome == null) return@removeAll true
+        val preview =
+          if (receipt?.resultOmitted == true && receipt.parentToolCallId != null) {
+            val parent = saved[run to receipt.parentToolCallId]
+            call.result.takeUnless { parent?.dispatcher == true && parent.result != null }
+          } else {
+            null
+          }
+        if (!matched && args == null && outcome == null && preview == null) return@removeAll true
         entry.setValue(
           call.copy(
             name = display.name,
             args = args,
-            result = null,
+            result = preview,
             isError = null,
             exitedNonzero = false,
             activity = outcome,

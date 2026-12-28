@@ -56,6 +56,7 @@ const activitySchema = z.object({
   excludeFromContext: z.literal(true),
   content: z.literal(""),
   details: activityDetails,
+  resultOmitted: z.boolean().optional(),
   timestamp: z.number().finite(),
 });
 let compiledActivitySchema: typeof activitySchema | undefined;
@@ -92,7 +93,8 @@ export function createNestedToolActivity(
     : (isAutomationsToolName(details.toolName) && automationCreationCall(details.input)) ||
       "[Nested tool input omitted: exceeds display limit]";
   let result = details.result;
-  if (!boundedJsonUtf8Bytes(result, 32_768).complete) {
+  const resultOmitted = !boundedJsonUtf8Bytes(result, 32_768).complete;
+  if (resultOmitted) {
     const automationCreation =
       !details.isError && isAutomationsToolName(details.toolName)
         ? automationCreationFromToolDetails(asOptionalRecord(result)?.details)
@@ -112,6 +114,7 @@ export function createNestedToolActivity(
     display: true,
     excludeFromContext: true,
     content: "",
+    resultOmitted,
     details: {
       ...details,
       input,
@@ -123,7 +126,13 @@ export function createNestedToolActivity(
   });
 }
 
-export function isNestedToolActivityResultOmitted({ details }: NestedToolActivity): boolean {
+export function isNestedToolActivityResultOmitted({
+  details,
+  resultOmitted,
+}: NestedToolActivity): boolean {
+  if (resultOmitted !== undefined) {
+    return resultOmitted;
+  }
   const { result } = details;
   const content = asOptionalRecord(result.content[0]);
   return (

@@ -523,6 +523,39 @@ class ChatUnifiedToolActivityTest {
     assertEquals("saved", tool.result)
   }
 
+  @Test fun followupKeepsTheLivePreviewUntilTheOmittedChildHasSavedOutput() {
+    val prompt = user.copy(runId = "run")
+    val next = user.copy(id = "next", runId = "next-run")
+    val bridge = LiveToolActivityBridge()
+    val live = second.copy(originalScope = "user", parentToolCallId = "dispatch", isComplete = true, result = "live preview")
+    bridge.update("user", listOf(live), messages = listOf(prompt))
+    val call = ChatToolActivity("exec", "exec", "command: check draft", null, false, parentToolCallId = "dispatch")
+    val omitted = call.copy(result = "[Nested tool output omitted: exceeds display limit]", resultOmitted = true)
+    val child =
+      ChatMessage(
+        "child",
+        "custom",
+        listOf(ChatMessageContent(type = "toolCall", toolActivity = call), ChatMessageContent(type = "toolResult", toolActivity = omitted)),
+        3,
+        runId = "run",
+      )
+    val parent = ChatToolActivity("dispatch", "dispatch_action", null, "saved preview", false, dispatcher = true)
+    val receipt = result("dispatch").copy(content = listOf(ChatMessageContent(type = "toolResult", toolActivity = parent)))
+    val retained = bridge.update("next", emptyList(), messages = listOf(prompt, child, next))
+
+    fun output(messages: List<ChatMessage>): String? {
+      val group = timeline(messages, retained).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      return group.tools
+        .single()
+        .activity.result
+    }
+
+    assertEquals("live preview", output(listOf(prompt, child, next)))
+    assertEquals("saved preview", output(listOf(prompt, child, receipt, next)))
+    val later = user.copy(id = "later", runId = "later-run")
+    assertTrue(bridge.update("later", emptyList(), messages = listOf(prompt, child, receipt, next, later)).isEmpty())
+  }
+
   @Test fun savedOutputDoesNotReplaceTheOnlyCopyOfAnOlderCommand() {
     val bridge = LiveToolActivityBridge()
     val prompt = user.copy(runId = "run")

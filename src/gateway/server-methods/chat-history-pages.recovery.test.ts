@@ -542,6 +542,14 @@ describe("historical page recovery context", () => {
 
   it("marks an omitted nested result without treating identical command output as missing", async () => {
     const marker = "[Nested tool output omitted: exceeds display limit]";
+    const plain = (toolCallId: string) =>
+      nested({
+        toolCallId,
+        parentToolCallId: "wrapper-" + toolCallId,
+        result: { content: [{ type: "text", text: marker }] },
+      });
+    const legacy = plain("legacy");
+    delete legacy.resultOmitted;
     const child = (toolCallId: string, text: string) =>
       nested({
         toolCallId,
@@ -555,13 +563,22 @@ describe("historical page recovery context", () => {
       [
         ["user", user],
         ["literal", child("literal", marker)],
+        ["plain", plain("plain")],
+        ["legacy", legacy],
         ["omitted", child("omitted", "x".repeat(33_000))],
       ],
       async ({ read }) => {
-        const { messages } = await read({ max: 2 });
+        const { messages } = await read({ max: 4 });
         const result = { type: "toolResult", content: [{ type: "text", text: marker }] };
         expect(messages).toMatchObject([
           { content: [{ type: "toolCall" }, { ...result, toolCallId: "literal" }] },
+          { content: [{ type: "toolCall" }, { ...result, toolCallId: "plain" }] },
+          {
+            content: [
+              { type: "toolCall" },
+              { ...result, toolCallId: "legacy", resultOmitted: true },
+            ],
+          },
           {
             content: [
               { type: "toolCall" },
@@ -570,6 +587,7 @@ describe("historical page recovery context", () => {
           },
         ]);
         expect(messages[0]).not.toHaveProperty("content.1.resultOmitted");
+        expect(messages[1]).not.toHaveProperty("content.1.resultOmitted");
       },
     );
   });
