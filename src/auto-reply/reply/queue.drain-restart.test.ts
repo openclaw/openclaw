@@ -144,6 +144,29 @@ it.each(
   },
 );
 
+it("settles a returned claim on overflow without a withdrawal hold", async () => {
+  const unavailable = new GatewayOperatorAccessUnavailableError();
+  const queued = createRun({ prompt: "withdraw after a transient refusal" });
+  const attempted = createDeferred();
+  const settings = { ...defaults, cap: 1, dropPolicy: "old" as const };
+  enqueueFollowupRun(key, queued, settings);
+  const input = queued.controllerInput!;
+  scheduleFollowupDrain(key, async (run) => {
+    attempted.resolve();
+    rejectQueuePreparation(run, unavailable);
+  });
+  await attempted.promise;
+  await waitForRoots();
+  expect(input.putBack).toBe(true);
+  input.mailbox.stalled = false;
+  input.mailbox.dispatchEnabled = false;
+  const next = createRun({ prompt: "replacement" });
+  expect(enqueueFollowupRun(key, next, settings, "none", undefined, false)).toBe(true);
+  expect(queuedState()?.items.map((item) => item.prompt)).toEqual(["replacement"]);
+  expect(input.custody.completed).toBe(true);
+  await expect(input.settlement.promise).resolves.toBeUndefined();
+});
+
 it("restarts a queue that gave up on a new message, but not during a Gateway restart or a later turn", async () => {
   const refused = createDeferred();
   const running = createDeferred();

@@ -29,6 +29,7 @@ import { getRuntimeConfig } from "../config/config.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { createSessionGoal, updateSessionGoalStatus } from "../config/sessions/goals.js";
 import { loadSessionEntry, patchSessionEntryCore } from "../config/sessions/session-accessor.js";
+import * as pendingInputWithdrawal from "../config/sessions/session-pending-input-withdrawal.js";
 import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { waitForGatewayActiveWork } from "../infra/gateway-active-work.js";
 import { getReplyFromConfig as getSdkReply } from "../plugin-sdk/reply-runtime.js";
@@ -45,7 +46,7 @@ export function registerGoalAutomaticContinuationCases(
   scope: () => { agentId: string; sessionKey: string; sessionId: string; storePath: string },
   runEmbeddedAgent: MockInstance<typeof executeEmbeddedAgent>,
   rpc: (
-    method: "chat.send" | "sessions.abort" | "sessions.goal.update",
+    method: "chat.send" | "chat.abort" | "sessions.abort" | "sessions.goal.update",
     params: Record<string, unknown>,
   ) => Promise<MockInstance<RespondFn>>,
   goalStart: (message: string) => Record<string, unknown>,
@@ -69,6 +70,95 @@ export function registerGoalAutomaticContinuationCases(
     }));
   const start = async (message: string) =>
     expect((await rpc("chat.send", goalStart(message))).mock.calls[0]?.[0]).toBe(true);
+  const queueMessage = async (id: string, message = "Label the results too") => {
+    const { sessionKey } = scope();
+    const queued = createDeferred();
+    const unsubscribe = onSessionLifecycleEvent((event) => {
+      if (event.sessionKey === sessionKey && event.reason === "agent.input.queued") {
+        queued.resolve();
+      }
+    });
+    onTestFinished(unsubscribe);
+
+    await runInDetachedAsyncContext(() =>
+      rpc("chat.send", {
+        sessionKey,
+        idempotencyKey: id,
+        queueMode: "followup",
+        message,
+      }),
+    );
+    await queued.promise;
+  };
+  it.each(["accepted", "refused"] as const)(
+    "continues a Goal once when a message reaches the queue limit during a removal that is %s",
+    async (removal) => {
+      const { sessionKey } = scope();
+      const removedId = randomUUID();
+      const laterId = randomUUID();
+      const messages = [
+        ...(removal === "refused" ? ["Sort the results"] : []),
+        "Label the results too",
+      ];
+      await patchSessionEntryCore(scope(), () => ({ queueCap: 1, queueDrop: "old" as const }));
+      for (let turn = 0; turn <= messages.length; turn++) {
+        runEmbeddedAgent.mockImplementationOnce(async (params) => result(params.sessionId));
+      }
+      const select = goalContinuation.enqueueTurnSuccessor;
+      let hadSuccessor: boolean | undefined;
+      let stopped: PromiseSettledResult<MockInstance<RespondFn>> | undefined;
+      using _ = vi
+        .spyOn(goalContinuation, "enqueueTurnSuccessor")
+        .mockImplementationOnce(async (params) => {
+          hadSuccessor = await select(params);
+          await queueMessage(removedId, "Sort the results");
+          const discard = pendingInputWithdrawal.discardSessionPendingInput;
+          using removalSpy = vi
+            .spyOn(pendingInputWithdrawal, "discardSessionPendingInput")
+            .mockImplementationOnce(async (target, runId, assertCurrent) => {
+              await queueMessage(laterId);
+              return discard(target, runId, () => {
+                assertCurrent();
+                if (removal === "refused") {
+                  throw new Error("Synthetic removal refusal");
+                }
+              });
+            });
+          [stopped] = await Promise.allSettled([
+            runInDetachedAsyncContext(() =>
+              rpc("chat.abort", { sessionKey, runId: removedId, discardPendingInput: true }),
+            ),
+          ]);
+          expect(removalSpy).toHaveBeenCalledOnce();
+          return hadSuccessor;
+        });
+      await start("Finish the checklist");
+      await expectDrained();
+      expect(hadSuccessor).toBe(true);
+      if (removal === "refused") {
+        expect(stopped).toMatchObject({
+          status: "rejected",
+          reason: { message: "Synthetic removal refusal" },
+        });
+      } else {
+        expect(stopped?.status === "fulfilled" && stopped.value.mock.calls[0]?.[1]).toMatchObject({
+          aborted: true,
+          runIds: [removedId],
+        });
+      }
+      const turns = runEmbeddedAgent.mock.calls.slice(1).map(([turn]) => turn);
+      expect(turns.map((turn) => turn.inputProvenance?.sourceTool)).toEqual([
+        ...messages.map(() => undefined),
+        "session_goal_continue",
+      ]);
+      for (const [index, message] of messages.entries()) {
+        expect(turns[index]?.prompt).toContain(message);
+      }
+      expect(userMessages()).toHaveLength(messages.length + 1);
+      expect(loadSessionEntry(scope())?.goal?.continuationTurns).toBe(1);
+    },
+  );
+
   it("continues a Goal past a yielded child whose delivery was discarded", async () => {
     const runId = randomUUID();
     await addSubagentRunForTests({
