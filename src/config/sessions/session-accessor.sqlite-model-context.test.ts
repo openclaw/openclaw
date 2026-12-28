@@ -48,11 +48,14 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");
-    const messages = Array.from({ length: 820 }, (_, index) => ({
-      role: "user" as const,
-      content: `Question ${index}`,
-      timestamp: index,
-    }));
+    const messages = Array.from({ length: 820 }, (_, index) =>
+      index < 510
+        ? { role: "user" as const, content: `Question ${index}`, timestamp: index }
+        : makeAgentAssistantMessage({
+            content: [{ type: "text", text: `Step ${index}` }],
+            timestamp: index,
+          }),
+    );
     await replaceTranscriptEvents(scope, [
       { type: "session", id: scope.sessionId, version: 3 },
       ...messages.map((message, index) => ({
@@ -68,7 +71,7 @@ it("streams long full-fidelity contexts and closes early readers", () =>
         maxBytes: 8192,
         maxEvents: 2,
       });
-      expect(context.events.slice(1)).toMatchObject([{ id: "entry-818" }, { id: "entry-819" }]);
+      expect(context.events.slice(1)).toMatchObject([{ id: "entry-509" }, { id: "entry-819" }]);
       const sizes = scans.mock.calls.map(([entries]) => Array.from(entries).length);
       expect(Math.max(...sizes)).toBeLessThan(messages.length);
     }
