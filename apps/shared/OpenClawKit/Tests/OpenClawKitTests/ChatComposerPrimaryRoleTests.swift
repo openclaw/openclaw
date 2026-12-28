@@ -25,10 +25,16 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
 
     func testLiveTalkLeavesPrimarySlotEmptyWithoutAnAbortableRun() {
         XCTAssertNil(self.role(live: true))
-        // No inert Stop for a reply we cannot abort, and no Send for the draft held under the call row.
+        // No inert Stop for a reply we cannot abort.
         XCTAssertNil(self.role(elsewhere: true, live: true))
         XCTAssertNil(self.role(sentJustNow: true, live: true))
-        XCTAssertNil(self.role(draft: true, live: true))
+    }
+
+    func testLiveTalkSendsTheDraftBesideTheCall() {
+        XCTAssertEqual(self.role(draft: true, live: true), .send)
+        XCTAssertEqual(self.role(draft: true, elsewhere: true, live: true), .send)
+        XCTAssertEqual(self.role(draft: true, reply: true, live: true), .send)
+        XCTAssertEqual(self.role(reply: true, live: true), .stop)
     }
 
     func testIdleComposerFollowsTheDraft() {
@@ -40,7 +46,6 @@ final class ChatComposerPrimaryRoleTests: XCTestCase {
 
     func testRunStartedByTalkShowsStopWithOrWithoutLiveTalk() {
         XCTAssertEqual(self.role(abortableElsewhere: true, live: true), .stop)
-        XCTAssertEqual(self.role(draft: true, reply: true, live: true), .stop)
         XCTAssertEqual(self.role(abortableElsewhere: true), .stop)
     }
 

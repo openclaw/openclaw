@@ -34,7 +34,7 @@ struct TalkChatPhaseTests {
         defer { manager.stop() }
         let expected: OpenClawChatTalkPhase = switch state {
         case .connecting: .connecting
-        case .listening, .hearing, .muted: .listening
+        case .listening, .hearing, .muted, .chatOnly: .listening
         case .thinking: .thinking
         case .speaking: .speaking
         case .microphoneOff: .issue(.microphoneAccess)

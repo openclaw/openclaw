@@ -16,6 +16,8 @@ extension OpenClawSnapshotUITests {
         XCTAssertTrue(input.waitForExistence(timeout: 8))
         let surface = app.otherElements["chat-composer-surface"]
         let restingHeight = surface.frame.height
+        let add = app.buttons["chat-attachment-picker"]
+        let restingRows = (add.frame.minY, input.frame.minY)
         let talk = app.buttons["chat-realtime-control"].firstMatch
         XCTAssertEqual(talk.label, "Start voice conversation")
         XCTAssertFalse(app.buttons["chat-send-message"].exists)
@@ -32,7 +34,8 @@ extension OpenClawSnapshotUITests {
         // One place says the state: no strip above the card or idle sign-in row under it.
         XCTAssertFalse(app.otherElements["chat-talk-activity"].exists)
         XCTAssertFalse(app.buttons["chat-model-sign-in"].exists)
-        XCTAssertEqual(surface.frame.height, restingHeight, accuracy: 1, "Talk keeps the card's height")
+        XCTAssertEqual(add.frame.minY, restingRows.0, accuracy: 1, "Talk keeps the card's height")
+        XCTAssertEqual(input.frame.minY, restingRows.1, accuracy: 1)
         self.assertMinimumTouchTarget(app.buttons["chat-talk-microphone"].firstMatch)
         self.assertMinimumTouchTarget(end)
         self.attachScreenshot(named: "talk-listening")
@@ -105,7 +108,7 @@ extension OpenClawSnapshotUITests {
         let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
         let row = app.otherElements["chat-talk-row"]
         let end = row.buttons["End voice conversation"]
-        let stop = row.buttons["chat-stop-response"]
+        let stop = app.buttons["chat-stop-response"].firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 8))
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
         XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
@@ -135,12 +138,12 @@ extension OpenClawSnapshotUITests {
         let app = try self.launchTalkFixture("listening", live: true, extra: ["--openclaw-external-run-fixture"])
         let row = app.otherElements["chat-talk-row"]
         let end = row.buttons["chat-end-talk"]
-        let stop = row.buttons["chat-stop-response"]
+        let stop = app.buttons["chat-stop-response"].firstMatch
         XCTAssertTrue(end.waitForExistence(timeout: 8))
         let endX = end.frame.midX
         XCTAssertTrue(stop.waitForExistence(timeout: 10))
         XCTAssertTrue(stop.wait(for: \.isEnabled, toEqual: true, timeout: 3))
-        XCTAssertLessThan(end.frame.midX, app.staticTexts["chat-talk-status"].firstMatch.frame.midX)
+        XCTAssertGreaterThan(end.frame.midX, app.staticTexts["chat-talk-status"].firstMatch.frame.midX)
         XCTAssertFalse(app.buttons["chat-realtime-control"].exists)
         XCTAssertFalse(app.buttons["chat-send-message"].exists)
         self.attachScreenshot(named: "talk-before-stop")
@@ -208,6 +211,74 @@ extension OpenClawSnapshotUITests {
         XCTAssertFalse(play.firstMatch.isEnabled)
         XCTAssertTrue(retry.isEnabled)
         self.attachScreenshot(named: "talk-audio-retry")
+    }
+
+    func testAMessageCanBeWrittenAndSentWithoutEndingTalk() throws {
+        let app = try self.launchTalkFixture("listening", live: true)
+        let bar = app.otherElements["chat-talk-row"]
+        let end = bar.buttons["chat-end-talk"]
+        let mute = bar.buttons["chat-talk-microphone"]
+        let status = bar.staticTexts["chat-talk-status"]
+        let input = self.chatMessageInput(in: app)
+        let surface = app.otherElements["chat-composer-surface"]
+        XCTAssertTrue(end.waitForExistence(timeout: 8))
+        XCTAssertTrue(input.waitForExistence(timeout: 3), "Talk keeps the message field")
+        XCTAssertTrue(input.isHittable)
+        XCTAssertTrue(app.buttons["chat-attachment-picker"].isHittable)
+        XCTAssertLessThanOrEqual(bar.frame.maxY, surface.frame.minY, "The call bar sits above the composer")
+        XCTAssertLessThan(status.frame.maxX, mute.frame.minX, "State leads, call controls trail")
+        XCTAssertLessThan(mute.frame.maxX, end.frame.midX)
+        let send = app.buttons["chat-send-message"]
+        XCTAssertFalse(send.exists, "Send appears only with something to send")
+        let endFrame = end.frame
+        self.attachScreenshot(named: "talk-field-idle")
+
+        input.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            XCTAssertTrue(app.buttons["chat-composer-inline-model"].waitForExistence(timeout: 3), "Model stays")
+        } else {
+            XCTAssertTrue(app.buttons["chat-camera-flip"].exists, "Camera switching takes the model's place on iPad")
+        }
+        input.typeText("Pasted notes")
+        self.waitForValue("Pasted notes", of: input)
+        XCTAssertTrue(send.waitForExistence(timeout: 3))
+        for control in [end, mute, send] {
+            XCTAssertTrue(control.isHittable)
+            XCTAssertLessThanOrEqual(control.frame.maxY, app.keyboards.firstMatch.frame.minY)
+        }
+        XCTAssertLessThanOrEqual(bar.frame.maxY, surface.frame.minY, "The draft never covers the call")
+        XCTAssertEqual(end.frame.midX, endFrame.midX, accuracy: 1)
+        self.attachScreenshot(named: "talk-field-keyboard")
+
+        mute.tap()
+        self.waitForLabel("Muted", of: status)
+        XCTAssertTrue(mute.isSelected)
+        self.attachScreenshot(named: "talk-field-muted")
+        mute.tap()
+        self.waitForLabel("Listening", of: status)
+
+        app.buttons["chat-attachment-picker"].tap()
+        XCTAssertTrue(app.buttons["chat-composer-add-photo-library"].waitForExistence(timeout: 4))
+        XCTAssertFalse(app.buttons["chat-composer-add-camera"].exists)
+        app.buttons["chat-composer-add-close"].tap()
+
+        send.tap()
+        XCTAssertTrue(send.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(end.isHittable, "Sending leaves Talk on")
+        XCTAssertTrue(app.staticTexts["Pasted notes"].firstMatch.waitForExistence(timeout: 5))
+        self.attachScreenshot(named: "talk-field-sent")
+    }
+
+    func testTheDraftSaysWhenItsReplyWillNotBeSpoken() throws {
+        let app = try self.launchTalkFixture("chat-only", live: true)
+        let input = self.chatMessageInput(in: app)
+        XCTAssertTrue(input.waitForExistence(timeout: 8))
+        let notice = app.staticTexts["chat-talk-chat-only"]
+        XCTAssertFalse(notice.exists)
+        input.tap()
+        XCTAssertTrue(notice.waitForExistence(timeout: 3))
+        self.attachScreenshot(named: "talk-draft-chat-only")
     }
 
     private func waitForLabel(_ label: String, of element: XCUIElement, timeout: TimeInterval = 3) {

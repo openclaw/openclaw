@@ -406,6 +406,10 @@ final class TalkModeManager {
     private var rapidRealtimeRestartCount = 0
     private var bypassRealtimeOnNextStart = false
     private var realtimeRestartGeneration = 0
+    private var realtimeReadsMessageReplies: Bool?
+    private var messageReplyCallID = UUID()
+    private var messageReplyTasks: [UUID: Task<Void, Never>] = [:]
+    private var spokenReplyRunIDs: Set<String> = []
     private var realtimeRelaySession: RealtimeTalkRelaySession?
     private var realtimeRelayStartGeneration: UInt64?
     private var realtimeRelayGeneration: UInt64 = 0
@@ -673,6 +677,7 @@ final class TalkModeManager {
                 _ = self.cancelPushToTalk(captureId: captureId)
             }
             self.cancelFinishingPushToTalk()
+            self.endMessageReplies()
         }
         self.gateway = gateway
     }
@@ -687,6 +692,7 @@ final class TalkModeManager {
             }
         } else {
             self.invalidateRealtimeVoiceSelection(preserveSelection: self.isEnabled)
+            self.cancelMessageReplies()
             self.cancelPendingStart()
             let preservesLocalTranscription = self.activePushToTalk?.transcriptionOnly == true
             if let captureId = activePTTCaptureId, !preservesLocalTranscription {
@@ -732,6 +738,7 @@ final class TalkModeManager {
             deactivateAudioSession()
         }
         self.closeLogicalRealtimeVoiceSessions()
+        self.endMessageReplies()
         self.mainSessionKey = trimmed
         if shouldRestartTalk, self.gatewayConnected, self.isEnabled {
             Task { await self.start() }
@@ -778,6 +785,7 @@ final class TalkModeManager {
         case microphoneOff = "mic-off"
         case offline
         case failed
+        case chatOnly = "chat-only"
     }
 
     @ObservationIgnored private var chatFixtureState: ChatFixtureState?
@@ -797,10 +805,10 @@ final class TalkModeManager {
         switch state {
         case .connecting:
             self.setStatus(String(localized: "Requesting permissions…"), phase: .connecting)
-        case .listening, .muted:
+        case .listening, .muted, .chatOnly:
             self.isMicrophoneMuted = state == .muted
-            self.isListening = state == .listening
-            self.micLevel = state == .listening ? 0.18 : 0
+            self.isListening = state != .muted
+            self.micLevel = state == .muted ? 0 : 0.18
             self.setStatus(String(localized: "Listening"), phase: .listening)
         case .hearing:
             self.isListening = true
@@ -1201,6 +1209,7 @@ final class TalkModeManager {
             enabled: self.chimeEnabled(TalkChimePlayer.endPreferenceKey))
         self.nativeSpeechActive = false
         self.isEnabled = false
+        self.endMessageReplies()
         self.invalidateRealtimeVoiceSelection()
         self.cancelPendingStart()
         self.cancelFinishingPushToTalk()
@@ -1263,6 +1272,7 @@ final class TalkModeManager {
             }
             return
         }
+        self.endMessageReplies()
         self.cancelFinishingPushToTalk()
         let pendingCaptureId = self.activePTTCaptureId
         self.cancelPendingStart()
@@ -2523,6 +2533,7 @@ final class TalkModeManager {
             return nil
         }
         streamingOwner.task?.cancel()
+        self.spokenReplyRunIDs.insert(runId)
         if shouldIncremental {
             guard let speechGeneration = streamingOwner.speechGeneration else { return nil }
             return await self.handleIncrementalAssistantFinal(
@@ -2532,6 +2543,107 @@ final class TalkModeManager {
         return await self.playAssistant(
             text: assistantText,
             context: context)
+    }
+
+    var messageReplyOutput: OpenClawChatTalkReplyOutput {
+        #if DEBUG
+        if self.chatFixtureState == .chatOnly { return .chatOnly }
+        #endif
+        if self.realtimeRelaySession != nil || self.realtimeRelayStartGeneration != nil { return .chatOnly }
+        if self.realtimeSession != nil {
+            return self.realtimeReadsMessageReplies.map { $0 ? .spoken : .chatOnly } ?? .undecided
+        }
+        return self.nativeSpeechActive || !self.runtimeRoute.usesRealtime ? .spoken : .undecided
+    }
+
+    func speakReplyWhenAccepted() -> OpenClawChatAcceptedMessageAction? {
+        guard self.isEnabled else { return nil }
+        let callID = self.messageReplyCallID
+        return { [weak self] message in
+            guard let self, self.messageReplyCallID == callID else { return }
+            self.speakReply(to: message)
+        }
+    }
+
+    private func speakReply(to message: OpenClawChatAcceptedMessage) {
+        guard let gateway = self.gateway else { return }
+        let id = UUID()
+        self.messageReplyTasks[id] = Task { @MainActor [weak self] in
+            let reply = await TalkMessageReplyReader(gateway: gateway, message: message).reply()
+            if let self, let reply, !Task.isCancelled {
+                await self.speakMessageReply(reply)
+            }
+            self?.messageReplyTasks[id] = nil
+        }
+    }
+
+    private func cancelMessageReplies() {
+        for task in self.messageReplyTasks.values {
+            task.cancel()
+        }
+        self.messageReplyTasks.removeAll()
+    }
+
+    private func endMessageReplies() {
+        self.messageReplyCallID = UUID()
+        self.cancelMessageReplies()
+        self.spokenReplyRunIDs.removeAll()
+    }
+
+    private func speakMessageReply(_ reply: TalkMessageReply) async {
+        while !Task.isCancelled, self.isEnabled, self.messageReplyOutput != .chatOnly {
+            if let realtimeSession = self.realtimeSession {
+                if self.claimMessageReply(reply, when: realtimeSession.canSpeakMessageReply) {
+                    realtimeSession.speakMessageReply(reply.text)
+                    return
+                }
+            } else if let gateway = self.gateway, let route = await gateway.currentRoute(),
+                      !Task.isCancelled, self.claimMessageReply(reply, when: self.canSpeakMessageReply)
+            {
+                await self.playMessageReply(
+                    reply.text,
+                    context: TalkGatewayContext(gateway: gateway, route: route, sessionKey: self.mainSessionKey))
+                return
+            }
+            if self.hasSpokenReply(reply) { return }
+            do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        }
+    }
+
+    private func hasSpokenReply(_ reply: TalkMessageReply) -> Bool {
+        guard let runID = reply.runID else { return false }
+        return self.spokenReplyRunIDs.contains(runID)
+    }
+
+    private func claimMessageReply(_ reply: TalkMessageReply, when isFree: Bool) -> Bool {
+        guard isFree, !self.hasSpokenReply(reply) else { return false }
+        if let runID = reply.runID { self.spokenReplyRunIDs.insert(runID) }
+        return true
+    }
+
+    private var canSpeakMessageReply: Bool {
+        self.nativeSpeechActive && self.captureMode == .continuous && !self.isStarting &&
+            !self.hasRealtimeOwnerOrStart && !self.hasActivePushToTalkSession &&
+            self.finishingMutedRecognition == nil && !self.isSpeechOutputActive &&
+            self.continuousTranscriptProcessingGeneration != self.transcriptProcessingGeneration &&
+            self.lastTranscript.isEmpty
+    }
+
+    private func playMessageReply(_ text: String, context: TalkGatewayContext) async {
+        let generation = self.beginTranscriptProcessing()
+        self.continuousTranscriptProcessingGeneration = generation
+        self.isListening = false
+        self.isUserSpeechDetected = false
+        self.captureMode = .idle
+        self.stopRecognition()
+        let finished = await self.playAssistant(text: text, context: context)
+        if self.continuousTranscriptProcessingGeneration == generation {
+            self.continuousTranscriptProcessingGeneration = nil
+        }
+        guard self.isCurrentTranscriptProcessing(generation) else { return }
+        self.scheduleContinuousResume(
+            self.isEnabled && self.gatewayConnected && self.foregroundAudioCaptureAllowed,
+            afterNativeReply: finished)
     }
 
     private func quiesceTranscriptSpeech(ownedGeneration: Int?) async {
@@ -2615,6 +2727,7 @@ final class TalkModeManager {
             guard self.realtimeSession === session, self.isCurrentStartAttempt(attemptID) else {
                 return .ignored
             }
+            self.realtimeReadsMessageReplies = session.readsMessageReplies
             self.markRealtimeSessionReady()
             GatewayDiagnostics.log("talk realtime: started direct OpenAI WebRTC session")
             return .started
@@ -3165,6 +3278,7 @@ final class TalkModeManager {
             self.realtimeRelaySession != nil ||
             self.realtimeRelayStartGeneration != nil
         self.realtimeSession = nil
+        self.realtimeReadsMessageReplies = nil
         realtimeSession?.stopMedia()
         // Relay callbacks do not carry the session object. Advance their owner
         // token before stop so buffered status/audio cannot reclaim PTT state.
@@ -4819,10 +4933,16 @@ extension TalkModeManager: TalkRealtimeWebRTCSessionDelegate {
             watchPresentation: .localized("Chat error"))
     }
 
+    func realtimeSession(_ session: TalkRealtimeWebRTCSession, didAnswerConsultRun runID: String) {
+        guard session === self.realtimeSession else { return }
+        self.spokenReplyRunIDs.insert(runID)
+    }
+
     func realtimeSessionDidFinish(_ session: TalkRealtimeWebRTCSession) {
         guard session === self.realtimeSession else { return }
         self.stopCameraSharing()
         self.realtimeSession = nil
+        self.realtimeReadsMessageReplies = nil
         self.handleRealtimeSessionFinish()
     }
 }

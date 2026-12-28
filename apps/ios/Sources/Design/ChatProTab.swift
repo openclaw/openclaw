@@ -1173,6 +1173,9 @@ struct ChatProTab: View {
                 }
                 appModel.setTalkEnabled(!appModel.talkMode.isEnabled)
             })
+        if appModel.talkMode.isUsingMainSessionKey(appModel.chatSessionKey) {
+            control.messageReplyOutput = appModel.talkMode.messageReplyOutput
+        }
         if showsGatewayPushToTalk {
             control.isMicrophoneMuted = false
             control.toggleMicrophone = nil

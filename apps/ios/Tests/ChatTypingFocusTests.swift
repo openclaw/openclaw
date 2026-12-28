@@ -178,10 +178,10 @@ final class ChatTypingFocusTests: XCTestCase {
         let cases: [(run: Bool, draft: TalkDraft, live: ChatComposerPrimaryRole?, off: ChatComposerPrimaryRole)] = [
             (false, .empty, nil, .talk),
             (true, .empty, .stop, .stop),
-            (false, .text, nil, .send),
-            (true, .text, .stop, .send),
-            (false, .attachment, nil, .send),
-            (true, .attachment, .stop, .send),
+            (false, .text, .send, .send),
+            (true, .text, .send, .send),
+            (false, .attachment, .send, .send),
+            (true, .attachment, .send, .send),
         ]
         for scenario in cases {
             model.pendingRuns = scenario.run ? ["accepted-run"] : []

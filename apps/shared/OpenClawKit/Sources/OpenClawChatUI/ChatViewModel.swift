@@ -56,6 +56,8 @@ public final class OpenClawChatViewModel {
     /// Nil preserves the Gateway default.
     public var defaultFollowUpMode: OpenClawChatQueueMode?
     public var openNewChat: (@MainActor () -> Void)?
+    public var acceptedMessageObserver: (@MainActor () -> OpenClawChatAcceptedMessageAction?)?
+    @ObservationIgnored var acceptedMessageActions: [String: OpenClawChatAcceptedMessageAction] = [:]
 
     public internal(set) var replyTarget: OpenClawChatReplyTarget?
     public let webConversation: OpenClawWebConversation?

@@ -96,6 +96,15 @@ final class IOSChatViewModelOwner {
         return viewModel.isSubmittingDraft || viewModel.pendingRunCount > 0
     }
 
+    private static func talkReplyObserver(
+        appModel: NodeAppModel) -> @MainActor () -> OpenClawChatAcceptedMessageAction?
+    {
+        { [weak appModel] in
+            guard let appModel, appModel.talkMode.isUsingMainSessionKey(appModel.chatSessionKey) else { return nil }
+            return appModel.talkMode.speakReplyWhenAccepted()
+        }
+    }
+
     func sync(appModel: NodeAppModel, restoring transcript: [OpenClawChatMessage]? = nil) {
         guard appModel.chatTranscriptCacheGatewayID == nil || appModel.hasPreparedClientDatabases else { return }
         self.viewModel?.attachmentOwnerActivityChanged()
@@ -198,6 +207,7 @@ final class IOSChatViewModelOwner {
             if controlUIInputs != nil { viewModel.inheritTranscriptPresentation(from: previousPresentation) }
         }
         viewModel.statusStrip.toasts = appModel.toasts
+        viewModel.acceptedMessageObserver = Self.talkReplyObserver(appModel: appModel)
         viewModel.openNewChat = { [weak appModel] in appModel?.requestNewChat() }
         self.viewModel = viewModel
         self.observeActiveSessionPresentation(viewModel)

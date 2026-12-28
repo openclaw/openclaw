@@ -108,6 +108,63 @@ struct ChatViewModelOptimisticSendTests {
         #expect(await transport.state.sentAttachmentFileNames == [["photo.jpg"]])
     }
 
+    @Test func `an accepted photo message reports the run that will answer it once`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await Self.loadedViewModel(transport, outbox: store)
+        defer { vm.detachTransport() }
+        var accepted: [OpenClawChatAcceptedMessage] = []
+        vm.acceptedMessageObserver = { { accepted.append($0) } }
+        vm.input = "what is this?"
+        vm.attachments = [Self.photo()]
+
+        try await #require(vm.send()).value
+        let keys = try await Self.waitForSentKeys(transport)
+        await waitForObservedState { vm.acceptedMessageActions.isEmpty }
+
+        #expect(keys.count == 1)
+        #expect(accepted.map(\.runID) == keys)
+        #expect(accepted.map(\.inputRunID) == keys)
+    }
+
+    @Test func `a message folded into an active run names both the message and the run`() async throws {
+        let sentKey = SentKey()
+        let transport = TestChatTransport(historyResponses: [], sendMessageHook: { key in
+            await sentKey.record(key)
+            return OpenClawChatSendResponse(runId: "existing-active-run", status: "in_flight")
+        })
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.healthOK = true
+        var accepted: [OpenClawChatAcceptedMessage] = []
+        vm.acceptedMessageObserver = { { accepted.append($0) } }
+        vm.input = "and this too"
+
+        try await #require(vm.send()).value
+
+        let key = try #require(await sentKey.value)
+        #expect(accepted.map(\.inputRunID) == [key])
+        #expect(accepted.map(\.runID) == ["existing-active-run"])
+    }
+
+    @Test(arguments: ["accepted", "error"])
+    func `only an accepted text message reports its run`(status: String) async throws {
+        let transport = TestChatTransport(historyResponses: [], sendMessageStatus: status)
+        let vm = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { vm.detachTransport() }
+        vm.healthOK = true
+        var accepted: [OpenClawChatAcceptedMessage] = []
+        vm.acceptedMessageObserver = { { accepted.append($0) } }
+        vm.input = "pasted notes"
+
+        try await #require(vm.send()).value
+
+        #expect(await transport.sentMessages() == ["pasted notes"])
+        #expect(accepted.map(\.sessionKey) == (status == "accepted" ? ["main"] : []))
+        #expect(vm.acceptedMessageActions.isEmpty)
+    }
+
     @Test func `switching chats before send admission keeps the draft`() async throws {
         let (store, _, directory) = try makeOutboxStore()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -441,5 +498,13 @@ struct ChatViewModelOptimisticSendTests {
         #expect(vm.input == "caption\n\nnext draft")
         #expect(vm.composerAttachments.map(\.fileName) == ["photo.jpg"])
         #expect(Self.userRows(vm).isEmpty)
+    }
+}
+
+private actor SentKey {
+    private(set) var value: String?
+
+    func record(_ key: String) {
+        self.value = key
     }
 }
