@@ -1,4 +1,7 @@
-import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
+import {
+  hasMutableModelPayloadHook,
+  markModelPayloadObserver,
+} from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
@@ -21,7 +24,17 @@ export function wrapProviderPayloadHook(
   return inputObserver ? markModelPayloadObserver(hook, onPayload) : hook;
 }
 
-export const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
+const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
+export const observePayloadCopies = Symbol("observePayloadCopies");
+
+type CopyPolicy = {
+  preserveCopiedClear?: boolean;
+  [observePayloadCopies]?: () => {
+    copies: WeakMap<object, object>;
+    issued(input: Record<string, unknown>): void;
+    replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
+  };
+};
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
   [copiedEffortClears]?: WeakMap<object, object>;
@@ -34,12 +47,15 @@ export function streamWithPayloadPatch(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
   reconcileEdit?: (payload: Record<string, unknown>, restore: () => void) => void,
-  copyPolicy?: { preserveCopiedClear?: boolean },
+  copyPolicy?: CopyPolicy,
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
+  const observe = copyPolicy?.[observePayloadCopies];
+  const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
   return underlying(model, context, {
     ...options,
+    ...(observer && { [copiedEffortClears]: observer.copies }),
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
@@ -47,8 +63,9 @@ export function streamWithPayloadPatch(
           const replacement = asOptionalObjectRecord(result);
           const edited = asOptionalObjectRecord(payload);
           if (replacement && replacement !== payload) {
-            // Only opted-in providers validate a copy as an in-place edit.
-            // Other plugins may rely on the full patch to clean unrelated fields.
+            if (edited) {
+              observer?.replaced(edited, replacement);
+            }
             if (
               copyPolicy?.preserveCopiedClear &&
               edited &&
@@ -69,6 +86,7 @@ export function streamWithPayloadPatch(
           const input = asOptionalObjectRecord(payload);
           if (input) {
             patchPayload(input);
+            observer?.issued(input);
           }
         },
       ),

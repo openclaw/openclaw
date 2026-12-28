@@ -339,12 +339,38 @@ it("runs replacement cleanup for a plugin that only reconciles effort edits", as
   const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [
     { extra_body: clearEffort },
   ]);
-  const result = await captureCompletion(model, "high").send(stream, (input) => {
+  const completion = captureCompletion(model, "high");
+  const result = await completion.send(stream, (input) => {
     assert(input && typeof input === "object");
     return { ...input, tool_choice: "required" };
   });
   expect(result).toMatchObject(clearEffort);
   expect(result).not.toHaveProperty("tool_choice");
+
+  const seen: unknown[] = [];
+  const edited = await completion.send(stream, (input) => {
+    assert(input && typeof input === "object");
+    const copy: Record<string, unknown> = {
+      ...input,
+      reasoning_effort: "low",
+      tool_choice: "required",
+    };
+    // oxlint-disable-next-line unicorn/no-thenable -- The getter detects a second probe before configuration.
+    return Object.defineProperty(copy, "then", {
+      get() {
+        seen.push(copy.reasoning_effort);
+        if (seen.length > 1 && copy.reasoning_effort !== null) {
+          return () => {
+            throw new Error("Hook result was checked twice before configuration");
+          };
+        }
+        return undefined;
+      },
+    });
+  });
+  expect(seen.filter((effort) => effort === "low")).toEqual(["low"]);
+  expect(edited).toMatchObject(clearEffort);
+  expect(edited).not.toHaveProperty("tool_choice");
 });
 
 it.each(["https://api.xiaomimimo.com/v1", "https://proxy.example.invalid/v1"])(

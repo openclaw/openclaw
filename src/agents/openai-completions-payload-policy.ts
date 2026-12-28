@@ -1,11 +1,9 @@
 import { isDeepStrictEqual } from "node:util";
-import { hasMutableModelPayloadHook } from "@openclaw/ai/internal/model-request-body";
 import type { TransportStream } from "@openclaw/ai/transports";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import {
-  copiedEffortClears,
+  observePayloadCopies,
   streamWithPayloadPatch,
-  wrapProviderPayloadHook,
 } from "../llm/providers/stream-wrappers/stream-payload-utils.js";
 import { isPlainData } from "../shared/immutable-data.js";
 import { log } from "./embedded-agent-runner/logger.js";
@@ -68,7 +66,6 @@ function reasoningInput(payload: Record<string, unknown>) {
   ) {
     return undefined;
   }
-  // Changed messages require provider replay cleanup, even with the same effort.
   return [
     payload.messages,
     payload.thinking,
@@ -80,51 +77,34 @@ function reasoningInput(payload: Record<string, unknown>) {
   ];
 }
 
-function trackEffortCopies(options: NonNullable<Parameters<TransportStream>[2]>) {
+function trackEffortCopies() {
   const copies = new WeakMap<object, object>();
   const snapshots = new WeakMap<object, unknown[]>();
   return {
-    ...options,
-    [copiedEffortClears]: copies,
-    onPayload: wrapProviderPayloadHook(
-      options.onPayload,
-      (payload, result) => {
-        const input = asOptionalRecord(payload);
-        const replacement = asOptionalRecord(result);
-        const original = input && snapshots.get(input);
-        // Check both objects before extra_body can overwrite a deliberate edit.
-        if (
-          original &&
-          input &&
-          replacement &&
-          replacement !== input &&
-          isDeepStrictEqual(original, reasoningInput(input), { skipPrototype: true }) &&
-          isDeepStrictEqual(original, reasoningInput(replacement), { skipPrototype: true })
-        ) {
-          copies.set(input, replacement);
-        }
-        return result;
-      },
-      (payload) => {
-        const input = asOptionalRecord(payload);
-        if (!input) {
-          return;
-        }
-        copies.delete(input);
+    copies,
+    issued(input: Record<string, unknown>) {
+      copies.delete(input);
+      const controls = reasoningInput(input);
+      if (!controls) {
         snapshots.delete(input);
-        const controls = reasoningInput(input);
-        if (controls) {
-          // The hook can mutate the input before copying it. Only plain,
-          // cloneable controls qualify for the same treatment as an in-place edit.
-          try {
-            snapshots.set(input, structuredClone(controls));
-          } catch {
-            // Non-cloneable values follow the ordinary provider replacement path.
-          }
-        }
-      },
-      true,
-    ),
+        return;
+      }
+      try {
+        snapshots.set(input, structuredClone(controls));
+      } catch {
+        snapshots.delete(input);
+      }
+    },
+    replaced(input: Record<string, unknown>, replacement: Record<string, unknown>) {
+      const original = snapshots.get(input);
+      if (
+        original &&
+        isDeepStrictEqual(original, reasoningInput(input), { skipPrototype: true }) &&
+        isDeepStrictEqual(original, reasoningInput(replacement), { skipPrototype: true })
+      ) {
+        copies.set(input, replacement);
+      }
+    },
   };
 }
 
@@ -149,13 +129,7 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
     if (!configuredChatTemplateKwargs && !extraBody && !stripStore) {
       return streamFn(model, context, options);
     }
-    const policyOptions =
-      extraBody?.reasoning_effort === null &&
-      options &&
-      hasMutableModelPayloadHook(options.onPayload)
-        ? trackEffortCopies(options)
-        : options;
-    return streamWithPayloadPatch(streamFn, model, context, policyOptions, (payload) => {
+    const applyConfig = (payload: Record<string, unknown>) => {
       if (configuredChatTemplateKwargs) {
         const existing = payload.chat_template_kwargs;
         payload.chat_template_kwargs =
@@ -183,7 +157,18 @@ export function createOpenAICompletionsPayloadPolicyWrapper(
       if (stripStore) {
         delete payload.store;
       }
-    });
+    };
+    return streamWithPayloadPatch(
+      streamFn,
+      model,
+      context,
+      options,
+      applyConfig,
+      undefined,
+      extraBody?.reasoning_effort === null
+        ? { [observePayloadCopies]: trackEffortCopies }
+        : undefined,
+    );
   };
   const format = asOptionalRecord(
     resolveAliasedParamValue(sources, ["response_format", "responseFormat"]),
