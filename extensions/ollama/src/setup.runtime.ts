@@ -652,7 +652,7 @@ export async function configureOllamaNonInteractive(params: {
     const fallbackModelNames = fallbackModels.map((model) => model.name);
     let preferredFallbackModelId: string | undefined;
     let fallbackRejection = defaultModelRejection;
-    if (!explicitModel) {
+    if (defaultModelRejection) {
       const remainingModels = await enrichOllamaModelsWithContext(
         baseUrl,
         fallbackModels.filter((model) => !discoveredModelsByName.has(model.name)),
