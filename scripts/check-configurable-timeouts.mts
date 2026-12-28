@@ -1011,12 +1011,7 @@ function isObjectForm(form: OptionsForm) {
   return form === "options" || form === "spread";
 }
 
-function isLogicalAnd(node: ts.Expression): node is ts.BinaryExpression {
-  return (
-    ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
-  );
-}
-
+type SpreadResult = ts.Expression | boolean | null;
 type EntryFilter = (key: string, value?: ts.Expression) => boolean | undefined;
 type EntryLiteral = string | number | boolean | null | undefined;
 const unknownEntry = Symbol("unknown entry");
@@ -1576,25 +1571,78 @@ function fixedTimeouts(
     }
     return unknownEntry;
   }
-  function spreadTruth(value: ts.Expression): boolean | undefined {
+  const boundSpreadResults = new Map<ts.Expression, SpreadResult[]>();
+  function spreadResults(value: ts.Expression): SpreadResult[] {
     const node = unwrapExpression(value);
-    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
-      const operand = spreadTruth(node.operand);
-      return operand === undefined ? undefined : !operand;
+    if (ts.isConditionalExpression(node)) {
+      const condition = spreadResults(node.condition);
+      return [
+        ...(condition.some(Boolean) ? spreadResults(node.whenTrue) : []),
+        ...(condition.some((result) => !result) ? spreadResults(node.whenFalse) : []),
+      ];
     }
-    if (isLogicalAnd(node)) {
-      const left = spreadTruth(node.left);
-      if (left === false) {
-        return false;
+    if (ts.isBinaryExpression(node)) {
+      const operator = node.operatorToken.kind;
+      if (ts.isLogicalOperator(operator) || operator === ts.SyntaxKind.QuestionQuestionToken) {
+        const left = spreadResults(node.left);
+        const returned = left.filter((result) =>
+          operator === ts.SyntaxKind.QuestionQuestionToken
+            ? result !== null
+            : Boolean(result) === (operator === ts.SyntaxKind.BarBarToken),
+        );
+        return returned.length === left.length
+          ? returned
+          : returned.concat(spreadResults(node.right));
       }
-      const right = spreadTruth(node.right);
-      return right === false ? false : left && right;
     }
-    if (ts.isObjectLiteralExpression(node) || ts.isArrayLiteralExpression(node)) {
-      return true;
+    if (ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken) {
+      return spreadResults(node.operand).map((result) => !result);
+    }
+    if (ts.isSatisfiesExpression(node)) {
+      return spreadResults(node.expression);
+    }
+    if (ts.isIdentifier(node)) {
+      const bound = resolveObjectInitializer(node);
+      if (bound && !ts.isIdentifier(bound)) {
+        let results = boundSpreadResults.get(bound);
+        if (!results) {
+          boundSpreadResults.set(bound, [node, false, null]);
+          results = [...new Set(spreadResults(bound))];
+          boundSpreadResults.set(bound, results);
+        }
+        return writes.has(bound) ? results.map((result) => (result ? node : result)) : results;
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const method = objectMethod(node.expression, checker);
+      if (method === "freeze" && node.arguments[0]) {
+        return spreadResults(node.arguments[0]);
+      }
+      if (["fromEntries", "entries", "keys", "values"].includes(method ?? "")) {
+        return [node];
+      }
     }
     const literal = entryLiteral(node);
-    return literal === unknownEntry ? undefined : Boolean(literal);
+    if (literal !== unknownEntry) {
+      return [literal == null ? null : Boolean(literal)];
+    }
+    if (ts.isArrayLiteralExpression(node) || ts.isTypeOfExpression(node)) {
+      return [true];
+    }
+    if (
+      ts.isLiteralExpression(node) ||
+      ts.isPrefixUnaryExpression(node) ||
+      ts.isPostfixUnaryExpression(node) ||
+      ts.isDeleteExpression(node) ||
+      ts.isTemplateExpression(node) ||
+      (ts.isBinaryExpression(node) && ts.isBitwiseOperatorOrHigher(node.operatorToken.kind))
+    ) {
+      return [true, false];
+    }
+    if (ts.isObjectLiteralExpression(node) || ts.isNewExpression(node)) {
+      return [node];
+    }
+    return [node, false, null];
   }
   const requestProperties = new Set<ts.Node>();
   const otherProperties = new Set<ts.Node>();
@@ -1631,39 +1679,35 @@ function fixedTimeouts(
         }
       }
     }
-    function collectBranches(
-      test: ts.Expression,
-      whenTrue: ts.Expression,
-      whenFalse?: ts.Expression,
-    ) {
-      const truth = form === "spread" ? spreadTruth(test) : undefined;
-      const left = truth === undefined ? new Map(keys) : keys;
-      if (truth !== false) {
-        collectOptions(whenTrue, left, new Set(seen), deadlineKeys, include, form);
-      }
-      if (truth !== true && whenFalse) {
-        collectOptions(whenFalse, keys, new Set(seen), deadlineKeys, include, form);
-      }
-      if (left !== keys) {
-        for (const key of new Set([...left.keys(), ...keys.keys()])) {
-          const right = keys.get(key);
-          keys.set(key, left.get(key) === right ? right : undefined);
-        }
-      }
-    }
-    if (
-      seen.has(node) ||
-      (form === "spread" &&
-        (ts.isPrefixUnaryExpression(node) ||
-          ts.isPostfixUnaryExpression(node) ||
-          ts.isTypeOfExpression(node) ||
-          ts.isDeleteExpression(node) ||
-          ts.isTemplateExpression(node) ||
-          (ts.isBinaryExpression(node) && ts.isBitwiseOperatorOrHigher(node.operatorToken.kind))))
-    ) {
+    if (seen.has(node)) {
       return;
     }
     seen.add(node);
+    const results =
+      form === "spread"
+        ? spreadResults(node)
+        : ts.isConditionalExpression(node)
+          ? [node.whenTrue, node.whenFalse]
+          : undefined;
+    if (results && !results.includes(node)) {
+      const branches = [
+        ...new Set(results.map((result) => (typeof result === "object" ? result : null))),
+      ];
+      const states = branches.map((branch, i) => {
+        const state = i === branches.length - 1 ? keys : new Map(keys);
+        if (branch) {
+          collectOptions(branch, state, new Set(seen), deadlineKeys, include, form);
+        }
+        return state;
+      });
+      for (const state of states.slice(0, -1)) {
+        for (const key of new Set([...state.keys(), ...keys.keys()])) {
+          const right = keys.get(key);
+          keys.set(key, state.get(key) === right ? right : undefined);
+        }
+      }
+      return;
+    }
     if (ts.isIdentifier(node)) {
       const initializer = resolveObjectInitializer(node);
       if (initializer) {
@@ -1773,10 +1817,6 @@ function fixedTimeouts(
       }
     } else if (ts.isSatisfiesExpression(node)) {
       collectOptions(node.expression, keys, seen, deadlineKeys, include, form);
-    } else if (ts.isConditionalExpression(node)) {
-      collectBranches(node.condition, node.whenTrue, node.whenFalse);
-    } else if (form === "spread" && isLogicalAnd(node)) {
-      collectBranches(node.left, node.right);
     } else if (form === "entries" && ts.isArrayLiteralExpression(node)) {
       for (const element of node.elements.toReversed()) {
         if (ts.isSpreadElement(element)) {
