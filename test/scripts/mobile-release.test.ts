@@ -568,8 +568,11 @@ describe("mobile release CLI", () => {
   );
 
   it("admits scheduled TestFlight on attached exact main", () => {
-    const f = fixture("ios", testflightPlan());
-    expectResult(f.invoke("run", ["--destination", "testflight"], workflowEnv(f.base)), 0);
+    const unrecorded = build({ buildNumber: "6", externalState: "IN_BETA_TESTING" });
+    const f = fixture("ios", testflightPlan([unrecorded]));
+    const result = f.invoke("run", ["--destination", "testflight"], workflowEnv(f.base));
+    expectResult(result, 0);
+    expect(result.stdout).toMatch(/^::warning::TestFlight build 2026\.9\.20 \(6\)/m);
     expect(f.audit()).toEqual([
       expect.objectContaining({ destination: "testflight", sha: f.base, stageOnly: false }),
     ]);

@@ -7,6 +7,7 @@ import {
   classifyAssistantFailoverReason,
 } from "../embedded-agent-helpers/assistant-message-failures.js";
 import { describeFailoverError, hasModelFallbackStop } from "../failover-error.js";
+import { FailoverError } from "../failover/error.js";
 import { extractFailoverHttpStatus } from "../failover/retry-evidence.js";
 import type { EmbeddedAgentCompactResult } from "./types.js";
 
@@ -80,6 +81,27 @@ export function describeCompactionFailure(
     };
   }
   return describeFailoverError(error);
+}
+
+export function resolveCompactionFailoverError(
+  error: unknown,
+  model: { provider: string; id: string },
+): FailoverError | undefined {
+  if (hasModelFallbackStop(error)) {
+    return undefined;
+  }
+  const { reason, message, rawError, status, code } = describeCompactionFailure(error);
+  return reason
+    ? new FailoverError(message, {
+        reason,
+        provider: model.provider,
+        model: model.id,
+        rawError,
+        status,
+        code,
+        cause: error,
+      })
+    : undefined;
 }
 
 export function classifyCompactionReason(

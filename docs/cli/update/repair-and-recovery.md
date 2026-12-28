@@ -60,8 +60,6 @@ After a failed update in a terminal, choose **Diagnose update failure**, **Repor
 
 Unattended updates save diagnostics and print `openclaw triage --run --update-result <path>`.
 
-To start it yourself: [`openclaw triage`](/cli/triage).
-
 ### Recover in the Control UI
 
 **Control UI → Settings → Updates** shows the last 10 runs. It needs a connected Gateway and administrator scope.
@@ -121,8 +119,6 @@ Other outcomes:
 - `rollback-project-changed`: other global pnpm or Bun packages changed, so the new version stays installed. Check `openclaw gateway status --deep` before restarting, then follow the report.
 - Doctor timed out: inspect any PIDs named in the report, then run `openclaw update repair`.
 - Repair refused with migrations pending: run `openclaw doctor --fix`, then `openclaw gateway start`.
-
-Databases are never converted back to an older format.
 
 If a switch from Git warns that an old CLI wrapper remains, remove the named path, or `PATH` can keep starting the old checkout.
 
@@ -185,7 +181,7 @@ See also [`openclaw update` reason codes](/cli/update#reason-codes). For any oth
 - `preflight-insufficient-space`: free space for the build and the package-manager store.
 - `preflight-local-replay-conflict`: rebase the named local commits onto the update target, or drop them.
 - `deps-install-failed`, `build-failed`, `ui-build-failed`: fix the error in the failing step.
-- `global-install-failed`: check `Rollback outcome` in the report and `logs/support/` in the state directory. For `EACCES` or `EPERM`, fix the permissions. If the install is incomplete, rerun the [installer](/install/installer).
+- `global-install-failed`: check `Rollback outcome` in the report and `logs/support/` in the state directory. For `EACCES` or `EPERM`, fix the permissions.
 - `ETARGET`, `E404`, `EINTEGRITY` at `package-install`: run `npm cache verify`, check the registry, and run `npm view <spec> version`.
 - `Plugin dependency <name> is unresolvable inside the temporary update copy`: warning only; a plugin uses an undeclared optional package.
 - `doctor-failed`: run `openclaw doctor` and resolve its findings. After two identical failures, automatic updates pause until you run `openclaw update` or a new version appears.
@@ -370,7 +366,7 @@ An update tries to keep a copy of your original config, databases, and plugin da
 Captures are not a rollback point. The update proceeds after **NO ORIGINAL-STATE SNAPSHOT** or, when space is short, **this update has no original-state snapshot to restore from**. Take a [verified backup](#before-updating-create-a-verified-backup).
 </Warning>
 
-Preview removals with [`openclaw update cleanup --dry-run`](#update-cleanup). Never delete protected captures by hand.
+Never delete protected captures by hand; use [`openclaw update cleanup`](#update-cleanup).
 
 ### Inspect migration preservation
 
@@ -380,7 +376,7 @@ openclaw database verify-preservation /path/to/original/manifest.json /path/to/c
   --candidate-sha256 <candidate-manifest-sha256> --json
 ```
 
-Use the digest recorded before the migration, and do not move the captures. `preserved-with-warnings` lists known gaps. Changed or unreadable data exits nonzero.
+Use the digest recorded before the migration, and do not move the captures. `preserved-with-warnings` lists known gaps, including unreadable vector indexes; their data tables are still compared. Other unreadable or changed data exits nonzero.
 
 ## `update repair`
 
@@ -397,7 +393,7 @@ openclaw update repair --channel beta
 | `--full-integrity-check`                         | Run full database integrity checks during migrations.                                                                  |
 | `--yes`                                          | Skip prompts. Does not accept capability changes.                                                                      |
 | `--accept-capabilities`                          | Accept reviewed plugin capability changes for this run.                                                                |
-| `--no-restart`                                   | No effect. Repair always restarts a Gateway that it stopped itself.                                                    |
+| `--no-restart`                                   | No effect.                                                                                                             |
 
 ### What repair does
 
@@ -446,7 +442,7 @@ Otherwise repair changes nothing and names the problem. Run `openclaw triage`, o
 | `2`           | Not finished: another OpenClaw process uses the state or owns the update. Stop it, then rerun. |
 | other nonzero | `repair-failed`, an unverified Gateway, unreadable state, or invalid configuration.            |
 
-In JSON, `coreUpdate: "completed"` means everything finished and `"pending"` means work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped.
+In JSON, `coreUpdate` is `"completed"`, or `"pending"` when work remains. After a timeout, `stuckPhase`, `phaseTimings`, `doctorOutput`, and `childProcesses` show where it stopped.
 
 ### Plugins during repair
 
@@ -476,7 +472,6 @@ openclaw update cleanup
 openclaw update cleanup --yes --json
 ```
 
-- `--dry-run`: preview without writes.
 - `--yes`: consent to deletion (default: **No**). Required unattended.
 - `--json`: print `stateDir`, `status`, `artifacts`, `missingOriginals`, and `totals`. Never prompts.
 - `--include-unmanifested <path>`: select an [unmanifested original](#explicitly-retire-an-unmanifested-original). Repeatable.
@@ -487,7 +482,7 @@ If it fails:
 
 - `Recovery destination database changed; preview cleanup again.`: stop database readers, then preview again.
 - `destination-replaced`, `destination-verification-failed`: the original is kept because its database no longer matches. Run `openclaw doctor --fix` and check it manually.
-- Removal failures exit nonzero. Rerun cleanup.
+- Removal failures, such as `database-snapshot-retirement-failed`, exit nonzero. Rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
 
 Sizes are logical bytes, not guaranteed reclaimed space.
 
@@ -495,13 +490,13 @@ Sizes are logical bytes, not guaranteed reclaimed space.
 
 ### Automatic cleanup
 
-After an update with a healthy Gateway, OpenClaw removes the recovery copies of that update and of earlier finished ones. After `--no-restart`, they stay until a later successful update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
+Run `openclaw update cleanup` to remove recovery copies; `openclaw update` usually leaves them. Package installs on the older updater can remove unneeded copies, even from the same update. For a downgrade path, create a [verified backup](#before-updating-create-a-verified-backup) first.
 
-It deletes only files that the updater recorded. It keeps:
+Automatic removal covers only files that the updater recorded. It keeps:
 
 - Doctor cron repair backups (`openclaw.sqlite.doctor-cron-*.bak`)
 - anything that an unfinished update or recovery needs
-- backups it cannot match to an update (`Kept: not provably ours`); see [below](#explicitly-retire-an-unmanifested-original)
+- backups it cannot match to an update ([`Kept: not provably ours`](#explicitly-retire-an-unmanifested-original))
 - your own files, such as `openclaw.sqlite.bak`
 
 [`openclaw backup create`](/cli/backup) includes these copies unless you pass `--exclude-migration-backups`.
@@ -510,18 +505,17 @@ It deletes only files that the updater recorded. It keeps:
 
 `update cleanup` lists each copy as `candidate` (it can be removed) or `protected` (it is kept):
 
-| Protected reason                                                    | Why it is kept                                                       |
-| ------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removed after a later successful update.                             |
-| `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`. |
-| `unresolved-failed-update`                                          | You may need it to recover a failed update.                          |
-| `chats-not-in-database`                                             | Some of its chats are missing from the database.                     |
-| `retained-doctor-capture`                                           | The newest Doctor copy.                                              |
-| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path.                               |
-| `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                       |
-| `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                  |
-
-After `database-snapshot-retirement-failed`, rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
+| Protected reason                                                    | Why it is kept                                                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `awaiting-later-completed-update`, `awaiting-later-verified-update` | Removable after a later successful update.                                                                                                                                                                                                                                                                                      |
+| `incomplete-recovery-operation`                                     | A repair was not marked complete. If Doctor listed it as `Saved pre-repair cron backup`: stop the Gateway, run `openclaw doctor --fix`, start it, check `openclaw update cleanup --dry-run`. Removable after a later successful update. For other copies, or if this reason remains: keep the copy and fix what Doctor reports. |
+| `unfinished-update-run`, `pending-update-recovery`                  | An update or rollback is not finished. Run `openclaw update repair`.                                                                                                                                                                                                                                                            |
+| `unresolved-failed-update`                                          | You may need it to recover a failed update.                                                                                                                                                                                                                                                                                     |
+| `chats-not-in-database`                                             | Some of its chats are missing from the database.                                                                                                                                                                                                                                                                                |
+| `retained-doctor-capture`                                           | The newest Doctor copy.                                                                                                                                                                                                                                                                                                         |
+| `superseded-unsealed-capture`, `orphan-update-capture`              | No matching update. Select it by path.                                                                                                                                                                                                                                                                                          |
+| `unmanifested-update-capture`, `unreadable-update-history`          | The copy or the update history cannot be read.                                                                                                                                                                                                                                                                                  |
+| `orphan-database-snapshot`                                          | A snapshot without a record. It cannot be selected.                                                                                                                                                                                                                                                                             |
 
 ### Explicitly retire an unmanifested original
 
@@ -605,12 +599,8 @@ install -o root -g wheel -m 0644 /path/to/openclaw/scripts/lib/freebsd-service-d
 
 The JSON reports `absent`, `present`, or `unknown`. `unknown` exits 1 and means symlinks, unsafe ownership, or incomplete inspection.
 
+<a id="related"></a>
+
 ## Support diagnostics
 
 Remove credentials and raw config before posting. Collect the OpenClaw version, install type, **View details** text from Settings → Updates, `openclaw update status --json`, `openclaw gateway status --deep --json`, and redacted Gateway log lines.
-
-## Related
-
-- [Updating](/install/updating)
-- [How updates run](/cli/update/how-updates-run)
-- [Triage](/cli/triage)
