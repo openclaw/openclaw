@@ -27,11 +27,15 @@ function startImageTurn(args: readonly string[]) {
   const sent: Array<Record<string, unknown>> = [];
   let ended = false;
   let submitted = false;
+  let finishedCalls = 0;
   const argv = session.args(args);
   session.start({
     cwd: "/workspace",
     promptSubmitted: () => {
       submitted = true;
+    },
+    finished: () => {
+      finishedCalls += 1;
     },
     stdin: {
       write: (data) => {
@@ -174,6 +178,7 @@ describe("Gemini CLI image turns", () => {
       },
     ]);
     expect(turn.ended()).toBe(true);
+    expect(turn.finishedCalls()).toBe(1);
   });
 
   it("continues the native session and skips its replayed history", () => {

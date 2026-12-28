@@ -192,6 +192,7 @@ export type CliBackendInputSession = {
     stdin: CliBackendInputSessionStdin;
     cwd: string;
     promptSubmitted: () => void;
+    finished: () => void;
   }) => void;
   readStdout: (chunk: string) => string;
 };

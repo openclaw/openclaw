@@ -74,6 +74,7 @@ import type { NodeClaudePlacement, PreparedCliRunContext } from "./types.js";
 
 const CLI_RUNNER_OUTPUT_PARSE_BYTES = 1024 * 1024;
 const CLI_RUNNER_OUTPUT_TAIL_BYTES = 64 * 1024;
+const INPUT_SESSION_EXIT_GRACE_MS = 5_000;
 
 type ExecuteCliProcessOptions = CliNativeReplyCallbacks & {
   onPhase?: (phase: "send" | "resolve" | "cleanup") => void;
@@ -662,6 +663,8 @@ export async function executeCliProcess(params: {
           }),
         );
         managedRunPid = managedRun.pid;
+        let sessionExitTimer: ReturnType<typeof setTimeout> | undefined;
+        let stoppedFinishedSession = false;
         if (inputSession) {
           onLaunch?.();
           try {
@@ -672,6 +675,12 @@ export async function executeCliProcess(params: {
               stdin: managedRun.stdin,
               cwd: context.cwd ?? context.workspaceDir,
               promptSubmitted: submitPrompt,
+              finished: () => {
+                sessionExitTimer ??= setTimeout(() => {
+                  stoppedFinishedSession = true;
+                  managedRun.cancel("manual-cancel");
+                }, INPUT_SESSION_EXIT_GRACE_MS);
+              },
             });
           } catch (error) {
             processCancelled = true;
@@ -690,8 +699,12 @@ export async function executeCliProcess(params: {
         const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
         try {
           result = await managedRun.wait();
+          if (stoppedFinishedSession && !processCancelled && result.reason === "manual-cancel") {
+            result = { ...result, reason: "exit", exitCode: 0, exitSignal: null };
+          }
           processCancelled ||= result.reason !== "exit";
         } finally {
+          clearTimeout(sessionExitTimer);
           detachReplyBackend?.();
         }
       } finally {

@@ -108,6 +108,7 @@ export function createGeminiAcpInputSession(input: {
   const finishedTools = new Set<string>();
   let stdin: CliBackendInputSessionStdin | undefined;
   let promptSubmitted: (() => void) | undefined;
+  let sessionFinished: (() => void) | undefined;
   let cwd = "";
   let nextId = 0;
   let sessionId: string | undefined;
@@ -128,6 +129,7 @@ export function createGeminiAcpInputSession(input: {
   const finish = (result: Record<string, unknown>) => {
     finished = true;
     stdin?.end();
+    sessionFinished?.();
     return record({ type: "result", ...result });
   };
   const fail = (message: string) =>
@@ -309,6 +311,7 @@ export function createGeminiAcpInputSession(input: {
       stdin = io.stdin;
       cwd = io.cwd;
       promptSubmitted = io.promptSubmitted;
+      sessionFinished = io.finished;
       request("initialize", "initialize", {
         protocolVersion: ACP_PROTOCOL_VERSION,
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
