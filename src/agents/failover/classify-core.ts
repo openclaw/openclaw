@@ -338,6 +338,7 @@ function classifySelectedProxyFailure(
   signal: FailoverSignal,
   rejectedInput: boolean,
   currentReason: FailoverReason | null,
+  transportStatus: number,
 ): FailoverClassification | null {
   const captured = readProviderFailure(input, input.message ?? "");
   if (!rejectedInput && !captured?.proxy) {
@@ -422,8 +423,10 @@ function classifySelectedProxyFailure(
   if (labels.some(hasUnreadableLabel)) {
     return null;
   }
+  // The attempt identifies the rejection. Its status must not change whether
+  // the transport timed out and can resume a settled tool turn.
   return classifyFailoverClassificationFromHttpStatus(
-    selected.proxy.status,
+    transportStatus,
     signal.message,
     outage === "overloaded" ? toReasonClassification(outage) : null,
     signal.status,
@@ -571,7 +574,13 @@ export function classifyFailoverSignalCore(
     inferredStatus !== 529 &&
     (!reason || reason === "format" || isServerFailure(reason))
   ) {
-    const selected = classifySelectedProxyFailure(input, signal, rejectedInput, reason);
+    const selected = classifySelectedProxyFailure(
+      input,
+      signal,
+      rejectedInput,
+      reason,
+      inferredStatus,
+    );
     if (selected) {
       return selected;
     }

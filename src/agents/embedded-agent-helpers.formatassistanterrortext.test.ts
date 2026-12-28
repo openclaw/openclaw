@@ -608,6 +608,7 @@ describe("formatAssistantErrorText", () => {
     "Invalid value for 'mode': \"too many requests\"",
     "Unsupported value for messages[0].content: 'too many requests'",
     'Invalid value for mode: {"message":"too many requests"}',
+    'Invalid value for mode: "too many requests"—expected low',
     'Invalid value: "too many requests". Supported values are: low.',
     `Invalid value for mode: '{"message":"too many requests"}'`,
     'Invalid value for metadata: {"error":"too many requests"}',
@@ -723,6 +724,23 @@ describe("formatAssistantErrorText", () => {
 
     const unrelated = { ...signal, message: '400 Invalid value for mode: "something else"' };
     expect(shouldRetryFailoverSignal({ signal: unrelated, classification: null })).toBe(true);
+  });
+
+  it("preserves the transport reason when a proxy only reports a generic failure", () => {
+    for (const [status, upstream, reason] of [
+      [504, 503, "timeout"],
+      [522, 500, "timeout"],
+      [524, 503, "timeout"],
+      [503, 504, "server_error"],
+    ] as const) {
+      const error = {
+        message: 'Invalid value for mode: "ordinary"',
+        attempts: [{ status: upstream, details: { error: { message: "Dependency incident." } } }],
+      };
+      const projected = projectProviderError({ status, body: { error } });
+      const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+      expect(classifyFailoverSignalCore(signal)).toMatchObject({ reason });
+    }
   });
 
   it.each([
