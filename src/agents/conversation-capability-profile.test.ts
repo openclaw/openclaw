@@ -31,6 +31,7 @@ import {
   resolvePluginHarnessPolicyToolsAllow,
 } from "./harness/execution-environment.js";
 import type { ScheduledToolPolicyContext } from "./scheduled-tool-policy.js";
+import { DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY } from "./tool-policy.js";
 import { resolveWebSearchToolPolicy } from "./web-search-tool-policy.js";
 
 const sessionDirs = useSessionStoreTempDirs(afterAll, "openclaw-capability-profile-");
@@ -540,14 +541,15 @@ describe("requester conversation policy admission", () => {
     expect(resolve({ senderName: "Mallory" }).senderPolicy).toEqual({ deny: ["exec", "message"] });
   });
 
-  it("doesn't opt in to every plugin when names narrow a policy", () => {
+  it.each([
+    ["a deny", { deny: ["exec"] }, ["exec"]],
+    ["an added tool", { alsoAllow: ["workboard"] }, undefined],
+    ["an allowlist", { allow: ["read", "workboard"] }, undefined],
+  ])("takes plugin opt-ins only from ids, with %s by name", (_label, byName, deny) => {
     const { policy } = resolveProfile({
       config: {
         tools: {
-          toolsBySender: {
-            "*": { alsoAllow: ["knowledge"] },
-            "name:Mallory": { deny: ["exec"] },
-          },
+          toolsBySender: { "*": { alsoAllow: ["knowledge"] }, "name:Mallory": byName },
         },
       },
       requesterOrigin: {
@@ -558,8 +560,10 @@ describe("requester conversation policy admission", () => {
         senderNamesAtStart: { senderName: "Mallory" },
       },
     });
-    expect(policy.senderPolicy?.deny).toEqual(["exec"]);
-    expect(policy.explicitToolAllowlist).toContain("knowledge");
-    expect(policy.explicitToolAllowlist).not.toContain("*");
+    expect(policy.senderPolicy?.deny).toEqual(deny);
+    expect(policy.explicitToolAllowlist).toEqual([
+      "knowledge",
+      DEFAULT_PLUGIN_TOOLS_ALLOWLIST_ENTRY,
+    ]);
   });
 });

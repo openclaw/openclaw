@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { ChannelType, GatewayDispatchEvents, PermissionFlagsBits } from "discord-api-types/v10";
+import { ChannelType, PermissionFlagsBits } from "discord-api-types/v10";
 import type { ChannelMessageActionName } from "openclaw/plugin-sdk/channel-contract";
 import { createStartAccountContext } from "openclaw/plugin-sdk/channel-test-helpers";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/config-contracts";
@@ -18,8 +18,9 @@ import {
 } from "./active-turn-thread-route.js";
 import * as discordClient from "./client.js";
 import * as directoryLive from "./directory-live.js";
+import { GatewayPlugin } from "./internal/gateway.js";
 import { RequestClient } from "./internal/rest.js";
-import { createInternalTestClient } from "./internal/test-builders.test-support.js";
+import { registerGateway, unregisterGateway } from "./monitor/gateway-registry.js";
 import { createDiscordLivePolicyReader } from "./monitor/live-policy.js";
 import type { MonitorDiscordOpts } from "./monitor/provider.js";
 import * as sendModule from "./send.js";
@@ -960,20 +961,21 @@ it("discordPlugin normalizes dm allowlist entries with trimmed prefixes and ment
 });
 
 describe("discordPlugin groups", () => {
-  it.each([
-    [GatewayDispatchEvents.ChannelCreate, "2471"],
-    [GatewayDispatchEvents.ChannelUpdate, "2472"],
-    [GatewayDispatchEvents.GuildCreate, "2473"],
-  ])("reads the current channel name from %s", async (event, id) => {
+  it("reads a channel's current name only from its account", () => {
+    const gateway = new GatewayPlugin({});
+    vi.spyOn(gateway, "getChannelName").mockImplementation((id) => `name-of-${id}`);
     const currentName = discordPlugin.groups?.resolveCurrentChannelName;
-    expect(currentName?.({ conversationId: id })).toBeUndefined();
-    const channel = { id, type: ChannelType.GuildText, name: "ops" };
-    await createInternalTestClient().dispatchGatewayEvent(
-      event,
-      event === GatewayDispatchEvents.GuildCreate ? { id: "145", channels: [channel] } : channel,
-    );
-    expect(currentName?.({ conversationId: id })).toBe("ops");
-    expect(currentName?.({ conversationId: "357", parentConversationId: id })).toBe("ops");
+    registerGateway("work", gateway);
+    try {
+      expect(currentName?.({ accountId: "work", conversationId: "1" })).toBe("name-of-1");
+      expect(
+        currentName?.({ accountId: "work", conversationId: "1", parentConversationId: "2" }),
+      ).toBe("name-of-2");
+      expect(currentName?.({ conversationId: "1" })).toBeUndefined();
+    } finally {
+      unregisterGateway("work");
+    }
+    expect(currentName?.({ accountId: "work", conversationId: "1" })).toBeUndefined();
   });
 
   it("uses plugin-owned group policy resolvers", () => {

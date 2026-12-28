@@ -150,6 +150,7 @@ export type ChannelGroupAdapter = {
   resolveToolPolicy?: (params: ChannelGroupContext) => GroupToolPolicyConfig | undefined;
   /** @internal */
   resolveCurrentChannelName?: (params: {
+    accountId?: string;
     conversationId: string;
     parentConversationId?: string;
   }) => string | undefined;

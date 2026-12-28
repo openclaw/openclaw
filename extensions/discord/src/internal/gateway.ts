@@ -16,6 +16,7 @@ import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { WebSocket } from "openclaw/plugin-sdk/websocket-runtime";
 import type * as ws from "ws";
 import type { Client } from "./client.js";
+import { DiscordGatewayChannelNameCache } from "./gateway-channel-name-cache.js";
 import { canResumeAfterGatewayClose, isFatalGatewayCloseCode } from "./gateway-close-codes.js";
 import { mapGatewayDispatchData } from "./gateway-dispatch.js";
 import { sharedGatewayIdentifyLimiter } from "./gateway-identify-limiter.js";
@@ -77,6 +78,7 @@ export class GatewayPlugin implements GatewayPluginContract {
   private firstHeartbeatTimeout?: NodeJS.Timeout;
   private reconnectTimeout?: NodeJS.Timeout;
   private readonly voiceStateCache = new DiscordGatewayVoiceStateCache();
+  private readonly channelNameCache = new DiscordGatewayChannelNameCache();
   private outboundLimiter = new GatewaySendLimiter(
     (payload) => {
       if (!this.ws || this.ws.readyState !== READY_STATE_OPEN) {
@@ -98,6 +100,10 @@ export class GatewayPlugin implements GatewayPluginContract {
       intents: options.intents ?? 0,
     };
     this.gatewayInfo = gatewayInfo;
+  }
+
+  getChannelName(channelId: string): string | undefined {
+    return this.channelNameCache.get(channelId);
   }
 
   listVoiceChannelStates(guildId: string, channelId: string): APIVoiceState[] | null {
@@ -367,6 +373,7 @@ export class GatewayPlugin implements GatewayPluginContract {
       this.isConnected = true;
     }
     this.voiceStateCache.apply(payload);
+    this.channelNameCache.apply(payload);
     if (
       payload.t === GatewayDispatchEvents.VoiceServerUpdate ||
       (payload.t === GatewayDispatchEvents.VoiceStateUpdate &&

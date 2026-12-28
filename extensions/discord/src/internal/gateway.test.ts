@@ -364,6 +364,28 @@ describe("GatewayPlugin", () => {
     ]);
   });
 
+  it("reports current channel names and forgets them with the channel, server or session", async () => {
+    const { gateway, dispatch } = createDispatchGateway();
+    const names = () => ["1", "2", "3"].map((id) => gateway.getChannelName(id));
+    const guild = { id: "g1", voice_states: [], channels: [{ id: "1", name: "general" }] };
+
+    await dispatch(GatewayDispatchEvents.GuildCreate, guild);
+    await dispatch(GatewayDispatchEvents.ChannelCreate, { id: "2", guild_id: "g1", name: "ops" });
+    await dispatch(GatewayDispatchEvents.ChannelUpdate, { id: "1", guild_id: "g1", name: "news" });
+    expect(names()).toEqual(["news", "ops", undefined]);
+
+    await dispatch(GatewayDispatchEvents.ChannelDelete, { id: "2", guild_id: "g1" });
+    await dispatch(GatewayDispatchEvents.GuildDelete, { id: "g1", unavailable: true });
+    expect(names()).toEqual(["news", undefined, undefined]);
+
+    await dispatch(GatewayDispatchEvents.GuildDelete, { id: "g1" });
+    expect(names()).toEqual([undefined, undefined, undefined]);
+
+    await dispatch(GatewayDispatchEvents.GuildCreate, guild);
+    await dispatch(GatewayDispatchEvents.Ready, ready);
+    expect(names()).toEqual([undefined, undefined, undefined]);
+  });
+
   it("clears cached voice states when a fresh gateway session becomes ready", async () => {
     const { gateway, dispatch } = createDispatchGateway();
 

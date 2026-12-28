@@ -48,16 +48,3 @@ export function findDiscordChannelPolicyKey(
     ?.channels.find((binding) => binding.guildKey === guildKey && binding.channelId === channelId)
     ?.channelKey;
 }
-
-const channelNames = resolveGlobalMap<string, string>(
-  Symbol.for("openclaw.discord.channel-names"),
-  "close-only",
-);
-
-export function recordDiscordChannelName(channelId: string, name: string): void {
-  channelNames.set(channelId, name);
-}
-
-export function getDiscordChannelName(channelId?: string | null): string | undefined {
-  return channelId ? channelNames.get(channelId) : undefined;
-}

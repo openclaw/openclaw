@@ -40,6 +40,7 @@ export interface GatewayPluginContract {
   updatePresence(data: UpdatePresenceData): void;
   updateVoiceState(data: GatewayVoiceStateUpdateData): void;
   fetchGuildEmojis<T>(guildId: string, fetcher: () => Promise<T>): Promise<T>;
+  getChannelName(channelId: string): string | undefined;
   listVoiceChannelStates(guildId: string, channelId: string): APIVoiceState[] | null;
   takeVoiceStateTransition(state: APIVoiceState): DiscordGatewayVoiceStateTransition | null;
 }

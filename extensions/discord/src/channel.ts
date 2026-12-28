@@ -41,7 +41,6 @@ import { resolveDiscordAdoptedReplyThread } from "./active-turn-thread-route.js"
 import { getDiscordApprovalCapability } from "./approval-native.js";
 import { resolveRequiredDiscordChannelPermissions } from "./audit-core.js";
 import { discordMessageActions } from "./channel-actions.js";
-import { getDiscordChannelName } from "./channel-policy-state.js";
 import {
   resolveDiscordAttachedOutboundTarget,
   resolveDiscordCommandConversation,
@@ -67,6 +66,7 @@ import {
   resolveDiscordGroupToolPolicy,
 } from "./group-policy.js";
 import { withDiscordRequestAuthority } from "./internal/request-authority.js";
+import { getGateway } from "./monitor/gateway-registry.js";
 import { withAbortTimeout } from "./monitor/timeouts.js";
 import {
   looksLikeDiscordTargetId,
@@ -180,8 +180,10 @@ export const discordPlugin: ChannelPlugin<ResolvedDiscordAccount, DiscordProbe, 
       groups: {
         resolveRequireMention: resolveDiscordGroupRequireMention,
         resolveToolPolicy: resolveDiscordGroupToolPolicy,
-        resolveCurrentChannelName: ({ conversationId, parentConversationId }) =>
-          getDiscordChannelName(parentConversationId ?? conversationId),
+        resolveCurrentChannelName: ({ accountId, conversationId, parentConversationId }) =>
+          getGateway(accountId ?? DEFAULT_ACCOUNT_ID)?.getChannelName(
+            parentConversationId ?? conversationId,
+          ),
       },
       mentions: {
         stripPatterns: () => ["<@!?\\d+>"],
