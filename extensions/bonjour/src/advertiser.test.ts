@@ -2,7 +2,7 @@ import { once } from "node:events";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
-import type { CiaoLogger, ServiceOptions } from "@homebridge/ciao/native.js";
+import type { CiaoLogger, CiaoService, ServiceOptions } from "@homebridge/ciao/native.js";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type PublishedService = Required<
@@ -136,6 +136,98 @@ describe("gateway bonjour advertiser", () => {
     await Promise.resolve();
   });
 
+  const fullPath = `/${"é".repeat(123)}`;
+  const fullDns = `${("a".repeat(59) + ".").repeat(4)}test`;
+
+  it("keeps TXT entries that use all 255 bytes including the key and equals sign", async () => {
+    const instanceName = "界".repeat(81);
+    await startAdvertiser({ instanceName, cliPath: fullPath, tailnetDns: fullDns });
+    expect(serviceOptions().txt).toMatchObject({
+      displayName: instanceName,
+      cliPath: fullPath,
+      tailnetDns: fullDns,
+    });
+    expectCalledOnce(service.advertise);
+  });
+
+  it("shortens a long display name and skips only the oversized hint", async () => {
+    await startAdvertiser({
+      instanceName: "🚀".repeat(61),
+      cliPath: `${fullPath}x`,
+      tailnetDns: fullDns,
+    });
+    const { txt } = serviceOptions();
+    expect(txt.displayName).toBe("🚀".repeat(60));
+    expect(txt.cliPath).toBeUndefined();
+    expect(txt.tailnetDns).toBe(fullDns);
+    expectCalledOnce(service.advertise);
+    expectWarnContaining("omitting cliPath");
+    expect(warnMessages()).not.toContain(fullPath);
+  });
+
+  it("omits an oversized DNS name without dropping the path", async () => {
+    await startAdvertiser({ cliPath: fullPath, tailnetDns: `x${fullDns}` });
+    const { txt } = serviceOptions();
+    expect(txt.tailnetDns).toBeUndefined();
+    expect(txt.cliPath).toBe(fullPath);
+    expectWarnContaining("omitting tailnetDns");
+    expect(warnMessages()).not.toContain(fullDns);
+  });
+
+  it("encodes the bounded gateway records with Ciao", async () => {
+    const hostname = "h".repeat(60);
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", hostname);
+    await startAdvertiser({
+      instanceName: "OpenClaw (2)",
+      cliPath: `${fullPath}x`,
+      tailnetDns: fullDns,
+    });
+    const ciao = await vi.importActual<typeof import("@homebridge/ciao/native.js")>(
+      "@homebridge/ciao/native.js",
+    );
+    const { NetworkManager } = await import("@homebridge/ciao/lib/NetworkManager.js");
+    const network = new NetworkManager({ interface: "127.0.0.1" });
+    let realService: CiaoService | undefined;
+    try {
+      await network.waitForInit();
+      realService = new ciao.CiaoService(network, serviceOptions());
+      realService.rebuildServiceRecords();
+      expect(realService.getFQDN()).toBe("OpenClaw [2]._openclaw-gw._tcp.local.");
+      expect(realService.getHostname()).toBe(`${hostname}.local.`);
+      const txt = realService.txtRecord().getRawData();
+      expect(txt.includes(`tailnetDns=${fullDns}`)).toBe(true);
+      expect(txt.includes("cliPath=")).toBe(false);
+    } finally {
+      network.shutdown();
+      await realService?.destroy();
+    }
+  });
+
+  it("leaves a suffix across a line break alone like Ciao", async () => {
+    const hostname = `${"h".repeat(59)}-(1)`;
+    const name = "OpenClaw\u2028Lab (10)";
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", hostname);
+    await startAdvertiser({ instanceName: name });
+    expect(serviceOptions()).toMatchObject({ name, hostname });
+  });
+
+  it.each([
+    ["OpenClaw (0)", "OpenClaw [0]", "studio-(00)", "studio-00"],
+    [`${"a".repeat(59)} (0) extra`, `${"a".repeat(59)} [0]`, "studio (0)", "studio-0"],
+    ["OpenClaw (2)", "OpenClaw (2)", "studio-(2)", "studio-(2)"],
+    ["OpenClaw (2)", "OpenClaw (2)", "e".repeat(59), "e".repeat(59)],
+    ["OpenClaw (2)", "OpenClaw [2]", `${"h".repeat(59)}-(0)`, `${"h".repeat(59)}-0`],
+    ["界".repeat(20), "界".repeat(20), "studio-(2)", "studio-2"],
+  ])("keeps Ciao labels valid for %s as %s on %s", async (instanceName, name, host, hostname) => {
+    vi.stubEnv("OPENCLAW_MDNS_HOSTNAME", host);
+    await startAdvertiser({ instanceName });
+    expect(serviceOptions()).toMatchObject({
+      name,
+      hostname,
+      txt: { displayName: instanceName, lanHost: `${hostname}.local` },
+    });
+  });
+
   it("omits cliPath and sshPort in minimal mode", async () => {
     await startAdvertiser({
       cliPath: "/opt/homebrew/bin/openclaw",
@@ -181,6 +273,20 @@ describe("gateway bonjour advertiser", () => {
     const started = await startAdvertiser();
     expect(createService).toHaveBeenCalledTimes(enabled ? 1 : 0);
     await expect(started.stop()).resolves.toBeUndefined();
+  });
+
+  it("releases the responder when Ciao rejects the service options", async () => {
+    const failure = new Error("invalid service");
+    createService.mockImplementationOnce(() => {
+      throw failure;
+    });
+    const cleanupException = vi.fn();
+    const cleanupRejection = vi.fn();
+    registerUncaughtExceptionHandler.mockReturnValue(cleanupException);
+    registerUnhandledRejectionHandler.mockReturnValue(cleanupRejection);
+    await expect(startAdvertiser()).rejects.toBe(failure);
+    expectCalledOnce(shutdown, cleanupException, cleanupRejection);
+    expect(service.advertise).not.toHaveBeenCalled();
   });
 
   it("cleans up ciao process handlers after shutdown, only once for concurrent stops", async () => {
