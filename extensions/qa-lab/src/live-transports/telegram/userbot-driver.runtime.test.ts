@@ -194,6 +194,22 @@ it("keeps the missing upstream status distinct from the proxy's own 502", async 
     expect(upstream).toHaveBeenCalledOnce();
     expect(result.status).toBe(502);
     expect(proxy.messageWriteStatuses()).toEqual(["sendMessage:unrecorded"]);
+    expect(proxy.pollingCounts()).toEqual({
+      empty: 0,
+      nonempty: 0,
+      updates: 0,
+      http409: 0,
+      rateLimited: 0,
+      other4xx: 0,
+      http5xx: 0,
+      invalid: 0,
+      fetchFailed: 0,
+    });
+    const poll = await request(`${proxy.apiRoot}/botfixture/getUpdates`);
+    await poll.text();
+    expect(poll.status).toBe(502);
+    expect(proxy.pollingCounts()?.fetchFailed).toBe(1);
+    expect(proxy.pollingCounts()?.http5xx).toBe(0);
   } finally {
     await proxy.close();
   }
