@@ -288,11 +288,10 @@ extension OpenClawChatViewModel {
               let tip = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines), !tip.isEmpty
         else { return }
         self.outboxRestoreEvidence.confirmedEntryIDs.insert(tip)
-        let state = Task { await outbox.branchState(for: scope) }
         let previous = self.pendingCacheWriteTask
-        self.pendingCacheWriteTask = Task.detached {
+        self.pendingCacheWriteTask = Task.detached { [weak self] in
             await previous?.value
-            guard let epoch = await state.value?.epoch else { return }
+            guard let epoch = await self?.outboxBranchState(for: scope, in: outbox)?.epoch else { return }
             _ = await outbox.updateLastActiveLeafEntryID(tip, expectedEpoch: epoch, for: scope)
         }
     }

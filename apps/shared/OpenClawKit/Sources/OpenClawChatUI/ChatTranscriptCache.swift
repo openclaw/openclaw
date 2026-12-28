@@ -887,34 +887,7 @@ extension OpenClawChatSQLiteTranscriptCache {
         in scope: OpenClawChatOutboxScope,
         lastError: String) async -> Bool
     {
-        guard !self.isRetired else { return false }
-        let gatewayID = self.gatewayID
-        do {
-            let changed = try await self.databases.stateQueue.write { db in
-                try db.execute(
-                    sql: """
-                    UPDATE outbox_commands
-                    SET status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
-                    WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
-                      AND status = 'queued'
-                    """,
-                    arguments: [
-                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry, Self.outboxUnconfirmedError,
-                        lastError,
-                        gatewayID,
-                        scope.sessionKey,
-                        scope.agentID ?? "",
-                    ])
-                return db.changesCount > 0
-            }
-            if changed {
-                self.outboxChangeHub.yield(.invalidated(gatewayID: gatewayID, scope: scope))
-            }
-            return true
-        } catch {
-            cacheLogger.error("outbox settings-failure park failed: \(error.localizedDescription, privacy: .public)")
-            return false
-        }
+        await self.parkQueuedCommands(in: scope, lastError: lastError, skippingSteer: false)
     }
 
     public func cancelCommand(id: String) async -> OpenClawChatOutboxUpdateResult {
@@ -1215,6 +1188,14 @@ extension OpenClawChatSQLiteTranscriptCache {
         in scope: OpenClawChatOutboxScope,
         lastError: String) async -> Bool
     {
+        await self.parkQueuedCommands(in: scope, lastError: lastError, skippingSteer: true)
+    }
+
+    private func parkQueuedCommands(
+        in scope: OpenClawChatOutboxScope,
+        lastError: String,
+        skippingSteer: Bool) async -> Bool
+    {
         guard !self.isRetired else { return false }
         let gatewayID = self.gatewayID
         do {
@@ -1222,16 +1203,18 @@ extension OpenClawChatSQLiteTranscriptCache {
                 try db.execute(
                     sql: """
                     UPDATE outbox_commands
-                    SET status = 'failed', last_error = ?
+                    SET status = 'failed', last_error = CASE WHEN last_error IN (?, ?) THEN ? ELSE ? END
                     WHERE gateway_id = ? AND session_key = ? AND agent_id = ?
                       AND status = 'queued'
-                      AND (queue_mode IS NULL OR queue_mode <> ?)
+                      AND (? = 0 OR queue_mode IS NULL OR queue_mode <> ?)
                     """,
                     arguments: [
+                        Self.outboxUnconfirmedError, Self.outboxExplicitUnconfirmedRetry, Self.outboxUnconfirmedError,
                         lastError,
                         gatewayID,
                         scope.sessionKey,
                         scope.agentID ?? "",
+                        skippingSteer,
                         OpenClawChatQueueMode.steer.rawValue,
                     ])
                 return db.changesCount > 0
@@ -1240,7 +1223,10 @@ extension OpenClawChatSQLiteTranscriptCache {
                 self.outboxChangeHub.yield(.invalidated(gatewayID: gatewayID, scope: scope))
             }
             return true
-        } catch { return false }
+        } catch {
+            cacheLogger.error("outbox settings-failure park failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 
     public func reconcileBranchScope(
