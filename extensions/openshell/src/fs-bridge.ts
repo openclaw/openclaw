@@ -18,7 +18,11 @@ import {
   resolveReadOnlyWorkspaceSkillMounts,
 } from "openclaw/plugin-sdk/sandbox";
 import { extractErrorCode, FsSafeError } from "openclaw/plugin-sdk/security-runtime";
-import type { OpenShellFsBridgeContext, OpenShellMirrorBackend } from "./backend.types.js";
+import type {
+  OpenShellFsBridgeContext,
+  OpenShellMirrorBackend,
+  OpenShellSkillsWorkspacePublication,
+} from "./backend.types.js";
 import { isMirrorPublishedPath, listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
@@ -397,19 +401,19 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       .at(-1);
   }
 
-  private mirrorSkillsWorkspaceHostBacked(): boolean {
-    const published = this.backend.isSkillsWorkspacePublished?.();
+  private mirrorSkillsWorkspacePublicationState(): OpenShellSkillsWorkspacePublication {
+    const published = this.backend.skillsWorkspacePublication?.();
     if (published !== undefined) {
       return published;
     }
     if (!this.sandbox.skillsWorkspaceDir) {
-      return false;
+      return "absent";
     }
     try {
       const stats = fsSync.lstatSync(this.sandbox.skillsWorkspaceDir);
-      return stats.isDirectory() && !stats.isSymbolicLink();
+      return stats.isDirectory() && !stats.isSymbolicLink() ? "uploaded" : "empty";
     } catch {
-      return false;
+      return "empty";
     }
   }
 
@@ -438,14 +442,17 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     // SAFETY: the sorter returns the same root objects; this cast restores the opaque host-backing field.
     const orderedRoots = orderOpenShellWorkspaceRoots(roots) as MirrorPublicationRoot[];
     if (this.sandbox.workspaceAccess === "rw" && this.sandbox.skillsWorkspaceDir) {
-      orderedRoots.push({
-        remote: normalizeMirrorContainerPath(
-          resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir),
-        ),
-        owner: "workspace",
-        value: path.resolve(this.sandbox.skillsWorkspaceDir),
-        hostBacked: this.mirrorSkillsWorkspaceHostBacked(),
-      });
+      const skillsPublication = this.mirrorSkillsWorkspacePublicationState();
+      if (skillsPublication !== "absent") {
+        orderedRoots.push({
+          remote: normalizeMirrorContainerPath(
+            resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir),
+          ),
+          owner: "workspace",
+          value: path.resolve(this.sandbox.skillsWorkspaceDir),
+          hostBacked: skillsPublication === "uploaded",
+        });
+      }
     }
     return orderedRoots;
   }

@@ -787,6 +787,26 @@ it("excludes read-only skill mounts from published workspace listings", async ()
   );
 });
 
+it.runIf(process.platform === "linux")(
+  "rejects admitted mirror listings that contain non-UTF-8 filenames",
+  async () => {
+    await fs.mkdir(path.join(agentDir(), "skills"), { recursive: true });
+    await fs.writeFile(path.join(agentDir(), "skills", "good.txt"), "ok");
+    const invalidName = Buffer.concat([Buffer.from("bad-"), Buffer.from([0xff])]);
+    await fs.writeFile(
+      Buffer.concat([Buffer.from(`${path.join(agentDir(), "skills")}/`), invalidName]),
+      "bad",
+    );
+    bridge = createBridge({ agentWorkspaceDir: agentDir(), workspaceAccess: "rw" });
+    await expect(
+      bridge.copySourceAdmission.readDirectory({
+        filePath: "/sandbox/skills",
+        expectedPolicyPath: "/sandbox/skills",
+      }),
+    ).rejects.toThrow(/invalid UTF-8 name.*cannot list \/sandbox\/skills/);
+  },
+);
+
 it("includes published materialized skills in mirror copy listings over workspace shadows", async () => {
   const skillsWorkspaceDir = local("materialized");
   await seedLocal("materialized/skills/demo/SKILL.md", "# published skills");

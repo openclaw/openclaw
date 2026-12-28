@@ -221,7 +221,7 @@ class OpenShellSandboxBackendImpl {
   private handle: OpenShellSandboxBackend | null = null;
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
-  private skillsWorkspaceUploaded: boolean | undefined = undefined;
+  private skillsWorkspacePublication: "uploaded" | "empty" | "absent" | undefined = undefined;
 
   constructor(
     private readonly params: {
@@ -285,7 +285,7 @@ class OpenShellSandboxBackendImpl {
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
     const bridge = new OpenShellFsBridge(sandbox, {
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
-      isSkillsWorkspacePublished: () => this.skillsWorkspaceUploaded,
+      skillsWorkspacePublication: () => this.skillsWorkspacePublication,
       mkdirpRemotePath: (remotePath, signal) => this.mkdirpRemotePath(remotePath, signal),
       removeRemotePath: (remotePath, params) => this.removeRemotePath(remotePath, params),
       renameRemotePath: (from, to, signal) => this.renameRemotePath(from, to, signal),
@@ -930,7 +930,7 @@ class OpenShellSandboxBackendImpl {
       this.params.createParams.skillsWorkspaceDir &&
       isOpenShellRemotePathInside(remote, remoteSkillsWorkspaceDir)
     ) {
-      this.skillsWorkspaceUploaded = false;
+      this.skillsWorkspacePublication = "absent";
     }
   }
 
@@ -963,7 +963,7 @@ class OpenShellSandboxBackendImpl {
       await run({
         publish: async () => {
           await clear();
-          this.skillsWorkspaceUploaded = false;
+          this.skillsWorkspacePublication = "empty";
         },
       });
       return;
@@ -976,9 +976,9 @@ class OpenShellSandboxBackendImpl {
         run({
           publish: async () => {
             await clear();
-            this.skillsWorkspaceUploaded = false;
+            this.skillsWorkspacePublication = "absent";
             await plan.publish();
-            this.skillsWorkspaceUploaded = true;
+            this.skillsWorkspacePublication = "uploaded";
           },
         }),
     );

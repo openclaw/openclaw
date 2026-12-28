@@ -723,6 +723,13 @@ it("keeps the last settled skills publication through failed staging and upload"
     "skills publication state bridge",
   );
   const admission = expectDefined(bridge.copySourceAdmission, "copy source admission");
+  const statCopySource = (params: Parameters<NonNullable<typeof bridge.statCopySource>>[0]) => {
+    const result = bridge.statCopySource?.(params);
+    if (!result) {
+      throw new Error("copy source stat is required");
+    }
+    return result;
+  };
   const rootPath = "/sandbox/.openclaw/sandbox-skills";
 
   await withExec(backend);
@@ -769,9 +776,10 @@ it("keeps the last settled skills publication through failed staging and upload"
   });
   try {
     await expect(prepare(backend)).rejects.toThrow("skills upload failed");
+    await expect(statCopySource({ filePath: rootPath })).resolves.toBeNull();
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).resolves.toEqual([]);
+    ).rejects.toThrow("file not found");
     failSkillsUpload = false;
     await withExec(backend);
     await expect(
@@ -781,9 +789,10 @@ it("keeps the last settled skills publication through failed staging and upload"
     failWorkspaceUpload = true;
     await expect(prepare(backend)).rejects.toThrow("workspace upload failed");
     failWorkspaceUpload = false;
+    await expect(statCopySource({ filePath: rootPath })).resolves.toBeNull();
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-    ).resolves.toEqual([]);
+    ).rejects.toThrow("file not found");
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),

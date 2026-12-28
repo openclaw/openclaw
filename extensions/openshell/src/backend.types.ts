@@ -9,14 +9,17 @@ export type OpenShellSandboxBackend = SandboxBackendHandle &
     mode: "mirror" | "remote";
   };
 
+export type OpenShellSkillsWorkspacePublication = "uploaded" | "empty" | "absent";
+
 export type OpenShellMirrorBackend = {
   remoteAgentWorkspaceDir: string;
   /**
-   * Reports whether the last mirror sync uploaded the configured materialized
-   * skills source. `false` means the publisher only created and cleared an
-   * empty guest skills root; `undefined` means the backend does not track it.
+   * Reports the settled view of the materialized skills guest root:
+   * `uploaded` when host skills content was uploaded, `empty` when the
+   * publisher created and cleared an empty root, and `absent` when an enclosing
+   * publication cleared the root and no skills publication has settled since.
    */
-  isSkillsWorkspacePublished?: () => boolean | undefined;
+  skillsWorkspacePublication?: () => OpenShellSkillsWorkspacePublication | undefined;
   mkdirpRemotePath(remotePath: string, signal?: AbortSignal): Promise<void>;
   removeRemotePath(
     remotePath: string,

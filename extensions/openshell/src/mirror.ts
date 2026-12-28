@@ -118,6 +118,24 @@ async function mirrorReadDirectoryNames(
   }
 }
 
+async function mirrorReadDirectoryNamesStrict(
+  parentDir: string,
+  directoryRemotePath: string,
+): Promise<string[]> {
+  const bufferNames = await fs.readdir(parentDir, { encoding: "buffer" });
+  const names: string[] = [];
+  for (const nameBuffer of bufferNames) {
+    const name = nameBuffer.toString("utf8");
+    if (!Buffer.from(name, "utf8").equals(nameBuffer)) {
+      throw new Error(
+        `Sandbox copy listing failed (invalid UTF-8 name): cannot list ${directoryRemotePath}. Remove or rename the entry and retry.`,
+      );
+    }
+    names.push(name);
+  }
+  return names;
+}
+
 async function mirrorFindEntryByIdentity(
   parentDir: string,
   entries: readonly string[],
@@ -313,7 +331,9 @@ export async function listMirrorAdmittedDirectory(params: {
       applyPublicationExclusions && params.shadowPaths
         ? await mirrorRemovedShadowPrefixes(params.hostRoot, params.shadowPaths)
         : [];
-    for (const name of (await mirrorReadDirectoryNames(params.directoryPath)).names.toSorted()) {
+    for (const name of (
+      await mirrorReadDirectoryNamesStrict(params.directoryPath, params.directoryRemotePath)
+    ).toSorted()) {
       if (await isExcluded(name)) {
         continue;
       }
