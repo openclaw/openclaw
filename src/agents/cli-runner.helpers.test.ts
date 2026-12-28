@@ -252,7 +252,7 @@ describe("writeCliImages", () => {
   });
 
   it("appends Gemini prompt refs with @-prefixed image paths", async () => {
-    const tempDir = imageWorkspace();
+    const tempDir = path.join(imageWorkspace(), "Design Review");
     const explicitImage = pngImage("c29tZS1leHBsaWNpdC1pbWFnZQ==");
 
     const prepared = await prepareCliPromptImagePayload({
@@ -262,12 +262,11 @@ describe("writeCliImages", () => {
       images: [explicitImage],
     });
 
-    expect(prepared.prompt).toContain("\n\n@");
-    expect(prepared.prompt).toContain(prepared.imagePaths?.[0] ?? "");
-    expect(prepared.prompt.trimEnd().endsWith(`@${prepared.imagePaths?.[0] ?? ""}`)).toBe(true);
-    expect(prepared.imagePaths?.[0]?.startsWith(path.join(tempDir, ".openclaw-cli-images"))).toBe(
-      true,
-    );
+    const imagePath = expectDefined(prepared.imagePaths?.[0], "workspace image path");
+    expect(imagePath.startsWith(path.join(tempDir, ".openclaw-cli-images"))).toBe(true);
+    const reference =
+      process.platform === "win32" ? `@"${imagePath}"` : `@${imagePath.replaceAll(" ", "\\ ")}`;
+    expect(prepared.prompt).toBe(`What is in this image?\n\n${reference}`);
 
     const argv = buildCliArgs({
       backend: geminiImages,

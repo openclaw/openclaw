@@ -277,13 +277,21 @@ async function sweepCliImageRoot(imageRoot: string): Promise<void> {
   }
 }
 
-function appendImagePathsToPrompt(prompt: string, paths: string[], prefix = ""): string {
+function formatAtPathReference(filePath: string): string {
+  if (process.platform === "win32") {
+    return /[\s&()[\]{}^=;!'+,`~%$@#]/.test(filePath) ? `@"${filePath}"` : `@${filePath}`;
+  }
+  return `@${filePath.replace(/([\s,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
+}
+
+function appendImagePathsToPrompt(prompt: string, paths: string[], atReferences: boolean): string {
   if (!paths.length) {
     return prompt;
   }
   const trimmed = prompt.trimEnd();
   const separator = trimmed ? "\n\n" : "";
-  return `${trimmed}${separator}${paths.map((entry) => `${prefix}${entry}`).join("\n")}`;
+  const lines = atReferences ? paths.map((entry) => formatAtPathReference(entry)) : paths;
+  return `${trimmed}${separator}${lines.join("\n")}`;
 }
 
 async function writeCliImages(params: {
@@ -462,11 +470,7 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
     images: resolvedImages,
   });
   if (inlinePaths) {
-    prompt = appendImagePathsToPrompt(
-      prompt,
-      imagePaths,
-      params.backend.imageArg === "@" ? "@" : "",
-    );
+    prompt = appendImagePathsToPrompt(prompt, imagePaths, params.backend.imageArg === "@");
   }
   return {
     prompt,
