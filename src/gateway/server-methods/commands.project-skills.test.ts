@@ -3,6 +3,9 @@ import path from "node:path";
 import { expect, test, vi } from "vitest";
 import type { CommandsListResult } from "../../../packages/gateway-protocol/src/index.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
+import { registerPluginCommand } from "../../plugins/commands.js";
+import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
+import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
 import { registerProjectRegistry } from "../../projects/project-registry.js";
 import { resolveSkillCommandInvocation } from "../../skills/discovery/chat-command-invocation.js";
 import { prepareSkillCommandsForAgents } from "../../skills/discovery/chat-commands.js";
@@ -292,6 +295,63 @@ test.each([
         skillModelVisible: false,
         skillReferenceable: false,
       });
+    }),
+  );
+});
+
+test("bundle commands shadowed by a plugin command are listed only under /skill", async () => {
+  await withEnvAsync({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" }, () =>
+    withSkillState(async (root) => {
+      const bundle = path.join(root, "bundle");
+      await fs.mkdir(path.join(bundle, ".claude-plugin"), { recursive: true });
+      await fs.mkdir(path.join(bundle, "commands"));
+      await fs.writeFile(path.join(bundle, ".claude-plugin", "plugin.json"), '{"name":"writer"}');
+      await fs.writeFile(path.join(bundle, "commands", "voice.md"), "Brand voice: $ARGUMENTS");
+      await fs.writeFile(path.join(bundle, "commands", "recap.md"), "Summarize: $ARGUMENTS");
+      const cfg = agentConfig(path.join(root, "workspace"));
+      cfg.plugins = {
+        allow: ["writer"],
+        load: { paths: [bundle] },
+        entries: { writer: { enabled: true } },
+      };
+      setActivePluginRegistry(createEmptyPluginRegistry());
+      registerPluginCommand("talk-voice", {
+        name: "voice",
+        description: "Talk voices",
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      registerPluginCommand("webchat-recap", {
+        name: "recap",
+        description: "WebChat recap",
+        channels: ["webchat"],
+        acceptsArgs: true,
+        handler: async () => ({ text: "ok" }),
+      });
+      try {
+        const result = await listCommands(cfg, {});
+        expect(result.error).toBeUndefined();
+        const voices = (result.payload as CommandsListResult).commands
+          .filter((command) => command.name === "voice")
+          .map(({ source, description }) => ({ source, description }));
+        expect(voices).toEqual([{ source: "plugin", description: "Talk voices" }]);
+        expect(skillCommands(result)).toEqual([]);
+        expect(skillCommands(await listCommands(cfg, { provider: "telegram" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
+        ]);
+        expect(skillCommands(await listCommands(cfg, { scope: "both" }))).toEqual([
+          { name: "recap", description: "Summarize: $ARGUMENTS" },
+          { name: "voice", description: "Brand voice: $ARGUMENTS" },
+        ]);
+        const invocation = resolveSkillCommandInvocation({
+          commandBodyNormalized: "/skill voice draft",
+          skillCommands: await prepareSkillCommandsForAgents({ cfg, agentIds: ["main"] }),
+        });
+        expect(invocation?.command.promptTemplate).toBe("Brand voice: $ARGUMENTS");
+        expect(invocation?.args).toBe("draft");
+      } finally {
+        resetPluginRuntimeStateForTest();
+      }
     }),
   );
 });

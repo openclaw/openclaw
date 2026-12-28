@@ -35,7 +35,7 @@ See [Idle summary](/reference/prompt-caching#idle-summary) for the full rules.
 ## When compaction runs
 
 - **Before a request that would nearly fill the context window.** The limit is 85% of the window, or the window minus space for the reply if that is smaller. For a 1,000,000-token window, that is 850,000 tokens. This can happen between tool calls; the same turn then continues. If a summary is ready, OpenClaw uses it. If one is still being written, the request waits for it.
-- **When the history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries.
+- **When the saved history gets very large.** The built-in runtime compacts at about 12.8 MiB or 8,000 entries, even if the context window still has room. It summarizes the current chat, or the saved history when the chat has a shorter history limit.
 - **When you send `/compact`.** You can add up to 800 characters of guidance, such as `/compact Focus on the API design decisions`.
 - **When the provider rejects a request as too large.** OpenClaw compacts and retries once. If that also fails, you get an error.
 - **When you return to a long, idle chat.** See [Automatic summaries](#automatic-summaries).
@@ -74,7 +74,7 @@ Ask the agent to look the detail up in this session. It needs the `sessions_sear
 
 ## When the checkpoint fails
 
-OpenClaw tries to repair or shorten the summary request first. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window. Otherwise you see the error.
+OpenClaw tries to repair or shorten the summary request first. If the provider still refuses, for example because of a rate limit, OpenClaw tries the [fallback models](/concepts/model-failover) set for the chat. When compaction starts before a request, the model's other saved accounts come first, as for replies. `/compact` stays on the current account before trying the fallback models. If every option fails, **no checkpoint is written** and the history stays as it was. The turn continues if it still fits in the context window, and OpenClaw tries again on a later message. Otherwise you see the error.
 
 If the chat says OpenClaw couldn't summarize its older messages, send `/compact`, then try again. For a provider error, such as an insufficient balance, fix it and try again in the same chat. Resetting the session does not fix a provider error.
 

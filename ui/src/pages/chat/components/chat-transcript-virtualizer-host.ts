@@ -259,6 +259,7 @@ export class ChatSessionVirtualizerHost implements ChatTranscriptSession {
             motionSettled: () => this.#position.settle(),
             endAnchor: this.#endAnchor,
             canFollowEnd: () => this.canFollowEnd,
+            followEnd: this.#followEnd,
             isProgrammaticScroll: () => this.isProgrammaticScroll,
             cancelScroll: (preserveEnd) => this.cancelScroll(preserveEnd),
             onLayoutCorrection: this.#recordEndLayoutCorrection,
