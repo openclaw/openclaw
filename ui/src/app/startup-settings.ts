@@ -1,3 +1,4 @@
+import { gatewayOriginScope } from "@openclaw/gateway-client/browser";
 import {
   normalizeGatewayClientId,
   normalizeGatewayClientMode,
@@ -104,8 +105,14 @@ export function resolveApplicationStartupSettings(
     remoteIngress || typeof window === "undefined"
       ? undefined
       : window["__OPENCLAW_NATIVE_CONTROL_AUTH__"];
-  const nativePortGateway =
+  const requestedNativeGateway =
     !remoteIngress && new URLSearchParams(location.hash.replace(/^#/, "")).get("nativeControlAuth");
+  const nativePortGateway =
+    requestedNativeGateway &&
+    gatewayOriginScope(requestedNativeGateway) ===
+      gatewayOriginScope(resolvePageGatewaySettings(initialSettings).gatewayUrl)
+      ? requestedNativeGateway
+      : null;
   const nativeAuth =
     injectedNativeAuth ??
     (nativePortGateway ? { gatewayUrl: nativePortGateway, nativeConnectAuth: true } : undefined);
