@@ -54,6 +54,8 @@ describe("OpenShell creation-source admission", () => {
         backend.runShellCommand!({ script: "true", diagnoseTransport: true }),
       ).rejects.toMatchObject({
         code: "SANDBOX_POLICY_STORAGE",
+        publicCreationGuidance:
+          "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
         message:
           "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
         cause,
@@ -155,6 +157,8 @@ describe("OpenShell creation-source admission", () => {
       });
       await expect(backend.runShellCommand({ script: "true" })).rejects.toMatchObject({
         code: "SANDBOX_ROOTFS_MISSING",
+        publicCreationGuidance:
+          "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
         message:
           "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
         cause: expect.objectContaining({
@@ -210,6 +214,8 @@ describe("OpenShell creation-source admission", () => {
       });
       await expect(backend.runShellCommand({ script: "true" })).rejects.toMatchObject({
         code: "SANDBOX_CREATION_SOURCE_UNREADABLE",
+        publicCreationGuidance:
+          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
         message:
           "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
         cause: expect.objectContaining({
@@ -266,12 +272,16 @@ describe("OpenShell creation-source admission", () => {
         missing
           ? {
               code: "SANDBOX_CREATION_POLICY_MISSING",
+              publicCreationGuidance:
+                "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
               message:
                 "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
               cause: expect.objectContaining({ code: "ENOENT" }),
             }
           : {
               code: "SANDBOX_LOCAL_IMAGE_UNSUPPORTED",
+              publicCreationGuidance:
+                "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
               message:
                 "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
             },
@@ -342,6 +352,8 @@ describe("OpenShell creation-source admission", () => {
             }
           : {
               code: "SANDBOX_UNTRUSTED_CREATION_SOURCE",
+              publicCreationGuidance:
+                "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
               message:
                 "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
             },

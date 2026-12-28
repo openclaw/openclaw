@@ -429,6 +429,13 @@ export class SandboxFsPathGuard {
       signal?.throwIfAborted();
       if (
         error instanceof Error &&
+        "sandboxLaunchFailure" in error &&
+        error.sandboxLaunchFailure === "SANDBOX_DOCKER_EXECUTE"
+      ) {
+        throw error;
+      }
+      if (
+        error instanceof Error &&
         "sandboxDaemonFailure" in error &&
         error.sandboxDaemonFailure === "SANDBOX_DOCKER_DAEMON"
       ) {

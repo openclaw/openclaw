@@ -179,6 +179,10 @@ describe("OpenShell standalone worker CLI", () => {
         const cfg = config();
         Object.assign(cfg.plugins!.entries!.openshell!.config!, { policy: file });
         await expect(invoke(cfg, "create", "unsafe-worker")).rejects.toMatchObject({
+          publicCreationGuidance:
+            kind === "file"
+              ? "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access."
+              : "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
           message:
             kind === "file"
               ? "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access."

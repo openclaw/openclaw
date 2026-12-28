@@ -162,7 +162,11 @@ async function createContainerSandboxBackend(
                   error.code === "SANDBOX_RUNTIME_REMOVING")
               )
             ) {
-              Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+              if ("code" in error && (error.code === "EACCES" || error.code === "EPERM")) {
+                Object.assign(error, { sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
+              } else {
+                Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+              }
             }
             throw error;
           }

@@ -107,6 +107,20 @@ it.each(["unavailable", "changed"])(
   },
 );
 
+it.each(["EACCES", "EPERM"])(
+  "distinguishes a local Docker launch %s from daemon rejection",
+  async (code) => {
+    const backend = await createDockerExecBackend();
+    const error = Object.assign(new Error("spawn /private/docker"), { code });
+    mocks.validateSandboxContainerEngineTarget.mockRejectedValueOnce(error);
+    const previous = mocks.execContainerRaw.mock.calls.length;
+    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
+    expect(error).toMatchObject({ code, sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE" });
+    expect(error).not.toHaveProperty("sandboxDaemonFailure");
+    expect(mocks.execContainerRaw).toHaveBeenCalledTimes(previous);
+  },
+);
+
 const finalize = (backend: SandboxBackendHandle, token: unknown) =>
   backend.finalizeExec?.({ ...completed, token });
 const envFile = (spec: { argv: string[] }) => spec.argv[spec.argv.indexOf("--env-file") + 1]!;

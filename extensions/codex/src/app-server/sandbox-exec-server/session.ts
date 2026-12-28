@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { posix as pathPosix } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
+import { resolveSandboxCreationGuidance, type SandboxFsStat } from "openclaw/plugin-sdk/sandbox";
 import type { CodexNativeProcessClient } from "../native-process-authority.js";
 import type { JsonValue, JsonObject } from "../protocol.js";
 import { sandboxExecServerRegistry } from "../sandbox-exec-server-registry.js";
@@ -141,6 +141,16 @@ function directoryFailure(message: string, filePath: string): Error {
 function directoryCommandFailure(error: unknown, filePath: string): Error {
   if (
     error instanceof Error &&
+    "sandboxLaunchFailure" in error &&
+    error.sandboxLaunchFailure === "SANDBOX_DOCKER_EXECUTE"
+  ) {
+    return new Error(
+      "Docker could not start. Ask the operator to check the Gateway service account’s execute permissions for the Docker CLI.",
+      { cause: error },
+    );
+  }
+  if (
+    error instanceof Error &&
     "sandboxDaemonFailure" in error &&
     error.sandboxDaemonFailure === "SANDBOX_DOCKER_DAEMON"
   ) {
@@ -168,6 +178,15 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
     if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS") {
       return new Error(
         "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
+        { cause: error },
+      );
+    }
+    const guidance = resolveSandboxCreationGuidance(error.code);
+    if (guidance) {
+      return new Error(
+        "publicCreationGuidance" in error && error.publicCreationGuidance === guidance
+          ? guidance
+          : "Sandbox creation failed. Ask the operator to check the configured creation sources.",
         { cause: error },
       );
     }
@@ -199,11 +218,6 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
           { cause: error },
         );
-      case "SANDBOX_POLICY_STORAGE":
-        return new Error(
-          "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-          { cause: error },
-        );
       case "SANDBOX_SETUP_STORAGE":
         return new Error(
           "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
@@ -222,26 +236,6 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       case "SANDBOX_LEGACY_RUNTIME_UNAVAILABLE":
         return new Error(
           "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
-          { cause: error },
-        );
-      case "SANDBOX_CREATION_SOURCE_FILE":
-        return new Error(
-          "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
-          { cause: error },
-        );
-      case "SANDBOX_CREATION_SOURCE_PARENT":
-        return new Error(
-          "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
-          { cause: error },
-        );
-      case "SANDBOX_LOCAL_IMAGE_UNSUPPORTED":
-        return new Error(
-          "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
-          { cause: error },
-        );
-      case "SANDBOX_CREATION_SOURCE_UNREADABLE":
-        return new Error(
-          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
           { cause: error },
         );
       case "SANDBOX_SSH_IDENTITY":
@@ -313,21 +307,6 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
       case "SANDBOX_PROVIDER_CREATE":
         return new Error(
           "OpenShell sandbox creation failed. Ask the operator to check the configured image and provider access, then retry.",
-          { cause: error },
-        );
-      case "SANDBOX_ROOTFS_MISSING":
-        return new Error(
-          "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
-          { cause: error },
-        );
-      case "SANDBOX_CREATION_POLICY_MISSING":
-        return new Error(
-          "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
-          { cause: error },
-        );
-      case "SANDBOX_UNTRUSTED_CREATION_SOURCE":
-        return new Error(
-          "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
           { cause: error },
         );
       case "SANDBOX_UNVERIFIED_RUNTIME":

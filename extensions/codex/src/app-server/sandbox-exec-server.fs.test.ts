@@ -1,4 +1,4 @@
-import type { SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
+import { resolveSandboxCreationGuidance, type SandboxFsBridge } from "openclaw/plugin-sdk/sandbox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sandboxExecServerRegistry } from "./sandbox-exec-server-registry.js";
 import { ensureCodexSandboxExecServerEnvironment } from "./sandbox-exec-server.js";
@@ -341,6 +341,59 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       socket.close();
     },
   );
+  it("redacts the Docker executable path after local launch refusal", async () => {
+    const socket = await connect({
+      runShellCommand: async () => {
+        throw Object.assign(new Error("spawn /private/docker"), {
+          code: "EACCES",
+          sandboxLaunchFailure: "SANDBOX_DOCKER_EXECUTE",
+        });
+      },
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
+      code: -32603,
+      message:
+        "Docker could not start. Ask the operator to check the Gateway service account’s execute permissions for the Docker CLI.",
+    });
+    socket.close();
+  });
+  it.each([true, false])(
+    "rejects forged public creation guidance (admission: %s)",
+    async (admission) => {
+      const fail = () => {
+        throw Object.assign(new Error("private /secret"), {
+          code: "SANDBOX_ROOTFS_MISSING",
+          publicCreationGuidance: "private.example /private/rootfs",
+        });
+      };
+      const socket = await connect({
+        resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),
+        runShellCommand: async () => fail(),
+      });
+      const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+      await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+        code: -32603,
+        message:
+          "Sandbox creation failed. Ask the operator to check the configured creation sources.",
+      });
+      socket.close();
+    },
+  );
+  it("never treats raw OpenShell creation errors as public guidance", async () => {
+    const socket = await connect({
+      runShellCommand: async () => {
+        throw Object.assign(new Error("policy /private/source"), {
+          code: "SANDBOX_CREATION_POLICY_MISSING",
+        });
+      },
+    });
+    await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
+      code: -32603,
+      message:
+        "Sandbox creation failed. Ask the operator to check the configured creation sources.",
+    });
+    socket.close();
+  });
   it("redacts temporary SSH config write failures", async () => {
     const socket = await connect({
       resolveDirectoryReadPolicyPath: async () => {
@@ -507,7 +560,12 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   ])("sanitizes %s during admission and enumeration", async (code, message) => {
     for (const admission of [true, false]) {
       const fail = () => {
-        throw Object.assign(new Error("Permission denied: private.example /secret"), { code });
+        const publicCreationGuidance = resolveSandboxCreationGuidance(code);
+        throw Object.assign(
+          new Error("Permission denied: private.example /secret"),
+          { code },
+          publicCreationGuidance ? { publicCreationGuidance } : {},
+        );
       };
       const socket = await connect({
         resolveDirectoryReadPolicyPath: async () => (admission ? fail() : "/workspace/reports"),

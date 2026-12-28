@@ -7,7 +7,11 @@ import { inspectPathPermissions } from "openclaw/plugin-sdk/file-access-runtime"
 import { resolveAgentWorkspaceDir } from "openclaw/plugin-sdk/health";
 import { lstatIfExists } from "openclaw/plugin-sdk/path-existence-runtime";
 import type { CreateSandboxBackendParams, OpenClawConfig } from "openclaw/plugin-sdk/sandbox";
-import { resolvePreferredOpenClawTmpDir, withTempWorkspace } from "openclaw/plugin-sdk/sandbox";
+import {
+  resolveSandboxCreationGuidance,
+  resolvePreferredOpenClawTmpDir,
+  withTempWorkspace,
+} from "openclaw/plugin-sdk/sandbox";
 import {
   canonicalPathFromExistingAncestor,
   isPathInside,
@@ -16,6 +20,15 @@ import { resolveConfigPath, resolveStateDir } from "openclaw/plugin-sdk/state-pa
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { resolveUserPath, safeParseJson } from "openclaw/plugin-sdk/text-utility-runtime";
 import type { ResolvedOpenShellPluginConfig } from "./config.js";
+
+function publicCreationFailure(code: string, cause?: unknown) {
+  const publicCreationGuidance = resolveSandboxCreationGuidance(code);
+  const message =
+    code === "SANDBOX_UNTRUSTED_CREATION_SOURCE"
+      ? "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path."
+      : publicCreationGuidance;
+  return Object.assign(new Error(message, { cause }), { code, publicCreationGuidance });
+}
 
 const CREATION_SOURCE_ANNOTATION = "openclaw.ai/creation-source";
 
@@ -55,20 +68,17 @@ export async function withOpenShellCreationSource<T>(params: {
   ].filter((value): value is string => Boolean(value));
   const lexicalRoots = roots.map((root) => path.resolve(resolveUserPath(root)));
   const writableRoots = await Promise.all(lexicalRoots.map(canonicalPathFromExistingAncestor));
-  const messages = {
-    SANDBOX_UNTRUSTED_CREATION_SOURCE:
-      "OpenShell creation source is not operator-owned. Move it outside agent workspaces and configure its trusted path.",
-    SANDBOX_CREATION_SOURCE_FILE:
-      "OpenShell creation source is not operator-owned or has unsafe file permissions. Use a private, single-link regular file owned by the operator or root and remove group and other write access.",
-    SANDBOX_CREATION_SOURCE_PARENT:
-      "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
-  };
-  const reject = (source: string, detail: string, code: keyof typeof messages): never => {
-    throw Object.assign(
-      new Error(messages[code], {
-        cause: new Error(`OpenShell creation source ${JSON.stringify(source)}: ${detail}`),
-      }),
-      { code },
+  const reject = (
+    source: string,
+    detail: string,
+    code:
+      | "SANDBOX_UNTRUSTED_CREATION_SOURCE"
+      | "SANDBOX_CREATION_SOURCE_FILE"
+      | "SANDBOX_CREATION_SOURCE_PARENT",
+  ): never => {
+    throw publicCreationFailure(
+      code,
+      new Error(`OpenShell creation source ${JSON.stringify(source)}: ${detail}`),
     );
   };
   const assertOutsideWorkspaces = async (source: string) => {
@@ -87,12 +97,10 @@ export async function withOpenShellCreationSource<T>(params: {
       "code" in cause &&
       (cause.code === "EACCES" || cause.code === "EPERM")
     ) {
-      throw Object.assign(
-        new Error(
-          "OpenShell creation source is unreadable. Ask the operator to check the Gateway service account's read access to the configured policy or rootfs archive.",
-          { cause },
-        ),
-        { code: "SANDBOX_CREATION_SOURCE_UNREADABLE" },
+      throw publicCreationFailure(
+        "SANDBOX_CREATION_SOURCE_UNREADABLE",
+
+        cause,
       );
     }
     throw cause;
@@ -107,17 +115,10 @@ export async function withOpenShellCreationSource<T>(params: {
         if (!(cause instanceof Error && "code" in cause && cause.code === "ENOENT")) {
           throw cause;
         }
-        const [code, message] =
-          kind === "rootfs"
-            ? [
-                "SANDBOX_ROOTFS_MISSING",
-                "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
-              ]
-            : [
-                "SANDBOX_CREATION_POLICY_MISSING",
-                "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
-              ];
-        throw Object.assign(new Error(message, { cause }), { code });
+        throw publicCreationFailure(
+          kind === "rootfs" ? "SANDBOX_ROOTFS_MISSING" : "SANDBOX_CREATION_POLICY_MISSING",
+          cause,
+        );
       });
     try {
       const stat = await handle.stat();
@@ -205,12 +206,7 @@ export async function withOpenShellCreationSource<T>(params: {
   let sourceIdentity = `image:${from}`;
   if (looksLocal || (rootfsArchive && localExists)) {
     if (!rootfsArchive) {
-      throw Object.assign(
-        new Error(
-          "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
-        ),
-        { code: "SANDBOX_LOCAL_IMAGE_UNSUPPORTED" },
-      );
+      throw publicCreationFailure("SANDBOX_LOCAL_IMAGE_UNSUPPORTED");
     }
     const source = await admitFile(configuredFrom, "rootfs");
     try {
@@ -260,12 +256,10 @@ export async function withOpenShellCreationSource<T>(params: {
     );
   } catch (cause) {
     if (staging && cause instanceof Error && "code" in cause && cause.code === "ENOSPC") {
-      throw Object.assign(
-        new Error(
-          "OpenShell policy staging ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
-          { cause },
-        ),
-        { code: "SANDBOX_POLICY_STORAGE" },
+      throw publicCreationFailure(
+        "SANDBOX_POLICY_STORAGE",
+
+        cause,
       );
     }
     throw cause;
