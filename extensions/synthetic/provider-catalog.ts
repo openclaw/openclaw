@@ -2,6 +2,7 @@ import {
   buildOpenAICompatibleLiveModels,
   type OpenAICompatibleModelDiscoveryOptions,
 } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import { markProviderModelOutputLimitDefault } from "openclaw/plugin-sdk/provider-catalog-shared";
 import {
   resolveDefaultModelMaxTokens,
   type ModelDefinitionConfig,
@@ -55,6 +56,7 @@ function projectSyntheticModels(
       continue;
     }
     const seed = seeds.get(id);
+    const declaredMaxTokens = asPositiveSafeInteger(record.max_output_length) ?? seed?.maxTokens;
     const features = filterStringEntries(record.supported_features);
     const efforts = filterStringEntries(asOptionalRecord(record.reasoning_parameters)?.efforts);
     const pricing = asOptionalRecord(record.pricing);
@@ -66,9 +68,7 @@ function projectSyntheticModels(
       input: input.includes("image") ? ["text", "image"] : ["text"],
       contextWindow,
       maxTokens: Math.min(
-        asPositiveSafeInteger(record.max_output_length) ??
-          seed?.maxTokens ??
-          resolveDefaultModelMaxTokens(contextWindow),
+        declaredMaxTokens ?? resolveDefaultModelMaxTokens(contextWindow),
         contextWindow,
       ),
       cost: {
@@ -81,6 +81,9 @@ function projectSyntheticModels(
         ? { compat: { ...seed?.compat, supportsTools: features.includes("tools") } }
         : {}),
     };
+    if (declaredMaxTokens === undefined) {
+      markProviderModelOutputLimitDefault(model);
+    }
     // Synthetic owns limits and prices. Use the shared task checks on that
     // exact model so text output alone cannot turn a reranker into chat.
     const [classified] = buildOpenAICompatibleLiveModels([record], {

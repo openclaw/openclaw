@@ -82,13 +82,7 @@ export function captureProviderSource(
 }
 
 export function cloneMapValues<T extends object>(source: ReadonlyMap<string, T>): Map<string, T> {
-  return new Map(
-    [...source].map(([key, value]) => {
-      const clone = { ...value };
-      copyModelOutputLimit(value, clone);
-      return [key, clone];
-    }),
-  );
+  return new Map([...source].map(([key, value]) => [key, { ...value }]));
 }
 
 export function storeModelHeaders(

@@ -1,7 +1,10 @@
 import { registerSingleProviderPlugin } from "openclaw/plugin-sdk/plugin-test-runtime";
-import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
+import {
+  clearLiveCatalogCacheForTests,
+  toProjectedCatalogRuntimeModel,
+} from "openclaw/plugin-sdk/provider-catalog-live-runtime";
 import type { ProviderCatalogContext } from "openclaw/plugin-sdk/provider-catalog-shared";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import plugin from "./index.js";
 import { SYNTHETIC_BASE_URL } from "./models.js";
 import { buildSyntheticProvider } from "./provider-catalog.js";
@@ -65,7 +68,8 @@ it("discovers new models and refreshes known metadata without changing the infer
     { ...liveModel, id: "invalid-limits", context_length: -1 },
     { ...liveModel, id: "retired-model", deprecated: true },
   ]);
-  await expect(provider.catalog?.run(context)).resolves.toMatchObject({
+  const result = await provider.catalog?.run(context);
+  expect(result).toMatchObject({
     provider: {
       api: "anthropic-messages",
       baseUrl: SYNTHETIC_BASE_URL,
@@ -81,6 +85,24 @@ it("discovers new models and refreshes known metadata without changing the infer
       ],
     },
   });
+  assert(result && "provider" in result && result.provider);
+  const catalog = result.provider;
+  assert(catalog.api);
+  for (const model of catalog.models) {
+    assert(typeof model.contextWindow === "number" && typeof model.maxTokens === "number");
+    const projected = toProjectedCatalogRuntimeModel(
+      Object.assign(model, {
+        provider: "synthetic",
+        api: model.api ?? catalog.api,
+        baseUrl: model.baseUrl ?? catalog.baseUrl,
+        contextWindow: model.contextWindow,
+        maxTokens: model.maxTokens,
+      }),
+    );
+    expect(projected?.maxTokensSource).toBe(
+      model.id === "syn:small:vision" ? undefined : "discovered",
+    );
+  }
   const request = fetchGuard.mock.calls[0]?.[0];
   expect(request.url).toBe(endpoint);
   expect(new Headers(request.init.headers).get("authorization")).toBe("Bearer fixture-key");
