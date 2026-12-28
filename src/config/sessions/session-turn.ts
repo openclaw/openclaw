@@ -564,14 +564,19 @@ export async function appendSessionTurnInWorker(
           },
         );
       }
-      const runAlone = () =>
+      const runAlone = (prepared?: true) =>
         runSessionEntryWorkerOperation<SessionTurnCommitted, TurnResult>({
           ...operation,
-          run: (worker, commit) =>
-            operation.run(
-              () => worker.execute({ type: "session.turn.prepare", input: plan }),
-              () => commit(() => worker.execute({ type: "session.turn.commit", input: plan })),
-            ),
+          run: (worker, commit) => {
+            const commitTurn = () =>
+              commit(() => worker.execute({ type: "session.turn.commit", input: plan }));
+            return prepared
+              ? commitTurn()
+              : operation.run(
+                  () => worker.execute({ type: "session.turn.prepare", input: plan }),
+                  commitTurn,
+                );
+          },
         });
       return groupExecution
         ? operation.run(
@@ -590,7 +595,7 @@ export async function appendSessionTurnInWorker(
                   }
                 },
                 publish: (turn) => operation.onAcknowledged(turn),
-                runAlone,
+                runAlone: () => runAlone(true),
               }),
           )
         : runAlone();
