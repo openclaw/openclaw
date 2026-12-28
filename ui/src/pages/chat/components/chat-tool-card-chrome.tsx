@@ -25,11 +25,12 @@ export function syncToolDisclosureOverflow(event: Event, content: HTMLElement | 
 
 export function ToolIcon(props: {
   name: string;
+  placeholder?: boolean;
   tool?: { toolName: string; pluginToolIcons?: PluginToolIcons };
 }) {
-  const tool = createMemo(() => props.tool);
-  onSettled(() => tool()?.pluginToolIcons?.shown?.(tool()!.toolName));
-  const activityIcon = () => tool()?.pluginToolIcons?.get(tool()!.toolName);
+  const shown = createMemo(() => (props.placeholder ? undefined : props.tool));
+  onSettled(() => shown()?.pluginToolIcons?.shown?.(shown()!.toolName));
+  const activityIcon = () => props.tool?.pluginToolIcons?.get(props.tool.toolName);
   const fallbackIcon = () => {
     // SAFETY: Own icon-data keys are the IconName union; unknown names use its puzzle entry.
     return (Object.hasOwn(iconData, props.name) ? props.name : "puzzle") as IconName;

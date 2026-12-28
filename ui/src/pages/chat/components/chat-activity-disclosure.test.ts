@@ -24,10 +24,7 @@ import {
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
 const opened = vi.fn<(name: string) => void>();
-const pluginToolIcons = disclosureIcons(
-  () => undefined,
-  () => opened,
-);
+const pluginToolIcons = disclosureIcons(vi.fn<() => undefined>(), () => opened);
 let summaryContainer: HTMLDivElement;
 let activityRoot: ReturnType<typeof createActivityGroupHarness>;
 let messageRoot: ReturnType<typeof createMessageGroupHarness>;
@@ -253,14 +250,14 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   const expanded = new Set<string>();
   const toggle = (id: string) => {
     if (!expanded.delete(id)) {
-      pluginToolIcons.reveal(groups);
+      pluginToolIcons.reveal(groups, groups);
       expanded.add(id);
     }
   };
-  const draw = async () => {
-    activityRoot.render(groups, {
+  const draw = async (frame = groups) => {
+    activityRoot.render(frame, {
       ...visibleTools,
-      pluginToolIcons: pluginToolIcons.forGroup(groups[0]!) ?? pluginToolIcons,
+      pluginToolIcons: pluginToolIcons.forGroup(groups[0]!, frame) ?? pluginToolIcons,
       isToolMessageExpanded: (id) => expanded.has(id),
       onToggleToolMessageExpanded: toggle,
       isToolExpanded: (id) => expanded.has(id),
@@ -286,6 +283,11 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   expect(await click(group)).toEqual(["gust", "parent", "rain", "sibling", "sun", "wind"]);
   expect(await click(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
   expect(await click(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
+  const next = createMessageEntry("late", createAssistantMessage([call("late")], { runId }));
+  opened.mockClear();
+  await draw([...groups, createToolGroup("later", [next])]);
+  expect(summaryContainer.querySelector(".chat-tool-row [aria-label=late]")).not.toBeNull();
+  expect(opened).not.toHaveBeenCalled();
 });
 
 it.each([

@@ -123,12 +123,25 @@ function mountHistory(messages: unknown[], key = sessionKey) {
     { container },
   );
   onTestFinished(view.unmount);
-  const artwork = () => view.container.querySelector('img[src="blob:tool-icon"]');
+  const icon = () => view.container.querySelector('img[src="blob:tool-icon"]');
   const counts = (count: number, images = count, plugins = count) => {
     expectRequestCounts(request, { "tools.effective": count, "plugins.list": plugins });
     expect(iconLoader.fetchPluginActivityIconBlobUrl).toHaveBeenCalledTimes(images);
   };
-  return { view, request, artworkRequested, fixture, gate, misses, revoke, counts, artwork };
+  const openRow = async (count = 0, images = count, plugins = count) => {
+    const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
+    const button = () => view.container.querySelector<HTMLButtonElement>(selector);
+    await waitForSolid(() => expect(button()?.disabled).toBe(false));
+    if (button()?.getAttribute("aria-expanded") === "true") {
+      button()?.click();
+      flush();
+    }
+    await vi.dynamicImportSettled();
+    await waitForSolid(() => counts(count, images, plugins));
+    button()!.click();
+    flush();
+  };
+  return { view, request, artworkRequested, fixture, gate, misses, revoke, counts, icon, openRow };
 }
 
 function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
@@ -140,27 +153,13 @@ function reconnect(fixture: ReturnType<typeof createMountedPanes>) {
 }
 
 function mountTool() {
-  const pane = mountHistory([
+  return mountHistory([
     {
       role: "assistant",
       timestamp: 1,
       content: [{ type: "toolCall", id: "example-call", name: "example_tool", arguments: {} }],
     },
   ]);
-  const openRow = async (count = 0, images = count, plugins = count) => {
-    const selector = "button.chat-tool-msg-summary[aria-expanded], .chat-activity-group__summary";
-    const button = () => pane.view.container.querySelector<HTMLButtonElement>(selector);
-    await waitForSolid(() => expect(button()?.disabled).toBe(false));
-    if (button()?.getAttribute("aria-expanded") === "true") {
-      button()?.click();
-      flush();
-    }
-    await vi.dynamicImportSettled();
-    await waitForSolid(() => pane.counts(count, images, plugins));
-    button()!.click();
-    flush();
-  };
-  return { ...pane, openRow };
 }
 
 it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (result) => {
@@ -188,15 +187,13 @@ it.each(["empty", "rejected"])("rechecks %s artwork outside the roster", async (
   expect(view.container.querySelector('img[src="blob:tool-icon"]')).not.toBeNull();
   misses.push(result);
   await openRow(3, 2, plugins + 1);
-  await waitForSolid(() => {
-    counts(4, 2, plugins + 2);
-    expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
-  });
+  await waitForSolid(() => counts(4, 2, plugins + 2));
+  expect(view.container.querySelector('img[src="blob:tool-icon"]')).toBeNull();
 });
 
 it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async (scenario) => {
   const setVisibility = mockDocumentVisibility();
-  const { view, fixture, openRow, counts, gate, revoke, artwork } = mountTool();
+  const { view, fixture, openRow, counts, gate, revoke, icon } = mountTool();
   await openRow();
   const pane = expectDefined(view.container.querySelector("openclaw-chat-pane"), "mounted pane");
   const present = async (visible: boolean) => {
@@ -218,10 +215,10 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
   await vi.dynamicImportSettled();
   expect(iconLoader.fetchPluginActivityIconBlobUrl).not.toHaveBeenCalled();
   await present(true);
-  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  await waitForSolid(() => expect(icon()).not.toBeNull());
   await present(false);
   await present(true);
-  expect(artwork()).not.toBeNull();
+  expect(icon()).not.toBeNull();
   const snapshot = fixture.context.gateway.snapshot;
   for (const visible of [true, false]) {
     await present(visible);
@@ -231,7 +228,7 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     flush();
     await vi.dynamicImportSettled();
     await present(true);
-    expect(artwork()).toBeNull();
+    expect(icon()).toBeNull();
   }
   await present(false);
   for (const visibility of ["hidden", "visible"] as const) {
@@ -261,7 +258,7 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
     await waitForSolid(() => expect(revoke).toHaveBeenCalledWith("blob:retired"));
     await present(true);
   }
-  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  await waitForSolid(() => expect(icon()).not.toBeNull());
   counts(scenario === "pane" ? 4 : 3, 4);
 });
 
@@ -272,7 +269,7 @@ it("refreshes retained tool artwork when Worked reopens after reconnect", async 
     toolResult("report", "example_tool", "Report ready", 2_000),
     openAIMessage("Done", 3_000),
   ];
-  const { view, gate, fixture, counts, artwork } = mountHistory(messages, key);
+  const { view, gate, fixture, counts, icon } = mountHistory(messages, key);
   gate.resolve();
   const button = (selector: string) => view.container.querySelector<HTMLButtonElement>(selector);
   const work = () => button(".chat-work-group > button");
@@ -284,7 +281,7 @@ it("refreshes retained tool artwork when Worked reopens after reconnect", async 
   await waitForSolid(() => counts(1));
   row()!.click();
   await waitForSolid(() => counts(2, 1));
-  expect(artwork()).not.toBeNull();
+  expect(icon()).not.toBeNull();
   expect(row()?.getAttribute("aria-expanded")).toBe("true");
   work()!.click();
   await waitForSolid(() => expect(row()).toBeNull());
@@ -293,7 +290,7 @@ it("refreshes retained tool artwork when Worked reopens after reconnect", async 
   counts(2, 1);
   work()!.click();
   await waitForSolid(() => expect(row()?.getAttribute("aria-expanded")).toBe("true"));
-  await waitForSolid(() => expect(artwork()).not.toBeNull());
+  await waitForSolid(() => expect(icon()).not.toBeNull());
   counts(3, 2);
 });
 

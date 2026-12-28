@@ -12,8 +12,8 @@ type PluginToolIcon = { url: string; branding?: boolean; onError: () => void };
 export type PluginToolIcons = Pick<ReadonlyMap<string, PluginToolIcon>, "get"> & {
   open?(name: string): void;
   shown?(name: string): void;
-  reveal?(groups: readonly object[]): void;
-  forGroup?(group: object): PluginToolIcons | undefined;
+  reveal?(groups: readonly object[], frame: object): void;
+  forGroup?(group: object, frame: object): PluginToolIcons | undefined;
 };
 
 type View = { pane: { element: Node; conversationPresented: boolean }; live: () => boolean };

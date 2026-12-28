@@ -157,6 +157,7 @@ function ToolCardRowPlaceholder(props: ToolCardProps) {
       running={running()}
       icon={
         <ToolIcon
+          placeholder
           name={display().icon}
           tool={{ toolName: display().name, pluginToolIcons: props.options.pluginToolIcons }}
         />

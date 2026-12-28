@@ -278,10 +278,8 @@ export function projectChatTranscript(
     expandedToolCards.get(id);
   const toggleToolCardExpanded = (id: string, expanded?: boolean, item?: MessageGroup) => {
     if (!expanded) {
-      const groups = item
-        ? [item]
-        : transcriptChain.workGroups.find((work) => work.key === id)?.groups;
-      props.pluginToolIcons?.reveal?.(groups ?? []);
+      const groups = item ? [item] : transcriptChain.workGroups.find((g) => g.key === id)?.groups;
+      props.pluginToolIcons?.reveal?.(groups ?? [], chatItems);
     }
     toggleExpansionState(expandedToolCards, id, expanded);
   };
@@ -395,7 +393,7 @@ export function projectChatTranscript(
     const continuation = continuations.get(item.key);
     return {
       ...sharedMessageRenderOptions,
-      pluginToolIcons: props.pluginToolIcons?.forGroup?.(item) ?? props.pluginToolIcons,
+      pluginToolIcons: props.pluginToolIcons?.forGroup?.(item, chatItems) ?? props.pluginToolIcons,
       activeInputRunId,
       pendingSteer: pendingSteerForMessage,
       onSteerNow: actions.onSteerNow,
