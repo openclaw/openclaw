@@ -206,9 +206,10 @@ export function createChannelIngressDrainOwner<
   };
 
   const markLeaseReclaimed = (state: ActiveHandlerState<TPayload, TMetadata>) => {
-    // A refresh started before release can report the retired token missing.
-    // Only the active owner can still lose its claim.
+    // A cancellation release can clear the token before the writer acknowledges it.
+    // A delayed refresh cannot change that outcome or revive a retired claim.
     if (
+      state.phase === "cancelled" ||
       activeByClaim.get(activeClaimKey(state.claim)) !== state ||
       state.guillotined ||
       state.superseded

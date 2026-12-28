@@ -625,11 +625,14 @@ describe("channel ingress drain watchdog", () => {
       await queue.enqueue("cancel-twice", { text: "input" });
       const owner = await deferNext(queue);
       const resume = createDeferredCore();
-      const release = queue.release.bind(queue);
-      const write = vi.spyOn(queue, "release").mockImplementation(async (...args) => {
+      const release = vi.fn(queue.release.bind(queue));
+      const refresh = vi.fn(expectDefined(queue.refreshClaim, "refresh claim").bind(queue));
+      queue.refreshClaim = refresh;
+      queue.release = async (...args) => {
+        const committed = await release(...args);
         await resume.promise;
-        return await release(...args);
-      });
+        return committed;
+      };
       const cancel = expectDefined(owner.lifecycle.onCancelled, "cancel callback");
       const first = cancel();
       const finished = vi.fn();
@@ -640,12 +643,21 @@ describe("channel ingress drain watchdog", () => {
       ].map((result) => Promise.resolve(result).then(finished));
       try {
         await vi.advanceTimersByTimeAsync(0);
-        expect(write).toHaveBeenCalledOnce();
+        expect(release).toHaveBeenCalledOnce();
+        expect(finished).not.toHaveBeenCalled();
+        await expect(expectDefined(release.mock.results[0]?.value, "release write")).resolves.toBe(
+          true,
+        );
+        await vi.advanceTimersByTimeAsync(INGRESS_CLAIM_LEASE_MS / 3);
+        await expect(expectDefined(refresh.mock.results[0]?.value, "claim refresh")).resolves.toBe(
+          false,
+        );
+        await expect(owner.lifecycle.onAdopted()).rejects.toThrow("ingress dispatch stopped");
+        expect(owner.lifecycle.abortSignal.aborted).toBe(false);
         expect(finished).not.toHaveBeenCalled();
       } finally {
         resume.resolve();
         await Promise.allSettled([first, ...duplicates]);
-        write.mockRestore();
         owner.drain.dispose();
       }
       expect(finished).toHaveBeenCalledTimes(3);
