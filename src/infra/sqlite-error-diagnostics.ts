@@ -74,7 +74,7 @@ export function isLocalStorageOutcomeError(error: unknown): boolean {
   }
 }
 
-export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+function storageFailureContext(error: unknown) {
   let primaryError = error;
   let outcomeUnknown = false;
   let unavailable: GatewayStorageFailure | undefined;
@@ -99,6 +99,11 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
     }
     current = cause;
   }
+  return { primaryError, outcomeUnknown, unavailable };
+}
+
+export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+  const { primaryError, outcomeUnknown, unavailable } = storageFailureContext(error);
   if (outcomeUnknown || hasSqliteWorkerOutcomeUnknown(primaryError)) {
     return "session_actor_reconciliation";
   }
@@ -106,6 +111,7 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
     return "storage-worker-memory";
   }
   let cancellation: GatewayStorageFailure | undefined;
+  let workerUnavailable = unavailable;
   let reconciliation: GatewayStorageFailure | undefined;
   for (const candidate of collectNestedErrorCandidates(primaryError)) {
     const failure = classifyStorageFailure(candidate);
@@ -114,13 +120,13 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
     } else if (failure === "57014") {
       cancellation = failure;
     } else if (failure === "unavailable") {
-      unavailable = failure;
+      workerUnavailable = failure;
     } else if (failure) {
       return failure;
     }
   }
   return (
-    unavailable ??
+    workerUnavailable ??
     reconciliation ??
     cancellation ??
     (hasSqliteWorkerOutcomeUnknown(error) ? "session_actor_reconciliation" : undefined)
@@ -170,9 +176,9 @@ function hasStorageWorkerMemoryFailure(errors: readonly unknown[]): boolean {
   return false;
 }
 
-export function findMaskedStorageDiagnosis(
-  candidates: readonly unknown[],
-): GatewayStorageFailure | undefined {
+export function findMaskedStorageDiagnosis(error: unknown): GatewayStorageFailure | undefined {
+  const { primaryError } = storageFailureContext(error);
+  const candidates = collectNestedErrorCandidates(primaryError);
   if (hasStorageWorkerMemoryFailure(candidates)) {
     return "storage-worker-memory";
   }

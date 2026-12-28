@@ -282,6 +282,41 @@ it.each([
   },
 );
 
+it.each([
+  ["cancelled statement", cancelledQuery, fullDisk, /PostgreSQL.*cancel/i, /disk is full/i],
+  [
+    "disk full",
+    fullDisk,
+    wrapSqliteWorkerError("PRIVATE_CLEANUP", "unavailable", memoryPressure),
+    /disk is full/i,
+    /out of memory/i,
+  ],
+] as const)(
+  "keeps the primary Stop diagnosis despite a separate cleanup failure: %s",
+  async (_scenario, reason, cleanup, expected, unrelated) => {
+    const { entry } = registeredRun();
+    const primary = wrapSqliteWorkerError("PRIVATE_OUTCOME", "outcome-unknown", reason);
+    const failure = createSqliteLifecycleAggregateError(
+      [primary, cleanup],
+      "PRIVATE_RELEASE",
+      primary,
+    );
+    entry.adapter.pendingInputCancellation = Promise.reject(failure);
+    await expect(waitForChatAbortTerminalPersistence(entry)).rejects.toSatisfy((error: unknown) => {
+      const result = errorShapeFromError("UNAVAILABLE", error, { retryable: true });
+      expect(result).toMatchObject({
+        details: { code: "session_actor_reconciliation" },
+        retryable: false,
+      });
+      expect(result.message).toMatch(expected);
+      expect(result.message).not.toMatch(unrelated);
+      expect(result.message).toMatch(/may still run/i);
+      expect(result.message).not.toContain("PRIVATE_");
+      return error instanceof Error && error.cause === failure;
+    });
+  },
+);
+
 it.each(["SQLITE_BUSY", "SQLITE_LOCKED"])(
   "leaves %s to the Stop contention handler",
   async (code) => {
