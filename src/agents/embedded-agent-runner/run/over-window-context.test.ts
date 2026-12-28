@@ -64,6 +64,19 @@ describe("fitOverWindowContext", () => {
     expect(size(dense!.messages) * 3).toBeLessThanOrEqual(10_000);
   });
 
+  it("keeps a long current request whole and drops older turns around it", () => {
+    const current = user(`current ${"word ".repeat(4_000)}`);
+    const older = Array.from({ length: 12 }, (_, turn) =>
+      user(`old ${turn} ${"past ".repeat(4_000)}`),
+    );
+
+    const fitted = fit([...older, current, ...round("a")], 14_000);
+
+    expect(fitted?.messages).toContain(current);
+    expect(size(fitted!.messages)).toBeLessThanOrEqual(14_000);
+    expect(fitted?.messages.filter(({ role }) => role === "toolResult")).toHaveLength(1);
+  });
+
   it("returns nothing when the current request is too large on its own", () => {
     expect(fit([user("old"), user("word ".repeat(40_000))], 1_000)).toBeUndefined();
     expect(fit([user("old"), user("word ".repeat(40_000))], 8_000)).toBeUndefined();

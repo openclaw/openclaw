@@ -1274,6 +1274,23 @@ describe("history guard compaction at the request boundary", () => {
     expect(completedCompactions(f.events)).toHaveLength(1);
   });
 
+  it("sends a smaller rebuilt summary when the live one has no room and the first rebuild is refused", async () => {
+    const { scope, writer } = await stored();
+    for (let i = 0; i < 18; i++) {
+      await appendTurn(writer, i);
+    }
+    const f = await run(await open(scope));
+    replies = ["too-long", "summary"];
+    await expect(f.prepareRequest(guardModel.contextWindow - 100)).rejects.toBeInstanceOf(
+      RequestBoundaryCompactedSignal,
+    );
+    expect(requests.map(isSummaryRequest)).toEqual([true, true]);
+    expect(JSON.stringify(requests[1]!.messages).length).toBeLessThan(
+      JSON.stringify(requests[0]!.messages).length,
+    );
+    expect(completedCompactions(f.events)).toMatchObject([{ reason: "history_guard" }]);
+  });
+
   it("says once that older turns are missing when it replies without them", async () => {
     const { scope, writer } = await stored();
     for (let i = 0; i < 18; i++) {

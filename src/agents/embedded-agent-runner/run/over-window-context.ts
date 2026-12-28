@@ -27,6 +27,7 @@ export function fitOverWindowContext(params: {
   const messages = fitColdHistory(
     context.messages.map((message) => ({ message })),
     budget,
+    current,
   ).messages.filter(isRequestMessage);
   return current && messages.includes(current) ? { ...context, messages } : undefined;
 }

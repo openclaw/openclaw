@@ -523,6 +523,7 @@ function withoutReasoning(message: AgentMessage): AgentMessage {
 export function fitColdHistory(
   history: readonly { id?: string; message: AgentMessage }[],
   maxTokens: number,
+  keepWhole?: AgentMessage,
 ): { messages: AgentMessage[]; dropped: boolean } {
   const messages = history.map(({ message }) => message);
   const costs = messages.map((message) => estimateMessageTokenPressure(message));
@@ -538,7 +539,7 @@ export function fitColdHistory(
   const shortenRole = (role: AgentMessage["role"], maxChars: number, budget: number) => {
     for (let index = 0; index < messages.length && tokens > budget; index += 1) {
       const message = messages[index]!;
-      if (message.role === role) {
+      if (message.role === role && message !== keepWhole) {
         const shortened = shortenMessage(message, maxChars);
         if (shortened !== message) {
           tokens += replaceMessage(index, shortened);
