@@ -437,7 +437,7 @@ it("checks cold source and native walks between token acquisition and payload cr
   });
 });
 
-it.each(["outside", "inside"])(
+it.each(["outside", "inside", "denied state lookup"])(
   "preserves a similar-looking operator directory %s storage",
   async (location) => {
     await withOpenClawTestState({ label: "operator-uuid-data" }, async (fixture) => {
@@ -449,7 +449,7 @@ it.each(["outside", "inside"])(
       if (location === "inside") {
         fs.mkdirSync(path.join(fixture.stateDir, "tmp"), { recursive: true });
         fs.symlinkSync(parent, path.join(fixture.stateDir, "tmp", "plugin-captures"), "junction");
-      } else {
+      } else if (location === "outside") {
         fs.mkdirSync(path.join(ordinary, "captures"));
       }
       const note = path.join(ordinary, "notice.txt");
@@ -458,6 +458,21 @@ it.each(["outside", "inside"])(
       fs.writeFileSync(path.join(root, "index.js"), "export default {};\n");
       const member = path.join(ordinary, "owner.sqlite");
       fs.writeFileSync(member, "operator fixture data");
+      let denied = 0;
+      if (location === "denied state lookup") {
+        const configured = path.join(fixture.stateDir, "tmp", "plugin-captures");
+        const original = fs.realpathSync.native;
+        const lookup = vi.spyOn(fs.realpathSync, "native").mockImplementation((...args) => {
+          if (args[0] === configured) {
+            denied++;
+            throw Object.assign(new Error("Permission denied"), { code: "EACCES" });
+          }
+          return Reflect.apply(original, fs.realpathSync, args);
+        });
+        resources.defer(() => {
+          lookup.mockRestore();
+        });
+      }
       const cache = resources.use(createPluginCache());
       const artifact = withPluginSourceCaptureStorage(
         { stateDir: fixture.stateDir, placement: "temporary" },
@@ -466,6 +481,9 @@ it.each(["outside", "inside"])(
       resources.defer(() => artifact.disposeAsync());
       expect(fs.readFileSync(artifact.resolve(member), "utf8")).toBe("operator fixture data");
       expect(fs.readFileSync(artifact.resolve(note), "utf8")).toBe("durable companion");
+      if (location === "denied state lookup") {
+        expect(denied).toBeGreaterThan(0);
+      }
     });
   },
 );

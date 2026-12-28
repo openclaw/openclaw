@@ -86,22 +86,22 @@ export function retainedPluginGenerationOutputs(
       ) {
         continue;
       }
-      let physical: string;
+      let lookupFailure: unknown;
       try {
-        physical = fs.realpathSync.native(configured);
+        if (path.relative(fs.realpathSync.native(configured), path.dirname(root))) {
+          continue;
+        }
       } catch (cause) {
         if (isMissingPathError(cause)) {
           continue;
         }
-        throw new Error(relocation, { cause });
+        lookupFailure = cause;
       }
-      if (!path.relative(physical, path.dirname(root))) {
-        const hasPayload = ["native", "captures"].some((name) =>
-          fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
-        );
-        if (hasPayload || containsOnlyStagingFiles(root)) {
-          throw new Error(relocation);
-        }
+      const hasPayload = ["native", "captures"].some((name) =>
+        fs.lstatSync(path.join(root, name), { throwIfNoEntry: false })?.isDirectory(),
+      );
+      if (hasPayload || containsOnlyStagingFiles(root)) {
+        throw new Error(relocation, { cause: lookupFailure });
       }
     }
     return false;
