@@ -176,7 +176,7 @@ export const AGENT_FIELD_HELP: Record<string, string> = {
   "agents.defaults.compaction.enabled":
     "Enable automatic compaction before a request that would not fit (default: true). Set false to stop threshold-driven compaction while keeping overflow recovery and manual /compact.",
   "agents.defaults.compaction.idle":
-    "On by default: compacts a large idle session that returns after its prompt cache expired, using a summary made while the cache was still warm. Applies to sessions of at least 150,000 prompt tokens after two keep-warm prewarms; the pre-compaction memory flush runs right after the summary, and a session that returns while the cache is warm keeps its full history. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
+    "On by default: writes compaction summaries in the background, so you do not wait for them. A session within 60,000 tokens of its compaction limit (15% of the window if that is smaller) gets one after a reply and uses it at the limit. An idle session of at least 150,000 prompt tokens gets one after two keep-warm prewarms and uses it if it returns after its prompt cache expired. The pre-compaction memory flush runs once the summary is ready. Each summary is an extra model request. Needs prompt cache keep-warm (promptCacheKeepWarm) and compaction.enabled. Set false to turn it off.",
   "agents.defaults.compaction.keepRecentTokens":
     "Minimum token budget preserved from the most recent conversation window during compaction. Use higher values to protect immediate context continuity and lower values to keep more long-tail history.",
   "agents.defaults.compaction.postIndexSync":

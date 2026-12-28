@@ -135,6 +135,8 @@ export type WorkboardCardStore = Omit<WorkboardKeyedStore, "entries"> & {
     ownerSlot: WorkboardOwnerSlot,
   ): Promise<WorkboardOwnerClaimResult>;
   maxPosition(boardId: string, status: WorkboardCard["status"]): Promise<number>;
+  dependsOn(cardId: string, targetParentId: string): Promise<boolean>;
+  countActiveByOwner(now: number): Promise<Map<string, number>>;
   listReferencingCardIds(targetCardId: string): Promise<string[]>;
   findCardIdsByPrefix(prefix: string): Promise<string[]>;
   listCardStatuses(ids: readonly string[]): Promise<Array<{ id: string; status: string }>>;

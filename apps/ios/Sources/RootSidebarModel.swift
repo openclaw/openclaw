@@ -899,10 +899,7 @@ final class RootSidebarModel {
                     self.hiddenRunActivity[key] = running
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else if change.reason != "delete", let row = change.session,
-                      row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
-                      ChatSessionSidebarModel.isSessionInActiveAgentScope(
-                          key: row.key, agentID: row.agentId, activeAgentID: appModel.chatDeliveryAgentId),
+            } else if let row = Self.completeRow(in: change, activeAgentID: appModel.chatDeliveryAgentId),
                       let updated = ChatSessionSidebarModel.applying(
                           sessionChange: change, to: self.sessions, activeAgentId: appModel.chatDeliveryAgentId)
             {
@@ -919,7 +916,7 @@ final class RootSidebarModel {
                 {
                     self.scheduleSessionRefresh(appModel: appModel)
                 }
-            } else {
+            } else if !self.holdsNewerRow(than: change, activeAgentID: appModel.chatDeliveryAgentId) {
                 if let key = change.sessionKey {
                     self.sessionChangesDuringLoad[key] = nil
                     if change.reason == "delete" { self.pendingChats.removeAll { $0.session.key == key } }
@@ -987,6 +984,25 @@ final class RootSidebarModel {
             await appModel.storeCachedChatSessions(self.sessions, gatewayID: gatewayID, agentID: owner.agentID)
         }
         return true
+    }
+
+    private static func completeRow(
+        in change: OpenClawChatSessionsChangedEvent,
+        activeAgentID: String?) -> OpenClawChatSessionEntry?
+    {
+        guard change.reason != "delete", let row = change.session,
+              row.key == change.sessionKey, row.sessionId != nil, row.kind != nil, !row.isArchived,
+              ChatSessionSidebarModel.isSessionInActiveAgentScope(
+                  key: row.key, agentID: row.agentId, activeAgentID: activeAgentID)
+        else { return nil }
+        return row
+    }
+
+    private func holdsNewerRow(than change: OpenClawChatSessionsChangedEvent, activeAgentID: String?) -> Bool {
+        guard let row = Self.completeRow(in: change, activeAgentID: activeAgentID),
+              (change.parentSessionKey ?? row.parentSessionKey) == nil
+        else { return false }
+        return self.sessionsByKey[row.key] != nil
     }
 
     private func applyEventRows(_ rows: [OpenClawChatSessionEntry]) {

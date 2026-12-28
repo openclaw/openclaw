@@ -20,6 +20,7 @@ import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { prepareBundledDiscoveryMode } from "../plugins/bundled-discovery-state.js";
 import { isConfiguredPluginPathDiagnosticCode } from "../plugins/discovery-availability.js";
 import { readPluginDoctorContracts } from "../plugins/doctor-contract-registry.js";
+import { assertPluginStateRetention } from "../plugins/doctor-migration-resources.js";
 import { getPersistedInstalledPluginIndexCacheEntry } from "../plugins/installed-plugin-index-record-state.js";
 import { createPluginCache, withPluginCache } from "../plugins/plugin-cache.js";
 import { buildPluginRegistrySnapshotReport } from "../plugins/status-snapshot.js";
@@ -39,12 +40,7 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
   const env = { ...process.env };
   const surfaces: ReleaseSurface[] = [];
   const warnings: NonNullable<CheckReleaseResult["warnings"]> = [];
-  const refuse = (reason: string): CheckReleaseResult => ({
-    ok: false,
-    reason,
-    surfaces,
-    warnings,
-  });
+  const refuse = (reason: string) => ({ ok: false, reason, surfaces, warnings });
   const root = await resolveOpenClawPackageRoot({ moduleUrl: import.meta.url });
   if (root) {
     try {
@@ -127,7 +123,11 @@ export async function checkRelease(): Promise<CheckReleaseResult> {
       getPersistedInstalledPluginIndexCacheEntry({ env }, () =>
         metadataRows.find((row) => row.state_key === "plugins.installedIndex"),
       );
-      return withArtifactPreservingStateReads(() => {
+      return withArtifactPreservingStateReads(async () => {
+        if (root) {
+          const stateDir = resolveStateDir(env);
+          await assertPluginStateRetention({ candidateRoot: root, config, env, stateDir });
+        }
         const report = buildPluginRegistrySnapshotReport({
           config,
           env,

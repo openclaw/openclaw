@@ -83,6 +83,8 @@ export type ModelCallDiagnosticContext = Omit<PluginHookModelCallStartedEvent, "
   onAgentEvent?: (event: EmbeddedAgentEvent) => void | Promise<void>;
   suppressPluginHooks?: boolean;
   requestTimeoutMs?: number;
+  headersTimeoutMs?: number;
+  providerRetryMaxRetries?: number;
   priority?: "interactive" | "background";
   purpose?: ModelCallEventBase["purpose"];
 };
@@ -214,6 +216,17 @@ export function createModelLifecycle(params: {
     priority: params.ctx.priority,
     maxRetryDelayMs: params.options?.maxRetryDelayMs,
     timeoutMs: clampPositiveTimerTimeoutMs(params.options?.timeoutMs),
+    headersTimeoutMs:
+      params.ctx.headersTimeoutMs !== undefined &&
+      [
+        "openai-completions",
+        "openai-responses",
+        "anthropic-messages",
+        "google-generative-ai",
+        "google-interactions",
+      ].includes(params.ctx.api ?? "")
+        ? clampPositiveTimerTimeoutMs(params.options?.timeoutMs ?? params.ctx.headersTimeoutMs)
+        : undefined,
     onRateLimitWait: (retryAt: number) => {
       const delayMs = Math.max(0, retryAt - Date.now());
       reportStatus({
@@ -318,13 +331,16 @@ export function createModelLifecycle(params: {
   if (traceparent) {
     headers[TRACEPARENT_HEADER_NAME] = traceparent;
   }
-  const requestOptions = {
+  const requestOptions: NonNullable<ModelCallStreamOptions> = {
     ...options,
     requestId: callId,
     ...((options?.headers || traceparent) && { headers }),
     onPayload: markModelPayloadObserver(onPayload, originalOnPayload),
     onResponse,
   };
+  if (ctx.providerRetryMaxRetries !== undefined) {
+    requestOptions.openclawProviderRetryManaged = true;
+  }
   modelRequestBodyState(requestOptions).onBytes = (bytes) => {
     observer.state.requestPayloadBytes = bytes;
     emitDiagnosticsTimelineEvent(

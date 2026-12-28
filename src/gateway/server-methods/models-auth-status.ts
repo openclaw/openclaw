@@ -755,6 +755,13 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
+              const storedProvider = resolveProviderIdForAuth(
+                credential?.provider ?? prof.provider,
+                { ...authAliasLookupParams, storedCredential: true },
+              );
+              if (storedProvider !== authProviderKey) {
+                profile.provider = storedProvider;
+              }
               if (providerUsageRuntime.accountProviders.has(prof.profileId)) {
                 profile.accountUsage = true;
               }

@@ -444,35 +444,54 @@ fn canonical_request(
         .map(remote_gateway::normalize_tls_fingerprint)
         .transpose()?;
     request.url = url.as_ref().map(ToString::to_string);
-    let endpoint = if request.transport == "ssh" {
-        let (target, port) = remote_gateway::validate_ssh_target(
-            request
-                .ssh_target
-                .as_deref()
-                .ok_or("Enter the SSH host running your Gateway.")?,
-        )?;
-        let (user, host) = target
-            .split_once('@')
-            .map_or((None, target.as_str()), |(user, host)| (Some(user), host));
-        let target = if host.contains(':') {
-            user.map_or_else(|| format!("[{host}]"), |user| format!("{user}@[{host}]"))
-        } else {
-            target
-        };
-        let target = match port {
-            Some(port) => format!("{target}:{port}"),
-            None => target,
-        };
-        request.ssh_target = Some(target.clone());
-        let remote_port = request.remote_port.unwrap_or(18789);
-        request.remote_port = Some(remote_port);
-        format!("ssh://{target}/{remote_port}")
+    if request.transport == "ssh" {
+        request.ssh_target = Some(canonical_ssh_target(&request)?);
+        request.remote_port = Some(request.remote_port.unwrap_or(18789));
     } else {
         request.ssh_target = None;
         request.remote_port = None;
-        url.ok_or("Enter the Gateway URL.")?.to_string()
-    };
+    }
+    let endpoint = canonical_endpoint(&request)?;
     Ok((request, endpoint))
+}
+
+fn canonical_ssh_target(request: &RemoteGatewayRequest) -> Result<String, String> {
+    let (target, port) = remote_gateway::validate_ssh_target(
+        request
+            .ssh_target
+            .as_deref()
+            .ok_or("Enter the SSH host running your Gateway.")?,
+    )?;
+    let (user, host) = target
+        .split_once('@')
+        .map_or((None, target.as_str()), |(user, host)| (Some(user), host));
+    let target = if host.contains(':') {
+        user.map_or_else(|| format!("[{host}]"), |user| format!("{user}@[{host}]"))
+    } else {
+        target
+    };
+    Ok(match port {
+        Some(port) => format!("{target}:{port}"),
+        None => target,
+    })
+}
+
+pub(crate) fn canonical_endpoint(request: &RemoteGatewayRequest) -> Result<String, String> {
+    if request.transport == "ssh" {
+        let target = canonical_ssh_target(request)?;
+        return Ok(format!(
+            "ssh://{target}/{}",
+            request.remote_port.unwrap_or(18789)
+        ));
+    }
+    request
+        .url
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+        .map(remote_gateway::normalize_gateway_url)
+        .transpose()?
+        .map(|url| url.to_string())
+        .ok_or_else(|| "Enter the Gateway URL.".to_string())
 }
 
 #[cfg(test)]

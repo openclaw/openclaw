@@ -101,6 +101,7 @@ async function getLatestVersion(repo: string, signal?: AbortSignal): Promise<str
     url: `https://api.github.com/repos/${repo}/releases/latest`,
     timeoutMs: NETWORK_TIMEOUT_MS,
     signal,
+    dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-release-check",
     init: {
       headers: { "User-Agent": `${APP_NAME}-coding-agent` },
@@ -133,6 +134,7 @@ async function downloadFile(
     url,
     timeoutMs: DOWNLOAD_TIMEOUT_MS,
     signal,
+    dispatcherPolicy: { mode: "direct", connect: { signal } },
     auditContext: "tools-manager-download",
   });
   const { response } = guarded;

@@ -73,6 +73,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
   inspectionUrl?: string;
   sessionGeneration?: ChatRef;
   transcriptRoute?: OutboundSessionRoute;
+  displayOnly?: true;
   onTranscriptDiagnostic?: (message: string) => void;
   completion?: {
     job: CronJob;
@@ -226,6 +227,7 @@ export async function sendCronAnnouncePayloadStrict(params: {
           // Media paths still named in the text resolve against Gateway-managed media only.
           ...(params.dropReplyMedia ? { mediaAccess: { localRoots: [] } } : {}),
           transcriptRoute: params.transcriptRoute,
+          transcriptDisplayOnly: params.displayOnly,
           onTranscriptDiagnostic: params.onTranscriptDiagnostic,
           ...(params.completion
             ? {

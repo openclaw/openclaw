@@ -201,9 +201,10 @@ allow the `computer` tool. Turning on Host Desktop does not do this. An external
 VNC server on its own is not enough. See
 [Computer use](/nodes/computer-use#gateway-desktop).
 
-While you have control, copy and paste plain text with your usual shortcuts. To
-copy a link you picked up from a menu inside the desktop, choose **Copy to my
-computer** in the viewer controls.
+While you have control, you can paste plain text into the desktop with your usual shortcut.
+
+- **VNC:** You can also copy plain text back. To copy a link from a remote menu, choose **Copy to my computer** in the viewer controls.
+- **Native sharing:** Paste up to 16 KiB of plain text at a time. The viewer sends the text as keyboard input. Copy stays on the remote computer because the viewer cannot read its clipboard.
 
 If the desktop fails to stop, new viewers return the error. Fix the process or
 file error shown in the Gateway log, then turn Host Desktop off and on again.
@@ -244,6 +245,8 @@ native stream from an upgraded node. Keep using VNC until you upgrade.
 For native sharing on macOS, enable **Computer Control** and grant the signed
 OpenClaw app Screen Recording and Accessibility access. For VNC, turn on
 **System Settings → General → Sharing → Screen Sharing**.
+
+On Windows, native sharing of the signed-in desktop requires the [unsupported non-MSIX npm CLI workaround](/nodes/computer-use#windows-msix-desktop-exception). Windows Hub lacks `desktop.stream`, and the Store CLI runs in an isolated session.
 
 A choice made in a desktop app wins over that computer's local config.
 

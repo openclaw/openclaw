@@ -933,6 +933,7 @@ src/config/shell-env-expected-keys.ts
 src/config/skill-library-tool-split-migration.ts
 src/config/skill-workshop-plugin-migration.ts
 src/config/source-value-projection.ts
+src/config/ssh-machine-credentials.ts
 src/config/state-dir.ts
 src/config/talk.ts
 src/config/types.models.ts
@@ -1332,6 +1333,7 @@ src/infra/process-clock.ts
 src/infra/process-env.ts
 src/infra/process-exit-cleanup.ts
 src/infra/prototype-keys.ts
+src/infra/realpath-or-undefined.ts
 src/infra/request-header-secrets.ts
 src/infra/resolve-system-bin.ts
 src/infra/restart-stale-pids.ts
