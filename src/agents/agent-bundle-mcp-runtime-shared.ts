@@ -134,6 +134,19 @@ export type CreateSessionMcpRuntime = (params: {
   requesterScope?: SessionMcpRequesterScope;
   requesterConnect?: RequesterMcpConnect;
   configFingerprint?: string;
+  /**
+   * Latest published Gateway config, when the runtime manager owns one.
+   * Used to keep MCP refusals accurate after the owning runtime left the
+   * manager store: a later config change can remove or re-scope a server
+   * without the retired runtime observing the reload.
+   */
+  currentConfigPublication?: () =>
+    | {
+        cfg: OpenClawConfig;
+        manifestRegistry?: Pick<PluginManifestRegistry, "plugins">;
+        reloadPlugins?: boolean;
+      }
+    | undefined;
   toolOverrides?: Pick<SessionToolOverrides, "mcpServers" | "mcpToolsDeny">;
   toolDenylist?: string[];
 }) => SessionMcpRuntime | Promise<SessionMcpRuntime>;
