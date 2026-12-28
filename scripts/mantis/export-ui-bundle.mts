@@ -28,6 +28,7 @@ export function prepareUiBundleReader(scratch: string) {
         GOPPC64: "",
         GORISCV64: "",
         GOWASM: "",
+        GOTMPDIR: scratch,
         GOTOOLCHAIN: "local",
       },
       timeout: 60_000,

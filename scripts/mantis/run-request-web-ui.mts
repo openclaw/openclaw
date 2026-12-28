@@ -45,7 +45,6 @@ try {
 assertPodmanProofStorage();
 const output = path.resolve(outputArg);
 mkdirSync(path.dirname(output), { recursive: true });
-const scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
 const name = `mantis-candidate-${randomUUID()}`;
 const observer = `mantis-observer-${randomUUID()}`;
 const restrictions = [
@@ -68,8 +67,15 @@ function container(args: string[], options: { input?: Buffer; timeout?: number }
   });
 }
 const ownedContainers: string[] = [];
+// Evidence can be mounted noexec. The verified proof volume hosts runnable
+// code and its storage teardown also covers interrupted invocations.
+const readerScratch = mkdtempSync(
+  path.join(process.env.MANTIS_PODMAN_ROOT!, "volume", "ui-reader-"),
+);
+let scratch: string | undefined;
 try {
-  const exportUiBundle = prepareUiBundleReader(scratch);
+  const exportUiBundle = prepareUiBundleReader(readerScratch);
+  scratch = mkdtempSync(path.join(path.dirname(output), "request-build-"));
   mkdirSync(output);
   chmodSync(output, 0o777);
   ownedContainers.push(observer, name);
@@ -142,5 +148,11 @@ try {
       console.error(`Cleanup requires checking owned container ${owned}`);
     }
   }
-  rmSync(scratch, { recursive: true, force: true });
+  try {
+    if (scratch) {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(readerScratch, { recursive: true, force: true });
+  }
 }
