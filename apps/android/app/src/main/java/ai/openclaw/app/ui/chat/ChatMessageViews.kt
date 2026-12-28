@@ -68,10 +68,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.HorizontalAlignmentLine
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.semantics.Role
@@ -118,17 +118,23 @@ internal fun ChatBubbleContainer(
           content = content,
         )
       } else {
-        ChatMessageTextSurface(user, content)
+        ChatMessageTextSurface(user, row = null, content = content)
       }
     }
   }
 }
 
-private val ChatTextBottom = HorizontalAlignmentLine(::maxOf)
-
-internal class ChatReaderTextRun {
-  val top = HorizontalAlignmentLine(::minOf)
-  var distance: Int? = null
+@Composable
+private fun rememberTextEdge(
+  row: ChatReaderAnchors.Row,
+  run: Int = -1,
+): ChatReaderAnchors.TextEdge {
+  val edge = remember(row, run) { ChatReaderAnchors.TextEdge(run) }
+  DisposableEffect(edge) {
+    row.textEdges.add(edge)
+    onDispose { row.textEdges.remove(edge) }
+  }
+  return edge
 }
 
 @Composable
@@ -141,44 +147,23 @@ internal fun ChatReaderTextBlock(
     content()
     return
   }
-  val run = remember(row, index) { ChatReaderTextRun() }
-  DisposableEffect(run) {
-    row.textRuns[index] = run
-    onDispose { row.textRuns.remove(index, run) }
-  }
-  Box(
-    modifier =
-      Modifier.layout { measurable, constraints ->
-        val text = measurable.measure(constraints)
-        layout(text.width, text.height, mapOf(run.top to 0)) { text.placeRelative(0, 0) }
-      },
-  ) { content() }
+  Box(modifier = rememberTextEdge(row, index).modifier) { content() }
 }
 
-internal fun Modifier.measureChatTextTail(row: ChatReaderAnchors.Row?): Modifier {
-  if (row == null) return this
-  return layout { measurable, constraints ->
-    val content = measurable.measure(constraints)
-    val bottom = content[ChatTextBottom]
-    row.textTail = if (bottom in 0..content.height) content.height - bottom else null
-    for (run in row.textRuns.values) {
-      val top = content[run.top]
-      run.distance = if (top in 0..content.height) content.height - top else null
-    }
-    layout(content.width, content.height) { content.placeRelative(0, 0) }
-  }
-}
+internal fun Modifier.measureChatTextTail(row: ChatReaderAnchors.Row?): Modifier = if (row == null) this else onPlaced { row.textContainer = it }
 
 @Composable
 internal fun ChatMessageTextSurface(
   user: Boolean,
+  row: ChatReaderAnchors.Row? = LocalChatReaderRow.current,
   content: @Composable ColumnScope.() -> Unit,
 ) {
+  val modifier = if (row == null) Modifier else rememberTextEdge(row).modifier
   Surface(
     modifier =
-      Modifier.layout { measurable, constraints ->
+      modifier.layout { measurable, constraints ->
         val placeable = measurable.measure(constraints.copy(minWidth = 0, maxWidth = (constraints.maxWidth * chatBubbleWidthFraction(user)).roundToInt()))
-        layout(placeable.width, placeable.height, mapOf(ChatTextBottom to placeable.height)) { placeable.placeRelative(0, 0) }
+        layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
       },
     shape = RoundedCornerShape(if (user) CHAT_BUBBLE_CORNER_RADIUS_DP.dp else 0.dp),
     color = if (user) ClawTheme.colors.userMessageSurface else Color.Transparent,

@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LocalPinnableContainer
 import androidx.compose.ui.layout.PinnableContainer
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.IntSize
 import kotlin.math.roundToInt
@@ -38,9 +39,24 @@ internal class ChatReaderAnchors(
     val container: PinnableContainer?,
   ) {
     val points = mutableSetOf<ChatReaderAnchor>()
-    var textTail: Int? = null
-    val textRuns = mutableMapOf<Int, ChatReaderTextRun>()
+    var textContainer: LayoutCoordinates? = null
+    val textEdges = mutableSetOf<TextEdge>()
     var pendingImages by mutableStateOf(emptySet<Any>())
+
+    fun distance(edge: TextEdge): Int? {
+      val content = textContainer?.takeIf { it.isAttached } ?: return null
+      val block = edge.coordinates?.takeIf { it.isAttached } ?: return null
+      val y = if (edge.run < 0) block.size.height.toFloat() else 0f
+      val position = content.localPositionOf(block, Offset(0f, y)).y.roundToInt()
+      return (content.size.height - position).takeIf { it in 0..content.size.height }
+    }
+  }
+
+  internal class TextEdge(
+    val run: Int,
+  ) {
+    var coordinates: LayoutCoordinates? = null
+    val modifier = Modifier.onPlaced { coordinates = it }
   }
 
   private class Reading(
@@ -90,14 +106,23 @@ internal class ChatReaderAnchors(
   fun textRun(
     key: Any,
     offset: Int,
-  ): Int = rows[key]?.textRuns?.entries?.maxOfOrNull { (index, run) -> if ((run.distance ?: -1) > offset) index else -1 } ?: -1
+  ): Int {
+    val row = rows[key] ?: return -1
+    return row.textEdges.maxOfOrNull { if (it.run >= 0 && (row.distance(it) ?: -1) > offset) it.run else -1 } ?: -1
+  }
 
   fun textTail(
     key: Any,
     run: Int,
   ): Int? {
     val row = rows[key] ?: return null
-    return if (run < 0) row.textTail else row.textRuns[run]?.distance
+    var nearest: Int? = null
+    for (edge in row.textEdges) {
+      if (edge.run != run) continue
+      val distance = row.distance(edge) ?: continue
+      if (nearest == null || distance < nearest) nearest = distance
+    }
+    return nearest
   }
 
   fun decodingImages(key: Any): Boolean = !rows[key]?.pendingImages.isNullOrEmpty()
