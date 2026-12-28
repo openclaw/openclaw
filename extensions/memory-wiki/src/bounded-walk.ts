@@ -1,6 +1,4 @@
-import fs from "node:fs/promises";
 import path from "node:path";
-import { listDirectoryTreeStrict } from "openclaw/plugin-sdk/file-access-runtime";
 import {
   walkRootDirectory,
   type RootWalkEntry,
@@ -47,11 +45,28 @@ export async function walkMemoryWikiDirectory(
 export async function countMemoryWikiDirectoryEntries(
   rootDir: string,
   relativeDir: string,
+  maxEntries = MEMORY_WIKI_WALK_MAX_ENTRIES,
 ): Promise<number> {
-  const directory = await fs.realpath(path.join(rootDir, relativeDir));
-  const entries = await listDirectoryTreeStrict(directory, {
-    maxDepth: MEMORY_WIKI_WALK_MAX_DEPTH,
-  });
+  const entries: { relativePath: string }[] = [];
+  try {
+    for await (const entry of walkRootDirectory(rootDir, relativeDir, {
+      maxDepth: MEMORY_WIKI_WALK_MAX_DEPTH,
+      maxEntries,
+      symlinkPolicy: "include",
+      limitBehavior: "throw",
+    })) {
+      entries.push(entry);
+    }
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "not-file" || code === "not-found") {
+      return 0;
+    }
+    if (code === "too-large") {
+      return Number.POSITIVE_INFINITY;
+    }
+    throw error;
+  }
   return entries.length;
 }
 

@@ -292,6 +292,53 @@ describe("ingestMemoryWikiSources", () => {
     expect(String(batch.failed?.error)).toContain("sources/ is full");
   });
 
+  it("does not refresh a page when there is no room left for the index", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-refresh-");
+    const inputPath = (await writeInputs(rootDir, ["one"]))[0] as string;
+    const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
+    await ingestMemoryWikiSource({ config, inputPath, nowMs });
+    const sources = path.join(config.vault.path, "sources");
+    await fs.rm(path.join(sources, "index.md"));
+    await fs.writeFile(path.join(sources, "filler.md"), "x", "utf8");
+    const before = await fs.readFile(path.join(sources, "one.md"), "utf8");
+    await fs.writeFile(inputPath, "new body\n", "utf8");
+    const batch = { config, items: [{ inputPath }], maxSourceEntries: 2 };
+
+    const full = await ingestMemoryWikiSources(batch);
+
+    expect(full.results).toEqual([]);
+    expect(String(full.failed?.error)).toContain("sources/ is full");
+    await expect(fs.readFile(path.join(sources, "one.md"), "utf8")).resolves.toBe(before);
+
+    await fs.rm(path.join(sources, "filler.md"));
+    const freed = await ingestMemoryWikiSources(batch);
+
+    expect(freed.failed).toBeUndefined();
+    expect(freed.results[0]?.created).toBe(false);
+    await expect(fs.readFile(path.join(sources, "one.md"), "utf8")).resolves.toContain("new body");
+  });
+
+  it("does not count a sources/ folder that leaves the vault, like the compile walk", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-outside-");
+    const vault = path.join(rootDir, "vault");
+    await fs.mkdir(vault);
+    await fs.mkdir(path.join(rootDir, "outside"));
+    await fs.symlink(path.join(rootDir, "outside"), path.join(vault, "sources"));
+
+    await expect(walkMemoryWikiDirectory(vault, "sources")).rejects.toThrow();
+    await expect(countMemoryWikiDirectoryEntries(vault, "sources")).rejects.toThrow();
+  });
+
+  it("counts a missing folder as empty and one past the walk budget as over any limit", async () => {
+    const rootDir = await createTempDir("memory-wiki-ingest-batch-budget-");
+    await writeInputs(rootDir, ["one", "two"]);
+
+    await expect(countMemoryWikiDirectoryEntries(rootDir, "missing")).resolves.toBe(0);
+    await expect(countMemoryWikiDirectoryEntries(rootDir, ".", 1)).resolves.toBe(
+      Number.POSITIVE_INFINITY,
+    );
+  });
+
   it("parses batch lists, skipping blanks and comments", () => {
     expect(
       parseMemoryWikiIngestBatch(
@@ -401,7 +448,8 @@ describe("wiki ingest --batch", () => {
   it("keeps terminal controls from the list's own name out of admission errors", async () => {
     const rootDir = await createTempDir("memory-wiki-ingest-batch-admit-");
     const { config } = await createVault({ rootDir: path.join(rootDir, "vault") });
-    const hostile = path.join(rootDir, "list\u001b[31m\u202e.tsv");
+    const escape = process.platform === "win32" ? "" : "\u001b";
+    const hostile = path.join(rootDir, `list${escape}[31m\u202e.tsv`);
     const rejections: [string | Buffer | undefined, RegExp][] = [
       [undefined, /ENOENT/],
       [Buffer.from([0xff, 0x0a]), /must be valid UTF-8/],
@@ -428,13 +476,15 @@ describe("wiki ingest --batch", () => {
     await fs.writeFile(source, "body\n", "utf8");
     const list = path.join(rootDir, "list.tsv");
 
-    for (const lines of [[`${source}\tTitle\u202e`], [`${source}\tTitle\u202e`, "missing.txt"]]) {
+    const title = "Title\u202e\u009b31m\u007f";
+
+    for (const lines of [[`${source}\t${title}`], [`${source}\t${title}`, "missing.txt"]]) {
       await fs.writeFile(list, lines.join("\n"), "utf8");
       const stdout = await runWikiIngest(config, ["--batch", list, "--json"]);
-      expect(stdout).not.toContain("\u202e");
-      expect(JSON.parse(stdout).results).toMatchObject([
-        { sourcePath: source, title: "Title\u202e" },
-      ]);
+      for (const control of ["\u202e", "\u009b", "\u007f"]) {
+        expect(stdout).not.toContain(control);
+      }
+      expect(JSON.parse(stdout).results).toMatchObject([{ sourcePath: source, title }]);
     }
   });
 

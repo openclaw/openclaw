@@ -72,6 +72,7 @@ const ANSI_ESCAPE_SEQUENCE_PATTERN = new RegExp(
 );
 const TERMINAL_CONTROL_CHARACTER_PATTERN = new RegExp(String.raw`[\x00-\x1F\x7F-\x9F]+`, "g");
 const UNICODE_FORMAT_CONTROL_PATTERN = /[\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+const DELETE_AND_C1_CONTROL_PATTERN = new RegExp(String.raw`[\x7F-\x9F]`, "g");
 
 type WikiJsonOptions = {
   json?: boolean;
@@ -140,10 +141,13 @@ function sanitizeGatewayStringForTerminal(value: string): string {
 }
 
 function escapeGatewayJsonForTerminal(json: string): string {
-  return json.replace(UNICODE_FORMAT_CONTROL_PATTERN, (char) => {
+  const escape = (char: string) => {
     const codePoint = char.codePointAt(0);
     return typeof codePoint === "number" ? `\\u${codePoint.toString(16).padStart(4, "0")}` : "";
-  });
+  };
+  return json
+    .replace(UNICODE_FORMAT_CONTROL_PATTERN, escape)
+    .replace(DELETE_AND_C1_CONTROL_PATTERN, escape);
 }
 
 function writeOutput(output: string) {

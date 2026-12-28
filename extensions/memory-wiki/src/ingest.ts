@@ -209,15 +209,17 @@ export async function ingestMemoryWikiSources(params: {
       ...(signal ? { signal } : {}),
     });
     let sourceEntries = await countSourceEntriesWithIndex(config.vault.path);
-    const beforeCreate = () => {
-      if (sourceEntries >= maxSourceEntries) {
+    const assertSourcesFit = (added: number) => {
+      if (sourceEntries + added > maxSourceEntries) {
         throw new Error(
-          `sources/ is full: \`wiki compile\` reads at most ${maxSourceEntries} entries per folder.`,
+          `sources/ is full: \`wiki compile\` reads at most ${maxSourceEntries} entries per folder, including its index. Move entries out of sources/ and retry.`,
         );
       }
     };
+    const beforeCreate = () => assertSourcesFit(1);
     for (const item of items.slice(results.length)) {
       try {
+        assertSourcesFit(0);
         const { source, logFailure } = await writeMemoryWikiSourcePage({
           config,
           inputPath: item.inputPath,
