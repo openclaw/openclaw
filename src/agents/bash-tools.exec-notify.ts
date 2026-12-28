@@ -25,12 +25,15 @@ import type {
 } from "../gateway/server-methods/types.js";
 import { isAbortError } from "../infra/abort-signal.js";
 import { cronRunAcceptance } from "../infra/agent-run-registry.automation.js";
+import { getAgentRunContext } from "../infra/agent-run-registry.js";
 import { sleepWithAbort } from "../infra/backoff.js";
 import { formatErrorMessage } from "../infra/errors.js";
 import { resolveEventSessionKeyForPolicy } from "../infra/event-session-routing.js";
 import {
   execRequestAbortSignal,
+  hasUnansweredUserReplyExecRequestOwner,
   readExecRequestOwners,
+  setExecRequestOwnersUnansweredUserReply,
   withExecRequestOwners,
 } from "../infra/exec-request-context.js";
 import { formatDurationCompact } from "../infra/format-time/format-duration.ts";
@@ -161,6 +164,13 @@ export async function awaitExecsForYield(
     if (session.independentService && runId) {
       session.wakeOwners = wakeOwners;
     }
+    const continues = runId ? getAgentRunContext(runId)?.resumesRunId : undefined;
+    if (
+      runId &&
+      (!session.resumeOwnerRunId || (continues && [session.resumeOwnerRunId].includes(continues)))
+    ) {
+      session.resumeOwnerRunId = runId;
+    }
     const write = markProcessAwaitedByYield(session, runId);
     if (write) {
       writes.push(write);
@@ -189,7 +199,7 @@ export function armExecStallNotice(session: ProcessSession, subagentSession: boo
       session.stallNotice !== undefined ||
       session.durable ||
       session.exitWakeAfterYield ||
-      session.resumesYieldedRun !== undefined ||
+      session.resumesYieldedRun === false ||
       session.exited ||
       session.exitNotified ||
       !session.notifyOnExit
@@ -223,6 +233,8 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
     lastLine ? `Last output: ${lastLine}` : "No output yet.",
     `Nothing was stopped. Inspect: process poll ${session.id}. Stop: process kill ${session.id}. This notice is sent once per command.`,
   ].join("\n");
+  const owners = notificationOwners(session);
+  let answerOwed = false;
   const id = `exec-stall:${processSessionInstanceId(session)}`;
   try {
     runOutsideAsyncWorkScope(() =>
@@ -240,12 +252,18 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
               deliveryContext: session.notifyDeliveryContext,
               expectedTarget: target,
             },
-            notificationOwners(session),
+            owners,
           ),
         );
         session.stallNotice = notice;
+        void notice.accepted.then(() => {
+          answerOwed = hasUnansweredUserReplyExecRequestOwner(owners);
+        });
         void notice.settled.then((outcome) => {
           session.stallNotice = null;
+          if (answerOwed && session.resumesYieldedRun) {
+            setExecRequestOwnersUnansweredUserReply(owners, true);
+          }
           if (outcome.status === "failed") {
             logWarn(
               `exec: stall notice ${session.id} was not delivered (${sessionKind(eventSessionKey)} session; ${outcome.error}).`,
@@ -431,36 +449,29 @@ export async function captureOwedRequesterTarget(
       checked.release();
     },
   };
-  let assertAuthorized = () => {};
-  let target: SessionEventTarget;
+  const authorized = scheduled
+    ? { ...admitted, assertCurrent }
+    : await prepareSessionPrincipalRunAuthority({
+        ...to,
+        profileId: admitted.authority.profileId,
+        preserveRecordedSource: true,
+        retainForRun: true,
+        participationCeiling: admitted.authority.participationCeiling,
+        restored: admitted,
+        context,
+        assertCurrent,
+      });
   try {
-    target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
-      operatorAuthority: admitted.authority,
-      assertCurrent: () => {
-        assertCurrent();
-        assertAuthorized();
-      },
+    const target = await captureSessionEventTarget(to.agentId, to.sessionKey, {
+      operatorAuthority: authorized.authority,
+      assertCurrent: authorized.assertCurrent,
     });
+    bindGatewayContextResolver(target, context.resolveGatewayContext);
+    return { target, release: authorized.release };
   } catch (error) {
-    admitted.release();
+    authorized.release();
     throw error;
   }
-  bindGatewayContextResolver(target, context.resolveGatewayContext);
-  if (scheduled) {
-    return { target, release: admitted.release };
-  }
-  const authorized = await prepareSessionPrincipalRunAuthority({
-    ...to,
-    sessionId: target.sessionId,
-    profileId: admitted.authority.profileId,
-    preserveRecordedSource: true,
-    participationCeiling: admitted.authority.participationCeiling,
-    restored: admitted,
-    context,
-    assertCurrent,
-  });
-  assertAuthorized = authorized.assertCurrent;
-  return { target, release: authorized.release };
 }
 
 const CRON_RETRY_MS = 1_000;
@@ -581,6 +592,9 @@ async function notifyOnExit(
       sessionKey: eventSessionKey,
       contextKey: `exec:${session.id}`,
       deliveryContext: session.notifyDeliveryContext,
+      ...(session.resumesYieldedRun && session.resumeOwnerRunId
+        ? { resumesRunId: session.resumeOwnerRunId }
+        : {}),
     },
     notificationOwners(session),
   );

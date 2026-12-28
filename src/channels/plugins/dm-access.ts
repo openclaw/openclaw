@@ -163,7 +163,7 @@ export function readTextDmAllowFrom(params: {
   const value =
     readCanonicalOrLegacy(params.account, params.mode, "allowFrom") ??
     readCanonicalOrLegacy(params.parent, params.mode, "allowFrom");
-  return typeof value === "string" ? value.trim() : undefined;
+  return typeof value === "string" || typeof value === "number" ? String(value).trim() : undefined;
 }
 
 export function resolveChannelDmAccess(params: {

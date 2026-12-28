@@ -122,8 +122,10 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Optional Fast mode for OpenClaw approval reviews: true requests priority processing on supported OpenAI Responses and ChatGPT/OAuth routes; false requests standard processing. Omit to preserve provider defaults. Fast mode may cost more and is subject to provider availability. Does not configure native Codex Guardian.",
   "tools.exec.reviewer.timeoutMs":
     "Per-stage exec reviewer timeout in milliseconds for model preparation and completion before falling back to human approval (default: 30000).",
+  "tools.exec.allowMachines":
+    'Saved SSH machines that agents can use by default. List machine names, matching capital letters exactly, or use ["*"] for all saved machines, including ones added later. Unset or [] allows none. An agent’s own list replaces this one. Does not restrict paired nodes. Command rules still apply.',
   "agents.entries.*.tools.exec.allowMachines":
-    "Names of saved SSH machines this agent can use. Match capital letters exactly. Leave unset to inherit all saved machines, or use an empty list to allow none. Command rules still apply.",
+    'Saved SSH machines this agent can use, replacing tools.exec.allowMachines. List machine names, matching capital letters exactly, or use ["*"] for all saved machines. Use [] to allow none. Leave unset to use the default for all agents. Does not restrict paired nodes. Command rules still apply.',
   "gateway.nodes.ssh":
     "SSH machines available by name for individual exec commands. Save each host, user, and port in Settings → Devices. The computer running OpenClaw must already trust the host key and have SSH access.",
   "tools.exec.node":
@@ -473,6 +475,8 @@ export const RUNTIME_FIELD_HELP: Record<string, string> = {
     "Interval in milliseconds for periodic telemetry flush from buffers to the collector. Increase to reduce export chatter, or lower for faster visibility during active incident response.",
   "diagnostics.otel.captureContent":
     "Opt-in OTEL span content capture. Defaults to off; true captures non-system message and tool content.",
+  "diagnostics.otel.httpTraceparentProxies":
+    "IP addresses or CIDRs of proxies that sanitize and supply W3C traceparent headers. The direct peer must also match gateway.trustedProxies. Leave unset to start local traces.",
   "diagnostics.otel.postgresTraceComment":
     "Prefix traced PostgreSQL store queries with a traceparent SQL comment (default: false). This exposes trace IDs in database logs and bypasses prepared statement reuse for these queries.",
   "diagnostics.otel.controlUi":

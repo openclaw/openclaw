@@ -1,3 +1,4 @@
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import { deliverGoalCommandResult } from "../../../auto-reply/reply/goal-continuation.js";
 import { isSilentReplyText, SILENT_REPLY_TOKEN } from "../../../auto-reply/tokens.js";
 import { hasSqliteWorkerOutcomeUnknown } from "../../../infra/sqlite-worker-contract.js";
@@ -11,6 +12,7 @@ import {
 } from "../../../sessions/session-controller.mailbox.js";
 import { waitForSessionRunEnd } from "../../../sessions/session-controller.native-runtime.js";
 import { isSessionRunActive } from "../../../sessions/session-controller.queries.js";
+import { SESSION_STALL_ERROR } from "../../../sessions/session-controller.watchdog-error.js";
 import { isCronSessionKey } from "../../../sessions/session-key-utils.js";
 import { createLazyPromise } from "../../../shared/lazy-promise.js";
 import { subagentCompletionForOutcome } from "../../../shared/subagent-completion.js";
@@ -364,7 +366,8 @@ async function runSubagentAnnounceFlowBound(
 
     const taskLabel = params.label || params.task || "task";
     const statusLabel = killed
-      ? describeChildrenEndedWithoutResult([taskLabel])
+      ? describeChildrenEndedWithoutResult([truncateUtf16Safe(taskLabel, 300)]) +
+        (outcome.error === SESSION_STALL_ERROR ? `: ${outcome.error}` : "")
       : {
           ok: "completed; ready for parent review",
           timeout: outcome.error ? `timed out: ${outcome.error}` : "timed out",

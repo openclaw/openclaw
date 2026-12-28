@@ -755,6 +755,9 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
                 profile.configuredForProvider = true;
               }
               const credential = store.profiles[prof.profileId];
+              if (providerUsageRuntime.accountProviders.has(prof.profileId)) {
+                profile.accountUsage = true;
+              }
               profile.refreshExpiresAt =
                 credential?.type === "oauth" ? credential.refreshExpiresAt : undefined;
               const planLabel =
@@ -820,6 +823,7 @@ export const modelsAuthStatusHandlers: GatewayRequestHandlers = {
               ? {
                   providerId: usageKey,
                   windows: usage.windows,
+                  ...(usage.usageSource ? { usageSource: usage.usageSource } : {}),
                   ...(usage.summary ? { summary: usage.summary } : {}),
                   ...(usage.plan ? { plan: usage.plan } : {}),
                   ...(usage.billing?.length ? { billing: usage.billing } : {}),

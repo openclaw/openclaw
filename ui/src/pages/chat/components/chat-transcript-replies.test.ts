@@ -420,11 +420,27 @@ const deliveredSend = (automation?: object) => ({
   ...(automation ? { openclawAutomation: automation } : {}),
 });
 
+it("keeps a direct answer unlabeled across a tool result and an unkeyed final section", async () => {
+  const { container, start } = threadView(
+    replyProps([
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      { ...turn("t4", "toolResult", "Passed"), toolName: "exec", toolCallId: "check" },
+      turn("a5", "assistant", "Ready"),
+    ]),
+  );
+  await start();
+  expectEntryText(container, "a3", "Checking");
+  expectEntryText(container, "a5", "Ready");
+  expect(container.querySelector(replyName)).toBeNull();
+});
+
 it("keeps one reply header when a context handoff is recorded after commentary starts", async () => {
   const run = { runId: "run-a" };
   const messages = [
-    turn("p1", "user", "Earlier", bob),
     prompt,
+    unrelated,
     { ...turn("a3", "assistant", "Checking the layout", run), ...openAIModel, phase: "commentary" },
     {
       ...turn("a4", "assistant", "", {
@@ -477,6 +493,52 @@ const ownerParticipant: ContextSession = {
   participants: [{ identity: { id: "alice", type: "profile" }, label: "Alice" }],
 };
 it.each<ReplyContext>([
+  [
+    "direct answer in a shared chat",
+    [prompt, turn("a4", "assistant", "Ready")],
+    [],
+    outsideParticipant,
+  ],
+  [
+    "an intervening question",
+    [prompt, unrelated, turn("a4", "assistant", "Ready", { runId: "run-a" })],
+    ["Alice"],
+  ],
+  [
+    "an earlier question is identified only by its client and run",
+    [
+      turn("p1", "user", "Earlier", alice),
+      turn("p2", "user", "Check status", {
+        idempotencyKey: "run-a:user",
+        transport: { clients: [{ id: "cli", mode: "cli", displayName: "Task helper" }] },
+      }),
+      unrelated,
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    ["via CLI (Task helper)"],
+  ],
+  [
+    "an accepted steer immediately precedes the answer",
+    [
+      prompt,
+      turn("p3", "user", "Also check permissions", {
+        ...bob,
+        idempotencyKey: "steer:user",
+        steerTargetRunId: "run-a",
+      }),
+      turn("a4", "assistant", "Ready", { runId: "run-a" }),
+    ],
+    [],
+  ],
+  [
+    "a background task resumes without a matching prompt",
+    [
+      turn("p1", "user", "Earlier", alice),
+      unrelated,
+      turn("a4", "assistant", "Finished", { runId: "another", continuation: { source: "exec" } }),
+    ],
+    ["Bob"],
+  ],
   ["owned run", [prompt, unrelated, linkedAnswer], ["Alice"]],
   ["1:1 current prompt", [prompt, linkedAnswer], []],
   ["1:1 older prompt", [prompt, olderPrompt, linkedAnswer], ["Alice"]],
@@ -499,6 +561,17 @@ it.each<ReplyContext>([
       prompt,
       deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
       turn("a5", "assistant", "Foreground answer", { runId: "run-a" }),
+    ],
+    ["Alice"],
+  ],
+  [
+    "a delivery interrupts two sections of the same answer",
+    [
+      turn("p1", "user", "Earlier", bob),
+      prompt,
+      turn("a3", "assistant", "Checking", { runId: "run-a" }),
+      deliveredSend({ kind: "session", sessionKey: "agent:main:other" }),
+      turn("a5", "assistant", "Ready", { runId: "run-a" }),
     ],
     ["Alice"],
   ],

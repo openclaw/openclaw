@@ -219,6 +219,9 @@ async function readSystemdManagerCommand(
       refuseManualStart: refuseManualStart === true,
     });
     if (startRefusal && loadState === "masked") {
+      if (locationOnly && !opts?.requireLoaded && activeState === "inactive") {
+        return null;
+      }
       throw new ServiceStartRefusalError(startRefusal);
     }
     if (loadState === "not-found") {
