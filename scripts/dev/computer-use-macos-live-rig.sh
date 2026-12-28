@@ -367,7 +367,8 @@ run_fixture() {
   local sentinel_title="$3"
   local before_text="$4"
   local target_pid sentinel_pid target_window sentinel_window
-  gjs -c '
+  # GLib gives CHARSET precedence over LC_CTYPE, but shell arguments use the character locale.
+  CHARSET="" gjs -c '
     imports.gi.versions.Gtk = "3.0";
     const { GLib, Gtk } = imports.gi;
     Gtk.init(null);
