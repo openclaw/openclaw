@@ -165,12 +165,6 @@ function isApprovedElevatedSender(params: {
   const senderId = normalizeOptionalString(params.ctx.SenderId);
   const senderFrom = normalizeOptionalString(params.ctx.From);
   const senderE164 = normalizeOptionalString(params.ctx.SenderE164);
-  // An event turn's names date from the message that started its work, so they can't raise its access.
-  // Only a channel interaction, which arrives as a plugin event, checks the sender's name again.
-  const hasCurrentNames =
-    params.ctx.InternalTurnSource !== "event" ||
-    params.ctx.InputProvenance?.sourceTool === "plugin";
-  const mutableTokens = (value?: string) => buildMutableTokens(hasCurrentNames ? value : undefined);
   const identityTokens = (value: string | undefined, includeStripped: boolean) =>
     value
       ? buildFormattedTokens({ formatAllowFrom: params.formatAllowFrom, value, includeStripped })
@@ -185,9 +179,9 @@ function isApprovedElevatedSender(params: {
       true,
     ),
     e164: identityTokens(senderE164, false),
-    name: mutableTokens(params.ctx.SenderName),
-    username: mutableTokens(params.ctx.SenderUsername),
-    tag: mutableTokens(params.ctx.SenderTag),
+    name: buildMutableTokens(params.ctx.SenderName),
+    username: buildMutableTokens(params.ctx.SenderUsername),
+    tag: buildMutableTokens(params.ctx.SenderTag),
   };
   const senderIdentityTokens = new Set([
     ...fieldTokens.id,

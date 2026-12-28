@@ -1,11 +1,13 @@
+import { GatewayDispatchEvents } from "discord-api-types/v10";
 import type { ChannelGroupContext } from "openclaw/plugin-sdk/channel-contract";
 import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { afterEach, describe, expect, it } from "vitest";
-import { recordDiscordChannelName, setDiscordPolicyBindings } from "./channel-policy-state.js";
+import { setDiscordPolicyBindings } from "./channel-policy-state.js";
 import {
   resolveDiscordGroupRequireMention as requiresMention,
   resolveDiscordGroupToolPolicy as toolPolicy,
 } from "./group-policy.js";
+import { createInternalTestClient } from "./internal/test-builders.test-support.js";
 
 function createCfg(discord: Record<string, unknown>): OpenClawConfig {
   return { channels: { discord } } as OpenClawConfig;
@@ -108,7 +110,7 @@ describe("discord group policy", () => {
     const context = {
       cfg: createCfg({ guilds, accounts: { work: { guilds } } }),
       groupSpace: "guild",
-      groupId: "2470",
+      groupId: "999",
       groupChannel: "#ops",
     };
 
@@ -116,32 +118,31 @@ describe("discord group policy", () => {
     expectPolicy({ ...context, accountId: "work" }, denied.tools);
   });
 
-  it("matches a thread by its parent's name, never by its own title", () => {
-    const thread = {
-      cfg: guildConfig({ ...denied, channels: { ops: allowed } }),
-      groupSpace: "guild",
-      groupId: "357",
-      groupChannel: "#ops",
-    };
-    expectPolicy({ ...thread, groupParentId: "555" }, denied.tools, true);
-    recordDiscordChannelName("555", "general");
-    expectPolicy({ ...thread, groupParentId: "555" }, denied.tools, true);
-    recordDiscordChannelName("555", "ops");
-    expectPolicy({ ...thread, groupParentId: "555", groupChannel: "#title" }, allowed.tools, false);
-  });
-
-  it("matches a channel by its current name, not the name a turn started with", () => {
-    const channel = {
-      cfg: guildConfig({ ...allowed, channels: { ops: denied } }),
-      groupSpace: "guild",
-      groupId: "2471",
-    };
-    expectPolicy({ ...channel, groupChannel: "#ops" }, denied.tools, true);
-    recordDiscordChannelName("2471", "ops");
-    expectPolicy({ ...channel, groupChannel: "#general" }, denied.tools, true);
-    recordDiscordChannelName("2471", "general");
-    expectPolicy({ ...channel, groupChannel: "#ops" }, allowed.tools, false);
-  });
+  it.each([
+    { event: GatewayDispatchEvents.ChannelUpdate, parent: false, id: "2471" },
+    { event: GatewayDispatchEvents.GuildCreate, parent: true, id: "2472" },
+  ])(
+    "uses the name from $event only without a turn's name (thread: $parent)",
+    async ({ event, parent, id }) => {
+      const context = {
+        cfg: guildConfig({ ...allowed, channels: { ops: denied } }),
+        groupSpace: "guild",
+        groupId: parent ? "357" : id,
+        groupParentId: parent ? id : undefined,
+      };
+      const channel = { id, name: "ops" };
+      expectPolicy({ ...context, groupChannel: null }, allowed.tools);
+      await createInternalTestClient().dispatchGatewayEvent(
+        event,
+        event === GatewayDispatchEvents.GuildCreate
+          ? { id: "guild", channels: [channel] }
+          : channel,
+      );
+      expectPolicy({ ...context, groupChannel: null }, denied.tools);
+      expectPolicy({ ...context, groupChannel: "#general" }, allowed.tools, false);
+      expectPolicy(context, allowed.tools, false);
+    },
+  );
 
   it("prefers an id entry over a matching name entry", () => {
     const context = {

@@ -120,6 +120,7 @@ export type ReplyToolAuthorityOverlay = Readonly<{
   senderName?: string;
   senderUsername?: string;
   senderE164?: string;
+  senderNamesAtStart?: RequesterOrigin["senderNamesAtStart"];
   senderIsOwner: boolean;
   gitContributorProfileId?: string;
   inputProvenance?: InputProvenance;

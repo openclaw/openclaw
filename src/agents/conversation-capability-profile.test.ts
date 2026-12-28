@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAccountListHelpers } from "../channels/plugins/account-helpers.js";
+import type { ChannelGroupContext } from "../channels/plugins/types.core.js";
 import type { ChannelPlugin } from "../channels/plugins/types.public.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -497,5 +498,41 @@ describe("requester conversation policy admission", () => {
     expect(project(maintenance)).toEqual(["read", "write"]);
     expect(maintenance.sender.isOwner).toBe(false);
     expect(origin).not.toHaveProperty("senderIsOwner");
+  });
+
+  it("only narrows tools by the names a turn's work started with", () => {
+    const plugin = {
+      ...createChannelTestPluginBase({ id: "discord" }),
+      groups: {
+        resolveToolPolicy: ({ groupChannel }: ChannelGroupContext) => ({
+          deny: [groupChannel === null ? "write" : "read"],
+        }),
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "discord", source: "test", plugin }]));
+    const resolve = (names: { senderUsername?: string; senderName?: string }) =>
+      resolveProfile({
+        config: {
+          tools: {
+            toolsBySender: {
+              "*": { deny: ["exec"] },
+              "username:carol": {},
+              "name:Mallory": { deny: ["message"] },
+            },
+          },
+        },
+        requesterOrigin: {
+          sessionKey: "agent:main:discord:channel:room",
+          messageProvider: "discord",
+          chatType: "channel",
+          senderId: "carol",
+          senderNamesAtStart: { ...names, groupChannel: "#general" },
+        },
+      }).policy;
+
+    const allowedByName = resolve({ senderUsername: "carol" });
+    expect(allowedByName.senderPolicy).toEqual({ deny: ["exec"] });
+    expect(allowedByName.groupPolicy).toEqual({ deny: ["write", "read"] });
+    expect(resolve({ senderName: "Mallory" }).senderPolicy).toEqual({ deny: ["exec", "message"] });
   });
 });

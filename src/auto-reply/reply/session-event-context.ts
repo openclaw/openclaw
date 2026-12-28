@@ -38,7 +38,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { INTERNAL_MESSAGE_CHANNEL, isInternalMessageChannel } from "../../utils/message-channel.js";
 import { bindCommandOwnerAuthority, getCommandOwnerAuthority } from "../command-owner-authority.js";
 import { transferRequesterProfile } from "../requester-profile.js";
-import type { MsgContext } from "../templating.js";
+import type { MsgContext, RuntimeMsgContext } from "../templating.js";
 import type { SessionEventOptions, SessionEventTarget } from "./session-event-contract.js";
 import { captureSessionEventConfigPolicy } from "./session-event-policy.js";
 import {
@@ -273,7 +273,7 @@ export function buildSessionEventContext(params: {
     (!target.deliveryContext &&
       deliveryContext?.channel === INTERNAL_MESSAGE_CHANNEL &&
       deliveryContext.to === sessionKey);
-  const ctx: MsgContext = {
+  const ctx: MsgContext & Pick<RuntimeMsgContext, "SenderNamesAtStart"> = {
     AgentId: agentId,
     SessionKey: sessionKey,
     RuntimePolicySessionKey: readSessionEventTargetRuntimePolicySessionKey(target),
@@ -446,28 +446,20 @@ export function buildSessionEventContext(params: {
       },
     });
   }
-  // Whichever grant was bound above, the requester's own rules still limit the tools. An operator
-  // owner's turn on an internal channel has no channel rules, so it stays without a sender.
   if (!operatorAuthority?.grant.owner || !isInternalMessageChannel(deliveryContext?.channel)) {
     const onRequesterAccount = (requester: CommandOwnerRequester) =>
       deliveryContext?.channel === requester.channel &&
       normalizeAccountId(deliveryContext.accountId) === normalizeAccountId(requester.accountId);
-    // Owner authority goes wherever the turn goes, so the owner's own sender entry goes with it.
-    // Outside their conversation only the raw ID and number identify them, not a mutable name.
     if (commandOwner && onRequesterAccount(commandOwner.requester)) {
       ctx.SenderId = commandOwner.requester.senderId;
       ctx.SenderE164 = commandOwner.requester.senderE164;
     }
-    // Restore the requester only on their own account, where the raw ID names them, and only in the
-    // conversation they spoke in: a shared session's stored route can name another chat. Elsewhere
-    // the turn has no sender, except a command owner's, and gets the unknown-sender policy.
     const requester = readSessionEventTargetRetainedRequester(target);
     if (
       requester &&
       onRequesterAccount(requester) &&
       channelRouteTargetsShareConversation({ left: deliveryContext, right: requester.route })
     ) {
-      // The type is unset when the session's stored route differs, for example by a Slack thread.
       if (ctx.ChatType === undefined) {
         ctx.ChatType = requester.chatType;
       }
@@ -475,11 +467,10 @@ export function buildSessionEventContext(params: {
         ctx.SenderId = requester.senderId;
         ctx.SenderAliases = requester.senderAliases ? [...requester.senderAliases] : undefined;
         ctx.SenderE164 = requester.senderE164;
-        ctx.SenderName = requester.senderName;
-        ctx.SenderUsername = requester.senderUsername;
+        ctx.SenderNamesAtStart = requester.namesAtStart;
         ctx.GroupSpace = requester.groupSpace;
         ctx.ThreadParentId = requester.groupParentId;
-        ctx.GroupChannel = requester.groupChannel;
+        ctx.GroupChannel = undefined;
         ctx.ChatId = requester.conversationId;
       }
     }

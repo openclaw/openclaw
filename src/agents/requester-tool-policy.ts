@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeChatType } from "../channels/chat-type.js";
 import { resolveLegacyConversationToolPolicy } from "../channels/inbound-event/legacy-tool-policy.js";
@@ -343,7 +344,7 @@ function intersectToolPolicies(
 export function resolveRequesterConversationToolPolicy(
   params: RequesterToolPolicyParams,
 ): SandboxToolPolicy | undefined {
-  const policy = resolveConversationToolPolicy(params);
+  const policy = narrowByNamesAtStart(params, resolveConversationToolPolicy);
   const ceiling = params.toolPolicyCeilingOrigin;
   return ceiling
     ? intersectToolPolicies(
@@ -354,6 +355,49 @@ export function resolveRequesterConversationToolPolicy(
         }),
       )
     : policy;
+}
+
+export function resolveRequesterSenderToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  return narrowByNamesAtStart(params, resolveCurrentSenderToolPolicy);
+}
+
+function narrowByNamesAtStart(
+  params: RequesterToolPolicyParams,
+  resolve: (params: RequesterToolPolicyParams) => SandboxToolPolicy | undefined,
+): SandboxToolPolicy | undefined {
+  const origin = params.requesterOrigin;
+  if (!origin?.senderNamesAtStart) {
+    return resolve(params);
+  }
+  const current = resolve({ ...params, requesterOrigin: { ...origin, groupChannel: null } });
+  const atStart = resolve({
+    ...params,
+    requesterOrigin: { ...origin, ...origin.senderNamesAtStart },
+  });
+  return isDeepStrictEqual(current, atStart) ? current : intersectToolPolicies(current, atStart);
+}
+
+function resolveCurrentSenderToolPolicy(
+  params: RequesterToolPolicyParams,
+): SandboxToolPolicy | undefined {
+  const requester = params.requesterOrigin ?? params;
+  const senderPolicyMode = params.senderPolicyMode ?? "always";
+  return senderPolicyMode === "always" ||
+    (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId))
+    ? resolveSenderToolPolicy({
+        config: params.config,
+        agentId: params.agentId,
+        sessionKey: requester.sessionKey,
+        messageProvider: requester.messageProvider,
+        senderId: requester.senderId,
+        senderAliases: requester.senderAliases,
+        senderName: requester.senderName,
+        senderUsername: requester.senderUsername,
+        senderE164: requester.senderE164,
+      })
+    : undefined;
 }
 
 function resolveConversationToolPolicy(
@@ -480,31 +524,15 @@ export function resolveRequesterToolPolicies(
   const resolveCurrentRequesterPolicy =
     !delegatedPolicy.delegated ||
     (delegatedPolicy.source === "persisted-child" && params.requesterOrigin !== undefined);
-  const requester = params.requesterOrigin ?? params;
-  const senderPolicyMode = params.senderPolicyMode ?? "always";
-  const shouldResolveSenderPolicy =
-    senderPolicyMode === "always" ||
-    (senderPolicyMode === "when-sender-id" && Boolean(requester.senderId));
   const groupPolicy = resolveCurrentRequesterPolicy
     ? resolveRequesterConversationToolPolicy({
         ...params,
         conversationScope: params.conversationScope ?? readScheduledOwnerConversationScope(params),
       })
     : undefined;
-  const senderPolicy =
-    resolveCurrentRequesterPolicy && shouldResolveSenderPolicy
-      ? resolveSenderToolPolicy({
-          config: params.config,
-          agentId: params.agentId,
-          sessionKey: requester.sessionKey,
-          messageProvider: requester.messageProvider,
-          senderId: requester.senderId,
-          senderAliases: requester.senderAliases,
-          senderName: requester.senderName,
-          senderUsername: requester.senderUsername,
-          senderE164: requester.senderE164,
-        })
-      : undefined;
+  const senderPolicy = resolveCurrentRequesterPolicy
+    ? resolveRequesterSenderToolPolicy(params)
+    : undefined;
   if (delegatedPolicy.delegated) {
     return {
       delegated: true,

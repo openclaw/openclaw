@@ -1,22 +1,14 @@
-import { GatewayDispatchEvents } from "discord-api-types/v10";
 import type {
   DiscordGuildChannelConfig,
   DiscordGuildEntry,
   OpenClawConfig,
 } from "openclaw/plugin-sdk/config-contracts";
-import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import { withOpenClawTestState } from "openclaw/plugin-sdk/test-state";
 import { afterEach, expect, it, vi } from "vitest";
 import { setDiscordPolicyBindings } from "../channel-policy-state.js";
 import { resolveDiscordGroupToolPolicy } from "../group-policy.js";
 import { ChannelType } from "../internal/discord.js";
-import {
-  attachRestMock,
-  createInternalTestClient,
-} from "../internal/test-builders.test-support.js";
 import { installDiscordIngressTestRuntime } from "../test-support/ingress-runtime.js";
-import { resolveDiscordChannelInfo } from "./message-channel-info.js";
-import { clearDiscordChannelInfoCacheForTest } from "./message-channel-info.test-support.js";
 import { buildDiscordMessageProcessContext } from "./message-handler.context.js";
 import { preflightDiscordMessage } from "./message-handler.preflight.js";
 import {
@@ -29,10 +21,7 @@ import {
 
 installDiscordIngressTestRuntime();
 
-afterEach(() => {
-  setDiscordPolicyBindings("default", []);
-  clearDiscordChannelInfoCacheForTest();
-});
+afterEach(() => setDiscordPolicyBindings("default", []));
 
 it.each([
   { name: "text-channel thread", parentType: ChannelType.GuildText },
@@ -123,143 +112,6 @@ it.each([
     }
   });
 });
-
-// A background completion resolves the thread from its recorded facts, without the snapshot.
-it.each([
-  // Each case has its own parent, so it depends only on what its own events reported.
-  { name: "with the parent's info cached", parentId: "2461", denied: "exec" },
-  {
-    name: "after the parent's info left the cache",
-    parentId: "2462",
-    evict: true,
-    denied: "exec",
-  },
-  { name: "after the parent is renamed", parentId: "2463", rename: "renamed", denied: "write" },
-  {
-    name: "after the parent is renamed while disconnected",
-    parentId: "2464",
-    rename: "renamed",
-    reconnect: true,
-    denied: "write",
-  },
-])("applies an unresolved parent name entry to a thread's later turns: $name", async (row) => {
-  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
-    const channels = {
-      general: { tools: { deny: ["exec"] } },
-      renamed: { tools: { deny: ["write"] } },
-      // Named like the thread's title, which any member can choose.
-      focus: { tools: { allow: ["exec"] } },
-    };
-    const cfg: OpenClawConfig = {
-      session: { store: state.path("sessions.json") },
-      channels: { discord: { guilds: { "145": { requireMention: false, channels } } } },
-    };
-    const message = createDiscordMessage({
-      id: "1002",
-      channelId: "357",
-      content: "Please run this.",
-      author: { id: "111", username: "member", bot: false },
-    });
-    const preflight = await preflightDiscordMessage({
-      ...createDiscordPreflightArgs({
-        cfg,
-        discordConfig: cfg.channels?.discord,
-        client: createThreadClient({ threadId: "357", parentId: row.parentId }),
-        data: createGuildEvent({
-          channelId: "357",
-          guildId: "145",
-          author: message.author,
-          message,
-        }),
-      }),
-      guildEntries: cfg.channels?.discord?.guilds,
-      groupPolicy: "allowlist",
-    });
-    expect(preflight).not.toBeNull();
-    const result = await buildDiscordMessageProcessContext({
-      ctx: preflight!,
-      text: preflight!.messageText,
-      mediaList: [],
-    });
-    const payload = result!.ctxPayload;
-    expect(payload).toMatchObject({ ThreadParentId: row.parentId, GroupChannel: "#focus" });
-    if (row.evict) {
-      clearDiscordChannelInfoCacheForTest();
-    }
-    if (row.rename) {
-      const parent = { id: row.parentId, type: ChannelType.GuildText, name: row.rename };
-      await createInternalTestClient().dispatchGatewayEvent(
-        row.reconnect ? GatewayDispatchEvents.GuildCreate : GatewayDispatchEvents.ChannelUpdate,
-        row.reconnect ? { id: "145", channels: [parent] } : parent,
-      );
-    }
-    expect(
-      resolveDiscordGroupToolPolicy({
-        cfg,
-        accountId: payload.AccountId,
-        groupId: "357",
-        groupParentId: payload.ThreadParentId,
-        groupChannel: payload.GroupChannel,
-        groupSpace: payload.GroupSpace,
-        senderId: payload.SenderId,
-      }),
-    ).toEqual({ deny: [row.denied] });
-  });
-});
-
-it.each([
-  { subject: "a channel", event: "rename", lookup: "later", channelId: "2465" },
-  { subject: "a channel", event: "reconnect", lookup: "pending", channelId: "2466" },
-  { subject: "a thread's parent", event: "rename", lookup: "pending", channelId: "2467" },
-  { subject: "a thread's parent", event: "reconnect", lookup: "later", channelId: "2468" },
-])(
-  "keeps the new name of $subject after a $event with a $lookup channel lookup",
-  async ({ subject, event, lookup, channelId }) => {
-    const isParent = subject !== "a channel";
-    const original = { id: channelId, type: ChannelType.GuildText, name: "general" };
-    const renamed = { ...original, name: "renamed" };
-    const client = createInternalTestClient();
-    const response = createDeferred<typeof original>();
-    const get = vi.fn(() => response.promise);
-    attachRestMock(client, { get });
-    const channels = {
-      general: { tools: { allow: ["exec"] } },
-      renamed: { tools: { deny: ["exec"] } },
-    };
-    const policy = () =>
-      resolveDiscordGroupToolPolicy({
-        cfg: { channels: { discord: { guilds: { "145": { channels } } } } },
-        groupSpace: "145",
-        groupId: isParent ? "358" : channelId,
-        groupParentId: isParent ? channelId : undefined,
-        groupChannel: isParent ? "#title" : "#general",
-      });
-
-    const first = resolveDiscordChannelInfo(client, channelId);
-    if (lookup === "later") {
-      response.resolve(original);
-      await first;
-      expect(policy()).toEqual({ allow: ["exec"] });
-    }
-    await client.dispatchGatewayEvent(
-      event === "reconnect"
-        ? GatewayDispatchEvents.GuildCreate
-        : GatewayDispatchEvents.ChannelUpdate,
-      event === "reconnect" ? { id: "145", channels: [renamed] } : renamed,
-    );
-    if (lookup === "later") {
-      clearDiscordChannelInfoCacheForTest();
-      get.mockResolvedValue(renamed);
-      await expect(resolveDiscordChannelInfo(client, channelId)).resolves.toMatchObject({
-        name: "renamed",
-      });
-    } else {
-      response.resolve(original);
-      await first;
-    }
-    expect(policy()).toEqual({ deny: ["exec"] });
-  },
-);
 
 type ThreadOpenerCase = {
   name: string;

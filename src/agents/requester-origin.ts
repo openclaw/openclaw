@@ -3,6 +3,12 @@ import { normalizeChatType, type ChatType } from "../channels/chat-type.js";
 import { normalizeAccountId, normalizeOptionalAccountId } from "../routing/account-id.js";
 import { normalizeMessageChannel } from "../utils/message-channel-core.js";
 
+type SenderNamesAtStart = Readonly<{
+  senderName?: string;
+  senderUsername?: string;
+  groupChannel?: string;
+}>;
+
 export type RequesterOrigin = Readonly<{
   sessionKey: string;
   operatorProfileId?: string;
@@ -21,6 +27,8 @@ export type RequesterOrigin = Readonly<{
   senderName?: string | null;
   senderUsername?: string | null;
   senderE164?: string | null;
+  /** Names from when the turn's work started. They only narrow tool policy, never widen it. */
+  senderNamesAtStart?: SenderNamesAtStart;
 }>;
 
 type RequesterSenderKey = Extract<keyof RequesterOrigin, `sender${string}`>;
@@ -35,6 +43,7 @@ export const NO_REQUESTER_SENDER = {
   senderName: undefined,
   senderUsername: undefined,
   senderE164: undefined,
+  senderNamesAtStart: undefined,
 } as const satisfies { readonly [K in RequesterSenderKey]-?: undefined };
 
 type RequesterOriginCaptureInput = Omit<Partial<RequesterOrigin>, "accountId" | "chatType"> & {
@@ -112,6 +121,7 @@ export function captureRequesterOrigin(
     senderName: facts.senderName,
     senderUsername: facts.senderUsername,
     senderE164: facts.senderE164,
+    senderNamesAtStart: facts.senderNamesAtStart,
   };
   for (const [key, value] of Object.entries(origin)) {
     if (value === undefined) {

@@ -427,6 +427,7 @@ export function resolveInboundReplyToolAuthorityOverlay(params: {
     senderName: normalizeOptionalString(ctx.SenderName),
     senderUsername: normalizeOptionalString(ctx.SenderUsername),
     senderE164,
+    senderNamesAtStart: ctx.SenderNamesAtStart,
     senderIsOwner: params.senderIsOwner,
     gitContributorProfileId: getRequesterProfile(ctx)?.id ?? readSessionInputProfileId(ctx),
     inputProvenance: ctx.InputProvenance,

@@ -368,8 +368,6 @@ export function prepareReplyToolAuthority(
     ? decodedWakeOrigin
     : undefined;
   const wakeRequesterOrigin = imageOrigin ?? eventRequesterOrigin;
-  // A completion restores its requester's conversation so the turn resolves that conversation's
-  // policy. The restored ID never makes the turn open to that conversation's participants.
   const restoredConversation =
     channelConversationId !== undefined &&
     (eventRequesterOrigin !== undefined || internalSource === "exec" || internalSource === "node");

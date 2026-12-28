@@ -78,7 +78,9 @@ export function buildPersistedUserTurnMetadata(
   const replyPreviewText = normalizeOptionalString(input.replyToPreview?.text);
   const replyPreviewSender = normalizeOptionalString(input.replyToPreview?.senderLabel);
   const requesterOrigin = input.requesterOrigin
-    ? captureRequesterOrigin({ requesterOrigin: input.requesterOrigin })
+    ? captureRequesterOrigin({
+        requesterOrigin: { ...input.requesterOrigin, senderNamesAtStart: undefined },
+      })
     : undefined;
   return {
     ...(requesterOrigin ? { requesterOrigin } : {}),

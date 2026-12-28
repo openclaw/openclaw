@@ -58,12 +58,6 @@ export function recordDiscordChannelName(channelId: string, name: string): void 
   channelNames.set(channelId, name);
 }
 
-export function seedDiscordChannelName(channelId: string, name?: string): void {
-  if (name && !channelNames.has(channelId)) {
-    channelNames.set(channelId, name);
-  }
-}
-
 export function getDiscordChannelName(channelId?: string | null): string | undefined {
   return channelId ? channelNames.get(channelId) : undefined;
 }

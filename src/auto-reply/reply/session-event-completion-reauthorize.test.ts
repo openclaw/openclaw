@@ -30,9 +30,6 @@ import {
 vi.mock("../../agents/embedded-agent-runner/run.js", () => ({ runEmbeddedAgent: vi.fn() }));
 const runEmbeddedAgentMock = vi.mocked(runEmbeddedAgent);
 
-// #177510: a background exec completion continues its requester's own work. The requester is
-// allowed only through toolsBySender (never a command owner) and the wildcard denies exec.
-// The session lists one tool set (#212963), so a turn that may not use exec is refused at call time.
 const OWNER = "100001";
 const GUEST = "100002";
 const ACCOUNT = "owner-account";
@@ -43,10 +40,6 @@ const SIGNAL_SENDER = "+15551234567";
 const SIGNAL_UUID = "uuid:123e4567-e89b-12d3-a456-426614174000";
 const SLACK_USER = "U100001";
 
-// The real channel plugins own the conversation policy: a Telegram DM's entry under
-// channels.telegram.direct[chat] (its chat id is the sender id) and a Discord guild channel's
-// entry under channels.discord.guilds[guild], which Discord selects by guild id, then by the
-// channel's id, its thread parent's id, or its name.
 const facade = <T extends object>(pluginId: string) =>
   loadBundledPluginFacade<T>({ pluginId, artifactBasename: "channel-plugin-api.ts" });
 const { telegramPlugin } = await facade<{ telegramPlugin: ChannelPlugin }>("telegram");
@@ -66,7 +59,6 @@ const conversations = {
     route: { channel: "discord", to: `channel:${CHANNEL}`, accountId: ACCOUNT },
     origin: { conversationId: CHANNEL, groupId: CHANNEL, groupSpace: GUILD, groupChannel: "ops" },
   },
-  // A Discord thread is its own channel under a parent channel; its name is the thread title.
   thread: {
     sessionKey: `agent:main:discord:channel:${THREAD}`,
     chatType: "channel",
@@ -79,7 +71,6 @@ const conversations = {
       groupChannel: "#build",
     },
   },
-  // Signal names a sender by phone number and reports their UUID as an alias (#222513).
   signal: {
     sessionKey: "agent:main:completion-reauthorize",
     chatType: "direct",
@@ -97,7 +88,6 @@ const denyExec = { deny: ["exec"] };
 const direct = (entry: object) => ({ telegram: { direct: { [OWNER]: entry } } });
 const channelRevocations = {
   DM: direct({ tools: denyExec }),
-  // Keys on the requester's mutable username and display name, not on their id.
   "DM username": direct({ toolsBySender: { "username:alice": denyExec } }),
   "DM name": direct({ toolsBySender: { "name:Alice": denyExec } }),
   guild: { discord: { guilds: { [GUILD]: { tools: denyExec } } } },
@@ -106,7 +96,7 @@ const channelRevocations = {
     discord: { guilds: { [GUILD]: { channels: { [CHANNEL]: { tools: denyExec } } } } },
   },
 };
-type Revocation = "sender" | "sender ID" | "Signal UUID" | keyof typeof channelRevocations;
+type Revocation = "sender" | "username only" | "Signal UUID" | keyof typeof channelRevocations;
 
 function policy(
   revoke?: Revocation,
@@ -116,7 +106,7 @@ function policy(
   return {
     ...(commandOwner ? { commands: { ownerAllowFrom: [OWNER] } } : {}),
     channels:
-      revoke && revoke !== "sender" && revoke !== "sender ID" && revoke !== "Signal UUID"
+      revoke && revoke !== "sender" && revoke !== "username only" && revoke !== "Signal UUID"
         ? channelRevocations[revoke]
         : {},
     tools: {
@@ -124,15 +114,13 @@ function policy(
       codeMode: false,
       toolSearch: false,
       exec: { host: "gateway", mode: "full" },
-      // Names the requester had when the command started. They never raise the completion's access.
       elevated: { allowFrom: { telegram: ["username:alice", "name:Alice"] } },
       toolsBySender: {
-        ...(revoke === "sender ID"
+        ...(revoke === "username only"
           ? { "username:alice": {} }
           : { [`id:${OWNER}`]: revoke === "sender" ? denyExec : {} }),
         [`id:${SIGNAL_SENDER}`]: {},
         [`id:${SLACK_USER}`]: {},
-        // Matched before the phone-number entry, as on the sender's ordinary turn.
         ...(revoke === "Signal UUID" ? { [`channel:signal:${SIGNAL_UUID}`]: denyExec } : {}),
         "*": wildcard === "allow" ? {} : { deny: ["exec", "process", "nodes", "gateway"] },
       },
@@ -150,7 +138,6 @@ const rows: Array<{
   to?: string;
   thread?: string;
   commandOwner?: true;
-  /** The requester is linked to an admin profile, so the completion carries an operator's grant. */
   operatorOwner?: true;
   wildcard?: "allow";
   outcome: string;
@@ -173,7 +160,6 @@ const rows: Array<{
     commandOwner: true,
     outcome: "gated",
   },
-  // A turn routed to another chat is not a direct turn, so it cannot carry the DM's requester.
   {
     label: "DM revoked, completion routed to another chat",
     requester: OWNER,
@@ -181,8 +167,6 @@ const rows: Array<{
     to: "telegram:-100200",
     outcome: "gated",
   },
-  // The DM session is shared and its stored route names another sender's DM. A completion that
-  // brings no route of its own (node system.run outside Telegram) goes there, not to the requester.
   {
     label: "Slack DM, completion routed to another DM stored on the shared session",
     requester: SLACK_USER,
@@ -190,7 +174,6 @@ const rows: Array<{
     stored: "user:U100002",
     outcome: "gated",
   },
-  // An exec completion returns to the requester's own DM, whatever DM the shared session stored.
   {
     label: "completion to the requester's DM while the shared session stores another DM",
     requester: OWNER,
@@ -198,7 +181,6 @@ const rows: Array<{
     to: `telegram:${OWNER}`,
     outcome: "ran",
   },
-  // There the requester's own restriction applies, even where the wildcard allows exec.
   {
     label: "sender revoked, completion to the requester's DM while another DM is stored",
     requester: OWNER,
@@ -208,8 +190,6 @@ const rows: Array<{
     to: `telegram:${OWNER}`,
     outcome: "gated",
   },
-  // A command owner's completion keeps owner authority wherever it goes, so it keeps the owner's
-  // own ID entry too: a deny outranks a permissive wildcard, and an allowance still applies.
   {
     label: "command owner, sender revoked, completion routed to another stored DM",
     requester: OWNER,
@@ -226,7 +206,12 @@ const rows: Array<{
     stored: `telegram:${GUEST}`,
     outcome: "ran",
   },
-  // An operator's owner grant doesn't replace the channel's own rules.
+  {
+    label: "allowed only by a username from launch",
+    requester: OWNER,
+    revoke: "username only",
+    outcome: "gated",
+  },
   {
     label: "operator owner, DM revoked before admission",
     requester: OWNER,
@@ -251,17 +236,14 @@ const rows: Array<{
     stored: `telegram:${GUEST}`,
     outcome: "gated",
   },
-  // A username is mutable, so there it grants nothing.
   {
     label: "command owner allowed only by username, completion routed to another stored DM",
     requester: OWNER,
-    revoke: "sender ID",
+    revoke: "username only",
     commandOwner: true,
     stored: `telegram:${GUEST}`,
     outcome: "gated",
   },
-  // The stored route has no thread (a Slack DM with replyToMode "off", #212904); the completion
-  // returns to the requester's thread in the same DM, under the same DM policy.
   {
     label: "Slack DM, threaded completion",
     requester: SLACK_USER,
@@ -293,7 +275,6 @@ const rows: Array<{
     outcome: "gated",
   },
   { label: "Discord thread", requester: OWNER, on: "thread", outcome: "ran" },
-  // The thread has no entry of its own and its title matches none, so its parent's entry applies.
   {
     label: "thread's parent channel revoked before admission",
     requester: OWNER,
@@ -301,8 +282,6 @@ const rows: Array<{
     revoke: "parent channel",
     outcome: "gated",
   },
-  // Authority is decided once when the completion turn starts (#202513, #204105): a revocation
-  // published after admission applies to the next start, so this turn keeps the tool it was given.
   {
     label: "sender revoked after admission",
     requester: OWNER,
@@ -355,8 +334,6 @@ it.for(rows)(
           origin: { provider: route.channel, chatType, accountId: ACCOUNT },
         },
       });
-      // The host-owned exec caller supplies the requester, the conversation they spoke in, and
-      // the route of their turn.
       const target = await withGatewayToolCallerIdentity(
         {
           ...scope,
@@ -432,7 +409,6 @@ it.for(rows)(
         (text) => text === "ran",
         () => false,
       );
-      // A requester allowed only by toolsBySender is not a command owner and never becomes one.
       expect({ ...seen, ran }).toEqual({
         offered: row.outcome !== "absent",
         outcome: row.outcome,

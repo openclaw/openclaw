@@ -319,15 +319,16 @@ export class Client {
   }
 
   private invalidateEntityCacheForGatewayEvent(type: string, data: unknown): void {
-    if (type === GUILD_CREATE_EVENT) {
-      const { channels } = asRecord(data);
-      for (const channel of Array.isArray(channels) ? channels.map(asRecord) : []) {
-        if (typeof channel.id === "string" && typeof channel.name === "string") {
-          this.entityEntries.delete(`channel:${channel.id}`);
-          recordDiscordChannelName(channel.id, channel.name);
-        }
+    const named =
+      type === GUILD_CREATE_EVENT
+        ? asRecord(data).channels
+        : type === CHANNEL_UPDATE_EVENT
+          ? [data]
+          : undefined;
+    for (const channel of Array.isArray(named) ? named.map(asRecord) : []) {
+      if (typeof channel.id === "string" && typeof channel.name === "string") {
+        recordDiscordChannelName(channel.id, channel.name);
       }
-      return;
     }
     const kind = CACHE_KIND_BY_EVENT.get(type);
     if (!kind) {
@@ -345,9 +346,6 @@ export class Client {
       const id = kind === "guild-emojis" ? raw.guild_id : raw.id;
       if (typeof id === "string") {
         this.entityEntries.delete(`${kind}:${id}`);
-        if (type === CHANNEL_UPDATE_EVENT && typeof raw.name === "string") {
-          recordDiscordChannelName(id, raw.name);
-        }
       }
     }
   }

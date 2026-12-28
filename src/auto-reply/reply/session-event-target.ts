@@ -205,7 +205,6 @@ export async function captureSessionEventTargetForHost(
     /** Mode of the narrower session whose request this event resumes. */
     permissionCeiling?: SessionPermissionMode;
     interaction?: SessionEventInteraction;
-    /** Continue as the host-owned caller's requester, under their current policy and owner status. */
     retainRequesterOwner?: true;
     retainScheduledOrigin?: true;
     scheduledRequester?: SessionEventScheduledRequester["requester"];
@@ -332,8 +331,6 @@ export async function captureSessionEventTargetForHost(
         : (options.producerPolicy?.settings ?? callerSettings);
     const requester =
       options.retainRequesterOwner && callerAgentMatches ? caller?.requesterOrigin : undefined;
-    // The route of the requester's own turn. A completion can travel the session's stored route,
-    // which in a shared session can name another chat, so restoration compares against this.
     const requesterRoute = requester
       ? normalizeDeliveryContext({
           channel: caller?.turnSourceChannel,
@@ -465,11 +462,14 @@ export async function captureSessionEventTargetForHost(
                 ? Object.freeze([...requester.senderAliases])
                 : undefined,
               senderE164: requester.senderE164 ?? undefined,
-              senderName: requester.senderName ?? undefined,
-              senderUsername: requester.senderUsername ?? undefined,
+              namesAtStart: Object.freeze({
+                senderName: requester.senderName ?? requester.senderNamesAtStart?.senderName,
+                senderUsername:
+                  requester.senderUsername ?? requester.senderNamesAtStart?.senderUsername,
+                groupChannel: requester.groupChannel ?? requester.senderNamesAtStart?.groupChannel,
+              }),
               groupSpace: requester.groupSpace ?? undefined,
               groupParentId: requester.groupParentId ?? undefined,
-              groupChannel: requester.groupChannel ?? undefined,
               chatType: normalizeChatType(requester.chatType),
               conversationId: requester.conversationId ?? undefined,
               route: Object.freeze(requesterRoute),
@@ -982,15 +982,12 @@ export type CommandOwnerRequester = Readonly<{
   senderE164?: string;
 }>;
 
-/** Keep every fact that sender and conversation policy match on, or a completion can miss a rule. */
 export type RetainedSessionEventRequester = CommandOwnerRequester &
   Readonly<{
     senderAliases?: readonly string[];
-    senderName?: string;
-    senderUsername?: string;
+    namesAtStart?: RequesterOrigin["senderNamesAtStart"];
     groupSpace?: string;
     groupParentId?: string;
-    groupChannel?: string;
     chatType?: ChatType;
     conversationId?: string;
     route?: Readonly<DeliveryContext>;
@@ -1016,11 +1013,9 @@ function requesterKey(requester: RetainedSessionEventRequester | undefined): str
         requester.senderId,
         requester.senderAliases ?? null,
         requester.senderE164 ?? null,
-        requester.senderName ?? null,
-        requester.senderUsername ?? null,
+        requester.namesAtStart ?? null,
         requester.groupSpace ?? null,
         requester.groupParentId ?? null,
-        requester.groupChannel ?? null,
         requester.chatType ?? null,
         requester.conversationId ?? null,
         channelRouteDedupeKey(requester.route) ?? null,
@@ -1082,7 +1077,6 @@ export function combineSessionEventTargetsForHost(
         readSessionEventTargetRuntimePolicySessionKey(first) ||
       requesterKey(readSessionEventTargetCommandOwner(target)?.requester) !==
         requesterKey(readSessionEventTargetCommandOwner(first)?.requester) ||
-      // The combined turn restores the first target's requester for every target.
       requesterKey(readSessionEventTargetRetainedRequester(target)) !==
         requesterKey(readSessionEventTargetRetainedRequester(first)) ||
       readSessionEventTargetScheduledRequester(target) !==

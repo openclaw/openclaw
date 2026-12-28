@@ -50,36 +50,6 @@ it.each<PermissionCase>([
     true,
     { SenderUsername: "owner_username" },
   ],
-  [
-    "ignores the names restored to a background completion",
-    ["username:owner_username", "name:owner-display-name"],
-    false,
-    {
-      SenderName: "owner-display-name",
-      SenderUsername: "owner_username",
-      InternalTurnSource: "event",
-      InputProvenance: { kind: "internal_system", sourceTool: "exec" },
-    },
-  ],
-  [
-    "authorizes the sender id of a background completion",
-    ["+15550001111"],
-    true,
-    {
-      InternalTurnSource: "event",
-      InputProvenance: { kind: "internal_system", sourceTool: "exec" },
-    },
-  ],
-  [
-    "authorizes the refreshed name of a channel interaction",
-    ["name:owner-display-name"],
-    true,
-    {
-      SenderName: "owner-display-name",
-      InternalTurnSource: "event",
-      InputProvenance: { kind: "internal_system", sourceTool: "plugin" },
-    },
-  ],
 ])("%s", (_name, allowFrom, allowed, ctx = {}) => {
   expect(
     resolveElevatedPermissions({

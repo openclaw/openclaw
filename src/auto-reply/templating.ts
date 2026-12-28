@@ -321,6 +321,7 @@ export type FinalizedMsgContext = Omit<MsgContext, "CommandAuthorized"> & {
 
 export type RuntimeMsgContext = Omit<MsgContext, LegacyMediaContextKey> & {
   TypedInChatWindow?: true;
+  SenderNamesAtStart?: import("../agents/requester-origin.js").RequesterOrigin["senderNamesAtStart"];
 };
 
 export type FinalizedRuntimeMsgContext = Omit<
