@@ -1,5 +1,9 @@
 import { PATH_ALIAS_POLICIES } from "@openclaw/fs-safe/advanced";
-import { GUEST_FILESYSTEM_PYTHON } from "@openclaw/fs-safe/guest";
+import {
+  GUEST_FILESYSTEM_PYTHON,
+  GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE,
+} from "@openclaw/fs-safe/guest";
+import { sliceUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   PathSafetyCheck,
   PinnedSandboxDirectoryEntry,
@@ -30,7 +34,21 @@ export const PINNED_MUTATION_ACTION_LABELS = {
   "copy-destination": "copy files",
 } as const;
 
-export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = `'${GUEST_FILESYSTEM_PYTHON.replaceAll("'", `'\\''`)}'`;
+function buildHelperPythonShellLiteral(source: string, failurePrefix: string): string {
+  const script = [
+    "import sys",
+    "def report_failure(kind, error, traceback):",
+    `    print(${failurePrefix}kind.__name__ + ': ' + str(error), file=sys.stderr)`,
+    "sys.excepthook = report_failure",
+    source,
+  ].join("\n");
+  return `'${script.replaceAll("'", `'\\''`)}'`;
+}
+
+export const SANDBOX_PINNED_MUTATION_PYTHON_SHELL_LITERAL = buildHelperPythonShellLiteral(
+  GUEST_FILESYSTEM_PYTHON,
+  "sys.argv[1] + ' failed (1): ' + ",
+);
 
 export const SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE = 27;
 
@@ -39,12 +57,30 @@ const sandboxPinnedReadPython = [
   "try:",
   `    exec(${JSON.stringify(GUEST_FILESYSTEM_PYTHON)})`,
   "except OSError as error:",
-  "    if sys.argv[1] == 'read' and len(sys.argv) > 5 and error.errno == errno.EFBIG:",
+  "    if error.errno == errno.ENOENT:",
+  `        sys.exit(${GUEST_FILESYSTEM_READ_NOT_FOUND_EXIT_CODE})`,
+  "    if len(sys.argv) > 5 and error.errno == errno.EFBIG:",
   `        sys.exit(${SANDBOX_PINNED_READ_TOO_LARGE_EXIT_CODE})`,
   "    raise",
 ].join("\n");
 
-export const SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL = `'${sandboxPinnedReadPython.replaceAll("'", `'\\''`)}'`;
+export const SANDBOX_PINNED_READ_PYTHON_SHELL_LITERAL = buildHelperPythonShellLiteral(
+  sandboxPinnedReadPython,
+  "",
+);
+
+const SANDBOX_HELPER_STDERR_HEAD_CHARS = 500;
+const SANDBOX_HELPER_STDERR_TAIL_CHARS = 1_495;
+
+export function formatSandboxHelperStderr(stderr: Buffer): string {
+  const message = stderr.toString("utf8").trim();
+  if (message.length <= 2_000) {
+    return message;
+  }
+  const head = sliceUtf16Safe(message, 0, SANDBOX_HELPER_STDERR_HEAD_CHARS);
+  const tail = sliceUtf16Safe(message, -SANDBOX_HELPER_STDERR_TAIL_CHARS);
+  return `${head}\n...\n${tail}`;
+}
 
 export type PinnedSandboxOperation =
   | {

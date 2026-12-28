@@ -331,25 +331,57 @@ describe("generateVoiceResponse", () => {
     });
   });
 
-  it("awaits in-flight early delivery before exposing the fallback decision", async () => {
-    const { runtime } = createAgentRuntime([], {
-      blockReplyPayloads: [{ text: '{"spoken":"No duplicate."}' }],
-    });
-    const { promise: deliveryFinished, resolve: finishDelivery } = createDeferred<boolean>();
-    const onEarlyText = vi.fn(async () => await deliveryFinished);
-    let responseSettled = false;
-
-    const response = runGenerateVoiceResponse([], { runtime, onEarlyText }).finally(() => {
-      responseSettled = true;
-    });
-    await vi.waitFor(() => expect(onEarlyText).toHaveBeenCalledOnce());
-    expect(responseSettled).toBe(false);
-
-    finishDelivery(true);
-    await expect(response).resolves.toEqual({
-      result: { text: "No duplicate.", deliveredEarly: true },
-    });
-  });
+  it.each(["quiet", "canceled", "failed"] as const)(
+    "settles the model turn before pending early audio is %s",
+    async (outcome) => {
+      const { runtime, runEmbeddedAgent } = createAgentRuntime(
+        outcome === "canceled" ? [spoken("")] : [],
+        { blockReplyPayloads: [spoken("Held answer.")] },
+      );
+      const delivery = createDeferred<boolean>();
+      const entered = createDeferred<void>();
+      const onEarlyText = vi.fn(() => {
+        entered.resolve();
+        return delivery.promise;
+      });
+      const settled = vi.fn();
+      const response = runGenerateVoiceResponse([], { runtime, onEarlyText }).then((result) => {
+        settled(result);
+        return result;
+      });
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await entered.promise;
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(settled).toHaveBeenCalledWith({
+          result: { text: outcome === "canceled" ? null : "Held answer.", deliveredEarly: false },
+        });
+        const args = requireEmbeddedAgentArgs(runEmbeddedAgent);
+        expect(await args.resolveReplyDelivery?.()).toBe("pending");
+        expect(await args.resolveReplyDelivery?.(1)).toBe("missing");
+        expect(onEarlyText).toHaveBeenCalledOnce();
+        expect(runEmbeddedAgent).toHaveBeenCalledOnce();
+        if (outcome === "failed") {
+          delivery.reject(new Error("delivery canceled"));
+        } else {
+          delivery.resolve(outcome === "quiet");
+        }
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve);
+        });
+        expect(await args.resolveReplyDelivery?.()).toBe(
+          outcome === "quiet" ? "pending" : "missing",
+        );
+        expect(error).toHaveBeenCalledTimes(outcome === "failed" ? 1 : 0);
+      } finally {
+        delivery.resolve(false);
+        await response;
+        error.mockRestore();
+      }
+    },
+  );
 
   it.each(["before", "after"])(
     "discards pre-tool narration arriving %s the boundary",

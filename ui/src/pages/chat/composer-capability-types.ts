@@ -28,6 +28,7 @@ export type ChatComposerMenuSkill = {
 
 export type ChatComposerCapabilityMenuProps = {
   basePath: string;
+  skillsRestricted: boolean;
   skills: readonly ChatComposerMenuSkill[] | null;
   skillsRead: Promise<readonly ChatComposerMenuSkill[] | null> | null;
   library?: ComposerLibraryProps;

@@ -166,6 +166,7 @@ export async function createModelSelectionState(params: {
   provider: string;
   model: string | undefined;
   hasModelDirective: boolean;
+  selectingProfile?: boolean;
   skipStoredModelOverride?: boolean;
   hasResolvedTurnModelOverride?: boolean;
   preparedModelCatalog?: ModelCatalogSnapshot;
@@ -319,7 +320,7 @@ export async function createModelSelectionState(params: {
     storedOverrideRef &&
     (effectiveStoredModelOverride?.source === "session" ||
       (!params.skipStoredModelOverride && !params.hasResolvedTurnModelOverride)) &&
-    (!params.hasModelDirective || !operatorAuthority?.modelPolicy)
+    (!params.hasModelDirective || (!params.selectingProfile && !operatorAuthority?.modelPolicy))
   ) {
     const key = buildModelCatalogRef(storedOverrideRef.provider, storedOverrideRef.model);
     if (!params.hasModelDirective && !params.hasResolvedTurnModelOverride) {
@@ -332,7 +333,10 @@ export async function createModelSelectionState(params: {
     if (overrideTemporarilyUnavailable) {
       resetModelOverrideRef = key;
       resetModelOverrideReason = "temporarily-unavailable";
-    } else if (shouldResetOverride && effectiveStoredModelOverride?.source === "parent") {
+    } else if (
+      shouldResetOverride &&
+      (params.selectingProfile || effectiveStoredModelOverride?.source === "parent")
+    ) {
       resetModelOverrideRef = key;
       resetModelOverrideReason = "disallowed";
     } else if (shouldResetOverride && primaryModel !== undefined) {
@@ -473,6 +477,7 @@ export async function createModelSelectionState(params: {
   }
 
   if (
+    !params.selectingProfile &&
     !params.skipStoredModelOverride &&
     !params.hasResolvedTurnModelOverride &&
     !operatorModelOverride &&
