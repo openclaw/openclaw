@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { createApiRegistry, createNodeLlmRuntime } from "@openclaw/ai";
 import { registerBuiltInApiProviders } from "@openclaw/ai/providers";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { loadPluginManifest } from "../../plugins/manifest.js";
 import { createPluginMetadataSnapshotFixture } from "../../plugins/plugin-metadata.test-support.js";
@@ -16,7 +16,11 @@ const loaded = loadPluginManifest(
 if (!loaded.ok) {
   throw new Error(loaded.error);
 }
-const metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [loaded.manifest] });
+const manifest = loaded.manifest;
+let metadataSnapshot: ReturnType<typeof createPluginMetadataSnapshotFixture>;
+beforeEach(() => {
+  metadataSnapshot = createPluginMetadataSnapshotFixture({ plugins: [manifest] });
+});
 
 function configuredQwen(modelId: string, baseUrl: string): OpenClawConfig {
   const models = [
