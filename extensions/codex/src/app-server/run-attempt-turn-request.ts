@@ -31,7 +31,11 @@ import {
 } from "./binding-connection.js";
 import { recordCodexTurnForkSettings } from "./client-fork-settings.js";
 import { prepareCodexWorkspaceReferences } from "./client-runtime.js";
-import { isCodexAppServerIndeterminateRequestCancellationError } from "./client.js";
+import {
+  isCodexAppServerIndeterminateRequestCancellationError,
+  isCodexAppServerRequestTimeoutError,
+} from "./client.js";
+import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import { codexNetworkProxyFileSystemMode } from "./config-security.js";
 import { joinPresentSections } from "./developer-instruction-sections.js";
 import { resolveCodexExplicitSkillInputs } from "./explicit-skill-input.js";
@@ -300,6 +304,9 @@ export async function prepareCodexAttemptTurnRequest(
           },
         )
         .catch((error: unknown) => {
+          if (signal.aborted || isCodexAppServerRequestTimeoutError(error)) {
+            throw error;
+          }
           assertTurnCurrent();
           if (!verifyRecording && selected && selected !== "standard") {
             throw error;
@@ -332,7 +339,7 @@ export async function prepareCodexAttemptTurnRequest(
     }
     const keyForAccount = (value: CodexGetAccountResponse | undefined) =>
       value?.account?.type === "chatgpt" || value?.account?.type === "apiKey"
-        ? JSON.stringify(value)
+        ? fingerprintCodexPolicy(value)
         : "";
     const accountKey = keyForAccount(account);
     const confirmRecordingAccount = async (

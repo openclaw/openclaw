@@ -12,6 +12,7 @@ import {
   type CodexAppServerClient,
 } from "./client.js";
 import { readCodexPluginConfig } from "./config-parsing.js";
+import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import { resolveCodexAppServerRuntimeOptions } from "./config-runtime.js";
 import { ownsCodexAppServerProcess, readCodexAppServerConfigOptions } from "./launch-args.js";
 import { buildCodexRuntimeModelParams } from "./model-runtime.js";
@@ -236,7 +237,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 requestParams: { refreshToken: false },
               });
             }
-            const account = JSON.stringify(current);
+            const account = fingerprintCodexPolicy(current);
             if (
               reusable?.client === client &&
               reusable.account === account &&
@@ -267,7 +268,7 @@ export function createCodexAppServerModelCatalog(runtime: string) {
                 ? observedType
                 : undefined
               : undefined;
-            const sameAccount = account === JSON.stringify(settled);
+            const sameAccount = account === fingerprintCodexPolicy(settled);
             return {
               models: listed.models,
               scope,

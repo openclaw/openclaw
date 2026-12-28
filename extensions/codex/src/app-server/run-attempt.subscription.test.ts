@@ -17,12 +17,14 @@ import {
   hasCodexAppServerLiveThread,
   isCodexAppServerLiveThreadClaimed,
 } from "./client-runtime.js";
+import { fingerprintCodexPolicy } from "./config-policy-json.js";
 import { createDynamicToolCall } from "./dynamic-tools.test-support.js";
 import { ownCodexInferenceClient } from "./inference-routing.js";
 import { createModelFixture } from "./model-fixture.test-support.js";
 import { listCodexThreadModels, startCodexModelListing } from "./models.js";
 import { codexNativeSubagentMonitorRuntime } from "./native-subagent-monitor.js";
 import type { CodexAppServerScopedRequest } from "./request.js";
+import { CodexAppServerLocalRequestCancellationError } from "./rpc-error.js";
 import * as runAttemptResources from "./run-attempt-resources.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
@@ -898,10 +900,10 @@ it.each([
       rememberCodexAccessProgramCatalog(harness.client, {
         ...startCodexModelListing(),
         isCurrent: () => true,
-        account: JSON.stringify({
-          requiresOpenaiAuth: true,
-          account: { type: "chatgpt", email: "user@example.test", planType: "plus" },
+        account: fingerprintCodexPolicy({
           userId: "approved-user",
+          account: { planType: "plus", email: "user@example.test", type: "chatgpt" },
+          requiresOpenaiAuth: true,
           workspaceRouting: {
             chatgptAccountId: scenario.endsWith("-other") ? "other" : "approved",
           },
@@ -1125,7 +1127,7 @@ describe("pre-dispatch recording refusals", () => {
   const unsupported =
     "The selected Codex model does not support audio input. Choose a model that accepts audio and try again.";
 
-  it.each(["switch", "cancel"])(
+  it.each(["switch", "cancel", "timeout"])(
     "does not start or interrupt a turn on a model refresh %s",
     async (action) => {
       const params = recordingParams(false);
@@ -1134,6 +1136,10 @@ describe("pre-dispatch recording refusals", () => {
       const harness = fixture(params, false, () => {
         if (action === "cancel") {
           controller.abort("cancel lookup");
+        } else if (action === "timeout") {
+          vi.spyOn(harness.client, "request").mockRejectedValueOnce(
+            new CodexAppServerLocalRequestCancellationError("account/read", "timed out", true),
+          );
         }
       });
       const outcome: unknown = await send(
@@ -1144,6 +1150,10 @@ describe("pre-dispatch recording refusals", () => {
       expect(requestsFor(harness, "model/list")).toHaveLength(2);
       expect(requestsFor(harness, "turn/start")).toHaveLength(0);
       expect(requestsFor(harness, "turn/interrupt")).toHaveLength(0);
+      if (action === "timeout") {
+        expect(outcome).toMatchObject({ reason: "timed out", mayHaveWritten: true });
+        return;
+      }
       expect(outcome).toMatchObject(
         action === "cancel"
           ? { mayHaveWritten: true }
