@@ -133,6 +133,21 @@ function leadingCommentStart(raw: string, from: number, lineStart: number): numb
   return insertAt;
 }
 
+function skipInlineComments(raw: string, from: number): number {
+  const comments = new Map(commentRanges(raw, from));
+  let index = from;
+  for (;;) {
+    while (raw[index] === " " || raw[index] === "\t") {
+      index += 1;
+    }
+    const end = comments.get(index);
+    if (end === undefined) {
+      return index;
+    }
+    index = end;
+  }
+}
+
 function insertEntryOnOwnLine(
   raw: string,
   container: JsoncParserNode,
@@ -159,6 +174,9 @@ function insertEntryOnOwnLine(
   if (!appending) {
     const previous = typeof segment === "number" ? entries[segment - 1] : undefined;
     const from = previous ? previous.offset + previous.length : container.offset + 1;
+    if (previous && raw[skipInlineComments(raw, from)] !== ",") {
+      return undefined;
+    }
     const insertAt = leadingCommentStart(raw, from, lineStart);
     return `${raw.slice(0, insertAt)}${indent}${entry},${eol}${raw.slice(insertAt)}`;
   }
