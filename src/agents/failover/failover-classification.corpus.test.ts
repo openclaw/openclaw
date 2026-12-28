@@ -27,6 +27,8 @@ const representativeCorpusIds = new Set([
   "patterns-context-tgi-total",
   "structured-tgi-output-only",
   "patterns-context-lmstudio-loaded-length-400",
+  "patterns-context-litellm-window-exceeded-400",
+  "patterns-context-tokenhub-input-exceed-400",
   "billing-together-payment-required",
   "billing-proxy-subscription",
   "http-structured-insufficient-quota",

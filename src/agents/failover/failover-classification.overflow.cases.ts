@@ -63,5 +63,16 @@ export const overflowCases = [
       message:
         '400 " Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with context length of only 4096 tokens, which is not enough. Try to load the model with a larger context length, or provide a shorter input. Error Data: n/a, Additional Data: n/a"',
     },
+    {
+      id: "patterns-context-litellm-window-exceeded-400",
+      status: 400,
+      message:
+        "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+    },
+    {
+      id: "patterns-context-tokenhub-input-exceed-400",
+      status: 400,
+      message: "Upstream request failed: [400003] Input tokens exceed the model context limit.",
+    },
   ]),
 ] satisfies readonly FailoverClassificationCorpusRow[];

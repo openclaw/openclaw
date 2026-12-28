@@ -83,6 +83,8 @@ describe("provider overflow messages", () => {
     "400 The decoder prompt (length 40000) is longer than the maximum model length of 32768. Make sure that `max_model_len` is no smaller than the number of text tokens.",
     "400 The decoder prompt (length 32768) plus the number of requested output tokens (at least 1) is longer than the maximum model length of 32768.",
     "400 The engine prompt length 40000 exceeds the max_model_len 32768. Please reduce prompt.",
+    "litellm.ContextWindowExceededError: litellm.BadRequestError: litellm._pre_call_checks: Context Window exceeded for given call. No models have context window large enough for this call.",
+    "Upstream request failed: [400003] Input tokens exceed the model context limit.",
   ])("detects %s", (text) => {
     expect(isContextOverflow(errorMessage(text), 262_144)).toBe(true);
   });
