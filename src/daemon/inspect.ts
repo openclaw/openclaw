@@ -523,8 +523,6 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    // A complete inventory checks all observed registrations together. Doctor's
-    // best-effort scan can report each completed named look-up on a partial read.
     const registrations = session
       ? observeScheduledTaskInventory(tasks, session.readClosing, deadline)
       : undefined;
@@ -709,8 +707,6 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
-    // Startup entries are independent of Task Scheduler and may appear during
-    // its closing COM enumeration. Keep their directory scan after that read.
     for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
       push(service);
     }

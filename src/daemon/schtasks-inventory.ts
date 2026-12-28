@@ -71,8 +71,6 @@ export function observeScheduledTaskInventory(
       if (!definitions) {
         throw new Error("Scheduled Task inventory identity is missing or duplicated.");
       }
-      // Classification depends on the ordered actions and the actual wrapper/script
-      // bytes. State and last-run time may advance while those definitions stay fixed.
       assertTaskInspectionDeadline(deadline);
       const current = await readClosing();
       assertTaskInspectionDeadline(deadline);
@@ -83,8 +81,6 @@ export function observeScheduledTaskInventory(
         try {
           await readBytes(file);
         } catch {
-          // The classifier can ignore an unrelated, inaccessible launcher. It must
-          // still observe the same failure; disappearance or new content is a change.
           assertTaskInspectionDeadline(deadline);
         }
       }

@@ -102,7 +102,6 @@ export function resolveLiteralScheduledTaskDefinitionPaths(env: GatewayServiceEn
   const paths = resolveScheduledTaskDefinitionPaths(env);
   for (const file of paths) {
     assertStaticTaskPath(file);
-    // An incomplete UNC name has only a separator for its parsed root.
     if (file.startsWith("\\\\") && !path.win32.parse(file).root.startsWith("\\\\")) {
       throw new Error("Scheduled Task definition path has no UNC share.");
     }

@@ -21,8 +21,6 @@ import {
 import type { ServiceInspectionDiagnostic } from "./service-inspection-error.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 
-// Keep spawnSync's 1 MiB output ceiling per snapshot. A direct child owns both
-// traversals, so cleanup never acts on a service, task or external process.
 const MAX_FRAME_BYTES = 1024 * 1024;
 const script = [
   "$ErrorActionPreference='Stop'",
@@ -33,8 +31,6 @@ const script = [
   "try {",
   "$service=New-Object -ComObject 'Schedule.Service'; $service.Connect()",
   "Write-Snapshot 'OPEN'",
-  // The caller generates the acknowledgement only after reading the launchers.
-  // Reacquire the root folder and definitions; never serialize the opening rows twice.
   "$ack=[Console]::In.ReadLine(); if($ack -cnotmatch '^CLOSE [0-9a-f-]{36}$'){ exit 3 }",
   "Write-Snapshot $ack; exit 0",
   "} catch { [Console]::Out.WriteLine('ERROR '+[int]$_.Exception.HResult); exit 2 }",
@@ -64,8 +60,6 @@ async function* readFrames(stdout: Readable) {
       chunks.push(chunk);
       continue;
     }
-    // PowerShell cannot produce another frame until an acknowledgment. Extra
-    // bytes on either frame are a protocol failure, including a trailing partial.
     if (newline !== chunk.length - 1) {
       throw invalid();
     }
@@ -144,8 +138,7 @@ export async function openScheduledTaskDefinitionSession(deadline: number) {
   const dispose = async () => {
     cancelDeadline();
     stop();
-    // Only settlement of the owned process gets a cleanup grace. Its output
-    // can never establish inventory after the original discovery deadline.
+    // Node's child close event follows stdio closure. This grace settles only the owned child.
     if (
       !didClose &&
       (await awaitWithinDeadline(
@@ -162,6 +155,7 @@ export async function openScheduledTaskDefinitionSession(deadline: number) {
       if (performance.now() >= deadline) {
         throw timeout();
       }
+      // A fresh echo distinguishes the post-read traversal from buffered output of an earlier pass.
       const tag = pass === "opening" ? "OPEN" : "CLOSE " + randomUUID();
       if (pass === "closing") {
         child.stdin.end(tag + "\n");

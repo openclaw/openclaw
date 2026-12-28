@@ -47,8 +47,6 @@ export async function readManagedGatewayBindingState(
   if (verifyInvoking && timeoutMs !== undefined) {
     const deadline = performance.now() + timeoutMs;
     const { env } = binding;
-    // Two missing named task reads bracket the file checks. A removed definition
-    // can still leave its owner running against the checkout's artifacts.
     const absent = await isScheduledTaskDefinitionAbsent({
       taskName: resolveTaskName(env),
       resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),

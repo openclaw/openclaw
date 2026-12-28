@@ -62,8 +62,6 @@ it.each([
     };
     const startupCmd = resolveStartupEntryPath(env, "cmd");
     const startupVbs = resolveStartupEntryPath(env, "vbs");
-    // Keep the Windows selector bytes in the owner API; map only its filesystem
-    // calls to this case's files so the same test can run on a POSIX host.
     const files = new Map([
       [env.OPENCLAW_TASK_SCRIPT, path.join(directory, "selected.cmd")],
       [startupCmd, path.join(directory, "login.cmd")],
