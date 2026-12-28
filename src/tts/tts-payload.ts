@@ -140,19 +140,9 @@ export async function maybeApplyTtsToPayloadCore(
   if (!explicitTts && (autoMode === "off" || ttsMetadata?.commandReply)) {
     return params.payload;
   }
-  if (!speechAvailable) {
-    // Only an update these settings would have spoken falls back to visible text.
-    const { enabled, allowText } = config.modelOverrides;
-    const wouldSpeak =
-      config.mode !== "final" &&
-      enabled &&
-      allowText &&
-      (explicitTts || autoMode !== "inbound" || params.inboundAudio === true);
-    return wouldSpeak
-      ? applyExplicitSpeechVisibleFallback(params.payload, params.channel)
-      : params.payload;
-  }
-  const activeProvider = await resolveTtsProviderAsync(config, prefsPath);
+  const activeProvider = speechAvailable
+    ? await resolveTtsProviderAsync(config, prefsPath)
+    : undefined;
 
   const reply = resolveSendableOutboundReplyParts(params.payload);
   const text = reply.text;
@@ -160,6 +150,7 @@ export async function maybeApplyTtsToPayloadCore(
     cfg,
     providerConfigs: config.providerConfigs,
     preferredProviderId: activeProvider,
+    ...(speechAvailable ? {} : { providers: [] }),
   };
   const directives =
     ttsMetadata?.tts || ttsMetadata?.ttsDirectivesParsed
@@ -214,7 +205,7 @@ export async function maybeApplyTtsToPayloadCore(
     return nextPayload;
   }
 
-  if (textForAudio.length > maxLength) {
+  if (speechAvailable && textForAudio.length > maxLength) {
     if (!summarize) {
       logVerbose(
         `TTS: truncating long text (${textForAudio.length} > ${maxLength}), summarization disabled.`,
@@ -262,6 +253,10 @@ export async function maybeApplyTtsToPayloadCore(
   }
   if (!explicitTtsText && normalizedTextForAudio.length < 10) {
     return nextPayload;
+  }
+
+  if (!speechAvailable) {
+    return applyExplicitSpeechVisibleFallback(nextPayload, params.channel, explicitTtsText);
   }
 
   const ttsStart = Date.now();
