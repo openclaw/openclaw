@@ -111,6 +111,9 @@ describe("detached skill-creator CLI", () => {
     }
     const artifact = path.join(source, "my-skill.skill");
     fs.writeFileSync(artifact, "previous", { mode: 0o640 });
+    if (process.platform !== "win32") {
+      fs.chmodSync(artifact, 0o640);
+    }
     const result = run("package", source);
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain(artifact);
