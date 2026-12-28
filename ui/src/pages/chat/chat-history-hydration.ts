@@ -583,30 +583,8 @@ export async function hydrateChatHistory(
     if (isHistoryCursor(response) && response.kind === "reset") {
       throw new Error("chat history page request returned a cursor reset");
     }
-    const runResponse = response;
-    const run = runResponse.inFlightRun;
-    const physical = historySessionId(runResponse);
-    if (
-      run ||
-      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
-      (physical !== state.currentSessionId &&
-        (physical !== null || !isHistoryCursor(runResponse))) ||
-      (!state.chatDisplayedLeafEntryId &&
-        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
-      runResponse.pendingInputs?.total ||
-      runResponse.pendingInputs?.queuedCount ||
-      (!isHistoryCursor(runResponse) && runResponse.windowReset)
-    ) {
-      delete requests.sendTarget;
-    }
-    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
-    if (run) {
-      const { prepareHistoryStream } =
-        run.events?.length === 0
-          ? await import("./chat-history-live-stream.ts")
-          : await import("./chat-history-progress.ts");
-      applyStream = await prepareHistoryStream(run, runResponse.messages);
-    }
+    let runResponse = response;
+    const physical = historySessionId(response);
     const heldSession = state.currentSessionId;
     const {
       fillHeldHistoryGap,
@@ -635,23 +613,53 @@ export async function hydrateChatHistory(
       heldSession &&
       fillHeldHistoryGap
     ) {
-      const beforeHeldGapFill = response;
-      response = await fillHeldHistoryGap(
+      const refill = await fillHeldHistoryGap(
         state,
         client,
         sessionKey,
         requestAgentId,
         response,
+        async () => {
+          const newest = await request();
+          return isCurrent() && !isHistoryCursor(newest) ? newest : undefined;
+        },
         isCurrent,
         read.signal,
         Boolean(beforeReset),
       );
-      heldGapRefilled = response !== beforeHeldGapFill;
+      response = refill.response;
+      runResponse = refill.runPage;
+      heldGapRefilled = refill.refilled;
       if (!isCurrent()) {
         return undefined;
       }
     }
-    const nextSessionId = historySessionId(response);
+    const run = runResponse.inFlightRun;
+    if (
+      run ||
+      (runResponse.sessionInfo && isSessionRunStateActive(runResponse.sessionInfo)) ||
+      (physical !== state.currentSessionId &&
+        (physical !== null || !isHistoryCursor(runResponse))) ||
+      (!state.chatDisplayedLeafEntryId &&
+        (runResponse.sessionInfo?.activeLeafEntryId || runResponse.messages?.length)) ||
+      runResponse.pendingInputs?.total ||
+      runResponse.pendingInputs?.queuedCount ||
+      (!isHistoryCursor(runResponse) && runResponse.windowReset)
+    ) {
+      delete requests.sendTarget;
+    }
+    let applyStream: ReturnType<typeof prepareLiveHistoryStream> | undefined;
+    if (run) {
+      const { prepareHistoryStream } =
+        run.events?.length === 0
+          ? await import("./chat-history-live-stream.ts")
+          : await import("./chat-history-progress.ts");
+      applyStream = await prepareHistoryStream(run, runResponse.messages);
+    }
+    if (!isCurrent()) {
+      return undefined;
+    }
+    const nextSessionId = physical;
     if (!isHistoryCursor(response) && (response.windowReset || requests.windowReset?.isCurrent())) {
       beforeReset ??= beforeCursorRead ?? atRead;
     }

@@ -28,11 +28,11 @@ import {
 } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
-  requestNewestChatHistoryPage,
   requestOlderChatHistoryPage,
 } from "./chat-history-request.ts";
 import {
   type ChatHistoryResult,
+  type ObservedChatHistoryResult,
   historySessionId,
   resolveChatHistoryPagination,
 } from "./chat-history-snapshot.ts";
@@ -503,16 +503,17 @@ function reconcileHistoryTail(options: {
       : 0;
     const pagination =
       start > 0 ? trimmedChatHistoryPagination(options.nextPagination) : options.nextPagination;
-    const previousStart = retainedRawHistoryStart(options.previousPagination);
-    const nextTotal = pagination.totalMessages;
-    const nextOffset =
-      options.previousPagination.hasMore && previousStart !== null && typeof nextTotal === "number"
-        ? nextTotal - previousStart + 1
-        : undefined;
-    const preserved = nextOffset !== undefined ? { ...pagination, nextOffset } : pagination;
-    return start > 0
-      ? { messages: messages.slice(start), pagination: preserved }
-      : { ...reconciled, pagination: preserved };
+    if (!pagination.hasMore || start < 0) {
+      return reconciled;
+    }
+    // Count from this revision. A complete read includes hidden rows in the
+    // total, while an anchored older page may omit its offset entirely.
+    const depth = options.nextPagination.hasMore
+      ? options.nextPagination.nextOffset
+      : options.nextPagination.totalMessages;
+    const retained = messages.slice(start);
+    const nextOffset = depth === undefined ? retained.length : depth - start;
+    return { messages: retained, pagination: { ...pagination, nextOffset } };
   }
   if (!options.nextPagination.hasMore) {
     return reconciled;
@@ -642,16 +643,17 @@ function heldHistoryGap(options: {
     : null;
 }
 
-export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
+export async function fillHeldHistoryGap(
   state: ChatState,
   client: NonNullable<ChatState["client"]>,
   sessionKey: string,
   requestAgentId: string | undefined,
-  tail: Tail,
+  tail: ObservedChatHistoryResult,
+  restart: () => Promise<ObservedChatHistoryResult | undefined>,
   isCurrent: () => boolean,
   signal: AbortSignal,
   cursorReset: boolean,
-): Promise<Tail> {
+) {
   const gap = heldHistoryGap({
     cursorReset,
     sameLeaf: keepsDisplayedLeaf(state, tail),
@@ -662,13 +664,13 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   });
   const sessionId = historySessionId(tail);
   if (!gap || !sessionId) {
-    return tail;
+    return { response: tail, runPage: tail, refilled: false };
   }
   // Rows can arrive late anywhere above the page, and hidden rows are counted but
   // not held. So no count proves the join: read back until the oldest held row
   // itself is returned (or the first row, for a fully loaded chat). One page more
   // than expected is the limit; past it the newest page replaces the window.
-  let base: Tail | ChatHistoryResult = tail;
+  let base = tail;
   let selector: Parameters<typeof requestOlderChatHistoryPage>[3] | undefined = {
     cursor: gap.cursor,
   };
@@ -692,15 +694,9 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
       // pages already read are from the prior revision, so restart from a fresh
       // newest page bound to the current transcript instead of keeping them.
       restarts -= 1;
-      const fresh = await requestNewestChatHistoryPage(
-        client,
-        sessionKey,
-        requestAgentId,
-        isCurrent,
-        signal,
-      ).catch(() => undefined);
+      const fresh = await restart().catch(() => undefined);
       if (!fresh || fresh.windowReset || historySessionId(fresh) !== sessionId) {
-        return base as Tail;
+        return { response: base, runPage: base, refilled: false };
       }
       const freshGap = heldHistoryGap({
         cursorReset,
@@ -710,22 +706,10 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
         previousPagination: state.chatHistoryPagination,
         previousSessionId: state.currentSessionId ?? null,
       });
+      base = fresh;
       if (!freshGap) {
-        return {
-          ...tail,
-          ...fresh,
-          ...(tail.inputReceipts !== undefined && fresh.inputReceipts === undefined
-            ? { inputReceipts: tail.inputReceipts }
-            : {}),
-        } as Tail;
+        break;
       }
-      base = {
-        ...tail,
-        ...fresh,
-        ...(tail.inputReceipts !== undefined && fresh.inputReceipts === undefined
-          ? { inputReceipts: tail.inputReceipts }
-          : {}),
-      };
       messages = fresh.messages ?? [];
       selector = { cursor: freshGap.cursor };
       limit = Math.min(freshGap.rows, CHAT_HISTORY_OLDER_PAGE_LIMIT);
@@ -733,7 +717,7 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
       continue;
     }
     if (!older || older.windowReset || historySessionId(older) !== sessionId) {
-      return base as Tail;
+      return { response: base, runPage: base, refilled: false };
     }
     left -= older.messages?.length || limit;
     messages = prependUniqueNativeMessages(older.messages ?? [], messages);
@@ -742,19 +726,24 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
       (state.chatHistoryPagination.hasMore && heldHistoryStart(messages, state.chatMessages) >= 0)
     ) {
       return {
-        ...base,
-        messages,
-        hasMore: older.hasMore,
-        olderCursor: older.olderCursor,
-        nextOffset: older.nextOffset,
-      } as Tail;
+        refilled: true,
+        // Live text offsets belong to the newest wire page, before prepending.
+        runPage: base,
+        response: {
+          ...base,
+          messages,
+          hasMore: older.hasMore,
+          olderCursor: older.olderCursor,
+          nextOffset: older.nextOffset,
+        },
+      };
     }
     if ("cursor" in selector) {
       limit = CHAT_HISTORY_OLDER_PAGE_LIMIT;
     }
     selector = { cursor: older.olderCursor };
   }
-  return base as Tail;
+  return { response: base, runPage: base, refilled: false };
 }
 
 function resetHistoryVisibility(
