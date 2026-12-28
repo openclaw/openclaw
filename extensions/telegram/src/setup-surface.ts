@@ -17,7 +17,11 @@ import type { ChannelSetupWizard, OpenClawConfig } from "openclaw/plugin-sdk/set
 import { formatDocsLink } from "openclaw/plugin-sdk/setup-tools";
 import { normalizeOptionalString } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { inspectTelegramAccount } from "./account-inspect.js";
-import { listTelegramAccountIds, mergeTelegramAccountConfig } from "./accounts.js";
+import {
+  listTelegramAccountIds,
+  mergeTelegramAccountConfig,
+  resolveTelegramAccountConfig,
+} from "./accounts.js";
 import { linkTelegramOwner, showTelegramLink } from "./owner-link.js";
 import type { TelegramProbe } from "./probe.js";
 import {
@@ -118,7 +122,15 @@ export const telegramSetupWizard: ChannelSetupWizard = {
       helpTitle: t("wizard.telegram.botToken"),
       helpLines: getTelegramTokenHelpLines(),
       allowEnv: ({ accountId }) => accountId === DEFAULT_ACCOUNT_ID,
-      resolveAccount: ({ cfg, accountId }) => inspectTelegramAccount({ cfg, accountId }),
+      resolveAccount: ({ cfg, accountId }) => {
+        const account = inspectTelegramAccount({ cfg, accountId });
+        const savedUnderAnotherKey =
+          resolveTelegramAccountConfig(cfg, accountId) &&
+          !Object.hasOwn(cfg.channels?.telegram?.accounts ?? {}, accountId);
+        return savedUnderAnotherKey
+          ? { ...account, configured: false, token: "", tokenStatus: "missing" as const }
+          : account;
+      },
       patchAccount: patchBotToken,
       set: {},
       hasConfiguredValue: (account) =>

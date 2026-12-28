@@ -390,6 +390,28 @@ describe("Telegram setup", () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
     expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("shared-token");
   });
+  it("asks for a token when the account name is written differently", async () => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { prompter } = createQueuedWizardPrompter({ textValues: ["new-token"] });
+    const confirm = vi.fn(async () => true);
+    const { cfg } = await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg: {
+        channels: {
+          telegram: {
+            botToken: "main-token",
+            accounts: { "Work Team": { botToken: "work-token" } },
+          },
+        },
+      },
+      prompter: { ...prompter, confirm },
+      accountOverrides: { telegram: "work-team" },
+      options: { secretInputMode: "plaintext" as const },
+    });
+    expect(confirm).not.toHaveBeenCalled();
+    expect(resolveTelegramToken(cfg, { accountId: "work-team" }).token).toBe("new-token");
+    expect(resolveTelegramToken(cfg, { accountId: "default" }).token).toBe("main-token");
+  });
   it.each([
     { name: "explicit named account", dmPolicy: "allowlist", accountId: "alerts" },
     { name: "configured default account", dmPolicy: "pairing", accountId: undefined },
