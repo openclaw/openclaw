@@ -39,7 +39,7 @@ export function selectBoundedModelRequests(
   requests: ModelContextRequest[],
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
   limits: SessionModelContextLimits,
-  prefix?: ModelContextPrefix,
+  prefix?: Partial<ModelContextPrefix>,
 ): ModelContextRequest[] {
   const boundary = requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",

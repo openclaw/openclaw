@@ -44,6 +44,30 @@ async function seedScope(state: { statePath(name: string): string }, sessionId: 
   return scope;
 }
 
+it("keeps the model window cutoff when reading only the recent history", () =>
+  withOpenClawTestState({ label: "model-context-cutoff" }, async (state) => {
+    const scope = await seedScope(state, "cutoff");
+    const entries = ["/status", "a".repeat(4096), "second", "third", "fourth", "latest"];
+    await replaceTranscriptEvents(scope, [
+      { type: "session", id: scope.sessionId, version: 3 },
+      ...entries.map((content, index) => ({
+        type: "message",
+        id: `entry-${index}`,
+        parentId: index ? `entry-${index - 1}` : null,
+        message: { role: "user", content, timestamp: index, excludeFromContext: index === 0 },
+      })),
+    ]);
+    const cutoff = (maxEvents: number, maxBytes: number) =>
+      readSessionTranscriptModelContext(scope, undefined, {
+        maxEvents,
+        maxBytes,
+        startAtSecondNewest: { idPrefix: "entry-", recordedBy: Date.now() },
+      }).historyTail?.contextStartTimestamp;
+    expect(cutoff(10, 8192)).toBe(1);
+    expect(cutoff(3, 8192)).toBe(3);
+    expect(cutoff(10, 2048)).toBe(2);
+  }));
+
 it("streams long full-fidelity contexts and closes early readers", () =>
   withOpenClawTestState({ label: "context-payload-cursors" }, async (state) => {
     const scope = await seedScope(state, "cursors");

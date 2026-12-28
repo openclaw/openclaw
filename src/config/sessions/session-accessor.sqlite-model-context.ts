@@ -785,10 +785,7 @@ function withTranscriptContextSnapshot<T>(
             );
           const readEntry = (entry: ContextEntry) =>
             hydrateContextEntry(readPayload(entry).rows[0]!.event_json, entry);
-          return read({
-            ...(tail
-              ? { historyTail: readHistoryTailStart(database, resolved, readRows, lastSeq) }
-              : {}),
+          const snapshot: TranscriptContextSnapshot = {
             prepared,
             header: header ? JSON.parse(header.event_json) : undefined,
             entries,
@@ -941,7 +938,19 @@ function withTranscriptContextSnapshot<T>(
               }
               return payloads;
             },
-          });
+          };
+          if (tail && limits) {
+            snapshot.historyTail = readHistoryTailStart(
+              database,
+              resolved,
+              lastSeq,
+              limits,
+              readRows,
+              navigation,
+              snapshot.readModelEntrySizes,
+            );
+          }
+          return read(snapshot);
         },
       ),
     toDatabaseOptions(resolved),

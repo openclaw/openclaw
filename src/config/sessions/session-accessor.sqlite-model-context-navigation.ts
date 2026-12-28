@@ -6,6 +6,7 @@ import {
   isPendingBackgroundResultMessage,
   readBackgroundResultPlacement,
 } from "../../../packages/agent-core/src/harness/session/background-result-placement.js";
+import { engineIndexHint } from "../../infra/database-engine/index-hint.js";
 import { jsonPathValue } from "../../infra/database-engine/json-values.js";
 import {
   createSqliteQueryCache,
@@ -31,8 +32,8 @@ import {
 } from "./session-accessor.sqlite-projection-read.js";
 import type { resolveSqliteTranscriptReadScope } from "./session-accessor.sqlite-read-scope.js";
 import {
-  iterateVisibleMessageMetadata,
   readLatestActiveBoundaryMetadata,
+  resolveTranscriptBoundaryWindow,
 } from "./session-accessor.sqlite-reset-window.js";
 import { getSessionKysely } from "./session-accessor.sqlite-scope-helpers.js";
 import { readCacheTtlProjectionPrefix } from "./session-cache-ttl-prefix.js";
@@ -42,8 +43,15 @@ import {
   MODEL_CONTEXT_PAGE_SIZE,
   type ModelContextNavigationRow,
 } from "./session-model-context-pages.js";
-import { isModelContextSource } from "./session-model-context-read.js";
-import type { ContextEntry } from "./session-model-context-window.js";
+import {
+  collectSessionModelContextRequests,
+  isModelContextSource,
+} from "./session-model-context-read.js";
+import {
+  selectBoundedModelRequests,
+  type ContextEntry,
+  type ModelContextRequest,
+} from "./session-model-context-window.js";
 import { SessionTranscriptColdError } from "./session-transcript-cold-error.js";
 import type { resolveSqliteSessionTranscriptReadFence } from "./session-transcript-read-fence.js";
 import type { TranscriptEntryAnchor } from "./transcript-entry-anchor.js";
@@ -161,20 +169,96 @@ export function readSecondNewestMarkerSeq(
 export function readHistoryTailStart(
   database: Pick<OpenClawAgentDatabase, "agentId" | "db" | "path">,
   resolved: ReturnType<typeof resolveSqliteTranscriptReadScope>,
-  readRows: (after: number, end: number) => Iterable<ModelContextNavigationRow>,
   lastSeq: number,
+  limits: SessionHistoryReadLimits,
+  readRows: (
+    after: number,
+    end: number,
+    sequences?: number[],
+  ) => Iterable<ModelContextNavigationRow>,
+  navigation: Map<number, ModelContextNavigationRow>,
+  readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
 ) {
   const result = readCurrentProjectionSnapshot(database, resolved, (projection) => {
     const boundary = readLatestActiveBoundaryMetadata(projection, "context", lastSeq + 1);
-    const seq =
-      boundary?.event_type === "compaction"
-        ? boundary.seq
-        : Array.from(iterateVisibleMessageMetadata(projection, 0, 1))[0]?.event_seq;
-    if (seq === undefined) {
-      return undefined;
+    if (boundary?.event_type === "compaction") {
+      const [row] = readRows(boundary.seq - 1, boundary.seq);
+      return parseDateFirstTimestampMs(row?.entry.timestamp);
     }
-    const [row] = readRows(seq - 1, seq);
-    const entry = row?.entry;
+    const reset = boundary && resolveTranscriptBoundaryWindow(projection, "context", lastSeq + 1);
+    const db = getActiveTranscriptKysely(database);
+    const active = db
+      .selectFrom("session_transcript_active_events as active")
+      .where("active.session_id", "=", resolved.sessionId)
+      .where("active.event_seq", "<=", lastSeq)
+      .select(["active.active_position", "active.event_seq"]);
+    const identity = db
+      .selectFrom("transcript_event_identities")
+      .select(["session_id", "seq", "event_type"])
+      .modifyEnd(engineIndexHint(database.db, "idx_agent_transcript_event_identity_sequence"))
+      .as("identity");
+    const candidates = active
+      .crossJoin(identity)
+      .whereRef("identity.session_id", "=", "active.session_id")
+      .whereRef("identity.seq", "=", "active.event_seq")
+      .where("active.active_position", ">", reset?.boundaryActivePosition ?? -1)
+      .where("active.context_eligible", "=", 1)
+      .where("identity.event_type", "in", ["message", "custom_message", "branch_summary"])
+      .orderBy("active.active_position", "desc");
+    const page = (before: number, count: number) =>
+      Array.from(
+        iterateSqliteQuerySync(
+          database.db,
+          candidates.where("active.active_position", "<", before).limit(count),
+        ),
+      );
+    const recent = page(projection.state.activeEventCount, limits.maxEvents + 1);
+    const kept = reset
+      ? iterateSqliteQuerySync(
+          database.db,
+          active
+            .where(
+              "active.active_position",
+              ">=",
+              reset.firstKeptActivePosition ?? reset.boundaryActivePosition,
+            )
+            .where("active.active_position", "<=", reset.boundaryActivePosition)
+            .orderBy("active.active_position", "asc"),
+        )
+      : [];
+    const sequences = [...kept, ...recent.toReversed()].map((row) => row.event_seq);
+    for (const batch of chunkItems(
+      sequences.filter((seq) => !navigation.has(seq)),
+      MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
+    )) {
+      for (const row of readRows(-1, lastSeq, batch)) {
+        navigation.set(row.entry.seq, row);
+      }
+    }
+    const requests = collectSessionModelContextRequests(
+      sequences.map((seq) => navigation.get(seq)!.entry),
+    );
+    const selected = selectBoundedModelRequests(requests, readSizes, limits, {
+      get bytes() {
+        if (recent.length <= limits.maxEvents) {
+          return 0;
+        }
+        let bytes = 0;
+        let older = recent;
+        do {
+          older = page(older.at(-1)!.active_position, MODEL_CONTEXT_PAGE_SIZE);
+          const ids = older.map((row) => row.event_seq);
+          for (const row of readRows(-1, lastSeq, ids)) {
+            const [request] = collectSessionModelContextRequests([row.entry]);
+            if (request) {
+              bytes += request.omitCheckpoint ? row.withoutCheckpointBytes : row.bytes;
+            }
+          }
+        } while (older.length === MODEL_CONTEXT_PAGE_SIZE);
+        return bytes;
+      },
+    });
+    const entry = selected.find((request) => request.entry.type !== "reset")?.entry;
     return parseDateFirstTimestampMs(
       entry?.type === "message" ? entry.message.timestamp : entry?.timestamp,
     );
