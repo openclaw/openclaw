@@ -1,6 +1,9 @@
+import { mkdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import type { Context, Model } from "@openclaw/llm-core";
 import { beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { testing } from "../openai-transport-stream.test-support.js";
+import { CONFIG_DIR_NAME } from "../package-metadata.js";
 import {
   createAssistant,
   createAssistantResultStream,
@@ -98,9 +101,25 @@ it.each([true, false])(
       });
     });
     const summary = "The code word is copper. Eight source documents were acknowledged.";
-    const summaryStream = vi.fn((activeModel: Model) =>
-      createAssistantResultStream(createAssistant(activeModel, [{ type: "text", text: summary }])),
+    const dir = join(prepared.workspaceDir, CONFIG_DIR_NAME);
+    await mkdir(dir, { recursive: true });
+    await writeFile(
+      join(dir, "settings.json"),
+      JSON.stringify({ retry: { provider: { timeoutMs: 12_345 } } }),
     );
+    const settings = await import("../agent-project-settings.js");
+    const actual = await vi.importActual<typeof settings>("../agent-project-settings.js");
+    vi.mocked(settings.createPreparedEmbeddedAgentSettingsManager).mockImplementationOnce(
+      actual.createPreparedEmbeddedAgentSettingsManager,
+    );
+    const { getModelTransportContext } = await import("../../llm/model-transport-context.js");
+    let headersTimeoutMs: number | undefined;
+    const summaryStream = vi.fn((activeModel: Model) => {
+      headersTimeoutMs = getModelTransportContext()?.headersTimeoutMs;
+      return createAssistantResultStream(
+        createAssistant(activeModel, [{ type: "text", text: summary }]),
+      );
+    });
     vi.mocked(resolveEmbeddedAgentStream).mockReturnValue({
       streamFn: summaryStream,
       strategy: "session-custom",
@@ -122,6 +141,7 @@ it.each([true, false])(
     });
 
     expect(result, result.reason).toMatchObject({ ok: true, compacted: true });
+    expect(headersTimeoutMs).toBe(12_345);
     expect(manager.buildSessionContext().messages[0]).toMatchObject({
       role: "compactionSummary",
       summary: expect.stringContaining(`${summary}\n\n---\n\n## Deterministic record`),

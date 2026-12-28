@@ -340,6 +340,7 @@ export async function executePreparedCompactionSession(runtime: PreparedCompacti
           compactionTimeoutMs,
           refreshCompactionWatchdogs,
           session?.agent.transport,
+          settingsManager.getProviderRetrySettings().timeoutMs,
         );
         diagnosticOwner = diagnostics.owner;
         streamSession.agent.streamFn = diagnostics.streamFn;
