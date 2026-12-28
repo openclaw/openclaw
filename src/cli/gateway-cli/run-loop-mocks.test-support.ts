@@ -59,6 +59,7 @@ const resettableMocks = {
   acquireGatewayLock: vi.fn(async (_opts?: { port?: number }) => ({
     release: vi.fn(async () => {}),
   })),
+  restartSystemdUserUnitOnCleanExit: vi.fn(),
   hostedStopExecute: vi.fn<HostedGatewayStop["execute"]>(),
   hostedStopDispose: vi.fn<HostedGatewayStop["dispose"]>(),
   hostedStopPrepare: vi.fn<typeof import("../../daemon/hosted-stop.js").prepareHostedGatewayStop>(),
@@ -162,6 +163,10 @@ function forward<A extends unknown[], R>(get: () => (...args: A) => R) {
 vi.mock("../../daemon/systemd-exec.js", () => ({
   execSystemctl: () => m.systemctl(),
   execSystemctlUser: () => m.systemctl(),
+}));
+// mock-isolation: Fixture restarts must not ask the runner's systemd to restart a unit.
+vi.mock("../../infra/systemd-restart-on-exit.js", () => ({
+  restartSystemdUserUnitOnCleanExit: () => m.restartSystemdUserUnitOnCleanExit(),
 }));
 // mock-isolation: Do not query the runner's launchd domains for fixture stop deadlines.
 vi.mock("../../infra/launchd-stop-timeout.js", () => ({

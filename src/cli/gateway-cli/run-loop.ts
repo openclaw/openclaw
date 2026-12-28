@@ -11,6 +11,7 @@ import type { GatewayBootLifecycleCompletion } from "../../infra/gateway-boot-li
 import { consumeGatewaySuspendHandoff } from "../../infra/gateway-suspend-coordinator.js";
 import type { GatewayRestartIntent } from "../../infra/restart-intent.js";
 import { findStartupMaintenanceRequiredError } from "../../infra/startup-maintenance-required.js";
+import { restartSystemdUserUnitOnCleanExit } from "../../infra/systemd-restart-on-exit.js";
 import { isTailscaleServeAuthenticationRequiredError } from "../../infra/tailscale-backend-ready.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import type { GatewayDrainReason } from "../../process/gateway-work-admission.js";
@@ -93,6 +94,7 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
   let releaseOutputOwner: (() => void) | undefined;
   const requestWatchdogs = new Set<() => void>();
   let forcedExitStarted = false;
+  let restartSystemdUnit = false;
   let restartResolver: (() => void) | null = null;
   let pendingStartupRequest: GatewayRunSignalRequest | null = null;
   let activeRestartRequest: GatewayRunSignalRequest | null = null;
@@ -547,6 +549,8 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
       }
       gatewayLog.info("restart mode: full process restart (supervisor restart)");
       updateSuccessor.commit(true);
+      restartSystemdUnit =
+        "supervisor" in restartDecision && restartDecision.supervisor === "systemd";
       return finishLoopAfterCleanup(respawn.exitCode ?? 0);
     }
     if (respawn.mode === "failed") {
@@ -1261,5 +1265,16 @@ export async function runGatewayLoop(params: GatewayRunLoopParams): Promise<numb
     onSettled: (outcome) => params.onProcessResourcesSettled?.(outcome),
   });
   const code = terminalExitCode === 0 ? hostExitCode : (terminalExitCode ?? 0);
-  return cleanup.finish(code, failures, loopFailure);
+  const exitCode = cleanup.finish(code, failures, loopFailure);
+  if (
+    ownsProcessLifecycle &&
+    restartSystemdUnit &&
+    exitCode === 0 &&
+    !cleanup.retained &&
+    !forcedExitStarted &&
+    !stopRequested()
+  ) {
+    restartSystemdUserUnitOnCleanExit();
+  }
+  return exitCode;
 }

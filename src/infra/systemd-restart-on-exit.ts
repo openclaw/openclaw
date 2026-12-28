@@ -1,0 +1,60 @@
+import { spawnSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { parseKeyValueOutput } from "../daemon/runtime-parse.js";
+import { resolveServiceManagerEnv } from "../daemon/service-process-env.js";
+import { parseSystemdTimeSpanMs } from "../daemon/systemd-time-span.js";
+import { parseSystemdCgroupUnit } from "./systemd-stop-timeout.js";
+
+const SYSTEMCTL_TIMEOUT_MS = 500;
+const GENERATED_RESTART_DELAY_MS = 5_000;
+
+function systemctlUser(args: string[]) {
+  return spawnSync("systemctl", ["--user", "--no-ask-password", ...args], {
+    encoding: "utf8",
+    env: resolveServiceManagerEnv(),
+    timeout: SYSTEMCTL_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+  });
+}
+
+function restartOwnSystemdUserUnit(): void {
+  const { cgroupUnit, scope } = parseSystemdCgroupUnit(readFileSync("/proc/self/cgroup", "utf8"));
+  if (!cgroupUnit || scope !== "user") {
+    return;
+  }
+  const show = systemctlUser([
+    "show",
+    "--property=MainPID,Restart,RestartUSec,RestartPreventExitStatus",
+    "--",
+    cgroupUnit,
+  ]);
+  if (show.status !== 0) {
+    return;
+  }
+  const unit = parseKeyValueOutput(show.stdout, "=");
+  if (
+    unit.mainpid !== String(process.pid) ||
+    unit.restart !== "always" ||
+    parseSystemdTimeSpanMs(unit.restartusec ?? "") !== GENERATED_RESTART_DELAY_MS ||
+    unit.restartpreventexitstatus?.split(/\s+/u).includes("0")
+  ) {
+    return;
+  }
+  systemctlUser(["--no-block", "--job-mode=fail", "try-restart", "--", cgroupUnit]);
+}
+
+export function restartSystemdUserUnitOnCleanExit(): void {
+  process.once("exit", (code) => {
+    if (code !== 0) {
+      return;
+    }
+    const keepExiting = () => {};
+    process.on("SIGTERM", keepExiting);
+    try {
+      restartOwnSystemdUserUnit();
+    } catch {
+    } finally {
+      process.removeListener("SIGTERM", keepExiting);
+    }
+  });
+}

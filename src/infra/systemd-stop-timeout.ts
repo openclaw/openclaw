@@ -12,10 +12,10 @@ import { detectRespawnSupervisor } from "./supervisor-markers.js";
 
 export type SystemdStopTimeout = { timeoutMs: number; source: string; warning?: string };
 
-export async function readSystemdStopTimeout(
-  env: NodeJS.ProcessEnv = process.env,
-): Promise<SystemdStopTimeout | null> {
-  const membership = await fs.readFile("/proc/self/cgroup", "utf8").catch(() => "");
+export function parseSystemdCgroupUnit(membership: string): {
+  cgroupUnit?: string;
+  scope?: "user" | "system";
+} {
   const memberships = membership.split("\n");
   const systemdMembership =
     memberships.find((line) => line.split(":")[1]?.split(",").includes("name=systemd")) ??
@@ -24,7 +24,20 @@ export async function readSystemdStopTimeout(
     systemdMembership.indexOf(":", systemdMembership.indexOf(":") + 1) + 1,
   );
   const leafUnit = servicePath?.split("/").findLast((part) => /\.(service|scope)$/u.test(part));
-  const cgroupUnit = leafUnit?.endsWith(".service") ? leafUnit : undefined;
+  if (!servicePath || !leafUnit?.endsWith(".service")) {
+    return {};
+  }
+  return {
+    cgroupUnit: leafUnit,
+    scope: /\/user@\d+\.service\//u.test(servicePath) ? "user" : "system",
+  };
+}
+
+export async function readSystemdStopTimeout(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<SystemdStopTimeout | null> {
+  const membership = await fs.readFile("/proc/self/cgroup", "utf8").catch(() => "");
+  const { cgroupUnit, scope } = parseSystemdCgroupUnit(membership);
   if (
     !cgroupUnit &&
     detectRespawnSupervisor(env, "linux", { includeLinuxOpenClawGatewayServiceMarker: true }) !==
@@ -33,12 +46,6 @@ export async function readSystemdStopTimeout(
     return null;
   }
   const unit = normalizeSystemdUnit(cgroupUnit ?? env.OPENCLAW_SYSTEMD_UNIT, env.OPENCLAW_PROFILE);
-  const scope =
-    cgroupUnit && servicePath
-      ? /\/user@\d+\.service\//u.test(servicePath)
-        ? "user"
-        : "system"
-      : undefined;
   const scopes = scope ? [scope] : ["user", "system"];
   const failures: string[] = [];
   for (const candidate of scopes) {

@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { readSystemdStopTimeout } from "./systemd-stop-timeout.js";
+import { parseSystemdCgroupUnit, readSystemdStopTimeout } from "./systemd-stop-timeout.js";
 
 const { readFile, execUser, execSystem } = vi.hoisted(() => ({
   readFile: vi.fn(),
@@ -85,4 +85,15 @@ it.each([
     source: `systemd ${unit} timeout unavailable; default TimeoutStopUSec`,
     warning: expect.stringContaining(`system manager ${unit}:`),
   });
+});
+
+it.each([
+  ["0::/system.slice/a.service", { cgroupUnit: "a.service", scope: "system" }],
+  [`0::${userParent}/app.slice/a.service/gateway`, { cgroupUnit: "a.service", scope: "user" }],
+  [`1:name=systemd:${userParent}/a.service\n0::/`, { cgroupUnit: "a.service", scope: "user" }],
+  [`0::${userParent}/app.slice/shell.scope`, {}],
+  ["2:cpu,cpuacct:/a.service", {}],
+  ["", {}],
+])("parses the running unit from cgroup membership %j", (membership, expected) => {
+  expect(parseSystemdCgroupUnit(membership)).toEqual(expected);
 });
