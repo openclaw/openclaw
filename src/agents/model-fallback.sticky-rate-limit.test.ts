@@ -495,6 +495,50 @@ describe("shared model saturation guards", () => {
     expect(routed.attempts).toEqual([]);
   });
 
+  it("keeps a pinned fallback whose stored token expired behind a waiting primary", () => {
+    saturate("primary", 60_000);
+    const pinnedCfg: OpenClawConfig = {
+      ...cfg,
+      agents: {
+        defaults: {
+          model: {
+            primary: `${provider}/primary`,
+            fallbacks: [`${provider}/backup@${provider}:expired`],
+          },
+        },
+      },
+    };
+    const authStore = {
+      version: 1,
+      profiles: {
+        [`${provider}:expired`]: {
+          type: "token",
+          provider,
+          token: "expired-token",
+          expires: Date.now() - 1,
+        },
+      },
+    } satisfies AuthProfileStore;
+    const chain = resolveModelCandidateChain({
+      cfg: pinnedCfg,
+      provider,
+      model: "primary",
+      manifestPlugins: [],
+    });
+    const routed = prepareModelFallbackRateLimit(chain, { cfg: pinnedCfg, authStore });
+    expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup"]);
+    expect(
+      previewModelFallbackAttempt({
+        cfg: pinnedCfg,
+        agentId: "main",
+        provider,
+        model: "primary",
+        authStore,
+        manifestPlugins: [],
+      })?.model,
+    ).toBe("primary");
+  });
+
   it("gives the working backup the final wait when only refused logins follow it (#194689)", () => {
     const routed = routeWithRevokedPrimary(["BACKUP/backup", `${provider}/last`]);
     expect(routed.candidates.map(({ model }) => model)).toEqual(["primary", "backup", "last"]);

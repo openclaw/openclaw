@@ -237,6 +237,12 @@ function resolvePreparedProviderEntryApiKeyProfileReference(
   return reference;
 }
 
+const explicitAuthOrderRefusals = new WeakSet<Error>();
+
+export function isExplicitAuthOrderRefusal(error: unknown): boolean {
+  return error instanceof Error && explicitAuthOrderRefusals.has(error);
+}
+
 export function prepareAgentRuntimeAuth(
   input: PrepareAgentRuntimeAuthPlanParams,
 ): PreparedAgentRuntimeAuth {
@@ -638,13 +644,15 @@ export function prepareAgentRuntimeAuth(
       });
     }
     if (decision.reason === "explicit-order") {
-      return new FailoverError(decision.message, {
+      const refusal = new FailoverError(decision.message, {
         reason: "auth",
         code: "selected_auth_profile_unavailable",
         provider: params.provider,
         model: params.modelId,
         profileId: decision.source?.profileId,
       });
+      explicitAuthOrderRefusals.add(refusal);
+      return refusal;
     }
     if (
       decision.reason === "configured-auth" &&
