@@ -1,17 +1,24 @@
+import { isDeepStrictEqual } from "node:util";
 import type { AmbientEnvTriggerPolicy } from "../channels/config-presence.js";
 import type { ChannelId } from "../channels/plugins/types.public.js";
+import { compareOpenClawReleaseVersions } from "../infra/semver.js";
 import { listAmbientOnlyConfiguredChannelIds } from "../plugins/channel-presence-policy.js";
+import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import { pluginCommandSupportsChannel } from "../plugins/plugin-command-metadata.js";
 import { getPluginInstance } from "../plugins/plugin-instance-scope.js";
+import type { PluginMetadataSnapshot } from "../plugins/plugin-metadata-snapshot.types.js";
 import type { PluginRegistry } from "../plugins/registry-types.js";
 import type { prepareGatewayLifecycle } from "./server-lifecycle.js";
 import type { GatewayReloadHandlerParams } from "./server-reload-contracts.js";
+
+const FIRST_PER_INVOCATION_CHANNEL_RELEASE = "2026.8.1";
 
 type ChannelManager = Awaited<ReturnType<typeof prepareGatewayLifecycle>>["channelManager"];
 
 export function createPluginReloadChannels({
   channelManager,
   previousRegistry,
+  previousMetadata,
   skipChannels,
   previousStopStarted,
   reloadParams,
@@ -19,11 +26,12 @@ export function createPluginReloadChannels({
 }: {
   channelManager: ChannelManager;
   previousRegistry: PluginRegistry;
+  previousMetadata: PluginMetadataSnapshot | undefined;
   skipChannels: boolean;
   previousStopStarted: () => boolean;
   reloadParams: Pick<
     Parameters<GatewayReloadHandlerParams["reloadPlugins"]>[0],
-    "nextConfig" | "sourceConfig" | "env"
+    "nextConfig" | "sourceConfig" | "env" | "changedPaths"
   >;
   ambientEnvTriggers: AmbientEnvTriggerPolicy;
 }) {
@@ -94,7 +102,50 @@ export function createPluginReloadChannels({
       await attempt(errors, () => channelManager.releaseChannelRouteHandoffs(channelId));
     }
   };
-  const collectTargets = (nextRegistry: PluginRegistry, changedPluginIds: ReadonlySet<string>) => {
+  const nativeCommandChannels = previousRegistry.channels.filter(
+    ({ plugin }) =>
+      plugin.capabilities?.nativeCommands === true &&
+      previousRegistry.commands.some(({ command }) =>
+        pluginCommandSupportsChannel(command, plugin.id),
+      ),
+  );
+  const preparesCommandsPerInvocation = (pluginId: string) => {
+    const record = previousRegistry.plugins.find((entry) => entry.id === pluginId);
+    return (
+      record?.origin === "bundled" ||
+      (record?.trustedOfficialInstall === true &&
+        record.packageName?.startsWith("@openclaw/") === true &&
+        (compareOpenClawReleaseVersions(
+          record.packageVersion ?? "",
+          FIRST_PER_INVOCATION_CHANNEL_RELEASE,
+        ) ?? -1) >= 0)
+    );
+  };
+  const readPluginSource = (metadata: PluginMetadataSnapshot, pluginId: string) => {
+    const record = metadata.byPluginId.get(pluginId);
+    const owner = record && resolvePluginManifestInstallOwner(record);
+    return [record, owner && metadata.index.installRecords[owner]];
+  };
+  const canChangeSkillCommands = (
+    nextMetadata: PluginMetadataSnapshot,
+    changedPluginIds: ReadonlySet<string>,
+  ) =>
+    reloadParams.changedPaths.length > 0 ||
+    !previousMetadata ||
+    [...previousMetadata.plugins, ...nextMetadata.plugins].some(
+      ({ id, skills, agentSkillsDir, bundleCapabilities }) =>
+        (skills.length > 0 || agentSkillsDir || bundleCapabilities?.includes("commands")) &&
+        (changedPluginIds.has(id) ||
+          !isDeepStrictEqual(
+            readPluginSource(previousMetadata, id),
+            readPluginSource(nextMetadata, id),
+          )),
+    );
+  const collectTargets = (
+    nextRegistry: PluginRegistry,
+    nextMetadata: PluginMetadataSnapshot,
+    changedPluginIds: ReadonlySet<string>,
+  ) => {
     if (
       previousRegistry.commands.some((entry) => !nextRegistry.commands.includes(entry)) ||
       nextRegistry.commands.some((entry) => !previousRegistry.commands.includes(entry))
@@ -108,13 +159,9 @@ export function createPluginReloadChannels({
         channelTargets.add(channel.plugin.id);
       }
     }
-    for (const { plugin } of previousRegistry.channels) {
-      if (
-        plugin.capabilities?.nativeCommands === true &&
-        previousRegistry.commands.some(({ command }) =>
-          pluginCommandSupportsChannel(command, plugin.id),
-        )
-      ) {
+    const refreshSkillCommands = canChangeSkillCommands(nextMetadata, changedPluginIds);
+    for (const { plugin, pluginId } of nativeCommandChannels) {
+      if (refreshSkillCommands || !preparesCommandsPerInvocation(pluginId)) {
         channelTargets.add(plugin.id);
       }
     }
@@ -164,6 +211,7 @@ export function createPluginReloadChannels({
   };
   return {
     channelTargets,
+    hasNativeCommandChannels: nativeCommandChannels.length > 0,
     stopPrevious,
     collectTargets,
     stopAdditional,
