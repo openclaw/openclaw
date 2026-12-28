@@ -339,7 +339,10 @@ syncBuiltinESMExports();`,
       assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
       const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
       assert.equal(entries.length, 1);
-      assert.equal(readdirSync(cache).some((name) => name.startsWith("install-")), false);
+      assert.equal(
+        readdirSync(cache).some((name) => name.startsWith("install-")),
+        false,
+      );
       const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
       try {
         const holds = db
