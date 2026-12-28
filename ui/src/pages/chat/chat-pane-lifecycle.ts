@@ -23,6 +23,7 @@ import {
   matchesShortcutCombo,
 } from "../../lib/keyboard-shortcut-contract.ts";
 import { modelAuthEventInvalidates } from "../../lib/model-auth-request-state.ts";
+import { lastPointerTarget } from "../../lib/programmatic-focus.ts";
 import { isSessionReactionEvent } from "../../lib/protocol-validators.generated/activity.js";
 import { listen } from "../../lib/reactive/listener.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -337,38 +338,40 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     }
   };
 
-  private lastPointerTarget: HTMLElement | undefined;
-
-  private readonly rememberPointerTarget = (event: PointerEvent) => {
-    this.lastPointerTarget = event.target instanceof HTMLElement ? event.target : undefined;
-  };
-
   private ownsUnclaimedTranscriptSearch(event: KeyboardEvent): boolean {
     if (!this.state || !this.conversationPresented) {
       return false;
     }
-    const fromDock = event
-      .composedPath()
-      .some((node) => node instanceof Element && node.classList.contains("assistant-panel"));
+    const fromDock = this.focusedTarget(event)
+      ? event
+          .composedPath()
+          .some((node) => node instanceof Element && node.classList.contains("assistant-panel"))
+      : chatInputOwnerForContext(this.context).current === "dock" &&
+        Boolean(lastPointerTarget()?.closest(".assistant-panel"));
     if (this.inputRegion === "dock") {
       return fromDock && this.active;
     }
     return !fromDock && this.selected;
   }
 
-  private transcriptSearchOrigin(event: KeyboardEvent): EventTarget | null {
+  private focusedTarget(event: KeyboardEvent): HTMLElement | undefined {
     const target = event.target;
-    if (
-      target instanceof HTMLElement &&
+    return target instanceof HTMLElement &&
       target !== document.body &&
       target !== document.documentElement
-    ) {
-      return target;
+      ? target
+      : undefined;
+  }
+
+  private transcriptSearchOrigin(event: KeyboardEvent): EventTarget | null {
+    const focused = this.focusedTarget(event);
+    if (focused) {
+      return focused;
     }
-    const clicked = this.lastPointerTarget?.closest<HTMLElement>(
+    const clicked = lastPointerTarget()?.closest<HTMLElement>(
       "a[href], button, [tabindex]:not([tabindex='-1'])",
     );
-    return clicked?.isConnected && !clicked.closest("[inert]") ? clicked : target;
+    return clicked && !clicked.closest("[inert]") ? clicked : event.target;
   }
 
   private readonly handleUnclaimedTranscriptSearch = (event: KeyboardEvent) => {
@@ -418,7 +421,6 @@ export abstract class ChatPaneLifecycle extends ChatPaneSessionObservation {
     chatState.addCleanup(listen(document, "keydown", this.handleDocumentKeydown, true));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedEscape));
     chatState.addCleanup(listen(window, "keydown", this.handleUnclaimedTranscriptSearch));
-    chatState.addCleanup(listen(document, "pointerdown", this.rememberPointerTarget, true));
     const pageState = createPageState(
       this.context,
       chatState.createRenderLifecycle(),

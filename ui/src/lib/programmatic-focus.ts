@@ -5,6 +5,13 @@ const MODIFIER_KEYS = new Set(["Alt", "AltGraph", "CapsLock", "Control", "Meta",
 
 let keyboardInput = false;
 let unmarked: WeakRef<HTMLElement> | undefined;
+let pointerTarget: WeakRef<Element> | undefined;
+
+/** The element last pressed anywhere on the page. WebKit does not focus a clicked link or button. */
+export function lastPointerTarget(): Element | undefined {
+  const target = pointerTarget?.deref();
+  return target?.isConnected ? target : undefined;
+}
 
 export function focusProgrammatically(element: HTMLElement, options?: FocusOptions): void {
   if (element.ownerDocument !== document || element.matches(TEXT_ENTRY)) {
@@ -38,5 +45,13 @@ if (typeof window !== "undefined") {
     },
     { capture: true, passive: true },
   );
-  listen(window, "pointerdown", () => (keyboardInput = false), { capture: true, passive: true });
+  listen(
+    window,
+    "pointerdown",
+    (event: PointerEvent) => {
+      keyboardInput = false;
+      pointerTarget = event.target instanceof Element ? new WeakRef(event.target) : undefined;
+    },
+    { capture: true, passive: true },
+  );
 }

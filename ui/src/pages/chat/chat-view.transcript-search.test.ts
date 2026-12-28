@@ -303,6 +303,54 @@ describe("Mac app search shortcut with the Home dock and lazy search", () => {
       });
     },
   );
+
+  it("returns focus to the sidebar link whose click opened the chat", async () => {
+    const link = document.body.appendChild(document.createElement("a"));
+    link.href = "#chat";
+    link.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    const pane = await mountPagePane();
+
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+    press(document.activeElement!, "Escape");
+    await waitForSolid(() => expect(document.activeElement).toBe(link));
+  });
+
+  it.each(["dock", "page"] as const)(
+    "leaves Cmd+F to the Home dock after a click on dock text, seen from the %s chat",
+    async (region) => {
+      const dock = document.body.appendChild(document.createElement("section"));
+      dock.className = "assistant-panel assistant-panel--home";
+      const title = dock.appendChild(document.createElement("span"));
+      const { pane } = createTestChatPane();
+      pane.inputRegion = region;
+      pane.active = true;
+      (region === "dock" ? dock : document.body).append(pane.element);
+      await pane.updateComplete;
+      chatInputOwnerForContext(pane.context).claim("dock");
+      title.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+
+      const event = press(document.body, "f", { code: "KeyF", metaKey: true });
+      await settleSearch();
+
+      expect(event.defaultPrevented).toBe(region === "dock");
+      expect(searchBar(pane) !== null).toBe(region === "dock");
+    },
+  );
+
+  it("searches the page chat after the Home dock is closed with a click", async () => {
+    const pane = await mountPagePane();
+    const dock = document.body.appendChild(document.createElement("section"));
+    dock.className = "assistant-panel assistant-panel--home";
+    dock
+      .appendChild(document.createElement("button"))
+      .dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+    dock.hidden = true;
+    chatInputOwnerForContext(pane.context).claim("page");
+
+    press(document.body, "f", { code: "KeyF", metaKey: true });
+    await waitForSolid(() => expect(document.activeElement).toBe(searchInput(pane)));
+  });
 });
 
 it("returns to the composer when the shortcut origin has been removed", async () => {
