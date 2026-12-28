@@ -421,8 +421,13 @@ export async function resolveSlackThreadContextData(params: {
         );
       }
 
-      const historyParts: string[] = [];
-      const reusedHistoryParts: string[] = [];
+      const historyParts: Array<{
+        body: string;
+        messageId: string | undefined;
+        retained: boolean;
+        hasMedia: boolean;
+      }> = [];
+      let formatStarter: ((body: string) => string) | undefined;
       const resolveHistoryMedia =
         params.historyLimit !== undefined &&
         params.ctx.threadHistoryScope === "thread" &&
@@ -455,42 +460,47 @@ export async function resolveSlackThreadContextData(params: {
             envelope: params.envelopeOptions,
           });
         const formatted = format(historyBody(historyMsg));
-        historyParts.push(formatted);
-        if (excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs) {
-          continue;
-        }
         const hasMedia = Boolean(
           historyMsg.files?.length ||
           historyMsg.attachments?.some((attachment) => attachment.is_share === true),
         );
-        const retained = hasMedia || remainingMessageIds?.has(historyMsg.ts);
-        const index = retained ? reusedHistoryParts.push(formatted) - 1 : reusedHistoryParts.length;
-        if (params.forceInitialHistory && historyMsg.ts === params.threadTs) {
-          renderQueuedHistory = async (text) => {
-            const include =
-              text !== null &&
-              (hasMedia ||
-                (
-                  await filterAnsweredHistory(visibleThreadHistory, (entry) =>
-                    entry.ts === historyMsg.ts ? text : historyBody(entry),
-                  )
-                ).some((entry) => entry.messageId === historyMsg.ts));
-            return (
-              reusedHistoryParts
-                .toSpliced(
-                  index,
-                  retained ? 1 : 0,
-                  ...(include ? [text === starter?.text ? formatted : format(text)] : []),
-                )
-                .join("\n\n") || null
-            );
-          };
+        const excluded = excludedBotRootTs !== undefined && historyMsg.ts === excludedBotRootTs;
+        const retained = !excluded && Boolean(hasMedia || remainingMessageIds?.has(historyMsg.ts));
+        historyParts.push({ body: formatted, messageId: historyMsg.ts, retained, hasMedia });
+        if (!excluded && historyMsg.ts === params.threadTs) {
+          formatStarter = format;
         }
       }
       if (historyParts.length > 0) {
-        threadHistoryBody = historyParts.join("\n\n");
+        threadHistoryBody = historyParts.map((part) => part.body).join("\n\n");
+        const reusedHistoryParts = historyParts.filter((part) => part.retained);
         if (remainingMessageIds && reusedHistoryParts.length < historyParts.length) {
-          threadHistoryBodyForReusedSession = reusedHistoryParts.join("\n\n");
+          threadHistoryBodyForReusedSession = reusedHistoryParts
+            .map((part) => part.body)
+            .join("\n\n");
+        }
+        if (params.forceInitialHistory) {
+          renderQueuedHistory = async (text) => {
+            const remaining = await filterAnsweredHistory(visibleThreadHistory, (entry) =>
+              entry.ts === params.threadTs && text !== null ? text : historyBody(entry),
+            );
+            const remainingIds = new Set(remaining.map((entry) => entry.messageId));
+            return (
+              historyParts
+                .flatMap((part) => {
+                  if (part.messageId === params.threadTs && formatStarter) {
+                    if (text === null || (!part.hasMedia && !remainingIds.has(part.messageId))) {
+                      return [];
+                    }
+                    return [text === starter?.text ? part.body : formatStarter(text)];
+                  }
+                  return part.retained && (part.hasMedia || remainingIds.has(part.messageId))
+                    ? [part.body]
+                    : [];
+                })
+                .join("\n\n") || null
+            );
+          };
         }
       }
     }

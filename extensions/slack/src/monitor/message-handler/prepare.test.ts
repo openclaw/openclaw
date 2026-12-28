@@ -1844,21 +1844,22 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
         user: "U1",
         ts: `${threadNumber}.000`,
       };
-      const sibling = batched
-        ? { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` }
-        : undefined;
+      const sibling =
+        batched || !answeredBeforeQueue
+          ? { text: "also check metrics", user: "U1", ts: `${threadNumber}.100` }
+          : undefined;
       const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
         message: {
           role: "user",
-          content: sibling ? `${root.text}\n${sibling.text}` : root.text,
+          content: batched && sibling ? `${root.text}\n${sibling.text}` : root.text,
           timestamp: now,
           __openclaw: {
             transport: {
               channel: "slack",
-              messageId: sibling?.ts ?? root.ts,
-              ...(sibling ? { messageIds: [root.ts, sibling.ts] } : {}),
+              messageId: batched && sibling ? sibling.ts : root.ts,
+              ...(batched && sibling ? { messageIds: [root.ts, sibling.ts] } : {}),
             },
           },
         },
@@ -1915,6 +1916,18 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           unfinished === undefined ? prepared.ctxPayload.ThreadHistoryBody : unfinished.body,
         ).toBe(prepared.ctxPayload.ThreadHistoryBody);
         await answer();
+        if (sibling) {
+          await appendSessionTranscriptMessageByIdentity({
+            ...target,
+            message: {
+              role: "user",
+              content: sibling.text,
+              timestamp: now + 1,
+              __openclaw: { transport: { channel: "slack", messageId: sibling.ts } },
+            },
+          });
+          await answer();
+        }
         expect((await read(new AbortController().signal))?.body).toBeNull();
       }
       const { invalidateSlackThreadStarter } = await import("../thread.js");
