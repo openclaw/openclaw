@@ -250,13 +250,17 @@ describe("searchSessionTranscripts", () => {
   });
 
   it.each(["경비정산", "レポート", "café"])(
-    "finds %s when the query uses the decomposed Unicode form",
+    "finds %s in either Unicode form when the query is decomposed",
     async (word) => {
+      const decomposed = word.normalize("NFD");
       await appendUserMessage("composed", "agent:main:main", `Please review ${word}.pdf`);
-      for (const query of [word, word.normalize("NFD")]) {
-        const result = await searchSessionTranscriptsAsync({ agentId: "main", env: env(), query });
-        expect(result.hits, query).toEqual([expect.objectContaining({ sessionId: "composed" })]);
-      }
+      await appendUserMessage("decomposed", "agent:main:other", `Saved ${decomposed}.pdf`);
+      const sessions = async (query: string) =>
+        (await searchSessionTranscriptsAsync({ agentId: "main", env: env(), query })).hits
+          .map((hit) => hit.sessionId)
+          .toSorted();
+      expect(await sessions(decomposed)).toEqual(["composed", "decomposed"]);
+      expect(await sessions(word)).toContain("composed");
     },
   );
 

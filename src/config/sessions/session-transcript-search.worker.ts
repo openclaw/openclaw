@@ -128,6 +128,66 @@ function* readSessionTranscriptSearch(
   params: SessionTranscriptSearchParams,
   filtered: boolean,
 ): Generator<string[], SessionTranscriptSearchReadResult, boolean[]> {
+  const composed = params.query.normalize("NFC");
+  if (composed === params.query) {
+    return yield* readSessionTranscriptSpelling(database, params, filtered);
+  }
+  const results: SessionTranscriptSearchReadResult[] = [];
+  for (const query of [params.query, composed]) {
+    results.push(yield* readSessionTranscriptSpelling(database, { ...params, query }, filtered));
+  }
+  return mergeSessionTranscriptSpellings(results, params);
+}
+
+function mergeSessionTranscriptSpellings(
+  results: SessionTranscriptSearchReadResult[],
+  params: SessionTranscriptSearchParams,
+): SessionTranscriptSearchReadResult {
+  const limit = sessionTranscriptSearchLimit(params.limit);
+  const recent = params.order === "recent";
+  const byMessage = new Map<string, SessionTranscriptSearchResult["hits"][number]>();
+  for (const hit of results.flatMap((result) => result.hits)) {
+    const key = `${hit.sessionId}\u0000${hit.messageId}`;
+    const seen = byMessage.get(key);
+    if (!seen || hit.score > seen.score) {
+      byMessage.set(key, hit);
+    }
+  }
+  const ordered = [...byMessage.values()].toSorted(
+    recent ? (left, right) => right.timestamp - left.timestamp : compareSessionTranscriptSearchHits,
+  );
+  const pageHits =
+    params.recentWindow === true && !recent
+      ? takeSessionSpreadSearchHits(ordered, limit, (hit) => hit.sessionKey)
+      : ordered.slice(0, limit);
+  const metadataSessionKeys = results.some((result) => result.metadataSessionKeys)
+    ? new Set(results.flatMap((result) => result.metadataSessionKeys ?? []))
+    : undefined;
+  if (metadataSessionKeys) {
+    for (const hit of ordered) {
+      if (!pageHits.includes(hit)) {
+        metadataSessionKeys.add(hit.sessionKey);
+      }
+    }
+  }
+  const archivedTranscriptsExcluded = Math.max(
+    0,
+    ...results.map((result) => result.archivedTranscriptsExcluded ?? 0),
+  );
+  return {
+    found: results.some((result) => result.found),
+    hits: pageHits,
+    truncated: ordered.length > limit || results.some((result) => result.truncated),
+    ...(metadataSessionKeys && { metadataSessionKeys: [...metadataSessionKeys] }),
+    ...(archivedTranscriptsExcluded > 0 ? { archivedTranscriptsExcluded } : {}),
+  };
+}
+
+function* readSessionTranscriptSpelling(
+  database: OpenClawAgentReadOnlyDatabase,
+  params: SessionTranscriptSearchParams,
+  filtered: boolean,
+): Generator<string[], SessionTranscriptSearchReadResult, boolean[]> {
   const query = params.query;
   const limit = sessionTranscriptSearchLimit(params.limit);
   const connection = database.db;
