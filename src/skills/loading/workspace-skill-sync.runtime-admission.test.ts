@@ -1174,6 +1174,31 @@ it.each([
     expect(current.readPath).not.toBe(legacy!.readPath);
     expect(current.sourceRevision).toBe(f.revision);
     expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+    if (collision) {
+      const manifestPath = path.join(f.target, "skills", ".openclaw-sync.json");
+      const committed = JSON.parse(await fs.readFile(manifestPath, "utf8"));
+      const dispatch = refresh.syncSkillsFilesystem;
+      const publication = vi
+        .spyOn(refresh, "syncSkillsFilesystem")
+        .mockImplementation(async (request, ...args) =>
+          request.operation === "generation"
+            ? { generation: { ok: false, error: "write-failed" } }
+            : dispatch(request, ...args),
+        );
+      f.pending.mockClear();
+      // Another live context still holds retirement. Reuse must not depend on
+      // successfully writing a duplicate of the already verified replacement.
+      expect((await f.sync()).find((row) => row.skillName === "demo")).toEqual(current);
+      expect(
+        publication.mock.calls.filter(([request]) => request.operation === "generation"),
+      ).toEqual([]);
+      expect(f.pending).not.toHaveBeenCalled();
+      expect(JSON.parse(await fs.readFile(manifestPath, "utf8")).runtime.legacyRetirements).toEqual(
+        committed.runtime.legacyRetirements,
+      );
+      expect(await fs.readFile(legacyHelper, "utf8")).toBe("print('legacy')\n");
+      publication.mockRestore();
+    }
     await retireWorkspaceSkillGenerations({
       targetWorkspaceDir: f.target,
       assertCurrent: () => {},

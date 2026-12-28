@@ -637,7 +637,22 @@ export async function syncWorkspaceSkills(params: {
         const files = projectSandboxSkillFiles(source.files, runtime);
         const revision = prepareSkillBundle(files).revision;
         runtimeFiles.set(plan.identity, files);
-        const destination = `${path.basename(plan.destinationPath)}-${revision}`;
+        // A live legacy user can defer retirement while this exact replacement
+        // is already published. Keep its verified destination instead of copying
+        // it again under the ordinary allocator's reserved-name suffix.
+        const published = generations.findLast(
+          (generation) =>
+            generation.contextKey === params.sandboxRuntime!.contextKey &&
+            generation.identity === plan.identity &&
+            generation.origin === source.relativePath &&
+            generation.sourceRevision === source.revision &&
+            generation.revision === revision &&
+            generation.runtime.kind === runtime.kind &&
+            generation.runtime.family === runtime.family &&
+            generation.runtime.executable === runtime.executable,
+        );
+        const destination =
+          published?.destination ?? `${path.basename(plan.destinationPath)}-${revision}`;
         for (const retirement of legacyRetirements) {
           if (
             retirement.identity === plan.identity &&
