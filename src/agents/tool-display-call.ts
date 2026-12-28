@@ -31,12 +31,31 @@ export function isToolCallDispatcherName(name: string | undefined): boolean {
   );
 }
 
+export function readCatalogToolIdentity(details: unknown) {
+  const entry = asOptionalRecord(asOptionalRecord(details)?.tool);
+  const id = entry?.id;
+  const name = entry?.name;
+  const source = entry?.source;
+  if (
+    typeof id !== "string" ||
+    typeof name !== "string" ||
+    !name.trim() ||
+    (source !== "openclaw" && source !== "mcp" && source !== "client") ||
+    !id.startsWith(`${source}:`) ||
+    !id.endsWith(`:${name}`) ||
+    id.length <= source.length + name.length + 2
+  ) {
+    return undefined;
+  }
+  return { id, name, source };
+}
+
 export function readDispatchedCommand(name: string, result: unknown) {
   if (!isToolCallDispatcherName(name)) {
     return undefined;
   }
   const details = asOptionalRecord(asOptionalRecord(result)?.details);
-  const target = asOptionalRecord(details?.tool);
+  const target = readCatalogToolIdentity(details);
   const command = target?.name;
   if (command !== "exec" && command !== "bash" && command !== "process") {
     return undefined;

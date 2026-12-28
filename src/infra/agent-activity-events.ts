@@ -11,6 +11,7 @@ import {
 import {
   isProcessPollResultDetails,
   isToolCallDispatcherName,
+  readCatalogToolIdentity,
   readDispatchedCommand,
   unwrapToolCallForDisplay,
 } from "../agents/tool-display-call.js";
@@ -163,15 +164,13 @@ export function projectStandaloneToolActivity(
   const target = readDispatchedCommand(tool.name, tool.result);
   const resultOnly = tool.args === undefined && tool.presentationName === undefined;
   if (!target) {
-    if (resultOnly && isToolCallDispatcherName(tool.name)) {
-      const details = asOptionalRecord(asOptionalRecord(tool.result)?.details);
-      const entry = asOptionalRecord(details?.tool);
-      const name = normalizeOptionalString(entry?.name);
-      if (name && typeof entry?.id === "string" && entry.id.endsWith(`:${name}`)) {
-        return projectAgentToolActivity({ ...tool, presentationName: name });
-      }
-    }
-    return activity;
+    const catalog =
+      resultOnly && isToolCallDispatcherName(tool.name)
+        ? readCatalogToolIdentity(asOptionalRecord(tool.result)?.details)
+        : undefined;
+    return catalog
+      ? projectAgentToolActivity({ ...tool, presentationName: catalog.name })
+      : activity;
   }
   if (resultOnly) {
     const details = asOptionalRecord(asOptionalRecord(target.result)?.details);

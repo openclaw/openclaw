@@ -244,6 +244,30 @@ test("projects the identity of a saved catalog result even without its invocatio
     });
     const entries = projectAgentHistoryActivity([{ messageId: "result", message }]);
     expect(entries[0]?.items).toMatchObject([{ name: tool.name, status: "completed" }]);
+    const output = "draft".repeat(4_000);
+    const compact = capToolResultForPersistence(
+      {
+        role: "toolResult",
+        toolCallId: "dispatcher",
+        toolName: "dispatch_action",
+        timestamp: 1,
+        content: [{ type: "text", text: "ready" }],
+        isError: false,
+        details: {
+          tool: { ...tool, description: output },
+          result: {
+            content: [{ type: "text", text: output }],
+            details: { status: "completed", exitCode: 2 },
+          },
+        },
+      },
+      2_000,
+    );
+    expect(compact).toMatchObject({ details: { tool, persistedDetailsTruncated: true } });
+    expect(compact).not.toHaveProperty("details.result");
+    expect(JSON.stringify(compact)).not.toContain(output);
+    const restored = projectAgentHistoryActivity([{ messageId: "page", message: compact }]);
+    expect(restored[0]?.items).toMatchObject([{ name: tool.name, status: "completed" }]);
   }
 });
 

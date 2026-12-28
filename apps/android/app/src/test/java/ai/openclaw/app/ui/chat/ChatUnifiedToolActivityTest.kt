@@ -78,6 +78,38 @@ class ChatUnifiedToolActivityTest {
     )
   }
 
+  @Test fun omittedChildInputKeepsOnlyItsOwnVisibleDispatcherCommand() {
+    val input = Json.parseToJsonElement("""{"id":"openclaw:core:exec","args":{"command":"check draft"}}""").jsonObject
+    val wrapper = second.copy(toolCallId = "dispatch", name = "dispatch_action", args = input, dispatcher = true)
+    val other = wrapper.copy(runId = "parallel", args = Json.parseToJsonElement("""{"id":"exec","args":{"command":"check another"}}""").jsonObject)
+    val child = ChatToolActivity("child", "exec", null, null, false, parentToolCallId = "dispatch")
+    val history =
+      ChatMessage(
+        "inner",
+        "custom",
+        listOf(
+          ChatMessageContent(type = "toolCall", toolActivity = child),
+          ChatMessageContent(type = "toolResult", toolActivity = child.copy(result = "saved draft")),
+        ),
+        3,
+        runId = "run",
+      )
+
+    fun row(live: List<ChatPendingToolCall>): ChatToolActivity {
+      val frame = timeline(listOf(user, history), live, runs = 2)
+      return frame.items
+        .filterIsInstance<ChatTimelineItem.ToolActivity>()
+        .flatMap { it.tools }
+        .single { it.key == "run:child" }
+        .activity
+    }
+
+    assertNull(completedCommandText(row(listOf(other))))
+    val observed = row(listOf(other, wrapper))
+    assertEquals("saved draft", observed.result)
+    assertEquals("check draft", completedCommandText(observed))
+  }
+
   @Test fun omittedChildUsesOnlyItsOwnSavedDispatcherPreview() {
     val omitted = "[Nested tool output omitted: exceeds display limit]"
     val target = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "dispatch")

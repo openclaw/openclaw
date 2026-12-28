@@ -4,6 +4,7 @@ import ai.openclaw.app.chat.ChatPendingToolCall
 import ai.openclaw.app.chat.ChatToolActivity
 import ai.openclaw.app.chat.isToolDispatcher
 import ai.openclaw.app.chat.toolDetail
+import ai.openclaw.app.chat.toolPresentationArguments
 import ai.openclaw.app.chat.unwrapToolCallForDisplay
 
 private typealias ToolKey = Pair<String, String?>
@@ -49,6 +50,21 @@ internal class ChatToolLinks(
     key: ToolKey,
     name: String,
   ): ChatToolActivity? = singleParent(key)?.let(invocations::get)?.takeIf { it.name == name && completedToolKind(name) == CompletedToolKind.Command }
+
+  fun withVisibleCommand(
+    row: ChatTimelineTool,
+    live: List<ChatPendingToolCall>,
+  ): ChatToolActivity {
+    val tool = row.activity
+    if (tool.parentToolCallId == null || tool.arguments != null || tool.detail != null || completedToolKind(tool.name) != CompletedToolKind.Command) return tool
+    val parent = history?.singleParent(row.identity) ?: return tool
+    if (parent in nested && nested[parent] != row.identity) return tool
+    val dispatcher = live.singleOrNull { it.dispatcher && toolIdentity(it.runId, it.toolCallId) == parent } ?: return tool
+    val display = unwrapToolCallForDisplay(dispatcher.name, dispatcher.args, dispatcher.activity?.name)
+    if (display.name != tool.name) return tool
+    val args = toolPresentationArguments(display.args) ?: return tool
+    return tool.copy(arguments = args, detail = toolDetail(args))
+  }
 
   fun expansionOwner(key: ToolKey): ToolKey? {
     val owner = parents[key] ?: history?.parents?.get(key) ?: key
@@ -196,7 +212,7 @@ internal fun PreparedChatHistory.projectToolActivity(
         val row = if (entry.identity in group.liveTools) byStart[liveIndex++] else entry
         val call = group.liveTools[row.identity]
         val owner = links.expansionOwner(if (call == null) row.identity else toolIdentity(call.runId, call.toolCallId))
-        if (owner == null) row else row.copy(expansionOwner = owner)
+        if (owner == null) row else row.copy(expansionOwner = owner, activity = links.withVisibleCommand(row, live))
       }
     group.copy(tools = ordered)
   }

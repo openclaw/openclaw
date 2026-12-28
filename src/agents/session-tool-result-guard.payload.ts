@@ -15,7 +15,11 @@ import {
   truncateToolResultMessage,
 } from "./embedded-agent-runner/tool-result-truncation.js";
 import type { AgentMessage } from "./runtime/index.js";
-import { compactCommandResultDetails, isToolCallDispatcherName } from "./tool-display-call.js";
+import {
+  compactCommandResultDetails,
+  isToolCallDispatcherName,
+  readCatalogToolIdentity,
+} from "./tool-display-call.js";
 import { isAutomationsToolName } from "./tools/automations-tool-name.js";
 
 export function resolveMaxToolResultChars(opts?: { maxToolResultChars?: number }): number {
@@ -226,8 +230,15 @@ function sanitizeToolResultDetailsForPersistence(
     maxChars: MAX_PERSISTED_DETAIL_STRING_CHARS,
   });
   copyPersistedResultStateFields(out, src, MAX_PERSISTED_DETAIL_STRING_CHARS);
-  if (paired || isToolCallDispatcherName(toolName)) {
+  const dispatched = isToolCallDispatcherName(toolName);
+  if (paired || dispatched) {
     Object.assign(out, compactCommandResultDetails(toolName, { details: src }));
+  }
+  if (dispatched && out.tool === undefined) {
+    const tool = readCatalogToolIdentity(src);
+    if (tool && tool.id.length <= MAX_PERSISTED_DETAIL_STRING_CHARS) {
+      out.tool = tool;
+    }
   }
   if (typeof src.tail === "string") {
     out.tail = truncatePersistedDetailString(src.tail, MAX_PERSISTED_DETAIL_STRING_CHARS);
