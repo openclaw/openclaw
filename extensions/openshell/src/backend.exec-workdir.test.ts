@@ -45,21 +45,29 @@ type PublicationStore = Pick<
 function createMemoryPublicationStore(): PublicationStore & {
   values: Map<string, OpenShellSkillsWorkspacePublication>;
   failDelete: boolean;
+  lookupAttempts: number;
+  registerAttempts: number;
   deleteAttempts: number;
 } {
   const values = new Map<string, OpenShellSkillsWorkspacePublication>();
   const store: PublicationStore & {
     values: Map<string, OpenShellSkillsWorkspacePublication>;
     failDelete: boolean;
+    lookupAttempts: number;
+    registerAttempts: number;
     deleteAttempts: number;
   } = {
     values,
     failDelete: false,
+    lookupAttempts: 0,
+    registerAttempts: 0,
     deleteAttempts: 0,
     async lookup(key) {
+      store.lookupAttempts += 1;
       return values.get(key);
     },
     async register(key, value) {
+      store.registerAttempts += 1;
       values.set(key, value);
     },
     async delete(key) {
@@ -198,7 +206,11 @@ function createBridge(
   return expectDefined(backend.createFsBridge?.({ sandbox }), "OpenShell mirror filesystem bridge");
 }
 
-async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDir?: string) {
+async function createAdoptedRemoteBackend(
+  probeStdout = "1\n",
+  skillsWorkspaceDir?: string,
+  publicationStore?: PublicationStore,
+) {
   const workspaceDir = await createWorkspace("remote-seed");
   await writeFiles(workspaceDir, { "seed.txt": "seed" });
   sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) =>
@@ -207,6 +219,7 @@ async function createAdoptedRemoteBackend(probeStdout = "1\n", skillsWorkspaceDi
   return await createBackend("agent:main", workspaceDir, {
     skillsWorkspaceDir,
     mode: "remote",
+    ...(publicationStore === undefined ? {} : { publicationStore }),
   });
 }
 
@@ -695,6 +708,18 @@ it("refreshes materialized skills once per handle, not between remote operations
   });
 });
 
+it("keeps publication metadata off the remote-mode initialization path", async () => {
+  const skillsWorkspaceDir = await createWorkspace("remote-publication");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Remote\n" });
+  const publicationStore = createMemoryPublicationStore();
+  const backend = await createAdoptedRemoteBackend("1\n", skillsWorkspaceDir, publicationStore);
+  expect(publicationStore.lookupAttempts).toBe(0);
+  await withExec(backend, undefined, "first");
+  expect(publicationStore.lookupAttempts).toBe(0);
+  expect(publicationStore.registerAttempts).toBe(0);
+  expect(publicationStore.deleteAttempts).toBe(0);
+});
+
 it("serializes initial seed publication across handles without serializing later commands", async () => {
   const first = await createAdoptedRemoteBackend("0\n");
   const second = await createAdoptedRemoteBackend();
@@ -1128,7 +1153,7 @@ it("restores a settled empty skills root for a fresh handle without guest work",
   expect(seedUploadCalls()).toHaveLength(uploadsBeforeFreshHandle);
 });
 
-it("adopts a legacy published skills view for an already registered runtime", async () => {
+it("reconciles legacy publication through the mirror lifecycle for a registered runtime", async () => {
   const workspaceDir = await createWorkspace();
   const skillsWorkspaceDir = await createWorkspace("skills-legacy");
   await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Legacy\n" });
@@ -1139,6 +1164,7 @@ it("adopts a legacy published skills view for an already registered runtime", as
     gateway: "legacy-upgrade",
   });
   const publicationStore = createMemoryPublicationStore();
+  const uploadsBeforeReconcile = seedUploadCalls().length;
   const upgradedBackend = await createBackend(scopeKey, workspaceDir, {
     skillsWorkspaceDir,
     workspaceAccess: "rw",
@@ -1146,7 +1172,8 @@ it("adopts a legacy published skills view for an already registered runtime", as
     publicationStore,
     registeredRuntimeIds: [legacyBackend.runtimeId],
   });
-  const uploadsBeforeCopy = seedUploadCalls().length;
+  expect(seedUploadCalls().length).toBeGreaterThan(uploadsBeforeReconcile);
+  const uploadsAfterReconcile = seedUploadCalls().length;
   const sandbox = createSandboxTestContext({
     overrides: {
       backendId: "openshell",
@@ -1175,7 +1202,49 @@ it("adopts a legacy published skills view for an already registered runtime", as
   ).resolves.toEqual(Buffer.from("# Legacy\n"));
   expect(publicationStore.values.size).toBe(1);
   expect([...publicationStore.values.values()]).toEqual(["uploaded"]);
-  expect(seedUploadCalls()).toHaveLength(uploadsBeforeCopy);
+  expect(seedUploadCalls()).toHaveLength(uploadsAfterReconcile);
+});
+
+it("allows recursive copy admission of a workspace ancestor before first skills publication", async () => {
+  const workspaceDir = await createWorkspace();
+  await writeFiles(workspaceDir, {
+    ".openclaw/settings.json": "{}",
+    "note.txt": "note",
+  });
+  const skillsWorkspaceDir = await createWorkspace("skills-prepublish");
+  await writeFiles(skillsWorkspaceDir, { "skills/demo/SKILL.md": "# Prepublish\n" });
+  const scopeKey = "agent:skills-prepublish";
+  const publicationStore = createMemoryPublicationStore();
+  const backend = await createBackend(scopeKey, workspaceDir, {
+    skillsWorkspaceDir,
+    workspaceAccess: "rw",
+    gateway: "prepublish",
+    publicationStore,
+  });
+  expect([...publicationStore.values.values()]).toEqual(["absent"]);
+  const sandbox = createSandboxTestContext({
+    overrides: {
+      backendId: "openshell",
+      workspaceDir,
+      agentWorkspaceDir: workspaceDir,
+      containerWorkdir: backend.workdir,
+      backend,
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+    },
+  });
+  const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "prepublish bridge");
+  const admission = expectDefined(bridge.copySourceAdmission, "prepublish admission");
+  await expect(bridge.statCopySource?.({ filePath: "/sandbox/.openclaw" })).resolves.toMatchObject({
+    type: "directory",
+  });
+  await expect(
+    admission.readDirectory({
+      filePath: "/sandbox/.openclaw",
+      expectedPolicyPath: "/sandbox/.openclaw",
+    }),
+  ).resolves.toEqual([{ name: "settings.json", isDirectory: false, isFile: true }]);
+  expect(seedUploadCalls()).toHaveLength(0);
 });
 
 it("clears stale publication metadata when a runtime is not registered", async () => {
@@ -1220,8 +1289,9 @@ it("clears stale publication metadata when a runtime is not registered", async (
   const rootPath = "/sandbox/.openclaw/sandbox-skills";
   await expect(
     admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
-  ).rejects.toThrow("publication is incomplete");
-  expect(publicationStore.values.size).toBe(0);
+  ).rejects.toThrow();
+  expect(publicationStore.values.size).toBe(1);
+  expect([...publicationStore.values.values()]).toEqual(["absent"]);
   expect(firstBackend.runtimeId).toBe(backend.runtimeId);
 });
 

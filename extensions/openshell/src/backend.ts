@@ -126,17 +126,6 @@ async function deleteOpenShellSkillsPublicationState(
   }
 }
 
-async function adoptLegacySkillsPublicationState(
-  createParams: CreateSandboxBackendParams,
-): Promise<OpenShellSkillsWorkspacePublication> {
-  const { cfg, skillsWorkspaceDir } = createParams;
-  if (cfg.workspaceAccess !== "rw" || !skillsWorkspaceDir) {
-    return "absent";
-  }
-  const stats = await lstatIfExists(skillsWorkspaceDir, "ENOENT");
-  return stats?.isDirectory() && !stats.isSymbolicLink() ? "uploaded" : "empty";
-}
-
 function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string {
   const { config, sandboxName } = execContext;
   return JSON.stringify([
@@ -238,25 +227,32 @@ export function createOpenShellSandboxBackendFactory(
     });
     const execContext: OpenShellExecContext = { config: params.pluginConfig, sandboxName };
     const runtimeKey = openShellRuntimeIdentityKey(execContext);
-    const publicationStore = params.getPublicationStore?.();
+    const mirrorMode = params.pluginConfig.mode === "mirror";
+    const publicationStore = mirrorMode ? params.getPublicationStore?.() : undefined;
+    let reconcileLegacyPublication = false;
     if (publicationStore) {
       const storeKey = openShellSkillsPublicationStoreKey(execContext);
       const registeredRuntime = createParams.registeredRuntimeIds?.includes(sandboxName) ?? false;
       const stored = await publicationStore.lookup(storeKey);
-      if (stored === undefined && registeredRuntime) {
-        const adopted = await adoptLegacySkillsPublicationState(createParams);
-        await publicationStore.register(storeKey, adopted);
-        openShellSkillsPublicationStates.set(runtimeKey, adopted);
-      } else if (isOpenShellSkillsWorkspacePublication(stored) && registeredRuntime) {
+      if (stored === undefined) {
+        if (registeredRuntime) {
+          reconcileLegacyPublication = true;
+        } else {
+          await publicationStore.register(storeKey, "absent");
+          openShellSkillsPublicationStates.set(runtimeKey, "absent");
+        }
+      } else if (
+        isOpenShellSkillsWorkspacePublication(stored) &&
+        (registeredRuntime || stored === "absent")
+      ) {
         openShellSkillsPublicationStates.set(runtimeKey, stored);
       } else {
-        openShellSkillsPublicationStates.delete(runtimeKey);
-        if (stored !== undefined) {
-          try {
-            await publicationStore.delete(storeKey);
-          } catch {
-            // Stale or invalid metadata cleanup can be retried on the next runtime creation.
-          }
+        openShellSkillsPublicationStates.set(runtimeKey, "absent");
+        try {
+          await publicationStore.delete(storeKey);
+          await publicationStore.register(storeKey, "absent");
+        } catch {
+          // Stale or invalid metadata cleanup can be retried on the next runtime creation.
         }
       }
     }
@@ -269,6 +265,9 @@ export function createOpenShellSandboxBackendFactory(
       remoteAgentWorkspaceDir: params.pluginConfig.remoteAgentWorkspaceDir,
       ...(publicationStore === undefined ? {} : { publicationStore }),
     });
+    if (reconcileLegacyPublication) {
+      await impl.reconcileLegacySkillsWorkspacePublication();
+    }
     return impl.asHandle();
   };
 }
@@ -307,11 +306,13 @@ export function createOpenShellSandboxBackendManager(params: {
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
-      try {
-        const publicationStore = params.getPublicationStore?.();
-        await deleteOpenShellSkillsPublicationState(execContext, publicationStore);
-      } catch {
-        // Preserve settlement of the completed remote deletion; stale metadata is cleared on the next runtime creation.
+      if (execContext.config.mode === "mirror") {
+        try {
+          const publicationStore = params.getPublicationStore?.();
+          await deleteOpenShellSkillsPublicationState(execContext, publicationStore);
+        } catch {
+          // Preserve settlement of the completed remote deletion; stale metadata is cleared on the next runtime creation.
+        }
       }
     },
   };
@@ -331,6 +332,9 @@ class OpenShellSandboxBackendImpl {
   private async setSkillsWorkspacePublication(
     value: OpenShellSkillsWorkspacePublication | undefined,
   ): Promise<void> {
+    if (this.params.execContext.config.mode !== "mirror") {
+      return;
+    }
     if (value === undefined) {
       await deleteOpenShellSkillsPublicationState(
         this.params.execContext,
@@ -343,6 +347,17 @@ class OpenShellSandboxBackendImpl {
       this.params.publicationStore,
       value,
     );
+  }
+
+  async reconcileLegacySkillsWorkspacePublication(): Promise<void> {
+    try {
+      await this.runWorkspaceOperation(async () => {
+        await this.ensureSandboxExists();
+        await this.syncSkillsWorkspaceToRemote();
+      });
+    } catch {
+      await this.setSkillsWorkspacePublication("incomplete");
+    }
   }
 
   constructor(
