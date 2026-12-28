@@ -416,6 +416,9 @@ it("keeps an answer's save result when another lane speaks it again", async () =
     expect(next.activeExactSpeech()?.saved).toBe(saved);
     next.handleResponseDone({ status: "completed" });
     expect(next.activeExactSpeech()).toEqual({ text: "On it." });
+    expect(next.isDiscardedUnheard()).toBe(false);
+    next.clearOutputAudio("barge-in");
+    expect(next.isDiscardedUnheard()).toBe(true);
     next.handleResponseDone({ status: "completed" });
     expect(next.activeExactSpeech()).toBeUndefined();
   } finally {

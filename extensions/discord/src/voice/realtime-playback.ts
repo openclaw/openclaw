@@ -38,9 +38,15 @@ type DiscordRealtimeVoiceConfig = NonNullable<DiscordAccountConfig["voice"]>["re
 
 /**
  * An answer to speak. `saved` is the outcome of recording it, so speaking it again is not saved
- * twice. `recordable` is set when a voice change moved it, because its question stayed behind.
+ * twice. A voice change sets `recordable`, because the question stayed behind, and `capture` is
+ * then the recording that runs when the answer is spoken.
  */
-export type RetainedSpeech = { text: string; saved?: Promise<boolean>; recordable?: boolean };
+export type RetainedSpeech = {
+  text: string;
+  saved?: Promise<boolean>;
+  recordable?: boolean;
+  capture?: VoiceSessionEntry["transcripts"];
+};
 
 type RealtimeExactSpeechState =
   | { status: "idle" }
@@ -81,6 +87,7 @@ export class DiscordRealtimePlayback<TState> {
   private speechSuccessor: Pick<DiscordRealtimePlaybackPort, "deliverRetainedSpeech"> | undefined;
   private retainedSpeechClosed = false;
   private exactSpeechState: RealtimeExactSpeechState = { status: "idle" };
+  private discardedUnheard = false;
   private nextExactSpeechEpoch = 0n;
   private pendingDirectCompletion: number | undefined;
   private wakeNameAckIndex = 0;
@@ -357,6 +364,7 @@ export class DiscordRealtimePlayback<TState> {
       this.responseAudio = "completed";
     } else if (this.responseAudio === "accepting") {
       this.responseAudio = "discarding";
+      this.discardedUnheard = !Array.from(this.outputs).some((output) => output.hasStarted());
     }
     this.generatingOutput = undefined;
     this.generatingItems.clear();
@@ -534,6 +542,11 @@ export class DiscordRealtimePlayback<TState> {
     return true;
   }
 
+  /** Whether the current response was dropped before anyone could hear it. */
+  isDiscardedUnheard(): boolean {
+    return this.responseAudio === "discarding" && this.discardedUnheard;
+  }
+
   /** The exact answer being spoken. Provider finals belong to it until it completes. */
   activeExactSpeech(): RetainedSpeech | undefined {
     return this.exactSpeechState.status === "active" ? this.exactSpeechState.message : undefined;
@@ -646,6 +659,7 @@ export class DiscordRealtimePlayback<TState> {
     const direct = this.directOutput
       ? { clock: this.directOutput.clock, epoch: ++this.nextExactSpeechEpoch }
       : undefined;
+    message.capture = message.recordable ? this.params.entry.transcripts : undefined;
     this.exactSpeechState = { status: "active", message, direct };
     if (direct) {
       Atomics.store(direct.clock, DISCORD_CONTINUOUS_EXACT_SPEECH, direct.epoch);

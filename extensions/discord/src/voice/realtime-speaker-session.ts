@@ -111,7 +111,6 @@ export class DiscordRealtimeSpeakerSession {
       isCurrent: () => this.lifecycle.status !== "stopped",
       warn: (message) => logger.warn(message),
       roomDrains: this.params.recordingDrains ?? new Set(),
-      currentCapture: () => this.params.entry.transcripts,
     });
     this.harness = createRealtimeVoiceSessionHarness<AgentProxyConsultState>({
       talk: {
@@ -276,7 +275,13 @@ export class DiscordRealtimeSpeakerSession {
         }
         if (isFinal && role === "assistant") {
           const duplicate = this.playback.suppressDuplicateControlSpeech(text);
-          if (!duplicate && this.outputEnabled && !this.policy.handlesAgentConsult && text.trim()) {
+          if (
+            !duplicate &&
+            !this.playback.isDiscardedUnheard() &&
+            this.outputEnabled &&
+            !this.policy.handlesAgentConsult &&
+            text.trim()
+          ) {
             this.recording.reply(text.trim(), this.playback.activeExactSpeech());
           }
         }

@@ -127,7 +127,6 @@ export class DiscordRealtimeRecording {
       isCurrent: () => boolean;
       warn: (message: string) => void;
       roomDrains: RecordingDrains;
-      currentCapture: () => Capture;
     },
   ) {}
 
@@ -211,7 +210,7 @@ export class DiscordRealtimeRecording {
   reply(text: string, speech?: RetainedSpeech): void {
     const moved = speech?.recordable !== undefined;
     const input = moved ? undefined : this.latestInputs.find((latest) => latest.hasAudio);
-    const capture = speech?.recordable ? this.params.currentCapture() : input?.replyCapture;
+    const capture = moved ? speech.capture : input?.replyCapture;
     if (!capture?.isCurrent()) {
       return;
     }
