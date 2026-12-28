@@ -1,6 +1,7 @@
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred, nextEventLoopTurn, withinTest } from "../../test/helpers/promise.js";
+import * as sessionReads from "../config/sessions/session-entry-read-runtime.js";
 import { withTimeout } from "../infra/fs-safe.js";
 import { getActiveGatewayRootWorkCount } from "../process/gateway-work-admission.js";
 import { sessionChanges } from "../sessions/session-row-changes.js";
@@ -26,7 +27,7 @@ import type { CronServiceDeps } from "./service/state.js";
 import { onTimer } from "./service/timer.test-support.js";
 import * as cronStoreModule from "./store.js";
 import { loadCronStore } from "./store.js";
-import type { CronJob } from "./types.js";
+import type { CronJob, CronStoredJob } from "./types.js";
 
 const sqliteTransactionLabels = vi.hoisted(() => [] as string[]);
 
@@ -453,6 +454,113 @@ describe("CronService read operations", () => {
         cron.stop();
         restarted?.stop();
         await isolatedRun.settle(run);
+      }
+    },
+  );
+
+  it.for(["status", "list"] as const)(
+    "commits a healthy run while %s waits for a creator conversation",
+    async (method, { signal }) => {
+      const sessionKey = "agent:ops:fork:report";
+      const script: CronStoredJob = {
+        ...futureJob("z-script"),
+        agentId: "ops",
+        enabled: false,
+        owner: { agentId: "ops", sessionKey, accountId: "work" },
+        payload: { kind: "script", script: "return {};", toolsAllow: ["read"] },
+        delivery: { mode: "none" },
+        scheduledToolPolicy: {
+          version: 1,
+          mode: "account",
+          ownerSessionKey: sessionKey,
+          ownerAccountId: "work",
+        },
+        toolsAllowProvenance: {
+          version: 1,
+          source: "authenticated-requester",
+          callerOrigin: { kind: "local" },
+        },
+      };
+      await writeCronStoreSnapshot({ storePath, jobs: [futureJob("healthy"), script] });
+      const isolated = createDeferredIsolatedRun();
+      const finished = vi.fn();
+      const { cron } = createService({
+        defaultAgentId: "main",
+        runIsolatedAgentJob: isolated.runIsolatedAgentJob,
+        onEvent: (event) => {
+          if (event.action === "finished") {
+            finished(event.jobId);
+          }
+        },
+      });
+      await cron.start();
+      const run = cron.run("healthy", "force");
+      const reading = createDeferred();
+      const release = createDeferred();
+      let inventory: Promise<unknown> | undefined;
+      try {
+        await withinTest(isolated.runStarted, signal);
+        const read = sessionReads.withSessionEntriesFromStoresInWorker;
+        const reads = vi
+          .spyOn(sessionReads, "withSessionEntriesFromStoresInWorker")
+          .mockImplementationOnce((inputs, consume, options) =>
+            read(inputs, consume, {
+              ...options,
+              prepareConsume: async () => {
+                await options?.prepareConsume?.();
+                reading.resolve();
+                await release.promise;
+              },
+            }),
+          );
+        inventory =
+          method === "status"
+            ? cron.status()
+            : cron.listPage({ includeDisabled: true, sortBy: "name", limit: 1 });
+        await withinTest(
+          Promise.race([
+            reading.promise,
+            inventory.then(() => {
+              throw new Error("Missing creator read");
+            }),
+          ]),
+          signal,
+        );
+        isolated.completeRun({ status: "ok" });
+        await expect(
+          withTimeout(run, 5_000, { message: "Blocked finalization during inventory" }),
+        ).resolves.toEqual({ ok: true, ran: true });
+        expect(finished).toHaveBeenCalledWith("healthy");
+        const { jobs } = await loadCronStore(storePath);
+        const saved = jobs.find((job) => job.id === "healthy");
+        expect(saved?.state.lastRunStatus).toBe("ok");
+        expect(saved?.state.runningAtMs).toBeUndefined();
+        if (method === "status") {
+          await writeCronStoreSnapshot({ storePath, jobs: [...jobs, { ...script, id: "later" }] });
+        } else {
+          await cron.add(futureJob("later"));
+        }
+        release.resolve();
+        if (method === "status") {
+          await expect(inventory).resolves.toMatchObject({ jobs: 3, reauthorizationRequired: 2 });
+        } else {
+          await expect(inventory).resolves.toMatchObject({
+            total: 3,
+            jobs: [{ id: "healthy", state: { lastRunStatus: "ok" } }],
+          });
+        }
+        expect(reads).toHaveBeenCalledTimes(method === "status" ? 2 : 1);
+      } finally {
+        release.resolve();
+        isolated.completeRun({ status: "ok" });
+        try {
+          await inventory;
+          await run;
+        } finally {
+          cron.stop();
+          await cron.waitForIdle();
+          await isolated.settle(run);
+        }
       }
     },
   );

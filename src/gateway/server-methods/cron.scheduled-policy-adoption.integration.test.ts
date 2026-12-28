@@ -58,6 +58,7 @@ import { mintCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.j
 import type { CronAuthenticatedChannelRequester } from "../cron-creator-authority-grant.types.js";
 import { captureCronJobTurnTarget } from "../cron-job-turn-target.js";
 import { createDirectChatContext } from "../server-chat.agent-events.test-helpers.js";
+import { dispatchGatewayRequestInProcess } from "../server-in-process-dispatch.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
 import { callCron, createHistoryJob, createReadService } from "./cron-read.test-support.js";
 import { cronAccountPolicy, requireRecord } from "./cron.validation.test-support.js";
@@ -195,6 +196,88 @@ function createFixture() {
 
 const otherRoom = "agent:main:discord:group:other";
 const unboundSession = "agent:main:other";
+it.each(["manager", "creator", "disable"] as const)(
+  "handles a concurrent rename during a %s tool edit",
+  async (kind) => {
+    const { service, storePath, context, makeJob } = createFixture();
+    const creator = kind === "creator";
+    const owner = { agentId: "main", sessionKey: creator ? sessionKey : otherRoom, accountId };
+    const original = { kind: "cron" as const, expr: "0 9 * * *", tz: "Europe/Paris" };
+    const job = await service.add(
+      makeJob({
+        owner,
+        schedule: original,
+        payload: { kind: "agentTurn", message: "Check status", toolsAllow: ["read", "message"] },
+      }),
+      { scheduledToolPolicy: cronAccountPolicy(owner.sessionKey, accountId) },
+    );
+    await withAgentManagement(
+      async (identity, _management, capability) => {
+        const revisions: unknown[] = [];
+        const resolveCreatorToolAuthority = vi.fn(async () => ({
+          tools: ["read"],
+          provenance: { version: 1 as const, source: "final-executable-surface" as const },
+          grant: mintCronCreatorAuthorityGrant(capability),
+        }));
+        vi.spyOn(gatewayModule, "callGatewayTool").mockImplementation(
+          async <T>(method: string, _options: unknown, params: unknown) => {
+            if (method === "cron.update") {
+              revisions.push(requireRecord(params, "update").expectedConfigRevision);
+              if (revisions.length === 1) {
+                await service.update(job.id, { name: "Renamed" });
+              }
+            }
+            const client = createSyntheticPluginRuntimeClient();
+            client.internal = {
+              ...client.internal,
+              agentRuntimeIdentity: { ...identity, ...getGatewayToolCallerIdentity() },
+            };
+            return await dispatchGatewayRequestInProcess<T>(method, params, {
+              client,
+              context,
+              hasCurrentClientAuthority: () => true,
+            });
+          },
+        );
+        const tool = createCronTool({
+          runId: identity.operationalRunInstance.runId,
+          agentSessionKey: sessionKey,
+          agentAccountId: accountId,
+          creatorToolAllowlist: ["read"],
+          resolveCreatorToolAuthority,
+        });
+        const schedule = { kind: "cron", expr: "0 10 * * *" };
+        const update = tool.execute("edit", {
+          action: "update",
+          jobId: job.id,
+          job: {
+            schedule,
+            payload: { toolsAllow: ["read"] },
+            ...(kind === "disable" ? { enabled: false } : {}),
+          },
+        });
+        if (kind === "manager") {
+          await expect(update).resolves.toMatchObject({ details: { id: job.id } });
+          expect(revisions).toEqual([expect.any(String), expect.any(String)]);
+          expect(revisions[1]).not.toBe(revisions[0]);
+        } else {
+          await expect(update).rejects.toMatchObject({ details: { code: "CRON_JOB_CHANGED" } });
+          expect(revisions).toEqual([expect.any(String)]);
+        }
+        expect(resolveCreatorToolAuthority).toHaveBeenCalledTimes(creator ? 1 : 0);
+        expect((await loadCronStore(storePath)).jobs[0]).toMatchObject({
+          enabled: true,
+          name: "Renamed",
+          owner,
+          schedule: kind === "manager" ? { ...schedule, tz: original.tz } : original,
+          payload: { toolsAllow: kind === "manager" ? ["read"] : ["read", "message"] },
+        });
+      },
+      { origin: { kind: "local" } },
+    );
+  },
+);
+
 it.each([
   ["owner", sessionKey],
   ["known tool", sessionKey],

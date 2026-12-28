@@ -1,4 +1,5 @@
 import { performance } from "node:perf_hooks";
+import { isDeepStrictEqual } from "node:util";
 import { isMainThread, threadId } from "node:worker_threads";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
@@ -30,9 +31,9 @@ import { ensureLoadedForRead, resolveCurrentDefaultAgentId } from "./ops-shared.
 import { prepareCronServiceStore, type CronServiceState } from "./state.js";
 import { captureCronJobMutationSource, confirmCronCreatorChannels, ensureLoaded } from "./store.js";
 
-async function readSnapshot(
-  state: CronServiceState,
-): Promise<NonNullable<CronServiceState["readSnapshot"]>> {
+type InventorySnapshot = NonNullable<CronServiceState["readSnapshot"]>;
+
+async function readSnapshot(state: CronServiceState): Promise<InventorySnapshot> {
   await ensureLoadedForRead(state);
   const storeRevision = getCronJobsStoreRevision(state.deps.storeKey);
   const source = state.store?.jobs;
@@ -72,18 +73,57 @@ async function readSnapshot(
   });
 }
 
-export async function status(state: CronServiceState) {
-  return await locked(state, async () => {
-    const { status: summary, channelChecks } = await readSnapshot(state);
-    if (!channelChecks.size) {
-      return summary;
+async function readInventory<T extends Pick<InventorySnapshot, "channelChecks">>(
+  state: CronServiceState,
+  select: () => Promise<{ read: InventorySnapshot; view: T }>,
+) {
+  const capture = async () => {
+    const { read, view } = await select();
+    const source = view.channelChecks.size ? captureCronJobMutationSource(state) : undefined;
+    return { read, view, source };
+  };
+  let snapshot = await locked(state, capture);
+  for (let attempt = 0; ; attempt++) {
+    const { read, view, source } = snapshot;
+    if (!source) {
+      return { view, confirmed: undefined };
     }
-    const confirmed = await confirmCronCreatorChannels(state, channelChecks);
-    return Object.freeze({
-      ...summary,
-      reauthorizationRequired: summary.reauthorizationRequired - confirmed.size,
+    // Run finalization needs the same queue. Let it commit during session I/O,
+    // then reuse the answer only if the current jobs ask the same questions.
+    const confirmed = await confirmCronCreatorChannels(state, view.channelChecks, source);
+    const current = await locked(state, async () => {
+      source.assertCurrent();
+      if (
+        read.source === state.store?.jobs &&
+        read.storeRevision === getCronJobsStoreRevision(source.storeKey)
+      ) {
+        return snapshot;
+      }
+      const fresh = await capture();
+      source.assertCurrent();
+      return fresh;
     });
+    if (current === snapshot || isDeepStrictEqual(view.channelChecks, current.view.channelChecks)) {
+      return { view: current.view, confirmed };
+    }
+    if (current.source && attempt > 0) {
+      throw new Error("Automation conversations changed during lookup. Refresh the list.");
+    }
+    snapshot = current;
+  }
+}
+
+export async function status(state: CronServiceState) {
+  const { view, confirmed } = await readInventory(state, async () => {
+    const read = await readSnapshot(state);
+    return { read, view: read };
   });
+  return confirmed?.size
+    ? Object.freeze({
+        ...view.status,
+        reauthorizationRequired: view.status.reauthorizationRequired - confirmed.size,
+      })
+    : view.status;
 }
 
 export async function list(state: CronServiceState, opts?: { includeDisabled?: boolean }) {
@@ -205,8 +245,8 @@ export async function listPage(
   let sourceCount: number | undefined;
   let result: CronListPageResult | undefined;
   try {
-    return await locked(state, async () => {
-      enteredAt = performance.now();
+    const { view, confirmed } = await readInventory(state, async () => {
+      enteredAt ??= performance.now();
       try {
         const read = await readSnapshot(state);
         const query = foldSearchCase(normalizeLowercaseStringOrEmpty(opts?.query)).normalize("NFC");
@@ -312,44 +352,45 @@ export async function listPage(
             }
           }
         }
-        // Session changes don't advance the cron revision. Bind all visible
-        // pages to the same channel decisions, including off-page rows.
-        const { jobs: sortedJobs, channelChecks } = snapshot;
-        const confirmed = channelChecks.size
-          ? await confirmCronCreatorChannels(state, channelChecks)
-          : undefined;
-        const snapshotRevision = confirmed?.size
-          ? sha256StableValue([snapshot.snapshotRevision, ...confirmed.keys()]).digest
-          : snapshot.snapshotRevision;
-        const total = sortedJobs.length;
-        const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));
-        const defaultLimit = total === 0 ? 50 : total;
-        const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? defaultLimit)));
-        const jobs = sortedJobs.slice(offset, offset + limit);
-        const nextOffset = offset + jobs.length;
-        return (result = {
-          jobs,
-          ...(confirmed?.size
-            ? {
-                confirmedChannels: new Map(
-                  jobs.flatMap(({ id }) => {
-                    const check = confirmed.get(id);
-                    return check ? [[id, check] as const] : [];
-                  }),
-                ),
-              }
-            : {}),
-          snapshotRevision,
-          total,
-          offset,
-          limit,
-          hasMore: nextOffset < total,
-          nextOffset: nextOffset < total ? nextOffset : null,
-        } satisfies CronListPageResult);
+        return { read, view: snapshot };
       } finally {
-        finishedAt = performance.now();
+        finishedAt ??= performance.now();
       }
     });
+    // Session changes don't advance the cron revision. Bind all visible
+    // pages to the same channel decisions, including off-page rows.
+    const { jobs: sortedJobs, channelChecks } = view;
+    const snapshotRevision = confirmed?.size
+      ? sha256StableValue([
+          view.snapshotRevision,
+          ...Array.from(channelChecks.keys()).filter((id) => confirmed.has(id)),
+        ]).digest
+      : view.snapshotRevision;
+    const total = sortedJobs.length;
+    const offset = Math.max(0, Math.min(total, Math.floor(opts?.offset ?? 0)));
+    const defaultLimit = total === 0 ? 50 : total;
+    const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? defaultLimit)));
+    const jobs = sortedJobs.slice(offset, offset + limit);
+    const nextOffset = offset + jobs.length;
+    return (result = {
+      jobs,
+      ...(confirmed?.size
+        ? {
+            confirmedChannels: new Map(
+              jobs.flatMap(({ id }) => {
+                const check = confirmed.get(id);
+                return check ? [[id, check] as const] : [];
+              }),
+            ),
+          }
+        : {}),
+      snapshotRevision,
+      total,
+      offset,
+      limit,
+      hasMore: nextOffset < total,
+      nextOffset: nextOffset < total ? nextOffset : null,
+    } satisfies CronListPageResult);
   } finally {
     const completedAt = performance.now();
     const elapsedMs = completedAt - startedAt;

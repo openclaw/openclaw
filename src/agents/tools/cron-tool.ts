@@ -636,7 +636,8 @@ export function createCronTool(opts?: CronToolOptions): AnyAgentTool {
               const saved = await updateCronJobFromAgentTool({
                 id,
                 ownerJob,
-                expectedConfigRevision: target?.configRevision,
+                expectedConfigRevision:
+                  ownerJob || patch.enabled === false ? target?.configRevision : undefined,
                 patch,
                 assertCommandEdit,
                 creatorToolAllowlist: creatorOptions?.creatorToolAllowlist,
