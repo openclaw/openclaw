@@ -724,11 +724,14 @@ class OpenShellSandboxBackendImpl {
       if (isSshSetupFailure(cause)) {
         throw cause;
       }
-      const reason =
-        cause instanceof Error && cause.message.includes("unsafe remote directory symlink")
-          ? "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts."
-          : "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.";
-      throw Object.assign(new Error(reason, { cause }), { code: "SANDBOX_WORKSPACE_PREPARATION" });
+      const symlink =
+        cause instanceof Error && cause.message.includes("unsafe remote directory symlink");
+      const reason = symlink
+        ? "Sandbox workspace preparation failed: unsafe remote directory symlink. Check the workspace mounts."
+        : "Sandbox workspace preparation failed. Retry or ask the operator to check workspace publication.";
+      throw Object.assign(new Error(reason, { cause }), {
+        code: symlink ? "SANDBOX_WORKSPACE_SYMLINK" : "SANDBOX_WORKSPACE_PREPARATION",
+      });
     }
   }
 
@@ -766,8 +769,11 @@ class OpenShellSandboxBackendImpl {
       if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
         const name = shellEscape(this.params.execContext.sandboxName);
         const command = `openclaw sandbox recreate --session ${shellEscape(this.params.createParams.scopeKey)}`;
-        throw new Error(
-          `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance. Its files have been preserved. Export any remote work with \`openshell sandbox download ${name} ${shellEscape(this.params.remoteWorkspaceDir)} <backup-directory>\` (and ${shellEscape(this.params.remoteAgentWorkspaceDir)} if needed). Verify the backup, stop the OpenClaw Gateway through its service owner, wait for state ownership to release, then run \`${command}\` while the original OpenShell gateway and workspace are selected. Moving a policy file does not verify an existing sandbox.`,
+        throw Object.assign(
+          new Error(
+            `OpenShell sandbox ${JSON.stringify(this.params.execContext.sandboxName)} has no verified creation-source provenance. Its files have been preserved. Export any remote work with \`openshell sandbox download ${name} ${shellEscape(this.params.remoteWorkspaceDir)} <backup-directory>\` (and ${shellEscape(this.params.remoteAgentWorkspaceDir)} if needed). Verify the backup, stop the OpenClaw Gateway through its service owner, wait for state ownership to release, then run \`${command}\` while the original OpenShell gateway and workspace are selected. Moving a policy file does not verify an existing sandbox.`,
+          ),
+          { code: "SANDBOX_UNVERIFIED_RUNTIME" },
         );
       }
       if (this.params.legacyRuntimeAdopted) {

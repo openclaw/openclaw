@@ -273,7 +273,14 @@ describe("openshell backend manager", () => {
       });
 
       if (message) {
-        await expect(backend.runShellCommand({ script: "printf ready" })).rejects.toThrow(message);
+        const result = backend.runShellCommand({ script: "printf ready" });
+        await expect(result).rejects.toThrow(message);
+        if (_name === "malformed detail") {
+          await expect(result).rejects.toMatchObject({
+            code: "SANDBOX_UNVERIFIED_RUNTIME",
+            message: expect.stringContaining("Verify the backup, stop the OpenClaw Gateway"),
+          });
+        }
         expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
       } else {
         await expect(backend.runShellCommand({ script: "printf ready" })).resolves.toMatchObject({
@@ -361,9 +368,9 @@ describe("openshell backend manager", () => {
         throw new Error("Expected OpenShell remote script boundary");
       }
 
-      await expect(backend.runRemoteShellScript({ script: "true" })).rejects.toThrow(
-        "unsafe remote directory symlink",
-      );
+      const result = backend.runRemoteShellScript({ script: "true" });
+      await expect(result).rejects.toMatchObject({ code: "SANDBOX_WORKSPACE_SYMLINK" });
+      await expect(result).rejects.toThrow("unsafe remote directory symlink");
       await expect(fs.readdir(outsideDir)).resolves.toEqual([]);
     },
   );
