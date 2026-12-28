@@ -10,12 +10,12 @@
     "chrome-devtools-mcp": "1.12.0",
     "express": "5.3.0",
     "playwright-core": "1.66.0",
-    "typebox": "1.4.5",
-    "yargs-parser": "22.0.0",
+    "typebox": "1.4.10",
+    "yargs-parser": "22.0.1",
     "zod": "4.6.7"
   },
   "devDependencies": {
-    "@modelcontextprotocol/sdk": "1.32.2",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@openclaw/plugin-sdk": "workspace:*",
     "@types/yargs-parser": "21.0.3",
     "undici": "8.14.1"
