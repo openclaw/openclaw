@@ -38,6 +38,7 @@ import {
   findSshMachineWithMovedCredential,
   movedSshCredentialMessage,
   sameSshDestination,
+  sshMachinesWithSubmittedLiterals,
   type SshDestination,
 } from "../../config/ssh-machine-credentials.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
@@ -420,6 +421,7 @@ async function collectSshChecks(
   params: ConfigWriteRequest & { secrets: PreparedConfigSecrets; accepted?: OpenClawConfig },
 ) {
   const checks: ExecMachine[] = [];
+  const explicit = sshMachinesWithSubmittedLiterals(params.submitted);
   const { config, authoredConfig } = params.snapshot;
   const changedCredentials = params.nextConfig.gateway?.nodes?.ssh
     ? createSshCredentialChangeCheck(
@@ -435,6 +437,7 @@ async function collectSshChecks(
     if (
       previous &&
       (!params.accepted || (accepted && sameSshDestination(accepted, effective))) &&
+      !explicit.has(name) &&
       !changedCredentials?.(name) &&
       sameSshDestination(previous, effective) &&
       [config, authoredConfig].some((saved) =>
@@ -903,7 +906,10 @@ export const configHandlers: GatewayRequestHandlers = {
       return;
     }
     const actor = resolveControlPlaneActor(client);
-    if (restoredChangedPaths.length === 0) {
+    if (
+      restoredChangedPaths.length === 0 &&
+      sshMachinesWithSubmittedLiterals(normalizedPatch).size === 0
+    ) {
       context?.logGateway?.info(
         `config.patch noop ${formatControlPlaneActor(actor)} (no changed paths)`,
       );

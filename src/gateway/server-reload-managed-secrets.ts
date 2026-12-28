@@ -120,7 +120,8 @@ export function createManagedReloadSecretHandlers(options: {
   ) => {
     if (
       options.hasPendingModelRuntimeReload() ||
-      transactionOwnership.runtimeRefresh?.verifiedSshDestinations?.size
+      transactionOwnership.runtimeRefresh?.verifiedSshDestinations?.size ||
+      transactionOwnership.carriedSshWrites?.length
     ) {
       await onHotReload(buildGatewayReloadPlan([]), nextConfig, transactionOwnership, sourceConfig);
       return { rollback: async () => {} };
@@ -274,8 +275,11 @@ export function createManagedReloadSecretHandlers(options: {
     sourceConfig,
   ) => {
     const destinations = transactionOwnership.runtimeRefresh?.verifiedSshDestinations;
-    const verified = getVerifiedSshWrite(destinations);
-    let reusable = verified;
+    const writes = [...(transactionOwnership.carriedSshWrites ?? [])];
+    if (destinations) {
+      writes.push(destinations);
+    }
+    let reusable = getVerifiedSshWrite(destinations);
     const authoredChannels = new Set(plan.restartChannels);
     const authoredAccountTargets = new Map<ChannelKind, Set<string>>(
       [...(plan.restartChannelAccounts ?? [])].map(([channel, ids]) => [channel, new Set(ids)]),
@@ -313,8 +317,12 @@ export function createManagedReloadSecretHandlers(options: {
         continue;
       }
       const prepared = preparation.snapshot;
-      if (verified && verified.snapshot !== prepared && destinations) {
-        for (const name of destinations.keys()) {
+      for (const write of writes) {
+        const verified = getVerifiedSshWrite(write);
+        if (!verified || verified.snapshot === prepared) {
+          continue;
+        }
+        for (const name of write.keys()) {
           if (
             !isDeepStrictEqual(
               verified.snapshot.config.gateway?.nodes?.ssh?.[name],

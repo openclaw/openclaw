@@ -8,6 +8,7 @@ import {
   notifyRuntimeConfigWriteListeners,
   type ConfigWriteAfterWrite,
   type RuntimeConfigWritePreparedCandidate,
+  type RuntimeConfigSnapshotRefreshOptions,
 } from "./runtime-snapshot.js";
 import type { ConfigFileSnapshot, OpenClawConfig } from "./types.js";
 
@@ -24,6 +25,7 @@ export type RuntimeConfigWriteApplicationStatus =
   | DeferredApplication;
 
 export type RuntimeConfigWriteApplicationClaim = {
+  verifiedSshDestinations?: RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"];
   settle: (status: RuntimeConfigWriteApplicationStatus) => void;
   acknowledgeDeferred?: (status: DeferredApplication) => void;
   isCarriedBy?: (config: OpenClawConfig) => boolean;

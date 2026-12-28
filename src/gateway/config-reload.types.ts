@@ -22,6 +22,9 @@ export type GatewayConfigReloadCandidate = {
 };
 
 export type GatewayConfigReloadTransactionOwnership = {
+  carriedSshWrites?: readonly NonNullable<
+    RuntimeConfigSnapshotRefreshOptions["verifiedSshDestinations"]
+  >[];
   isCurrent: () => boolean;
   hasNewerSourceObservation: () => boolean;
   checkpoint: () => Promise<void>;

@@ -260,6 +260,29 @@ async function createReload(
 }
 
 describe("managed reload authored source", () => {
+  it("rejects a changed credential carried into a later logging save", async () => {
+    const { ownership } = await createReload(async () => {});
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const password = { source: "env", provider: "default", id: "LAB_SECRET" } as const;
+    const config = { gateway: { nodes: { ssh: { Lab: { ...destination, password } } } } };
+    const verified = await prepare(config, { LAB_SECRET: "verified-placeholder" });
+    const write = new Map([["Lab", destination]]);
+    rememberVerifiedSshWrite(write, verified, getActiveSecretsRuntimeSnapshotRevision());
+    const handlers = createSecretHandlers(createActivator(), async (source) =>
+      prepare(source, { LAB_SECRET: "later-placeholder" }),
+    );
+    const combined: OpenClawConfig = { ...config, logging: { level: "debug" } };
+    const transaction = { ...ownership, carriedSshWrites: [write] };
+    await expect(
+      handlers.onHotReload(
+        buildGatewayReloadPlan(["gateway.nodes.ssh.Lab", "logging.level"]),
+        combined,
+        transaction,
+        combined,
+      ),
+    ).rejects.toThrow("changed during activation");
+  });
+
   it("activates the verified SSH value once and allows a later secret rotation", async () => {
     const { ownership } = await createReload(async () => {});
     const destination = { host: "lab.example", user: "dev", port: 22 };

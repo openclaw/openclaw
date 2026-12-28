@@ -2209,6 +2209,40 @@ describe("startGatewayConfigReloader", () => {
     }
   });
 
+  it("carries verified SSH writes into the combined reload of a logging edit", async () => {
+    const destination = { host: "lab.example", user: "dev", port: 22 };
+    const verified = new Map([["Lab", destination]]);
+    const first: OpenClawConfig = {
+      gateway: { nodes: { ssh: { Lab: { ...destination, password: "fixture-value" } } } },
+    };
+    const next: OpenClawConfig = { ...first, logging: { level: "debug" } };
+    const harness = createReloaderHarness(async () => snapshotOf(next, "second"), {
+      initialConfig: {},
+    });
+    try {
+      await harness.reloader.ready;
+      const application = createRuntimeConfigWriteApplication();
+      application.recordConfigChange({}, first);
+      harness.emitWrite(
+        attachRuntimeConfigWriteApplication(
+          {
+            ...makeWrite(first, "first"),
+            runtimeRefresh: { verifiedSshDestinations: verified },
+          },
+          application,
+        ),
+      );
+      harness.emitWrite(makeWrite(next, "second"));
+      await flushReload(harness.reloader);
+      expect(await application.result).toBe("applied");
+      expect(harness.onHotReload.mock.calls[0]?.[2]).toMatchObject({
+        carriedSshWrites: [verified],
+      });
+    } finally {
+      await harness.reloader.stop();
+    }
+  });
+
   it("retains the authored SSH fallback when a watched edit changes its input and destination", async () => {
     const cfg = (host: string, password: string): OpenClawConfig => ({
       gateway: {

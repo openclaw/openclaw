@@ -303,6 +303,9 @@ export function startGatewayConfigReloader(
       assertInvokerOwned?: () => void;
     },
   ) => {
+    const carriedSshWrites = candidate?.carriedApplications?.flatMap((claim) =>
+      claim.verifiedSshDestinations ? [claim.verifiedSshDestinations] : [],
+    );
     const authoredSource = sourceSnapshot.authoredConfig ?? coerceConfig(sourceSnapshot.parsed);
     if (currentSourceConfig.gateway?.nodes?.ssh) {
       const moved = findSshMachineWithMovedCredential({
@@ -456,6 +459,7 @@ export function startGatewayConfigReloader(
       assertInvokerOwned,
       reapplyRuntimeOverlays: preparedCandidate?.reapplyRuntimeOverlays ?? ((config) => config),
       ...(preparedCandidate?.runtimeEnv ? { runtimeEnv: preparedCandidate.runtimeEnv } : {}),
+      ...(carriedSshWrites?.length ? { carriedSshWrites } : {}),
       ...(runtimeRefresh ? { runtimeRefresh } : {}),
       publishRuntimeEnv: () => {
         assertCurrent();
@@ -592,6 +596,7 @@ export function startGatewayConfigReloader(
         !runtimeRefresh?.includeAuthStoreRefs &&
         !runtimeRefresh?.requireImmediateApplication &&
         !runtimeRefresh?.verifiedSshDestinations &&
+        !carriedSshWrites?.length &&
         !candidateApplications(candidate).some(
           (claim) => claim.prepare || claim.requireImmediateApplication,
         )
@@ -1254,6 +1259,9 @@ export function startGatewayConfigReloader(
         return;
       }
       const application = getRuntimeConfigWriteApplication(event)?.claim();
+      if (application && event.runtimeRefresh?.verifiedSshDestinations) {
+        application.verifiedSshDestinations = event.runtimeRefresh.verifiedSshDestinations;
+      }
       const pendingRestartIntent = [
         pendingInProcessConfig,
         activeConfigCandidate,

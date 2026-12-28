@@ -41,6 +41,31 @@ function retainsCredential(saved: SecretInput, next: unknown, partial: boolean):
   );
 }
 
+function submittedSshMachines(submitted: unknown) {
+  const gateway = asNullableRecord(asNullableRecord(submitted)?.gateway);
+  return asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
+}
+
+export function sshMachinesWithSubmittedLiterals(submitted: unknown) {
+  const names = new Set<string>();
+  for (const [name, machine] of Object.entries(submittedSshMachines(submitted) ?? {})) {
+    const settings = asNullableRecord(machine);
+    if (
+      SSH_MACHINE_CREDENTIALS.some((field) => {
+        const value = settings?.[field];
+        return (
+          typeof value === "string" &&
+          value !== REDACTED_SENTINEL &&
+          !containsEnvVarReference(value)
+        );
+      })
+    ) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
 export function findSshMachineWithMovedCredential(params: {
   submitted: unknown;
   effective: OpenClawConfig;
@@ -49,8 +74,7 @@ export function findSshMachineWithMovedCredential(params: {
   external?: boolean;
   verified?: ReadonlyMap<string, SshDestination>;
 }): string | undefined {
-  const gateway = asNullableRecord(asNullableRecord(params.submitted)?.gateway);
-  const machines = asNullableRecord(asNullableRecord(gateway?.nodes)?.ssh);
+  const machines = submittedSshMachines(params.submitted);
   const effective = params.effective.gateway?.nodes?.ssh;
   if (!effective) {
     return undefined;

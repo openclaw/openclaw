@@ -198,6 +198,32 @@ it.each(["config.patch", "config.set", "config.apply"])(
   },
 );
 
+it.each([false, true])(
+  "checks a retyped Devices credential with a logging change: %s",
+  async (mixed) => {
+    const ssh = await import("../../agents/bash-tools.exec-ssh.js");
+    using verify = vi
+      .spyOn(ssh, "runSshMachineCommand")
+      .mockResolvedValue({ success: false, timedOut: true });
+    const machine = { host: "lab.example", user: "operator", port: 22 };
+    const patch = (password?: string) => ({
+      gateway: { nodes: { ssh: { Lab: { ...machine, ...(password ? { password } : {}) } } } },
+    });
+    const saved = patch("fixture-value");
+    mockPreviousConfig(saved);
+    await runWrite("config.patch", patch());
+    await runWrite("config.patch", patch(REDACTED_SENTINEL));
+    expect(verify).not.toHaveBeenCalled();
+    const { respond } = await runWrite("config.patch", {
+      ...saved,
+      ...(mixed ? { logging: { level: "debug" } } : {}),
+    });
+    expect(verify).toHaveBeenCalledOnce();
+    expectRpcError(respond, { message: expect.stringContaining("Couldn’t connect over SSH") });
+    expect(writeConfigFileMock).not.toHaveBeenCalled();
+  },
+);
+
 it("saves unrelated settings while an SSH machine secret is invalid", async () => {
   const password = { source: "file", provider: "vault", id: "/lab" } as const;
   const gateway = {
