@@ -24,6 +24,10 @@ import { matchesSessionTranscriptRef } from "../config/sessions/transcript-store
 import { runWithoutOwnedSessionTranscriptWrites } from "../config/sessions/transcript-write-context-store.js";
 import { resolveCronJobConfigRevision } from "../cron/config-revision.js";
 import { resolveCronStoredDeliveryContext } from "../cron/delivery-context.js";
+import {
+  assertAgentRunLifecycleGenerationCurrent,
+  getAgentEventLifecycleGeneration,
+} from "../infra/agent-events.js";
 import { isOperatorAuthorityUnavailable } from "../infra/operator-authority-error.js";
 import {
   classifyGatewayStorageFailure,
@@ -140,7 +144,7 @@ async function failQueuedInput(
   row: SessionPendingInputRow,
   assertCurrent: () => void,
   endCause: SessionPendingInputEndCause,
-  onTransaction?: () => void,
+  stop?: { replayGeneration: string; onTransaction: () => void },
 ) {
   // Other causes can follow a started dispatch or a stop, where "not delivered" may be untrue.
   if (endCause === "restart-unrecoverable") {
@@ -163,28 +167,6 @@ async function failQueuedInput(
   }
   const store = await preparePendingInputStore(target, assertCurrent);
   try {
-    let lifecycleGeneration = row.lifecycle_generation;
-    if (onTransaction) {
-      const snapshot = await store.read({
-        kind: "source",
-        sessionKey: target.sessionKey,
-        sessionId: target.sessionId,
-        idempotencyKey: row.idempotency_key,
-        pendingOnly: true,
-      });
-      const pending = snapshot.kind === "source" && snapshot.current ? snapshot.pending : undefined;
-      if (
-        !pending ||
-        pending.input_id !== row.input_id ||
-        pending.run_id !== row.run_id ||
-        pending.request_hash !== row.request_hash ||
-        pending.state !== "queued" ||
-        pending.consumed_event_id != null
-      ) {
-        return false;
-      }
-      lifecycleGeneration = pending.lifecycle_generation;
-    }
     const receipt = await store.mutate(
       {
         kind: "finish",
@@ -193,13 +175,14 @@ async function failQueuedInput(
         idempotencyKey: row.idempotency_key,
         runId: row.run_id,
         requestHash: row.request_hash,
-        lifecycleGeneration,
+        lifecycleGeneration: row.lifecycle_generation,
+        replayGeneration: stop?.replayGeneration,
         inputId: row.input_id,
         disposition: "cancelled",
         endCause,
       },
       () => {
-        onTransaction?.();
+        stop?.onTransaction();
         assertCurrent();
       },
     );
@@ -507,6 +490,7 @@ export async function continueSessionQueuedInputs(
       let execution: Promise<void> | undefined;
       try {
         dispatchAttempted = true;
+        const replayGeneration = getAgentEventLifecycleGeneration();
         await queuedChatInputAdmission.run(
           {
             target: {
@@ -525,11 +509,15 @@ export async function continueSessionQueuedInputs(
                   row,
                   () => {
                     assertCurrent();
+                    assertAgentRunLifecycleGenerationCurrent(replayGeneration);
                     assertStopCurrent();
                   },
                   "user-stop",
-                  () => {
-                    entered = true;
+                  {
+                    replayGeneration,
+                    onTransaction: () => {
+                      entered = true;
+                    },
                   },
                 );
               try {
