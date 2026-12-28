@@ -233,6 +233,9 @@ async function readCandidateInputs(
         CGO_ENABLED: "0",
         GO111MODULE: "off",
         GOENV: "off",
+        // A read-only home can still have a writable compiler cache elsewhere.
+        GOCACHE: process.env.GOCACHE,
+        XDG_CACHE_HOME: process.env.XDG_CACHE_HOME,
         GOTMPDIR: scratch,
         GOTOOLCHAIN: "local",
         GOPROXY: "off",

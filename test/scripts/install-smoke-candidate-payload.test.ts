@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
@@ -107,6 +108,51 @@ describe("install smoke candidate payload", () => {
       );
     });
     expect(fs.readdirSync(fixture.payloadDir)).toEqual([]);
+  });
+
+  it.runIf(process.platform === "linux")("seals using each configured Go build cache", async () => {
+    const fixture = await createFixture();
+    const cache = execFileSync("go", ["env", "GOCACHE"], {
+      encoding: "utf8",
+      env: { ...process.env, GOTOOLCHAIN: "local", GOPROXY: "off" },
+    }).trim();
+    // Start Node with an unusable home so a missing cache setting also fails as
+    // root. Reuse the runner's Go cache to avoid recompiling the standard library.
+    const run = (dir: string, cacheEnv: NodeJS.ProcessEnv) =>
+      execFileSync(
+        "node",
+        [
+          "scripts/install-smoke-candidate-payload.mts",
+          "seal",
+          "--archive",
+          fixture.archivePath,
+          "--package-dir",
+          fixture.packageDir,
+          "--output-dir",
+          path.join(fixture.root, dir),
+          "--repository",
+          IDENTITY.repository,
+          "--target-sha",
+          IDENTITY.targetSha,
+          "--harness-repository",
+          IDENTITY.harnessRepository,
+          "--harness-sha",
+          IDENTITY.harnessSha,
+          "--run-id",
+          IDENTITY.runId,
+          "--run-attempt",
+          IDENTITY.runAttempt,
+        ],
+        {
+          encoding: "utf8",
+          env: { ...process.env, HOME: fixture.packagePath, ...cacheEnv },
+        },
+      );
+    const direct = run("direct", { GOCACHE: cache, XDG_CACHE_HOME: undefined });
+    const xdg = path.join(fixture.root, "xdg");
+    fs.mkdirSync(xdg);
+    fs.symlinkSync(cache, path.join(xdg, "go-build"));
+    expect(run("via-xdg", { GOCACHE: undefined, XDG_CACHE_HOME: xdg })).toBe(direct);
   });
 
   it("embeds the archived launchd probe without importing it", async () => {
