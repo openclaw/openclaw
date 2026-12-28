@@ -32,6 +32,7 @@ import {
   getDefaultLaneConcurrency,
   getLaneState,
   getQueueState,
+  holdSubagentSlot,
   type LaneState,
   normalizeLane,
   notifySubagentSlotObservers,
@@ -243,10 +244,7 @@ function drainLane(
       const startTime = Date.now();
       entry.startedAt = startTime;
       state.activeTasks.set(taskId, entry);
-      const owner = entry.subagentTaskOwner;
-      if (owner) {
-        getQueueState().subagentHolders.set(owner, { taskId, entry });
-      }
+      const releaseSlot = holdSubagentSlot(entry, taskId);
       notifyFullLane(state);
       const capacity = entry.subagentTask;
       if (capacity && capacity.waiting.size && capacity.active === capacity.maxConcurrent) {
@@ -274,9 +272,7 @@ function drainLane(
           if (current) {
             state.activeTasks.delete(taskId);
           }
-          if (owner && getQueueState().subagentHolders.get(owner)?.entry === entry) {
-            getQueueState().subagentHolders.delete(owner);
-          }
+          releaseSlot?.();
           if (entry.subagentTask) {
             entry.subagentTask.active -= 1;
             drainSubagentTask(entry.subagentTask);

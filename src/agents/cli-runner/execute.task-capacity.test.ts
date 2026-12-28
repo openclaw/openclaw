@@ -1,23 +1,33 @@
 import path from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createDeferred } from "../../../test/helpers/promise.js";
+import { awaitGateBeforeSettlement, createDeferred } from "../../../test/helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
 import {
+  claimRpcSourceForTest,
+  createRpcSourceForTest,
+} from "../../gateway/test-helpers.rpc-source.js";
+import {
   enqueueCommandInLane,
   getCommandLaneSnapshot,
   getTotalQueueSize,
   setCommandLaneConcurrency,
 } from "../../process/command-queue.js";
+import { isSubagentWaitBlockedBy } from "../../process/command-queue.state.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
-import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
+import { registerRpcSource } from "../../sessions/session-controller.rpc-sources.js";
+import {
+  createOperationalRunInstanceRef,
+  prepareSystemAgentRunAdmission,
+} from "../admitted-run-context.js";
 import { withLocalSessionPlacementTurnSettlement } from "../session-placement-admission.js";
 import {
   prepareSubagentTaskLaunch,
   resolveSubagentTaskExecution,
+  watchSubagentTaskMailbox,
 } from "../subagents/registry/subagent-task-capacity.js";
 import { executePreparedCliRun } from "./execute.js";
 import { createPreparedCliContext } from "./prepared-context.test-support.js";
@@ -32,6 +42,18 @@ afterEach(() => {
 
 const backend = "google-gemini-cli";
 const cliLane = "cli:" + backend;
+const fixtureBackend = {
+  id: backend,
+  bundleMcp: false,
+  config: {
+    command: process.execPath,
+    args: ["-e", "process.stdout.write('done')"],
+    input: "stdin",
+    output: "text",
+    serialize: true,
+    sessionMode: "none",
+  },
+} satisfies Parameters<typeof createPreparedCliContext>[1];
 
 it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
   "shares Main and task capacity while waiting in a serialized CLI queue: %s",
@@ -77,22 +99,7 @@ it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
       admittedRunContext: await child.admit("embedded"),
       abortSignal: controller.signal,
     };
-    const context = createPreparedCliContext(
-      params,
-      {
-        id: backend,
-        bundleMcp: false,
-        config: {
-          command: process.execPath,
-          args: ["-e", "process.stdout.write('done')"],
-          input: "stdin",
-          output: "text",
-          serialize: true,
-          sessionMode: "none",
-        },
-      },
-      { workspaceDir },
-    );
+    const context = createPreparedCliContext(params, fixtureBackend, { workspaceDir });
     const main = () => getCommandLaneSnapshot("main");
     const starts: { main: number; task?: number }[] = [];
     context.params.onExecutionPhase = ({ phase }) => {
@@ -162,3 +169,85 @@ it.each(["run", "cancel-queued", "cancel-reacquire", "default-off"] as const)(
     expect(capacity?.waiting.size ?? 0).toBe(0);
   },
 );
+
+it("ends only a serializer holder's observations of a queued CLI reply", async () => {
+  const config = { agents: { defaults: { subagents: { maxConcurrentPerTask: 2 } } } };
+  setRuntimeConfigSnapshot(config);
+  const workspaceDir = dirs.make("cli-serializer-");
+  const prepare = async (runId: string) => {
+    const admission = prepareSystemAgentRunAdmission(config, runId, "main", "cli-task-fixture");
+    const params = {
+      runId,
+      sessionId: runId + "-session",
+      sessionKey: "agent:main:dashboard:" + runId,
+      agentId: "main",
+      provider: backend,
+      model: "fixture",
+      config,
+      admittedRunContext: await admission.admit("embedded"),
+      workspaceDir,
+      sessionFile: path.join(workspaceDir, runId + ".jsonl"),
+    };
+    return {
+      admission,
+      params,
+      context: createPreparedCliContext(params, fixtureBackend, { workspaceDir }),
+    };
+  };
+  const sender = await prepare("sender"),
+    target = await prepare("recipient");
+  const rpc = createRpcSourceForTest({ kind: "agent" }, target.params);
+  registerRpcSource(target.params.runId, rpc);
+  const close = await claimRpcSourceForTest(rpc);
+  target.context.params.replyOperation = rpc.input.claim?.operation;
+  const release = createDeferred(),
+    entered = createDeferred();
+  sender.context.preparedBackend.beforeExecution = async () => {
+    entered.resolve();
+    await release.promise;
+  };
+  const owner = sender.admission.operationalRunInstance;
+  const other = createOperationalRunInstanceRef(owner.runId);
+  const running = enqueueCommandInLane("main", () => executePreparedCliRun(sender.context), {
+    subagentTaskOwner: owner,
+    maxConcurrent: 1,
+  });
+  const control = enqueueCommandInLane("subagent:other", () => release.promise, {
+    subagentTaskOwner: other,
+  });
+  let pending: ReturnType<typeof executePreparedCliRun> | undefined;
+  let mainWait: Promise<void> | undefined;
+  try {
+    await awaitGateBeforeSettlement(entered.promise, running, "sender failed to start");
+    const observe = (instance: typeof owner) =>
+      watchSubagentTaskMailbox(instance, rpc, target.params.sessionId);
+    using existing = observe(owner);
+    using unrelated = observe(other);
+    expect(existing?.signal.aborted).toBe(false);
+    pending = executePreparedCliRun(target.context);
+    await vi.waitFor(() => expect(getCommandLaneSnapshot(cliLane).queuedCount).toBe(1));
+    using late = observe(owner);
+    let stillHoldsMain = false;
+    mainWait = enqueueCommandInLane("main", async () => {}, {
+      onQueued: (wait) => {
+        stillHoldsMain = Boolean(wait && isSubagentWaitBlockedBy(owner, wait, undefined));
+      },
+    });
+    expect(stillHoldsMain).toBe(true);
+    expect([existing?.signal.aborted, late?.signal.aborted, unrelated?.signal.aborted]).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    release.resolve();
+    await expect(pending).resolves.toMatchObject({ text: "done" });
+    await expect(running).resolves.toMatchObject({ text: "done" });
+    expect(unrelated?.signal.aborted).toBe(false);
+  } finally {
+    release.resolve();
+    await Promise.allSettled([running, control, pending, mainWait]);
+    close();
+    sender.admission.close();
+    target.admission.close();
+  }
+});

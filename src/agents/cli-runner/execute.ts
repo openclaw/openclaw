@@ -796,13 +796,17 @@ export async function executePreparedCliRun(
     });
   };
   try {
-    let reacquire: (() => Promise<void>) | undefined;
+    const taskAdmission = (params.config ?? context.contextEngineConfig)?.agents?.defaults
+      ?.subagents?.maxConcurrentPerTask
+      ? await import("../subagents/registry/subagent-task-capacity.js")
+      : undefined;
+    let finishWait: (() => Promise<void> | undefined) | undefined;
     const queued = enqueueCommandInLane(
       `cli:${queueKey}`,
       async () => {
-        if (reacquire) {
-          const resume = reacquire;
-          reacquire = undefined;
+        if (finishWait) {
+          const resume = finishWait;
+          finishWait = undefined;
           await resume();
         }
         const runQueuedAttempt = async () => {
@@ -865,12 +869,24 @@ export async function executePreparedCliRun(
       },
       {
         abortSignal: params.abortSignal,
-        onQueued: () => {
-          reacquire = suspendQueuedExecutionCapacity(run, params.abortSignal);
+        subagentTaskOwner: taskAdmission ? run : undefined,
+        onQueued: (wait) => {
+          const releaseWait = taskAdmission?.trackSubagentLaneWait(
+            params.replyOperation,
+            wait,
+            undefined,
+          );
+          const reacquire = suspendQueuedExecutionCapacity(run, params.abortSignal);
+          if (releaseWait || reacquire) {
+            finishWait = () => {
+              releaseWait?.();
+              return reacquire?.();
+            };
+          }
         },
       },
     );
-    completedOutput = await (reacquire ? queued.finally(() => reacquire?.()) : queued);
+    completedOutput = await (finishWait ? queued.finally(() => finishWait?.()) : queued);
     const checkpointId =
       completedOutput.sourceReplyCheckpoint?.resultId ?? completedOutput.resumeCheckpointId;
     if (!params.controlOperation && !nodePlacement && completedOutput.sessionId && checkpointId) {

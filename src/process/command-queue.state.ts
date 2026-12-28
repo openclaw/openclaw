@@ -199,7 +199,7 @@ export function removeLaneQueueEntry(queue: LaneQueue, entry: QueueEntry): boole
 const COMMAND_QUEUE_STATE_KEY = Symbol.for("openclaw.commandQueueState");
 const queueState = resolveGlobalSingleton(COMMAND_QUEUE_STATE_KEY, () => ({
   lanes: new Map<string, LaneState>(),
-  subagentHolders: new WeakMap<object, { taskId: number; entry: QueueEntry }>(),
+  subagentHolders: new WeakMap<object, Map<QueueEntry, number>>(),
   slotChanges: new WeakMap<LaneState | SubagentTaskCapacity, Set<() => void>>(),
   nextTaskId: 1,
   nextQueueSequence: 1,
@@ -211,13 +211,37 @@ export function getQueueState() {
   return queueState;
 }
 
-export function onHeldSubagentSlotChange(owner: object, listener: () => void) {
-  const entry = queueState.subagentHolders.get(owner)?.entry;
-  const lane = entry && queueState.lanes.get(entry.lane);
-  if (!entry || !lane) {
+export function holdSubagentSlot(entry: QueueEntry, taskId: number) {
+  const owner = entry.subagentTaskOwner;
+  if (!owner) {
     return undefined;
   }
-  const resources = entry.subagentTask ? [lane, entry.subagentTask] : [lane];
+  const held = queueState.subagentHolders.get(owner) ?? new Map<QueueEntry, number>();
+  held.set(entry, taskId);
+  queueState.subagentHolders.set(owner, held);
+  return () => {
+    held.delete(entry);
+    if (!held.size) {
+      queueState.subagentHolders.delete(owner);
+    }
+  };
+}
+
+export function onHeldSubagentSlotChange(owner: object, listener: () => void) {
+  const held = queueState.subagentHolders.get(owner);
+  if (!held) {
+    return undefined;
+  }
+  const resources = new Set<LaneState | SubagentTaskCapacity>();
+  for (const entry of held.keys()) {
+    const lane = queueState.lanes.get(entry.lane);
+    if (lane) {
+      resources.add(lane);
+    }
+    if (entry.subagentTask) {
+      resources.add(entry.subagentTask);
+    }
+  }
   for (const resource of resources) {
     const listeners = queueState.slotChanges.get(resource) ?? new Set<() => void>();
     listeners.add(listener);
@@ -246,19 +270,20 @@ export function isSubagentWaitBlockedBy(
   if (!held || !wait.queued) {
     return false;
   }
-  if (
-    capacity &&
-    held.entry.subagentTask === capacity &&
-    capacity.active >= capacity.maxConcurrent
-  ) {
-    return true;
-  }
   const lane = queueState.lanes.get(wait.lane);
-  return Boolean(
-    lane &&
-    lane.activeTasks.get(held.taskId) === held.entry &&
-    lane.activeTasks.size >= lane.maxConcurrent,
-  );
+  for (const [entry, taskId] of held) {
+    if (capacity && entry.subagentTask === capacity && capacity.active >= capacity.maxConcurrent) {
+      return true;
+    }
+    if (
+      lane &&
+      lane.activeTasks.size >= lane.maxConcurrent &&
+      lane.activeTasks.get(taskId) === entry
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function normalizeLane(lane: string): string {
