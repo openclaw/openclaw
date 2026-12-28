@@ -1,5 +1,6 @@
 import { measuredRequestPressure } from "@openclaw/ai/internal/openai";
 import type { FirstStreamEventInternalOptions } from "@openclaw/ai/internal/runtime";
+import { sanitizeForLog } from "../../../../packages/terminal-core/src/ansi.js";
 import { resolveDiagnosticModelContentCapturePolicy } from "../../../infra/diagnostic-llm-content.js";
 import { DEFAULT_UNDICI_STREAM_TIMEOUT_MS } from "../../../infra/net/undici-global-dispatcher.js";
 import type { AssistantMessage } from "../../../llm/types.js";
@@ -528,8 +529,7 @@ export function installEmbeddedAttemptStreamGuards(
         }
         const from = kept ? request.minimumAnchorIndex : outdatedPrefixLength(context);
         const usable = resolvePersistedRequestAnchor(context.messages, model, from);
-        const older = usable ?? resolvePersistedRequestAnchor(context.messages, model);
-        return usable ?? (older ? "reply-before-change" : "no-usable-reply");
+        return usable ?? `no-usable-reply-from:${from}`;
       };
       const anchor =
         extendsRequest ??
@@ -551,8 +551,8 @@ export function installEmbeddedAttemptStreamGuards(
             message.usage?.contextUsage?.state === "available",
         );
         log.info(
-          `[context-pressure] provider count not reused: runId=${attempt.runId} reason=${anchor} ` +
-            `counted=${counted?.role === "assistant" ? calculateContextTokens(counted.usage) : "none"} estimated=${estimated}`,
+          `[context-pressure] provider count not reused: runId=${sanitizeForLog(attempt.runId)} reason=${anchor} ` +
+            `counted-in-request=${counted?.role === "assistant" ? calculateContextTokens(counted.usage) : "none"} estimated=${estimated}`,
         );
       }
       const onContextLimit = attempt.sessionForkRequest?.onContextLimit;

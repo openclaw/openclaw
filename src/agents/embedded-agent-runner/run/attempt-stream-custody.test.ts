@@ -223,6 +223,13 @@ describe("provider count at the start of a turn", () => {
       reused?: number;
     } = {},
   ) => ({ reason, change });
+  const estimate = ({ attempt, input }: Fixture, estimatedPromptTokens: number) => {
+    attempt.contextTokenBudget = 1000;
+    input.prepared.sessionRuntime.contextGuards.observeRequestPressure = async () => ({
+      estimatedPromptTokens,
+      source: "transcript_estimate",
+    });
+  };
   const restart = (fixture: Fixture) => {
     fixture.input.prepared.sessionRuntime.state.systemPromptSeries = "restarted:model-change";
   };
@@ -272,7 +279,7 @@ describe("provider count at the start of a turn", () => {
       earlier: { ...base, messages: [user] },
       arrange: restart,
     }),
-    row("reply-before-change", {
+    row("no-usable-reply-from:2", {
       arrange: ({ input }) => {
         input.prepared.sessionRuntime.state.restoredTools = {
           names: new Set(["read"]),
@@ -280,10 +287,10 @@ describe("provider count at the start of a turn", () => {
         };
       },
     }),
-    row("no-usable-reply", {
+    row("no-usable-reply-from:0", {
       context: { messages: [user, reply(), user, reply(otherModel), user] },
     }),
-    row("no-usable-reply", {
+    row("no-usable-reply-from:0", {
       context: {
         messages: [
           user,
@@ -308,8 +315,13 @@ describe("provider count at the start of a turn", () => {
         declarePromptHistoryRewrite({ sessionId, sessionKey, reason: "compaction" });
       }
       if (change.measured) {
-        const summarized = await createFixture(provider);
+        const summarized = await createFixture(() => {
+          const stream = provider();
+          stream.end(reply());
+          return stream;
+        });
         await summarized.streamGuards.onModelRequest(testModel, base);
+        await (await summarized.open()).result();
         const { usage } = reply();
         summarized.streamGuards.onModelUsage({
           ...usage,
@@ -320,6 +332,8 @@ describe("provider count at the start of a turn", () => {
       const { state } = fixture.input.prepared.sessionRuntime;
       state.systemPromptSeries = "pinned";
       state.restoredTools = { names: new Set(["read"]) };
+      fixture.attempt.runId = "first line\nsecond line";
+      estimate(fixture, 500);
       await change.arrange?.(fixture);
       fixture.prepareStreamGuards();
       info.mockClear();
@@ -334,8 +348,8 @@ describe("provider count at the start of a turn", () => {
       expect(lines).toEqual(
         change.reused === undefined
           ? [
-              "[context-pressure] provider count not reused: runId=stream-custody-run " +
-                `reason=${reason} counted=${change.counted ?? "22001"} estimated=0`,
+              "[context-pressure] provider count not reused: runId=first linesecond line " +
+                `reason=${reason} counted-in-request=${change.counted ?? "22001"} estimated=500`,
             ]
           : [],
       );
@@ -349,12 +363,10 @@ describe("provider count at the start of a turn", () => {
   it("stays silent while the chat fits half the window", async () => {
     const info = vi.spyOn(log, "info").mockImplementation(() => {});
     try {
-      const { attempt, streamGuards } = await createFixture(() =>
-        createAssistantMessageEventStream(),
-      );
-      clearPromptCacheObservations(attempt.sessionId);
-      attempt.contextTokenBudget = 1000;
-      await streamGuards.onModelRequest(testModel, base);
+      const fixture = await createFixture(() => createAssistantMessageEventStream());
+      clearPromptCacheObservations(fixture.attempt.sessionId);
+      estimate(fixture, 499);
+      await fixture.streamGuards.onModelRequest(testModel, base);
       expect(info).not.toHaveBeenCalledWith(expect.stringContaining("[context-pressure]"));
     } finally {
       info.mockRestore();
