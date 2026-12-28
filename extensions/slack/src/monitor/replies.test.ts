@@ -604,12 +604,19 @@ describe("deliverReplies message_sent hook", () => {
       acceptSend(accepted);
     }
     const error = await deliverReplies(params).catch((caught: unknown) => caught);
+    const receipt = {
+      platformMessageIds: ["media-1", "card-1"],
+      parts: [
+        { index: 0, kind: "media", platformMessageId: "media-1" },
+        { index: 1, kind: "card", platformMessageId: "card-1" },
+      ],
+    };
     expect(error).toMatchObject({
       code: "CHANNEL_PARTIAL_DELIVERY",
       cause: failure,
       deliveryResult: {
         messageIds: ["media-1", "card-1"],
-        receipt: { platformMessageIds: ["media-1", "card-1"] },
+        receipt,
         visibleReplySent: true,
       },
     });
@@ -618,7 +625,7 @@ describe("deliverReplies message_sent hook", () => {
       expect.objectContaining({
         content: "Caption\n\nShared a Block Kit message",
         outcome: "partial_failed",
-        receipt: expect.objectContaining({ platformMessageIds: ["media-1", "card-1"] }),
+        receipt: expect.objectContaining(receipt),
         success: false,
         error: failure.message,
       }),

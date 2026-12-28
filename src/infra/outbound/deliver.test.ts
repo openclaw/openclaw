@@ -3256,9 +3256,7 @@ describe("deliverOutboundPayloads", () => {
     const hasFallback = text.trim().length > 0;
     const afterDeliverPayload = vi.fn();
     const onDeliveredPayload = vi.fn();
-    if (!hasFallback) {
-      hookMocks.runner.hasHooks.mockReturnValue(true);
-    }
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
     const sendText = installTextOutbound(
       { channel: "matrix", messageId: hasFallback ? "mx-1" : "mx-3" },
       hasFallback ? { afterDeliverPayload } : {},
@@ -3274,6 +3272,10 @@ describe("deliverOutboundPayloads", () => {
       await expect(delivery).resolves.toEqual([{ channel: "matrix", messageId: "mx-1" }]);
       expect(sendText).toHaveBeenCalledTimes(1);
       expect(requireMockCallArg(sendText, "sendText").text).toBe("caption");
+      expect(hookMocks.runner.runMessageSent).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ success: true, messageId: "mx-1", outcome: "partial_failed" }),
+        expect.any(Object),
+      );
       expect(onDeliveredPayload).toHaveBeenCalledWith(
         expect.objectContaining({ text: "caption", mediaUrls: [] }),
       );

@@ -563,7 +563,7 @@ export async function deliverOutboundPayloadsCore(
         success: deliveredResults.length > 0,
         outcome: !deliveredResults.length
           ? "unconfirmed"
-          : incompleteReason
+          : incompleteReason || deliveredSummary.mediaUrls.length < payloadSummary.mediaUrls.length
             ? "partial_failed"
             : "sent",
         results: deliveredResults,

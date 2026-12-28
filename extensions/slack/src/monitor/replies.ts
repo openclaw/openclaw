@@ -1,7 +1,6 @@
 import type { MessageMetadata } from "@slack/types";
 import type { Block, KnownBlock } from "@slack/web-api";
 import {
-  createAcceptedChannelDeliveryResult,
   createChannelPartialDeliveryError,
   getGroupThreadDeliverySession,
 } from "openclaw/plugin-sdk/channel-inbound";
@@ -46,7 +45,7 @@ import {
   resolveSlackReplyBlocks,
   type PreparedSlackReply,
 } from "../reply-blocks.js";
-import type { SlackSendResult } from "../send-results.js";
+import { createSlackSendReceiptFromResults, type SlackSendResult } from "../send-results.js";
 import { sendMessageSlack, updateMessageSlack, type SlackSendIdentity } from "../send.js";
 import { resolveSlackReplyThreadTs } from "../thread-ts.js";
 import type { SlackEventScope } from "./event-scope.js";
@@ -222,15 +221,16 @@ export async function deliverReplies(params: {
       content: string,
       result: { success: true; messageId?: string } | { success: false; error: string },
     ) => {
+      const receipt = acceptedResults.length
+        ? createSlackSendReceiptFromResults(acceptedResults)
+        : undefined;
       if (params.deferMessageSentHooks) {
-        return;
+        return receipt;
       }
       emitSlackMessageSentHooks({
         sessionKeyForInternalHooks,
         runId: deliverySession ? deliverySession.runId : params.runId,
-        receipt: acceptedResults.length
-          ? createAcceptedChannelDeliveryResult({ results: acceptedResults }).receipt
-          : undefined,
+        receipt,
         to: params.messageSentHookTarget ?? params.target,
         accountId: params.accountId,
         content,
@@ -238,6 +238,7 @@ export async function deliverReplies(params: {
         isGroup: params.isGroup,
         groupId: params.groupId,
       });
+      return receipt;
     };
 
     const spokenText = resolveSlackMediaHookSpokenText(payload);
@@ -290,14 +291,18 @@ export async function deliverReplies(params: {
       }
     } catch (error) {
       const hookContent = hookParts.join("\n\n") || textRaw || spokenText || "";
-      emitDelivery(hookContent, { success: false, error: formatErrorMessage(error) });
-      if (acceptedResults.length === 0) {
+      const receipt = emitDelivery(hookContent, {
+        success: false,
+        error: formatErrorMessage(error),
+      });
+      if (!receipt) {
         throw error;
       }
-      throw createChannelPartialDeliveryError(
-        error,
-        createAcceptedChannelDeliveryResult({ results: acceptedResults }),
-      );
+      throw createChannelPartialDeliveryError(error, {
+        messageIds: receipt.platformMessageIds,
+        receipt,
+        visibleReplySent: true,
+      });
     }
     if (delivered) {
       const hookContent = hookParts.join("\n\n") || textRaw || spokenText || "";
