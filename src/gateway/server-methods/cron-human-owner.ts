@@ -107,7 +107,6 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
   const canRecover = (job: CronStoredJob) =>
     directWriter &&
     owns(job) &&
-    job.ownerProfileId === profileId &&
     client?.internal?.authenticatedOperator === true &&
     client.internal.authenticatedControlUi === true &&
     !client.internal.operatorRunAuthority &&

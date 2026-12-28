@@ -469,7 +469,11 @@ export const cronHandlers: GatewayRequestHandlers = {
         if (!operatorScopeSatisfied("operator.write", source.scopes)) {
           throw new TypeError(operatorRefusalText("role-denies", "authorize this automation"));
         }
-        if (nextJob.ownerProfileId && source.profileId !== nextJob.ownerProfileId) {
+        if (
+          nextJob.ownerProfileId &&
+          source.profileId !== nextJob.ownerProfileId &&
+          !(human.directWriter && human.owns(nextJob) && source.profileId === human.profileId)
+        ) {
           throw new TypeError(
             "Only the automation’s signed-in owner can authorize its execution source.",
           );
@@ -718,7 +722,7 @@ export const cronHandlers: GatewayRequestHandlers = {
           const fresh = operatorCapture.operatorSource;
           if (
             fresh?.kind !== "gateway" ||
-            fresh.snapshot.profileId !== currentJob.ownerProfileId ||
+            fresh.snapshot.profileId !== human.profileId ||
             !operatorScopeSatisfied("operator.write", fresh.snapshot.scopes)
           ) {
             throw new TypeError("Sign in directly as the automation owner to use your account.");

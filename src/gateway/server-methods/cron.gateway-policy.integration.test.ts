@@ -50,6 +50,7 @@ import { prepareUserProfileCatalog } from "../../state/user-profile-list.js";
 import {
   ensureCanonicalGatewayOwnerProfile,
   linkCanonicalOpenClawIdUserProfile,
+  mergeCanonicalUserProfiles,
   setCanonicalUserProfileRole,
 } from "../../state/user-profile-writes.js";
 import { createTestGatewayScheduler } from "../../test-utils/gateway-scheduler-clock.js";
@@ -3155,6 +3156,15 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         localOperator: true,
         openclawIdPrincipal: undefined,
       };
+      if (!script) {
+        const alias = expectDefined(
+          profileWriter("former-garden").authenticatedUserProfile,
+          "legacy owner",
+        ).profileId;
+        await mergeCanonicalUserProfiles(alias, owner);
+        prior.ownerProfileId = alias;
+        prior.createdActor = profileActor(alias);
+      }
       if (script) {
         prior.sessionTarget = "main";
         prior.delivery = { mode: "none", bestEffort: true };
@@ -3201,7 +3211,7 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         expect(() =>
           assertCronOwnerRecovery(viewer, { ...before, cyberAccessProgram: "standard" }),
         ).toThrow(/access-program/);
-        const view = { id: before.id, ownerProfileId: owner };
+        const view = { id: before.id, ownerProfileId: before.ownerProfileId };
         expect(cronViewerAccess(viewer, view, before)).not.toHaveProperty(
           "recoverExecutionAccount",
         );
@@ -3298,6 +3308,18 @@ it("recovers only the direct owner's idle legacy jobs without changing their def
         updatedAtMs: before.updatedAtMs,
       }).toEqual(before);
       await expect(rpc(client, request)).rejects.toThrow();
+      if (!script) {
+        await rpc(client, {
+          id: job.id,
+          expectedConfigRevision: resolveCronJobConfigRevision(after),
+          patch: { payload: { kind: "agentTurn", message: "Updated notes" } },
+        });
+        expect(await get()).toMatchObject({
+          ownerProfileId: before.ownerProfileId,
+          payload: { message: "Updated notes" },
+          operatorSource: { source: { snapshot: { profileId: owner } } },
+        });
+      }
     }
   });
 });
