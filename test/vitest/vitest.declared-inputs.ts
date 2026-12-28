@@ -83,6 +83,8 @@ const historicalFixtureInputs = [
 ] as const;
 
 export const vitestDeclaredInputs = [
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/find-sessions.sh"],
+  ["test/scripts/tmux-helpers.test.ts", "skills/tmux/scripts/wait-for-text.sh"],
   ["src/hooks/install.test.ts", "test/fixtures/hooks-install/tar-evil-id.tar"],
   ["src/config/defaults.ollama-output-cap.test.ts", "extensions/ollama/openclaw.plugin.json"],
   ["src/agents/cli-output-jsonl.test.ts", "test/fixtures/cli/claude-2.1-thinking-progress.jsonl"],
