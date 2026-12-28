@@ -272,8 +272,8 @@ function* createMessageToolSteps(
       }
       const requestedChannel = normalizeOptionalLowercaseString(params.channel);
       using topicReaction =
-        action === "react" && options && (!requestedChannel || requestedChannel === "telegram")
-          ? turnAuthority.acquireTelegramTopicReaction(options, sessionEntry)
+        action === "react" && options
+          ? turnAuthority.acquireTopicReaction(options, sessionEntry, requestedChannel)
           : undefined;
       const agentAccountId = topicReaction?.accountId ?? defaultAgentAccountId;
       const currentThreadTs = topicReaction?.toolContext.currentThreadTs ?? defaultThreadTs;
@@ -342,6 +342,7 @@ function* createMessageToolSteps(
             currentMessageId: options.currentMessageId,
             currentAccountId: agentAccountId,
             trustedTurnContext,
+            boundTopicReaction: Boolean(topicReaction),
           }),
         );
       }

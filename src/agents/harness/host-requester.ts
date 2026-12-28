@@ -1,5 +1,6 @@
 import { getUserTurnTranscriptAdmissionOwner } from "../../sessions/user-turn-transcript-admission.js";
 import type { EmbeddedRunAttemptParams } from "../embedded-agent-runner/run/types.js";
+import { completionReactionSource } from "../subagents/announce/subagent-announce-handoff.js";
 
 export function buildHarnessHostRequester(
   attempt: Pick<
@@ -37,6 +38,7 @@ export function readCurrentUserInputProvenance(
 
 export function captureHarnessToolConstructionFacts(attempt: Partial<EmbeddedRunAttemptParams>) {
   return {
+    completionReactionSource: completionReactionSource(attempt.trustedInternalHandoff),
     modelFallbacksOverride: attempt.modelFallbacksOverride,
     skipPreparedUserTurnMessage: attempt.skipPreparedUserTurnMessage,
     githubPublicationAvailable: attempt.githubPublicationAvailable,

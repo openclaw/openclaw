@@ -469,6 +469,7 @@ export type ChannelMessagingAdapter = {
   } | null;
   resolveSessionConversation?: (params: { kind: "group" | "channel"; rawId: string }) => {
     id: string;
+    supportsObservedThreadReactions?: true;
     threadId?: string | null;
     baseConversationId?: string | null;
     parentConversationCandidates?: string[];

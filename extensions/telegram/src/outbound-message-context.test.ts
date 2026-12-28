@@ -90,7 +90,13 @@ describe("recordOutboundMessageForPromptContext", () => {
         messageThreadId: "message_thread_id" in message ? message.message_thread_id : id,
         successfulSendThread: { scope, id },
       });
-      expect(hasProviderObservedTelegramThreadBinding(cached, id)).toBe(bound);
+      expect(hasProviderObservedTelegramThreadBinding(cached, { scope, id })).toBe(bound);
+      expect(
+        hasProviderObservedTelegramThreadBinding(cached, {
+          scope: scope === "forum" ? "direct-messages" : "forum",
+          id,
+        }),
+      ).toBe(false);
       if (scope === "direct-messages") {
         expect([cached?.threadId, cached?.threadBinding?.threadSpec]).toEqual([
           "77",

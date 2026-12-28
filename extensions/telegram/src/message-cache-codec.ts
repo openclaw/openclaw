@@ -175,13 +175,10 @@ export function createTelegramMessageThreadBinding(
 
 export function hasProviderObservedTelegramThreadBinding(
   node: TelegramCachedMessageNode | null | undefined,
-  threadId: unknown,
+  thread: TelegramThreadSpec,
 ): boolean {
-  const normalizedThreadId = parseTelegramMessageThreadId(threadId);
-  return (
-    normalizedThreadId !== undefined &&
-    resolveProviderObservedTelegramThreadSpec(node)?.id === normalizedThreadId
-  );
+  const observed = resolveProviderObservedTelegramThreadSpec(node);
+  return observed !== undefined && observed.scope === thread.scope && observed.id === thread.id;
 }
 
 export function resolveProviderObservedTelegramThreadSpec(

@@ -47,6 +47,9 @@ export type MessageToolOptions = {
   messageToolFinalByDefault?: boolean;
   inputProvenance?: import("../../sessions/input-provenance.js").InputProvenance;
   sourceReplyOnly?: boolean;
+  completionReactionSource?: ReturnType<
+    typeof import("../subagents/announce/subagent-announce-handoff.js").completionReactionSource
+  >;
   inboundEventKind?: InboundEventKind;
   requesterSenderId?: string;
   senderIsOwner?: boolean;

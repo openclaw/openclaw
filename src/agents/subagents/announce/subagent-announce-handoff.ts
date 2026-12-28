@@ -1,6 +1,7 @@
 import type { InputProvenance } from "../../../sessions/input-provenance.js";
 import { AGENT_INTERNAL_EVENT_TYPE_TASK_COMPLETION } from "../../internal-event-contract.js";
 import type { AgentInternalEvent } from "../../internal-events.js";
+import type { RequesterOrigin } from "../../requester-origin.js";
 import type { GatewayToolCallerReceiptAdmission } from "../../tools/gateway-caller-receipt.types.js";
 
 type SubagentSettleToolPolicyBatch = {
@@ -12,6 +13,7 @@ type SubagentSettleToolPolicyBatch = {
 
 export type TrustedSubagentCompletionHandoff = {
   kind: "subagent-completion";
+  retainedRequesterOrigin?: RequesterOrigin;
   sourceSessionKey: string;
   sourceSessionId?: string;
   oneShotSourceRevision?: string;
@@ -21,6 +23,14 @@ export type TrustedSubagentCompletionHandoff = {
   model: string;
   settleBatch?: SubagentSettleToolPolicyBatch;
 };
+
+export function completionReactionSource(handoff?: TrustedSubagentCompletionHandoff) {
+  if (!handoff) {
+    return undefined;
+  }
+  const { targetSessionKey, targetSessionId, retainedRequesterOrigin } = handoff;
+  return { targetSessionKey, targetSessionId, retainedRequesterOrigin };
+}
 
 export type SubagentCompletionToolHandoffRegistration = {
   sourceSessionKey: string;

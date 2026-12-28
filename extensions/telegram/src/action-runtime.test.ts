@@ -401,6 +401,8 @@ describe("Telegram registered action authority and input contracts", () => {
 
   it.each([
     ["telegram:-1001", "-1001", "-1002"],
+    ["telegram:-1001:topic:77", "-1001:topic:77", "-1001:direct-topic:77"],
+    ["telegram:-1001:direct-topic:77", "-1001:direct-topic:77", "-1001:topic:77"],
     [
       "telegram:-1001:direct-topic:77",
       "telegram:-1001:direct-topic:77",
@@ -529,6 +531,20 @@ describe("Telegram registered action authority and input contracts", () => {
         },
       );
     await expect(react(900)).resolves.toMatchObject({ details: { ok: true, added: "👍" } });
+    await expect(
+      invoke(
+        "react",
+        { chatId: "-1001:direct-topic:77", messageId: 900, emoji: "👍" },
+        {
+          ...trusted,
+          toolContext: {
+            currentChannelProvider: "telegram",
+            currentChannelId: "-1001:direct-topic:77",
+            currentThreadTs: "77",
+          },
+        },
+      ),
+    ).resolves.toMatchObject({ details: { ok: false, reason: "TOPIC_BINDING_ERROR" } });
     for (const [messageId, chatId, accountId, threadId] of [
       [898],
       [897],

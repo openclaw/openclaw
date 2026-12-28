@@ -1,4 +1,3 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   normalizeOptionalString,
   normalizeOptionalStringifiedId,
@@ -124,13 +123,13 @@ export function enforceSourceReplyOnlyMessageAction(params: {
   currentMessageId?: string | number;
   currentAccountId?: string;
   trustedTurnContext?: AgentRuntimeMessageActionContext;
+  boundTopicReaction?: boolean;
 }): void {
-  const trusted = params.trustedTurnContext;
   const topicReaction =
     params.action === "react" &&
-    trusted?.toolContext?.currentChannelProvider === "telegram" &&
-    parseStrictPositiveInteger(trusted.toolContext.currentThreadTs) &&
-    trusted.requesterAccountId;
+    params.boundTopicReaction &&
+    params.trustedTurnContext?.toolContext?.currentThreadTs &&
+    params.trustedTurnContext.requesterAccountId;
   if (params.action !== "send" && !topicReaction) {
     throw sourceReplyPolicyError(
       `Completion source replies permit only action "send", not "${params.action}".`,

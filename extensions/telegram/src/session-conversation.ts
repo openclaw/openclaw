@@ -11,6 +11,9 @@ export function resolveTelegramSessionConversation(params: {
   }
   return {
     id: parsed.chatId,
+    ...(params.kind === "group" && parsed.thread.scope === "forum" && parsed.chatId.startsWith("-")
+      ? { supportsObservedThreadReactions: true as const }
+      : {}),
     threadId: `${parsed.thread.scope === "direct-messages" ? "direct-topic:" : ""}${parsed.thread.id}`,
     baseConversationId: parsed.chatId,
     parentConversationCandidates: [parsed.chatId],

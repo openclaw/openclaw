@@ -1,11 +1,11 @@
-import { parseStrictPositiveInteger } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalStringifiedId } from "@openclaw/normalization-core/string-coerce";
 import { isFencedProviderReadAction } from "../../channels/plugins/message-action-dispatch.js";
-import { resolveSessionConversationRef } from "../../channels/plugins/session-conversation.js";
+import { resolveChannelPluginRegistration } from "../../channels/plugins/registry.js";
 import {
   composeSessionSourceAssertion,
   type SessionSourceAssertion,
 } from "../../config/sessions/session-source-authority.js";
+import { matchesSessionTranscriptRef } from "../../config/sessions/transcript-store-identity.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import {
@@ -16,78 +16,108 @@ import {
   resolveMessageActionTurnCapability,
 } from "../../gateway/message-action-turn-capability.js";
 import { createAbortError } from "../../infra/abort-signal.js";
+import { getActiveAgentRunDelegatedAuthority } from "../../infra/agent-run-registry.js";
 import { normalizeConversationPeerId } from "../../routing/conversation-ref.js";
+import { isCompletionReportInputProvenance } from "../../sessions/input-provenance.js";
 import { readSourceReplyProgress } from "../../sessions/session-controller.contracts.js";
 import { resolveReplyRunForCurrentSessionId } from "../../sessions/session-controller.identity.js";
 import { findSessionControllerOperationByRunId } from "../../sessions/session-controller.queries.js";
+import { parseRawSessionConversationRef } from "../../sessions/session-key-utils.js";
 import { getGatewayToolCallerIdentity } from "./gateway-caller-context.js";
 import type { MessageToolOptions } from "./message-tool-execution.types.js";
 
-function acquireTelegramTopicReaction(
+function acquireTopicReaction(
   lookup: Parameters<typeof resolveMessageActionTurnAuthorization>[0] | undefined,
   options: MessageToolOptions,
   entry: SessionEntry | undefined,
   parent: ReturnType<typeof resolveMessageActionTurnAuthorization>,
+  requestedChannel?: string,
 ) {
   const caller = getGatewayToolCallerIdentity();
   if (
-    !caller ||
-    !lookup ||
-    !lookup.sessionId ||
+    !caller?.operationalRunInstance ||
+    !lookup?.sessionId ||
     !lookup.runId ||
     lookup.agentId !== caller.agentId ||
-    lookup.sessionKey !== caller.sessionKey ||
-    lookup.runId !== caller.operationalRunInstance?.runId ||
+    !matchesSessionTranscriptRef(lookup, caller.sessionKey, entry?.sessionId ?? lookup.sessionId) ||
     (lookup.token && !options.scheduledToolPolicy) ||
     (options.scheduledToolPolicy && !parent?.scheduled) ||
     parent?.toolContext ||
-    options.conversationReadOrigin === "direct-operator" ||
-    (entry && entry.sessionId !== lookup.sessionId)
+    options.conversationReadOrigin === "direct-operator"
   ) {
     return undefined;
   }
   const { sessionKey, sessionId, runId } = lookup;
-  const requester = caller.requesterOrigin;
-  if (
-    (requester &&
-      (requester.sessionKey !== sessionKey || requester.messageProvider !== "telegram")) ||
-    (options.sourceReplyOnly && !requester)
-  ) {
+  const ref = parseRawSessionConversationRef(sessionKey);
+  if (!ref || ref.kind !== "group" || (requestedChannel && requestedChannel !== ref.channel)) {
     return undefined;
   }
-  const topic = resolveSessionConversationRef(sessionKey);
+  const { channel, kind, rawId } = ref;
+  const registration = resolveChannelPluginRegistration(channel);
+  const resolveTopic =
+    registration?.origin === "bundled"
+      ? registration.plugin.messaging?.resolveSessionConversation
+      : undefined;
+  const topic = resolveTopic?.({ kind, rawId });
+  if (!topic?.supportsObservedThreadReactions || !topic.threadId || !resolveTopic) {
+    return undefined;
+  }
+  const handoff = options.completionReactionSource;
+  const completion =
+    options.sourceReplyOnly ||
+    handoff ||
+    isCompletionReportInputProvenance(options.inputProvenance);
+  const requester = completion ? handoff?.retainedRequesterOrigin : caller.requesterOrigin;
   if (
-    topic?.channel !== "telegram" ||
-    topic.kind !== "group" ||
-    !parseStrictPositiveInteger(topic.threadId)
+    completion &&
+    (!handoff ||
+      !requester ||
+      !caller.requesterOrigin ||
+      !matchesSessionTranscriptRef(lookup, handoff.targetSessionKey, handoff.targetSessionId))
   ) {
     return undefined;
   }
   const delivery = entry?.delivery?.kind === "external" ? entry.delivery.context : undefined;
   const accountId = delivery?.accountId ?? requester?.accountId;
-  const matches = (target: string) => {
-    const id = normalizeConversationPeerId("telegram", target);
-    return id === topic.id || id === topic.rawId;
+  if (!accountId || (options.agentAccountId && options.agentAccountId !== accountId)) {
+    return undefined;
+  }
+  const matches = (target: string, thread?: string | number | null) => {
+    const id = normalizeConversationPeerId(channel, target);
+    const parsed = resolveTopic({ kind, rawId: id });
+    const separate = normalizeOptionalStringifiedId(thread);
+    return (
+      (parsed?.id ?? id) === topic.id &&
+      (parsed?.threadId ?? separate) === topic.threadId &&
+      (thread == null || separate === topic.threadId)
+    );
   };
   if (
-    !accountId ||
-    (options.agentAccountId && options.agentAccountId !== accountId) ||
-    (delivery &&
-      (delivery.channel !== "telegram" ||
-        delivery.accountId !== accountId ||
-        !delivery.to ||
-        !matches(delivery.to) ||
-        normalizeOptionalStringifiedId(delivery.threadId) !== topic.threadId)) ||
-    (!delivery &&
-      (!(requester?.groupId || requester?.conversationId) || requester.messageThreadId == null)) ||
-    (requester &&
-      ((requester.accountId && requester.accountId !== accountId) ||
-        (requester.groupId && !matches(requester.groupId)) ||
-        (requester.conversationId && !matches(requester.conversationId)) ||
-        (requester.messageThreadId != null &&
-          normalizeOptionalStringifiedId(requester.messageThreadId) !== topic.threadId)))
+    delivery &&
+    (delivery.channel !== channel ||
+      delivery.accountId !== accountId ||
+      !delivery.to ||
+      !matches(delivery.to, delivery.threadId))
   ) {
     return undefined;
+  }
+  if (!delivery && !(requester?.groupId || requester?.conversationId)) {
+    return undefined;
+  }
+  for (const source of new Set([requester, caller.requesterOrigin])) {
+    const sourceThread = source?.messageThreadId ?? (delivery ? topic.threadId : undefined);
+    if (
+      source &&
+      (source.sessionKey !== sessionKey ||
+        source.messageProvider !== channel ||
+        (source.accountId && source.accountId !== accountId) ||
+        (source.groupId && !matches(source.groupId, sourceThread)) ||
+        (source.conversationId && !matches(source.conversationId, sourceThread)) ||
+        (source.messageThreadId != null &&
+          normalizeOptionalStringifiedId(source.messageThreadId) !== topic.threadId))
+    ) {
+      return undefined;
+    }
   }
   const policy = parent?.scheduled?.policy;
   if (
@@ -95,12 +125,20 @@ function acquireTelegramTopicReaction(
     (policy.ownerAccountId !== accountId ||
       policy.ownerSessionKey !== sessionKey ||
       policy.ownerOrigin?.kind !== "external" ||
-      policy.ownerOrigin.channel !== "telegram")
+      policy.ownerOrigin.channel !== channel)
+  ) {
+    return undefined;
+  }
+  if (
+    !getActiveAgentRunDelegatedAuthority({
+      instanceId: caller.operationalRunInstance.instanceId,
+      runId,
+    })
   ) {
     return undefined;
   }
   const toolContext = {
-    currentChannelProvider: "telegram" as const,
+    currentChannelProvider: channel,
     currentChannelId: topic.id,
     currentMessagingTarget: topic.id,
     currentThreadTs: topic.threadId,
@@ -149,8 +187,11 @@ export function createMessageToolTurnAuthority(params: {
   const resolve = (invocationToken = token) =>
     lookup && resolveMessageActionTurnAuthorization({ ...lookup, token: invocationToken });
   return {
-    acquireTelegramTopicReaction: (options: MessageToolOptions, entry?: SessionEntry) =>
-      acquireTelegramTopicReaction(lookup, options, entry, resolve()),
+    acquireTopicReaction: (
+      options: MessageToolOptions,
+      entry?: SessionEntry,
+      requestedChannel?: string,
+    ) => acquireTopicReaction(lookup, options, entry, resolve(), requestedChannel),
     scheduledDiscordRead: () => {
       const scheduled = resolve()?.scheduled;
       return scheduled && scheduled.discordReadAccountFor !== undefined;
