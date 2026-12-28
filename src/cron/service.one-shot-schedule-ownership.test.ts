@@ -738,3 +738,30 @@ it.for([
     }
   },
 );
+
+it("keeps the full retry schedule for a one-shot after failed Run Now previews", async () => {
+  const runIsolatedAgentJob = vi.fn(async () => ({
+    status: "error" as const,
+    error: "HTTP 529",
+    provider: "fixture",
+  }));
+  const { cron } = createCron({ runIsolatedAgentJob });
+  try {
+    await cron.start();
+    cron.pauseScheduling();
+    const job = await addOneShot(cron, "dentist reminder", clock.clock.now() + 3_600_000);
+    for (let preview = 0; preview < 3; preview += 1) {
+      await cron.run(job.id, "force");
+    }
+    const retryDelays: Array<number | undefined> = [];
+    while (cron.getJob(job.id)?.enabled) {
+      clock.setTime(expectDefined(cron.getJob(job.id)?.state.nextRunAtMs, "due slot"));
+      await cron.run(job.id, "due");
+      const nextRunAtMs = cron.getJob(job.id)?.state.nextRunAtMs;
+      retryDelays.push(nextRunAtMs === undefined ? undefined : nextRunAtMs - clock.clock.now());
+    }
+    expect(retryDelays).toEqual([30_000, 60_000, 300_000, undefined]);
+  } finally {
+    cron.stop();
+  }
+});

@@ -7,6 +7,7 @@ import { resolveAdmittedCronCompletionStatus } from "../completion-status.js";
 import { STARTUP_INTERRUPTED_ERROR } from "../execution-error-constants.js";
 import { recordNoticeRefusal } from "../notice-refusal.js";
 import { resolvePacedNextRunAtMs } from "../pacing.js";
+import { parseAbsoluteTimeMs } from "../parse.js";
 import { isPluginCommandCronJob } from "../plugin-command-schedule.js";
 import { normalizeCronRunDiagnostics, summarizeCronRunDiagnostics } from "../run-diagnostics.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
@@ -237,9 +238,13 @@ export function applyJobResult(
     result.delivery?.resolved,
     result.triggerEval?.fired !== false,
   );
+  const firstOneShotAttempt =
+    job.schedule.kind === "at" &&
+    oneShotOccurrenceAtMs === undefined &&
+    previousScheduleState.nextRunAtMs === parseAbsoluteTimeMs(job.schedule.at);
   if (result.status === "error") {
     if (runFailed && !opts.replacedOneShot) {
-      job.state.consecutiveErrors = previousConsecutiveErrors + 1;
+      job.state.consecutiveErrors = (firstOneShotAttempt ? 0 : previousConsecutiveErrors) + 1;
     }
     job.state.consecutiveSkipped = 0;
   } else if (result.status === "skipped") {
