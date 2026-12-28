@@ -745,7 +745,7 @@ export class TranscriptReadingPosition {
     }
     const element = this.host.scrollElement;
     const offset = element?.scrollTop ?? 0;
-    const shift = this.columnShift - (offset <= 0 ? Math.max(0, this.stripShift) : 0);
+    const shift = this.columnShift - (offset <= 0 ? this.stripShift : 0);
     const atRequestedStart =
       offset <= 0 && (shift === 0 || (shift > 0 && this.host.offsetState.inputTargetsStart));
     const reachesStart = atRequestedStart || (shift < 0 && offset + shift <= 0);

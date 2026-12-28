@@ -256,10 +256,16 @@
     margin-top: var(--update-strip-space);
   }
 
-  .agent-chat__header--mobile,
-  .chat-pane__header--mobile {
-    flex-wrap: wrap;
+  .new-session-page .agent-chat__header--mobile {
     margin-bottom: var(--update-strip-space);
+  }
+
+  .chat-thread-viewport {
+    margin-block: var(--update-strip-space) 0;
+  }
+
+  .agent-chat__header--mobile {
+    flex-wrap: wrap;
   }
 
   .agent-chat__header--mobile .mobile-header__notices {
