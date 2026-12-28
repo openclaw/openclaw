@@ -4,7 +4,6 @@ import SwiftUI
 
 struct RootSidebar: View {
     @Environment(NodeAppModel.self) private var appModel
-    @Environment(GatewayConnectionController.self) private var gatewayController
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var model: RootSidebarModel
     @State private var scrollAnchor = RootSidebarScrollAnchor()
@@ -36,7 +35,7 @@ struct RootSidebar: View {
             // Search opens full screen over the sidebar, so the footer never rides up with the keyboard.
             VStack(spacing: 0) {
                 if self.appModel.showsGatewayAgentRosterRetry {
-                    self.agentRosterRetryRow
+                    AgentRosterRetryRow()
                 }
                 if self.showsFooter {
                     RootSidebarFooter(
@@ -134,34 +133,39 @@ struct RootSidebar: View {
         return agents.first(where: { $0.id == activeID }) ?? firstAgent
     }
 
-    private var agentRosterRetryRow: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text(verbatim: String(
-                format: String(localized: "Couldn’t load %@. Try again."),
-                String(localized: "Agents")))
-                .font(OpenClawType.captionMedium)
-                .foregroundStyle(OpenClawBrand.warn)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            Button {
-                Task {
-                    await self.appModel.retryGatewayAgentRoster { gatewayID in
-                        let active = GatewaySettingsStore.activeGatewayEntry()?.stableID
-                        guard GatewayStableIdentifier.matches(active, gatewayID) else { return }
-                        _ = await self.gatewayController.switchToGateway(stableID: gatewayID)
+    private struct AgentRosterRetryRow: View {
+        @Environment(NodeAppModel.self) private var appModel
+        @Environment(GatewayConnectionController.self) private var gatewayController
+        @State private var reconnectFailure: String?
+
+        var body: some View {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: self.reconnectFailure ?? String(
+                    format: String(localized: "Couldn’t load %@. Try again."),
+                    String(localized: "Agents")))
+                    .font(OpenClawType.captionMedium)
+                    .foregroundStyle(OpenClawBrand.warn)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    Task {
+                        await self.appModel.retryGatewayAgentRoster { gatewayID in
+                            self.reconnectFailure = await self.gatewayController.reconnectForAgentRoster(
+                                stableID: gatewayID)
+                        }
                     }
+                } label: {
+                    Text(String(localized: "Try again"))
+                        .font(OpenClawType.captionSemiBold)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                 }
-            } label: {
-                Text(String(localized: "Try again"))
-                    .font(OpenClawType.captionSemiBold)
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .foregroundStyle(OpenClawSidebarPalette.textStrong)
+                .disabled(self.appModel.isRetryingGatewayAgentRoster)
+                .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
             }
-            .buttonStyle(.plain)
-            .foregroundStyle(OpenClawSidebarPalette.textStrong)
-            .disabled(self.appModel.isRetryingGatewayAgentRoster)
-            .accessibilityIdentifier("RootTabs.Sidebar.AgentRosterRetry")
+            .padding(.horizontal, 10)
         }
-        .padding(.horizontal, 10)
     }
 
     private func sessionArea(rowPass: SessionRowPass) -> some View {

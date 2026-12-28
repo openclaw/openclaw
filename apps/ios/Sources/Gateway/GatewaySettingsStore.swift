@@ -904,7 +904,16 @@ extension GatewaySettingsStore {
 
     enum SelectableAgentRoster: Codable {
         case confirmed(profileID: String, credentialBinding: String, ids: [String])
+        case connectionLocal(profileID: String?, credentialBinding: String?)
         case retired
+
+        var owner: (profileID: String?, credentialBinding: String?)? {
+            switch self {
+            case let .confirmed(profileID, binding, _): (profileID, binding)
+            case let .connectionLocal(profileID, binding): (profileID, binding)
+            case .retired: nil
+            }
+        }
     }
 
     static func loadSelectableAgentRoster(stableID: String) -> SelectableAgentRoster? {

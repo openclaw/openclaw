@@ -506,6 +506,16 @@ final class ChatSendHydrationTests: XCTestCase {
         model.syncComposerDraftKey()
         await model.composerDraftSync.load?.value
         await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
+        XCTAssertTrue(model.ownsNewChatDraft)
+        XCTAssertTrue(model.startNewChatDraft(agentID: "bravo"))
+        XCTAssertNotEqual(model.sessionKey, key)
+        let pending = await store.pendingChats(agentID: "bravo")
+        try model.syncSession(to: XCTUnwrap(pending.first).session.key)
+        await model.pendingCachedSelection?.task.value
+        XCTAssertEqual(model.sessionKey, key)
+        await model.composerDraftSync.load?.value
+        await ChatSendHydrationObservation.wait { !model.messages.isEmpty }
+        XCTAssertTrue(model.ownsNewChatDraft)
         let message = try XCTUnwrap(model.messages.first)
         let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
         var checkedKey: String?

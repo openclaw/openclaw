@@ -799,6 +799,7 @@ struct ChatProTab: View {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
             let allowsComposer = (self.gatewayConnected || self.canQueueOffline) &&
+                !self.appModel.awaitingHomeRoster &&
                 viewModel.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
             OpenClawChatView(
                 viewModel: viewModel,

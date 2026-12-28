@@ -517,7 +517,151 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatDeliveryAgentId == nil)
     }
 
-    @Test @MainActor func unboundRosterDoesNotSurviveCredentialReplacement() throws {
+    @Test(arguments: [false, true])
+    @MainActor func `profileless reconnect keeps the open chat and draft`(previouslyBound: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
+            fixture.close()
+        }
+        if previouslyBound {
+            DeviceAuthStore.storeToken(
+                deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        }
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: previouslyBound ? "viewer" : nil)), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.newChatAgents?.map(\.id) == ["bravo"])
+        app.setSelectedAgentId("bravo")
+        app.openChat(sessionKey: "agent:bravo:saved")
+        app.apply(.dropped, to: .operator, route: nil)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        #expect(!app.canStartNewChat)
+        #expect(app.chatSessionKey == "agent:bravo:saved")
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.chatSessionKey == "agent:bravo:saved")
+        #expect(app.selectedAgentId == "bravo")
+        try #require(app.requestNewChat())
+        let draft = try #require(app.chatPresentation.viewModel)
+        await draft.composerDraftSync.load?.value
+        draft.input = "Unsent caption"
+        let key = draft.sessionKey
+        app.apply(.dropped, to: .operator, route: nil)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        app.chatPresentation.sync(appModel: app)
+        #expect(app.chatSessionKey == key)
+        #expect(!draft.allowsDraftSend(isSelectableDraft: app.isSelectableChatDraft))
+        await app.refreshGatewayOverviewIfConnected()
+        app.chatPresentation.sync(appModel: app)
+        #expect(app.selectedAgentId == "bravo")
+        #expect(app.chatSessionKey == key)
+        #expect(app.chatPresentation.viewModel?.input == "Unsent caption")
+        #expect(draft.allowsDraftSend(isSelectableDraft: app.isSelectableChatDraft))
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == key)
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `a recovered operator profile replaces the previous offline owner`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        defer {
+            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            fixture.close()
+        }
+        DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        let binding = try #require(app.sidebarCredentialBinding)
+        GatewaySettingsStore.saveSelectableAgentRoster(
+            .confirmed(profileID: "earlier", credentialBinding: binding, ids: ["charlie"]), stableID: gatewayID)
+        app.selectedAgentId = "charlie"
+        try await fixture.connectRoster(recoveredProfile: "later")
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.sidebarProfileID == "later")
+        #expect(app.selectedAgentId == nil)
+        #expect(app.activeAgentID == "bravo")
+        let saved = GatewaySettingsStore.loadSelectableAgentRoster(stableID: gatewayID)
+        #expect(saved?.owner?.profileID == "later")
+        #expect(saved?.owner?.credentialBinding == binding)
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `a profile without a device token recovers its selection but not offline access`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let gatewayID = fixture.gatewayID
+        let app = fixture.model
+        defer {
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayID, sessionKey: nil)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            fixture.close()
+        }
+        _ = try await fixture.seed("main")
+        GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: "bravo")
+        GatewaySettingsStore.saveGatewayFocusedChatSessionKey(stableID: gatewayID, sessionKey: "agent:bravo:saved")
+        GatewaySettingsStore.saveSelectableAgentRoster(
+            .connectionLocal(profileID: "owner", credentialBinding: nil), stableID: gatewayID)
+        try #require(app.sidebarCredentialBinding == nil)
+        await app.restoreChatSessionRoutingIdentityIfNeeded()
+        #expect(!app.canStartNewChat)
+        #expect(app.selectedAgentId == nil)
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        let choices = ["alpha", "bravo"].map { AgentSummary(id: $0, name: $0) }
+        app.applyGatewayAgentRoster(choices)
+        #expect(app.selectedAgentId == "bravo")
+        #expect(app.chatSessionKey == "agent:bravo:main")
+        app.prepareForGatewayConnect(stableID: "other-" + gatewayID)
+        app.prepareForGatewayConnect(stableID: gatewayID)
+        #expect(!app.canStartNewChat)
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        app.applyGatewayAgentRoster(choices)
+        #expect(app.chatSessionKey == "agent:bravo:saved")
+        #expect(app.selectedAgentId == "bravo")
+    }
+
+    @Test @MainActor func `replacing credentials before reopening the drawer requires a fresh socket`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        defer {
+            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            fixture.close()
+        }
+        DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        let requests = Mutex(0)
+        try await fixture.connectRoster {
+            requests.withLock { $0 += 1 }
+            return "bravo"
+        }
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.canStartNewChat)
+        DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        await app.refreshSidebarAgentRoster()
+        #expect(requests.withLock { $0 } == 1)
+        #expect(!app.canStartNewChat)
+        #expect(app.awaitingHomeRoster)
+        var retried: String?
+        await app.retryGatewayAgentRoster { retried = $0 }
+        #expect(retried == gatewayID)
+        app.apply(.dropped, to: .operator, route: nil)
+        #expect(!app.requestNewChat())
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `unbound roster does not survive credential replacement`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         defer {
@@ -528,9 +672,9 @@ struct ChatSessionRoutingRestoreTests {
         let options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         app.activeGatewayConnectConfig = GatewayConnectConfig(
             url: url, stableID: fixture.gatewayID, token: "first", nodeOptions: options)
+        try await fixture.connectRoster()
         app.apply(.connected(.init(profileID: "first")), to: .operator, route: nil)
-        app.applyGatewayAgentRoster([AgentSummary(id: "bravo", name: "Bravo")])
-        GatewaySettingsStore.saveSelectableAgentRoster(.retired, stableID: fixture.gatewayID)
+        await app.refreshGatewayOverviewIfConnected()
         #expect(app.activeAgentID == "bravo")
 
         app.apply(.dropped, to: .operator, route: nil)
@@ -542,52 +686,27 @@ struct ChatSessionRoutingRestoreTests {
         app.apply(.dropped, to: .operator, route: nil)
         #expect(app.newChatAgents == nil)
         #expect(!app.isSelectableChatDraft(sessionKey: "agent:bravo:ios-draft"))
+        #expect(!app.isSelectableChatDraft(sessionKey: "agent:alpha:ios-draft"))
+        #expect(!app.requestNewChat())
+        await app.operatorSession.disconnect()
     }
 
-    @Test @MainActor func reopeningSidebarRefreshesSelectableAgentsWithoutConfigEvents() async throws {
+    @Test @MainActor func `reopening sidebar refreshes selectable agents without config events`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
         let gateway = app.operatorSession
         defer {
             app.chatPresentation.viewModel?.detachTransport()
             app.focusChatSession(nil)
-            try? fixture.databases.removeGatewayData(gatewayID: fixture.gatewayID)
             GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: fixture.gatewayID)
             fixture.close()
         }
-        let scopes = ["operator.sessions.read", "operator.sessions.write"]
         let allowed = Mutex("bravo")
         let rosterRequests = Mutex(0)
-        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
-            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
-            guard method != "connect" else { return }
-            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
-            var response: [String: Any] = ["type": "res", "id": id, "ok": true, "payload": [:]]
-            if method == "agents.list" {
-                rosterRequests.withLock { $0 += 1 }
-                let agent = allowed.withLock { $0 }
-                response["payload"] = [
-                    "scope": "per-sender", "mainKey": "main", "defaultId": "alpha",
-                    "agents": [["id": agent, "name": agent]],
-                ]
-            }
-            try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: response)))
-        }, receiveHook: { socket, index in
-            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
-            return .data(GatewayWebSocketTestSupport.connectOkData(
-                id: socket.snapshotConnectRequestID() ?? "connect", methods: ["agents.list"], scopes: scopes))
-        })
-        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
-        options.allowStoredDeviceAuth = false
-        options.deviceAuthGatewayID = fixture.gatewayID
-        try await gateway.connect(
-            url: #require(URL(string: "ws://127.0.0.1:29475")),
-            credentials: .init(),
-            connectOptions: options,
-            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
-            onConnected: {},
-            onDisconnected: { _ in },
-            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
+        try await fixture.connectRoster {
+            rosterRequests.withLock { $0 += 1 }
+            return allowed.withLock { $0 }
+        }
         app.apply(.connected(GatewaySessionInfo(profileID: "viewer")), to: .operator, route: nil)
         _ = try #require(await app.prepareChatOfflineStore())
         let route = try #require(await gateway.currentRoute(ifGatewayID: fixture.gatewayID))
@@ -686,7 +805,11 @@ struct ChatSessionRoutingRestoreTests {
         GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: "charlie")
         DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
         let replacement = NodeAppModel()
-        defer { replacement.voiceWake.stop() }
+        defer {
+            replacement.chatPresentation.viewModel?.detachTransport()
+            replacement.focusChatSession(nil)
+            replacement.voiceWake.stop()
+        }
         replacement.connectedGatewayID = gatewayID
         #expect(replacement.sidebarCredentialBinding != binding)
         await replacement.restoreChatSessionRoutingIdentityIfNeeded()
@@ -695,6 +818,11 @@ struct ChatSessionRoutingRestoreTests {
         #expect(replacement.activeAgentID == "main")
         #expect(replacement.displayAgents.isEmpty)
         #expect(!replacement.isSelectableChatDraft(sessionKey: "agent:charlie:ios-draft"))
+        #expect(replacement.hasVerifiedChatOfflineRoutingIdentity)
+        #expect(replacement.awaitingHomeRoster)
+        #expect(!replacement.canStartNewChat)
+        #expect(!replacement.isSelectableChatDraft(sessionKey: "agent:main:ios-draft"))
+        #expect(!replacement.requestNewChat())
         DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: original, gatewayID: gatewayID)
         let restored = NodeAppModel()
         defer { restored.voiceWake.stop() }
@@ -702,6 +830,11 @@ struct ChatSessionRoutingRestoreTests {
         await restored.restoreChatSessionRoutingIdentityIfNeeded()
         #expect(restored.newChatAgents == nil)
         #expect(restored.displayAgents.isEmpty)
+        #expect(!restored.canStartNewChat)
+        replacement.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        replacement.applyGatewayAgentRoster([AgentSummary(id: "delta", name: "Delta")])
+        try #require(replacement.requestNewChat())
+        #expect(replacement.chatDeliveryAgentId == "delta")
     }
 
     @Test @MainActor func `unbound roster cannot restore a prior operator selection`() async throws {
@@ -709,7 +842,7 @@ struct ChatSessionRoutingRestoreTests {
         defer { fixture.close() }
         _ = try await fixture.seed("main")
         let gatewayID = fixture.gatewayID
-        let key = "gateway.selectableAgents.v2." + (try #require(GatewayStableIdentifier.storageComponent(gatewayID)))
+        let key = try "gateway.selectableAgents.v2." + #require(GatewayStableIdentifier.storageComponent(gatewayID))
         UserDefaults.standard.set(["previous"], forKey: key)
         GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: "previous")
         defer {
@@ -1103,6 +1236,48 @@ private final class RoutingRestoreFixture {
             directoryURL: #require(NodeAppModel.chatDatabaseDirectoryURL()))
         self.model = NodeAppModel()
         self.model.connectedGatewayID = self.gatewayID
+    }
+
+    func connectRoster(
+        recoveredProfile: String? = nil,
+        allowed: @escaping @Sendable () -> String = { "bravo" }) async throws
+    {
+        self.seededGatewayIDs.insert(self.gatewayID)
+        let scopes = ["operator.sessions.read", "operator.sessions.write"]
+        let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
+            let method = try #require(GatewayWebSocketTestSupport.requestMethod(from: message))
+            guard method != "connect" else { return }
+            let id = try #require(GatewayWebSocketTestSupport.requestID(from: message))
+            var response: [String: Any] = ["type": "res", "id": id, "ok": true, "payload": [:]]
+            if method == "users.self", let recoveredProfile {
+                response["payload"] = ["profile": ["id": recoveredProfile]]
+            }
+            if method == "agents.list" {
+                let agent = allowed()
+                response["payload"] = [
+                    "scope": "per-sender", "mainKey": "main", "defaultId": "alpha",
+                    "agents": [["id": agent, "name": agent]],
+                ]
+            }
+            try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: response)))
+        }, receiveHook: { socket, index in
+            if index == 0 { return .data(GatewayWebSocketTestSupport.connectChallengeData()) }
+            return .data(GatewayWebSocketTestSupport.connectOkData(
+                id: socket.snapshotConnectRequestID() ?? "connect",
+                methods: recoveredProfile == nil ? ["agents.list"] : ["agents.list", "users.self"],
+                scopes: scopes))
+        })
+        var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
+        options.allowStoredDeviceAuth = false
+        options.deviceAuthGatewayID = self.gatewayID
+        try await self.model.operatorSession.connect(
+            url: #require(URL(string: "ws://127.0.0.1:29475")),
+            credentials: .init(),
+            connectOptions: options,
+            sessionBox: WebSocketSessionBox(session: GatewayTestWebSocketSession(taskFactory: { socket })),
+            onConnected: {},
+            onDisconnected: { _ in },
+            onInvoke: { BridgeInvokeResponse(id: $0.id, ok: true) })
     }
 
     func seed(_ key: String, gatewayID: String? = nil) async throws -> OpenClawChatSessionRoutingIdentity {

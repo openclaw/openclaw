@@ -1312,7 +1312,7 @@ extension OpenClawChatViewModel {
     }
 
     func restoreQueuedNewChatDraft(from commands: [OpenClawChatOutboxCommand]) {
-        guard self.newChatDraft == nil,
+        guard !self.ownsNewChatDraft,
               let command = commands.first(where: { $0.newChatSettings != nil && $0.status != .awaitingConfirmation }),
               let settings = command.newChatSettings, command.sessionKey == self.sessionKey else { return }
         self.newChatDraft = NewChatDraft(

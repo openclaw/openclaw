@@ -610,8 +610,11 @@ final class NodeAppModel {
     var gatewayDefaultAgentId: String?
     private var reconnectRoster: [AgentSummary]?
     private var gatewayAgentRoster: [AgentSummary]?
+    private var requiresSelectableAgentRoster = false
     private var gatewayAgentRosterLoadFailed = false
     private var isRefreshingAgentRoster = false
+    @ObservationIgnored private var admittedRosterBinding: String?
+    @ObservationIgnored private var deferredRosterFocus: (gateway: GatewayStableIdentifier.Key, key: String)?
     @ObservationIgnored private var rosterRequiresReconnection = false
     @ObservationIgnored private var rosterRefreshGeneration: UInt64 = 0
     private(set) var isRetryingGatewayAgentRoster = false
@@ -1116,7 +1119,15 @@ final class NodeAppModel {
 
     private var savedChatGatewayKey: GatewayStableIdentifier.Key? {
         didSet {
-            if oldValue != self.savedChatGatewayKey { self.invalidateChatSessionRoutingRestore() }
+            guard oldValue != self.savedChatGatewayKey else { return }
+            self.invalidateChatSessionRoutingRestore()
+            // Selecting a saved host can fail before prepareForGatewayConnect runs.
+            // Never combine the previous host's offline contract with the new cache.
+            if self.activeGatewayConnectConfig == nil, self.connectedGatewayID == nil {
+                self.clearChatSessionRoutingIdentity()
+                self.discardAgentRoster()
+                self.restoreSelectableAgentRoster()
+            }
         }
     }
 
@@ -1155,6 +1166,13 @@ final class NodeAppModel {
         let cache = clientDatabases.store(gatewayID: gatewayID)
         self.chatTranscriptCachesByGatewayID[gatewayKey] = cache
         return cache
+    }
+
+    private func clearChatSessionRoutingIdentity() {
+        self.mainSessionBaseKey = "main"
+        self.gatewaySessionScope = nil
+        self.gatewayDefaultAgentId = nil
+        self.chatSessionRoutingGatewayKey = nil
     }
 
     var hasVerifiedChatOfflineRoutingIdentity: Bool {
@@ -1239,42 +1257,68 @@ final class NodeAppModel {
     }
 
     private func restoreSelectableAgentRoster() {
-        guard let gatewayID = self.chatTranscriptCacheGatewayID,
-              let roster = GatewaySettingsStore.loadSelectableAgentRoster(stableID: gatewayID) else { return }
-        switch roster {
-        case let .confirmed(profileID, binding, ids):
-            let currentBinding = self.sidebarCredentialBinding
-            let cached = self.cachedSidebarOwner
-            let cachedProfile = cached?.gatewayOwner == self.chatViewModelOwnerID ? cached?.profileID : nil
-            let profile = self.connection.operator.connectedInfo?.profileID ?? self.sidebarProfileID ?? cachedProfile
-            guard binding == currentBinding,
-                  (!self.operatorConnected && profile == nil) || profile == profileID
-            else {
-                if currentBinding != nil || self.operatorConnected || self.activeGatewayConnectConfig != nil {
-                    GatewaySettingsStore.retireSelectableAgentRoster(stableID: gatewayID)
+        guard let gatewayID = self.chatTranscriptCacheGatewayID else { return }
+        let roster = GatewaySettingsStore.loadSelectableAgentRoster(stableID: gatewayID)
+        self.requiresSelectableAgentRoster = roster != nil
+        guard let roster else { return }
+        guard let owner = roster.owner else {
+            self.deferredRosterFocus = nil
+            self.discardAgentRoster()
+            return
+        }
+        let currentBinding = self.sidebarCredentialBinding
+        let cached = self.cachedSidebarOwner
+        let cachedProfile = cached?.gatewayOwner == self.chatViewModelOwnerID ? cached?.profileID : nil
+        let profile = self.operatorConnected ? self.sidebarProfileID : self.sidebarProfileID ?? cachedProfile
+        // A pairing without a device token can confirm its owner only once connected.
+        // Hold back its preferences, not a roster. Cold launch still starts on Home.
+        if case let .connectionLocal(savedProfile?, nil) = roster, self.lastKnownSelectableAgents == nil {
+            let key = GatewayStableIdentifier.Key(gatewayID)
+            guard self.operatorConnected, let liveProfile = self.sidebarProfileID else {
+                if let focus = self.focusedChatSessionKey {
+                    self.deferredRosterFocus = (key, focus)
                 }
                 self.discardAgentRoster()
                 return
             }
-            guard !self.operatorConnected, self.lastKnownSelectableAgents == nil,
-                  self.chatSessionRoutingContract != nil else { return }
-            let displayed = self.displayAgents
-            self.reconnectRoster = ids.map { id in
-                displayed.first { $0.id == id } ?? AgentSummary(id: id, name: nil)
+            defer { self.deferredRosterFocus = nil }
+            if savedProfile == liveProfile {
+                self.selectedAgentId = GatewaySettingsStore.loadGatewaySelectedAgentId(stableID: gatewayID)
+                if let deferred = self.deferredRosterFocus, deferred.gateway == key,
+                   self.focusedChatSessionKey == nil
+                {
+                    self.focusedChatSessionKey = deferred.key
+                }
+                return
             }
-        case .retired:
-            // An unbound live list can be used on the current connection only.
-            // It must not survive a change of credentials as a reconnect list.
-            if self.selectableGatewayAgents == nil || self.sidebarProfileID == nil {
-                self.discardAgentRoster()
+        }
+        let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
+        guard owner.credentialBinding == currentBinding, !changedProfile else {
+            if currentBinding != nil || self.operatorConnected || self.activeGatewayConnectConfig != nil {
+                GatewaySettingsStore.retireSelectableAgentRoster(stableID: gatewayID)
             }
+            self.discardAgentRoster()
+            return
+        }
+        guard self.lastKnownSelectableAgents == nil else { return }
+        guard case let .confirmed(_, _, ids) = roster else {
+            self.discardAgentRoster(preservingRoute: currentBinding != nil)
+            return
+        }
+        guard !self.operatorConnected, self.chatSessionRoutingContract != nil else { return }
+        let displayed = self.displayAgents
+        self.reconnectRoster = ids.map { id in
+            displayed.first { $0.id == id } ?? AgentSummary(id: id, name: nil)
         }
     }
 
-    private func discardAgentRoster() {
+    private func discardAgentRoster(preservingRoute: Bool = false) {
+        self.requiresSelectableAgentRoster = true
         self.clearLiveRoster(keepingRoute: false)
-        self.selectedAgentId = nil
-        self.focusedChatSessionKey = nil
+        if !preservingRoute {
+            self.selectedAgentId = nil
+            self.focusedChatSessionKey = nil
+        }
         self.cachedAgentIdentitiesMemo = IOSCachedAgentIdentities(ownerID: self.chatViewModelOwnerID, agents: [])
         self.agentIdentities.removeAll()
         self.loadedAgentAvatarRequest = nil
@@ -1679,7 +1723,11 @@ final class NodeAppModel {
                 self.pendingForegroundRecovery = nil
                 self.invalidateChatSessionRoutingRestore()
             }
-            if oldValue?.controlUIInputs != self.activeGatewayConnectConfig?.controlUIInputs {
+            let config = self.activeGatewayConnectConfig
+            let changedCredentials = oldValue?.operatorCredentials != config?.operatorCredentials ||
+                oldValue?.ingressAuthorization?.principal != config?.ingressAuthorization?.principal ||
+                oldValue?.personalTailscaleAuthentication != config?.personalTailscaleAuthentication
+            if oldValue?.controlUIInputs != config?.controlUIInputs || changedCredentials {
                 self.chatPresentation.viewModel?.resetSessionPullRequests()
                 self.sidebarProfileID = nil
                 // The restored route can arrive after the disk read on cold launch.
@@ -1693,6 +1741,11 @@ final class NodeAppModel {
                 if GatewayStableIdentifier.matches(
                     self.activeGatewayConnectConfig?.effectiveStableID, self.connectedGatewayID)
                 {
+                    if changedCredentials, let oldValue, let config,
+                       GatewayStableIdentifier.matches(oldValue.effectiveStableID, config.effectiveStableID)
+                    {
+                        GatewaySettingsStore.retireSelectableAgentRoster(stableID: config.effectiveStableID)
+                    }
                     self.restoreSelectableAgentRoster()
                 }
             }
@@ -2432,7 +2485,9 @@ final class NodeAppModel {
         }
         let generation = self.operatorAuthorityGeneration
         guard let sourceGatewayID = self.chatTranscriptCacheGatewayID else { return }
-        let binding = self.sidebarCredentialBinding
+        // Reading the keychain only at request time would let an old socket
+        // authorize an entirely new pairing between two sidebar visits.
+        let binding = self.admittedRosterBinding
         func isCurrent() -> Bool {
             guard shouldApply(), !Task.isCancelled, self.operatorConnected,
                   self.operatorAuthorityGeneration == generation, self.rosterRefreshGeneration == refresh,
@@ -2448,6 +2503,7 @@ final class NodeAppModel {
             }
             return true
         }
+        guard isCurrent() else { return }
         let sourceStore = await self.prepareChatOfflineStore()
         guard let sourceRoute = await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID),
               isCurrent() else { return }
@@ -2461,8 +2517,16 @@ final class NodeAppModel {
                 scope: decoded.scope.value as? String,
                 mainSessionKey: decoded.mainkey,
                 defaultAgentID: decoded.defaultid)
+            // A later users.self can succeed after the initial profile read failed.
+            let recoveredProfile = self.sidebarProfileID == nil
+                ? await self.operatorGateway.currentReactionAccess(ifCurrentRoute: sourceRoute)?.userID
+                : nil
             guard await self.operatorGateway.currentRoute(ifGatewayID: sourceGatewayID) == sourceRoute,
                   isCurrent() else { return }
+            if let recoveredProfile {
+                self.sidebarProfileID = recoveredProfile
+                self.restoreSelectableAgentRoster()
+            }
             self.gatewayDefaultAgentId = decoded.defaultid
             self.gatewaySessionScope = decoded.scope.value as? String
             self.chatSessionRoutingGatewayKey = GatewayStableIdentifier.key(sourceGatewayID)
@@ -2475,7 +2539,11 @@ final class NodeAppModel {
                     .confirmed(profileID: profileID, credentialBinding: binding, ids: agents.map(\.id)),
                     stableID: sourceGatewayID)
             } else {
-                GatewaySettingsStore.saveSelectableAgentRoster(.retired, stableID: sourceGatewayID)
+                let profileID = self.sidebarProfileID
+                    ?? GatewaySettingsStore.loadSelectableAgentRoster(stableID: sourceGatewayID)?.owner?.profileID
+                GatewaySettingsStore.saveSelectableAgentRoster(
+                    .connectionLocal(profileID: profileID, credentialBinding: binding),
+                    stableID: sourceGatewayID)
             }
             if let routingIdentity, let sourceStore,
                GatewayStableIdentifier.matches(sourceStore.gatewayID, sourceGatewayID)
@@ -2534,6 +2602,7 @@ final class NodeAppModel {
     }
 
     func applyGatewayAgentRoster(_ agents: [AgentSummary]) {
+        self.requiresSelectableAgentRoster = true
         self.gatewayAgents = agents
         self.gatewayAgentRosterLoadFailed = false
         // A local draft has no session row to reopen. Keep its owner and contents
@@ -4162,7 +4231,12 @@ extension NodeAppModel {
         if let agents = self.newChatAgents {
             return agents.contains { $0.id == agentID }
         }
-        return !self.isOperatorGatewayConnected && agentID == self.activeAgentID
+        return !self.isOperatorGatewayConnected && !self.requiresSelectableAgentRoster && agentID == self.activeAgentID
+    }
+
+    /// A cached default describes routing, not the new operator's permission to use Home.
+    var awaitingHomeRoster: Bool {
+        self.focusedChatSessionKey == nil && self.requiresSelectableAgentRoster && self.lastKnownSelectableAgents == nil
     }
 
     var canStartNewChat: Bool {
@@ -4679,6 +4753,7 @@ extension NodeAppModel {
         self.isAppleReviewDemoModeEnabled = false
         self.isScreenshotFixtureModeEnabled = false
         self.reconnectDisposition = .allowed
+        if !preservingFocusedChatSession { self.deferredRosterFocus = nil }
         // A new connect leaves any pause. A retained error is presentation history, not live control.
         self.connection = connection
         if !preservingGatewayProblem {
@@ -4697,10 +4772,7 @@ extension NodeAppModel {
         if self.chatSessionRoutingContract == nil ||
             self.chatSessionRoutingGatewayKey != GatewayStableIdentifier.key(stableID)
         {
-            self.mainSessionBaseKey = "main"
-            self.gatewaySessionScope = nil
-            self.gatewayDefaultAgentId = nil
-            self.chatSessionRoutingGatewayKey = nil
+            self.clearChatSessionRoutingIdentity()
         }
         self.gatewayAccentColorHex = nil
         self.clearLiveRoster(keepingRoute: preservingFocusedChatSession)
@@ -6078,12 +6150,13 @@ extension NodeAppModel {
         guard previous != current else { return }
         self.operatorAuthorityGeneration &+= 1
         self.pendingDesktopCommand = nil
-        let changedProfile = if let current, let profile = self.sidebarProfileID {
-            profile != current.profileID
+        let changedProfile = if let currentProfile = current?.profileID, let profile = self.sidebarProfileID {
+            profile != currentProfile
         } else {
             false
         }
         self.clearLiveRoster(keepingRoute: !changedProfile)
+        self.admittedRosterBinding = current == nil ? nil : self.sidebarCredentialBinding
         self.rosterRequiresReconnection = false
         self.gatewayAgentRosterLoadFailed = false
         self.isRetryingGatewayAgentRoster = false

@@ -3528,6 +3528,10 @@ private func pendingHandoffDiagnostic(
         let result = await controller.connectActiveGateway()
 
         #expect(result == .failed("Couldn’t find Kitchen Gateway on this network."))
+        let missing = await controller.reconnectForAgentRoster(stableID: discoveredID)
+        #expect(missing == "Couldn’t find Kitchen Gateway on this network.")
+        let stale = await controller.reconnectForAgentRoster(stableID: "bonjour|old")
+        #expect(stale == "This host isn’t available anymore.")
         #expect(GatewaySettingsStore.activeGatewayEntry()?.stableID == discoveredID)
         #expect(appModel.activeGatewayConnectConfig == nil)
     }
