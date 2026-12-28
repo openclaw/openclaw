@@ -32,7 +32,7 @@ export type CronJobWrite<T> = {
   mutation: CronJobMutation;
   nowMs?: number;
   configuredChannels?: readonly string[];
-  lastChannel?: { job: CronStoredJob; read: () => Promise<string | undefined> };
+  deliveryRead?: { job: CronStoredJob; read: () => Promise<string | undefined> };
   prepareDelivery?: (previous: CronStoredJob, next: CronStoredJob, lastChannel?: string) => void;
   validateJob?: CronAddOptions["validateJob"];
   onPlanRejected?: CronAddOptions["onPlanRejected"];
@@ -53,8 +53,6 @@ export async function runCronJobMutation<T>(
   state: CronServiceState,
   prepare: () => Promise<CronJobWrite<T> | { result: T }>,
 ): Promise<T> {
-  // Both lookups use the conversation worker. Give run finalization the queue
-  // while they wait, then plan against the latest jobs before consuming authority.
   const select = async (
     write: CronJobWrite<T>,
     facts?: WriteFacts,
@@ -78,11 +76,11 @@ export async function runCronJobMutation<T>(
     if ("result" in write) {
       return write;
     }
-    if (write.lastChannel) {
+    if (write.deliveryRead) {
       return {
         write,
-        read: write.lastChannel.read,
-        expected: captureTarget(write.lastChannel.job),
+        read: write.deliveryRead.read,
+        expected: captureTarget(write.deliveryRead.job),
       };
     }
     return await select(write);
@@ -90,6 +88,8 @@ export async function runCronJobMutation<T>(
   let step;
   if ("read" in first) {
     const { write, expected } = first;
+    // A Gateway preview can wait on the session worker. Reacquire the queue
+    // with the reviewed revision so another run can finish in the meantime.
     const lastChannel = await first.read();
     step = await locked(state, () => select(write, { lastChannel, expected }));
   } else {

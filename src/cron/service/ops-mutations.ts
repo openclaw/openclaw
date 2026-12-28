@@ -401,7 +401,7 @@ async function prepareUpdate(params: {
   const configuredChannels = cronPatchTouchesDeliveryResolution(patch)
     ? await resolveConfiguredChannelsForValidation(state)
     : undefined;
-  await precondition?.(structuredClone(job), now);
+  const validation = await precondition?.(structuredClone(job), now);
   source.assertCurrent();
   const mutation: CronJobMutation = {
     kind: "update",
@@ -434,7 +434,9 @@ async function prepareUpdate(params: {
     mutation,
     nowMs: now,
     configuredChannels,
-    lastChannel: prepareLastCronChannel(state, job, patch),
+    deliveryRead: validation
+      ? { job, read: validation.readDelivery }
+      : prepareLastCronChannel(state, job, patch),
     prepareDelivery(storedJob, nextJob, lastChannel) {
       const previousJob = withKnownLastChannel(storedJob, nextJob, lastChannel);
       if (
