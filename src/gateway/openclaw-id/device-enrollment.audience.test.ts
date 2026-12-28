@@ -7,6 +7,7 @@ import {
 } from "../../../packages/openclaw-id-protocol/src/index.js";
 import { createCeremonyRelay, type EnrollRelay } from "./ceremony-relay.js";
 import { emptyRecord } from "./claw-store.js";
+import { advance } from "./client-recovery-operations.js";
 import { prepareClientRecovery } from "./client-recovery.js";
 import type { ClientTrust, Subject } from "./client-trust.js";
 import { createDeviceEnrollment } from "./device-enrollment.js";
@@ -90,11 +91,11 @@ function fixture() {
       }),
       account: (connection, id) => members.set(connection, id),
       recovery: {
-        async prepare(connection, keys, selection) {
+        async decide(connection, keys, selection) {
           const accountId = members.get(connection)!;
           const target = trust.subjects.find((s) => s.registration.accountId === accountId)!;
           const { registration } = target;
-          target.pending = prepareClientRecovery(
+          const request = prepareClientRecovery(
             {
               binding,
               authenticatedAccountId: accountId,
@@ -106,7 +107,11 @@ function fixture() {
             keys,
             selection,
           );
-          return target.pending;
+          if (!request) {
+            return { refusal: null };
+          }
+          target.pending = request;
+          return { request };
         },
         complete,
         async deny(request, check) {
@@ -133,7 +138,7 @@ function fixture() {
       method: "openclawId.enrollment.approve",
       params: { operationId: request.operationId, code: "AAAA-BBBB" },
     });
-  return { open, items, claim, complete, attention, alice, bob, owner, prepare };
+  return { open, items, claim, complete, attention, alice, bob, owner, prepare, trust };
 }
 
 it("isolates self and owner decisions through listing, signature preparation, denial, approval and restart", async () => {
@@ -199,6 +204,30 @@ it("retires cancelled owner attention and the exact persisted challenge on the n
   expect(f.attention()).toEqual([]);
   expect(await api.approve(request.operationId, request.code, guard)).toEqual(refused);
   expect(f.claim).not.toHaveBeenCalled();
+});
+
+it("keeps a waiting request through other people's changes and drops it when its own access changes", async () => {
+  const f = fixture();
+  await f.open().serve(signal);
+  const { trust, owner, alice, bob } = f;
+  const waiting = async (next?: Subject, binding = trust.binding) =>
+    (await advance(trust, binding, next ? [owner, next] : [owner])).subjects.find(
+      (s) => s.registration.accountId === "bob",
+    )?.pending;
+  expect(bob.pending).not.toBeNull();
+  expect(await waiting(bob)).toEqual(bob.pending);
+  expect((await advance(trust, trust.binding, [owner, alice])).subjects).toHaveLength(2);
+  expect(await waiting()).toBeUndefined();
+  const { registration, member } = bob;
+  for (const change of [
+    { registration: { ...registration, grantId: "rejoined" } },
+    { registration: { ...registration, recoveryKey: binary(2592) } },
+    { registration: { ...registration, bindingDigest: binary() } },
+    { member: { ...member!, role: "writer", scopeDigest: binary() } },
+    { devices: [] },
+  ]) {
+    expect(await waiting({ ...bob, ...change })).toBeNull();
+  }
 });
 
 it("keeps an owner request open across a late restart and refuses its code once replaced", async () => {
@@ -380,4 +409,29 @@ it("does not interpret a malformed relay list as an applicant cancellation", asy
   for (response of [{}, [item, { ...item, askOwner: "true" }], [{ ...item, operationId: "" }]]) {
     await expect(list()).rejects.toThrow("Invalid enrollment list");
   }
+});
+
+it("says that a request waits again once an unfinished approval runs out", async () => {
+  const f = fixture();
+  const api = f.open();
+  await api.serve(signal);
+  const waiting = api.pending()!;
+  const listed: unknown[] = [];
+  api.subscribe(() => listed.push(api.pending()));
+  f.claim.mockResolvedValue(null);
+  const owner = { kind: "owner" as const, peerKey: f.owner.devices[0]!.peerKey };
+  const approving = api.approve(
+    waiting.operationId,
+    waiting.code,
+    guard,
+    undefined,
+    owner,
+    Date.now() + 50,
+  );
+  expect(api.pending()).toBeNull();
+  expect(await approving).toEqual({ ok: false, refused: "approval_expired" });
+  expect(listed).toEqual([waiting]);
+  f.claim.mockResolvedValue({ proof: true });
+  expect(await api.approve(waiting.operationId, waiting.code, guard)).toEqual({ ok: true });
+  expect(listed).toEqual([waiting]);
 });

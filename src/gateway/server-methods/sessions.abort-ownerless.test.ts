@@ -82,7 +82,7 @@ it("refuses a member's Stop on a bare reply operation, visibly and without annou
   expect(announced).toEqual([]);
   expect((await stop(alice, context)).mock.calls[0]?.[0]).toBe(true);
   expect(work.abortSignal.aborted).toBe(true);
-  expect(announced).toHaveLength(1);
+  expect(announced).toMatchObject([{ wholeChat: true }]);
 });
 
 it("lets the starter stop their own reserved run by runId", async () => {

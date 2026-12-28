@@ -174,6 +174,7 @@ export type AgentSystemPromptParams = {
   toolNames?: string[];
   capabilityToolNames?: string[];
   webSearchUnconfigured?: boolean;
+  controlUiLinkBase?: string | null;
   modelAliasLines?: string[];
   contextFiles?: EmbeddedContextFile[];
   bootstrapMode?: BootstrapMode;
@@ -214,6 +215,7 @@ export type AgentSystemPromptParams = {
   memoryCitationsMode?: MemoryCitationsMode;
   preparedMemoryPrompt?: PreparedMemoryPromptSection;
   preparedWatchedSessions?: PreparedWatchedSessionsPrompt;
+  automationsPrompt?: string;
   projectMemoryBootstrap?: string[];
   activeProjectKeys?: readonly string[];
   projectKey?: string;
@@ -489,6 +491,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
         promptSurface,
         availableTools,
         webSearchUnconfigured: params.webSearchUnconfigured,
+        controlUiLinkBase: params.controlUiLinkBase,
         mcpServerInstructions: params.mcpServerInstructions,
       }),
     workspace_guidance: () => !hasSeparateRuntimeCwd && workspaceGuidance,
@@ -681,6 +684,7 @@ function prepareAgentSystemPrompt(params: AgentSystemPromptParams, separateTurn 
     },
     provider_dynamic_suffix: () => providerDynamicSuffix,
     watched_sessions: () => buildWatchedSessionsPromptLines(params.preparedWatchedSessions),
+    automations: () => !isMinimal && hasAutomations && params.automationsPrompt,
     runtime: () => [
       "## Runtime",
       runtimeInfo?.gitCoauthorPrompt,

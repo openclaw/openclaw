@@ -1,12 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { saveExecApprovals } from "../infra/exec-approvals-store.test-support.js";
 import { intersectExecPolicyCeilings } from "../infra/exec-policy.js";
 import { resolvePreferredOpenClawTmpDir } from "../infra/tmp-openclaw-dir.js";
 import { prepareSandboxFsContext } from "../skills/runtime/refresh.js";
-import { closeOpenClawStateDatabaseForTest } from "../state/openclaw-state-db.js";
+import { useStateDatabaseTempDirs } from "../test-utils/state-database-temp-dirs.js";
 import { resetProcessRegistryForTests } from "./bash-process-registry.test-support.js";
 import type { ExecToolDefaults } from "./bash-tools.exec-types.js";
 import { nodeCommand } from "./bash-tools.lifecycle.test-support.js";
@@ -16,7 +15,7 @@ import { createSandboxTestContext } from "./sandbox/test-fixtures.js";
 import { projectEffectiveExecPolicy } from "./session-permission-exec-mode.js";
 import { createHostSandboxFsBridge } from "./test-helpers/host-sandbox-fs-bridge.js";
 
-const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+const tempDirs = useStateDatabaseTempDirs();
 
 describe("coding-tool exec working directory", () => {
   let root: string;
@@ -42,7 +41,6 @@ describe("coding-tool exec working directory", () => {
 
   afterEach(() => {
     resetProcessRegistryForTests();
-    closeOpenClawStateDatabaseForTest();
     vi.unstubAllEnvs();
   });
 

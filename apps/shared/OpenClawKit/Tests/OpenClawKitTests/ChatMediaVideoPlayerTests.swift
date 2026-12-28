@@ -25,7 +25,7 @@ struct ChatMediaVideoPlayerTests {
 
     private func renderFirstAttachment() async throws {
         _ = NSApplication.shared
-        let url = try self.silentClip(duration: 1)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let host = NSHostingView(rootView: ChatMediaVideoAttachment(
             artifactId: "clip", label: "Recording", width: 320, height: 180,
@@ -55,7 +55,7 @@ struct ChatMediaVideoPlayerTests {
     #endif
 
     @Test func `native pause supersedes a pending audio load without waiting for status polling`() async throws {
-        let url = try self.silentClip(duration: 2)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let coordinator = ChatMediaPlaybackCoordinator()
         let video = try await ChatMediaVideoPlayer(
@@ -76,7 +76,7 @@ struct ChatMediaVideoPlayerTests {
     }
 
     @Test func `native play supersedes a pending audio load while video still owns playback`() async throws {
-        let url = try self.silentClip(duration: 2)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let coordinator = ChatMediaPlaybackCoordinator()
         let video = try await ChatMediaVideoPlayer(
@@ -96,7 +96,7 @@ struct ChatMediaVideoPlayerTests {
     }
 
     @Test func `waiting for a video item does not count as a pause action`() async throws {
-        let url = try self.silentClip(duration: 2)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let coordinator = ChatMediaPlaybackCoordinator()
         let video = try await ChatMediaVideoPlayer(
@@ -115,7 +115,7 @@ struct ChatMediaVideoPlayerTests {
     }
 
     @Test func `natural completion does not supersede a pending audio load`() async throws {
-        let url = try self.silentClip(duration: 0.3)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let coordinator = ChatMediaPlaybackCoordinator()
         let video = try await ChatMediaVideoPlayer(
@@ -135,7 +135,7 @@ struct ChatMediaVideoPlayerTests {
 
     @Test func `paused video waits for permission changes`() async throws {
         let permission = VideoPlaybackPermission()
-        let url = try self.silentClip(duration: 5)
+        let url = try self.silentClip()
         defer { try? FileManager.default.removeItem(at: url) }
         let coordinator = ChatMediaPlaybackCoordinator()
         var permissionChecks = 0
@@ -164,16 +164,12 @@ struct ChatMediaVideoPlayerTests {
         try await self.waitUntil { video.isPlaybackBlocked && !coordinator.isActive(video) }
     }
 
-    private func silentClip(duration: Double) throws -> URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).caf")
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
-        let frames = AVAudioFrameCount(duration * format.sampleRate)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
-        buffer.frameLength = frames
-        let samples = try #require(buffer.floatChannelData)
-        samples[0].initialize(repeating: 0, count: Int(frames))
-        let file = try AVAudioFile(forWriting: url, settings: format.settings)
-        try file.write(from: buffer)
+    private func silentClip() throws -> URL {
+        // Video playback intent must not depend on the host's audio output device.
+        let fixture = try #require(Bundle.module.url(
+            forResource: "silent-video", withExtension: "mp4", subdirectory: "Fixtures"))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
+        try FileManager.default.copyItem(at: fixture, to: url)
         return url
     }
 

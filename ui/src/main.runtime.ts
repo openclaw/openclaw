@@ -14,6 +14,7 @@ import { CONTROL_UI_BUILD_INFO, controlUiWorkerActivationRetires } from "./build
 import { needsIpadKeyboardAccessoryClearance } from "./lib/browser-platform.ts";
 import { installKeyboardHints } from "./lib/keyboard-hints.ts";
 import { listen } from "./lib/reactive/listener.ts";
+import { installRunAnimationSync } from "./lib/run-animation-sync.ts";
 import kbdStyles from "./components/kbd.css?inline";
 
 export async function startControlUi(
@@ -46,6 +47,7 @@ export async function startControlUi(
     needsIpadKeyboardAccessoryClearance(),
   );
   installKeyboardHints();
+  installRunAnimationSync();
   const root = document.getElementsByTagName("openclaw-app").item(0);
   if (root instanceof HTMLElement) {
     mountOpenClawApp(root, bootstrapApplication(initial, earlyGateway));

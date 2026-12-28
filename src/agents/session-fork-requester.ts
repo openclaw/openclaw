@@ -59,14 +59,17 @@ function readSessionForkRequesterFromTurn(meta: unknown): SessionForkRequester |
   });
 }
 
-export function findSessionForkTurn(branch: readonly SessionEntry[]): SessionForkTurn | undefined {
+/** Entries run newest first. */
+export function findSessionForkTurn(entries: Iterable<SessionEntry>): SessionForkTurn | undefined {
   let model: SessionForkTurn["model"];
-  for (let index = branch.length - 1; index >= 0; index--) {
-    const entry = branch[index]!;
+  for (const entry of entries) {
     if (entry.type !== "message") {
       continue;
     }
     const message: { role?: unknown; provider?: unknown; model?: unknown } = entry.message;
+    if (Reflect.get(message, "excludeFromContext") === true) {
+      continue;
+    }
     if (
       !model &&
       message.role === "assistant" &&

@@ -36,8 +36,8 @@ To set up your first reminder, follow the [Automations quick start](/automation/
 
 ### Webhook results
 
-- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors still send the error event.
-- An HTTP 2xx records **Delivered**. An HTTP rejection records **Not delivered**. A lost or timed-out response records **Unknown** and is not retried.
+- A successful run with an empty summary skips the POST and records `deliverySuppressionReason: "empty"`. Execution errors send the error event; trigger script errors can only send a [failure alert](#failure-notifications).
+- HTTP 2xx records **Delivered**. A rejection records **Not delivered**. Lost or timed-out responses record **Unknown** and are not retried.
 - If a Gateway restart interrupts a script before delivery, OpenClaw tries once to send a `finished` / `error` event. The script is not rerun. Operator cancellation sends no event.
 
 ### Chat results
@@ -235,7 +235,7 @@ Provider network failures, timeouts, overloads, rate limits, and server errors a
 | Situation                                                   | What happens                                                                                         | What to do                                                                                                                                                   |
 | ----------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Retired model                                               | The run fails                                                                                        | Run `openclaw doctor --fix`. It switches to the declared successor or clears the override. If policy disallows the successor, Doctor reports what to change. |
-| Permission refused, or a permanent plugin-command failure   | The job is disabled immediately                                                                      | Check history. For a refusal, [recreate it from a signed-in conversation](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).            |
+| Permission refused, or a permanent plugin-command failure   | The job is disabled immediately                                                                      | Check history. For a refusal, [follow the step it gives](/automation/cron-jobs/payloads#operator-continuations-and-linked-jobs).                             |
 | Three schedule errors in a row, or an invalid next-run time | The job is disabled with `state.autoDisabled.reason: "schedule-errors"`, and the agent gets a notice | Fix the schedule, then run `openclaw automations enable <jobId>`.                                                                                            |
 | The linked conversation is removed or archived              | The job is disabled at its next run, and the agent gets one notice                                   | Restore the conversation, then enable the job. Command jobs and `/new` are not affected.                                                                     |
 

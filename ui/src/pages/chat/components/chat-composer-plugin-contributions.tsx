@@ -1,7 +1,7 @@
 import { Show } from "solid-js";
 import { useOptionalApplication } from "../../../lib/reactive/context.ts";
 import type {
-  BindComposerActionMenu,
+  BindPluginActions,
   ControlUiComposerDraft,
 } from "../../../plugins/control-ui-actions.ts";
 import { currentAttachments } from "./chat-attachment-draft.ts";
@@ -27,7 +27,7 @@ export function ChatComposerPluginContributions(props: {
   composer: ComposerPluginProps;
   presented: boolean;
   toolbar?: boolean;
-  bindActionMenu?: BindComposerActionMenu;
+  bindActionMenu?: BindPluginActions;
 }) {
   const application = useOptionalApplication();
   const handle: ControlUiComposerDraft = {

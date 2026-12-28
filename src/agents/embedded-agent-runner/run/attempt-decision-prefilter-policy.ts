@@ -27,10 +27,7 @@ export const decisionToolPrefilterQuestions: DecisionBatchV2["questions"] = {
   },
 };
 
-export type DecisionPrefilterResult = {
-  shouldPruneTools: boolean;
-  status: "proposed" | "retained" | "skipped" | "unavailable";
-};
+export type DecisionPrefilterResult = "text-only" | "retained" | "skipped" | "unavailable";
 
 function isStrongNo(answer: DecisionAnswerV2 | undefined, threshold: number): boolean {
   return (
@@ -46,18 +43,11 @@ export function projectDecisionToolPrefilter(
   threshold: number,
 ): DecisionPrefilterResult {
   if (outcome.status === "unavailable") {
-    return { shouldPruneTools: false, status: "unavailable" };
+    return "unavailable";
   }
   const answers = outcome.status === "ok" ? outcome.result.answers : undefined;
-  const missingContext = answers?.missing_request_context;
-  const needsTools = answers?.next_response_needs_tools;
-  if (!isStrongNo(missingContext, threshold)) {
-    return {
-      shouldPruneTools: false,
-      status: "retained",
-    };
-  }
-  return isStrongNo(needsTools, threshold)
-    ? { shouldPruneTools: true, status: "proposed" }
-    : { shouldPruneTools: false, status: "retained" };
+  return isStrongNo(answers?.missing_request_context, threshold) &&
+    isStrongNo(answers?.next_response_needs_tools, threshold)
+    ? "text-only"
+    : "retained";
 }

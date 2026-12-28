@@ -50,6 +50,7 @@ import {
   getSessionControllerOperation,
 } from "../../sessions/session-controller.js";
 import {
+  holdSessionControllerSourceWithdrawal,
   claimSessionControllerInput,
   releaseSessionControllerClaim,
 } from "../../sessions/session-controller.mailbox.js";
@@ -57,6 +58,7 @@ import { captureCurrentReplyMessageInjectionTarget } from "../../sessions/sessio
 import { clearReplyRunForResetBySessionId } from "../../sessions/session-controller.stop-runtime.js";
 import { testing as controllerTesting } from "../../sessions/session-controller.test-support.js";
 import { createUserTurnTranscriptRecorder } from "../../sessions/user-turn-transcript.js";
+import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
 import type { TemplateContext } from "../templating.js";
 import { successfulPolicyRetryCases } from "./agent-runner.policy-retry.test-fixtures.js";
 import { registerReasoningFallbackTests } from "./agent-runner.reasoning-fallback.test-support.js";
@@ -910,6 +912,36 @@ describe("runReplyAgent active steering", () => {
       runId: undefined,
       activeRunId: "plan-run",
     });
+  });
+
+  it("keeps a running plan follow-up while Stop removes the newer message", async () => {
+    await using plan = await startPlanFollowupTurn();
+    let hold: ReturnType<typeof holdSessionControllerSourceWithdrawal> | undefined;
+    vi.mocked(enqueueFollowupRun).mockImplementationOnce((...args) => {
+      hold = holdSessionControllerSourceWithdrawal(args[1].controllerInput!);
+      return enqueueQueuedFollowupRun(...args);
+    });
+    const { followupRun, run } = createMinimalRun({
+      opts: {
+        messageInjectionDisposition: "rejected",
+        messageInjectionRejection: { status: "rejected", reason: "tool_authority_mismatch" },
+      },
+      isActive: true,
+      shouldSteer: true,
+      resolvedQueueMode: "steer",
+      bindActiveAuthority: false,
+      activeBackendRunId: "plan-run",
+    });
+    await plan.start(prepareReplyToolAuthority(followupRun).requesterPrincipalKey);
+
+    await expect(run()).resolves.toBeUndefined();
+    const planResult = plan.planTurn.result;
+    hold!.commit(new Error("removed"));
+    hold!.release();
+
+    expect(vi.mocked(enqueueFollowupRun)).toHaveReturnedWith(true);
+    expect(planResult).toBeNull();
+    expect(state.activeBackendCancelMock).not.toHaveBeenCalled();
   });
 
   it("lets a Gateway-rejected steer supersede a running plan follow-up", async () => {
@@ -2810,6 +2842,7 @@ describe("runReplyAgent typing", () => {
       ).toHaveLength(1);
       expect(phases, testCase.name).toContain("fallback_step");
     }
+    await cleanupSessionStateForTest({ stateDir: storeRoot });
     await rm(storeRoot, { recursive: true, force: true });
   });
 
@@ -2885,6 +2918,7 @@ describe("runReplyAgent typing", () => {
       expect(text).toContain("Summary: fallback=yes attempts=1");
       expect(consumeReplyUsageState(runId)?.resolvedRef).toBeUndefined();
     } finally {
+      await cleanupSessionStateForTest({ stateDir: root });
       await rm(root, { recursive: true, force: true });
     }
   });

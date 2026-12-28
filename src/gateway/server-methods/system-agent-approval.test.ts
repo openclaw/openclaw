@@ -35,6 +35,7 @@ import {
 } from "../../plugins/runtime.js";
 import { resetCommandQueueStateForTest } from "../../process/command-queue.test-support.js";
 import { AsyncWorkScope } from "../../shared/async-work-scope.js";
+import { closeAgentAndStateDatabasesForTest } from "../../state/openclaw-agent-db-lifecycle.test-support.js";
 import { closeOpenClawStateDatabaseByPathAsync } from "../../state/openclaw-state-db-cache.js";
 import { listSystemAgentAuditEntriesForTests } from "../../system-agent/audit.test-support.js";
 import { SystemAgentChatEngine } from "../../system-agent/chat-engine.js";
@@ -110,6 +111,7 @@ describe("Full Access delegated chat", () => {
     vi.resetAllMocks();
     resetPluginStateStoreForTests();
     resetCommandQueueStateForTest();
+    await closeAgentAndStateDatabasesForTest();
     vi.unstubAllEnvs();
 
     systemAgentTempDirs.cleanup();

@@ -15,6 +15,7 @@ import {
 } from "./loader.test-fixtures.js";
 import {
   writeSimplePlugin,
+  allowedPluginConfig,
   loadAllowedPlugin,
   countMatching,
   writeWorkspacePlugin,
@@ -77,12 +78,7 @@ describe("loadOpenClawPlugins", () => {
         });
 
         const options = {
-          config: {
-            plugins: {
-              load: { paths: [plugin.file] },
-              allow: ["tracked-install-cache"],
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         const secondHome = makePluginLoaderTempDir();
@@ -120,14 +116,7 @@ describe("loadOpenClawPlugins", () => {
 
         const options = {
           workspaceDir: plugin.dir,
-          config: {
-            plugins: {
-              allow: ["cache-sdk-resolution"],
-              load: {
-                paths: [plugin.file],
-              },
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         return {
@@ -148,14 +137,7 @@ describe("loadOpenClawPlugins", () => {
 
         const options = {
           workspaceDir: plugin.dir,
-          config: {
-            plugins: {
-              allow: ["cache-gateway-shared"],
-              load: {
-                paths: [plugin.file],
-              },
-            },
-          },
+          config: allowedPluginConfig(plugin),
         };
 
         return {

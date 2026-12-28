@@ -1,4 +1,5 @@
 import { defineChannelSetupContract } from "openclaw/plugin-sdk/channel-setup";
+import { DEFAULT_ACCOUNT_ID, patchScopedAccountConfig } from "openclaw/plugin-sdk/setup";
 import {
   createEnvPatchedAccountSetupAdapter,
   patchChannelConfigForAccount,
@@ -18,15 +19,14 @@ const t = createSetupTranslator();
 
 const channel = "telegram" as const;
 
+export const TELEGRAM_BOTFATHER_URL = "https://t.me/BotFather?startapp";
+
 export function getTelegramTokenHelpLines(): string[] {
   return [
-    t("wizard.telegram.tokenHelpOpenBotFather"),
+    t("wizard.telegram.tokenHelpOpenBotFather", { url: TELEGRAM_BOTFATHER_URL }),
+    t("wizard.telegram.tokenHelpCreate"),
     t("wizard.telegram.tokenHelpNewBot"),
-    t("wizard.telegram.tokenHelpCopyToken"),
-    t("wizard.telegram.tokenHelpWebApp", { url: "https://t.me/BotFather?startapp" }),
-    t("wizard.telegram.tokenEnvTip"),
     t("wizard.channels.docs", { link: formatDocsLink("/channels/telegram") }),
-    t("wizard.telegram.website", { url: "https://openclaw.ai" }),
   ];
 }
 
@@ -76,18 +76,44 @@ export async function promptTelegramAllowFromForAccount(params: {
   return applyTelegramAllowFrom(params.cfg, accountId, unique);
 }
 
+function usesTelegramAccounts(cfg: OpenClawConfig) {
+  return cfg.channels?.telegram?.accounts !== undefined;
+}
+
+export function telegramAccountConfigPath(cfg: OpenClawConfig, accountId: string) {
+  return accountId === DEFAULT_ACCOUNT_ID && !usesTelegramAccounts(cfg)
+    ? "channels.telegram"
+    : `channels.telegram.accounts.${accountId}`;
+}
+
+export function patchTelegramAccountAccess(
+  cfg: OpenClawConfig,
+  accountId: string,
+  patch: Record<string, unknown>,
+) {
+  return usesTelegramAccounts(cfg)
+    ? patchScopedAccountConfig({
+        cfg,
+        channelKey: channel,
+        accountId,
+        patch,
+        scopeDefaultToAccounts: true,
+      })
+    : patchChannelConfigForAccount({
+        cfg,
+        channel,
+        accountId,
+        patch,
+        setupSurface: telegramSetupAdapter,
+      });
+}
+
 export function applyTelegramAllowFrom(
   cfg: OpenClawConfig,
   accountId: string,
   allowFrom: string[],
 ) {
-  return patchChannelConfigForAccount({
-    cfg,
-    channel,
-    accountId,
-    patch: { dmPolicy: "allowlist", allowFrom },
-    setupSurface: telegramSetupAdapter,
-  });
+  return patchTelegramAccountAccess(cfg, accountId, { dmPolicy: "allowlist", allowFrom });
 }
 
 export const telegramSetupAdapter: ChannelSetupAdapter = {

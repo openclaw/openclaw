@@ -75,6 +75,7 @@ export function createSessionEventReplyDelivery(params: {
     delivered: boolean;
     deliveryAttempted: boolean;
     deliveryAmbiguous: boolean;
+    answerConfirmed?: boolean;
     deliveryError?: string;
     summary?: string;
     readonly channelRoute: DeliveryContext | undefined;
@@ -95,7 +96,7 @@ export function createSessionEventReplyDelivery(params: {
     },
     async deliver(payload, kind) {
       await params.prepareCurrent();
-      if (kind === "final" && payload.text) {
+      if (kind === "final" && payload.text && (!payload.isStatusNotice || payload.isError)) {
         state.summary ??= truncateUtf16Safe(payload.text, 2000);
       }
       const route = state.channelRoute;
@@ -106,7 +107,8 @@ export function createSessionEventReplyDelivery(params: {
         payload.isError !== true &&
         (!isHostNoticePayload(payload) || metadata?.commandReply === true) &&
         !metadata?.runFailureReply &&
-        !metadata?.terminalProviderError;
+        !metadata?.terminalProviderError &&
+        !metadata?.continuationStatus;
       if (!route) {
         if (
           terminalAnswer &&
@@ -135,7 +137,6 @@ export function createSessionEventReplyDelivery(params: {
         const stale = resolveStaleCronDeliveryError({
           job,
           runStartedAt,
-          cfgWithAgentDefaults: getSessionEventRuntimeConfig(),
         });
         if (stale) {
           state.deliveryError = stale;
@@ -179,8 +180,12 @@ export function createSessionEventReplyDelivery(params: {
         assertCurrent: assertDeliveryCurrent,
       });
       state.delivered ||= result.delivered;
-      if (terminalAnswer && result.ok && result.delivered && !result.ambiguous) {
-        params.onDelivered?.();
+      if (terminalAnswer) {
+        const confirmed = result.ok && result.delivered && !result.ambiguous;
+        state.answerConfirmed = state.answerConfirmed !== false && confirmed;
+        if (confirmed) {
+          params.onDelivered?.();
+        }
       }
       state.deliveryAmbiguous ||= result.ambiguous === true;
       if (!result.ok) {

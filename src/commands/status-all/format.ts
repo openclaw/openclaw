@@ -176,7 +176,9 @@ export function buildStatusOverviewSurfaceRows(params: {
     : params.gatewayProbe?.startupPhase
       ? `still starting (phase ${params.gatewayProbe.startupPhase})`
       : params.gatewayReachable
-        ? `reachable ${formatDurationPrecise(params.gatewayProbe?.connectLatencyMs ?? 0)}`
+        ? params.gatewayProbe?.connectLatencyMs == null
+          ? "reachable (latency unknown)"
+          : `reachable ${formatDurationPrecise(params.gatewayProbe.connectLatencyMs)}`
         : params.gatewayProbe?.error
           ? `unreachable (${params.gatewayProbe.error})`
           : "unreachable";

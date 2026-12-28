@@ -19,6 +19,7 @@ import {
   readAuthProfileUsageStats,
   resolveProfileUnusableUntil,
 } from "../agents/auth-profiles/usage-state.js";
+import { fingerprintAuthProfileCredential } from "../agents/execution-auth-binding.js";
 import { collectConfiguredAgentHarnessRuntimes } from "../agents/harness-runtimes.js";
 import { resolveEnvApiKey } from "../agents/model-auth-env.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
@@ -63,6 +64,8 @@ function projectUsageAuthToken(auth: ProviderUsageAuthToken): ProviderUsageAuthT
 type UsageAuthState = {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
+  profileByKey?: Map<string, string>;
   cfg: OpenClawConfig;
   env: NodeJS.ProcessEnv;
   agentDir?: string;
@@ -109,6 +112,16 @@ function prepareProviderApiKeyCandidates(
   const { cfg, env, signal, allowAuthProfileStore } = params.state;
   signal?.throwIfAborted();
   const store = allowAuthProfileStore ? params.state.store : undefined;
+  const required = params.state.requiredAuthProfileId;
+  if (required) {
+    if (!store) {
+      return [];
+    }
+    const compatible = params.providerIds.some((provider) =>
+      resolveUsageProfileIds(params.state, store, normalizeProviderId(provider)).includes(required),
+    );
+    return compatible ? [{ profileId: required, store }] : [];
+  }
   const selected = new Set<string>();
   const rotation: string[] = [];
   let directIndex: number | undefined;
@@ -137,8 +150,6 @@ function prepareProviderApiKeyCandidates(
     // Usage endpoints still require provider ownership when inference URLs match.
     if (
       reference?.kind === "profile" &&
-      (!params.state.requiredAuthProfileId ||
-        params.state.requiredAuthProfileId === reference.profileId) &&
       resolveAuthProfileEligibility({ cfg, provider, store, profileId: reference.profileId })
         .eligible
     ) {
@@ -223,6 +234,7 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
         store,
         profileId,
         agentDir: params.state.agentDir,
+        ...(params.state.requiredAuthProfileId ? { allowProfileFallback: false } : {}),
         ...(params.state.signal ? { signal: params.state.signal } : {}),
       });
       params.state.signal?.throwIfAborted();
@@ -230,8 +242,21 @@ async function resolveProviderApiKeyCandidatesFromConfigAndStore(
       params.state.signal?.throwIfAborted();
       continue;
     }
+    if (
+      params.state.requiredAuthProfileId &&
+      (resolved?.profileId !== profileId || resolved.provider !== credential.provider)
+    ) {
+      continue;
+    }
     const value = normalizeSecretInput(resolved?.apiKey);
     if (value && !isNonSecretApiKeyMarker(value)) {
+      if (
+        resolved?.profileId === profileId &&
+        resolved.provider === credential.provider &&
+        !candidates.includes(value)
+      ) {
+        (params.state.profileByKey ??= new Map()).set(value, profileId);
+      }
       candidates.push(value);
     }
   }
@@ -310,11 +335,22 @@ async function resolveOAuthToken(params: {
       params.state.signal?.throwIfAborted();
       if (
         !resolved ||
-        (params.state.requiredAuthProfileId && resolved.provider !== cred.provider)
+        (params.state.requiredAuthProfileId &&
+          (resolved.provider !== cred.provider || resolved.profileId !== profileId))
       ) {
         continue;
       }
       const credential = resolved.credential ?? cred;
+      if (
+        params.state.requiredAuthProfileId &&
+        params.state.onResolvedOAuthFingerprint &&
+        credential.type === "oauth"
+      ) {
+        const fingerprint = fingerprintAuthProfileCredential({ profileId, credential });
+        if (fingerprint) {
+          params.state.onResolvedOAuthFingerprint(fingerprint);
+        }
+      }
       return {
         provider: params.provider,
         token: resolved.apiKey,
@@ -342,6 +378,7 @@ async function resolveOAuthToken(params: {
 export async function resolveProviderAuths(params: {
   signal?: AbortSignal;
   requiredAuthProfileId?: string;
+  onResolvedOAuthFingerprint?: (fingerprint: string) => void;
   providers: UsageProviderId[];
   getStore?: () => AuthStore | Promise<AuthStore>;
   store?: AuthStore;
@@ -355,6 +392,7 @@ export async function resolveProviderAuths(params: {
   const stateBase = {
     signal: params.signal,
     requiredAuthProfileId: params.requiredAuthProfileId,
+    onResolvedOAuthFingerprint: params.onResolvedOAuthFingerprint,
     cfg: params.config ?? getRuntimeConfig(),
     env: params.env ?? process.env,
     agentDir: params.agentDir,
@@ -523,10 +561,12 @@ export async function resolveProviderAuths(params: {
         params.signal?.throwIfAborted();
         if (pluginAuth) {
           if (!("handled" in pluginAuth)) {
-            auths.push({
-              provider,
-              ...projectUsageAuthToken(pluginAuth),
-            });
+            const auth = projectUsageAuthToken(pluginAuth);
+            const profileId = state.profileByKey?.get(auth.token);
+            if (!auth.authProfileId && profileId) {
+              auth.authProfileId = profileId;
+            }
+            auths.push({ provider, ...auth });
           }
           continue;
         }
@@ -540,7 +580,12 @@ export async function resolveProviderAuths(params: {
           })
         )[0];
         if (apiKey) {
-          fallbackAuth = { provider, token: apiKey };
+          const profileId = state.profileByKey?.get(apiKey);
+          fallbackAuth = {
+            provider,
+            token: apiKey,
+            ...(profileId ? { authProfileId: profileId } : {}),
+          };
         }
       }
       params.signal?.throwIfAborted();

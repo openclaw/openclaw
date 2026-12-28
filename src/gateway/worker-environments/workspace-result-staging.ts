@@ -38,6 +38,7 @@ import {
   type WorkerWorkspaceApplyResult,
 } from "./workspace-reconcile.js";
 import {
+  readWorkspaceResultRefObjects,
   requireWorkspaceResultGit as requireGit,
   updateWorkspaceResultRefs,
   withWorkspaceResultRefMutation,
@@ -55,6 +56,7 @@ import {
   WORKER_RESULT_CANDIDATE_REF_PREFIX,
   WORKER_RESULT_CLEANUP_REF_PREFIX,
   WORKER_RESULT_REF_PREFIX,
+  WORKER_RESULT_REPLACED_REF_PREFIX,
 } from "./workspace-result-inventory.js";
 export { adoptStagedWorkerWorkspaceHistory } from "./workspace-result-history.js";
 
@@ -543,6 +545,52 @@ export async function restoreStagedWorkerWorkspaceResultFromCleanup(params: {
     params.assertCurrent,
     params.workerAuthority,
   );
+}
+
+export async function markWorkerWorkspaceResultReplaced(params: {
+  root: string;
+  stagedResultRef: string;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const ref = requireWorkerResultRef(params.stagedResultRef);
+  const id = ref.slice(WORKER_RESULT_REF_PREFIX.length + 1);
+  await updateWorkspaceResultRefs(
+    root,
+    async () => {
+      const objectId = (await readWorkspaceResultRefObjects(root, [ref])).get(ref);
+      return objectId
+        ? [{ ref: `${WORKER_RESULT_REPLACED_REF_PREFIX}/${Date.now()}/${id}`, objectId }]
+        : [];
+    },
+    params.assertCurrent,
+  );
+}
+
+export async function deleteExpiredReplacedWorkspaceResults(params: {
+  root: string;
+  expiresBefore: number;
+  assertCurrent?: SessionSourceAssertion;
+}): Promise<void> {
+  const root = await fs.realpath(params.root);
+  const output = await requireGit(root, [
+    "for-each-ref",
+    "--format=%(refname)",
+    `${WORKER_RESULT_REPLACED_REF_PREFIX}/`,
+  ]);
+  const expired = output.split("\n").flatMap((marker) => {
+    const [replacedAt, id] = marker.slice(WORKER_RESULT_REPLACED_REF_PREFIX.length + 1).split("/");
+    return id && Number(replacedAt) < params.expiresBefore
+      ? [marker, workerWorkspaceResultRef(id)]
+      : [];
+  });
+  if (expired.length > 0) {
+    await updateWorkspaceResultRefs(
+      root,
+      [...new Set(expired)].map((ref) => ({ ref })),
+      params.assertCurrent,
+    );
+  }
 }
 
 export async function deleteWorkerWorkspaceResultCleanupRefs(params: {

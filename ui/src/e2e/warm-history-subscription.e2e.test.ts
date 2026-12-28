@@ -1,5 +1,5 @@
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
-import type { Page } from "playwright";
+import { webkit, type Page } from "playwright";
 import { expect, it } from "vitest";
 import { persistColdLoadWarmState } from "../../../scripts/lib/control-ui-bench-warm-state.ts";
 import type { ChatPaneElement } from "../pages/chat/chat-pane-elements.ts";
@@ -68,11 +68,34 @@ async function expectTranscriptReady(page: Page): Promise<void> {
   expect(await pane.locator(".chat-history-error").count()).toBe(0);
 }
 
+async function storedTranscriptEntries(page: Page, key: string): Promise<boolean[]> {
+  return page.evaluate(async (snapshotKey) => {
+    const read = <T>(request: IDBRequest<T>) =>
+      new Promise<T>((resolve, reject) => {
+        request.addEventListener("success", () => resolve(request.result));
+        const fail = () => reject(request.error ?? new Error("IndexedDB read failed"));
+        request.addEventListener("error", fail);
+      });
+    const db = await read(indexedDB.open("openclaw-chat-snapshots"));
+    try {
+      const names = ["snapshots", "snapshotMetadata"];
+      const tx = db.transaction(names);
+      const exists = async (name: string) =>
+        (await read(tx.objectStore(name).getKey(snapshotKey))) !== undefined;
+      return await Promise.all(names.map(exists));
+    } finally {
+      db.close();
+    }
+  }, key);
+}
+
+const historyCases = ["current", "new messages", "compaction", "branch change"] as const;
+
 suite.define(() => {
-  it.each(["current", "new messages", "compaction", "branch change", "scope change"] as const)(
+  it.each([...historyCases, "scope change", "scope change in WebKit"] as const)(
     "revalidates a persisted transcript after %s on warm reload",
     async (change) => {
-      await suite.withPage(createControlUiE2eContextOptions(), async ({ page }) => {
+      const run = async (page: Page) => {
         const roster = createTeamScaleSidebarListOwner({
           ...inventory.sidebarListInput,
           rows: sessions,
@@ -152,6 +175,11 @@ suite.define(() => {
         const persisted = await page.evaluate(persistColdLoadWarmState, warmInput);
         expect(persisted.rosterContainsSession).toBe(false);
         expect(persisted.messages).toBe(2);
+        const oldSnapshotKey = persisted.storage.records.snapshots.find((record) =>
+          record.sessionKey.endsWith(`\u0000${sessionKey}`),
+        )?.sessionKey;
+        expect(oldSnapshotKey).toBeDefined();
+        expect(await storedTranscriptEntries(page, oldSnapshotKey!)).toEqual([true, true]);
 
         const reset = change === "compaction" || change === "branch change";
         const finalMessages = reset
@@ -217,7 +245,8 @@ suite.define(() => {
           throw new Error("Missing warm subscription parameters");
         }
         expect(warm.params).toMatchObject({ initialHistory: { cursor } });
-        if (change === "scope change") {
+        if (change === "scope change" || change === "scope change in WebKit") {
+          await expectTranscript(page, ["Saved question", "Saved answer"]);
           const hello = await evaluateControlUiContext(
             page,
             (context) => context.gateway.snapshot.hello,
@@ -234,9 +263,10 @@ suite.define(() => {
             message(1, "Other owner question", "other-1"),
             message(2, "Other owner answer", "other-2"),
           ];
+          const otherScope = "other-history-owner";
           await gateway.setMethodResponse("connect", {
             ...hello,
-            auth: { ...hello.auth, recoveryScope: "other-history-owner" },
+            auth: { ...hello.auth, recoveryScope: otherScope },
           });
           await updateSession(otherSession);
           await gateway.setMethodResponse("chat.startup", {
@@ -246,6 +276,7 @@ suite.define(() => {
             deltaCursor: "other-owner-cursor",
             hasMore: false,
           });
+          await gateway.setHistoryMessages(otherMessages);
           const connects = (await gateway.getRequests("connect")).length;
           const subscriptions = (
             await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
@@ -255,6 +286,18 @@ suite.define(() => {
           await gateway.waitForRequest("connect", { after: connects });
           await gateway.resolveDeferred("connect");
           await waitForControlUiGatewayReady(page);
+          const expectReplacementOwner = () =>
+            expect
+              .poll(() =>
+                evaluateControlUiContext(page, ({ gateway: { snapshot } }) => ({
+                  phase: snapshot.phase,
+                  scope: snapshot.client?.recoveryScope,
+                  ready: snapshot.client?.recoveryScopeReady,
+                  retired: snapshot.client?.offlineRecoveryRetired,
+                })),
+              )
+              .toEqual({ phase: "connected", scope: otherScope, ready: true, retired: false });
+          await expectReplacementOwner();
           const replacementSubscription = await gateway.waitForRequest(
             "sessions.messages.subscribe",
             {
@@ -262,9 +305,15 @@ suite.define(() => {
               after: subscriptions,
             },
           );
-          const replacementSubscriptions = (
-            await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
-          ).length;
+          await expect
+            .poll(() => storedTranscriptEntries(page, oldSnapshotKey!))
+            .toEqual([false, false]);
+          await expectTranscript(page, []);
+          const composer = page.locator(
+            ".chat-pane-cache__pane--active .agent-chat__composer-combobox textarea",
+          );
+          expect(await composer.isEditable()).toBe(true);
+          await composer.fill("Draft for the current account");
           await gateway.resolveDeferred(
             "sessions.messages.subscribe",
             {
@@ -286,19 +335,8 @@ suite.define(() => {
             { match: warm.params, exactParams: true },
           );
           await gateway.resolveDeferred("sessions.messages.subscribe");
-          if (
-            isRecord(replacementSubscription.params) &&
-            isRecord(replacementSubscription.params.initialHistory)
-          ) {
-            await gateway.deferNext("chat.startup");
-            await gateway.resolveDeferred("chat.startup");
-          }
-          const scopedRefill = await gateway.waitForRequest("sessions.messages.subscribe", {
-            match: { key: sessionKey },
-            after: replacementSubscriptions,
-          });
-          expect(scopedRefill.params).toHaveProperty("initialHistory");
-          expect(scopedRefill.params).not.toHaveProperty("initialHistory.cursor");
+          expect(replacementSubscription.params).toHaveProperty("initialHistory.limit", 8);
+          expect(replacementSubscription.params).not.toHaveProperty("initialHistory.cursor");
           for (const text of ["Next question", "Next answer"]) {
             expect(
               await page.locator(".chat-thread").getByText(text, { exact: true }).count(),
@@ -306,11 +344,47 @@ suite.define(() => {
           }
           await gateway.resolveDeferred("chat.startup");
           await expectTranscriptReady(page);
-          await expectTranscript(
-            page,
-            otherMessages.map((entry) => entry.content),
-          );
+          const currentRows = otherMessages.map((entry) => entry.content);
+          const expectCurrentAccountChat = async () => {
+            await expectTranscript(page, currentRows);
+            const thread = page.locator(".chat-pane-cache__pane--active .chat-thread");
+            for (const text of currentRows) {
+              expect(await thread.getByText(text, { exact: true }).isVisible()).toBe(true);
+            }
+            expect(await composer.inputValue()).toBe("Draft for the current account");
+            expect(await composer.isEditable()).toBe(true);
+          };
+          await expectCurrentAccountChat();
           expect(await gateway.getRequests("chat.startup")).toEqual([]);
+          const reconnects = (await gateway.getRequests("connect")).length;
+          const priorSubscriptions = (
+            await gateway.getRequests("sessions.messages.subscribe", { key: sessionKey })
+          ).length;
+          expect(priorSubscriptions).toBe(subscriptions + 1);
+          await gateway.deferNext("connect");
+          await gateway.closeLatest(4000, "Synthetic same-owner reconnect");
+          await gateway.waitForRequest("connect", { after: reconnects });
+          await expectCurrentAccountChat();
+          await gateway.resolveDeferred("connect");
+          await waitForControlUiGatewayReady(page);
+          await expectReplacementOwner();
+          await gateway.waitForRequest("sessions.messages.subscribe", {
+            match: { key: sessionKey },
+            after: priorSubscriptions,
+          });
+          await expectTranscriptReady(page);
+          await expectCurrentAccountChat();
+          const reads = (await gateway.getRequests("chat.history")).length;
+          const replay = message(3, "Current owner replay", "other-3");
+          await gateway.emitGatewayEvent("session.message", {
+            sessionKey,
+            message: replay,
+            messageId: "other-3",
+            messageSeq: 3,
+          });
+          await gateway.waitForRequest("chat.history", { after: reads });
+          await expectTranscriptReady(page);
+          await expectTranscript(page, [...currentRows, replay.content]);
           return;
         }
         await expectTranscript(page, ["Saved question", "Saved answer"]);
@@ -333,7 +407,17 @@ suite.define(() => {
         );
         expect(await gateway.getRequests("chat.startup")).toHaveLength(reset ? 1 : 0);
         expect(await gateway.getRequests("chat.history")).toEqual([]);
-      });
+      };
+      if (change === "scope change in WebKit") {
+        const browser = await webkit.launch({ headless: true });
+        try {
+          await run(await browser.newPage(createControlUiE2eContextOptions()));
+        } finally {
+          await browser.close();
+        }
+      } else {
+        await suite.withPage(createControlUiE2eContextOptions(), ({ page }) => run(page));
+      }
     },
   );
 });

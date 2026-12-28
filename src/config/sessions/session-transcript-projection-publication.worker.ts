@@ -23,6 +23,7 @@ import {
 import type { SessionTranscriptAuthorityReceipt } from "./session-transcript-authority.types.js";
 import type {
   TranscriptIndexBacklogRequest,
+  TranscriptIndexScanRequest,
   TranscriptIndexProgress,
 } from "./session-transcript-index-maintenance.js";
 import {
@@ -69,7 +70,7 @@ export type TranscriptProjectionPublicationOperations = TranscriptProjectionRebu
     output: TranscriptIndexProgress & { hasPending: boolean };
   };
   listPendingSessions: {
-    input: TranscriptIndexBacklogRequest | undefined;
+    input: (TranscriptIndexBacklogRequest & TranscriptIndexScanRequest) | undefined;
     output: ProjectionStatus;
   };
   sweep: { input: undefined; output: ProjectionStatus };
@@ -120,6 +121,7 @@ export function bindSqliteWorkerBackend(_input: undefined, context: SqliteWorker
                 db,
                 command.type === "preflight",
                 command.input,
+                command.input?.scan,
               );
             },
             {

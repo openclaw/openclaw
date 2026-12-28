@@ -111,21 +111,22 @@ describe("resolveModelEntries", () => {
     },
   );
 
-  it("matches aliases declared by the active provider manifest", () => {
-    const entry: MediaUnderstandingModelConfig = {
+  it("keeps config order for a manifest alias pin despite a competing preference", () => {
+    const work: MediaUnderstandingModelConfig = {
       provider: "acme",
       model: "vision-v2",
       profile: "acme:work",
-      capabilities: ["image"],
+      capabilities: ["audio"],
     };
+    const personal = { ...work, model: "acme/vision-v2", profile: "acme:personal" };
     setCurrentManifestModelIdNormalizationPolicies(
       new Map([["acme", { aliases: { quick: "vision-v2" } }]]),
     );
     try {
-      expect(
-        resolve([entry], "image", undefined, { provider: "acme", model: "quick" })[0]?.entry
-          .profile,
-      ).toBe("acme:work");
+      const pin = { provider: "acme", model: "quick" };
+      expect(resolve([personal, work], "audio", "vision-v2", pin)[0]?.entry.profile).toBe(
+        "acme:personal",
+      );
     } finally {
       setCurrentManifestModelIdNormalizationPolicies(undefined);
     }

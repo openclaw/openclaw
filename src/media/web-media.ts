@@ -57,6 +57,8 @@ import {
   readImageProbeFromHeader,
   type ImageMetadata,
 } from "./media-services.js";
+import { confirmPatchMime } from "./patch-media.js";
+import { recordSentMediaDigest } from "./sent-media-digests.js";
 import { extractOriginalFilename, getMediaDir } from "./store.js";
 import { formatMediaSize, SaveMediaSourceError } from "./store.shared.js";
 
@@ -697,9 +699,11 @@ async function loadWebMediaInternal(
       throw err;
     }
   }
+  recordSentMediaDigest(mediaUrl, data);
   const validateHostReadMedia = hostReadCapability || explicitHtmlPublication;
   const sniffedMime = validateHostReadMedia ? await detectMime({ buffer: data }) : undefined;
-  const mime = await detectMime({ buffer: data, filePath: mediaUrl });
+  const mime =
+    (await detectMime({ buffer: data, filePath: mediaUrl })) ?? confirmPatchMime(mediaUrl, data);
   const kind = kindFromMime(mime);
   if (validateHostReadMedia) {
     assertHostReadMediaAllowed({
