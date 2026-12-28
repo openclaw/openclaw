@@ -48,13 +48,9 @@ function resolveHookReceipt(event: MessageSentEvent) {
     }
   }
   return {
+    primaryPlatformMessageId: event.receipt.primaryPlatformMessageId,
     platformMessageIds: [...reported.platformMessageIds, ...event.receipt.platformMessageIds],
-    parts: reported.parts.map(({ platformMessageId, kind, messageIdSource }, index) => ({
-      platformMessageId,
-      kind,
-      messageIdSource,
-      index,
-    })),
+    parts: reported.parts,
   };
 }
 

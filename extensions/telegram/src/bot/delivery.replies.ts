@@ -108,13 +108,13 @@ function createReplyDeliverer(
   sender: TelegramPreparedSender,
   progress: DeliveryProgress,
 ) {
-  const reportAcceptedPart = (part: TelegramPreparedSender["parts"][number], kind?: "media") =>
+  const reportAcceptedPart = (part: TelegramPreparedSender["parts"][number]) =>
     reportTelegramProviderDelivery({
       message: part.result,
       messageId: part.messageId,
       fallbackChatId: config.chatId,
       successfulSendThread: config.thread ?? undefined,
-      ...(kind ? { kind } : {}),
+      kind: part.kind,
     });
   const recordMessageId = (messageId: number) =>
     recordSentMessage(config.chatId, messageId, config.cfg, {
@@ -229,7 +229,7 @@ function createReplyDeliverer(
     ) => {
       const { result: message, messageId, plainText } = part;
       if (config.thread?.id !== undefined) {
-        await reportAcceptedPart(part, "media");
+        await reportAcceptedPart(part);
       }
       firstDeliveredMessageId ??= messageId;
       firstDeliveredCaption ??= plainText || undefined;
@@ -581,8 +581,9 @@ async function deliverReplyPlan(
   let deliveredReactions = 0;
   const deliveredCount = () => sender.parts.length + deliveredReactions;
   const buildDeliveryReceipt = (start = 0) => {
+    const accepted = sender.parts.slice(start);
     const receipt = createMessageReceiptFromOutboundResults({
-      results: sender.parts.slice(start).map((part) =>
+      results: accepted.map((part) =>
         buildTelegramProviderDeliveryResult({
           message: part.result,
           messageId: part.messageId,
@@ -593,6 +594,7 @@ async function deliverReplyPlan(
     });
     for (const [index, part] of receipt.parts.entries()) {
       part.index = index;
+      part.kind = accepted[index]?.kind ?? part.kind;
     }
     return receipt;
   };

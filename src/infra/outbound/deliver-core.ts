@@ -4,7 +4,7 @@ import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import { payloadRequiresDurablePayloadTransport } from "../../channels/message/capabilities.js";
 import { resolveReceiptSourceId } from "../../channels/message/receipt.js";
 import { renderPresentationForDelivery } from "../../channels/plugins/outbound/presentation-delivery.js";
-import { isChannelPartialDeliveryError } from "../../channels/turn/partial-delivery-error.js";
+import { isChannelPartialDeliveryEnvelope } from "../../channels/turn/partial-delivery-error.js";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import { commitConfirmedVisibleMessage } from "../../sessions/confirmed-visible-message.js";
 import { getOrCreatePromise } from "../../shared/lazy-promise.js";
@@ -620,16 +620,15 @@ export async function deliverOutboundPayloadsCore(
         results: failedPayloadResults,
       });
       finishDeliveryDiagnostics({ error: err });
-      const partial = isChannelPartialDeliveryError(err) ? err.deliveryResult : undefined;
+      const partial = isChannelPartialDeliveryEnvelope(err) ? err.deliveryResult : undefined;
       recordMessageSentEvent({
         success: false,
-        outcome: failedPayloadResults.length || partial ? "partial_failed" : "failed",
+        outcome:
+          failedPayloadResults.length || partial?.visibleReplySent ? "partial_failed" : undefined,
         failureStage: stage,
         results: failedPayloadResults,
         receipt: partial?.receipt,
-        messageIds: partial?.receipt?.primaryPlatformMessageId
-          ? [partial.receipt.primaryPlatformMessageId, ...(partial.messageIds ?? [])]
-          : partial?.messageIds,
+        messageIds: partial?.messageIds,
         content: payloadSummary.hookContent ?? payloadSummary.text,
         error: formatErrorMessage(err),
         ...(failedPayloadResults.at(-1)?.messageId

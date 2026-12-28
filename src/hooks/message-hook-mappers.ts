@@ -491,7 +491,11 @@ export function toPluginMessageReceivedEvent(
 export function toPluginMessageSentEvent(
   canonical: CanonicalSentMessageHookContext,
   delivery: Pick<PluginHookMessageSentEvent, "outcome" | "failureStage"> & {
-    receipt?: { platformMessageIds: readonly string[]; parts: readonly MessageReceiptPart[] };
+    receipt?: {
+      primaryPlatformMessageId?: string;
+      platformMessageIds: readonly string[];
+      parts: readonly MessageReceiptPart[];
+    };
     messageIds?: readonly string[];
     receiptScope?: "payload" | "batch";
   } = {},
@@ -500,6 +504,10 @@ export function toPluginMessageSentEvent(
   const ids = new Set(delivery.receipt?.platformMessageIds);
   for (const part of receiptParts) {
     ids.add(part.platformMessageId);
+  }
+  const primaryId = normalizeOptionalString(delivery.receipt?.primaryPlatformMessageId);
+  if (primaryId) {
+    ids.add(primaryId);
   }
   for (const id of delivery.messageIds ?? []) {
     ids.add(id);
@@ -528,14 +536,13 @@ export function toPluginMessageSentEvent(
   if (ids.size) {
     const missing = new Set(ids);
     const parts = [];
-    let nextIndex = 0;
-    for (const { platformMessageId, index, kind } of receiptParts) {
+    for (const [index, { platformMessageId, kind }] of receiptParts.entries()) {
       if (ids.has(platformMessageId)) {
         parts.push({ platformMessageId, index, kind });
         missing.delete(platformMessageId);
-        nextIndex = Math.max(nextIndex, index + 1);
       }
     }
+    let nextIndex = receiptParts.length;
     for (const platformMessageId of missing) {
       parts.push({ platformMessageId, index: nextIndex++, kind: "unknown" as const });
     }

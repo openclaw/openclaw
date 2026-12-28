@@ -2914,6 +2914,33 @@ describe("deliverOutboundPayloads", () => {
     expect(event).not.toHaveProperty("receipt");
   });
 
+  it("indexes receipt parts across separate sends of one payload", async () => {
+    hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
+    setTestOutbound({
+      chunker: chunkText,
+      chunkerMode: "text",
+      textChunkLimit: 2,
+      sendText: async ({ text }) => ({
+        channel: "matrix",
+        messageId: text,
+        receipt: createMessageReceiptFromOutboundResults({
+          results: [{ messageId: text }],
+          kind: "text",
+        }),
+      }),
+    });
+    await deliverMatrix({ payloads: [{ text: "abcd" }], skipQueue: true });
+    expect(hookMocks.runner.runMessageSent).toHaveBeenCalledOnce();
+    expect(requireMockCallArg(hookMocks.runner.runMessageSent, "message_sent")).toMatchObject({
+      receipt: {
+        parts: [
+          { platformMessageId: "ab", index: 0, kind: "text" },
+          { platformMessageId: "cd", index: 1, kind: "text" },
+        ],
+      },
+    });
+  });
+
   it.each([
     { source: "ids", evidence: { messageIds: ["media-2"] }, kind: "unknown" },
     {
@@ -2941,9 +2968,9 @@ describe("deliverOutboundPayloads", () => {
   ])("projects partial error $source without changing settlement", async ({ evidence, kind }) => {
     hookMocks.runner.hasHooks.mockImplementation((name) => name === "message_sent");
     installTextOutbound(async () => {
-      throw createChannelPartialDeliveryError(new Error("later part failed"), {
-        visibleReplySent: true,
-        ...evidence,
+      throw Object.assign(new Error("later part failed"), {
+        code: "CHANNEL_PARTIAL_DELIVERY",
+        deliveryResult: evidence,
       });
     });
     await expect(deliverMatrix({ skipQueue: true, bestEffort: true })).resolves.toEqual([]);

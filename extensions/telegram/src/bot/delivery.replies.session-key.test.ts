@@ -91,7 +91,7 @@ describe("telegram message hook session key", () => {
         outcome: "partial_failed",
         receipt: expect.objectContaining({
           platformMessageIds: ["1"],
-          parts: [expect.objectContaining({ platformMessageId: "1" })],
+          parts: [{ platformMessageId: "1", index: 0, kind: "text" }],
         }),
       }),
       expect.objectContaining({ runId: "run-fallback" }),

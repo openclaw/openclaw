@@ -454,6 +454,23 @@ it("omits local part IDs even when repeated in direct delivery lists and legacy 
   });
 });
 
+it("projects a receipt-only primary ID without setting the legacy message ID", () => {
+  const event = toPluginMessageSentEvent(
+    buildCanonicalSentMessageHookContext({
+      channelId: "demo-chat",
+      to: "room",
+      content: "reply",
+      success: false,
+    }),
+    { receipt: { primaryPlatformMessageId: "accepted", platformMessageIds: [], parts: [] } },
+  );
+  expect(event).not.toHaveProperty("messageId");
+  expect(event.outcome).toBe("partial_failed");
+  expect(event.receipt?.parts).toEqual([
+    { platformMessageId: "accepted", index: 0, kind: "unknown" },
+  ]);
+});
+
 it("reports a failed send without a receipt when nothing was accepted", () => {
   const event = toPluginMessageSentEvent(
     buildCanonicalSentMessageHookContext({

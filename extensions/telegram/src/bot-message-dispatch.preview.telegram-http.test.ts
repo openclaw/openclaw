@@ -206,7 +206,13 @@ describe("Telegram preview, presentation, and progress delivery through HTTP", (
       ]);
       if (!reject) {
         expect(sent).toHaveBeenCalledWith(
-          expect.objectContaining({ messageId: "2" }),
+          expect.objectContaining({
+            messageId: "2",
+            receipt: expect.objectContaining({
+              platformMessageIds: ["2"],
+              parts: [{ platformMessageId: "2", index: 0, kind: "media" }],
+            }),
+          }),
           expect.any(Object),
         );
       }
