@@ -625,7 +625,7 @@ final class NodeAppModel {
     }
 
     @ObservationIgnored private var bareRowFocus: [GatewayStableIdentifier.Key: BareRowFocus] = [:]
-    private var explicitChatFocus: (ownerID: String, rowAgentID: String?)?
+    private var explicitChatFocus: (ownerID: String, rowAgentID: String?, pendingProfileID: String?)?
     private var focusedChatSessionKey: String? {
         didSet { self.explicitChatFocus = nil }
     }
@@ -677,8 +677,9 @@ final class NodeAppModel {
     private(set) var isRetryingGatewayAgentRoster = false
 
     var showsGatewayAgentRosterRetry: Bool {
-        self.failedToSaveAgentRoster ||
-            (self.operatorConnected && (self.gatewayAgentRosterLoadFailed || self.pausedChatRoute != nil))
+        guard self.operatorConnected else { return self.failedToSaveAgentRoster }
+        return self.gatewayAgentRosterLoadFailed || self.pausedChatRoute != nil ||
+            self.explicitChatFocus?.pendingProfileID != nil
     }
 
     var gatewayAgents: [AgentSummary] {
@@ -1395,6 +1396,9 @@ final class NodeAppModel {
         {
             self.bareRowFocus[key]?.profileID = profileID
         }
+        if let profile = self.sidebarProfileID, self.explicitChatFocus?.pendingProfileID == profile {
+            self.explicitChatFocus?.pendingProfileID = nil
+        }
         self.pausedChatRoute = nil
         return true
     }
@@ -1419,6 +1423,11 @@ final class NodeAppModel {
             return false
         }
         return true
+    }
+
+    private static func hasPendingChatWork(_ chat: OpenClawChatViewModel) -> Bool {
+        chat.ownsNewChatDraft || chat.hasDraftToSend || chat.replyTarget != nil || chat.isSubmittingDraft ||
+            chat.isAttachmentOwnerPinned || !chat.preparingAttachments.isEmpty || !chat.outboxStatesByMessageID.isEmpty
     }
 
     private func restoreSelectableAgentRoster(previousProfile: String? = nil) {
@@ -1448,9 +1457,10 @@ final class NodeAppModel {
         let changedProfile = owner.profileID != nil && live != nil && owner.profileID != live
         if let profile = owner.profileID, live == nil,
            self.chatPresentation.ownerID == self.chatViewModelOwnerID,
-           self.chatPresentation.viewModel?.sessionKey == self.chatSessionKey,
+           let chat = self.chatPresentation.viewModel, chat.sessionKey == self.chatSessionKey,
            owner.credentialBinding != currentBinding ||
-           (self.operatorConnected && (roster.isConfirmed || previousProfile == profile))
+           (self.operatorConnected && (roster.isConfirmed || previousProfile == profile) &&
+               Self.hasPendingChatWork(chat))
         {
             self.pausedChatRoute = PausedChatRoute(
                 gateway: gatewayKey,
@@ -1517,6 +1527,9 @@ final class NodeAppModel {
                 }
                 let keepFocus = sameRoute && !self.isHomeChat &&
                     self.explicitChatFocus?.ownerID == self.chatViewModelOwnerID
+                if keepFocus, self.operatorConnected, binding == nil, let savedProfile {
+                    self.explicitChatFocus?.pendingProfileID = savedProfile
+                }
                 self.discardAgentRoster(preservingRoute: binding != nil, preservingFocus: keepFocus)
             }
             if sameRoute { self.offlineAgentAccess = .existingHome(agentID: home, binding: binding) }
@@ -1542,7 +1555,7 @@ final class NodeAppModel {
         if let focus = self.bareRowFocus[gatewayKey], focus.binding == binding, focus.profileID == profileID,
            key.utf8.elementsEqual(focus.sessionKey.utf8)
         {
-            self.explicitChatFocus = (self.chatViewModelOwnerID, focus.agentID)
+            self.explicitChatFocus = (self.chatViewModelOwnerID, focus.agentID, nil)
         } else {
             // A saved key outlives the tapped row on relaunch. Neither a selectable
             // roster nor a cached list identifies which agent's copy was tapped.
@@ -4573,7 +4586,8 @@ extension NodeAppModel {
     }
 
     func allowsChatSubmission(in chat: OpenClawChatViewModel) -> Bool {
-        guard self.pausedChatRoute == nil, !chat.isQuestionAuthorityRetired else { return false }
+        guard self.pausedChatRoute == nil, self.explicitChatFocus?.pendingProfileID == nil,
+              !chat.isQuestionAuthorityRetired else { return false }
         if chat.ownsNewChatDraft { return self.isSelectableChatDraft(sessionKey: chat.sessionKey) }
         guard chat.sessionKey == self.chatSessionKey else { return false }
         if let agentID = self.explicitChatFocus?.rowAgentID, !self.isHomeChat {
@@ -4717,7 +4731,7 @@ extension NodeAppModel {
                 self.focusedChatSessionKey?.utf8.elementsEqual(nextSessionKey.utf8) != true
             {
                 self.focusedChatSessionKey = nextSessionKey
-                self.explicitChatFocus = (self.chatViewModelOwnerID, nil)
+                self.explicitChatFocus = (self.chatViewModelOwnerID, nil, nil)
             }
         } else {
             self.focusedChatSessionKey = nil

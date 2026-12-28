@@ -793,16 +793,24 @@ struct ChatProTab: View {
         return control
     }
 
+    private func allowsComposer(in chat: OpenClawChatViewModel) -> Bool {
+        (self.gatewayConnected || self.canQueueOffline) &&
+            chat.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
+    }
+
+    private func allowsSubmission(in chat: OpenClawChatViewModel) -> Bool {
+        self.viewModel === chat && !self.isGatewayTransitionPending &&
+            self.allowsComposer(in: chat) && self.appModel.allowsChatSubmission(in: chat)
+    }
+
     @ViewBuilder
     private var chatSurface: some View {
         if let viewModel {
             let owner = self.appModel.chatPresentation
             let presentationID = owner.presentationID
-            let allowsComposer = (self.gatewayConnected || self.canQueueOffline) &&
-                viewModel.allowsDraftSend(isSelectableDraft: self.appModel.isSelectableChatDraft)
             // Keep the keyboard and unsent text while the first Home owner resolves.
             // A cached route after account retirement is not an editable destination.
-            let allowsSubmission = allowsComposer && self.appModel.allowsChatSubmission(in: viewModel)
+            let allowsSubmission = self.allowsSubmission(in: viewModel)
             OpenClawChatView(
                 viewModel: viewModel,
                 resolveComposerModel: owner.composerModelResolver(),
@@ -828,7 +836,8 @@ struct ChatProTab: View {
                 // Narrow layouts drop the avatar column, as the web chat does at phone widths.
                 showsAssistantAvatars: self.horizontalSizeClass != .compact,
                 composerChrome: .clean,
-                isComposerEnabled: allowsSubmission || (allowsComposer && self.appModel.chatDeliveryAgentId == nil),
+                isComposerEnabled: allowsSubmission ||
+                    (self.appModel.chatDeliveryAgentId == nil && self.allowsComposer(in: viewModel)),
                 isAttachmentInputEnabled: allowsSubmission,
                 messagePlaceholder: self.messagePlaceholder,
                 showsEmptyStateNotice: false,
@@ -864,7 +873,7 @@ struct ChatProTab: View {
                         RootSidebar.AgentRosterRetryRow()
                     }
                 }
-                .environment(\.openClawChatAllowsSubmission, allowsSubmission)
+                .environment(\.openClawChatAllowsSubmission, self.allowsSubmission)
                 .environment(\.openClawChatAllowsRetry, self.appModel.chatRetryAuthorization)
                 .environment(\.openClawChatPluginTile) { id, name in
                     AnyView(ChatPluginRecommendationTile(id: id, fallbackName: name))

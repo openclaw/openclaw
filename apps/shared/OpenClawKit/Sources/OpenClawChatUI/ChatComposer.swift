@@ -1629,7 +1629,7 @@ extension OpenClawChatComposer {
 
     var canSendMessage: Bool {
         guard let inputModel else { return false }
-        return self.isComposerEnabled && self.allowsSubmission
+        return self.isComposerEnabled && self.allowsSubmission?(inputModel) != false
             // Dictation appends when capture completes; sending mid-capture
             // would split one draft across two messages.
             && self.dictationTask == nil

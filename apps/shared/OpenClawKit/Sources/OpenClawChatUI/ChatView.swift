@@ -28,6 +28,39 @@ private struct ChatMessageActionText: Identifiable {
 }
 
 @MainActor
+struct ChatImageComment {
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? {
+            self.message
+        }
+    }
+
+    weak var viewModel: OpenClawChatViewModel?
+    let session: OpenClawChatViewModel.SessionSnapshot
+    let sourceID: String?
+    let dictation: OpenClawChatDictationControl?
+    let allowsSubmission: OpenClawChatSubmissionPolicy?
+
+    var canSubmit: Bool {
+        guard let viewModel else { return false }
+        return viewModel.isCurrentSession(self.session) && self.allowsSubmission?(viewModel) != false
+    }
+
+    func send(_ text: String, _ attachment: OpenClawPendingAttachment) async throws {
+        guard let viewModel, await viewModel.sendImageComment(
+            text,
+            attachment: attachment,
+            replyingTo: self.sourceID,
+            in: self.session,
+            allowing: { self.canSubmit })
+        else {
+            throw Failure(message: self.viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
+        }
+    }
+}
+
+@MainActor
 public struct OpenClawChatView: View {
     // The caller owns model lifetime; transport replacement can preserve presentation identity.
     private let viewModel: OpenClawChatViewModel
@@ -50,6 +83,7 @@ public struct OpenClawChatView: View {
     @State private var dismissedProgressCards: Set<String> = []
     @State private var scroll = ChatScrollFollowState()
     #if os(iOS)
+    @Environment(\.openClawChatAllowsSubmission) private var allowsSubmission
     @State private var youTubePlayback = ChatYouTubePlayback()
     #endif
     @State private var hasPerformedInitialScroll = false
@@ -1481,18 +1515,11 @@ extension OpenClawChatView {
             #if os(iOS)
             .environment(\.openClawChatForwardedRun, inputs.forwarded[msg.presentationID] != nil)
             .environment(\.imageComment, (isUser || isAssistant) && !self.interactionsDisabled ? ChatImageComment(
+                viewModel: self.viewModel,
+                session: session,
+                sourceID: sourceID,
                 dictation: self.dictationControl,
-                send: { [weak viewModel] text, attachment in
-                    guard let viewModel, await viewModel.sendImageComment(
-                        text,
-                        attachment: attachment,
-                        replyingTo: sourceID,
-                        in: session)
-                    else {
-                        throw ChatImageComment
-                            .Failure(message: viewModel?.errorText ?? String(localized: "Couldn’t send your message."))
-                    }
-                }) : nil)
+                allowsSubmission: self.allowsSubmission) : nil)
             .environment(\.openClawOpenToolSheet) { [source = msg.id, runID = msg.workRunID] items in
                 self.selectedWork = .calls(items, source: source, runID: runID)
             }

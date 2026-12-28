@@ -1402,6 +1402,82 @@ struct ChatViewModelBusySendTests {
         #expect(await store.loadCommands().isEmpty)
     }
 
+    @MainActor
+    private final class ImageCommentOwner {
+        var current: OpenClawChatViewModel?
+        let image = OpenClawPendingAttachment(
+            url: nil, data: Data([1]), fileName: "photo.png", mimeType: "image/png", type: "image", preview: nil)
+
+        func open(in vm: OpenClawChatViewModel) -> ChatImageComment {
+            self.current = vm
+            return ChatImageComment(
+                viewModel: vm,
+                session: vm.currentSessionSnapshot(),
+                sourceID: "album",
+                dictation: nil,
+                allowsSubmission: { $0 === self.current })
+        }
+    }
+
+    @Test(arguments: [false, true]) @MainActor
+    func `retained image comment requires its current owner at submission`(live: Bool) async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: live)
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let vm = OpenClawChatViewModel(
+            sessionKey: "agent:bravo:thread",
+            transport: transport,
+            activeAgentId: "bravo",
+            sessionRoutingContract: "per-sender|main|main",
+            outbox: live ? nil : store,
+            modelPickerStore: ChatModelPickerStore(defaults: defaults))
+        defer { vm.detachTransport() }
+        vm.load()
+        await vm.bootstrapTask?.value
+        let owner = ImageCommentOwner()
+        let comment = owner.open(in: vm)
+        #expect(comment.canSubmit)
+        owner.current = nil
+        #expect(!comment.canSubmit)
+        await #expect(throws: ChatImageComment.Failure.self) { try await comment.send("paused", owner.image) }
+        owner.current = await makeOutboxViewModel(
+            transport: transport, outbox: store, sessionKey: "agent:bravo:thread", activeAgentID: "bravo")
+        #expect(!comment.canSubmit)
+        await #expect(throws: ChatImageComment.Failure.self) { try await comment.send("replaced", owner.image) }
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.startedMessages.isEmpty)
+
+        owner.current = vm
+        #expect(comment.canSubmit)
+        try await comment.send("restored", owner.image)
+        #expect(await store.loadCommands().map(\.text) == (live ? [] : ["restored"]))
+        #expect(await transport.state.startedMessages == (live ? ["restored"] : []))
+    }
+
+    @Test @MainActor
+    func `image comment paused during route preparation is not enqueued`() async throws {
+        let (store, _, directory) = try makeOutboxStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let transport = OutboxTestTransport(healthy: true)
+        let vm = await makeOutboxViewModel(transport: transport, outbox: store)
+        defer { vm.detachTransport() }
+        vm.load()
+        await vm.bootstrapTask?.value
+        await waitForObservedState { vm.hasRestoredOutboxMessages }
+        let gate = OutboxTestGate()
+        await transport.state.update { $0.routeLeaseGate = gate }
+        let owner = ImageCommentOwner()
+        let comment = owner.open(in: vm)
+        let sending = Task { try await comment.send("paused", owner.image) }
+        await gate.waitUntilStarted()
+        owner.current = nil
+        await gate.release()
+        await #expect(throws: ChatImageComment.Failure.self) { try await sending.value }
+        #expect(await store.loadCommands().isEmpty)
+        #expect(await transport.state.startedMessages.isEmpty)
+    }
+
     @Test(arguments: [false, true]) @MainActor
     func `image comment preserves composer and queues only selected image`(oversized: Bool) async throws {
         let (store, _, directory) = try makeOutboxStore()
@@ -1429,7 +1505,8 @@ struct ChatViewModelBusySendTests {
             "Same text",
             attachment: attachment,
             replyingTo: "album",
-            in: vm.currentSessionSnapshot()))
+            in: vm.currentSessionSnapshot(),
+            allowing: { true }))
         let commands = await store.loadCommands()
         let command = try #require(commands.first)
         #expect(commands.count == 1)

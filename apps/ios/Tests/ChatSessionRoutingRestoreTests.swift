@@ -577,6 +577,114 @@ struct ChatSessionRoutingRestoreTests {
         await app.operatorSession.disconnect()
     }
 
+    @Test(arguments: ["sent", "quote", "attachment", "staging"])
+    @MainActor func `profileless reconnect distinguishes a finished Bravo conversation from work in progress`(
+        composer: String) async throws
+    {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: fixture.gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        _ = fixture.connectionLocalPairing(tokenless: false)
+        let binding = try #require(app.sidebarCredentialBinding)
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        app.setSelectedAgentId("bravo")
+        let key = "agent:bravo:finished"
+        app.openChat(sessionKey: key)
+        app.chatPresentation.sync(appModel: app, restoring: [
+            .init(role: "user", content: [.init(type: "text", text: "Sent")], timestamp: 1),
+            .init(role: "assistant", content: [.init(type: "text", text: "Done")], timestamp: 2),
+        ])
+        let chat = try #require(app.chatPresentation.viewModel)
+        try #require(chat.messages.map(\.role) == ["user", "assistant"])
+        try #require(chat.input.isEmpty && !chat.ownsNewChatDraft)
+        try #require(await fixture.databases.store(gatewayID: fixture.gatewayID).loadCommands().isEmpty)
+        if composer == "quote" {
+            chat.replyTarget = .init(messageID: UUID(), excerpt: "Done", senderLabel: "Bravo")
+        } else if composer == "attachment" {
+            chat.attachments = [.init(
+                url: nil, data: Data([1]), fileName: "Note.txt", mimeType: "text/plain", preview: nil)]
+        } else if composer == "staging" {
+            chat.beginAttachmentStaging()
+        }
+        defer { if composer == "staging" { chat.endAttachmentStaging() } }
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        app.prepareForGatewayConnect(stableID: fixture.gatewayID, preservingFocusedChatSession: true)
+        try await fixture.connectRoster(additionalAgents: ["charlie"])
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        #expect(!app.canStartNewChat)
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.sidebarProfileID == nil)
+        #expect(app.chatSessionKey == key)
+        guard composer == "sent" else {
+            #expect(!app.canStartNewChat)
+            #expect(!app.allowsChatSubmission(in: chat))
+            #expect(app.chatRetryAuthorization(in: chat) == nil)
+            #expect(app.showsGatewayAgentRosterRetry)
+            return await app.operatorSession.disconnect()
+        }
+        #expect(!app.showsGatewayAgentRosterRetry)
+        #expect(app.sidebarAgentChoices?.map(\.id) == ["bravo", "charlie"])
+        #expect(app.canStartNewChat)
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        #expect(app.newChatAgents?.map(\.id) == ["bravo", "charlie"])
+        app.setSelectedAgentId("charlie")
+        #expect(try fixture.databases.loadSessionRoutingState(gatewayID: fixture.gatewayID).roster ==
+            .connectionLocal(profileID: "owner", credentialBinding: binding, homeAgentID: "charlie"))
+        try #require(app.requestNewChat())
+        let draft = try #require(app.chatPresentation.viewModel)
+        #expect(draft.isNewChatDraft)
+        #expect(draft.activeAgentId == "charlie")
+        #expect(app.allowsChatSubmission(in: draft))
+    }
+
+    @Test @MainActor func `profile replacement retires the model but same Home reloads its draft`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: fixture.gatewayID)
+            fixture.closeConnectionLocalRoster()
+        }
+        _ = fixture.connectionLocalPairing(tokenless: false)
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: "owner")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        app.setSelectedAgentId("bravo")
+        app.chatPresentation.sync(appModel: app)
+        let original = try #require(app.chatPresentation.viewModel)
+        await original.bootstrapTask?.value
+        await original.composerDraftSync.load?.value
+        try #require(original.sessionKey == "agent:bravo:main")
+        original.input = "Saved at Bravo Home"
+        await original.persistComposerDraft()
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
+        #expect(!app.allowsChatSubmission(in: original))
+        #expect(app.selectedAgentId == nil)
+        #expect(!app.canStartNewChat)
+        await app.refreshGatewayOverviewIfConnected()
+        app.chatPresentation.sync(appModel: app)
+        let replacement = try #require(app.chatPresentation.viewModel)
+        await replacement.bootstrapTask?.value
+        await replacement.composerDraftSync.load?.value
+        #expect(replacement !== original)
+        #expect(replacement.sessionKey == "agent:bravo:main")
+        #expect(replacement.input == "Saved at Bravo Home")
+        #expect(!app.allowsChatSubmission(in: original))
+        #expect(app.chatRetryAuthorization(in: original) == nil)
+        await app.operatorSession.disconnect()
+    }
+
     @Test @MainActor func `renewed device token waits for its own roster without losing the same profile's chat`() async throws {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -831,6 +939,9 @@ struct ChatSessionRoutingRestoreTests {
         chat.input = "Unsent reply"
         func checkChat(loaded: Bool) {
             cold.chatPresentation.sync(appModel: cold)
+            let canReply = !cold.isOperatorGatewayConnected || !profiles.saved || profiles.live
+            #expect(cold.allowsChatSubmission(in: chat) == canReply)
+            #expect((cold.chatRetryAuthorization(in: chat) != nil) == canReply)
             #expect(cold.chatSessionKey == key)
             #expect(cold.chatDeliveryAgentId == "alpha")
             #expect(cold.chatPresentation.viewModel?.sessionKey == key)
@@ -1321,10 +1432,13 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatDeliveryAgentId == "main")
     }
 
-    @Test(arguments: ["owner", "replacement"], ["reopened", "agent:bravo:reopened"])
+    @Test(
+        arguments: [("owner", false), ("owner", true), ("replacement", false), ("replacement", true)],
+        ["reopened", "agent:bravo:reopened"])
     @MainActor func `tokenless reconnect checks a later users self before restoring preferences`(
-        recovered: String, key: String) async throws
+        lookup: (recovered: String, intermediateList: Bool), key: String) async throws
     {
+        let recovered = lookup.recovered
         let fixture = try RoutingRestoreFixture()
         let gatewayID = fixture.gatewayID
         let app = NodeAppModel()
@@ -1377,17 +1491,20 @@ struct ChatSessionRoutingRestoreTests {
         #expect(commands.first?.agentID == "bravo")
         #expect(commands.first?.deliverySessionKey == "agent:bravo:reopened")
         chat.input = "Unsent reply"
-        func checkChat() {
+        func checkChat(canReply: Bool) {
             app.chatPresentation.sync(appModel: app)
+            #expect(app.allowsChatSubmission(in: chat) == canReply)
+            #expect((app.chatRetryAuthorization(in: chat) != nil) == canReply)
             #expect(app.chatSessionKey == key)
             #expect(app.chatDeliveryAgentId == "bravo")
             #expect(app.chatPresentation.viewModel === chat)
             #expect(chat.activeAgentId == "bravo")
             #expect(chat.input == "Unsent reply")
         }
-        checkChat()
+        checkChat(canReply: true)
         #expect(app.selectedAgentId == nil)
         #expect(!app.canStartNewChat)
+        fixture.profileAvailable = !lookup.intermediateList
         let gate = RoutingRestoreGate()
         try await fixture.connectRoster(
             model: app, recoveredProfile: recovered, includeDefault: true, gate: gate, failOnList: 1)
@@ -1395,24 +1512,36 @@ struct ChatSessionRoutingRestoreTests {
         app.apply(.connected(.init()), to: .operator, route: nil)
         let refresh = Task { await app.refreshGatewayOverviewIfConnected() }
         await gate.waitUntilRead()
-        checkChat()
+        checkChat(canReply: false)
         #expect(!app.canStartNewChat)
         gate.release()
         await refresh.value
         #expect(app.showsGatewayAgentRosterRetry)
         #expect(app.selectedAgentId == nil)
         #expect(!app.canStartNewChat)
-        checkChat()
-        await app.retryGatewayAgentRoster()
+        checkChat(canReply: false)
+        if lookup.intermediateList {
+            await app.retryGatewayAgentRoster()
+            #expect(app.sidebarProfileID == nil)
+            #expect(app.newChatAgents?.map(\.id) == ["alpha", "bravo"])
+            #expect(app.canStartNewChat)
+            #expect(app.showsGatewayAgentRosterRetry)
+            checkChat(canReply: false)
+            fixture.profileAvailable = true
+            await app.retryGatewayAgentRoster()
+        } else {
+            await app.retryGatewayAgentRoster()
+        }
         let sameOwner = recovered == "owner"
         #expect(app.sidebarProfileID == recovered)
         if sameOwner {
-            checkChat()
+            checkChat(canReply: true)
         } else {
             app.chatPresentation.sync(appModel: app)
             #expect(app.chatSessionKey == "main")
             #expect(app.chatDeliveryAgentId == "alpha")
             #expect(!app.allowsChatSubmission(in: chat))
+            #expect(app.chatRetryAuthorization(in: chat) == nil)
             let replacement = try #require(app.chatPresentation.viewModel)
             await replacement.pendingCachedSelection?.task.value
             await replacement.composerDraftSync.load?.value
@@ -2530,6 +2659,7 @@ private final class RoutingRestoreFixture {
         model: NodeAppModel? = nil,
         recoveredProfile: String? = nil,
         includeDefault: Bool = false,
+        additionalAgents: [String] = [],
         gate: RoutingRestoreGate? = nil,
         failList: Bool = false,
         failOnList: Int? = nil,
@@ -2560,7 +2690,7 @@ private final class RoutingRestoreFixture {
                     try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: failure)))
                     return
                 }
-                let ids = (includeDefault ? ["alpha"] : []) + [allowed()].compactMap(\.self)
+                let ids = (includeDefault ? ["alpha"] : []) + [allowed()].compactMap(\.self) + additionalAgents
                 let agents = ids.map { ["id": $0, "name": $0] }
                 response["payload"] = [
                     "scope": "per-sender", "mainKey": "main", "defaultId": "alpha",

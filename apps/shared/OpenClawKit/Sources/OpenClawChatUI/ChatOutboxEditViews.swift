@@ -1,9 +1,10 @@
 import SwiftUI
 
+public typealias OpenClawChatSubmissionPolicy = @MainActor (OpenClawChatViewModel) -> Bool
 public typealias OpenClawChatRetryPolicy = @MainActor (OpenClawChatViewModel) -> OpenClawChatRetryAuthorization?
 
 extension EnvironmentValues {
-    @Entry public var openClawChatAllowsSubmission: Bool = true
+    @Entry public var openClawChatAllowsSubmission: OpenClawChatSubmissionPolicy?
     @Entry public var openClawChatAllowsRetry: OpenClawChatRetryPolicy?
 }
 
