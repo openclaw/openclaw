@@ -45,6 +45,9 @@ async function createBackend(
     workspaceAccess?: "rw" | "ro" | "none";
     remoteWorkspaceDir?: string;
     remoteAgentWorkspaceDir?: string;
+    gateway?: string;
+    gatewayEndpoint?: string;
+    workspace?: string;
   } = {},
 ) {
   const {
@@ -819,6 +822,37 @@ it("keeps the last settled skills publication through failed staging and upload"
     await expect(
       attachedAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
     ).rejects.toThrow("file not found");
+    const otherRuntimeBackend = await createBackend(
+      "agent:skills-state-publication",
+      workspaceDir,
+      {
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+        gateway: "other-gateway",
+      },
+    );
+    const otherRuntimeSandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: otherRuntimeBackend.workdir,
+        backend: otherRuntimeBackend,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const otherRuntimeBridge = expectDefined(
+      otherRuntimeBackend.createFsBridge?.({ sandbox: otherRuntimeSandbox }),
+      "other runtime skills publication state bridge",
+    );
+    const otherRuntimeAdmission = expectDefined(
+      otherRuntimeBridge.copySourceAdmission,
+      "other runtime copy source admission",
+    );
+    await expect(
+      otherRuntimeAdmission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),
+    ).resolves.toEqual([{ name: "skills", isDirectory: true, isFile: false }]);
     await withExec(backend);
     await expect(
       admission.readDirectory({ filePath: rootPath, expectedPolicyPath: rootPath }),

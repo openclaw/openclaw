@@ -83,6 +83,16 @@ type StagedWorkspaceUpload = { publish: () => Promise<void> };
 
 const openShellWorkspaceOperations = new Map<string, Promise<void>>();
 const openShellSkillsPublicationStates = new Map<string, OpenShellSkillsWorkspacePublication>();
+
+function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string {
+  const { config, sandboxName } = execContext;
+  return JSON.stringify([
+    config.gatewayEndpoint ?? "",
+    config.gateway ?? "",
+    config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "",
+    sandboxName,
+  ]);
+}
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
@@ -218,6 +228,7 @@ export function createOpenShellSandboxBackendManager(params: {
       if (result.code !== 0) {
         throw new Error(result.stderr.trim() || "openshell sandbox delete failed");
       }
+      openShellSkillsPublicationStates.delete(openShellRuntimeIdentityKey(execContext));
     },
   };
 }
@@ -227,28 +238,16 @@ class OpenShellSandboxBackendImpl {
   private ensurePromise: Promise<void> | null = null;
   private remoteSeedPending = false;
 
-  private skillsWorkspacePublicationKey(): string {
-    return [
-      this.params.execContext.sandboxName,
-      this.params.remoteWorkspaceDir,
-      this.params.remoteAgentWorkspaceDir,
-      path.resolve(this.params.createParams.workspaceDir),
-      path.resolve(this.params.createParams.agentWorkspaceDir),
-      this.params.createParams.skillsWorkspaceDir
-        ? path.resolve(this.params.createParams.skillsWorkspaceDir)
-        : "",
-      this.params.createParams.cfg.workspaceAccess,
-    ].join("\0");
-  }
-
   private getSkillsWorkspacePublication(): OpenShellSkillsWorkspacePublication | undefined {
-    return openShellSkillsPublicationStates.get(this.skillsWorkspacePublicationKey());
+    return openShellSkillsPublicationStates.get(
+      openShellRuntimeIdentityKey(this.params.execContext),
+    );
   }
 
   private setSkillsWorkspacePublication(
     value: OpenShellSkillsWorkspacePublication | undefined,
   ): void {
-    const key = this.skillsWorkspacePublicationKey();
+    const key = openShellRuntimeIdentityKey(this.params.execContext);
     if (value === undefined) {
       openShellSkillsPublicationStates.delete(key);
     } else {
@@ -374,15 +373,9 @@ class OpenShellSandboxBackendImpl {
   }
 
   private async acquireWorkspaceLease(): Promise<OpenShellWorkspaceLease> {
-    const { config, sandboxName } = this.params.execContext;
     const keys = [
       `host:${await canonicalPathFromExistingAncestor(this.params.createParams.workspaceDir)}`,
-      `runtime:${JSON.stringify([
-        config.gatewayEndpoint ?? "",
-        config.gateway ?? "",
-        config.workspace ?? process.env.OPENSHELL_WORKSPACE ?? "",
-        sandboxName,
-      ])}`,
+      `runtime:${openShellRuntimeIdentityKey(this.params.execContext)}`,
     ].toSorted();
     const acquired = createDeferred<() => void>();
     void enqueueKeyedTask({
