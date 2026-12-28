@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { getRuntimeConfig } from "../../../config/config.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.sqlite-entry.js";
 import type { SessionEntryUpdater } from "../../../config/sessions/session-entry-patch-source.js";
@@ -253,7 +254,11 @@ function launchBindingPatch(
 }
 
 export async function prepareLaunchTurn(
-  turn: LaunchTurn & { agentId: string; userTurn?: boolean },
+  turn: LaunchTurn & {
+    agentId: string;
+    userTurn?: boolean;
+    sibling?: Pick<InternalSessionEntry, "spawnedBy" | "parentSessionId" | "subagentLaunchTurns">;
+  },
   resumesRunId?: string,
 ) {
   let owner: SubagentLaunchOrigin | undefined;
@@ -263,6 +268,16 @@ export async function prepareLaunchTurn(
       return null;
     }
     const task = resolveLaunchTask(entry, turn, resumesRunId);
+    const sibling = turn.sibling;
+    if (
+      sibling &&
+      (!task.inherited ||
+        entry.spawnedBy !== sibling.spawnedBy ||
+        entry.parentSessionId !== sibling.parentSessionId ||
+        !sibling.subagentLaunchTurns?.some(({ origin }) => isDeepStrictEqual(origin, task.origin)))
+    ) {
+      return null;
+    }
     owner = scopedOrigin(task.origin, scope);
     if (!owner) {
       return null;

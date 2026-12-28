@@ -1,5 +1,5 @@
 import { formatErrorMessage } from "@openclaw/normalization-core/error-coercion";
-import type { SubagentLaunchOrigin } from "../../config/sessions/types.js";
+import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../config/sessions/types.js";
 import { isCronRunSessionKey } from "../../sessions/session-key-utils.js";
 import {
   mergeAcceptedSessionSpawnsForRun,
@@ -103,7 +103,8 @@ export async function dispatchSessionsSendFollowup(
     requesterTurnRunId?: string;
     requesterSession?: { sessionId: string; storePath: string };
     targetStorePath?: string;
-    targetSession?: AgentStepSession & { label?: string };
+    targetSession?: AgentStepSession &
+      Pick<InternalSessionEntry, "label" | "spawnedBy" | "parentSessionId" | "subagentLaunchTurns">;
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
 ) {
@@ -124,12 +125,22 @@ export async function dispatchSessionsSendFollowup(
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
   const startsChildTurn = options.ownChild && !("ok" in active);
   const registryTurn = startsChildTurn ? requesterTurn : undefined;
+  const sibling =
+    !options.ownChild &&
+    options.requesterSession &&
+    options.requesterTurnRunId &&
+    options.requesterAgentId === params.sessionStoreTarget.agentId &&
+    options.requesterSessionKey !== params.sessionStoreTarget.canonicalKey &&
+    options.targetSession?.spawnedBy
+      ? options.targetSession
+      : undefined;
   let launchOrigin: SubagentLaunchOrigin | undefined;
   if (
-    startsChildTurn &&
+    !("ok" in active) &&
     options.nativeChild &&
     !params.targetSessionEntry?.swarmCollector &&
-    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
+    params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
+    (options.ownChild || sibling?.subagentLaunchTurns?.length)
   ) {
     const sender =
       options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);
@@ -145,18 +156,21 @@ export async function dispatchSessionsSendFollowup(
       sessionId: sender.sessionId,
       storePath: options.requesterSession?.storePath,
       runId: options.requesterTurnRunId,
+      sibling,
     });
-    if (!launchOrigin) {
+    if (!launchOrigin && options.ownChild) {
       throw new Error("Child followup requires its original task session.");
     }
-    params.assertSendCurrent?.();
-    await bindLaunchTurn(launchOrigin, {
-      agentId: params.sessionStoreTarget.agentId,
-      sessionKey: params.sessionStoreTarget.canonicalKey,
-      sessionId: options.targetSession.sessionId,
-      storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
-      runId: params.runId,
-    });
+    if (launchOrigin) {
+      params.assertSendCurrent?.();
+      await bindLaunchTurn(launchOrigin, {
+        agentId: params.sessionStoreTarget.agentId,
+        sessionKey: params.sessionStoreTarget.canonicalKey,
+        sessionId: options.targetSession.sessionId,
+        storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
+        runId: params.runId,
+      });
+    }
   }
   const completionTurn = isCronRequester ? undefined : registryTurn;
   const ownSessionCompletion =

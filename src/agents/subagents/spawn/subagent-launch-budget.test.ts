@@ -474,6 +474,111 @@ it("retains the original budget while a nested descendant is still active", asyn
   }
 });
 
+it.each(["shared", "different task", "peer", "unset", "steered"] as const)(
+  "preserves the active task only for a new same-task sibling follow-up (%s)",
+  async (kind) => {
+    const { createSessionsSendTool } = await import("../../tools/sessions-send-tool.js");
+    const config = {
+      agents: {
+        entries: { main: {} },
+        defaults: { subagents: kind === "unset" ? {} : { maxLaunchesPerTask: 2 } },
+      },
+      tools: { sessions: { visibility: "agent" as const } },
+    };
+    setRuntimeConfigSnapshot(config);
+    await replaceSessionEntry(parent, { sessionId: parent.sessionId, updatedAt: Date.now() });
+    const sender = { ...parent, sessionKey: "agent:main:dashboard:sender", sessionId: "sender" };
+    const target = { ...parent, sessionKey: "agent:main:dashboard:target", sessionId: "target" };
+    for (const child of [sender, target]) {
+      const peer = kind === "peer" && child === target;
+      await replaceSessionEntry(child, {
+        sessionId: child.sessionId,
+        updatedAt: Date.now(),
+        ...(peer
+          ? {}
+          : {
+              spawnedBy: parent.sessionKey,
+              parentSessionKey: parent.sessionKey,
+              parentSessionId: parent.sessionId,
+              spawnDepth: 1,
+            }),
+      });
+      if (peer) {
+        continue;
+      }
+      const turnId = child === target && kind === "different task" ? "other" : "root-task";
+      const slot = await reserveTaskLaunch({
+        ...parent,
+        entry: await read(parent),
+        limit: 2,
+        turnId,
+        requestId: child.sessionId,
+      });
+      assert("origin" in slot);
+      await slot.bindTurn({ ...child, runId: child.sessionId });
+      slot.dispatch();
+    }
+    const before = (await read(parent)).subagentTaskLaunches;
+    const followup = "sibling-message";
+    const gateway = vi
+      .fn()
+      .mockResolvedValueOnce({ key: target.sessionKey, agentId: target.agentId })
+      .mockResolvedValue({ status: "accepted", runId: followup });
+    if (kind === "steered") {
+      const delivery = await import("../../tools/sessions-send-tool.delivery.js");
+      const steer = vi.spyOn(delivery, "trySessionsSendActiveRunDelivery").mockResolvedValueOnce({
+        ok: true,
+        runId: followup,
+        targetDisposition: "steered",
+        steeredRunId: "active",
+      });
+      onTestFinished(() => {
+        steer.mockRestore();
+      });
+    }
+    const sent = await createSessionsSendTool({
+      config,
+      agentId: sender.agentId,
+      agentSessionKey: sender.sessionKey,
+      agentSessionId: sender.sessionId,
+      requesterTurnRunId: sender.sessionId,
+      idempotencyKey: followup,
+      callGateway: gateway,
+    }).execute("send", {
+      sessionKey: target.sessionKey,
+      message: "delegate",
+      mode: kind === "steered" ? "steer" : "followup",
+      timeoutSeconds: 0,
+    });
+    expect(sent.details).not.toHaveProperty("error");
+    expect(sent.details).toMatchObject({ status: "accepted", runId: followup });
+    expect(gateway.mock.calls.map(([request]) => request.method)).toEqual(
+      kind === "steered" ? ["sessions.resolve"] : ["sessions.resolve", "agent"],
+    );
+    expect(subagentRuns.has(followup)).toBe(false);
+    const entry = await read(target);
+    const binding = entry.subagentLaunchTurns?.find((turn) => turn.runId === followup);
+    if (kind === "shared") {
+      expect(
+        await reserveTaskLaunch({
+          ...target,
+          entry,
+          limit: 2,
+          turnId: followup,
+          requestId: "third",
+        }),
+      ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask (2/2)") });
+      expect(binding?.origin).toEqual(
+        entry.subagentLaunchTurns?.find((turn) => turn.runId === target.sessionId)?.origin,
+      );
+      expect((await read(target)).subagentTaskLaunches).toBeUndefined();
+    } else {
+      expect(binding).toBeUndefined();
+    }
+    expect((await read(parent)).subagentTaskLaunches).toEqual(before);
+  },
+);
+
 it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
   "binds an owned persistent child follow-up before dispatch (%s sender)",
   async (sender) => {
