@@ -62,6 +62,82 @@ const success = (oldId, finalId) => ({
   message: message(finalId, ""),
 });
 
+test("drains pre-deadline updates if send confirmation expires and excludes later updates", async (t) => {
+  const options = fixture(t);
+  let now = startedAt;
+  const outcome = await recordSelectedChat({
+    ...options,
+    clock: () => now,
+    seconds: 1,
+    actions: [{ type: "send", atMs: 0, text: "pending" }],
+    async send() {
+      now += 500;
+      options.client.emit("update", {
+        _: "updateNewMessage",
+        message: message(baseId + 1, "in window"),
+      });
+      now += 500;
+      options.client.emit("update", {
+        _: "updateNewMessage",
+        message: message(baseId + 2, "too late"),
+      });
+      return pending(15);
+    },
+  });
+  assert.equal(outcome.actionError, "Timed out waiting for Telegram message send confirmation");
+  assert.deepEqual(outcome.sutRevisionTexts, ["in window"]);
+  assert.deepEqual(
+    outcome.timeline.map((e) => e.kind),
+    ["action", "message"],
+  );
+  assert.deepEqual(outcome.sentMessageIds, []);
+  assert.equal(options.client.listenerCount("close"), 0);
+});
+
+test("a deleted pending message terminates confirmation while a cache eviction does not", async (t) => {
+  const options = fixture(t);
+  const outcome = await recordSelectedChat({
+    ...options,
+    actions: [{ type: "send", atMs: 0, text: "pending" }],
+    async send() {
+      for (const cached of [true, false]) {
+        options.client.emit("update", {
+          _: "updateDeleteMessages",
+          chat_id: chatId,
+          message_ids: [15],
+          from_cache: cached,
+          is_permanent: true,
+        });
+      }
+      options.client.emit("update", success(15, baseId));
+      return pending(15);
+    },
+  });
+  assert.equal(outcome.actionError, "Telegram deleted a message before confirming its send");
+  assert.deepEqual(outcome.sentMessageIds, []);
+  assert.deepEqual(
+    outcome.timeline.map((e) => e.kind),
+    ["action", "delete"],
+  );
+  const cached = fixture(t);
+  const confirmed = await recordSelectedChat({
+    ...cached,
+    actions: [{ type: "send", atMs: 0, text: "cache eviction" }],
+    async send() {
+      cached.client.emit("update", {
+        _: "updateDeleteMessages",
+        chat_id: chatId,
+        message_ids: [15],
+        from_cache: true,
+        is_permanent: false,
+      });
+      cached.client.emit("update", success(15, baseId));
+      return pending(15);
+    },
+  });
+  assert.deepEqual(confirmed.sentMessageIds, [baseId]);
+});
+
 test("settles early and out-of-order album updates without consuming the recorder's reply", async (t) => {
   const options = fixture(t);
   const album = { type: "send", atMs: 0, text: "", photos: ["first", "second", "third"] };
@@ -165,13 +241,29 @@ test("releases confirmation and recorder listeners after interruption or recordi
       actions: [{ type: "send", atMs: 0, text: "sample" }],
       async send() {
         calls++;
-        if (interrupt) setImmediate().then(() => controller.abort());
+        if (interrupt) {
+          options.client.emit("update", {
+            _: "updateNewMessage",
+            message: message(baseId + 1, "before interruption"),
+          });
+          setImmediate().then(() => {
+            controller.abort();
+            options.client.emit("update", {
+              _: "updateNewMessage",
+              message: message(baseId + 2, "after interruption"),
+            });
+          });
+        }
         return pending(17);
       },
     });
     if (interrupt) {
       await assert.rejects(run, { name: "AbortError" });
       assert.equal(existsSync(options.outputPath), false);
+      assert.equal(
+        JSON.parse(readFileSync(options.recordPath, "utf8").trim()).text,
+        "before interruption",
+      );
     } else {
       const summary = await run;
       assert.equal(summary.actionError, "Timed out waiting for Telegram message send confirmation");

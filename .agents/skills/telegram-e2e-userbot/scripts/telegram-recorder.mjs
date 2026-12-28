@@ -167,6 +167,15 @@ async function confirmedMessages({ client, chatId, count, send, clock, deadline,
           const { done, value } = await untilAborted(updates.next(), stop);
           if (clock() >= expires) throw expired;
           if (done) throw new Error("TDLib closed before confirming the send");
+          // TDLib can delete an in-flight message instead of reporting sendFailed.
+          if (
+            value._ === "updateDeleteMessages" &&
+            value.chat_id === chatId &&
+            !value.from_cache &&
+            value.message_ids.some((id) => pending.has(id))
+          ) {
+            throw new Error("Telegram deleted a message before confirming its send");
+          }
           if (
             (value._ === "updateMessageSendSucceeded" || value._ === "updateMessageSendFailed") &&
             value.message.chat_id === chatId &&
@@ -196,8 +205,10 @@ function sendFailure(error) {
 
 class TelegramRecorder {
   #client;
-  #updates;
-  #pending;
+  #updates = [];
+  #changed;
+  #closed = false;
+  #signal;
   #fd;
   #known = new Map();
   #clock;
@@ -206,8 +217,9 @@ class TelegramRecorder {
 
   events = [];
 
-  constructor({ client, chatId, sutUserId, recordPath, clock = Date.now }) {
+  constructor({ client, chatId, sutUserId, recordPath, signal, clock = Date.now }) {
     this.#client = client;
+    this.#signal = signal;
     this.#chatId = chatId;
     this.#sut = sutUserId;
     this.#clock = clock;
@@ -215,52 +227,75 @@ class TelegramRecorder {
     mkdirSync(dirname(recordPath), { recursive: true });
     this.#fd = openSync(recordPath, "w", 0o600);
     try {
-      this.#updates = client.iterUpdates();
+      client.on("update", this.#capture);
+      client.on("close", this.#finish);
     } catch (error) {
+      client.off("update", this.#capture);
       closeSync(this.#fd);
       throw error;
     }
   }
 
-  async close() {
+  #capture = (update) => {
+    if (this.#signal?.aborted || (update.message?.chat_id ?? update.chat_id) !== this.#chatId)
+      return;
+    // Capture the arrival time while the driver is awaiting a confirmation.
+    // A timeout must still drain all chat updates received within the window.
+    this.#updates.push({ update, at: this.#clock() });
+    this.#changed?.resolve();
+  };
+
+  #finish = () => {
+    this.#closed = true;
+    this.#changed?.resolve();
+  };
+
+  close(drainBefore) {
+    this.#client.off("update", this.#capture);
+    this.#client.off("close", this.#finish);
     try {
-      await this.#updates.return();
+      if (drainBefore !== undefined) {
+        for (const { at, update } of this.#updates) {
+          if (at < drainBefore) this.#ingest(toTdJson(update));
+        }
+      }
     } finally {
       closeSync(this.#fd);
     }
   }
 
-  // Keep an outstanding next() across a scheduled action. Replacing it at a
-  // timer boundary would lose the first update to arrive after that boundary.
   async observeUntil(deadline, signal, accept) {
-    while (this.#clock() < deadline) {
+    while (true) {
       signal?.throwIfAborted();
-      this.#pending ??= this.#updates.next();
+      const next = this.#updates[0];
+      if (next?.at < deadline) {
+        this.#updates.shift();
+        const cursor = this.events.length;
+        this.#ingest(toTdJson(next.update));
+        if (accept && this.#clock() < deadline) {
+          const matched = this.events.slice(cursor).find(accept);
+          if (matched) return matched;
+        }
+        continue;
+      }
+      const remaining = deadline - this.#clock();
+      if (remaining <= 0 || next) return;
+      if (this.#closed) throw new Error("TDLib closed before the recording window ended");
+      this.#changed = Promise.withResolvers();
       const timer = new AbortController();
-      let item;
       try {
-        item = await Promise.race([
-          this.#pending,
-          delay(deadline - this.#clock(), null, {
+        const timedOut = await Promise.race([
+          this.#changed.promise,
+          delay(remaining, true, {
             signal: signal ? AbortSignal.any([signal, timer.signal]) : timer.signal,
           }),
         ]);
+        if (timedOut && !this.#updates.length) return;
       } finally {
         timer.abort();
-      }
-      signal?.throwIfAborted();
-      if (item === null) break;
-      this.#pending = undefined;
-      if (item.done) throw new Error("TDLib closed before the recording window ended");
-      const cursor = this.events.length;
-      if ((item.value.message?.chat_id ?? item.value.chat_id) !== this.#chatId) continue;
-      this.#ingest(toTdJson(item.value));
-      if (accept && this.#clock() < deadline) {
-        const matched = this.events.slice(cursor).find(accept);
-        if (matched) return matched;
+        this.#changed = undefined;
       }
     }
-    return undefined;
   }
 
   #append(kind, messageId, fields, raw) {
@@ -550,9 +585,10 @@ export async function recordSelectedChat({
   if (actions?.some((action) => action.type !== "send")) {
     throw new Error("This recorder requires a qualified action owner for the selected scenario");
   }
-  const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, clock });
+  const recorder = new TelegramRecorder({ client, chatId, sutUserId, recordPath, signal, clock });
   const sentIds = [];
   let actionError;
+  let admitted = false;
   const deadline = recorder.startedAt + seconds * 1000;
   try {
     if (readyPath) {
@@ -572,6 +608,7 @@ export async function recordSelectedChat({
       signal?.throwIfAborted();
       publishState(readyPath, data);
     }
+    admitted = true;
     // Artifact indexes refer to the original scenario even when due times differ.
     const scheduled = Array.from((actions ?? []).entries()).sort(([, a], [, b]) => a.atMs - b.atMs);
     for (const [index, action] of scheduled) {
@@ -600,7 +637,7 @@ export async function recordSelectedChat({
     }
     await recorder.observeUntil(deadline, signal);
   } finally {
-    await recorder.close();
+    recorder.close(admitted && signal?.aborted ? deadline : undefined);
   }
   const summary = {
     ...recorder.summary(),
