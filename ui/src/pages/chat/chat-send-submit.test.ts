@@ -57,6 +57,7 @@ describe("attachment frame admission", () => {
   it.each([
     { message: "@Alex review these", chatRunId: null },
     { message: "/approve approval-1 allow-once", chatRunId: "active-run" },
+    { message: "/new Review these", chatRunId: null },
   ])(
     "retains the complete oversized $message draft before transmission",
     async ({ message, chatRunId }) => {
@@ -73,12 +74,14 @@ describe("attachment frame admission", () => {
         chatMentions: mentions,
         chatReplyTarget: replyTarget,
         chatAttachments: attachments,
+        createChatSession: vi.fn(async () => true),
         requestHandlers: { "chat.send": { status: "started" } },
       });
 
       expect(await handleSendChat(host)).toBeUndefined();
 
       expectRequestCounts(host.request, { "chat.send": 0 });
+      expect(host.createChatSession).not.toHaveBeenCalled();
       expect(host.chatMessage).toBe(message);
       expect(host.chatMentions).toEqual(mentions);
       expect(host.chatReplyTarget).toEqual(replyTarget);
