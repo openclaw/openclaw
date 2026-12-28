@@ -25,7 +25,7 @@ Owners see everything here. Members see their own devices and recovery kit.
 2. Compare the code with the one on the other screen. For a person you invited, ask them to read it out.
 3. Approve only if the codes match. If they don't, choose **Deny**.
 
-If a new join request isn't in view on this page, a window tells you about it.
+If this page isn't showing a new join request, such as when you have someone's details open on a phone, a window tells you about it.
 
 ## Add a device
 

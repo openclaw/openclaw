@@ -116,11 +116,7 @@ export function rolesByAccess(roles: readonly Role[]) {
   const rank = (role: Extract<Role, { defined: true }>) =>
     role.admin ? ACCESS_ORDER.length : ACCESS_ORDER.indexOf(role.sessions);
   const invitedRank = (role: Extract<Role, { defined: true }>) =>
-    role.maxInvitedAccess
-      ? INVITED_ORDER.indexOf(role.maxInvitedAccess)
-      : role.sessions === "invited"
-        ? INVITED_ORDER.length
-        : -1;
+    role.maxInvitedAccess ? INVITED_ORDER.indexOf(role.maxInvitedAccess) : INVITED_ORDER.length;
   return roles
     .filter((role) => role.defined)
     .toSorted(

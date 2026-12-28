@@ -28,7 +28,6 @@ export function PendingRequests(props: {
   readOnly?: boolean;
   onDecide: (invite: Invite, approve: boolean) => void;
   onRefresh: () => void;
-  requestRow: (request: string, row: HTMLElement) => void;
 }) {
   const departedRequestError = () =>
     props.error?.target.startsWith("request:") &&
@@ -85,7 +84,6 @@ export function PendingRequests(props: {
                   ref={[
                     props.motion.group({ requestKey: () => invite().inviteId }),
                     props.motion.enter(),
-                    (row) => props.requestRow(`member:${invite().inviteId}`, row),
                   ]}
                 >
                   <Avatar name={pending().reported.email || undefined} />

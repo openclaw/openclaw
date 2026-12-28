@@ -888,8 +888,8 @@ it.each(["backoff", "starting", "unavailable"])(
 
 it.each([
   ["invited", ["read", "suggest", "send", undefined]],
-  ["view", [undefined, "read", "suggest", "send"]],
-  ["suggest", [undefined, "read", "suggest", "send"]],
+  ["view", ["read", "suggest", "send", undefined]],
+  ["suggest", ["read", "suggest", "send", undefined]],
 ] as const)(
   "starts an invite from the %s role with the least access when invited",
   (sessions, order) => {
@@ -948,26 +948,6 @@ it("leaves a join request to the popup after a failed refresh even while another
   expect(accessPageView.requestView(added)).toBe("hidden");
 });
 
-it("prompts for a new join request that is out of view, but not for one already seen", async () => {
-  const { container } = setup();
-  const request = "?request=member%3Ainv-a";
-  const row = () => container.querySelector('[aria-label="Review: invited@example.test"]');
-  let top = -200;
-  const rect = vi
-    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
-    .mockImplementation(() => new DOMRect(0, top, 300, 60));
-  try {
-    await waitForSolid(() => expect(row()).toBeTruthy());
-    expect(accessPageView.requestView(request)).toBe("hidden");
-    top = 100;
-    expect(accessPageView.requestView(request)).toBe("shown");
-    top = -200;
-    expect(accessPageView.requestView(request)).toBe("shown");
-  } finally {
-    rect.mockRestore();
-  }
-});
-
 it("updates whether the claw can be reached even if the list can't be refreshed", async () => {
   const { container, summary, list, emit } = setup();
   Object.assign(summary, {
@@ -983,4 +963,13 @@ it("updates whether the claw can be reached even if the list can't be refreshed"
   emit();
   await waitForSolid(() => expect(status()).toContain("Can’t be reached right now"));
   expect(container.textContent).toContain("other-account");
+});
+
+it("leaves join requests to the popup on a claw that keeps the old page", async () => {
+  const { container, summary, emit } = setup();
+  await waitForSolid(() => expect(container.textContent).toContain("other-account"));
+  Object.assign(summary, linked());
+  emit();
+  await waitForSolid(() => expect(container.querySelector(".ocid-access__group")).not.toBeNull());
+  expect(accessPageView.requestView("?request=member%3Ainv-a")).toBe("hidden");
 });

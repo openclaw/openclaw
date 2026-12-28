@@ -161,7 +161,6 @@ export function NodeSection(props: {
   onDecide: (invite: NodeInvite, approve: boolean) => Promise<boolean | undefined>;
   reviewKey?: string;
   onRevoke?: (invite: NodeInvite) => void;
-  requestRow: (request: string, row: HTMLElement) => void;
   onRemove: (node: NodeRecord) => void;
 }) {
   const [selected, setSelected] = createSignal<string>();
@@ -215,10 +214,7 @@ export function NodeSection(props: {
           keyed={(invite) => invite.inviteId}
         >
           {(invite) => (
-            <li
-              class="ocid-access__row"
-              ref={(row) => props.requestRow(`node:${invite().inviteId}`, row)}
-            >
+            <li class="ocid-access__row">
               <div class="ocid-access__node-invite-info">
                 <strong>{invite().label}</strong>
                 <p class="ocid-access__hint">
