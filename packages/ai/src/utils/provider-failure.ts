@@ -322,11 +322,10 @@ export function extractProviderFailureDetails(values: unknown[], scope: "signal"
     seen.add(record);
     if (proxy && independent && !values.includes(record)) {
       const error = asOptionalRecord(record.error);
-      const status = selectFailureStatus([
-        httpStatus,
-        rejectionStatus(record),
-        rejectionStatus(error),
-      ]);
+      const providerCode = error?.code ?? record.code;
+      const status =
+        selectFailureStatus([httpStatus, rejectionStatus(record), rejectionStatus(error)]) ??
+        (isErrorStatus(providerCode) && providerCode >= 500 ? providerCode : undefined);
       if ((!status || status >= 500) && !record.attempts && !error?.attempts) {
         const code = readStringField(error, "code") ?? readStringField(record, "code");
         const type = readStringField(error, "type") ?? readStringField(record, "type");
