@@ -73,7 +73,9 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
   return {
     last: pages[0],
     locate(key: string) {
-      let match: { page: (typeof pages)[number]; cursor: ConversationCursor } | undefined;
+      type Location = { page: (typeof pages)[number]; cursor: ConversationCursor };
+      let match: Location | undefined;
+      const locations: Location[] = [];
       let skippedAt = -Infinity;
       for (const page of pages) {
         const positions = page.byKey.get(key) ?? [];
@@ -98,18 +100,20 @@ function checkpointParts(data: Parameters<typeof exactLookup>[0], withdrawn: Set
         }
         if (!match || cursor.through > match.cursor.through) {
           match = { page, cursor };
+          locations.length = 0;
+          locations.push(match);
         } else if (cursor.through === match.cursor.through) {
-          const winner = cursor.requestId && !match.cursor.requestId ? { page, cursor } : match;
+          locations.push({ page, cursor });
           match = {
-            page: winner.page,
-            cursor: mergeCursorActivity(winner.cursor, match.cursor, cursor),
+            page: match.page,
+            cursor: mergeCursorActivity(match.cursor, cursor),
           };
         }
       }
       if (skippedAt > (match?.cursor.through ?? -Infinity)) {
         throw ambiguousCheckpoint(key);
       }
-      return match;
+      return match && { ...match, locations };
     },
   };
 }
@@ -118,7 +122,6 @@ type ConversationCursor = {
   through: number;
   listedAt?: number;
   requestId?: string;
-  receiptListedAt?: number;
   rows: number[];
 };
 const checkpointStamp =
@@ -137,16 +140,15 @@ function ambiguousCheckpoint(key: string) {
 }
 
 function mergeCursorActivity(
-  winner: ConversationCursor,
-  a: ConversationCursor,
-  b: ConversationCursor,
+  first: ConversationCursor,
+  other: ConversationCursor,
 ): ConversationCursor {
-  const listedAt = Math.max(a.listedAt ?? -Infinity, b.listedAt ?? -Infinity);
-  if (!Number.isFinite(listedAt) || listedAt === winner.listedAt) {
-    return winner;
-  }
-  // Keep the receipt row's own marker distinct from activity in another note.
-  return { ...winner, receiptListedAt: winner.receiptListedAt ?? winner.listedAt, listedAt };
+  const listedAt = Math.max(first.listedAt ?? -Infinity, other.listedAt ?? -Infinity);
+  return {
+    ...first,
+    requestId: first.requestId ?? other.requestId,
+    ...(Number.isFinite(listedAt) ? { listedAt } : {}),
+  };
 }
 
 function checkpointCursor(lines: string[], key: string, positions: number[]) {
@@ -185,8 +187,6 @@ function checkpointCursor(lines: string[], key: string, positions: number[]) {
         mentioned = true;
         continue;
       }
-      // A local archive annotation is not a cursor. For skips it is evidence
-      // of an unknown boundary, so retain it for the ambiguity check below.
       const timestamps = (text: string) =>
         text.match(checkpointStamp)?.filter((date) => unlearned || qualifiedStamp(date));
       let dates = timestamps(remaining);
@@ -206,7 +206,8 @@ function checkpointCursor(lines: string[], key: string, positions: number[]) {
         }
       }
       if (!dates?.length) {
-        mentioned ||= !unlearned;
+        const continuation = next && !next.includes("agent:") && /\d/u.test(next);
+        mentioned ||= !unlearned || /\d/u.test(remaining) || Boolean(continuation);
         continue;
       }
       const stamps = new Set(
@@ -215,10 +216,13 @@ function checkpointCursor(lines: string[], key: string, positions: number[]) {
         ),
       );
       if (unlearned) {
-        if (![...stamps].every(Number.isFinite)) {
-          throw ambiguousCheckpoint(key);
+        for (const time of stamps) {
+          if (Number.isFinite(time)) {
+            skippedAt = Math.max(skippedAt, time);
+          } else {
+            mentioned = true;
+          }
         }
-        skippedAt = Math.max(skippedAt, ...stamps);
         continue;
       }
       const [through] = stamps;
@@ -232,7 +236,7 @@ function checkpointCursor(lines: string[], key: string, positions: number[]) {
     }
     if (cursor) {
       const rows = [...cursor.rows, ...entry.rows];
-      cursor = { ...mergeCursorActivity(entry.requestId ? entry : cursor, cursor, entry), rows };
+      cursor = { ...mergeCursorActivity(cursor, entry), rows };
     } else {
       cursor = entry;
     }
@@ -387,7 +391,12 @@ export class StorageConversations extends StorageIngestion {
         published = { ...original, alreadyPublished: true };
       }
     }
-    if (published && (recoverOnly || listedAt === undefined)) {
+    if (
+      published &&
+      (recoverOnly ||
+        listedAt === undefined ||
+        (input.lessons.length > 0 && prior?.intent === intent))
+    ) {
       return published;
     }
     if (recoverOnly) {
@@ -447,9 +456,7 @@ export class StorageConversations extends StorageIngestion {
       cursor &&
       (cursor.through > input.through ||
         (cursor.through === input.through &&
-          (cursor.requestId !== requestId ||
-            cursor.listedAt === listedAt ||
-            cursor.receiptListedAt === listedAt)))
+          (cursor.requestId !== requestId || cursor.listedAt === listedAt)))
     ) {
       return published;
     }
@@ -473,7 +480,12 @@ export class StorageConversations extends StorageIngestion {
     if (body.length > 10_000 && body.length > previous.length) {
       const last = parts.last;
       const tail = last?.note.body.trimEnd() ?? "";
-      if (last && last.note !== checkpoint && tail.length + row.length + 2 <= 10_000) {
+      if (
+        last &&
+        last.note !== checkpoint &&
+        !last.byKey.has(input.sessionKey) &&
+        tail.length + row.length + 2 <= 10_000
+      ) {
         checkpoint = last.note;
         title = checkpoint.title;
         body = `${tail}\n${row}\n`;
@@ -502,6 +514,38 @@ export class StorageConversations extends StorageIngestion {
       },
     ];
     if (published) {
+      if (match && listedAt !== undefined) {
+        for (const { page, cursor: saved } of match.locations) {
+          if (
+            page.note === checkpoint ||
+            saved.listedAt === undefined ||
+            saved.listedAt <= listedAt
+          ) {
+            continue;
+          }
+          const updated = [...page.lines];
+          for (const index of saved.rows) {
+            const fields = updated[index]!.split("\t");
+            if (fields[0] === input.sessionKey && Number(fields[2]) > listedAt) {
+              fields[2] = String(listedAt);
+              updated[index] = fields.join("\t");
+            }
+          }
+          const { id, revision, hash } = page.note;
+          items.push({
+            key: "activity" + items.length,
+            kind: "page",
+            input: {
+              id,
+              title: page.note.title,
+              type: "note",
+              body: updated.join("\n"),
+              expectedRevision: revision,
+              expectedHash: hash,
+            },
+          });
+        }
+      }
       const refreshed = await this.batch(
         {
           requestId: randomUUID(),
