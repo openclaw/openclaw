@@ -6040,7 +6040,6 @@
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/agents/model-catalog.js","f083fd4a020731e658a487431e7149dbd2c98c4aa91bbcf4324df910b058a186",1]
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/agents/model-catalog.runtime.js","90857dc8c5f043ce019c6ca79907714b441999267ae43504cd3bf335bb78ed54",1]
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/agents/model-fallback-runner.js","35da2ef78c53413ae12941ad4227ca109712987e7f2c59eabdca0a5eaf60d5b2",1]
-["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/agents/prepared-model-catalog.js","b219a518f1421793549a7802b0263a3eee32e7060619a21d22334cb338b70498",1]
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/infra/git-commit.js","51e70d0ec5714fc578424813e82d727fdaad5556952b85e4aec515c7029611bf",1]
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/infra/provider-usage.js","3f59df4658d10c3a904643a47f33defcc5f431f5048e755b165be4c1c6852fc7",1]
 ["test/helpers/auto-reply/trigger-handling-test-harness.ts","../../../src/plugins/provider-runtime.runtime.js","9aa549456e70a9743682b01b3e517e0191e5ffc8833706465fa8f899a1ad4198",1]
