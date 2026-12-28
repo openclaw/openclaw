@@ -3,6 +3,7 @@ import { createSessionProjection, reduceSessionProjection } from "@openclaw/gate
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { resolveMessageSender } from "../../ui/src/lib/chat/sender-label.ts";
 import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
 import {
   loadChatHistory,
@@ -46,6 +47,7 @@ import {
 import type { GatewayRequestContext } from "./server-methods/shared-types.js";
 import { createTranscriptUpdateBroadcastHandler } from "./server-session-events.js";
 import { getSessionRowProjection } from "./session-row-projection-access.js";
+import { readSessionMessageByIdAsync } from "./session-transcript-readers.js";
 import { installGatewayTestHooks, testState, writeSessionStore } from "./test-helpers.js";
 installGatewayTestHooks({ scope: "suite" });
 const tempDirs = createTempDirTracker();
@@ -76,6 +78,16 @@ function transcriptEvent(id: string, parentId: string | null, role: string, cont
     parentId,
     timestamp: new Date().toISOString(),
     message: { role, content, timestamp: Date.now() },
+  };
+}
+
+function telegramObservation(id: string) {
+  return {
+    type: "observation",
+    senderKind: "human",
+    pluginId: "telegram",
+    accountId: "default",
+    id,
   };
 }
 
@@ -398,13 +410,7 @@ describe("chat.history cursor catch-up", () => {
         role: "user",
         content: senderId,
         __openclaw: {
-          senderIdentity: {
-            type: "observation",
-            senderKind: "human",
-            pluginId: "telegram",
-            accountId: "default",
-            id: senderId,
-          },
+          senderIdentity: telegramObservation(senderId),
           requesterOrigin: { sessionKey, operatorProfileId: id },
         },
       });
@@ -497,13 +503,7 @@ describe("chat.history cursor catch-up", () => {
       content: "Linked",
       __openclaw: {
         requesterOrigin: { sessionKey, operatorProfileId: profile.id },
-        senderIdentity: {
-          type: "observation",
-          senderKind: "human",
-          pluginId: "telegram",
-          accountId: "default",
-          id: "42",
-        },
+        senderIdentity: telegramObservation("42"),
       },
     });
     const replies: History[] = [];
@@ -554,31 +554,35 @@ describe("chat.history cursor catch-up", () => {
     expect(messageIds(state.chatMessages).at(-1)).toBe("new");
   });
 
-  test("keeps an authorized display on a genuine duplicate, not a rewritten same-ID broadcast", async () => {
+  test("reads prior Telegram observations and keeps linked display only on a genuine duplicate", async () => {
     await prepareProfileCatalog();
-    const { context, storePath } = await createCursorSession();
+    const senderIdentity = telegramObservation("42");
+    const observed = { senderId: "42", senderName: "Channel author", senderIdentity };
+    const message = { role: "user", content: "Same content", __openclaw: observed };
+    const { context, storePath } = await createCursorSession([
+      { ...transcriptEvent("cached", null, "user", "Same content"), message },
+    ]);
     const profile = userProfiles.ensureProfileForEmail("duplicate@example.test");
     linkUserChannelIdentity(profile.id, {
       channelId: "telegram",
       accountId: "default",
       senderId: "42",
     });
-    const senderIdentity = {
-      type: "observation",
-      senderKind: "human",
-      pluginId: "telegram",
-      accountId: "default",
-      id: "42",
-    };
-    const message = { role: "user", content: "Same content", __openclaw: { senderIdentity } };
     const scope = currentScope(storePath);
     await appendMessage(storePath, "same", "cached", {
       ...message,
       __openclaw: {
-        senderIdentity,
+        ...observed,
         requesterOrigin: { sessionKey, operatorProfileId: profile.id },
       },
     });
+    for (const id of ["cached", "same"]) {
+      const stored = (await readSessionMessageByIdAsync(scope, id)).message;
+      expect(stored).toMatchObject(message);
+      expect(stored).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      expect(stored).not.toHaveProperty("__openclaw.senderDisplayName");
+      expect(stored).not.toHaveProperty("__openclaw.senderProfileAvatarUrl");
+    }
     const state = makeChatHost({
       sessionKey: "main",
       connectionEpoch: 1,
@@ -587,7 +591,13 @@ describe("chat.history cursor catch-up", () => {
       },
     });
     await loadChatHistory(state, { deferBranches: true });
+    const authors = state.chatMessages.map((row) =>
+      resolveMessageSender(asOptionalRecord(asOptionalRecord(row)?.["__openclaw"])),
+    );
+    expect(authors[0]).toEqual({ id: "42", name: "Channel author", identity: senderIdentity });
+    expect(authors[1]).toMatchObject({ identity: senderIdentity, displayProfileId: profile.id });
     const held = state.chatMessages.at(-1);
+    expect(held).not.toHaveProperty("__openclaw.requesterOrigin");
     expect(held).toHaveProperty("__openclaw.senderDisplayProfileId", profile.id);
     const send = vi.fn();
     const publish = createTranscriptUpdateBroadcastHandler({

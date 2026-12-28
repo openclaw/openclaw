@@ -96,13 +96,19 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
     load: Promise<void> | null;
   } = { controller: new AbortController(), page: null, load: null };
 
+  protected retireStagedOlderPage(): void {
+    if (this.stagedOlder.page || this.stagedOlder.load) {
+      this.stagedOlder.controller.abort();
+      this.stagedOlder = { controller: new AbortController(), page: null, load: null };
+    }
+  }
+
   private retireOlderMessagesReads(interrupted = false): void {
     this.olderLoadGeneration += 1;
     this.activeOlderLoad = null;
     this.activeOlderRead?.abort();
     this.activeOlderRead = null;
-    this.stagedOlder.controller.abort();
-    this.stagedOlder = { controller: new AbortController(), page: null, load: null };
+    this.retireStagedOlderPage();
     if (this.history.loadingOlder) {
       if (interrupted) {
         this.history.olderError = t("chat.thread.earlierInterrupted");
@@ -503,8 +509,7 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           }
         }
         if (reload) {
-          this.stagedOlder.controller.abort();
-          this.stagedOlder = { controller: new AbortController(), page: null, load: null };
+          this.retireStagedOlderPage();
           await reloadChatHistoryWindow(state);
           prepended = true;
           return true;

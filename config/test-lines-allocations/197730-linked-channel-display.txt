@@ -1,4 +1,4 @@
-# Issue #197730: 3181 net test lines, 2781 above the default allowance.
+# Issue #197730: 3284 net test lines, 2884 above the default allowance.
 # Native admission/persistence and pending-message parity; real Gateway + built UI
 # link/unlink/reassignment (including warm history cursors); independent renderer
 # own-side/source and raw-identity/reprojection contracts. Existing harnesses reused.
@@ -25,4 +25,5 @@
 # Off-tail remounts and quotes, superseding unlink, repeated hidden acknowledgements and paired fanout.
 # Gateway refill races and denied reads, spaced deliveries, selected order and mixed CLI tails.
 # Mixed-tail linked delivery before refresh and replacement despite a retained CLI archive hit.
-2781
+# Profile notifications retire staged and joined prefetches; persisted prior sender rows reach current UI.
+2884
