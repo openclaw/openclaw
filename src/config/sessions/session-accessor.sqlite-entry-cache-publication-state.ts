@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { isDeepStrictEqual } from "node:util";
+import { redactIdentifier } from "@openclaw/normalization-core/node-crypto";
 import { createSubsystemLogger } from "../../logging/subsystem.js";
 import {
   sessionRowChangeSource,
@@ -109,7 +110,7 @@ export function markSessionSharingAuthorityUnknown(
   }
   unknownSharingAuthorities.add(key);
   createSubsystemLogger("session-sqlite").warn(
-    `Session ${sessionKey} needs a Gateway restart: a write's outcome is unknown, so its access cannot be confirmed until then.`,
+    `Session ${redactIdentifier(sessionKey)} needs a Gateway restart: a write's outcome is unknown, so its access cannot be confirmed until then.`,
   );
 }
 
