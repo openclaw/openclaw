@@ -317,7 +317,7 @@ describe("chunkMarkdownText", () => {
       const chunks = chunkMarkdownTextWithMode(text, 4_000, mode);
 
       expect(chunks).toEqual([
-        "10. First run this:\n",
+        mode === "newline" ? "10. First run this:" : "10. First run this:\n",
         `\`\`\`sh\n${code.join("\n")}\n\`\`\``,
         ...(nextStep ? [nextStep.slice(1)] : []),
       ]);
@@ -523,6 +523,57 @@ describe("chunkMarkdownTextWithMode", () => {
       expect(rest).toEqual(["```sh\necho one\n\necho two\n```", "11. Done", "Bye"]);
     },
   );
+
+  it("keeps the paragraphs before a list fence apart in newline mode", () => {
+    const heading = `- ${"h".repeat(78)}`;
+    const [first, second] = ["a".repeat(1_980), "b".repeat(1_980)];
+    const text = `${heading}\n\n      ${first}\n      ${second}\n\n  \`\`\`sh\n  echo go\n  \`\`\`\n- Done`;
+
+    expect(chunkMarkdownTextWithMode(text, 4_000, "newline")).toEqual([
+      heading,
+      `    ${first}\n    ${second}`,
+      "```sh\necho go\n```\n- Done",
+    ]);
+  });
+
+  it("keeps text aligned when a message starts inside a list item in newline mode", () => {
+    const text =
+      "10. Flags:\n\n    -v  prints more,\n        twice for all\n\n    ```sh\n    go\n    ```";
+
+    expect(chunkMarkdownTextWithMode(text, 45, "newline")).toEqual([
+      "10. Flags:",
+      "-v  prints more,\n    twice for all",
+      "```sh\ngo\n```",
+    ]);
+  });
+
+  it("finds a list fence after dropping spaces before a blank line in newline mode", () => {
+    const text = `10. Run:  \n\n    \`\`\`sh\n    ${"x".repeat(40)}\n    \`\`\`\n\n    Then test.  \n\n11. Done`;
+
+    expect(chunkMarkdownTextWithMode(text, 34, "newline")).toEqual([
+      "10. Run:",
+      `\`\`\`sh\n${"x".repeat(24)}\n\`\`\``,
+      `\`\`\`sh\n${"x".repeat(16)}\n\`\`\``,
+      "Then test.\n\n11. Done",
+    ]);
+  });
+
+  it("splits paragraphs on their own when one starts inside a fence in newline mode", () => {
+    const text = "10. Run:\n    ```sh\n    one\n\n\u00a0\n\n    two\n    ```\n11. Done";
+
+    expect(chunkMarkdownTextWithMode(text, 30, "newline")).toEqual([
+      "10. Run:\n    ```sh\n    one",
+      "    two\n    ```\n11. Done",
+    ]);
+  });
+
+  it.each([
+    ["10. Run:\n\n    ```sh\n    go\n    \u00a0", ["10. Run:", "```sh\ngo\n\u00a0\n```"]],
+    ["> ```sh\n> go\u00a0\n\n- Done", ["> ```sh\n> go\u00a0", "- Done"]],
+    ["- Run:\n\n  ```sh\n  go\n  ```\u00a0", ["- Run:", "```sh\ngo\n```"]],
+  ])("keeps the end of the code in %j in newline mode", (text, expected) => {
+    expect(chunkMarkdownTextWithMode(text, 20, "newline")).toEqual(expected);
+  });
 
   it("keeps an astral character whole when a positive hard limit starts on its pair", () => {
     expect(chunkMarkdownTextWithMode("A😀B", 1, "length")).toEqual(["A", "😀", "B"]);

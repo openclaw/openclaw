@@ -10,7 +10,7 @@ it("scans an oversized list item with a nested fence once in newline mode", () =
   const text = `- Run:\n\n  \`\`\`sh\n  ${"x".repeat(4_100)}\n  \`\`\``;
 
   expect(chunkMarkdownTextWithMode(text, 4_000, "newline")).toEqual([
-    "- Run:\n",
+    "- Run:",
     `\`\`\`sh\n${"x".repeat(3_990)}\n\`\`\``,
     `\`\`\`sh\n${"x".repeat(110)}\n\`\`\``,
   ]);

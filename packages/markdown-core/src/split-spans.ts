@@ -12,6 +12,7 @@ type ContainerIndent = { itemStart?: number; text: string };
 type ContainerLine = SourceSpan & {
   columns: number;
   containers: ContainerIndent[];
+  continuesParagraph?: boolean;
   ownIndent: number;
   padding: string;
 };
@@ -28,7 +29,7 @@ export type MarkdownSplitSpans = {
   listItems: SourceSpan[];
   containerLines: ContainerLine[];
 };
-export type NestedMarkdownSplitSpans = MarkdownSplitSpans & { codeBlocks: SourceSpan[] };
+type NestedMarkdownSplitSpans = MarkdownSplitSpans & { codeBlocks: SourceSpan[] };
 
 const BYTE_ORDER_MARK_RE = /^\uFEFF/;
 const FENCE_OPENING_RE = /^(`{3,}|~{3,}).*/;
@@ -148,6 +149,7 @@ function createIndentScanner(markdown: string, lines: Map<number, ContainerLine>
       const isLiteral =
         this.tokenStack.at(-1)?.[0].type === "codeIndented" ||
         FENCE_OPENING_RE.test(markdown.slice(line.end, line.end + 3));
+      line.continuesParagraph = this.tokenStack.some(([{ type }]) => type === "paragraph");
       line.ownIndent = text.length;
       line.padding = (isLiteral && text.length > 3 ? text : "") + splitTab;
       return;
@@ -241,7 +243,11 @@ export function findListContinuationEdits(
       const edit = {
         start: Math.max(start, line.start),
         end: line.end,
-        text: open.map(({ text }) => text).join("") + line.padding,
+        text:
+          open.map(({ text }) => text).join("") +
+          (line.continuesParagraph && line.start > start
+            ? " ".repeat(line.ownIndent)
+            : line.padding),
       };
       edits.push(edit);
       end += edit.end - edit.start - edit.text.length;

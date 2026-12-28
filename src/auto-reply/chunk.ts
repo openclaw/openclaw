@@ -15,7 +15,6 @@ import {
   type MarkdownSplitFence,
   type MarkdownSplitSpans,
   type MarkdownTextEdit,
-  type NestedMarkdownSplitSpans,
 } from "../../packages/markdown-core/src/split-spans.js";
 import { scanParenAwareBreakpoints } from "../../packages/markdown-core/src/text-breakpoints.js";
 import type { ChannelId } from "../channels/plugins/types.core.js";
@@ -160,7 +159,7 @@ function packParagraphs(
   text: string,
   limit: number,
   splitLongParagraphs: boolean,
-  nestedSpansBySource?: Map<string, NestedMarkdownSplitSpans>,
+  continueLists = false,
 ): string[] {
   if (!text) {
     return [];
@@ -193,75 +192,67 @@ function packParagraphs(
     return chunkText(normalized, limit);
   }
 
-  const nestedSpans = nestedSpansBySource && findNestedMarkdownSplitSpans(normalized);
-  if (nestedSpans) {
-    nestedSpansBySource.set(normalized, nestedSpans);
-  }
+  const nestedSpans = continueLists ? findNestedMarkdownSplitSpans(normalized) : undefined;
   const codeRegions =
     nestedSpans?.codeBlocks ??
     (normalized === paragraphNormalized && normalizationCodeRegions
       ? normalizationCodeRegions
       : findCodeRegions(normalized));
-  const listFenceRegions = (nestedSpans?.fences ?? []).flatMap((fence) => {
-    const itemStart = fence.containers?.find(
-      (container) => container.itemStart !== undefined,
-    )?.itemStart;
-    return itemStart === undefined ? [] : [{ start: itemStart, end: fence.end, fence }];
-  });
 
-  const parts: Array<{ text: string; end: number }> = [];
+  const parts: Array<{ text: string; start: number }> = [];
   const separators: string[] = [];
   const re = /\n[\t ]*\n+/g;
   let lastIndex = 0;
   for (const match of normalized.matchAll(re)) {
     const idx = match.index;
 
-    if (isInsideCode(idx, codeRegions) || findFenceSpanAt(listFenceRegions, idx)) {
+    if (isInsideCode(idx, codeRegions)) {
       continue;
     }
 
-    parts.push({ text: normalized.slice(lastIndex, idx), end: idx });
+    parts.push({ text: normalized.slice(lastIndex, idx), start: lastIndex });
     separators.push(match[0]);
     lastIndex = idx + match[0].length;
   }
-  parts.push({ text: normalized.slice(lastIndex), end: normalized.length });
+  parts.push({ text: normalized.slice(lastIndex), start: lastIndex });
 
-  const chunks: string[] = [];
-  let currentChunk = "";
+  let packed = "";
+  const messages: Array<{ start: number; end: number }> = [];
 
-  for (const [index, { text: part, end }] of parts.entries()) {
+  for (const [index, { text: part, start: partStart }] of parts.entries()) {
     const trimmed = trimEndWhitespaceGraphemes(part);
-    const partStart = end - part.length;
-    const trimmedEnd = partStart + trimmed.length;
-    const listFence = findFenceSpanAt(listFenceRegions, trimmedEnd)?.fence;
-    const paragraph =
-      listFence?.endsWithContainer && trimmedEnd >= listFence.start
-        ? part.slice(0, listFence.end - partStart)
-        : trimmed;
+    const fence = nestedSpans && findFenceSpanAt(nestedSpans.fences, partStart + trimmed.length);
+    const endsInCode = fence?.endsWithContainer && !trimmed.endsWith(fence.marker);
+    const paragraph = endsInCode ? part.slice(0, fence.end - partStart) : trimmed;
     if (!paragraph) {
       continue;
     }
-    if (currentChunk) {
-      const candidate = `${currentChunk}${separators[index - 1] ?? "\n\n"}${paragraph}`;
-      if (candidate.length <= limit) {
-        currentChunk = candidate;
-        continue;
-      }
-      chunks.push(currentChunk);
-      currentChunk = "";
-    }
-    if (paragraph.length <= limit) {
-      currentChunk = paragraph;
+    packed += separators[index - 1] ?? "";
+    const start = packed.length;
+    packed += paragraph;
+    const message = messages.at(-1);
+    if (message && packed.length - message.start <= limit) {
+      message.end = packed.length;
     } else {
-      chunks.push(...(splitLongParagraphs ? chunkText(paragraph, limit) : [paragraph]));
+      messages.push({ start, end: packed.length });
     }
   }
 
-  if (currentChunk) {
-    chunks.push(currentChunk);
+  if (nestedSpans) {
+    const spansStillFit = normalized === packed || normalized === `${packed}\n`;
+    const spans = spansStillFit ? nestedSpans : findMarkdownSplitSpans(packed);
+    // Dropping a line of nonbreaking spaces can put the next message inside a fence.
+    if (!messages.some(({ start }) => findFenceSpanAt(spans.fences, start))) {
+      const source = prepareMarkdownSplit(packed, limit, spans);
+      return messages.flatMap(({ start, end }) => splitMarkdownRange(source, start, end));
+    }
   }
-
-  return chunks;
+  return messages.flatMap(({ start, end }) => {
+    const paragraph = packed.slice(start, end);
+    return paragraph.length <= limit || !splitLongParagraphs
+      ? [paragraph]
+      : chunkText(paragraph, limit);
+  });
 }
 
 export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
@@ -274,11 +265,8 @@ export function chunkTextWithMode(text: string, limit: number, mode: ChunkMode):
 export function chunkMarkdownTextWithMode(text: string, limit: number, mode: ChunkMode): string[] {
   const normalizedLimit = normalizeChunkLimit(limit);
   if (mode === "newline") {
-    const nestedSpansBySource = new Map<string, NestedMarkdownSplitSpans>();
-    const paragraphChunks = packParagraphs(text, normalizedLimit, false, nestedSpansBySource);
-    return paragraphChunks.flatMap((chunk) =>
-      splitMarkdownText(chunk, normalizedLimit, nestedSpansBySource.get(chunk)),
-    );
+    const paragraphChunks = packParagraphs(text, normalizedLimit, false, true);
+    return paragraphChunks.flatMap((chunk) => chunkMarkdownText(chunk, normalizedLimit));
   }
   return chunkMarkdownText(text, normalizedLimit);
 }
@@ -307,38 +295,47 @@ export function chunkText(text: string, limit: number): string[] {
 }
 
 export function chunkMarkdownText(text: string, limit: number): string[] {
-  return splitMarkdownText(text, normalizeChunkLimit(limit));
-}
-
-function splitMarkdownText(
-  text: string,
-  normalizedLimit: number,
-  nestedSpans?: MarkdownSplitSpans,
-): string[] {
+  const normalizedLimit = normalizeChunkLimit(limit);
   if (!text) {
     return [];
   }
   if (normalizedLimit <= 0 || text.length <= normalizedLimit) {
     return [text];
   }
+  const source = prepareMarkdownSplit(text, normalizedLimit, findMarkdownSplitSpans(text));
+  return splitMarkdownRange(source, 0, text.length);
+}
 
+function prepareMarkdownSplit(text: string, limit: number, splitSpans: MarkdownSplitSpans) {
+  const links = splitSpans.links.filter(([linkStart, linkEnd]) => linkEnd - linkStart <= limit);
+  const breakSpans = [
+    ...splitSpans.fences,
+    ...links.map(([start, end]) => ({ start, end })),
+  ].toSorted((left, right) => left.start - right.start);
+  return {
+    ...splitSpans,
+    text,
+    normalizedLimit: limit,
+    links,
+    breakSpans,
+    findEnd: createGraphemeChunkEndFinder(text),
+  };
+}
+
+function splitMarkdownRange(
+  source: ReturnType<typeof prepareMarkdownSplit>,
+  rangeStart: number,
+  rangeEnd: number,
+): string[] {
+  const { text, normalizedLimit, fences: spans, links, listItems, breakSpans, findEnd } = source;
   const chunks: string[] = [];
-  const findEnd = createGraphemeChunkEndFinder(text);
-  const splitSpans = nestedSpans ?? findMarkdownSplitSpans(text);
-  const { fences: spans, listItems } = splitSpans;
-  const links = splitSpans.links.filter(
-    ([linkStart, linkEnd]) => linkEnd - linkStart <= normalizedLimit,
-  );
-  const breakSpans = [...spans, ...links.map(([start, end]) => ({ start, end }))].toSorted(
-    (left, right) => left.start - right.start,
-  );
   let linkIndex = 0;
   let itemIndex = 0;
   let openItems: MarkdownSplitSpans["listItems"] = [];
-  let start = 0;
+  let start = rangeStart;
   let reopenFence: MarkdownSplitFence | undefined;
 
-  while (start < text.length) {
+  while (start < rangeEnd) {
     for (let item = listItems[itemIndex]; item && item.start < start; item = listItems[itemIndex]) {
       openItems.push(item);
       itemIndex += 1;
@@ -346,7 +343,7 @@ function splitMarkdownText(
     openItems = openItems.filter((item) => item.end > start);
     let edits =
       openItems.length > 0
-        ? findListContinuationEdits(text, splitSpans, openItems, start, normalizedLimit)
+        ? findListContinuationEdits(text, source, openItems, start, normalizedLimit)
         : [];
     const reopenPrefix = reopenFence
       ? resolveFenceReopenPrefix(reopenFence, start, normalizedLimit, isMidLine(text, start, edits))
@@ -357,8 +354,8 @@ function splitMarkdownText(
       edits = [];
     }
     const windowEnd = resolveSourceEnd(start, contentLimit, edits);
-    if (text.length <= windowEnd) {
-      const finalChunk = `${reopenPrefix}${sliceWithEdits(text, start, text.length, edits)}`;
+    if (rangeEnd <= windowEnd) {
+      const finalChunk = `${reopenPrefix}${sliceWithEdits(text, start, rangeEnd, edits)}`;
       if (finalChunk.length > 0) {
         chunks.push(finalChunk);
       }
@@ -394,7 +391,7 @@ function splitMarkdownText(
           edits,
         );
         const minProgressIdx = Math.min(
-          text.length,
+          rangeEnd,
           reopenPrefix
             ? start + 1
             : Math.max(start + 1, initialFence.start + initialFence.openLine.length + 2),
