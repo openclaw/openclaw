@@ -85,7 +85,7 @@
     "extensions",
     "git-hooks"
   ],
-  "auditSha256": "715decfff62f7e61687b5d7c5bc29deeb5a716cde7206a658fd074ced3f73428",
+  "auditSha256": "e64676fd230ef2a72c313dd5f37d0eb91bf051b84e97e134d54321120ffccc1e",
   "runtime": {
     "platform": "darwin",
     "arch": "arm64",
