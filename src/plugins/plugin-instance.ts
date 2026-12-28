@@ -381,7 +381,9 @@ export class PluginInstance {
       const refusal = parent ? undefined : this.refuseFreshCall(this.accepting);
       throw refusal?.replacement ? refusal : new Error(`Plugin ${this.pluginId} is retiring`);
     }
-    const token = { active: true, registry, kind, context: pluginInvocationContext.getStore() };
+    const scope = pluginInvocationContext.getStore();
+    const context = scope?.retainedInstances?.includes(this) ? scope : undefined;
+    const token = { active: true, registry, kind, context };
     this.consumers.set(token, token);
     const reference = this.referenceDiagnostics.record(
       token,
