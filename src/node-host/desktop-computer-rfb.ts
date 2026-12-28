@@ -241,7 +241,10 @@ class ComputerRfbStream extends Duplex {
   private keys = new Set<number>();
   private taps: { symbol: number; action: DesktopInput | undefined; released: boolean }[] = [];
   private clipboardText: string | undefined;
-  private pointer: { button: number; x: number; y: number; frame: FrameMapping } | undefined;
+  private pointer:
+    | { button: number; x: number; y: number; frame: FrameMapping }
+    | "ignore-until-release"
+    | undefined;
   private buttons = 0;
   private readonly controller = new AbortController();
   private readonly abort = () => this.destroy();
@@ -494,6 +497,9 @@ class ComputerRfbStream extends Duplex {
     if (MODIFIERS.has(symbol)) {
       if (down) {
         this.keys.add(symbol);
+        if (this.pointer) {
+          this.pointer = "ignore-until-release";
+        }
       } else {
         this.keys.delete(symbol);
       }
@@ -573,12 +579,13 @@ class ComputerRfbStream extends Duplex {
     if (!this.frame || x >= this.width || y >= this.height) {
       throw protocolError("pointer outside delivered desktop");
     }
-    if (!buttons && !this.pointer && this.keys.size) {
-      this.buttons = 0;
-      return;
+    if (buttons & 128) {
+      throw protocolError("extra buttons unsupported");
     }
-    if (buttons & 128 || this.keys.size) {
-      throw protocolError("extra buttons or modifier-held pointer input unsupported");
+    if (this.keys.size || this.pointer === "ignore-until-release") {
+      this.pointer = buttons ? "ignore-until-release" : undefined;
+      this.buttons = buttons;
+      return;
     }
     if ((buttons || this.pointer) && this.taps.length) {
       throw protocolError("pointer action during pending key input unsupported");

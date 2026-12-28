@@ -47,7 +47,7 @@ private actor StubMacNodeHostWorker: MacNodeHostWorking {
 
 @Suite(.serialized, .testWaitLimit)
 struct MacNodeHostWorkerTests {
-    @Test(arguments: ["unfinished", "input-denied", "close-failed", "rejected", "permission"])
+    @Test(arguments: ["unfinished", "input-denied", "close-failed", "rejected", "permission", "locked"])
     func `native desktop children require the pending stream and release its execution`(
         disposition: String) async throws
     {
@@ -61,16 +61,21 @@ struct MacNodeHostWorkerTests {
             }
             continuation.yield(request)
             if request.id == "click" ||
-                (request.id == "capture" && ["rejected", "permission"].contains(disposition)) ||
+                (request.id == "capture" && ["rejected", "permission", "locked"].contains(disposition)) ||
                 (request.id == "explicit-close" && disposition == "close-failed")
             {
+                let code: OpenClawNodeErrorCode = switch disposition {
+                case "locked": .desktopLocked
+                case "rejected": .unavailable
+                default: .permissionMissing
+                }
                 let capability = request.id == "capture" ? "screenRecording" : "accessibility"
                 return BridgeInvokeResponse(
                     id: request.id,
                     ok: false,
                     payloadJSON: #"{"private":"synthetic"}"#,
                     error: OpenClawNodeError(
-                        code: disposition == "rejected" ? .unavailable : .permissionMissing,
+                        code: code,
                         message: "PERMISSION_MISSING: private synthetic detail",
                         details: .init(capabilities: [capability], state: .denied)))
             }
@@ -152,6 +157,7 @@ struct MacNodeHostWorkerTests {
                 let error = try #require(reply["error"] as? [String: String])
                 #expect(reply["ok"] as? Bool == false)
                 let expected = switch disposition {
+                case "locked": "COMPUTER_DESKTOP_LOCKED"
                 case "permission": "SCREEN_RECORDING_REQUIRED"
                 case "input-denied": "ACCESSIBILITY_REQUIRED"
                 default: "UNAVAILABLE"

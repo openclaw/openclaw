@@ -35,4 +35,9 @@ export const NATIVE_DESKTOP_PERMISSIONS = [
     closeCode: 4407,
     guidance: "Enable Computer Control in OpenClaw on the paired Mac, then reconnect.",
   },
+  {
+    code: "COMPUTER_DESKTOP_LOCKED",
+    closeCode: 4408,
+    guidance: "Unlock the paired Mac at its login screen, then reopen the desktop.",
+  },
 ] as const;

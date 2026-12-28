@@ -166,7 +166,7 @@ For direct `node.invoke` calls:
 - Include an `executionId` UUID in the action parameters.
 - For CUA, use the same `executionId` in the preceding `screen.snapshot` call. Copy its `displayFrameId` into the action and its `width` into `refWidth`. A snapshot without an `executionId` cannot authorize later input.
 
-Providers registered with `registerComputerUseProvider` can set `supportsRevocableDesktop: true` if `snapshot` and `act` check `assertAuthority` immediately before the driver operation, including after queueing. A snapshot without an execution scope must never authorize input.
+Provider authors can [opt in to native desktop sharing](/plugins/sdk-entrypoints/native-providers#native-desktop-sharing) when their driver supports revocation. Check the minimum host version before publishing.
 
 For node implementers: descriptors declare `contractVersion: 2`. Invalid descriptors or results, including unknown fields, are rejected with `COMPUTER_CONTRACT_MISMATCH`. Results may include optional numeric `cursorX` and `cursorY`.
 

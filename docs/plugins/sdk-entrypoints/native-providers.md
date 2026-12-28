@@ -56,3 +56,16 @@ state, driver lifecycle, and cleanup.
 
 The same entry point exports TypeBox schemas, static types, and compiled
 validators for the two command payloads and the snapshot result.
+
+### Native desktop sharing
+
+Set `supportsRevocableDesktop: true` only if `snapshot` and `act` call
+`assertAuthority` immediately before each driver operation, including after
+queueing. A snapshot outside an execution must never authorize input.
+
+**Minimum host version:** This opt-in is unreleased. OpenClaw `2026.12.22`
+and `2026.12.24-beta.2` ignore it. If your plugin requires native sharing,
+wait for the first release that ships `supportsRevocableDesktop`. Set
+[`openclaw.install.minHostVersion`](/plugins/manifest/package-json) to that
+release or later and `openclaw.compat.pluginApi` to the SDK version you built
+against. Registration alone does not establish native sharing support.

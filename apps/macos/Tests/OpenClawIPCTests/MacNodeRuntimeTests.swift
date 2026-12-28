@@ -900,7 +900,7 @@ struct MacNodeRuntimeTests {
             let capture = BridgeInvokeRequest(
                 id: "capture", command: "screen.snapshot", paramsJSON: "{\"executionId\":\"\(id)\"}")
             let rejected = await runtime.handleDesktopConsumerInvoke(capture, parent: parent)
-            #expect(rejected.error?.message.contains("COMPUTER_DESKTOP_LOCKED") == true)
+            #expect(rejected.error?.code == .desktopLocked)
             parent.admissionSettled = true
             let close = BridgeInvokeRequest(
                 id: "close",

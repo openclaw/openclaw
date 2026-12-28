@@ -827,6 +827,9 @@ final class MacNodeHostWorker: MacNodeHostWorking, @unchecked Sendable {
     }
 
     static func nativeDesktopError(_ error: OpenClawNodeError?) -> [String: String] {
+        if error?.code == .desktopLocked {
+            return ["code": OpenClawNodeErrorCode.desktopLocked.rawValue, "message": "Unlock the paired Mac"]
+        }
         guard error?.code == .permissionMissing else {
             return ["code": "UNAVAILABLE", "message": "Native desktop unavailable"]
         }

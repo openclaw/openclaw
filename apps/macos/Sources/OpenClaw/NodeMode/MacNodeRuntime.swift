@@ -301,6 +301,10 @@ actor MacNodeRuntime {
             return response
         } catch let error as OpenClawNodeError {
             return BridgeInvokeResponse(id: req.id, ok: false, error: error)
+        } catch let error as MacDesktopAvailabilityCoordinator.AvailabilityError where
+            desktopParent != nil && error == .locked
+        {
+            return Self.errorResponse(req, code: .desktopLocked, message: error.localizedDescription)
         } catch {
             return Self.errorResponse(req, code: .unavailable, message: error.localizedDescription)
         }

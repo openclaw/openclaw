@@ -180,21 +180,28 @@ export function createNodeDesktopService(params: {
         pairingGeneration,
       });
       assertAuthorized();
+      let releaseRevocation: (() => void) | undefined;
       const active: ActiveNodeDesktopStream = params.desktopRegistry.createStream({
         sourceKey,
         ownerEpoch: session.ownerEpoch,
         onStopped: () => {
+          releaseRevocation?.();
           session.active.delete(active);
         },
       });
       if (!active.reserve()) {
         throw new Error("node desktop observer limit reached");
       }
-      const signal = request.requester?.signal
-        ? AbortSignal.any([active.signal, request.requester.signal])
-        : active.signal;
       session.active.add(active);
       try {
+        // The desktop invocation outlives the observe RPC and must stop before socket cleanup.
+        releaseRevocation = request.requester?.retainRevocation?.();
+        const signal = AbortSignal.any([
+          active.signal,
+          ...(request.requester?.signal ? [request.requester.signal] : []),
+          ...(request.requester?.revocationSignal ? [request.requester.revocationSignal] : []),
+        ]);
+        signal.throwIfAborted();
         const ticket = params.streamBroker.mint({
           nodeId: request.nodeId,
           connId: node.connId,

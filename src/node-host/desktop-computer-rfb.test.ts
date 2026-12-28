@@ -846,17 +846,29 @@ it("keeps a shortcut intact during passive mouse movement", async () => {
 });
 
 it.each([
-  [key(true, 0xffe1), pointer(1, 0, 0)],
-  [pointer(1, 0, 0), key(true, 0xffe1), pointer(0, 1, 1)],
-])("refuses modified pointer gestures without native clicks or drags (%#)", async (...messages) => {
+  [key(true, 0xffe1), pointer(1, 0, 0), pointer(0, 0, 0), key(false, 0xffe1)],
+  [key(true, 0xffe3), pointer(1, 0, 0), key(false, 0xffe3), pointer(1, 1, 1), pointer(0, 1, 1)],
+  [pointer(1, 0, 0), key(true, 0xffe1), pointer(0, 1, 1), key(false, 0xffe1)],
+  [pointer(1, 0, 0), key(true, 0xffe1), key(false, 0xffe1), pointer(0, 1, 1)],
+])("ignores a modified gesture and delivers the next click and frame (%#)", async (...messages) => {
   const { stream, computer } = fixture();
   await handshake(stream);
   stream.write(request);
   await frame(stream);
-  const failed = once(stream, "error");
-  stream.write(Buffer.concat(messages));
-  expect(String((await failed)[0])).toContain("modifier-held pointer input");
-  expect(computer.act).not.toHaveBeenCalled();
+  computer.snapshot.mockResolvedValueOnce(image(BLUE));
+  const next = frame(stream);
+  stream.write(Buffer.concat([...messages, pointer(1, 1, 0), pointer(0, 1, 0), request]));
+  expect(await next).toEqual(Buffer.from(BLUE, "base64"));
+  expect(computer.act.mock.calls.map(([action]) => action)).toEqual([
+    {
+      action: "left_click",
+      x: 1,
+      y: 0,
+      refWidth: 1600,
+      screenIndex: 0,
+      displayFrameId: image().displayFrameId,
+    },
+  ]);
 });
 
 it("suppresses viewer key repeats until release and accepts the next tap", async () => {

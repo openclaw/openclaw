@@ -148,7 +148,11 @@ it.each([
     "Enable Computer Control in OpenClaw on the paired Mac, then reconnect.",
   ],
   ["PERMISSION_MISSING", "Check OpenClaw permissions on the paired Mac, then reconnect."],
-])("shows safe Mac permission guidance for %s", async (code, reason) => {
+  [
+    "COMPUTER_DESKTOP_LOCKED",
+    "Unlock the paired Mac at its login screen, then reopen the desktop.",
+  ],
+])("shows safe Mac desktop guidance for %s", async (code, reason) => {
   const probe = vi.spyOn(rfbProbe, "connectRfbServer").mockResolvedValue({
     kind: "unreachable",
     connectionRefused: true,

@@ -148,10 +148,15 @@ enable it in the app. Your choice persists across app restarts and is independen
 of **Keep computer awake**.
 
 Sharing requires a local OpenClaw CLI, including when your Gateway is remote.
-On Linux and Windows, enable the `cua-computer` provider in the interactive
-session and set `desktop.host.native` to `true` in the local config to allow
-native streaming without a separate VNC password. The default is off. Native macOS
-streaming requires the signed OpenClaw macOS app and its OS permissions.
+On Linux, enable `cua-computer` in the interactive X11 session and set
+`desktop.host.native` to `true` in the local config to stream without a separate
+VNC password. Native sharing is off by default.
+
+On Windows, follow the [unsupported non-MSIX npm CLI procedure](/nodes/computer-use#show-the-desktop-on-a-phone)
+to share the signed-in desktop. The Store alias runs in an isolated session,
+and Windows Hub does not provide `desktop.stream`. On macOS, native streaming
+requires the signed OpenClaw macOS app and its OS permissions.
+
 An existing loopback VNC server on the implicit port `5900` retains its route and
 authentication, including when a native provider is configured. Native streaming
 is selected only when that port refuses the connection. Explicit external attach settings retain local VNC
