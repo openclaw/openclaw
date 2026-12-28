@@ -122,6 +122,7 @@ function checkpointCursor(
 ): ConversationCursor | undefined {
   let cursor: ConversationCursor | undefined;
   let mentioned = false;
+  let skippedAt = -Infinity;
   const ambiguous = () =>
     new Error(
       "The saved checkpoint for " +
@@ -156,8 +157,8 @@ function checkpointCursor(
       const unlearned = /\b(?:skipped|unread|failed|not (?:read|learned|processed))\b/iu.test(
         remaining,
       );
-      mentioned ||= !unlearned;
       if (tokens.some((token) => token.startsWith("agent:") && !matchesKey(token))) {
+        mentioned = true;
         continue;
       }
       let dates = remaining.match(checkpointStamp);
@@ -177,16 +178,17 @@ function checkpointCursor(
         }
       }
       if (!dates) {
-        continue;
-      }
-      // Without a time a skip note holds no progress; with one it might, so ask instead of relearning.
-      mentioned = true;
-      if (unlearned) {
+        mentioned ||= !unlearned;
         continue;
       }
       const stamps = new Set(
         dates.map((date) => (/^\d+$/u.test(date) ? Number(date) : Date.parse(date))),
       );
+      if (unlearned) {
+        mentioned = true;
+        skippedAt = Math.max(skippedAt, ...stamps);
+        continue;
+      }
       const [through] = stamps;
       if (stamps.size !== 1 || through === undefined || !Number.isFinite(through)) {
         throw ambiguous();
@@ -203,7 +205,7 @@ function checkpointCursor(
       cursor = entry;
     }
   }
-  if (!cursor && mentioned) {
+  if (cursor ? !(cursor.through >= skippedAt) : mentioned) {
     throw ambiguous();
   }
   return cursor;
