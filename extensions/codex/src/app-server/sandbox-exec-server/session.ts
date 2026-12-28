@@ -149,8 +149,21 @@ async function authorizeDirectoryReadPath(
       signal,
     });
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "SANDBOX_CONTAINER_ONLY") {
-      throw directoryFailure("Sandbox path is container-only:", filePath);
+    if (error instanceof Error && "code" in error) {
+      switch (error.code) {
+        case "SANDBOX_CONTAINER_ONLY":
+          throw directoryFailure("Sandbox path is container-only:", filePath);
+        case "SANDBOX_OUTSIDE_ROOT":
+          throw new Error(
+            "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
+            { cause: error },
+          );
+        case "SANDBOX_BACKEND_SETUP":
+          throw new Error(
+            "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
+            { cause: error },
+          );
+      }
     }
     throw directoryFailure(error instanceof Error ? error.message : "", filePath);
   }

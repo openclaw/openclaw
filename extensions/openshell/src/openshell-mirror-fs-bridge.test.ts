@@ -317,6 +317,15 @@ it.each([
   }
 });
 
+it("classifies setup failures before a guest result without exposing SSH diagnostics", async () => {
+  backend.runRemoteShellScript.mockRejectedValueOnce(
+    new Error("sandbox ssh-config: private.example /secret"),
+  );
+  await expect(bridge.resolveDirectoryReadPolicyPath({ filePath: "subdir" })).rejects.toMatchObject(
+    { code: "SANDBOX_BACKEND_SETUP", message: "Sandbox backend setup failed" },
+  );
+});
+
 function resolveGuestPolicyPath(stdout: string | Buffer, code = 0) {
   backend.runRemoteShellScript.mockResolvedValueOnce({
     stdout: Buffer.from(stdout),

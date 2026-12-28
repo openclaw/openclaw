@@ -76,6 +76,16 @@ Host-backed bridges can also expose `resolveReadPolicyPath()` to map an existing
 read target into the container namespace. If you do, `readFile()` and `stat()`
 must reject an `expectedPolicyPath` that no longer names the file they opened.
 
+Codex calls the optional `SandboxBackendHandle.withDirectoryListing(list)` once
+per directory listing, including each directory visited during recursive copy.
+It wraps the requested-path check, any restricted read admission, and guest
+enumeration, even when the policy is unrestricted or the bridge has no admission
+hook. A denial can stop the operation before enumeration. Invoke `list` exactly
+once and return its result or propagate its error. A backend may share workspace
+preparation across commands in that callback, but must isolate concurrent and
+subsequent listings. Do not cache authorization or skip per-command runtime and
+cancellation checks. Without the callback, Codex runs the listing directly.
+
 For restricted directory listings, including recursive copy, Codex calls the
 optional `resolveDirectoryReadPolicyPath()` after checking the requested path.
 Return a string when one path identifies both the policy target and the physical

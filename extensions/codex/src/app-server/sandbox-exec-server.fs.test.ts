@@ -269,6 +269,31 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
 
   it.each([
     [
+      "SANDBOX_OUTSIDE_ROOT",
+      "Path is outside the sandbox mounts. Choose a path under the sandbox root.",
+    ],
+    [
+      "SANDBOX_BACKEND_SETUP",
+      "Sandbox backend setup failed. Retry or ask the operator to check the sandbox and SSH configuration.",
+    ],
+  ])("redacts directory admission diagnostics for %s", async (code, message) => {
+    const socket = await connect({
+      resolveDirectoryReadPolicyPath: async () => {
+        throw Object.assign(new Error("Permission denied: private.example /secret/guest"), {
+          code,
+        });
+      },
+    });
+    const sandbox = makeWorkspacePolicy({ type: "path", path: "file:///workspace/private" });
+    await expect(fileRpc(socket, "readDirectory", "reports", { sandbox })).rejects.toMatchObject({
+      code: -32603,
+      message,
+    });
+    socket.close();
+  });
+
+  it.each([
+    [
       "Sandbox connection failed",
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],

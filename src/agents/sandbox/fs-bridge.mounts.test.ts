@@ -544,6 +544,9 @@ describe("sandbox effective filesystem mounts", () => {
         );
         await expect(resolve("notes/weekly")).rejects.toThrow(/^Not a directory$/);
         await expect(resolve("missing")).rejects.toThrow(/^No such file or directory$/);
+        await expect(resolve("/outside-sandbox/reports")).rejects.toMatchObject({
+          code: "SANDBOX_OUTSIDE_ROOT",
+        });
         await expect(resolve("outside/private")).rejects.toThrow(
           /^Sandbox path escapes allowed mounts; cannot authorize directory reads$/,
         );
