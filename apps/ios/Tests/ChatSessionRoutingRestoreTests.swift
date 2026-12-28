@@ -366,6 +366,7 @@ struct ChatSessionRoutingRestoreTests {
 
         await app.refreshGatewayOverviewIfConnected()
         #expect(app.showsGatewayAgentRosterRetry)
+        #expect(app.awaitingHomeRoster)
         if !recoversWithEmptyRoster {
             #expect(app.chatSessionKey == "agent:agent-b:main")
         }
@@ -385,6 +386,7 @@ struct ChatSessionRoutingRestoreTests {
         #expect(!app.isRetryingGatewayAgentRoster)
         #expect(app.selectableGatewayAgents?.map(\.id) == (recoversWithEmptyRoster ? [] : ["agent-b"]))
         #expect(app.canStartNewChat == !recoversWithEmptyRoster)
+        #expect(app.awaitingHomeRoster == recoversWithEmptyRoster)
         #expect(app.chatPresentation.viewModel == nil)
         if recoversWithEmptyRoster {
             #expect(!app.requestNewChat())
@@ -565,6 +567,43 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.chatPresentation.viewModel?.input == "Unsent caption")
         #expect(draft.allowsDraftSend(isSelectableDraft: app.isSelectableChatDraft))
         #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == key)
+        await app.operatorSession.disconnect()
+    }
+
+    @Test @MainActor func `renewed device token waits for its own roster without losing the same profile's chat`() async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        let gatewayID = fixture.gatewayID
+        let deviceID = DeviceIdentityStore.loadOrCreate().deviceId
+        defer {
+            app.chatPresentation.viewModel?.detachTransport()
+            app.focusChatSession(nil)
+            GatewaySettingsStore.saveGatewaySelectedAgentId(stableID: gatewayID, agentId: nil)
+            GatewaySettingsStore.saveSelectableAgentRoster(nil, stableID: gatewayID)
+            DeviceAuthStore.clearToken(deviceId: deviceID, role: "operator", gatewayID: gatewayID)
+            fixture.close()
+        }
+        DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        try await fixture.connectRoster()
+        app.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.newChatAgents?.map(\.id) == ["bravo"])
+        app.setSelectedAgentId("bravo")
+        app.openChat(sessionKey: "agent:bravo:saved")
+        let oldBinding = try #require(app.sidebarCredentialBinding)
+        app.apply(.dropped, to: .operator, route: nil)
+        DeviceAuthStore.storeToken(deviceId: deviceID, role: "operator", token: UUID().uuidString, gatewayID: gatewayID)
+        try #require(app.sidebarCredentialBinding != oldBinding)
+        app.apply(.connected(.init(profileID: "viewer")), to: .operator, route: nil)
+        #expect(app.lastKnownSelectableAgents == nil)
+        #expect(!app.canStartNewChat)
+        #expect(app.chatSessionKey == "agent:bravo:saved")
+        #expect(!app.awaitingHomeRoster)
+        await app.refreshGatewayOverviewIfConnected()
+        #expect(app.canStartNewChat)
+        #expect(app.selectedAgentId == "bravo")
+        #expect(app.chatSessionKey == "agent:bravo:saved")
+        #expect(GatewaySettingsStore.loadGatewayFocusedChatSessionKey(stableID: gatewayID) == "agent:bravo:saved")
         await app.operatorSession.disconnect()
     }
 

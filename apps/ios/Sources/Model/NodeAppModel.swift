@@ -1292,6 +1292,18 @@ final class NodeAppModel {
                 return
             }
         }
+        // A renewed token on a newly admitted socket invalidates the choices, not
+        // the chat. Neither a cached profile nor a keychain change on an old socket
+        // proves that the replacement connection belongs to the same operator.
+        if owner.credentialBinding != currentBinding,
+           self.operatorConnected, let liveProfile = self.sidebarProfileID, liveProfile == owner.profileID,
+           self.admittedRosterBinding == currentBinding
+        {
+            GatewaySettingsStore.saveSelectableAgentRoster(
+                .connectionLocal(profileID: liveProfile, credentialBinding: currentBinding), stableID: gatewayID)
+            self.discardAgentRoster(preservingRoute: true)
+            return
+        }
         let changedProfile = owner.profileID != nil && profile != nil && owner.profileID != profile
         guard owner.credentialBinding == currentBinding, !changedProfile else {
             if currentBinding != nil || self.operatorConnected || self.activeGatewayConnectConfig != nil {
@@ -4236,7 +4248,7 @@ extension NodeAppModel {
 
     /// A cached default describes routing, not the new operator's permission to use Home.
     var awaitingHomeRoster: Bool {
-        self.focusedChatSessionKey == nil && self.requiresSelectableAgentRoster && self.lastKnownSelectableAgents == nil
+        self.focusedChatSessionKey == nil && !self.isSelectableChatAgent(self.activeAgentID)
     }
 
     var canStartNewChat: Bool {
