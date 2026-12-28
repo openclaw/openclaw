@@ -2,6 +2,7 @@ import "./doctor-health.test-support.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { doctorCommand } from "../commands/doctor.js";
 import { loadPluginRegistryHandle } from "../plugins/loader.js";
+import { pluginRecoveryDirectWrites } from "../plugins/plugin-source-capture-context.js";
 import * as pluginSourceFiles from "../plugins/plugin-source-file.js";
 import { disposePluginRegistryInstances } from "../plugins/runtime.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
@@ -88,6 +89,20 @@ it.each([false, true])(
     });
   },
 );
+
+it("lets its plugin copies write small files directly", async () => {
+  await withOpenClawTestState({ scenario: "minimal" }, async () => {
+    stubDoctorEnv({ OPENCLAW_DISABLE_BUNDLED_PLUGINS: "1" });
+    mocks.packageRoot.mockReturnValue(undefined);
+    mocks.config.mockReturnValue({});
+    const seen: unknown[] = [];
+    mocks.runContributions.mockImplementation(async () => {
+      seen.push(pluginRecoveryDirectWrites.getStore());
+    });
+    await doctorCommand(createDoctorRuntime(), { nonInteractive: true });
+    expect(seen).toEqual([true]);
+  });
+});
 
 it("keeps an advisory plugin warning nonfatal", async () => {
   await withOpenClawTestState({ scenario: "minimal" }, async (state) => {

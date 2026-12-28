@@ -16,6 +16,8 @@ export const pluginSourceCaptureDirectory = new AsyncLocalStorage<{
   managedRoot?: string;
 }>();
 
+export const pluginRecoveryDirectWrites = new AsyncLocalStorage<true | undefined>();
+
 export const pluginSourceCaptureOwnedRoots = resolveGlobalSingleton(
   Symbol.for("openclaw.pluginSourceCaptureOwnedRoots"),
   () => new Set<string>(),

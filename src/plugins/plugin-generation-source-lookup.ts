@@ -31,6 +31,7 @@ import {
 } from "./plugin-package-metadata-capture.js";
 import { copyPluginRecoveryFiles } from "./plugin-recovery-source-copy.js";
 import {
+  pluginRecoveryDirectWrites,
   pluginSourceCaptureDirectory,
   resolvePluginSourceCaptureStorage,
 } from "./plugin-source-capture-context.js";
@@ -286,7 +287,7 @@ function copyRecoverySource(input: RecoveryInput): PluginRecoverySource {
         measureBytes: metrics !== undefined,
       },
       recovery.directory,
-      true,
+      pluginRecoveryDirectWrites.getStore(),
     );
     let step = steps.next();
     while (!step.done) {
@@ -300,6 +301,12 @@ function copyRecoverySource(input: RecoveryInput): PluginRecoverySource {
   } catch (error) {
     try {
       recovery?.dispose();
+    } catch (cleanupError) {
+      throw new AggregateError(
+        [error, cleanupError],
+        `Plugin recovery copy failed: ${String(error)}; cleanup failed: ${String(cleanupError)}`,
+        { cause: cleanupError },
+      );
     } finally {
       input.native?.dispose();
     }

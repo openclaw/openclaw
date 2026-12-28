@@ -104,6 +104,8 @@ it.runIf(process.platform === "linux").each([
     fs.chmodSync(path.join(boundary, name), mode);
   }
   const fchmod = vi.spyOn(fs, "fchmodSync");
+  const open = vi.spyOn(fs, "openSync");
+  const close = vi.spyOn(fs, "closeSync");
   const reads = mockMounts(destination, mounts);
   const steps = copyPluginRecoveryFiles(
     { rootDir: boundary, boundaryRoot: boundary, measureBytes: false },
@@ -129,6 +131,7 @@ it.runIf(process.platform === "linux").each([
   const names = files.map(([name]) => name);
   expect(leftToTreeCopy.toSorted()).toEqual(["", "bin", ...(writes ? [] : names)]);
   expect(fchmod).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledTimes(open.mock.calls.length);
   for (const [name, mode, content] of files) {
     const copy = path.join(destination, name);
     expect(fs.readFileSync(copy, "utf8")).toBe(content);
@@ -172,40 +175,43 @@ function prepareSmallFile() {
   return { source, target, copy: () => !step.done && step.value[2]?.filter?.(source, target) };
 }
 
-it
-  .runIf(process.platform === "linux")
-  .each<[string, string | undefined, (target: string) => void]>([
-    ["exists already", "previous copy", (target) => fs.writeFileSync(target, "previous copy")],
-    [
-      "cannot be written",
-      undefined,
-      () => vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC")),
-    ],
-    [
-      "cannot be closed",
-      undefined,
-      () => {
-        const close = fs.closeSync;
-        vi.spyOn(fs, "closeSync").mockImplementationOnce((fd) => {
-          close(fd);
-          fail("ENOSPC")();
-        });
-      },
-    ],
-  ])("leaves a file to the tree copy when its target %s", (_name, left, prepare) => {
-  const { target, copy } = prepareSmallFile();
+it.runIf(process.platform === "linux").each<[string, boolean, (target: string) => void]>([
+  ["exists already", true, (target) => fs.writeFileSync(target, "previous copy")],
+  [
+    "cannot be written",
+    false,
+    () => vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC")),
+  ],
+  [
+    "cannot be closed",
+    false,
+    () => {
+      const close = fs.closeSync;
+      vi.spyOn(fs, "closeSync").mockImplementationOnce((fd) => {
+        close(fd);
+        fail("ENOSPC")();
+      });
+    },
+  ],
+])("copies a file again when its target %s (left to the tree copy: %s)", (...row) => {
+  const [, left, prepare] = row;
+  const { source, target, copy } = prepareSmallFile();
+  fs.chmodSync(source, 0o400);
   prepare(target);
 
-  expect(copy()).toBe(true);
-  expect(fs.existsSync(target) ? fs.readFileSync(target, "utf8") : undefined).toBe(left);
+  expect(copy()).toBe(left);
+  expect(fs.readFileSync(target, "utf8")).toBe(left ? "previous copy" : "asset");
+  expect(left || (fs.statSync(target).mode & 0o7777) === 0o400).toBe(true);
 });
 
-it.runIf(process.platform === "linux")("reports a new file that cannot be removed", () => {
-  const { copy } = prepareSmallFile();
-  vi.spyOn(fs, "writeFileSync").mockImplementationOnce(fail("ENOSPC"));
-  vi.spyOn(fs, "rmSync").mockImplementationOnce(fail("EACCES"));
+it.runIf(process.platform === "linux")("reports Node's error when the second copy fails", () => {
+  const { source, target, copy } = prepareSmallFile();
+  vi.spyOn(fs, "writeFileSync").mockImplementationOnce(() => {
+    fs.rmSync(source);
+    fail("ENOSPC")();
+  });
 
-  expect(copy).toThrow("EACCES");
+  expect(copy).toThrow(`copyfile '${source}' -> '${target}'`);
 });
 
 it.runIf(process.platform === "linux")("corrects the mode and tries the owner as Node does", () => {
@@ -219,29 +225,33 @@ it.runIf(process.platform === "linux")("corrects the mode and tries the owner as
     open(file, flags, file === target ? 0o600 : mode),
   );
   const chown = vi.spyOn(fs, "fchownSync").mockImplementationOnce(fail("EPERM"));
+  const copyAgain = vi.spyOn(fs, "copyFileSync");
 
   expect(copy()).toBe(false);
+  expect(copyAgain).not.toHaveBeenCalled();
   expect(fs.readFileSync(target, "utf8")).toBe("asset");
   expect(fs.statSync(target).mode & 0o7777).toBe(0o640);
   expect(chown).toHaveBeenCalledExactlyOnceWith(expect.any(Number), entry.uid, entry.gid);
 });
 
 it.runIf(process.platform === "linux").each([
-  ["it has special mode bits", false, 0o2000, 0],
-  ["it is larger than 64 KiB", false, 0, 64 * 1024],
-  ["it has grown since it was listed", true, 0, -1],
-] as const)("leaves a file to the tree copy when %s (and the next one: %s)", (...row) => {
-  const [, next, modeBits, sizeOffset] = row;
+  ["it has special mode bits", 0, 0o2000, 0],
+  ["it is larger than 64 KiB", 0, 0, 64 * 1024],
+  ["it has grown since it was listed", 1, 0, -1],
+] as const)("leaves a file to the tree copy when %s (opened: %s)", (...row) => {
+  const [, opened, modeBits, sizeOffset] = row;
   const { source, target, copy } = prepareSmallFile();
   const entry = fs.lstatSync(source);
   entry.mode |= modeBits;
   entry.size += sizeOffset;
   vi.spyOn(fs, "lstatSync").mockReturnValueOnce(entry);
+  const open = vi.spyOn(fs, "openSync");
 
   expect(copy()).toBe(true);
+  expect(open).toHaveBeenCalledTimes(opened);
   expect(fs.existsSync(target)).toBe(false);
-  expect(copy()).toBe(next);
-  expect(fs.existsSync(target)).toBe(!next);
+  expect(copy()).toBe(false);
+  expect(fs.existsSync(target)).toBe(true);
 });
 
 it.runIf(process.platform !== "win32")(

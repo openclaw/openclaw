@@ -7,6 +7,7 @@ import {
   restorePluginRecoverySourceResolver,
   snapshotPluginRecoverySourceResolver,
 } from "./plugin-generation-source-lookup.js";
+import { pluginRecoveryDirectWrites } from "./plugin-source-capture-context.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
@@ -15,7 +16,7 @@ afterEach(() => {
 });
 
 describe("plugin generation source lookup", () => {
-  it.each(["sync", "async"] as const)(
+  it.each(["direct", "sync", "async"] as const)(
     "%s recovery includes later graph additions and relocates dependency links",
     async (mode) => {
       const parent = fs.realpathSync(tempDirs.make("plugin-generation-recovery-"));
@@ -63,14 +64,18 @@ describe("plugin generation source lookup", () => {
       const recovery =
         mode === "async"
           ? await lookup.captureRecoverySourceAsync()
-          : lookup.captureRecoverySource();
-      const written = open.mock.calls
-        .filter(([file, flags]) => flags === "wx" && String(file).endsWith(".js"))
-        .map(([file]) => path.basename(String(file)));
-      expect(written.toSorted()).toEqual(
-        mode === "sync" && process.platform === "linux" ? ["index.js", "later.js"] : [],
-      );
+          : pluginRecoveryDirectWrites.run(mode === "direct" || undefined, () =>
+              lookup.captureRecoverySource(),
+            );
       try {
+        if (mode !== "async") {
+          const written = open.mock.calls
+            .filter(([file, flags]) => flags === "wx" && String(file).endsWith(".js"))
+            .map(([file]) => path.basename(String(file)));
+          expect(written.toSorted()).toEqual(
+            mode === "direct" && process.platform === "linux" ? ["index.js", "later.js"] : [],
+          );
+        }
         fs.rmSync(boundaryRoot, { recursive: true, force: true });
         expect(fs.readFileSync(recovery.resolve(laterSource), "utf8")).toBe("export default 2;\n");
         expect(recovery.directories.has(path.dirname(recovery.resolve(laterSource)))).toBe(true);
@@ -91,6 +96,27 @@ describe("plugin generation source lookup", () => {
       }
     },
   );
+
+  it("reports why a copy failed when its folder cannot be removed either", () => {
+    const root = tempDirs.make("plugin-generation-recovery-failure-");
+    const lookup = createPluginGenerationSourceLookup({
+      rootDir: root,
+      sourceRoot: root,
+      capturedRoot: root,
+      boundaryRoot: root,
+      capturedPaths: new Map(),
+      capturedDirectories: new Set(),
+      hardlinkedSources: new Set(),
+      assertModuleAvailable: () => {},
+    });
+    const failure = (code: string) => () => {
+      throw Object.assign(new Error(code), { code });
+    };
+    vi.spyOn(fs, "cpSync").mockImplementationOnce(failure("ENOSPC"));
+    vi.spyOn(fs, "rmSync").mockImplementationOnce(failure("EACCES"));
+
+    expect(lookup.captureRecoverySource).toThrow(/ENOSPC.*EACCES/);
+  });
 
   it("reuses isolated recovery facts for transport", () => {
     const root = path.resolve("fixture-source");

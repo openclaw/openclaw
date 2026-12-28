@@ -52,7 +52,7 @@ function lacksServerCopy(directory: string): boolean {
   }
 }
 
-/** The tree copy takes a failed file over: it repeats the step and names the file. */
+/** Leaves the file to the tree copy unless it could create it. */
 function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer): boolean {
   let created = false;
   try {
@@ -84,12 +84,13 @@ function tryWriteFile(from: string, to: string, entry: fs.Stats, buffer: Buffer)
       fs.closeSync(source);
     }
   } catch {
-    // Reported by the tree copy, unless it succeeds.
+    // Node's copy tries again and reports the error with both paths.
   }
   if (created) {
-    fs.rmSync(to, { force: true });
+    fs.chmodSync(to, 0o600);
+    fs.copyFileSync(from, to);
   }
-  return false;
+  return created;
 }
 
 export function* copyPluginRecoveryFiles(
@@ -104,7 +105,7 @@ export function* copyPluginRecoveryFiles(
   const { rootDir, boundaryRoot, references, namespaces } = input;
   const fileReferenceTargets = new Map<string, PluginNativeArtifactFact>();
   let copiedBytes = 0;
-  let buffer =
+  const buffer =
     writeSmallFiles && process.platform === "linux" && lacksServerCopy(directory)
       ? Buffer.allocUnsafe(64 * 1024 + 1)
       : undefined;
@@ -139,18 +140,13 @@ export function* copyPluginRecoveryFiles(
               return false;
             }
           }
-          if (
+          return !(
             buffer &&
             entry.isFile() &&
             entry.size < buffer.length &&
-            (entry.mode & 0o7000) === 0
-          ) {
-            if (tryWriteFile(from, to, entry, buffer)) {
-              return false;
-            }
-            buffer = undefined;
-          }
-          return true;
+            (entry.mode & 0o7000) === 0 &&
+            tryWriteFile(from, to, entry, buffer)
+          );
         }
         if (linkPluginNativeReference(fact.capturedPath, to, fact) !== "symlink") {
           fileReferenceTargets.set(to, fact);

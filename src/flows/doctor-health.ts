@@ -131,8 +131,12 @@ export async function runDoctorHealthFlow(
     });
   const { withPluginGenerationSourceCustody } =
     await import("../plugins/plugin-generation-source-lookup.js");
+  const { pluginRecoveryDirectWrites } =
+    await import("../plugins/plugin-source-capture-context.js");
   await withPluginGenerationSourceCustody(() =>
-    custody ? withCommandProcessScope(run, undefined, custody) : run(),
+    pluginRecoveryDirectWrites.run(true, () =>
+      custody ? withCommandProcessScope(run, undefined, custody) : run(),
+    ),
   ).catch(async (error: unknown) => {
     const { reportDoctorReadOnlyFilesystemError } =
       await import("../commands/doctor-maintenance-inspection.js");

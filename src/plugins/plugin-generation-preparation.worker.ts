@@ -35,7 +35,10 @@ import {
 import { retainPluginNativeRoot } from "./plugin-native-root-lease.js";
 import { withPluginSourceCaptureDirectory } from "./plugin-package-metadata-capture.js";
 import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
-import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import {
+  pluginRecoveryDirectWrites,
+  withPluginSourceCaptureStorage,
+} from "./plugin-source-capture-context.js";
 import { recordPluginNativeLoad } from "./plugin-source-capture-native-loads.js";
 import {
   acquirePluginSourceSnapshot,
@@ -256,7 +259,10 @@ function createPreparationSession(
             withPluginSourceCaptureStorage(current.storage, () =>
               withPluginSourceCaptureDirectory(
                 current.scratch,
-                () => (current.readOnly ? withArtifactPreservingStateReads(run) : run()),
+                () =>
+                  pluginRecoveryDirectWrites.run(current.directWrites, () =>
+                    current.readOnly ? withArtifactPreservingStateReads(run) : run(),
+                  ),
                 current.managedRoot,
               ),
             ),

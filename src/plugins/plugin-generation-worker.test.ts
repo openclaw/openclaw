@@ -40,7 +40,10 @@ import {
 } from "./plugin-native-admission-state.js";
 import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import type { PluginSourceAdmissionReceipt } from "./plugin-source-admission.types.js";
-import { withPluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import {
+  pluginRecoveryDirectWrites,
+  withPluginSourceCaptureStorage,
+} from "./plugin-source-capture-context.js";
 import { writeArtifacts as writeTree } from "./public-surface.test-support.js";
 
 const temp = useAutoCleanupTempDirTracker(afterEach);
@@ -132,6 +135,47 @@ it("binds and loads an asynchronously prepared dependency graph without synchron
     }),
   );
 });
+
+it.runIf(process.platform === "linux" && !process.versions.bun).each([true, undefined] as const)(
+  "writes the worker's recovery copy directly on NFS when its caller asks for it (%s)",
+  async (direct) => {
+    const { root, source, entry } = sourceFixture();
+    const log = path.join(root, "written");
+    fs.writeFileSync(log, "");
+    const preload = `import fs from "node:fs";
+      const { openSync, readFileSync } = fs;
+      fs.readFileSync = (file, ...rest) => file === "/proc/self/mountinfo"
+        ? "36 25 0:36 / /state rw - nfs4 server:/ rw,vers=4.1\\n"
+        : String(file).startsWith("/proc/self/fdinfo/") ? "mnt_id:\\t36\\n" : readFileSync(file, ...rest);
+      fs.openSync = (file, flags, ...rest) => {
+        if (flags === "wx" && String(file).endsWith("index.js")) {
+          fs.appendFileSync(${JSON.stringify(log)}, "index.js\\n");
+        }
+        return openSync(file, flags, ...rest);
+      };`;
+    await closeDefaultRetainedNativeWorkerSource();
+    vi.stubEnv(
+      "NODE_OPTIONS",
+      `${process.env.NODE_OPTIONS ?? ""} --import=data:text/javascript,${encodeURIComponent(preload)}`,
+    );
+    try {
+      await withStorage(root, () =>
+        withPluginGenerationSourceCustody(() =>
+          pluginRecoveryDirectWrites.run(direct, () =>
+            withPrepared(
+              preparePluginGenerationArtifact({ rootDir: source, source: entry }),
+              (artifact) => expectSource(artifact, entry, "42"),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      await closeDefaultRetainedNativeWorkerSource();
+    }
+    expect(fs.readFileSync(log, "utf8")).toBe(direct ? "index.js\n" : "");
+  },
+);
 
 it("retains optional malformed metadata through asynchronous preparation without reopening it", async () => {
   const { root, source, entry } = sourceFixture();

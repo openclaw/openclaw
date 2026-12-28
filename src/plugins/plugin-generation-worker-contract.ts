@@ -29,6 +29,7 @@ export type GenerationWorkerInput = (
       storage: PluginSourceCaptureStorage;
       installRoots: PluginInstallRoots;
       readOnly: boolean;
+      directWrites?: true;
       retainSourceCustody?: boolean;
       independentOperationSource?: true;
       sourceCustodyId?: number;

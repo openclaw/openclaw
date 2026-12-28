@@ -53,7 +53,10 @@ import {
 import { PluginSnapshotDependencyError } from "./plugin-snapshot-dependency-error.js";
 import { withPluginSourceAdmissionPublisher } from "./plugin-source-admission-context.js";
 import { createPluginSourceAdmissionPublisher } from "./plugin-source-admission-store.js";
-import { resolvePluginSourceCaptureStorage } from "./plugin-source-capture-context.js";
+import {
+  pluginRecoveryDirectWrites,
+  resolvePluginSourceCaptureStorage,
+} from "./plugin-source-capture-context.js";
 import { subscribePluginNativeLoads } from "./plugin-source-capture-native-loads.js";
 import { createPluginSourceCaptureState } from "./plugin-source-capture-state.js";
 import { preparePluginSourceSnapshotAdmission } from "./plugin-source-snapshot-artifact.js";
@@ -580,6 +583,7 @@ async function prepareOwnedPluginGeneration(params: OwnedPreparationParameters) 
       storage,
       installRoots,
       readOnly,
+      directWrites: pluginRecoveryDirectWrites.getStore(),
       retainSourceCustody: params.retainSourceCustody,
       independentOperationSource: params.independentOperationSource,
       sourceCustodyId: params.sourceCustodyId,

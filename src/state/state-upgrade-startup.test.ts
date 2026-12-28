@@ -15,6 +15,7 @@ import { openClientCredentialCustody } from "../infra/client-credential-store.js
 import * as processRole from "../infra/database-engine/admission-scope.js";
 import { runSqliteImmediateTransactionSync } from "../infra/sqlite-transaction.js";
 import { sqliteWorkerPreloadEnv } from "../infra/sqlite-worker-preload.test-support.js";
+import { pluginRecoveryDirectWrites } from "../plugins/plugin-source-capture-context.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { withOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { createTrialPending, resolvePrefix, writeTrial } from "../update/store.js";
@@ -502,7 +503,7 @@ module.exports = () => {
 `,
       );
       const copies = () => fs.readFileSync(copyLog, "utf8").split("\n").filter(Boolean);
-      const planned: { copies: number; pending: string[] }[] = [];
+      const planned: { copies: number; direct?: true; pending: string[] }[] = [];
       const plan = startupMigrations.planDoctorStartupMigrations;
       vi.spyOn(startupMigrations, "planDoctorStartupMigrations").mockImplementation(
         async (params) => {
@@ -510,6 +511,7 @@ module.exports = () => {
           const owners = await plan(params);
           planned.push({
             copies: copies().length - before,
+            direct: pluginRecoveryDirectWrites.getStore(),
             pending: owners.filter((owner) => owner.pending === "work").map((owner) => owner.id),
           });
           return owners;
@@ -525,7 +527,11 @@ module.exports = () => {
         restore();
         syncBuiltinESMExports();
       }
-      expect(planned[0]).toEqual({ copies: 1, pending: ["cron-payloads"] });
+      expect(planned[0]).toEqual({
+        copies: 1,
+        direct: undefined,
+        pending: ["cron-payloads"],
+      });
       expect(copies().filter((directory) => fs.existsSync(directory))).toEqual([]);
       expect(fs.existsSync(quarantine)).toBe(false);
     });
