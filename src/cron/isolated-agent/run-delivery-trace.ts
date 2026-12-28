@@ -11,6 +11,7 @@ import { type ToolGrant, toolGrantNames } from "../../shared/tool-grant.js";
 import { resolveCronDeliveryDefaultsScope } from "../delivery-defaults.js";
 import { resolveCronDeliveryPlan, type CronDeliveryPlan } from "../delivery-plan.js";
 import {
+  cronChatTarget,
   hasExplicitCronDeliveryTarget,
   shouldResolveCronChatTarget,
 } from "../delivery-target-validation.js";
@@ -19,7 +20,6 @@ import {
   toolsAllowRequestsWebSearch,
 } from "../run-diagnostics.js";
 import { resolveCronScheduledToolPolicy } from "../scheduled-tool-policy.js";
-import { resolveCronDeliverySessionKey } from "../session-target.js";
 import type {
   CronDeliveryTrace,
   CronDeliveryTraceMessageTarget,
@@ -265,14 +265,11 @@ export async function resolveCronDeliveryContext(params: {
             : "delivery is disabled",
         ),
       }
-    : await resolveDeliveryTarget(params.cfg, params.agentId, {
-        ...deliveryPlan,
-        sessionTarget:
-          params.job.payload.kind === "agentTurn" ? params.job.sessionTarget : undefined,
-        sourceConversation:
-          deliveryPlan.mode === "announce" ? params.job.sourceConversation : undefined,
-        sessionKey: resolveCronDeliverySessionKey(params.job),
-      });
+    : await resolveDeliveryTarget(
+        params.cfg,
+        params.agentId,
+        cronChatTarget(params.job, deliveryPlan),
+      );
   const deliveryRequested = deliveryPlan.mode !== "none" && deliveryPlan.requested;
   const sourceDelivery = resolveCronSourceDeliveryPlan({ deliveryPlan, resolvedDelivery });
   const replyRouted = deliveryRequested && resolvedDelivery.ok;

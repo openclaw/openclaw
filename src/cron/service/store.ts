@@ -1,4 +1,6 @@
+import { isDeepStrictEqual } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { readRuntimeConfig } from "../../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../../config/sessions/paths.js";
 import { withSessionEntriesFromStoresInWorker } from "../../config/sessions/session-entry-read-runtime.js";
 import { createSqliteWorkerWriteAdmission } from "../../infra/sqlite-worker-store.js";
@@ -13,6 +15,9 @@ import {
   createCronCreatorAgentCheck,
   describeUnavailableCronAgent,
 } from "../agent-availability.js";
+import { resolveCronPlanChannel } from "../delivery-plan.js";
+import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
+import { resolveDeliveryTarget } from "../isolated-agent/delivery-target.js";
 import { captureCronMutationCommit } from "../mutation-completion.js";
 import { normalizeCronJobInput } from "../normalize.js";
 import { getInvalidPersistedCronJobReason } from "../persisted-shape.js";
@@ -382,6 +387,7 @@ export async function confirmCronCreatorChannels(
   state: CronServiceState,
   candidates: ReadonlyMap<string, CronCreatorChannelCheck>,
   source = captureCronJobMutationSource(state),
+  preview?: CronDeliveryChannelRead,
 ) {
   const { env, resolveSessionStorePath, sessionStorePath, resolveSessionEventTarget } = state.deps;
   const canRead = createCronCreatorAgentCheck(
@@ -408,9 +414,26 @@ export async function confirmCronCreatorChannels(
   };
   const pending: { id: string; check: CronCreatorChannelCheck; script?: Facts; turn?: Facts }[] =
     [];
+  const confirmed = new Map<string, CronCreatorChannelCheck>();
   for (const [id, check] of candidates) {
     if (!canRead(check)) {
       continue;
+    }
+    if (check.deliveryTarget) {
+      const { agentId } = check.deliveryTarget;
+      const route = resolveCronPlanChannel(check.deliveryTarget.route);
+      const { channel } =
+        preview && isDeepStrictEqual({ agentId, route }, preview.target)
+          ? preview
+          : await resolveDeliveryTarget(readRuntimeConfig(), agentId, route, { dryRun: true });
+      source.assertCurrent();
+      if (!channel || channel === "none" || isInternalMessageChannel(channel)) {
+        continue;
+      }
+      confirmed.set(id, { deliveryTarget: check.deliveryTarget });
+      if (!check.scriptOwnerKey) {
+        continue;
+      }
     }
     const target =
       check.turnTarget &&
@@ -424,6 +447,9 @@ export async function confirmCronCreatorChannels(
       script: check.scriptOwnerKey ? select(check.scriptOwnerKey) : undefined,
       turn: target?.sessionKey ? select(target.sessionKey, target.agentId) : undefined,
     });
+  }
+  if (!grouped.size) {
+    return confirmed;
   }
   const requests = Array.from(grouped, ([agentId, entries]) => ({
     agentId,
@@ -451,7 +477,6 @@ export async function confirmCronCreatorChannels(
           }
         }
       }
-      const confirmed = new Map<string, CronCreatorChannelCheck>();
       for (const { id, check, script, turn } of pending) {
         if ((!script || script.room) && (!turn || turn.channel)) {
           confirmed.set(id, check);

@@ -63,6 +63,14 @@ export type CronDelivery = {
   failureDestination?: CronFailureDestination;
 };
 
+export type CronDeliveryPlan = Pick<
+  CronDelivery,
+  "mode" | "target" | "directPolicy" | "channel" | "to" | "threadId" | "accountId"
+> & {
+  source: "delivery";
+  requested: boolean;
+};
+
 type CronCompletionDestination = {
   mode: "webhook";
   to?: string;

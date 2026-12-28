@@ -868,12 +868,16 @@ export const cronHandlers: GatewayRequestHandlers = {
                   ? currentJob.toolsAllowProvenance
                   : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               return {
-                async readDelivery() {
+                async readDelivery(onChannelResolved) {
                   const nextJob = await validateUpdate(lockedJob);
+                  if (updateOptions.sourceConversation) {
+                    nextJob.sourceConversation = updateOptions.sourceConversation;
+                  }
                   deliveryPreview = await resolveCronDeliveryFailurePreview({
                     cfg,
                     defaultAgentId: context.cron.getDefaultAgentId(),
                     job: nextJob,
+                    onChannelResolved,
                   });
                   return origin?.channel;
                 },

@@ -3,7 +3,10 @@ import { resolveEmbeddedAttemptToolConstructionPlan } from "../agents/embedded-a
 import { resolveScheduledToolCallerContext } from "../agents/scheduled-tool-policy.js";
 import { DEFAULT_ACCOUNT_ID } from "../routing/account-id.js";
 import { resolveSessionKeyConversationScope } from "../sessions/session-conversation-scope.js";
-import { shouldResolveCronChatTarget } from "./delivery-target-validation.js";
+import {
+  shouldResolveCronChatTarget,
+  type CronDeliveryChannelRead,
+} from "./delivery-target-validation.js";
 import {
   normalizeCronScheduledToolCallerOrigin,
   resolveCronScheduledToolPolicy,
@@ -67,6 +70,7 @@ export function cronScriptReferencesMcp(script: string): boolean {
 export type CronCreatorChannelCheck = {
   scriptOwnerKey?: string;
   turnTarget?: { agentId?: string; sessionKey?: string };
+  deliveryTarget?: CronDeliveryChannelRead["target"];
 };
 
 type CronCreatorReauthorizationJob = {
@@ -99,6 +103,7 @@ function cronScriptUsesAccount(job: CronCreatorReauthorizationJob): boolean {
 
 export function resolveCronCreatorReauthorization(
   job: CronCreatorReauthorizationJob,
+  deliveryTarget?: () => CronCreatorChannelCheck["deliveryTarget"],
 ): boolean | CronCreatorChannelCheck {
   if (job.openClawIdSuspension) {
     return true;
@@ -133,7 +138,12 @@ export function resolveCronCreatorReauthorization(
     const chatRoute = job.delivery
       ? shouldResolveCronChatTarget(job.delivery)
       : job.sessionTarget !== "main";
-    if (!chatRoute) {
+    if (chatRoute) {
+      const target = deliveryTarget?.();
+      if (target) {
+        check.deliveryTarget = target;
+      }
+    } else {
       const sessionKey = resolveCronContinuationSessionKey(job);
       if (!sessionKey && job.sessionTarget !== "main") {
         return true;
@@ -144,7 +154,7 @@ export function resolveCronCreatorReauthorization(
   if (cronScriptUsesAccount(job)) {
     check.scriptOwnerKey = policy.ownerSessionKey;
   }
-  return check.scriptOwnerKey || check.turnTarget ? check : false;
+  return check.scriptOwnerKey || check.turnTarget || check.deliveryTarget ? check : false;
 }
 
 export function cronJobNeedsCreatorReauthorization(params: {

@@ -14,6 +14,7 @@ import {
 } from "../../cron/agent-id.js";
 import { assertValidCronCreateDelivery } from "../../cron/delivery-channel-validation.js";
 import { resolveCronDeliveryPreview } from "../../cron/delivery-preview.js";
+import type { CronDeliveryChannelRead } from "../../cron/delivery-target-validation.js";
 import { cronAddResultReadView } from "../../cron/job-read-view.js";
 import { readPluginCommandCreation } from "../../cron/plugin-command-creation.js";
 import { CronStreamApprovalEndedError } from "../../cron/stream-approval-outcome.js";
@@ -280,10 +281,14 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
         }
       : undefined;
   let deliveryPreview: CronDeliveryPreview | undefined;
+  let deliveryChannel: CronDeliveryChannelRead | undefined;
   let result: Awaited<ReturnType<typeof context.cron.add>>;
   try {
     deliveryPreview = await resolveCronDeliveryPreview({
       ...previewContext,
+      onChannelResolved: (read) => {
+        deliveryChannel = read;
+      },
       job: {
         ...jobCreate,
         sourceConversation: creatorOptions.sourceConversation,
@@ -311,6 +316,7 @@ export const cronAddHandler: GatewayRequestHandler = async (request) => {
       onApprovalCommitted: execPolicy?.onApprovalCommitted,
       mutate: (streamExecApproval) =>
         context.cron.add(jobCreate, {
+          deliveryChannel,
           streamExecApproval,
           validateJob: (job) => {
             if (job.enabled && job.payload.kind === "command" && creatorAuthority) {

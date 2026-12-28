@@ -239,6 +239,7 @@ export async function add(
       source,
       mutation,
       configuredChannels,
+      deliveryChannel: opts?.deliveryChannel,
       prepareDelivery(previousJob, nextJob) {
         mutation.options.declaredAlert = prepareDeclaredFailureAlert(state, previousJob, nextJob);
       },

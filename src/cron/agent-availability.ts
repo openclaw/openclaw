@@ -38,6 +38,7 @@ export function createCronCreatorAgentCheck(
     return available;
   };
   return (check: CronCreatorChannelCheck) =>
+    (!check.deliveryTarget || canReadAgent(check.deliveryTarget)) &&
     (!check.turnTarget || canReadAgent(check.turnTarget)) &&
     (!check.scriptOwnerKey || canReadAgent({ sessionKey: check.scriptOwnerKey }));
 }

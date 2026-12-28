@@ -9,6 +9,11 @@ import { resolveCronJobEffectiveAgentId } from "../agent-id.js";
 import { assertCronBindApplies } from "../bind-parent.js";
 import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronDeclarationOwnedBy } from "../declaration-owner.js";
+import {
+  resolveCronDeliveryDefaultsScope,
+  resolveCronDeliveryFields,
+} from "../delivery-defaults.js";
+import { cronChatTarget } from "../delivery-target-validation.js";
 import { clearCronOwnerAccountPins, retireTransferredCronAuthority } from "../human-owner.js";
 import {
   decodePluginCommandSchedule,
@@ -85,10 +90,37 @@ export function createCronCreatorChannelGuard(
     isAvailable,
   );
   return (jobId: string, check: CronCreatorChannelCheck) => {
-    if (!isDeepStrictEqual(snapshot.confirmedChannels?.get(jobId), check) || !available(check)) {
+    const confirmed = snapshot.confirmedChannels?.get(jobId);
+    if (
+      check.deliveryTarget &&
+      !isDeepStrictEqual(confirmed?.deliveryTarget, check.deliveryTarget)
+    ) {
+      throw new TypeError(
+        "This automation needs a channel to use its account. Set delivery.channel or choose a conversation with a remembered channel. No changes were saved.",
+      );
+    }
+    if (!isDeepStrictEqual(confirmed, check) || !available(check)) {
       throw cronCreatorChannelRequiredError();
     }
   };
+}
+
+function creatorRequirements(job: CronStoredJob, snapshot: CronJobMutationContext) {
+  return resolveCronCreatorReauthorization(job, () => {
+    const defaults = resolveCronDeliveryDefaultsScope(
+      snapshot.cronConfig,
+      job,
+      snapshot.defaultAgentId,
+    );
+    const plan = resolveCronDeliveryFields(job, defaults);
+    if (!defaults.agentId || (plan.channel && plan.channel !== "last" && !plan.target)) {
+      return undefined;
+    }
+    return {
+      agentId: defaults.agentId,
+      route: cronChatTarget(job, plan),
+    };
+  });
 }
 
 function cronCreatorChannelRequiredError() {
@@ -561,13 +593,14 @@ export function planCronJobMutation(
     if (!options.requireOwnerReauthorization && !changedOwner) {
       // An unchanged requirement lets the owner edit a blocked job. Changing
       // the script owner or target conversation requires fresh evidence.
-      const required = nextJob.enabled && previousJob && resolveCronCreatorReauthorization(nextJob);
+      const required = nextJob.enabled && creatorRequirements(nextJob, snapshot);
       if (
-        previousJob &&
         required &&
-        (!previousJob.enabled ||
-          explicitlyMutatesToolsAllow ||
-          !isDeepStrictEqual(required, resolveCronCreatorReauthorization(previousJob)))
+        (previousJob
+          ? !previousJob.enabled ||
+            explicitlyMutatesToolsAllow ||
+            !isDeepStrictEqual(required, creatorRequirements(previousJob, snapshot))
+          : required !== true && required.deliveryTarget)
       ) {
         if (required === true || !snapshot.requireCreatorChannels) {
           throw cronCreatorChannelRequiredError();

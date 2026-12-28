@@ -15,6 +15,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import type { CronAgentAvailability } from "../agent-availability.js";
 import type { CronJobConfigRevisionResult } from "../config-revision.js";
 import type { CronCompletionDeliveryFence } from "../delivery-attempt-fence.js";
+import type { CronDeliveryChannelRead } from "../delivery-target-validation.js";
 import type { resolveCronListSnapshotRows } from "../list-snapshot-revision.js";
 import type { PluginCommandScheduleHost } from "../plugin-command-schedule.types.js";
 import { toPublicCronJob } from "../public-job.js";
@@ -682,7 +683,11 @@ export type CronRemoveOptions = CronCommitGuardOptions & {
   systemOwned?: boolean;
   expectedConfigRevision?: string;
 };
+export type CronDeliveryReader = (
+  onChannelResolved?: (read: CronDeliveryChannelRead) => void,
+) => Promise<string | undefined>;
+
 export type CronUpdatePrecondition = (
   job: CronJob,
   nowMs: number,
-) => void | Promise<void> | { readDelivery: () => Promise<string | undefined> };
+) => void | Promise<void> | { readDelivery: CronDeliveryReader };

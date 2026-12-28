@@ -1,4 +1,5 @@
-import type { CronDelivery } from "./types.js";
+import { resolveCronDeliverySessionKey } from "./session-target.js";
+import type { CronDelivery, CronDeliveryPlan, CronStoredJob } from "./types.js";
 
 export function hasExplicitCronDeliveryTarget(plan: {
   target?: "owner";
@@ -22,6 +23,23 @@ export function shouldResolveCronChatTarget(delivery: CronDelivery): boolean {
     (delivery.mode !== "none" || hasExplicitCronDeliveryTarget(delivery))
   );
 }
+
+export function cronChatTarget(
+  job: Pick<CronStoredJob, "sessionTarget" | "sessionKey" | "sourceConversation" | "payload">,
+  plan: CronDeliveryPlan,
+) {
+  return {
+    ...plan,
+    sessionTarget: job.payload.kind === "agentTurn" ? job.sessionTarget : undefined,
+    sourceConversation: plan.mode === "announce" ? job.sourceConversation : undefined,
+    sessionKey: resolveCronDeliverySessionKey(job),
+  };
+}
+
+export type CronDeliveryChannelRead = {
+  target: { agentId: string; route: ReturnType<typeof cronChatTarget> };
+  channel?: string;
+};
 
 function assertNonBlankStringField(field: string, value: unknown) {
   if (value === undefined || value === null) {

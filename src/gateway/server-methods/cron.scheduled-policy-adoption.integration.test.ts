@@ -1,6 +1,6 @@
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { GatewayClientRequestError } from "../../../packages/gateway-client/src/request-error.js";
 import { useAutoCleanupTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import { createOperationalRunInstanceRef } from "../../agents/admitted-run-context.js";
@@ -36,6 +36,7 @@ import { replaceSessionEntrySync } from "../../config/sessions/session-accessor.
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { admitScheduledOccurrence } from "../../cron/execution-context-admission.js";
 import { resolveScheduledRequester } from "../../cron/execution-context.js";
+import * as deliveryTargets from "../../cron/isolated-agent/delivery-target.js";
 import type { CronScheduledToolCallerOrigin } from "../../cron/scheduled-tool-policy.js";
 import type { CronService } from "../../cron/service.js";
 import { loadCronStore, saveCronStore } from "../../cron/store.js";
@@ -50,9 +51,11 @@ import {
 import * as plugins from "../../plugins/runtime.js";
 import {
   createChannelTestPluginBase,
+  createDirectOutboundTestAdapter,
   createTestRegistry,
 } from "../../test-utils/channel-plugins.js";
 import { cleanupSessionStateForTest } from "../../test-utils/session-state-cleanup.js";
+import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { createAgentRuntimeApprovalAuthorityValidator } from "../agent-runtime-approval-authority.js";
 import type { AgentRuntimeIdentity } from "../agent-runtime-identity-token.js";
 import { mintCronCreatorAuthorityGrant } from "../cron-creator-authority-grant.js";
@@ -169,10 +172,11 @@ async function withAgentManagement<T>(
   }
 }
 
-function createFixture() {
+function createFixture(channels?: string[]) {
   const storePath = path.join(expectDefined(stateDir, "test state"), "cron", "jobs.json");
   const service = createReadService({
     storePath,
+    ...(channels && { listConfiguredChannels: () => channels }),
     cronEnabled: false,
     enqueueSystemEvent: vi.fn(),
     runIsolatedAgentJob: vi.fn(async () => ({ status: "ok" as const })),
@@ -193,6 +197,157 @@ function createFixture() {
   });
   return { storePath, service, context, makeJob };
 }
+
+function localReport(channels: string[]) {
+  const previous = plugins.captureActivePluginRegistrySnapshot();
+  onTestFinished(() => plugins.restoreActivePluginRegistrySnapshot(previous));
+  plugins.setActivePluginRegistry(
+    createTestRegistry(
+      channels.map((id) => ({
+        pluginId: id,
+        source: "test",
+        plugin: {
+          ...createChannelTestPluginBase({ id, config: { listAccountIds: () => [accountId] } }),
+          messaging: { targetPrefixes: [id] },
+          outbound: createDirectOutboundTestAdapter({ channel: id }),
+        },
+      })),
+    ),
+  );
+  const { service, storePath, context, makeJob } = createFixture(channels);
+  const key = "agent:main:dashboard:report";
+  const origin = { kind: "local" } as const;
+  const input = makeJob({
+    sessionKey: key,
+    owner: { agentId: "main", sessionKey: key, accountId },
+    delivery: { mode: "announce", channel: "telegram", to: "123" },
+  });
+  const authority = {
+    scheduledToolPolicy: cronAccountPolicy(key, accountId),
+    toolsAllowProvenance: { version: 1, source: "authenticated-requester", callerOrigin: origin },
+  } as const;
+  const read = async () => (await loadCronStore(storePath)).jobs;
+  return { service, context, key, origin, input, authority, read };
+}
+
+it("preserves a local account job when its new last route has no channel", async () => {
+  const { service, context, key, origin, input, authority, read } = localReport([
+    "telegram",
+    "slack",
+  ]);
+  const { id } = await service.add(input, authority);
+  const saved = await read();
+  expect(saved).toMatchObject([
+    {
+      enabled: true,
+      delivery: { channel: "telegram" },
+      scheduledToolPolicy: { mode: "account", ownerAccountId: accountId },
+      toolsAllowProvenance: { callerOrigin: origin },
+    },
+  ]);
+  await withAgentManagement(
+    async (identity, management) => {
+      const resolve = vi.spyOn(deliveryTargets, "resolveDeliveryTarget");
+      const edit = async () => {
+        const client = createSyntheticPluginRuntimeClient();
+        client.internal = {
+          ...client.internal,
+          agentRuntimeIdentity: {
+            ...identity,
+            cronManagementGrant: management.mint("cron.update"),
+          },
+        };
+        const patch = { delivery: { channel: "last" } };
+        return await callCron(context, "cron.update", { id, patch }, { client });
+      };
+      const reply = await edit();
+      expect(reply.mock.calls).toEqual([
+        [
+          false,
+          undefined,
+          expect.objectContaining({ message: expect.stringContaining("delivery.channel") }),
+        ],
+      ]);
+      expect(await read()).toEqual(saved);
+      expect(resolve).toHaveBeenCalledOnce();
+      replaceSessionEntrySync(
+        { agentId: "main", sessionKey: key },
+        {
+          sessionId: "local-route",
+          updatedAt: 1,
+          delivery: normalizeSessionDeliveryState({
+            context: { channel: "telegram", to: "123", accountId },
+          }),
+        },
+      );
+      const accepted = await edit();
+      expect(accepted.mock.calls).toEqual([
+        [true, expect.objectContaining({ id, reauthorizationRequired: false }), undefined],
+      ]);
+      const sourceConversation = { sessionKey: key, sessionId: "local-route" };
+      expect(resolve.mock.calls[1]?.[2]).toMatchObject({ sessionKey: key, sourceConversation });
+      expect(resolve).toHaveBeenCalledTimes(2);
+      expect(await read()).toMatchObject([
+        {
+          id,
+          enabled: true,
+          sourceConversation,
+          delivery: { channel: "last", to: "123" },
+          toolsAllowProvenance: { callerOrigin: origin },
+        },
+      ]);
+    },
+    { origin, sessionKey: key },
+  );
+});
+
+it("checks a local account route on creation, replacement and enable but still allows pausing", async () => {
+  const { service, input, authority, read } = localReport([]);
+  const report = { ...input, declarationKey: "agent:main:account-report" };
+  const delivery = { mode: "announce", channel: "last", to: "123" } as const;
+  const declare = () => service.add({ ...report, delivery }, authority);
+  await expect(declare()).rejects.toThrow("delivery.channel");
+  expect(await read()).toEqual([]);
+  const { id } = await service.add(report, authority);
+  const saved = await read();
+  await expect(declare()).rejects.toThrow("delivery.channel");
+  const captureRuntimeAuthority = vi.fn();
+  await expect(
+    service.update(
+      id,
+      { delivery: { ...delivery, mode: "none" } },
+      {
+        ...authority,
+        captureRuntimeAuthority,
+      },
+    ),
+  ).rejects.toThrow("delivery.channel");
+  expect(captureRuntimeAuthority).not.toHaveBeenCalled();
+  expect(await read()).toEqual(saved);
+  await service.update(id, { enabled: false, delivery }, authority);
+  await service.update(id, { description: "Edit while paused" });
+  await expect(service.update(id, { enabled: true })).rejects.toThrow("delivery.channel");
+  expect(await read()).toMatchObject([
+    { id, enabled: false, description: "Edit while paused", delivery },
+  ]);
+  await expect(
+    service.update(id, { enabled: true, delivery: { channel: "telegram" } }, authority),
+  ).resolves.toMatchObject({ id, enabled: true, delivery: { channel: "telegram" } });
+});
+
+it.each([
+  { channels: ["telegram", "slack"], to: "telegram:123" },
+  { channels: ["telegram"], to: "123" },
+  { channels: ["telegram"], to: undefined },
+])("accepts a local account channel for $channels with recipient $to", async ({ channels, to }) => {
+  const { service, input, authority, read } = localReport(channels);
+  const delivery = { mode: "announce", channel: "last", to } as const;
+  const resolve = vi.spyOn(deliveryTargets, "resolveDeliveryTarget");
+  const { id } = await service.add({ ...input, delivery }, authority);
+  expect(resolve).toHaveBeenCalledOnce();
+  await expect(resolve.mock.results[0]?.value).resolves.toMatchObject({ channel: "telegram" });
+  expect(await read()).toMatchObject([{ id, enabled: true, delivery: { channel: "last" } }]);
+});
 
 function routeCronCallsToGateway(
   context: ReturnType<typeof createFixture>["context"],

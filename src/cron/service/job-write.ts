@@ -18,6 +18,7 @@ import { captureCronSchedulerSnapshot } from "./scheduler-config.js";
 import {
   assertCronHostExecutionAllowed,
   type CronAddOptions,
+  type CronDeliveryReader,
   type CronServiceState,
 } from "./state.js";
 import {
@@ -32,7 +33,8 @@ export type CronJobWrite<T> = {
   mutation: CronJobMutation;
   nowMs?: number;
   configuredChannels?: readonly string[];
-  deliveryRead?: { job: CronStoredJob; read: () => Promise<string | undefined> };
+  deliveryChannel?: CronAddOptions["deliveryChannel"];
+  deliveryRead?: { job: CronStoredJob; read: CronDeliveryReader };
   prepareDelivery?: (previous: CronStoredJob, next: CronStoredJob, lastChannel?: string) => void;
   validateJob?: CronAddOptions["validateJob"];
   onPlanRejected?: CronAddOptions["onPlanRejected"];
@@ -88,7 +90,9 @@ export async function runCronJobMutation<T>(
   let step;
   if ("read" in first) {
     const { write, expected } = first;
-    const lastChannel = await first.read();
+    const lastChannel = await first.read((read) => {
+      write.deliveryChannel = read;
+    });
     step = await locked(state, () => select(write, { lastChannel, expected }));
   } else {
     step = first;
@@ -97,12 +101,15 @@ export async function runCronJobMutation<T>(
     return step.result;
   }
   const { write, checks, expected } = step;
-  const confirmed = await confirmCronCreatorChannels(state, checks, write.source).catch(
-    (error: unknown) => {
-      write.onPlanRejected?.();
-      throw error;
-    },
-  );
+  const confirmed = await confirmCronCreatorChannels(
+    state,
+    checks,
+    write.source,
+    write.deliveryChannel,
+  ).catch((error: unknown) => {
+    write.onPlanRejected?.();
+    throw error;
+  });
   return await locked(state, async () => {
     const { plan, snapshot } = await planWrite(state, write, { confirmed, expected });
     return await write.commit(plan, snapshot);
