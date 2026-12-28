@@ -77,6 +77,14 @@ it.each([false, true])(
       inventory ? [snapshot] : { status: "found", ...snapshot },
     );
     expect(spawnSync).toHaveBeenCalledTimes(1);
+    const args = native.mock.calls[0]![1];
+    const script = Buffer.from(String(args?.at(-1)), "base64").toString("utf16le");
+    expect(script).toContain("$task.LastRunTime");
+    if (inventory) {
+      expect(script).toContain("function Read-Folder($folder)");
+      expect(script).toContain("$folder.GetTasks(1)");
+      expect(script).toContain("$folder.GetFolders(0)");
+    }
   },
 );
 

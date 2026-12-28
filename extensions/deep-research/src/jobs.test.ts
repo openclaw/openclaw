@@ -19,6 +19,32 @@ afterEach(async () => {
 const fixture = (options: Parameters<typeof createResearchJobsFixture>[0] = {}) =>
   createResearchJobsFixture(options, (close) => cleanup.push(close));
 
+function waitForEntry(entered: Promise<void>, running: Promise<unknown>, message: string) {
+  return Promise.race([
+    entered,
+    running.then(() => {
+      throw new Error(message);
+    }),
+  ]);
+}
+
+function managedStatus(state: "running" | "cancelled") {
+  return { version: 1, ok: true, value: { state, handle, citations: [] } };
+}
+
+const isolatedModelResponse = (value: unknown) => ({
+  text: JSON.stringify(value),
+  provider: "example",
+  model: "research-model",
+  agentId: "main",
+  usage: { totalTokens: 10 },
+  execution: {
+    mode: "isolated-agent-runtime" as const,
+    owner: { kind: "harness" as const, id: "codex" },
+  },
+  audit: { caller: { kind: "plugin" as const, id: "deep-research" } },
+});
+
 const start = {
   action: "start",
   idempotencyKey: "stable-request",
@@ -274,20 +300,14 @@ describe("durable research tool", () => {
     await store.register(job.id, job);
     const recovered = await jobs.get(job.id, context);
     expect(recovered.state).toBe("paused");
-    const request = vi.mocked(runtime.gateway.request).mockResolvedValueOnce({
-      version: 1,
-      ok: true,
-      value: { state: "running", handle, citations: [] },
-    });
+    const request = vi
+      .mocked(runtime.gateway.request)
+      .mockResolvedValueOnce(managedStatus("running"));
     const cancelled = await jobs.cancel(recovered, context);
     expect(cancelled.state).toBe("paused");
     expect(cancelled.progress).toContain("not confirmed");
     expect(request.mock.calls[0]?.[1]).toMatchObject({ request: { action: "cancel", handle } });
-    request.mockResolvedValueOnce({
-      version: 1,
-      ok: true,
-      value: { state: "cancelled", handle, citations: [] },
-    });
+    request.mockResolvedValueOnce(managedStatus("cancelled"));
     expect((await jobs.run(cancelled, context)).state).toBe("cancelled");
   });
 });
@@ -307,12 +327,7 @@ describe("research recovery fault injection", () => {
           return receipt.promise;
         });
       const first = tool.execute("call-1", start);
-      await Promise.race([
-        entered.promise,
-        first.then(() => {
-          throw new Error("Operation ended before submission");
-        }),
-      ]);
+      await waitForEntry(entered.promise, first, "Operation ended before submission");
       const duplicate = await jobs.start(
         { question: "Research the river.", engine: "google" },
         "stable-request",
@@ -438,22 +453,13 @@ describe("research recovery fault injection", () => {
     const request = vi
       .mocked(runtime.gateway.request)
       .mockResolvedValueOnce(descriptor)
-      .mockResolvedValueOnce({
-        version: 1,
-        ok: true,
-        value: { state: "running", handle, citations: [] },
-      })
+      .mockResolvedValueOnce(managedStatus("running"))
       .mockImplementationOnce(() => {
         entered.resolve();
         return polling.promise;
       });
     const running = tool.execute("call-1", start);
-    await Promise.race([
-      entered.promise,
-      running.then(() => {
-        throw new Error("Operation ended before polling");
-      }),
-    ]);
+    await waitForEntry(entered.promise, running, "Operation ended before polling");
     const existing = await jobs.start(
       { question: "Research the river.", engine: "google" },
       "stable-request",
@@ -468,11 +474,7 @@ describe("research recovery fault injection", () => {
         reason: "Remote cancellation unsupported.",
       })
       .mockResolvedValueOnce(completed);
-    polling.resolve({
-      version: 1,
-      ok: true,
-      value: { state: "running", handle, citations: [] },
-    });
+    polling.resolve(managedStatus("running"));
     expect((await running).details).toMatchObject({ state: "completed" });
     expect(request.mock.calls.at(-2)?.[1]).toMatchObject({ request: { action: "cancel", handle } });
     expect(request.mock.calls.at(-1)?.[1]).toMatchObject({ request: { action: "poll", handle } });
@@ -490,12 +492,7 @@ describe("research recovery fault injection", () => {
       return discovery.promise;
     });
     const running = tool.execute("start", start);
-    await Promise.race([
-      entered.promise,
-      running.then(() => {
-        throw new Error("Operation ended before discovery");
-      }),
-    ]);
+    await waitForEntry(entered.promise, running, "Operation ended before discovery");
     const existing = await jobs.start(
       { question: "Research the river.", engine: "google" },
       "stable-request",
@@ -520,18 +517,9 @@ describe("research recovery fault injection", () => {
         entered.resolve();
         return receipt.promise;
       })
-      .mockResolvedValueOnce({
-        version: 1,
-        ok: true,
-        value: { state: "cancelled", handle, citations: [] },
-      });
+      .mockResolvedValueOnce(managedStatus("cancelled"));
     const running = tool.execute("start", start);
-    await Promise.race([
-      entered.promise,
-      running.then(() => {
-        throw new Error("Operation ended before submission");
-      }),
-    ]);
+    await waitForEntry(entered.promise, running, "Operation ended before submission");
     const existing = await jobs.start(
       { question: "Research the river.", engine: "google" },
       "stable-request",
@@ -539,7 +527,7 @@ describe("research recovery fault injection", () => {
     );
     await tool.execute("cancel", { action: "cancel", jobId: existing.id });
     expect(submissionSignal?.aborted).toBe(false);
-    receipt.resolve({ version: 1, ok: true, value: { state: "running", handle, citations: [] } });
+    receipt.resolve(managedStatus("running"));
     expect((await running).details).toMatchObject({ state: "cancelled" });
     expect(request.mock.calls.at(-1)?.[1]).toMatchObject({ request: { action: "cancel", handle } });
     await tool.execute("retry", start);
@@ -583,22 +571,13 @@ describe("research recovery fault injection", () => {
       const request = vi
         .mocked(runtime.gateway.request)
         .mockResolvedValueOnce(descriptor)
-        .mockResolvedValueOnce({
-          version: 1,
-          ok: true,
-          value: { state: "running", handle, citations: [] },
-        })
+        .mockResolvedValueOnce(managedStatus("running"))
         .mockImplementationOnce(() => {
           entered.resolve();
           return late.promise;
         });
       const running = tool.execute("start", start);
-      await Promise.race([
-        entered.promise,
-        running.then(() => {
-          throw new Error("No poll was admitted");
-        }),
-      ]);
+      await waitForEntry(entered.promise, running, "No poll was admitted");
       const rejected = expect(running).rejects.toThrow();
       if (reason === "service-reloaded") {
         await scheduler.stop();
@@ -643,21 +622,9 @@ describe("research recovery fault injection", () => {
     const entered = Promise.withResolvers<void>();
     const pendingResponse =
       Promise.withResolvers<Awaited<ReturnType<typeof runtime.llm.complete>>>();
-    const modelResponse = (text: string) => ({
-      text,
-      provider: "example",
-      model: "research-model",
-      agentId: "main",
-      usage: { totalTokens: 10 },
-      execution: {
-        mode: "isolated-agent-runtime" as const,
-        owner: { kind: "harness" as const, id: "codex" },
-      },
-      audit: { caller: { kind: "plugin" as const, id: "deep-research" } },
-    });
     const complete = vi
       .mocked(runtime.llm.complete)
-      .mockResolvedValueOnce(modelResponse('{"questions":["River"]}'))
+      .mockResolvedValueOnce(isolatedModelResponse({ questions: ["River"] }))
       .mockImplementationOnce(() => {
         entered.resolve();
         return pendingResponse.promise;
@@ -672,15 +639,10 @@ describe("research recovery fault injection", () => {
       "portable-crash",
       context,
     );
-    await Promise.race([
-      entered.promise,
-      running.then(() => {
-        throw new Error("Operation ended before paid completion");
-      }),
-    ]);
+    await waitForEntry(entered.promise, running, "Operation ended before paid completion");
     const rejected = expect(running).rejects.toThrow();
     await scheduler.stop();
-    pendingResponse.resolve(modelResponse('{"findings":[],"gaps":[],"queries":[]}'));
+    pendingResponse.resolve(isolatedModelResponse({ findings: [], gaps: [], queries: [] }));
     await rejected;
     const nextScheduler = createTestPluginServiceScheduler();
     cleanup.push(() => nextScheduler.stop());
@@ -726,7 +688,7 @@ describe("research recovery fault injection", () => {
     const rejected = expect(running).rejects.toThrow("parent stopped");
     parent.abort(new Error("parent stopped"));
     expect(startSignal?.aborted).toBe(false);
-    receipt.resolve({ version: 1, ok: true, value: { state: "running", handle, citations: [] } });
+    receipt.resolve(managedStatus("running"));
     await rejected;
     const [entry] = await readStore().entries();
     assert.ok(entry);
@@ -797,23 +759,11 @@ describe("research recovery fault injection", () => {
     const scheduler = createTestPluginServiceScheduler(createTestGatewayScheduler(clock.clock));
     const { jobs, api, runtime, context, readStore } = await fixture({ scheduler });
     const quote = "The measured river length is twelve kilometers.";
-    const modelResponse = (value: unknown) => ({
-      text: JSON.stringify(value),
-      provider: "example",
-      model: "research-model",
-      agentId: "main",
-      usage: { totalTokens: 10 },
-      execution: {
-        mode: "isolated-agent-runtime" as const,
-        owner: { kind: "harness" as const, id: "codex" },
-      },
-      audit: { caller: { kind: "plugin" as const, id: "deep-research" } },
-    });
     const complete = vi
       .mocked(runtime.llm.complete)
-      .mockResolvedValueOnce(modelResponse({ questions: ["River"] }))
+      .mockResolvedValueOnce(isolatedModelResponse({ questions: ["River"] }))
       .mockResolvedValueOnce(
-        modelResponse({
+        isolatedModelResponse({
           findings: [
             {
               statement: "The river is twelve kilometers long.",
@@ -825,7 +775,7 @@ describe("research recovery fault injection", () => {
         }),
       )
       .mockResolvedValueOnce(
-        modelResponse({
+        isolatedModelResponse({
           verdicts: [{ index: 0, verdict: "supported", reason: "Exact measurement" }],
           unanswered: [],
         }),
@@ -987,12 +937,7 @@ it("retains real portable phase and source observations before a model completes
     context,
   );
   try {
-    await Promise.race([
-      entered.promise,
-      running.then(() => {
-        throw new Error("Job ended before evidence assessment");
-      }),
-    ]);
+    await waitForEntry(entered.promise, running, "Job ended before evidence assessment");
     const [retained] = await jobs.list(context);
     assert.ok(retained);
     const read = await jobs.read(retained.id, context);

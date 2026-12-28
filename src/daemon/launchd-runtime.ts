@@ -44,6 +44,7 @@ import {
 import { mergeGatewayServiceEnv } from "./service-env-merge.js";
 import {
   ServiceInspectionError,
+  ServiceOwnershipRefusalError,
   type ServiceInspectionReason,
 } from "./service-inspection-error.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
@@ -217,10 +218,10 @@ export function launchAgentNeedsReloadSync(env: GatewayServiceEnv, timeoutMs?: n
   return compareLaunchAgentDefinitionSync(env, timeoutMs) === "different";
 }
 
-export async function readLoadedLaunchAgentState(
+async function readLoadedLaunchAgentJob(
   env: GatewayServiceEnv,
   options: { plistPath?: string; timeoutMs?: number } = {},
-): Promise<LoadedLaunchAgentState> {
+) {
   const label = resolveLaunchAgentLabel(env);
   const expectedPath = options.plistPath ?? resolveLaunchAgentPlistPath(env);
   const domain =
@@ -229,16 +230,8 @@ export async function readLoadedLaunchAgentState(
       : resolveLaunchAgentGuiDomain();
   const target = `${domain}/${label}`;
   const result = await execLaunchctl(["print", target], options.timeoutMs ?? 5_000);
-  const empty: GatewayServiceState = {
-    installed: false,
-    loadState: { status: "not-loaded" },
-    running: false,
-    env,
-    command: null,
-    runtime: { status: "stopped" },
-  };
   if (isLaunchctlNotLoaded(result)) {
-    return empty;
+    return null;
   }
   if (result.code !== 0) {
     throw new Error(`Cannot inspect launchd job ${target}: ${formatLaunchctlResultDetail(result)}`);
@@ -257,20 +250,45 @@ export async function readLoadedLaunchAgentState(
     args,
     resolveLaunchAgentEnvironmentReadOptions(env, label),
   );
+  const command: GatewayServiceCommandConfig = {
+    programArguments: layout ? args.slice(layout.commandStartIndex) : args,
+    ...(job.fields.get("working directory")
+      ? { workingDirectory: job.fields.get("working directory") }
+      : {}),
+    sourcePath,
+  };
+  return { command, job, target, program, programArguments: job.arguments, sourcePath };
+}
+
+export async function readLoadedLaunchAgentCommandLocation(env: GatewayServiceEnv) {
+  return (await readLoadedLaunchAgentJob(env))?.command ?? null;
+}
+
+export async function readLoadedLaunchAgentState(
+  env: GatewayServiceEnv,
+  options: { plistPath?: string; timeoutMs?: number } = {},
+): Promise<LoadedLaunchAgentState> {
+  const loaded = await readLoadedLaunchAgentJob(env, options);
+  if (!loaded) {
+    return {
+      installed: false,
+      loadState: { status: "not-loaded" },
+      running: false,
+      env,
+      command: null,
+      runtime: { status: "stopped" },
+    };
+  }
+  const { command, job, target, program, programArguments, sourcePath } = loaded;
   const environment = Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.environment ?? ""));
   const effectiveEnvironment = {
     ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.defaultEnvironment ?? "")),
     ...Object.fromEntries(parseLoadedLaunchAgentEnvironment(job.inheritedEnvironment ?? "")),
     ...environment,
   };
-  const command: GatewayServiceCommandConfig = {
-    programArguments: layout ? args.slice(layout.commandStartIndex) : args,
-    ...(job.fields.get("working directory")
-      ? { workingDirectory: job.fields.get("working directory") }
-      : {}),
-    ...(Object.keys(effectiveEnvironment).length ? { environment: effectiveEnvironment } : {}),
-    sourcePath,
-  };
+  if (Object.keys(effectiveEnvironment).length) {
+    command.environment = effectiveEnvironment;
+  }
   const parsed = job.runtime;
   const running = parsed.state === "running" || (parsed.pid !== undefined && parsed.pid > 1);
   return {
@@ -285,11 +303,28 @@ export async function readLoadedLaunchAgentState(
       runs: job.runs,
       sourcePath,
       program,
-      programArguments: job.arguments,
+      programArguments,
       workingDirectory: command.workingDirectory,
       environment,
     },
   };
+}
+
+export async function assertNotMacAppLoginItem(env: GatewayServiceEnv, preferLoaded = false) {
+  const label = process.platform === "darwin" ? resolveLaunchAgentLabel(env) : "";
+  if (label.toLowerCase() !== "ai.openclaw.mac") {
+    return;
+  }
+  const plistPath = resolveLaunchAgentPlistPath(env);
+  const loaded = await probeLaunchAgentState(`${resolveLaunchAgentGuiDomain()}/${label}`, 5_000);
+  const jobs = [
+    await readLaunchAgentProgramArgumentsFromFile(plistPath).catch(ignoreNonCleanupCommandError),
+    "programArguments" in loaded ? loaded : null,
+  ].slice(preferLoaded && "programArguments" in loaded ? 1 : 0);
+  if (jobs.some((job) => job?.programArguments?.at(-1)?.endsWith("/Contents/MacOS/OpenClaw"))) {
+    const message = `The OpenClaw app uses ${plistPath} for Launch at Login, so the "mac" profile cannot use it for a Gateway service. The login item was not changed. Use another profile name.`;
+    throw new ServiceOwnershipRefusalError("launchd-system-owned", message);
+  }
 }
 
 export async function readCorrespondingLaunchAgentCommand(

@@ -81,6 +81,7 @@ the scrape output for each series. Plugin metric families
 - `openclaw_gateway_main_thread_stalls_dropped_total` (counter, 128): Main-thread stall records dropped because the attribution buffer was full.
 - `openclaw_gateway_rpc_admission_seconds` (histogram, 256): Elapsed time from Gateway RPC receipt until handler invocation.
 - `openclaw_gateway_rpc_client_requests_total` (counter, 512): Gateway RPC requests by bounded handshake client kind.
+- `openclaw_gateway_rpc_failures_total` (counter, 256): Gateway RPC error responses sent, by method and error code.
 - `openclaw_gateway_rpc_first_response_seconds` (histogram, 256): Elapsed time until the first Gateway RPC response is sent.
 - `openclaw_gateway_rpc_handler_heap_delta_bytes` (histogram, 256): Exclusive RPC handler heap change; background work and GC can affect signed samples.
 - `openclaw_gateway_rpc_handler_heap_delta_exclusive_total` (counter, 256): Gateway RPC handlers with an exclusive main-thread heap-change sample.

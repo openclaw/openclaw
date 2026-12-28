@@ -231,6 +231,7 @@ export function* assembleOpenClawCodingTools(
             abortSignal: options?.abortSignal,
             spillOwner,
             prepareHostFileMutation: options?.prepareHostFileMutation,
+            onReadAudio: options?.onReadAudio,
             attachmentReadRoot,
             codingRoot,
             containmentRoot,
@@ -551,6 +552,7 @@ export function* assembleOpenClawCodingTools(
               options?.readDelegationConfig ??
               (options?.config ? createRuntimeConfigReader(options.config) : undefined),
             inheritedToolPolicySource: capabilityProfile.policy.inheritedToolPolicySource,
+            readInheritedToolPolicyScope: options?.childToolPolicyScope,
             processScopeKey: scopeKey,
           },
         )

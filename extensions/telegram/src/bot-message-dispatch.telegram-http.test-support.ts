@@ -218,6 +218,8 @@ export function createTelegramDispatchHttpFixture() {
           visibleMessages.set(messageId, text);
           if (fields.reply_markup !== undefined) {
             visibleMarkup.set(messageId, fields.reply_markup);
+          } else {
+            visibleMarkup.delete(messageId);
           }
           respondJson(response, {
             message_id: messageId,

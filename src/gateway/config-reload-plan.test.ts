@@ -1,10 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { ChannelPlugin } from "../channels/plugins/types.plugin.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createTestPluginApi } from "../plugin-sdk/plugin-test-api.js";
 import type { OpenClawPluginDefinition } from "../plugins/plugin-definition.types.js";
 import { createEmptyPluginRegistry } from "../plugins/registry.js";
 import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../plugins/runtime.js";
+import { normalizeAccountId } from "../routing/account-id.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase, createTestRegistry } from "../test-utils/channel-plugins.js";
 import { diffConfigPaths, diffGatewayReloadPaths } from "./config-diff.js";
 import {
   buildGatewayReloadPlan,
@@ -158,7 +161,7 @@ describe("Gateway core reload policy", () => {
   });
 
   it.each(["memory-core", "none"])(
-    "reloads the selected memory index service for provider changes (memory slot: %s)",
+    "reloads the selected index for provider or DM isolation changes (memory slot: %s)",
     async (memorySlot) => {
       const { default: memory } = await loadBundledPluginFacade<{
         default: OpenClawPluginDefinition;
@@ -171,6 +174,9 @@ describe("Gateway core reload policy", () => {
         createTestPluginApi({
           id: "memory-core",
           config: { plugins: { slots: { memory: memorySlot } } },
+          registerReload(registration) {
+            registry.reloads.push({ pluginId: "memory-core", source: "test", registration });
+          },
           registerService(service) {
             registry.services.push({
               pluginId: "memory-core",
@@ -189,6 +195,8 @@ describe("Gateway core reload policy", () => {
         "models.providers.ollama.headers",
         "models.providers.ollama",
         "models.providers",
+        "session.dmScope",
+        "bindings",
       ]) {
         const plan = buildGatewayReloadPlan([path]);
         expect(plan.restartGateway, path).toBe(false);
@@ -200,6 +208,61 @@ describe("Gateway core reload policy", () => {
       expect(buildGatewayReloadPlan(["models.mode"]).restartServices).toEqual(new Set());
     },
   );
+
+  it.each([
+    [["Root", "Ada"], ["Ada"], "Root", "canonical", "root"],
+    [["Root"], ["Root"], "Root", "canonical", "root"],
+    [["Root"], [], "Root", "exact", "Root"],
+    [["Root"], ["root"], "Root", "exact", null],
+    [["Root", "root"], ["root"], "Root", "exact", null],
+    [["Root", "root"], ["root"], "Root", "canonical", null],
+    [["root"], ["root", "Root"], "Root", "canonical", null],
+    [["work"], [], "work", "implicit-default", null],
+    [[], ["work"], "work", "implicit-default", null],
+    [["work", "ada"], ["work", "ada"], "work", "disable", null],
+    [["ada"], ["ada", "work"], "work", "canonical", "work"],
+    [["Default"], [], "Default", "canonical", null],
+    [["team.ops"], [], "team.ops", "canonical", null],
+    [["team", "team.ops"], ["team"], "team.ops", "canonical", null],
+  ] satisfies [
+    string[],
+    string[],
+    string,
+    "exact" | "canonical" | "implicit-default" | "disable",
+    string | null,
+  ][])("plans account reload %j -> %j for %s (%s)", (before, after, key, mode, target) => {
+    const config = (ids: string[], disabled?: string): OpenClawConfig => ({
+      channels: {
+        irc: { accounts: Object.fromEntries(ids.map((id) => [id, { enabled: id !== disabled }])) },
+      },
+    });
+    const plugin: ChannelPlugin = {
+      ...createChannelTestPluginBase({ id: "irc" }),
+      reload: { configPrefixes: ["channels.irc"], accountScopedRestart: true },
+      config: {
+        listAccountIds: (cfg) => {
+          const ids = Object.entries(cfg.channels?.irc?.accounts ?? {})
+            .filter(([, account]) => account.enabled !== false)
+            .map(([id]) => id);
+          if (mode === "implicit-default" && ids.length === 0) {
+            return ["default"];
+          }
+          return mode === "exact" ? ids : [...new Set(ids.map(normalizeAccountId))];
+        },
+        resolveAccount: () => ({}),
+      },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "irc", plugin, source: "test" }]));
+    const path = `channels.irc.accounts.${key}${mode === "disable" ? ".enabled" : ""}`;
+    const plan = buildGatewayReloadPlan([path], {
+      previousConfig: config(before),
+      candidateConfig: config(after, mode === "disable" ? key : undefined),
+    });
+    expect(plan.restartChannels).toEqual(new Set(target === null ? ["irc"] : []));
+    expect(plan.restartChannelAccounts).toEqual(
+      target === null ? new Map() : new Map([["irc", new Set([target])]]),
+    );
+  });
 
   it.each([
     { change: "allow", mode: "noop" },

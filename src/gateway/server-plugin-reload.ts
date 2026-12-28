@@ -16,6 +16,7 @@ import {
   PluginRuntimeApplicationError,
 } from "../plugins/lifecycle.js";
 import { PluginLoadFailureError } from "../plugins/loader-shared.js";
+import type { PluginLoadOptions } from "../plugins/loader-types.js";
 import { resolvePluginManifestInstallOwner } from "../plugins/manifest-install-owner.js";
 import type { prepareMemoryRuntimeReload } from "../plugins/memory-runtime.js";
 import { createPluginCache, retirePluginCache, withPluginCache } from "../plugins/plugin-cache.js";
@@ -171,6 +172,15 @@ export async function reloadGatewayPlugins(
   };
 
   const cache = createPluginCache();
+  const stagedArtifacts: NonNullable<PluginLoadOptions["stagedArtifacts"]> = {
+    capturing: true,
+    entries: new Map(),
+    sources: new Map(),
+  };
+  const disposeStagedArtifacts = () =>
+    Promise.all(
+      [...stagedArtifacts.entries.values()].map((entry) => entry.artifact.disposeAsync()),
+    );
   const lifecycle = createPluginReloadLifecycle(
     params.pluginLifecycle?.operationId,
     params.pluginLifecycle?.reason,
@@ -279,6 +289,7 @@ export async function reloadGatewayPlugins(
             config: params.sourceConfig,
             env: params.env,
             allowCurrent: false,
+            resolved: params.pluginLifecycle?.metadata,
           }),
         );
         await checkpoint();
@@ -386,9 +397,15 @@ export async function reloadGatewayPlugins(
         }
         await checkpoint();
         if (!overlap) {
+          const capture = await withPluginCache(cache, () =>
+            preparePlugins({ ...loadParams, stagedArtifacts }),
+          );
+          capture.retireGatewayRuntimeBindings();
+          await checkpoint();
           facts.releaseResourceHandoff = assertResourceHandoff(
             drainPluginIds,
             !params.pluginLifecycle,
+            params.drainedPluginInstances,
           );
         }
         const configEffects = params.prepareConfigEffects({
@@ -481,7 +498,11 @@ export async function reloadGatewayPlugins(
         }
         await checkpoint();
         facts.phase = "activate";
-        loaded = await withPluginCache(cache, () => preparePlugins(loadParams));
+        stagedArtifacts.capturing = false;
+        loaded = await withPluginCache(cache, () =>
+          preparePlugins({ ...loadParams, stagedArtifacts }),
+        );
+        await disposeStagedArtifacts();
         nextRegistry = loaded.pluginRegistry;
         const { resolvedConfig } = loaded;
         if (overlap) {
@@ -634,6 +655,9 @@ export async function reloadGatewayPlugins(
         const onCleanupFailure = (message: string) => (cleanupError: unknown) => {
           failure = new AggregateError([failure, cleanupError], message);
         };
+        await disposeStagedArtifacts().catch(
+          onCleanupFailure("Copied plugin files could not be removed"),
+        );
         if (!facts.committed) {
           const candidateRegistry =
             loaded?.pluginRegistry ??

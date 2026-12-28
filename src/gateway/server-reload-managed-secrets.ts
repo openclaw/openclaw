@@ -10,7 +10,9 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { PluginRuntimeApplicationError } from "../plugins/lifecycle.js";
 import { runAfterPluginLifecycleCommit } from "../plugins/plugin-lifecycle-lease.js";
 import { hasSameSecretReloadContract } from "../secrets/runtime-source-contract.js";
+import { runtimeSshMachineSecretOwnerId } from "../secrets/runtime-ssh-machine-secret-owner.js";
 import {
+  getVerifiedSshWrite,
   getActiveSecretsRuntimeSnapshotState,
   getActiveSecretsRuntimeSnapshotRevisionState,
   getActiveSecretsRuntimeSnapshotLineageRevisionState,
@@ -116,7 +118,11 @@ export function createManagedReloadSecretHandlers(options: {
     transactionOwnership,
     sourceConfig,
   ) => {
-    if (options.hasPendingModelRuntimeReload()) {
+    if (
+      options.hasPendingModelRuntimeReload() ||
+      transactionOwnership.runtimeRefresh?.verifiedSshDestinations?.size ||
+      transactionOwnership.carriedSshWrites?.length
+    ) {
       await onHotReload(buildGatewayReloadPlan([]), nextConfig, transactionOwnership, sourceConfig);
       return { rollback: async () => {} };
     }
@@ -268,6 +274,12 @@ export function createManagedReloadSecretHandlers(options: {
     transactionOwnership,
     sourceConfig,
   ) => {
+    const destinations = transactionOwnership.runtimeRefresh?.verifiedSshDestinations;
+    const writes = [...(transactionOwnership.carriedSshWrites ?? [])];
+    if (destinations) {
+      writes.unshift(destinations);
+    }
+    let reusable = getVerifiedSshWrite(destinations);
     const authoredChannels = new Set(plan.restartChannels);
     const authoredAccountTargets = new Map<ChannelKind, Set<string>>(
       [...(plan.restartChannelAccounts ?? [])].map(([channel, ids]) => [channel, new Set(ids)]),
@@ -282,16 +294,21 @@ export function createManagedReloadSecretHandlers(options: {
       const previousSnapshotRevision = getActiveSecretsRuntimeSnapshotRevisionState();
       const previousGenerationOwnership = params.sharedGatewaySessionGenerationState.capture();
       const previousSharedGatewaySessionGeneration = previousGenerationOwnership.generation;
-      const preparation = await tryPrepareRuntimeSecrets(
-        prepareRuntimeCandidate(nextConfig, sourceConfig, transactionOwnership),
-        transactionOwnership,
-        {
-          reason: "reload",
-          publishFailureAsDegraded: true,
-          ...(transactionOwnership.runtimeEnv ? { env: transactionOwnership.runtimeEnv.env } : {}),
-          includeAuthStoreRefs: transactionOwnership.runtimeRefresh?.includeAuthStoreRefs,
-        },
-      );
+      const input = prepareRuntimeCandidate(nextConfig, sourceConfig, transactionOwnership);
+      const preparation =
+        reusable &&
+        reusable.expectedRevision === previousSnapshotRevision &&
+        isDeepStrictEqual(reusable.snapshot.sourceConfig, input)
+          ? reusable
+          : await tryPrepareRuntimeSecrets(input, transactionOwnership, {
+              reason: "reload",
+              publishFailureAsDegraded: true,
+              ...(transactionOwnership.runtimeEnv
+                ? { env: transactionOwnership.runtimeEnv.env }
+                : {}),
+              includeAuthStoreRefs: transactionOwnership.runtimeRefresh?.includeAuthStoreRefs,
+            });
+      reusable = undefined;
       if (
         !preparation ||
         preparation.expectedRevision !== previousSnapshotRevision ||
@@ -300,6 +317,39 @@ export function createManagedReloadSecretHandlers(options: {
         continue;
       }
       const prepared = preparation.snapshot;
+      const confirmed = new Set<string>();
+      for (const write of writes) {
+        const verified = getVerifiedSshWrite(write);
+        if (!verified) {
+          continue;
+        }
+        let superseded = false;
+        for (const name of write.keys()) {
+          if (
+            !isDeepStrictEqual(
+              verified.snapshot.config.gateway?.nodes?.ssh?.[name],
+              prepared.config.gateway?.nodes?.ssh?.[name],
+            ) ||
+            prepared.degradedOwners?.some(
+              (owner) =>
+                owner.ownerKind === "capability" &&
+                owner.ownerId === runtimeSshMachineSecretOwnerId(name),
+            )
+          ) {
+            if (confirmed.has(name)) {
+              superseded = true;
+              continue;
+            }
+            throw new Error(
+              `SSH machine "${name}" changed during activation. Verify and save it again.`,
+            );
+          }
+          confirmed.add(name);
+        }
+        if (superseded) {
+          transactionOwnership.supersedeSshWrite?.(write);
+        }
+      }
       params.assertRuntimeSecurityConfig?.(prepared.config, transactionOwnership.runtimeEnv?.env);
       const resolvedChannelPlan = buildGatewayReloadPlan(
         previousSnapshot
@@ -307,7 +357,7 @@ export function createManagedReloadSecretHandlers(options: {
               (path) => path === "channels" || path.startsWith("channels."),
             )
           : [],
-        { candidateConfig: prepared.config },
+        { previousConfig: previousRuntimeConfig, candidateConfig: prepared.config },
       );
       plan.restartChannels = new Set([...authoredChannels, ...resolvedChannelPlan.restartChannels]);
       plan.restartChannelAccounts = new Map(

@@ -278,6 +278,20 @@ describe("secrets CLI", () => {
     expect(runtimeErrors.at(-1)).not.toContain("diagnostics..");
   });
 
+  it("rethrows a typed configure failure instead of wrapping it in the generic remedy", async () => {
+    const { ExpectedCliError } = await import("./expected-cli-error.js");
+    const typed = new ExpectedCliError({
+      message: "secrets configure requires an interactive terminal.",
+      humanOutput: "Secrets configure is interactive and needs a terminal. Use a real command.",
+      machineOutput: "secrets configure requires an interactive terminal.",
+    });
+    runSecretsConfigureInteractive.mockRejectedValue(typed);
+
+    await expect(runSecrets(["secrets", "configure"])).rejects.toBe(typed);
+    // The generic catch (which suggests a read-only `secrets audit`) must not run.
+    expect(runtimeErrors.some((line) => line.includes("Secrets configure failed"))).toBe(false);
+  });
+
   it("writes one audit report before exiting with the check code", async () => {
     const report = createAuditReport({ status: "findings", plaintextCount: 1 });
     runSecretsAudit.mockResolvedValue(report);

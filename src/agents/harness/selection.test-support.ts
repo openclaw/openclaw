@@ -85,6 +85,7 @@ export async function withOwnedHarnessGeneration<Registered, Result>(
 }
 
 export const privateHarnessParamCases = [
+  { field: "fullAccessConsentSessionId", value: "host-only-session" },
   { field: "thinkingExplicit", value: false },
   {
     field: "runtimePluginToolGrant",

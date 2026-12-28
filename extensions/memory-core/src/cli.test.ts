@@ -953,6 +953,31 @@ it("propagates forget failures without a success report", async () => {
   expect(writeJson).not.toHaveBeenCalled();
 });
 
+it("reports that Gateway search keeps working during a folder rebuild", async () => {
+  mockStatus(
+    {
+      workspaceDir: undefined,
+      custom: {
+        indexIdentity: {
+          status: "mismatched",
+          reason: "index scope changed",
+          code: "scope",
+          owner: "configuration",
+          scopeOnly: true,
+        },
+      },
+    },
+    {
+      probeVectorAvailability: vi.fn(async () => true),
+      probeEmbeddingAvailability: vi.fn(async () => ({ ok: true })),
+    },
+  );
+  const log = spyRuntimeLogs(defaultRuntime);
+  await run("status --deep");
+  expectLogged(log, "the Gateway searches notes already indexed in the current folders");
+  expectNotLogged(log, "paused until memory is rebuilt");
+});
+
 it("qualifies json search results when the index remains stale", async () => {
   const reason = "index was built for model old-embed, expected new-embed";
   mockStatus(

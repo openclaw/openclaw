@@ -385,6 +385,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
         let latestToolBoundaryMessageIndex: number | undefined;
         let blockReplyBoundariesReliable = true;
         let deliveredEarly = false;
+        let earlyDeliveryPending = false;
         let lastFlushedText: string | null = null;
 
         const result = await agentRuntime.runEmbeddedAgent({
@@ -430,7 +431,9 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
           abortSignal,
           blockReplyBreak: "text_end",
           resolveReplyDelivery: async (minimumAssistantMessageIndex = 0) =>
-            deliveredEarly && minimumAssistantMessageIndex === 0 ? "pending" : "missing",
+            (deliveredEarly || earlyDeliveryPending) && minimumAssistantMessageIndex === 0
+              ? "pending"
+              : "missing",
           onBlockReply: (payload, context) => {
             if (latestToolBoundaryMessageIndex !== undefined) {
               const messageIndex = context?.assistantMessageIndex;
@@ -444,7 +447,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
             }
             blockReplyPayloads.push(payload);
           },
-          onBlockReplyFlush: async (context) => {
+          onBlockReplyFlush: (context) => {
             if (context.reason === "tool_start") {
               blockReplyPayloads.length = 0;
               latestToolBoundaryMessageIndex = context.assistantMessageIndex;
@@ -461,7 +464,7 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
             if (!context.attemptAccepted) {
               return;
             }
-            if (deliveredEarly || !onEarlyText || !boundariesReliable) {
+            if (deliveredEarly || earlyDeliveryPending || !onEarlyText || !boundariesReliable) {
               return;
             }
             const text = extractSpokenTextFromPayloads(pendingPayloads);
@@ -469,12 +472,17 @@ export async function generateVoiceResponse(params: VoiceResponseParams) {
               return;
             }
             lastFlushedText = text;
-            try {
-              deliveredEarly = await onEarlyText(text);
-            } catch (error) {
-              console.error("[voice-call] Early TTS delivery failed:", error);
-              deliveredEarly = false;
-            }
+            earlyDeliveryPending = true;
+            void (async () => {
+              try {
+                deliveredEarly = await onEarlyText(text);
+              } catch (error) {
+                console.error("[voice-call] Early TTS delivery failed:", error);
+                deliveredEarly = false;
+              } finally {
+                earlyDeliveryPending = false;
+              }
+            })();
           },
         });
 

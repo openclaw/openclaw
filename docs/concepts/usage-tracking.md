@@ -30,6 +30,19 @@ In chat channels and the TUI, the **Last 30d** total in `/usage cost` starts at 
 
 ## Account-scoped quotas
 
+With admin access, expand a provider in **Models → Providers** to see each
+supported account's limits or balance. After sign-in, the new account appears
+automatically. Use **Refresh** to update the readings. You don't need to run
+**Test access**. Read-only viewers see the provider summary.
+
+**Limits for one account** means the provider reported a single reading.
+Organization costs cover the organization. Multiple saved keys can share the
+same billing account, so don't add their balances together.
+
+In chat, `/status` looks up quota for the saved account shown under **Auth**.
+Another account may have handled the last reply during failover. The **today**
+line totals this session's activity across models and accounts.
+
 The chat composer shows quota only for the session's selected auth profile. When the
 account is selected automatically, unattributed, or conflicting, it shows **Quota
 account unknown**. Token-cost estimates stay hidden when the session provider has a
@@ -315,7 +328,15 @@ authors add a provider by declaring `contracts.usageProviders` and implementing
 | **Xiaomi MiMo**                                         | `XIAOMI_API_KEY` (pay-as-you-go) or `XIAOMI_TOKEN_PLAN_API_KEY` (Token Plan)                                                                                                                                                                                                          | No quota windows today                                                                                                                       |
 | **z.ai**                                                | `ZAI_API_KEY` or `Z_AI_API_KEY` via env/config/auth store                                                                                                                                                                                                                             | Token periods, including weekly windows, and monthly tool quotas                                                                             |
 
-MiniMax usage polling uses the host from `models.providers.minimax-portal.baseUrl` or `models.providers.minimax.baseUrl`, otherwise the MiniMax CN host.
+MiniMax uses the region saved by API key setup (`minimax:global` or
+`minimax:cn`) even if the last key you added changed the default region.
+A custom API proxy URL still takes precedence. OAuth checks the saved token
+endpoint against the portal region. Without an account route, MiniMax checks
+`models.providers.minimax-portal.baseUrl`, then `models.providers.minimax.baseUrl`,
+and defaults to MiniMax CN.
+
+OpenRouter shows a single provider reading when a proxy replaces the
+account key through `request.auth` or an explicit `Authorization` header.
 
 ## Related
 

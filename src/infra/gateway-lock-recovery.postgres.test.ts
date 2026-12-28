@@ -465,13 +465,17 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
         };
         const query = methods.query,
           end = methods.end;
+        const writers = new WeakSet<pg.Client>();
         let committed = false;
         const queries = vi.spyOn(methods, "query").mockImplementation(function (
           this: pg.Client,
           ...args
         ) {
           const result = Reflect.apply(query, this, args) as unknown as Promise<pg.QueryResult>;
-          if (args[0] !== "COMMIT") {
+          if (typeof args[0] === "string" && args[0].startsWith("DELETE FROM ")) {
+            writers.add(this);
+          }
+          if (args[0] !== "COMMIT" || !writers.has(this)) {
             return result;
           }
           return result.then((value) => {
@@ -487,7 +491,7 @@ describe.skipIf(!connection)("confirmed PostgreSQL Gateway owner recovery", () =
           ...args
         ) {
           const result = Reflect.apply(end, this, args) as unknown as Promise<void>;
-          return committed && lost === "close"
+          return committed && lost === "close" && writers.has(this)
             ? result.then(() => {
                 throw new Error("synthetic close acknowledgement lost");
               })

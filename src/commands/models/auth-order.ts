@@ -161,10 +161,16 @@ export async function saveModelAuthProfileOrder(params: {
   return { store, billingRouteWarnings };
 }
 
+export type ModelsAuthOrderUpdateResult = {
+  agentId: string;
+  provider: string;
+  order: string[] | null;
+};
+
 export async function modelsAuthOrderUpdateCommand(
-  opts: { provider: string; agent?: string; order: string[] | null },
+  opts: { provider: string; agent?: string; order: string[] | null; json?: boolean },
   runtime: RuntimeEnv,
-) {
+): Promise<ModelsAuthOrderUpdateResult | void> {
   const context = await resolveAuthOrderContext(opts, runtime, "mutation");
   const { cfg, agentId, agentDir, provider } = context;
 
@@ -213,17 +219,21 @@ export async function modelsAuthOrderUpdateCommand(
     );
   }
 
-  runtime.log(`Agent: ${agentId}`);
-  runtime.log(`Provider: ${provider}`);
   const effectiveStore = requested
     ? updated.store
     : await ensureAuthProfileStoreAsync(agentDir, {
         externalCli: externalCliDiscoveryForProviderAuth({ cfg, provider }),
       });
-  runtime.log(
-    requested
-      ? `Auth profile order override: ${describeOrder(updated.store, provider, cfg).join(", ")}`
-      : `Auth profile order override cleared; ${describeEffectiveOrder(effectiveStore, cfg, provider)}.`,
-  );
+  const order = describeOrder(effectiveStore, provider, cfg);
+  if (!opts.json) {
+    runtime.log(`Agent: ${agentId}`);
+    runtime.log(`Provider: ${provider}`);
+    runtime.log(
+      requested
+        ? `Auth profile order override: ${order.join(", ")}`
+        : `Auth profile order override cleared; ${describeEffectiveOrder(effectiveStore, cfg, provider)}.`,
+    );
+  }
   await refreshRunningGatewayAuthState(agentId, "update", runtime);
+  return opts.json ? { agentId, provider, order: order.length > 0 ? order : null } : undefined;
 }

@@ -3,6 +3,8 @@ import type { Slot } from "./worker-task-pool.types.js";
 
 const workerTaskErrorCode = Symbol.for("openclaw.workerTaskErrorCode");
 
+export class WorkerTaskQueueAbortError extends Error {}
+
 export class WorkerTaskError extends Error {
   readonly capacityAvailable?: Promise<void>;
   readonly recheckCapacity?: () =>

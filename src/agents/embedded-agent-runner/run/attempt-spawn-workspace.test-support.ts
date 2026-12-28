@@ -502,7 +502,8 @@ vi.mock("../compaction-safety-timeout.js", () => ({
 }));
 
 // mock-isolation: Supply explicit history limits independently of runtime configuration.
-vi.mock("../history.js", () => ({
+vi.mock("../history.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../history.js")>()),
   getHistoryLimitFromSessionKey: hoisted.getHistoryLimitFromSessionKeyMock,
   limitHistoryTurns: hoisted.limitHistoryTurnsMock,
 }));
