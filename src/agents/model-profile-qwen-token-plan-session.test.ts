@@ -305,6 +305,8 @@ const disabledTemplate = { ...binaryTemplate, ...disabledDefault };
 const offOrLow = { supportedReasoningEfforts: ["none", "low"] };
 const scalarOff = { reasoning_effort: "none" };
 const clearEffort = { reasoning_effort: null };
+const budget = { thinking_budget: 512 };
+const budgetWithClear = { ...budget, ...clearEffort };
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
@@ -540,6 +542,9 @@ it.each([
     { ...templateOff, reasoning: { exclude: true } },
     undefined,
   ],
+  ["qwen", "qwen3.7-plus", "high", {}, budgetWithClear, budget, undefined],
+  ["qwen", "qwen3.8-flash", "high", {}, budgetWithClear, budget, undefined],
+  ["qwen", "qwen4-max", "high", binaryTemplate, budgetWithClear, budget, undefined],
   ["qwen", "qwen3.8-flash", "high", clearTemplateEffort, clearEffort, templateOff, null],
   [
     "qwen",
@@ -831,6 +836,17 @@ it.each([
     { chat_template_kwargs: { enable_thinking: null }, ...clearEffort },
   ],
   ["zai", "glm-5.3", "high", "extra_body", {}, clearEffort],
+  ["qwen", "qwen3.7-plus", "high", "extra_body", {}, budgetWithClear, undefined, budget],
+  [
+    "qwen-token-plan",
+    "qwen4-max",
+    "high",
+    "extraBody",
+    binaryTemplate,
+    budgetWithClear,
+    undefined,
+    budget,
+  ],
   ["qwen", "qwen3.8-flash", "high", "extra_body", { thinkingFormat: "qwen" }, switchWithClear],
   [
     "qwen-token-plan",
@@ -899,6 +915,9 @@ it.each([
     expect(payload).toMatchObject(expected);
     if ("reasoning_effort" in body && body.reasoning_effort === null) {
       await completion.checkCopiedClear(stream, payload);
+      if ("thinking_budget" in body) {
+        expect(payload).not.toHaveProperty("reasoning_effort");
+      }
       if (providerId === "deepseek") {
         const plain = await completion.send(stream, (input) => {
           const copy = structuredClone(input);

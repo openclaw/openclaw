@@ -371,6 +371,12 @@ function setThinkingEnabled(
   }
 }
 
+function omitBudgetedClear(payload: Record<string, unknown>) {
+  if (payload.thinking_budget !== undefined && payload.reasoning_effort === null) {
+    delete payload.reasoning_effort;
+  }
+}
+
 function patchQwenThinkingPayload(
   payloadObj: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
@@ -393,6 +399,7 @@ function patchQwenThinkingPayload(
   } else if (!selection.clearsEffort?.(payloadObj.reasoning_effort)) {
     delete payloadObj.reasoning_effort;
   }
+  omitBudgetedClear(payloadObj);
   delete payloadObj.reasoningEffort;
   delete payloadObj.reasoning;
 }
@@ -429,6 +436,7 @@ export function createQwenThinkingWrapper(
       options,
       (payload) => patchQwenThinkingPayload(payload, selection, contract),
       (payload, restore) => {
+        omitBudgetedClear(payload);
         const { reasoning_effort, thinking_budget, reasoning } = payload;
         if (
           selection.disabled === true ||
