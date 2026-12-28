@@ -3,6 +3,7 @@ import { createTestOperatorAuthority } from "../../agents/admitted-run-context.t
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveSkillLibraryActorFromProfile } from "../../skills/library/store.js";
 import { resolveOperatorRolePolicy } from "../operator-role-policy.js";
+import { gatewayWithRole } from "../operator-role.test-support.js";
 import { currentPersonalProfileClient } from "../server-methods/personal-profile-authorization.js";
 import type { GatewayRequestHandlerOptions } from "../server-methods/types.js";
 import { createSyntheticPluginRuntimeClient } from "../server-plugin-runtime-client.js";
@@ -14,18 +15,11 @@ import {
 
 const OWNER: OpenClawIdTunnelPrincipal = { kind: "owner", peerKey: `iroh:${"2b".repeat(32)}` };
 const cfg: OpenClawConfig = {
-  gateway: {
-    roles: {
-      default: "talker",
-      definitions: {
-        talker: {
-          scopes: ["operator.talk"],
-          agents: [],
-          sessions: { others: "none" },
-        },
-      },
-    },
-  },
+  gateway: gatewayWithRole("talker", {
+    scopes: ["operator.talk"],
+    agents: [],
+    sessions: { others: "none" },
+  }),
 };
 let ownerCurrent = true;
 

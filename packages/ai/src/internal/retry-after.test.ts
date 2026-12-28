@@ -6,6 +6,7 @@ import {
   parseRetryAfterTextSeconds as textSeconds,
   resolveProviderErrorRetrySeconds as providerSeconds,
   parseRetryAfterHttpDateMs as parseDate,
+  resolveHttpResponseRetryFloorSeconds as responseFloor,
 } from "./retry-after.js";
 
 const EXAMPLE_TIMESTAMP = Date.UTC(1994, 10, 6, 8, 49, 37);
@@ -163,5 +164,26 @@ describe("parseRetryAfterHttpDateMs", () => {
     ["Sunday, 06-Nov-77 00:00:00 GMT", Date.UTC(1977, 10, 6)],
   ])("validates HTTP dates: %s", (value, expected, now = Date.UTC(2026, 10, 6)) => {
     expect(parseDate(value, now)).toBe(expected);
+  });
+});
+
+describe("resolveHttpResponseRetryFloorSeconds", () => {
+  const retryInfo = (delay: string) =>
+    JSON.stringify({
+      error: {
+        message: "Resource exhausted.",
+        details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: delay }],
+      },
+    });
+
+  it.each([
+    ["no evidence", {}, "", undefined],
+    ["Retry-After header", { "retry-after": "1" }, "", 1],
+    ["RetryInfo body", {}, retryInfo("1.2s"), 1.2],
+    ["error.message prose", {}, JSON.stringify({ error: { message: "Retry after 3s" } }), 3],
+    ["plain-text prose", {}, "please try again in 2 seconds", 2],
+    ["largest source wins", { "retry-after": "1" }, retryInfo("32s"), 32],
+  ])("reads %s", (_label, headers, bodyText, expected) => {
+    expect(responseFloor({ headers: new Headers(headers), status: 429, bodyText })).toBe(expected);
   });
 });

@@ -52,9 +52,14 @@ it("repairs an included legacy config without flattening and restores both autho
       await writeTrial({ ...pending, phase: "trial" }, prefix);
       const lock = await acquireGatewayLock({ env, role: "sqlite-maintenance", allowInTests: true });
       try {
-        assert.deepEqual(await lock?.run(() =>
-          upgradeStateDirectory({ env, log: { info() {}, warn() {} } }),
-        ), { status: "upgraded" });
+        const messages = [];
+        const log = { info: (message) => messages.push(message), warn() {} };
+        const upgrade = () => lock?.run(() => upgradeStateDirectory({ env, log }));
+        assert.deepEqual(await upgrade(), { status: "upgraded" });
+        await upgrade();
+        assert.deepEqual(messages.filter((message) => message.startsWith("Migrated config")), [
+          'Migrated config: Removed unsupported diagnostics.otel.protocol "grpc"; use "http/protobuf" with an OTLP/HTTP collector.',
+        ]);
       } finally {
         await lock?.release();
       }

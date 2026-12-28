@@ -608,6 +608,8 @@ export function createAuthProfileStoreRuntimeReader({
                   env,
                   options: capturedOptions,
                   sharedPath,
+                  inheritedPath: async () =>
+                    inheritedAuthDir ? resolveAgentAuthPath(inheritedAuthDir) : sharedPath(),
                   runInCapturedScope: (operation) => {
                     if (!accepting) {
                       throw new Error("Auth profile read scope is no longer active");

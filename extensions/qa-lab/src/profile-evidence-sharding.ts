@@ -12,14 +12,14 @@ import {
   validateQaEvidenceSummaryJson,
   type QaEvidenceSummaryJson,
 } from "./evidence-summary.js";
-import { defaultQaModelForMode, normalizeQaProviderMode } from "./model-selection.js";
+import { defaultQaModelForMode } from "./model-selection.js";
 import { resolveQaChannelDriverSelection } from "./profile-channel-selection.runtime.js";
 import { qaProfileEvidencePlan } from "./profile-evidence-plan.js";
 import {
+  defaultQaProfileProviderMode,
   resolveQaRunProfileExecutionSelection,
   resolveQaRunProfileMembership,
 } from "./profile-planning.js";
-import { DEFAULT_QA_LIVE_PROVIDER_MODE } from "./providers/index.js";
 import { readQaScenarioPack, type QaSeedScenarioWithSource } from "./scenario-catalog.js";
 import type { QaScenarioExecutionCell } from "./scenario-lane.js";
 import { attachQaProfileScorecardEvidenceToFile } from "./scorecard-evidence.js";
@@ -45,9 +45,7 @@ function resolveQaProfileEvidenceSelection(profile: string) {
   if (membership.categories.length === 0) {
     throw new Error(`QA profile ${profile} does not select any taxonomy categories.`);
   }
-  const providerMode = normalizeQaProviderMode(
-    profile === "smoke-ci" ? "mock-openai" : DEFAULT_QA_LIVE_PROVIDER_MODE,
-  );
+  const providerMode = defaultQaProfileProviderMode(membership.profile.channelDriver);
   const primaryModel = defaultQaModelForMode(providerMode);
   const { liveAdapterFactories, defaultChannel, supportsChannel, resolveModuleFlowSupport } =
     resolveQaChannelDriverSelection(membership.profile.channelDriver);

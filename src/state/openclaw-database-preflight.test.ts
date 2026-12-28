@@ -82,55 +82,65 @@ function createState() {
   return fixture;
 }
 
-it("keeps restart discovery off the caller thread and observes changed retained-deletion facts", async () => {
-  const { statePath, ready, agent: openAgent } = createState();
-  const agent = openAgent("retained");
-  closeDatabases();
-  {
-    using database = openRawDatabase(agent.path);
-    stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
-  }
-  {
-    using database = openRawDatabase(statePath);
-    database
-      .prepare(`INSERT INTO agent_deletion_journal
+it.each(["live", "snapshot"])(
+  "keeps %s restart discovery off the caller thread and observes changed retained-deletion facts",
+  async (mode) => {
+    const { statePath, ready, agent: openAgent } = createState();
+    const agent = openAgent("retained");
+    closeDatabases();
+    {
+      using database = openRawDatabase(agent.path);
+      stampAgentSchemaForTest(database, agent.agentId, supportedVersions.agent + 1);
+    }
+    {
+      using database = openRawDatabase(statePath);
+      database
+        .prepare(`INSERT INTO agent_deletion_journal
         (agent_id, agent_dir, workspace_dir, sessions_dir, database_paths_json,
           created_at, cleanup_completed, delete_files)
         VALUES ('retained', ?, '', '', ?, 1, 1, 0)`)
-      .run(path.dirname(agent.path), JSON.stringify([agent.path]));
-  }
-  revokeSqliteDatabaseAdmissionsForPath(statePath);
-  for (const retained of [true, false]) {
-    if (!retained) {
-      execSql(statePath, "DELETE FROM agent_deletion_journal WHERE agent_id = 'retained';");
-      revokeSqliteDatabaseAdmissionsForPath(statePath);
+        .run(path.dirname(agent.path), JSON.stringify([agent.path]));
     }
-    const callerSql: string[] = [];
-    const observer = observeHostDataSql((sql, database) => {
-      if (database && path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]) {
-        callerSql.push(sql);
+    revokeSqliteDatabaseAdmissionsForPath(statePath);
+    for (const retained of [true, false]) {
+      if (!retained) {
+        execSql(statePath, "DELETE FROM agent_deletion_journal WHERE agent_id = 'retained';");
+        revokeSqliteDatabaseAdmissionsForPath(statePath);
       }
-    });
-    try {
-      const readiness = ready(undefined, "gateway-restart");
-      if (retained) {
-        await expect(readiness).resolves.toBeUndefined();
-      } else {
-        await expect(readiness).rejects.toMatchObject({
-          incompatibleDatabases: [
-            {
-              ...versionRow("agent", agent.path, supportedVersions.agent + 1),
-              agentId: "retained",
-            },
-          ],
-        });
+      const callerSql: string[] = [];
+      const observer = observeHostDataSql((sql, database) => {
+        if (
+          database &&
+          path.basename(database.location() ?? "") !== SQLITE_STAGING_TOKEN_FILES[0]
+        ) {
+          callerSql.push(sql);
+        }
+      });
+      try {
+        const read = () => ready(undefined, "gateway-restart");
+        const readiness =
+          mode === "snapshot"
+            ? withArtifactPreservingStateReads(read, { agentDatabases: true })
+            : read();
+        if (retained) {
+          await expect(readiness).resolves.toBeUndefined();
+        } else {
+          await expect(readiness).rejects.toMatchObject({
+            incompatibleDatabases: [
+              {
+                ...versionRow("agent", agent.path, supportedVersions.agent + 1),
+                agentId: "retained",
+              },
+            ],
+          });
+        }
+        expect(callerSql).toEqual([]);
+      } finally {
+        observer.restore();
       }
-      expect(callerSql).toEqual([]);
-    } finally {
-      observer.restore();
     }
-  }
-});
+  },
+);
 
 function createReleasedStateDatabase() {
   const fixture = databaseFixture(tempDirs.make("openclaw-startup-database-admission-"));

@@ -224,8 +224,14 @@ function normalizeGenAiMessage(
     parts,
     ...(typeof value.name === "string" ? { name: value.name } : {}),
     ...(typeof value.finish_reason === "string" ? { finish_reason: value.finish_reason } : {}),
-    ...(typeof value.stopReason === "string" ? { finish_reason: value.stopReason } : {}),
+    ...(typeof value.stopReason === "string"
+      ? { finish_reason: genAiFinishReason(value.stopReason) }
+      : {}),
   };
+}
+
+function genAiFinishReason(stopReason: string): string {
+  return stopReason === "toolUse" ? "tool_call" : stopReason;
 }
 
 function normalizeGenAiMessages(value: unknown, fallbackRole: "user" | "assistant") {

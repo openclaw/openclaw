@@ -1,12 +1,21 @@
-import { serialize } from "node:v8";
 import { projectSessionActorContextMetadata } from "./session-actor-context-metadata.js";
 import type { SessionActorStoredState } from "./session-actor-hydration.types.js";
+import {
+  estimateSessionActorStoredStateBytes,
+  resolveSessionActorResidencyBudgetBytes,
+} from "./session-actor-residency-bytes.js";
 import { retainSessionActorTranscriptWindow } from "./session-actor-transcript-window.worker.js";
 
 const MAX_RESIDENT_SESSIONS = 128;
-const MAX_RESIDENT_BYTES = 8 * 1024 * 1024;
 
-export function createSessionActorResidency() {
+export type SessionActorResidencyOptions = {
+  maxResidentSessions?: number;
+  maxResidentBytes?: number;
+};
+
+export function createSessionActorResidency(options: SessionActorResidencyOptions = {}) {
+  const maxResidentSessions = options.maxResidentSessions ?? MAX_RESIDENT_SESSIONS;
+  const maxResidentBytes = options.maxResidentBytes ?? resolveSessionActorResidencyBudgetBytes();
   const residents = new Map<
     string,
     { state: SessionActorStoredState; bytes: number | undefined }
@@ -22,8 +31,8 @@ export function createSessionActorResidency() {
     }
   };
   const measure = (key: string, state: SessionActorStoredState) => {
-    const bytes = serialize(state).byteLength;
-    if (bytes <= MAX_RESIDENT_BYTES) {
+    const bytes = estimateSessionActorStoredStateBytes(state);
+    if (bytes <= maxResidentBytes) {
       return bytes;
     }
     if (oversizedKey !== undefined) {
@@ -35,12 +44,12 @@ export function createSessionActorResidency() {
   const evict = () => {
     for (const oldest of residents.keys()) {
       if (
-        residents.size <= MAX_RESIDENT_SESSIONS &&
-        (residents.size <= 1 || residentBytes <= MAX_RESIDENT_BYTES)
+        residents.size <= maxResidentSessions &&
+        (residents.size <= 1 || residentBytes <= maxResidentBytes)
       ) {
         break;
       }
-      if (oldest !== oversizedKey || residents.size > MAX_RESIDENT_SESSIONS) {
+      if (oldest !== oversizedKey || residents.size > maxResidentSessions) {
         drop(oldest);
       }
     }

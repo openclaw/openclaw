@@ -149,17 +149,41 @@ supply tooling dependencies to the current lifetime owner.
 
 The cache key covers the install inputs, platform, architecture, and Node ABI.
 For the audited source-install path, unrelated source revisions reuse the same
-installation. `scripts/pr-lib/dependency-inputs.json` records the lifecycle read
-set: all package manifests, lockfile, workspace/package-manager configuration,
-patches, lifecycle code (including `pnpm:devPreinstall`) and its imports, both
-SQL schemas, and the native protocol generator's declared inputs and TypeScript
-configuration. Git-hook setup reads the presence of its
-directory, not hook contents. Generated outputs start absent in the export.
+installation. `scripts/pr-lib/dependency-inputs.json` covers manifests, lockfile,
+workspace and package manager configuration, patches, lifecycle hooks (including
+`pnpm:devPreinstall`), their imports, and both SQL schemas. Preparation also reads
+the native protocol and validator generators, the TypeScript loader, UI metadata,
+formatter settings, and TypeScript configurations. Adding a JavaScript file
+beside a TypeScript generator can change which source a `.js` import loads.
+Both names participate in the audit. pnpm reads `openclaw.mjs` when linking the
+workspace CLI. During validator generation, TSX can resolve an import of
+`scripts/runtime-postbuild-shared.mjs` to a sibling `.mts` file if one appears.
+The audit covers both paths. Git-hook setup checks whether
+the hooks directory exists. The export must start without generated outputs,
+stamps, the lifecycle marker, or the temporary Git launcher and dependency
+validation directories (`.pr-bin` and `.pr-dependency-check`). A tracked file or
+link at any of those paths or their parents also invalidates the audit. This
+includes `node_modules` at any workspace depth. The selector checks for path
+collisions on case-insensitive volumes and hashes the original Git entries.
 The full export still undergoes the same Git blob, mode, symlink, and inventory
 verification before installation; sharing changes only dependency identity.
 
+The selector includes every file under `patches/`, including custom patch paths.
+It can omit `patches/README.md` and `patches/.gitkeep` only when the remaining
+inputs match the audit. Each omission requires the exact spelling, a regular
+non-executable file, no case collision, and no explicit read of that path.
+Selected symlinks keep the full directory in scope. An absent or stale digest
+keeps the full directory in the recovery comparison too.
+
+For renewal, record any nonstandard patch path outside `patches/` in `files`.
+After tracing the install on the recorded runtime, start with the original Git
+rows. Remove only the eligible rows above that the trace proves unused. Pass
+the remaining rows to `projectDependencyInputs` and hash its `inputs` in Git
+order as described below. With the new digest, repeat the projection on the
+complete tree and require identical inputs before publishing.
+
 The audit signature covers executable inputs and dependency/build policy.
-Changes to those inputs, a different runtime, a tracked `dist/` tree, or an older
+Changes to those inputs, a different runtime, a tracked `dist` path, or an older
 wrapper without an audit retain full-tree keying. This prevents a changed hook
 from reading a new source path while reusing an installation based on the old
 read set. SQL schemas are executable inputs too: the generator passes them to
@@ -448,10 +472,13 @@ After interruption, keep the plan, staging, and journal. The same command resume
 only publications with matching durable inode/content receipts. An unrelated main
 advance is allowed when the recorded workflow is an ancestor of the current
 authenticated workflow and their complete wrapper and dependency inputs match.
-Changed workflow inputs refuse further writes without modifying the sealed plan.
-A torn receipt,
-an unreceipted appearing file, or any changed witness refuses further writes;
-inspect that state before selecting another recovery. Never edit the journal to
+Recovery compares the actual install inputs even when the cache uses full-tree
+keys. A changed validator generator, for example, blocks resume. Keep that
+inventory complete even between audit renewals. The PR wrapper source closure
+and worktree recovery tests check both the inputs and the resulting decision.
+A changed workflow input, torn receipt, file without a receipt, or changed
+witness stops further writes and preserves the sealed plan.
+Inspect that state before selecting another recovery. Never edit the journal to
 make it pass. After successful restoration and independent verification, the
 original owner can run ordinary `scripts/pr gc --pr <PR>` separately, then remove
 the consumed external plan and staging. Recovery itself neither removes the
@@ -644,6 +671,20 @@ The lifetime ledger binds the cache, database, and installations to their device
 numbers, inodes, owners, and modes. A device-number change can make ordinary
 commands refuse the ledger. Matching inodes or a recent reboot do not prove that
 the same volume remains mounted. Ordinary commands never repair this mismatch.
+
+If only the cache and database device numbers changed together, a new
+materialized wrapper can use matching installed dependencies without adopting
+the cache. The normal metadata lock and SQLite journal handling run before
+this decision. Run `scripts/pr` from an updated checkout. Fetching `origin/main`
+alone does not update an older launcher in a linked worktree. The launcher
+must support wrapper-local locks, and the bootstrap and supervisor must come
+from the same revision. If you cannot update the launcher or the workflow is
+pinned to an older revision, recover the cache first.
+
+A surviving child keeps the temporary wrapper in place. After interruption,
+the shared cache collector does not own that directory. If the
+installed versions differ, select a matching `OPENCLAW_PR_TOOLING_ROOT` or
+recover the cache before retrying.
 
 After independently inspecting the complete cache and accepting its current
 identity, an operator can adopt only its device numbers:
@@ -919,10 +960,7 @@ test command with the local runner's default worker behavior. `--json` emits
 
 `--run` sets `OPENCLAW_NODE_TEST_PLAN_CONTINUE_ON_FAILURE=1` so ordinary test failures do not hide later selected files; use the same opt-in with manual `pnpm test` commands, while infrastructure failures still stop scheduling.
 
-After PR CI fails, run `pnpm test:ci-failed <pr>`, fix new failures and investigate
-unknown ones, then run `pnpm test:ci-failed <pr> --run` until those pass locally
-and push once. PR CI supplies broad proof for the repaired head. Never run the
-full local suite or use `gh run rerun` to chase green. Pre-existing failures
-follow the
-[failure-table landing rule](https://github.com/openclaw/openclaw/blob/main/.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures);
+For triage, allowed hosts and targeted reruns, follow [CI failure handling](../../../.agents/skills/openclaw-testing/SKILL.md#ci-failures).
+For pre-existing failures, follow the
+[failure-table landing rule](../../../.agents/skills/openclaw-pr-maintainer/references/landing.md#red-main-and-inherited-failures);
 the table supplies evidence, not an automatic gate waiver.

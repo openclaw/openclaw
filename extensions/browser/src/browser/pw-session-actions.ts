@@ -122,13 +122,14 @@ export function refLocator(page: Page, ref: string) {
       ? ref.slice(4)
       : ref;
 
-  const isRoleRef = /^e\d+$/.test(normalized);
-  if (isRoleRef || AX_REF_PATTERN.test(normalized)) {
-    const state = pageStates.get(page);
-    if (isRoleRef && state?.roleRefsMode === "aria") {
-      const scope = state.roleRefsFrame ?? page;
-      return scope.locator(`aria-ref=${normalized}`);
-    }
+  const state = pageStates.get(page);
+  const isMainFrameAiRef = /^f0e\d+$/.test(normalized);
+  if (
+    /^e\d+$/.test(normalized) ||
+    AX_REF_PATTERN.test(normalized) ||
+    state?.roleRefsMode === "role" ||
+    (isMainFrameAiRef && !state?.roleRefsMode)
+  ) {
     const info = state?.roleRefs?.[normalized];
     if (!info) {
       throw new Error(
@@ -146,7 +147,7 @@ export function refLocator(page: Page, ref: string) {
     return info.nth !== undefined ? locator.nth(info.nth) : locator;
   }
 
-  return page.locator(`aria-ref=${normalized}`);
+  return page.locator(`aria-ref=${isMainFrameAiRef ? normalized.slice(2) : normalized}`);
 }
 
 export async function closePlaywrightBrowserConnection(opts?: { cdpUrl?: string }): Promise<void> {

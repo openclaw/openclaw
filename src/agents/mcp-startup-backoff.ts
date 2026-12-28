@@ -5,6 +5,7 @@ import {
   readErrorCauses,
 } from "@openclaw/normalization-core/error-coercion";
 import { racePromiseWithAbortSignal } from "../infra/abort-signal.js";
+import { runInDetachedGuardedFetchContext } from "../infra/net/fetch-request-authority.js";
 import { resolveGlobalSingleton } from "../shared/global-singleton.js";
 import {
   monotonicDeadlineAfter,
@@ -35,6 +36,18 @@ const startupCapture = resolveGlobalSingleton(
   Symbol.for("openclaw.mcpStartupCapture"),
   () => new AsyncLocalStorage<StartupCapture>(),
 );
+
+/**
+ * Runs session-owned MCP connection work outside the requesting run's async context, keeping the
+ * guarded-fetch authority and the startup capture so handshake requests stay guarded and startup
+ * failures still record backoff.
+ */
+export function runInDetachedMcpStartupContext<T>(run: () => T): T {
+  const capture = startupCapture.getStore();
+  return runInDetachedGuardedFetchContext(() =>
+    capture ? startupCapture.run(capture, run) : run(),
+  );
+}
 
 export function recordMcpInitializeRetryDeadline(deadline: number): void {
   startupCapture.getStore()?.initializeRetry(deadline);

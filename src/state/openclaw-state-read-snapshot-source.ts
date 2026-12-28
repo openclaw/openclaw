@@ -87,7 +87,7 @@ export async function prepareOpenClawStateReadSnapshotSource({
   let prepared: AsyncPreparedSqliteReadOnlyLocation | undefined;
   let source: StateReadSnapshotSource | undefined;
   let family: SqlitePrivateSnapshotFamily | undefined;
-  let postgresSnapshot: string | undefined;
+  let closePostgresSnapshot: ((readSucceeded: boolean) => Promise<void>) | undefined;
   let releaseSource: (() => void) | undefined;
   let rollbackSource: { path: string; fingerprint: FileMutationFingerprint }[] | undefined;
   let preparation: RetainedSqliteSnapshotPreparation | undefined;
@@ -100,10 +100,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
     source = {
       location: location.location,
       cleanupRoot: location.cleanupRoot,
-      postgresSnapshot,
     };
     releaseSource =
-      postgres || location.location === pathname
+      location.location === pathname
         ? undefined
         : retainSnapshotTempDirectory(location.cleanupRoot ?? path.dirname(location.location));
   };
@@ -180,11 +179,8 @@ export async function prepareOpenClawStateReadSnapshotSource({
           captureOpenClawStateReadWorkerContext({ path: pathname, env }),
           admissionSignal,
         );
-        postgresSnapshot = retained.snapshot;
-        prepared = {
-          location: pathname,
-          cleanupAsync: () => retained.close().then(() => true),
-        };
+        closePostgresSnapshot = retained.close;
+        source = { location: pathname, postgresSnapshot: retained.snapshot };
       } else if (live) {
         const rollbackRecovery =
           allowStartupRollbackRecovery &&
@@ -239,13 +235,16 @@ export async function prepareOpenClawStateReadSnapshotSource({
           signal: admissionSignal,
         });
       }
-      retainSource(prepared);
+      if (prepared) {
+        retainSource(prepared);
+      }
     } catch (error) {
       if (nextWaitLog > 0) {
         log.warn(`Shared-state admission wait ended without a snapshot. ${String(error)}`);
       }
       try {
         releaseSource?.();
+        await closePostgresSnapshot?.(false);
         if (preparation) {
           await preparation.startClose().result;
         } else if (prepared && !(await prepared.cleanupAsync())) {
@@ -265,7 +264,7 @@ export async function prepareOpenClawStateReadSnapshotSource({
   }
   return {
     identity: () => admission?.identity,
-    postgresSnapshot,
+    postgresSnapshot: source?.postgresSnapshot,
     assertCurrent() {
       if (admission) {
         assertHostAdmission();
@@ -350,6 +349,9 @@ export async function prepareOpenClawStateReadSnapshotSource({
       rollbackSource = undefined;
     },
     async cleanup(readSucceeded: boolean) {
+      if (closePostgresSnapshot) {
+        return closePostgresSnapshot(readSucceeded);
+      }
       releaseSource?.();
       if (!prepared) {
         await preparation?.startClose().result;

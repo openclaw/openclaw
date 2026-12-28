@@ -397,9 +397,16 @@ describe("model context projection isolation", () => {
       }
       const bytes = JSON.stringify(incoming);
       const prepared = prepareSessionManagerEntries([sessionHeader("reload"), incoming]);
-      reuseResidentSessionEntryStrings(prepared.fileEntries, new Map([[resident.id, resident]]));
+      const pending = prepared.pendingWritableTranscriptEntries;
+      reuseResidentSessionEntryStrings(
+        prepared.fileEntries,
+        new Map([[resident.id, resident]]),
+        pending,
+      );
       const adopted = prepared.fileEntries[1];
       assert(adopted?.type === "message");
+      expect(pending.has(adopted)).toBe(true);
+      expect(pending.get(adopted)).toBeUndefined();
       expect(JSON.stringify(adopted)).toBe(bytes);
       expect(adopted.message === resident.message).toBe(kind === "equal");
       const context = projectSessionModelContextEntries([adopted]);

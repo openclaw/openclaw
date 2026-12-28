@@ -29,13 +29,17 @@ import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { registerProjectRegistry } from "../projects/project-registry.js";
 import { deriveGitHubPublicationTaskId } from "../state/github-publication-requester.js";
 import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
-import { ensureCanonicalUserProfileForEmail } from "../state/user-profile-writes.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  syncCanonicalGitHubIdentity,
+} from "../state/user-profile-writes.js";
 import { prepareGitHubPublicationSession } from "./github-publication-availability.js";
 import { readPublicationCommit } from "./github-publication-git.test-support.js";
 import { admitGitHubPublicationRequester } from "./github-publication-requester.js";
 import {
   createGitHubPublicationRequesterFixture,
   createLocalPublicationFixture,
+  publicationContributors,
   readPublicationWorktreeState,
   useRealSessionReads,
   guestScopes,
@@ -804,7 +808,8 @@ describe("local checkout publication", () => {
     before = await readPublicationWorktreeState(source);
 
     const other = path.join(root, "another-repository");
-    await source.git("clone", "--no-local", source.cwd, other);
+    const target = outcome === "published" ? publicationTarget.url : undefined;
+    await source.git("clone", "--no-local", target ? taskCheckout : source.cwd, other);
     await source.git(
       "-C",
       other,
@@ -816,7 +821,7 @@ describe("local checkout publication", () => {
     const edit = createHostWorkspaceEditTool(resumedRoot!, { workspaceOnly: true });
     await edit.execute("next-task", {
       path: path.join(other, "artifact.txt"),
-      edits: [{ oldText: "amended\n", newText: "second task\n" }],
+      edits: [{ oldText: target ? "rewritten\n" : "amended\n", newText: "second task\n" }],
     });
     await source.git("-C", other, "add", "artifact.txt");
     await source.git("-C", other, "commit", "-m", "Implement the next task");
@@ -833,11 +838,48 @@ describe("local checkout publication", () => {
           )
         : undefined;
     });
-    const nextPublication = await invoke(other, true, "another-checkout");
+    const previousEffects = [...source.effects];
+    if (target) {
+      await syncCanonicalGitHubIdentity({
+        identity: { accountId: 101, login: "contributor" },
+        authenticationAlias: { kind: "email", email: "publication-guest@example.test" },
+      });
+      const head = await source.git("-C", taskCheckout, "rev-parse", "HEAD");
+      const contributors: number[] = [];
+      overrideCommands((argv) =>
+        argv.includes("graphql") ? publicationContributors(head, contributors) : undefined,
+      );
+      expect(await invoke(other, true, "unrelated", undefined, target)).toMatchObject([
+        false,
+        undefined,
+        { code: "UNAVAILABLE" },
+      ]);
+      expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
+      expect(source.effects).toEqual(previousEffects);
+      contributors.push(101);
+      await source.git("-C", other, "checkout", "--detach", "HEAD~2");
+      expect(await invoke(other, true, "behind", undefined, target)).toMatchObject([
+        false,
+        undefined,
+        { code: "UNAVAILABLE" },
+      ]);
+      expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(1);
+      expect(source.effects).toEqual(previousEffects);
+      await source.git("-C", other, "checkout", "-");
+    }
+    const nextPublication = await invoke(other, true, "another-checkout", undefined, target);
     expect(nextPublication, JSON.stringify(nextPublication)).toMatchObject([
       true,
       { status: "published" },
     ]);
+    if (target) {
+      expect(nextPublication).toMatchObject([true, publicationTarget]);
+      context.githubPublicationService = f.restart();
+      expect(await invoke(other, true, "another-checkout", undefined, target)).toEqual(
+        nextPublication,
+      );
+      expect(source.effects).toEqual([...previousEffects, "push"]);
+    }
     expect(await listSessionChildEntriesReadOnly(scope)).toHaveLength(2);
     expect(loadSessionEntryReadOnly(scope)?.spawnedCwd).toBe(root);
     expect(await readPublicationWorktreeState(source)).toEqual(before);

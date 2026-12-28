@@ -433,13 +433,11 @@ export function resolveTalkClientLaunchError({
   mode,
   brain,
   transport,
-  wantsGatewayControl,
   wantsCameraFrames,
 }: {
   mode: string;
   brain: string;
   transport: TalkRealtimeConfig["transport"];
-  wantsGatewayControl: boolean;
   wantsCameraFrames: boolean;
 }):
   | { code: typeof ErrorCodes.INVALID_REQUEST | typeof ErrorCodes.UNAVAILABLE; message: string }
@@ -454,12 +452,6 @@ export function resolveTalkClientLaunchError({
     return {
       code: ErrorCodes.INVALID_REQUEST,
       message: 'talk.client.create requires brain="agent-consult" or "none"',
-    };
-  }
-  if (wantsGatewayControl && wantsCameraFrames) {
-    return {
-      code: ErrorCodes.INVALID_REQUEST,
-      message: "gateway-control-v1 supports audio-only WebRTC sessions",
     };
   }
   if (transport === "managed-room") {

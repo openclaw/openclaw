@@ -117,10 +117,12 @@ function runScheduledEvent(
   signal: AbortSignal,
   job: CronStoredJob,
   text: string,
+  occurrence = TEST_SCHEDULED_TURN.occurrence,
 ) {
   return runGatewayCronSessionEvent(
     {
       ...TEST_SCHEDULED_TURN,
+      occurrence,
       job,
       text,
       deliveryAttemptFence: { beforeAttempt: async () => {}, assertCurrent() {} },
@@ -659,6 +661,7 @@ it.for([
   { result: "thrown" },
   { result: "progress", notification: "none" },
   { result: "progress", notification: "stale" },
+  { result: "progress", notification: "late-one-shot" },
   { result: "progress", notification: "conversation" },
   { result: "no_change", notification: "conversation" },
   { result: "progress", notification: "unavailable" },
@@ -683,6 +686,7 @@ it.for([
     const notificationDisabled = notification === "none";
     const unavailable = notification === "unavailable";
     const stale = notification === "stale";
+    const lateOneShot = notification === "late-one-shot";
     const deliveryFails = stale || unavailable || nativeOnly;
     const alias = "alias" in scenario ? scenario.alias : undefined;
     const globalScope = alias === "global-main";
@@ -749,7 +753,7 @@ it.for([
                 ? "agent:main:primary"
                 : "agent:main:automation-result",
         };
-        if (stale) {
+        if (stale || lateOneShot) {
           scope.sessionKey = "agent:main:main";
         }
         const sessionId = "automation-result-session";
@@ -807,11 +811,13 @@ it.for([
           }),
           sourceConversation: alias ? undefined : source,
         };
-        if (stale) {
+        if (stale || lateOneShot) {
           const started = Date.now();
           const due = started - 4 * 60 * 60_000;
           job.sessionTarget = "main";
-          job.schedule = { kind: "at", at: new Date(due).toISOString() };
+          job.schedule = lateOneShot
+            ? { kind: "at", at: new Date(due).toISOString() }
+            : { kind: "every", everyMs: 24 * 60 * 60_000, anchorMs: due };
           job.state = { runningAtMs: started, nextRunAtMs: due };
         }
         let automationRunId: string | undefined;
@@ -947,7 +953,7 @@ it.for([
               }
             }
             expect(sendText.mock.calls.map(([sent]) => sent.text)).toEqual(
-              "notification" in scenario || "messageTool" in scenario
+              ("notification" in scenario && !lateOneShot) || "messageTool" in scenario
                 ? []
                 : [`${labelResults ? `[${job.name}]\n` : ""}Reasoning for the report.`, summary],
             );
@@ -977,6 +983,58 @@ it.for([
       },
     );
   },
+);
+
+it.for([
+  { label: "announces", meta: { durationMs: 1 }, sent: ["Workspace conflict"] },
+  {
+    label: "keeps deliberate silence over",
+    meta: { durationMs: 1, terminalReply: { disposition: "silent" as const } },
+    sent: [],
+  },
+])("$label a conflict notice when a session job has no reply", ({ meta, sent }, { signal }) =>
+  withOpenClawTestState(
+    { label: "automation-notice-only", env: { OPENCLAW_TEST_FAST: "0" } },
+    async (state) => {
+      const { scope } = await prepareAutomationSession(state, "notice-only");
+      const registry = captureActivePluginRegistrySnapshot();
+      const current = expectDefined(registry.activeRegistry, "active plugin registry");
+      const sendText = vi
+        .fn<NonNullable<ChannelOutboundAdapter["sendText"]>>()
+        .mockResolvedValue({ channel: "telegram", messageId: "notice" });
+      const plugin: ChannelPlugin = {
+        ...createChannelTestPluginBase({ id: "telegram" }),
+        messaging: {
+          normalizeTarget: (raw) => raw,
+          targetResolver: { looksLikeId: (raw) => raw === "-100001" },
+        },
+        outbound: { deliveryMode: "direct", sendText },
+      };
+      const channels = createTestRegistry([{ pluginId: "telegram", source: "test", plugin }]);
+      setActivePluginRegistry({
+        ...current,
+        channels: channels.channels,
+        channelSetups: channels.channelSetups,
+      });
+      model.mockReset().mockImplementation(async (params) => {
+        await admitModelTurn(params);
+        return { payloads: [{ text: "Workspace conflict" }], meta };
+      });
+      const job = {
+        ...silentJob("notice-only-job", scope.sessionKey, request),
+        delivery: { mode: "announce" as const, channel: "telegram", to: "-100001" },
+      };
+      try {
+        const outcome = await runScheduledEvent(state, signal, job, request);
+        expect(outcome, outcome.error).toMatchObject({ status: "ok" });
+        expect(sendText.mock.calls.map(([call]) => call.text)).toEqual(sent);
+      } finally {
+        await drainGlobalSingletonLifecycleState("restart");
+        resetSystemEventsForTest();
+        restoreActivePluginRegistrySnapshot(registry);
+      }
+    },
+  ),
 );
 
 async function prepareAutomationSession(
@@ -1161,35 +1219,46 @@ it.for([
   },
 );
 
-it("reports a removed session worktree instead of its missing path", async ({ signal }) => {
-  await withOpenClawTestState(
-    { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
-    async (state) => {
-      const { scope } = await prepareAutomationSession(state, "removed-worktree", {
-        spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
-        worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
-      });
-      model.mockReset();
-      const startedAt = Date.now();
-      const text = "Check the checkout.";
-      const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
-      try {
-        const outcome = await runScheduledEvent(state, signal, job, text);
-        expect(outcome).toMatchObject({
-          status: "error",
-          error: expect.stringContaining(
-            "Bound automation worktree is missing, retired, or mismatched.",
-          ),
-          executionStarted: false,
+it.for([
+  ["restore", "worktree was removed and could not be restored."],
+  ["requester", "requester access ended"],
+] as const)(
+  "reports a removed session worktree's %s failure",
+  async ([refusal, error], { signal }) => {
+    await withOpenClawTestState(
+      { label: "automation-removed-worktree", env: { OPENCLAW_TEST_FAST: "0" } },
+      async (state) => {
+        const { scope } = await prepareAutomationSession(state, "removed-worktree", {
+          spawnedCwd: path.join(state.workspaceDir, "removed-checkout"),
+          worktree: { id: "removed-worktree", branch: "removed", repoRoot: state.workspaceDir },
         });
-        expect(model).not.toHaveBeenCalled();
-      } finally {
-        await drainGlobalSingletonLifecycleState("restart");
-        resetSystemEventsForTest();
-      }
-    },
-  );
-});
+        model.mockReset();
+        const startedAt = Date.now();
+        const text = "Check the checkout.";
+        const job = silentJob("removed-worktree-job", scope.sessionKey, text, startedAt);
+        try {
+          const outcome = await runScheduledEvent(state, signal, job, text, {
+            ...TEST_SCHEDULED_TURN.occurrence,
+            admitRequester: async () => {
+              if (refusal === "requester") {
+                throw new Error(error);
+              }
+            },
+          });
+          expect(outcome).toMatchObject({
+            status: "error",
+            error: expect.stringContaining(error),
+            executionStarted: false,
+          });
+          expect(model).not.toHaveBeenCalled();
+        } finally {
+          await drainGlobalSingletonLifecycleState("restart");
+          resetSystemEventsForTest();
+        }
+      },
+    );
+  },
+);
 
 function workspaceDisconnect(nodeCommandDispatched?: boolean) {
   return new WorkspaceAccessUnavailableError("Remote workspace skill discovery failed", {

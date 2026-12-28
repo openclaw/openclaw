@@ -131,6 +131,7 @@ export function prepareCronRunAdmission(params: {
             ? scheduledToolPolicy.ownerAccountId
             : undefined,
         deliveryAttempt: {
+          prepare: deliveryAttemptFence.prepare,
           beforeAttempt: () => deliveryAttemptFence.beforeAttempt(),
           assertCurrent: composeSessionSourceAssertion([
             assertAdmittedRun,
@@ -141,12 +142,15 @@ export function prepareCronRunAdmission(params: {
           ? {
               scheduled: {
                 policy: scheduledToolPolicy,
-                discordReadAccountFor: bindDashboardDiscordRead(
-                  params.cfg,
-                  params.agentId,
-                  scheduledToolPolicy,
-                  params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
-                ),
+                discordReadAccountFor:
+                  params.channelRequester || params.operatorAuthority?.participationCeiling
+                    ? undefined
+                    : bindDashboardDiscordRead(
+                        params.cfg,
+                        params.agentId,
+                        scheduledToolPolicy,
+                        params.operatorAuthority?.recoverySnapshot?.sourceIngress === "control-ui",
+                      ),
                 assertCurrent: assertRunCurrent,
                 assertSourceCurrent: assertRunCurrent,
                 ...(params.channelRequester ? { channelRequester: params.channelRequester } : {}),

@@ -11,7 +11,7 @@ import {
   orderModelCatalogForPicker,
 } from "./model-catalog-order.js";
 import type { ModelCatalogRouteProjection } from "./model-catalog-route.js";
-import { createModelCatalogView } from "./model-catalog-view.js";
+import { createModelCatalogView, retainedSessionModelKeys } from "./model-catalog-view.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import type { ModelRef } from "./model-ref-shared.js";
 import { dedupeModelCatalogEntries } from "./model-selection-shared.js";
@@ -116,11 +116,9 @@ export async function prepareLogicalVisibleModelCatalog(
     keyOf,
   });
   const { configuredKeys, retainedKeys } = policy;
-  const retainedKey = params.retainedModel
-    ? keyOf({ provider: params.retainedModel.provider, id: params.retainedModel.model })
-    : undefined;
+  const sessionKeys = retainedSessionModelKeys(params, keyOf);
   const retained = chatCatalog.filter(
-    (entry) => retainedKeys.has(keyOf(entry)) || keyOf(entry) === retainedKey,
+    (entry) => retainedKeys.has(keyOf(entry)) || sessionKeys?.has(keyOf(entry)),
   );
   const wildcard = policy.allowAny || policy.hasProviderWildcards;
   const configuredCatalog = wildcard
@@ -286,7 +284,7 @@ export async function prepareLogicalVisibleModelCatalog(
         (entry) =>
           (params.view === "configured" ||
             policy.allows({ provider: entry.provider, model: entry.id })) &&
-          (publicationKeyOf(entry) === retainedKey ||
+          (sessionKeys?.has(publicationKeyOf(entry)) ||
             (entry.status !== "deprecated" &&
               entry.status !== "disabled" &&
               entry.inference?.chatEvidence !== "unlikely") ||

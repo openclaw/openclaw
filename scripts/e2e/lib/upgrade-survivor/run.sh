@@ -3218,7 +3218,7 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
 fi
 if [ "$SCENARIO" = "legacy-operator-state" ]; then
   phase assert-legacy-pending-delivery node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
-    assert-legacy-operator-pending-delivery "$UPDATE_JSON" "$UPDATE_ERR" "$last_update_restart_route"
+    assert-legacy-operator-pending-delivery "$UPDATE_JSON" "$UPDATE_ERR" "$last_update_restart_route" first-hop
 fi
 if [ "$native_assignment_enabled" = "1" ]; then
   phase assert-native-assignment-first-hop node scripts/e2e/lib/upgrade-survivor/native-assignments.mjs post-update "$candidate_version"
@@ -3339,6 +3339,10 @@ if [ "$SCENARIO" = "legacy-operator-state" ]; then
 
     phase legacy-operator-noop-service-stop stop_update_restart_probe_gateway "$COMMAND_TIMEOUT"
     phase legacy-operator-noop-foreground-start start_gateway
+  fi
+  if [ "$last_update_restart_route" = resident ]; then
+    phase assert-legacy-pending-delivery-settled node scripts/e2e/lib/upgrade-survivor/assertions.mjs \
+      assert-legacy-operator-pending-delivery "$UPDATE_JSON" "$UPDATE_ERR" "$last_update_restart_route" settled
   fi
   phase legacy-operator-update-noop assert_legacy_operator_update_noop
   if [ "$UPDATE_RESTART_MODE" = "auto-auth" ]; then

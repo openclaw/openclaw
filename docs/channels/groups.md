@@ -75,7 +75,7 @@ A group message is checked in this order:
 
 Account-scoped settings go under `accounts.<id>` where supported. If OpenClaw cannot verify who created a thread, ordinary mention rules apply. Replying in someone else's thread does not make the bot its creator. Sender, channel, and bot-access restrictions still apply.
 
-Changes to mention rules or sender allowlists apply to new messages, not to turns already admitted. If a queued request is refused because the requester lost channel access, the channel gets no reply; the refusal is recorded in the session.
+Changes to mention rules or sender allowlists apply to new messages, not to turns that already started.
 
 The channel must deliver unmentioned messages:
 
@@ -90,10 +90,10 @@ Google Chat and channels without native threads do not support this option. Exte
 
 `messages.groupChat.visibleReplies` controls how answers reach group/channel rooms:
 
-| Value                   | Behavior                                                                                                                                                                                             |
-| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `"automatic"` (default) | Final assistant text posts to the room. The agent can still use `message(action=send)` for attachments.                                                                                              |
-| `"message_tool"`        | Visible answers must go through `message(action=send)`. Use it only with models that reliably follow tool-only delivery; missed final text stays private while OpenClaw attempts a bounded recovery. |
+| Value                   | Behavior                                                                                                                                 |
+| ----------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `"automatic"` (default) | Final assistant text posts to the room. The agent can still use `message(action=send)` for attachments.                                  |
+| `"message_tool"`        | Visible answers must go through `message(action=send)`. Use it only with models that reliably use tools; other final text stays private. |
 
 `messages.visibleReplies: "message_tool"` applies the same rule to every source chat; the `groupChat` key is more specific for rooms.
 
@@ -109,9 +109,8 @@ Google Chat and channels without native threads do not support this option. Exte
 
 - If the message tool is unavailable under the active tool policy, OpenClaw falls back to automatic replies. `openclaw doctor` warns about this mismatch.
 - Native slash commands and authorized text `/...` commands always reply visibly. Unauthorized text `/...` turns in groups stay message-tool-only.
-- When a plugin owns the conversation binding and claims the turn, the plugin's reply is posted directly.
 - A token-only `NO_REPLY` ends a turn silently in either mode and discards unsent text. `agents.defaults.silentReply.group: "allow"` or `surfaces.<id>.silentReply.group` makes replies to unaddressed requests optional. The legacy `HEARTBEAT_OK` marker does not request silence; replace it with `NO_REPLY` in workspace instructions. See [Silent replies](/concepts/messages#silent-replies).
-- Failed replies use generic copy. Set `messages.providerErrorDetails.group: true` to add a short, redacted `Error details:` line. The older `messages.groupChat.providerErrorDetails` key remains an alias; the new key takes precedence.
+- Failed replies use generic copy. Set `messages.providerErrorDetails.group: true` to add a short, redacted `Error details:` line. The older key `messages.groupChat.providerErrorDetails` still works.
 - `/verbose on` (or `/verbose full`) shows tool and progress summaries for the current session; `/verbose off` hides them again.
 - `messages` config changes apply without a restart unless `gateway.reload.mode` is `"off"`.
 

@@ -2,7 +2,7 @@ import { parseDateStringTimestampMs } from "@openclaw/normalization-core/number-
 import type { JSX } from "@solidjs/web";
 import { Errored, Loading, Show } from "solid-js";
 import { formatUiError } from "../../../lib/format-error.ts";
-import { t } from "../../../lib/reactive/i18n.ts";
+import { getLocale, t } from "../../../lib/reactive/i18n.ts";
 
 export function MemoryWikiPanelRead(props: {
   on?: unknown;
@@ -47,7 +47,7 @@ export function formatCompactDateTime(
     return value;
   }
   const date = new Date(parsed);
-  return date.toLocaleString([], {
+  return date.toLocaleString(getLocale(), {
     year:
       year === "if-different" && date.getFullYear() !== new Date().getFullYear()
         ? "numeric"
