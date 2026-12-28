@@ -61,7 +61,7 @@ In both modes:
 - Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
 - The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.
 - Quoted voice notes, `tools.media.audio.enabled: false`, and a denying `scope` send nothing.
-- A queued note follows the config current when its turn starts.
+- When a queued turn starts, OpenClaw checks forwarding permission again. It can withdraw permission, not grant it retroactively. Changing modes does not rerun preprocessing. A note queued as `"original"` can still arrive without a transcript after a switch to `"with-transcript"`.
 
 The original shares the 16 MiB native audio limit of the request with other recordings. It takes its share before older recordings, and a clip that does not fit is not sent.
 
