@@ -20,6 +20,7 @@ import { codexPreparedInferenceAuthKind } from "./auth-types.js";
 import { isCodexAppServerBrokenPipeError } from "./client-diagnostics.js";
 import type { CodexComputerContextEpoch } from "./computer-context.js";
 import { resolveCodexPluginsPolicy, shouldAutoApproveCodexAppServerApprovals } from "./config.js";
+import { finalizeCodexToolAvailability } from "./dynamic-tool-availability.js";
 import {
   buildDynamicTools,
   resolveCodexMessageToolProvider,
@@ -584,8 +585,9 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
                 return false;
               }
               const direct = [...registeredTools, ...scopedAdvertised];
+              const projected = projectCodexDynamicTools(direct, { config: params.config });
               const specs = createCodexDynamicToolSpecs({
-                entries: projectCodexDynamicTools(direct, { config: params.config }).tools,
+                entries: finalizeCodexToolAvailability(projected.tools).tools,
                 loading: "direct",
                 functionToolsOnly: isCodexResponsesOAuth(connection.startupPreparedAuth),
                 directToolNames: resolveCodexDynamicToolDirectNames(

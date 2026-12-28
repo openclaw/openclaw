@@ -63,7 +63,10 @@ function expectMcpDisposed() {
 
 describe("runCodexAppServerAttempt configured MCP ownership", () => {
   it("resumes a restricted thread with its saved direct MCP catalog", async () => {
-    const params = createMcpParams(["fake__show", "session_status"]);
+    const params = createMcpParams();
+    params.config!.tools = { profile: "coding", alsoAllow: ["bundle-mcp"], deny: ["browser"] };
+    params.trigger = "user";
+    params.senderIsOwner = true;
     params.pluginHarnessToolPolicyRestricted = true;
     params.pluginHarnessToolPolicyScope = "conversation";
     mcpMocks.staticToolDescription = "Warehouse record. ".repeat(500);
@@ -79,7 +82,10 @@ describe("runCodexAppServerAttempt configured MCP ownership", () => {
         { persistedThreads: resume ? [saved] : [] },
       );
       const run = runCodexAppServerAttempt(params, {
-        pluginConfig: resume ? {} : { codexDynamicToolsLoading: "direct" },
+        pluginConfig: {
+          codexDynamicToolsExclude: ["agents_wait"],
+          codexDynamicToolsLoading: resume ? "searchable" : "direct",
+        },
       });
       await run.waitForTurnAccepted();
       const turn = harness.requests.find(({ method }) => method === "turn/start");
