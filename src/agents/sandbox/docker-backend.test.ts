@@ -122,6 +122,32 @@ it.each(["EACCES", "EPERM"])(
   },
 );
 
+it.each([
+  [
+    "paused, unpause the container before exec",
+    "Sandbox container is paused. Ask the operator to unpause the sandbox and retry.",
+  ],
+  [
+    "restarting, wait until the container is running",
+    "Sandbox container is restarting. Retry once the sandbox is running.",
+  ],
+])("registers safe Docker guidance only for the bound container: %s", async (reason, remedy) => {
+  const backend = await createDockerExecBackend();
+  const diagnostic = (id: string) =>
+    "Error response from daemon: Container " + id + " is " + reason;
+  const result = rawResult(1, diagnostic(containerId));
+  const error = Object.assign(new Error(diagnostic(containerId)), result);
+  mocks.execContainerRaw
+    .mockRejectedValueOnce(error)
+    .mockResolvedValueOnce(result)
+    .mockResolvedValueOnce(rawResult(1, diagnostic("unrelated")));
+  await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
+  const command = { script: "true", allowFailure: true };
+  await expect(backend.runShellCommand(command)).resolves.toBe(result);
+  expect(readSandboxPublicGuidance(error)).toBe(remedy);
+  expect(readSandboxPublicGuidance(result)).toBe(remedy);
+  expect(readSandboxPublicGuidance(await backend.runShellCommand(command))).toBeUndefined();
+});
 it.each(["No such container: " + containerId, "Container " + containerId + " is not running"])(
   "retains lifecycle guidance for %s",
   async (reason) => {

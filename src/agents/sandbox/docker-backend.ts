@@ -211,6 +211,24 @@ async function createContainerSandboxBackend(
               "Sandbox container is unavailable. Ask the operator to restore the sandbox and retry.",
             );
           }
+          const prefix = "container " + containerId + " is ";
+          if (
+            diagnostic === prefix + "paused" ||
+            diagnostic === prefix + "paused, unpause the container before exec"
+          ) {
+            registerSandboxPublicGuidance(
+              failure,
+              "Sandbox container is paused. Ask the operator to unpause the sandbox and retry.",
+            );
+          } else if (
+            diagnostic === prefix + "restarting" ||
+            diagnostic === prefix + "restarting, wait until the container is running"
+          ) {
+            registerSandboxPublicGuidance(
+              failure,
+              "Sandbox container is restarting. Retry once the sandbox is running.",
+            );
+          }
         };
         try {
           const result = await execContainerRaw(
