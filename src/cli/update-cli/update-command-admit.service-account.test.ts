@@ -175,7 +175,7 @@ describe("candidate admission for a system unit run by another account", () => {
           "Nothing was changed: the package, the service state and the running Gateway are as they were. " +
           "Update this system service by hand (https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account). " +
           "First make a verified backup of its state as openclaw: sudo -u openclaw env HOME=/var/lib/openclaw OPENCLAW_STATE_DIR=/var/lib/openclaw/.openclaw openclaw backup create --verify --output /var/lib/openclaw. " +
-          `Then run sudo npm install -g openclaw@${candidateVersion} --allow-scripts=openclaw and sudo systemctl restart openclaw-gateway.service.`,
+          `Then run sudo npm install -g --prefix ${path.join(home, "prefix")} openclaw@${candidateVersion} --allow-scripts=openclaw and sudo systemctl restart openclaw-gateway.service.`,
       },
     ]);
     expect(JSON.stringify(verdict.reasons)).not.toMatch(/doctor|update repair|stop --force/u);

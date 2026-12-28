@@ -33,6 +33,7 @@ it.each(["EACCES", "EPERM"])(
       const result = await runGlobalPackageUpdateSteps({
         installTarget: createNpmTarget(globalRoot),
         installSpec: "openclaw@2.0.0",
+        env: { OPENCLAW_PROFILE: "work" },
         packageName: "openclaw",
         runCommand: createRootRunner(globalRoot),
         runStep,
@@ -45,7 +46,9 @@ it.each(["EACCES", "EPERM"])(
           ? "owner unavailable"
           : `UID ${(await fs.stat(globalRoot)).uid}`,
       );
-      expect(result.failedStep?.stderrTail).toContain("rerun `openclaw update`");
+      expect(result.failedStep?.stderrTail).toContain(
+        "rerun `openclaw --profile work update` with the same options",
+      );
       expect(result.failedStep?.failureFacts).toEqual(
         expect.arrayContaining([
           expect.objectContaining({ code: "global-install-permission-denied" }),

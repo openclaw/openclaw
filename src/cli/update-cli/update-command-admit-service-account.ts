@@ -11,6 +11,7 @@ import { findInstalledSystemdGatewayScope } from "../../daemon/systemd-scope.js"
 import { readSystemdServiceExecStart } from "../../daemon/systemd-service-files.js";
 import { readSystemdAccountHome } from "../../daemon/systemd-state-identity.js";
 import type { UpdateAdmissionContext } from "../../infra/update-admission-contract.js";
+import { resolveNpmGlobalPrefixLayoutFromGlobalRoot } from "../../infra/update-npm-prefix.js";
 import { hasCommandProcessCleanupError } from "../../process/exec-result.js";
 import { buildParseArgv } from "../argv.js";
 import { applyCliProfileEnv, parseCliProfileArgs } from "../profile.js";
@@ -79,7 +80,12 @@ export async function inspectSystemServiceAccountForAdmission(params: {
 
 async function formatRefusal(
   mismatch: SystemdServiceAccountMismatch,
-  params: { env: NodeJS.ProcessEnv; packageManager: string; candidateVersion: string },
+  params: {
+    env: NodeJS.ProcessEnv;
+    root: string;
+    packageManager: string;
+    candidateVersion: string;
+  },
 ) {
   const { username: caller, uid } = os.userInfo();
   const { serviceUser, unitName: unit } = mismatch;
@@ -129,12 +135,15 @@ async function formatRefusal(
   const spec = quoteCliArg(`openclaw@${params.candidateVersion}`);
   // The package stays with the account that ran this update, and its global directory.
   const owner = uid === 0 ? "sudo " : "";
+  const prefix = resolveNpmGlobalPrefixLayoutFromGlobalRoot(path.dirname(params.root))?.prefix;
   const install =
     params.packageManager === "pnpm"
       ? `${owner}pnpm add -g --allow-build=openclaw ${spec}`
       : params.packageManager === "bun"
         ? `${owner}bun add -g --trust ${spec}`
-        : `${owner}npm install -g ${spec} --allow-scripts=openclaw`;
+        : params.packageManager === "npm" && prefix
+          ? `${owner}npm install -g --prefix ${shellPath(prefix)} ${spec} --allow-scripts=openclaw`
+          : `the package manager that owns ${shellPath(params.root)} to install ${spec} there`;
   // Shipped drivers still write their log, report and diagnostics into the selected state as
   // this account; the service account's backup refuses directories it cannot read.
   const chownTo = serviceUser === "" ? "root" : quoteCliArg(serviceUser);

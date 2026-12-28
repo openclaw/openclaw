@@ -2,6 +2,7 @@ import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { formatCliCommand } from "../cli/command-format.js";
 import { quoteCliArg } from "../cli/quote-cli-arg.js";
 import { UPDATE_GLOBAL_PERMISSION_REASON } from "../shared/update-outcome.js";
 import { hasErrnoCode, ignoreMissingPath, isErrno } from "./errno.js";
@@ -243,10 +244,11 @@ async function permissionFailure(
     process.platform === "win32" || !stat
       ? "owner unavailable"
       : `owner UID ${stat.uid}${stat.uid === 0 ? " (root)" : ""}, GID ${stat.gid}`;
+  const retry = `rerun \`${formatCliCommand("openclaw update", env)}\` with the same options.`;
   const repair =
     process.platform !== "win32" && directory && stat && stat.uid === process.getuid?.()
-      ? `Run \`chmod u+rwx ${quoteCliArg(directory)}\`, then rerun \`openclaw update\`.`
-      : "Run the package update as the directory's owning account, keeping the Gateway's existing state/configuration; or ask that account to grant you write access, then rerun `openclaw update`.";
+      ? `Run \`chmod u+rwx ${quoteCliArg(directory)}\`, then ${retry}`
+      : `Ask an administrator for write access to this installation, then ${retry} Use the account that runs OpenClaw. For a system service running as another account, follow https://docs.openclaw.ai/install/updating#linux-system-service-run-by-another-account.`;
   const message = directory
     ? `Package update cannot write ${directory} (${code}; ${owner}). ${repair}`
     : `Package update permission denied (${code}); denied path is unknown or outside the install root. Inspect the original error before changing permissions.`;

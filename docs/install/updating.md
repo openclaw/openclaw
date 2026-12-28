@@ -93,10 +93,12 @@ Update such an install by hand:
      openclaw backup create --verify --output /var/lib/openclaw
    ```
 
-2. Replace the package. On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
+2. Replace the same package and version selected for the update. Use the prefix
+   reported by the refusal, not the default prefix of a different account.
+   On npm 11.15 and earlier, omit `--allow-scripts=openclaw`.
 
    ```bash
-   sudo npm install -g openclaw@latest --allow-scripts=openclaw
+   sudo npm install -g --prefix <installation-prefix> openclaw@<selected-version> --allow-scripts=openclaw
    ```
 
 3. Restart the existing unit, using its installed name, and leave its service
