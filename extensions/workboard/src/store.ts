@@ -61,6 +61,16 @@ type WorkboardExecutionAssociationPatchInput = WorkboardExecutionAssociationInpu
 type WorkboardLifecycleAssociation = Omit<WorkboardExecutionAssociationInput, "execution"> & {
   acceptedAt?: number;
 };
+type WorkboardLifecycleSync = {
+  targetStatus: WorkboardStatus | undefined;
+  executionStatus: WorkboardExecutionStatus | undefined;
+  turnEnded?: boolean;
+  sourceUpdatedAt: number | undefined;
+  stale: WorkboardStaleState | undefined;
+  now: number;
+  association?: WorkboardLifecycleAssociation;
+};
+
 type WorkboardExecutionAssociationPatch = WorkboardOwnedCardPatch & {
   metadata?: WorkboardMetadata;
 };
@@ -157,7 +167,10 @@ function executionAssociationPatch(
 }
 
 export class WorkboardStore extends WorkboardNotificationStore {
-  readCompletedTurnAt?: (sessionKey: string, now: number) => Promise<number | undefined>;
+  readCompletedTurn?: (
+    card: WorkboardCard,
+    now: number,
+  ) => Promise<WorkboardLifecycleSync | null | undefined>;
 
   async prepareExecutionLaunch(
     id: string,
@@ -259,20 +272,18 @@ export class WorkboardStore extends WorkboardNotificationStore {
     });
   }
 
-  async syncLifecycle(
+  async syncLifecycle(id: string, input: WorkboardLifecycleSync): Promise<boolean> {
+    return await this.enqueueMutation(async () => (await this.applyLifecycle(id, input)).updated);
+  }
+
+  private async applyLifecycle(
     id: string,
-    input: {
-      targetStatus: WorkboardStatus | undefined;
-      executionStatus: WorkboardExecutionStatus | undefined;
-      turnEnded?: boolean;
-      sourceUpdatedAt: number | undefined;
-      stale: WorkboardStaleState | undefined;
-      now: number;
-      association?: WorkboardLifecycleAssociation;
-    },
-  ): Promise<boolean> {
-    return await this.enqueueMutation(async () => {
-      const result = await this.updateLatestCard(id, (card) => {
+    input: WorkboardLifecycleSync,
+    expectedUpdatedAt?: number,
+  ) {
+    return await this.updateLatestCard(
+      id,
+      (card) => {
         if (card.metadata?.archivedAt) {
           return undefined;
         }
@@ -403,9 +414,9 @@ export class WorkboardStore extends WorkboardNotificationStore {
           patch.metadata = metadata;
         }
         return Object.keys(patch).length === 0 ? undefined : patch;
-      });
-      return result.updated;
-    });
+      },
+      { expectedUpdatedAt },
+    );
   }
 
   async prepareStart(
@@ -468,24 +479,22 @@ export class WorkboardStore extends WorkboardNotificationStore {
             now - runtimeStartedAt! > secondsToDurationMs(maxRuntimeSeconds!);
           const claimExpired = isWorkboardClaimReclaimable(claim, now);
           const retriesExhausted = retryBudgetExhausted(latest);
-          const execution = latest.execution;
-          const completedAt =
-            latest.status === "running" && claimExpired && !timedOut && execution?.sessionKey
-              ? await this.readCompletedTurnAt?.(execution.sessionKey, now)
-              : undefined;
-          if (
-            execution &&
-            completedAt !== undefined &&
-            completedAt >= execution.startedAt &&
-            !shouldSkipPersistedLifecycleStatusUpdate(latest, completedAt)
-          ) {
-            latest = await this.updateCard(latest, {
-              status: "review",
-              execution: { ...execution, status: "review", updatedAt: now },
-              metadata: { claim: null, stale: null, lifecycleStatusSourceUpdatedAt: completedAt },
-            });
-            reclaimed.push(latest);
-          } else if (latest.status === "running" && (timedOut || claimExpired)) {
+          if (latest.status === "running" && claimExpired && !timedOut && this.readCompletedTurn) {
+            let completed: WorkboardLifecycleSync | null | undefined;
+            try {
+              completed = await this.readCompletedTurn(latest, now);
+            } catch (error) {
+              log.warn(`Workboard could not check expired card ${latest.id}: ${String(error)}`);
+              return;
+            }
+            if (completed === null) {
+              return;
+            }
+            if (completed) {
+              latest = (await this.applyLifecycle(latest.id, completed, latest.updatedAt)).card;
+            }
+          }
+          if (latest.status === "running" && (timedOut || claimExpired)) {
             const reason = timedOut
               ? "Run exceeded the card max runtime."
               : "Claim expired without a recent heartbeat.";

@@ -303,6 +303,39 @@ function lifecycleFromSession(
   return { state: "idle", sourceUpdatedAt };
 }
 
+function matchSession({ sessions, complete }: WorkboardLifecycleSessionSnapshot, key: string) {
+  if (!complete) {
+    return null;
+  }
+  const exact = sessions.find((entry) => entry.key === key);
+  if (exact || !key.startsWith("subagent:workboard-")) {
+    return exact;
+  }
+  const candidates = sessions.filter((entry) => entry.key.endsWith(`:${key}`));
+  return candidates.length > 1 ? null : candidates[0];
+}
+
+function sessionLifecycleInput(
+  card: WorkboardCard,
+  session: WorkboardLifecycleSession,
+  now: number,
+  acceptedAt = session.updatedAt,
+): WorkboardLifecycleSync {
+  const observation = lifecycleFromSession(session, now);
+  return {
+    ...LIFECYCLE_TARGETS[observation.state],
+    sourceUpdatedAt: observation.sourceUpdatedAt,
+    stale: observation.stale,
+    now,
+    association: {
+      expectedSessionKey: cardSessionKey(card),
+      expectedRunId: cardRunId(card),
+      sessionKey: session.key,
+      acceptedAt,
+    },
+  };
+}
+
 function normalizeSession(value: unknown): WorkboardLifecycleSession | undefined {
   if (!isRecord(value) || typeof value.key !== "string" || !value.key) {
     return undefined;
@@ -425,7 +458,7 @@ export function createWorkboardLifecycleService(params: {
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
-  let readCompletedTurnAt: WorkboardStore["readCompletedTurnAt"];
+  let readCompletedTurn: WorkboardStore["readCompletedTurn"];
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
     warn: (message: string) => void,
@@ -451,8 +484,8 @@ export function createWorkboardLifecycleService(params: {
     }
   };
   const stop = () => {
-    if (params.store.readCompletedTurnAt === readCompletedTurnAt) {
-      params.store.readCompletedTurnAt = undefined;
+    if (params.store.readCompletedTurn === readCompletedTurn) {
+      params.store.readCompletedTurn = undefined;
     }
     if (workboardLifecycleGatewayState.onRunSettled === handleRunSettled) {
       workboardLifecycleGatewayState.onRunSettled = undefined;
@@ -494,16 +527,17 @@ export function createWorkboardLifecycleService(params: {
     start(ctx) {
       const owner = ++generation;
       const readSessions = AsyncResource.bind(params.readSessions);
-      readCompletedTurnAt = async (sessionKey, now) => {
+      readCompletedTurn = async (card, now) => {
+        const sessionKey = workboardCardSessionLookupKey(card);
         const snapshot = await readSessions({ sessionKey });
-        const session = snapshot.sessions.find((entry) => entry.key === sessionKey);
-        return snapshot.complete &&
-          session &&
-          lifecycleFromSession(session, now).state === "turnEnded"
-          ? session.updatedAt
-          : undefined;
+        const session = matchSession(snapshot, sessionKey);
+        if (!session) {
+          return session;
+        }
+        const input = sessionLifecycleInput(card, session, now);
+        return input.turnEnded && session.updatedAt !== undefined ? input : undefined;
       };
-      params.store.readCompletedTurnAt = readCompletedTurnAt;
+      params.store.readCompletedTurn = readCompletedTurn;
       let begun = false;
       const onMatched: WorkboardLifecycleMatchHandler = async (input) => {
         if (generation === owner) {
@@ -531,22 +565,12 @@ export function createWorkboardLifecycleService(params: {
             for (const [sessionKey, linkedCards] of cardsByKey) {
               try {
                 const snapshot = await readSessions({ sessionKey, sweep });
-                if (!snapshot.complete) {
+                const session = matchSession(snapshot, sessionKey);
+                if (session === null) {
                   continue;
                 }
                 const store = params.store;
-                const sessions = snapshot.sessions;
                 for (const card of linkedCards) {
-                  const lookupKey = workboardCardSessionLookupKey(card);
-                  const candidates = lookupKey.startsWith("subagent:workboard-")
-                    ? sessions.filter((entry) => entry.key.endsWith(`:${lookupKey}`))
-                    : [];
-                  const session =
-                    sessions.find((entry) => entry.key === lookupKey) ??
-                    (candidates.length === 1 ? candidates[0] : undefined);
-                  if (!session && candidates.length > 1) {
-                    continue;
-                  }
                   const launch = card.metadata?.automation?.launch;
                   const preparedAcceptanceAt =
                     launch?.phase === "prepared" &&
@@ -574,26 +598,9 @@ export function createWorkboardLifecycleService(params: {
                   if (!session) {
                     continue;
                   }
-                  const observation = lifecycleFromSession(session, now);
-                  if (
-                    await store.syncLifecycle(card.id, {
-                      ...LIFECYCLE_TARGETS[observation.state],
-                      sourceUpdatedAt: observation.sourceUpdatedAt,
-                      stale: observation.stale,
-                      now,
-                      association: {
-                        ...(cardSessionKey(card)
-                          ? { expectedSessionKey: cardSessionKey(card) }
-                          : {}),
-                        ...(cardRunId(card) ? { expectedRunId: cardRunId(card) } : {}),
-                        sessionKey: session.key,
-                        ...(preparedAcceptanceAt === undefined
-                          ? {}
-                          : { acceptedAt: preparedAcceptanceAt }),
-                      },
-                    })
-                  ) {
-                    if (observation.state === "turnEnded" || observation.state === "failed") {
+                  const input = sessionLifecycleInput(card, session, now, preparedAcceptanceAt);
+                  if (await store.syncLifecycle(card.id, input)) {
+                    if (input.turnEnded || input.targetStatus === "blocked") {
                       await onMatched({ cards: [card], sessionKey: session.key });
                     }
                   }

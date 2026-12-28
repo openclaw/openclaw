@@ -368,23 +368,6 @@ describe("Workboard gateway lifecycle sync", () => {
     expect((await read())?.status).toBe("review");
   });
 
-  it("hands a finished turn to review when dispatch sees expiry before the next sweep", async () => {
-    const sessionKey = "agent:worker:dispatch-first";
-    const { card, read } = await runningCard(sessionKey);
-    const { card: claimed } = await store.claim(card.id, { ownerId: "worker", ttlSeconds: 30 });
-    const ts = claimed.updatedAt + 1;
-    const service = managedService(async () =>
-      lifecycleSnapshot(lifecycleSession(sessionKey, "done", ts)),
-    );
-    await service.start(serviceContext());
-    const result = await store.dispatch(ts + 6 * 60_000);
-    expect(result.blocked).toHaveLength(0);
-    expect(result.reclaimed).toMatchObject([{ id: card.id, status: "review" }]);
-    const settled = await read();
-    expect(settled?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
-    expect(settled?.metadata?.claim).toBeUndefined();
-  });
-
   it("still hands off a finished session when the saved claim has no expiry", async () => {
     store = createWorkboardSqliteTestStore({
       beforeCardWrite: (_key, { card }) => {
@@ -949,6 +932,24 @@ describe("Workboard prepared launch restart recovery", () => {
         attempts: [{ status: "running" }],
       },
     });
+  });
+
+  it("recovers a finished turn when dispatch sees expiry before the next sweep", async () => {
+    const card = await read();
+    const expiresAt = card?.metadata?.claim?.expiresAt;
+    if (!expiresAt) {
+      throw new Error("expected a timed claim");
+    }
+    const service = managedService(async () =>
+      lifecycleSnapshot(lifecycleSession(canonicalSessionKey, "done", expiresAt - 1)),
+    );
+    await service.start(serviceContext());
+    const result = await store.dispatch(expiresAt + 5 * 60_000 + 1);
+    expect(result.blocked).toHaveLength(0);
+    expect(result.reclaimed).toMatchObject([{ status: "review", sessionKey: canonicalSessionKey }]);
+    const settled = await read();
+    expect(settled?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect(settled?.metadata?.claim).toBeUndefined();
   });
 
   it.each(["incomplete", "ambiguous"] as const)(
