@@ -31,10 +31,6 @@ type DiscordTranscriptsManager = {
   >;
   startTranscriptsCapture: (target: CaptureTarget) => Promise<VoiceOperationResult>;
   stopTranscriptsCapture: (target: CaptureTarget) => Promise<void>;
-  drainTranscriptsCapture: (
-    target: CaptureTarget,
-    capture: CaptureRegistration,
-  ) => Promise<unknown> | undefined;
   hasRealtimeCapture: (target: CaptureTarget) => boolean;
   watchChannelOccupancy: (
     target: CaptureTarget,
@@ -509,6 +505,7 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
       started: false,
       onStatus: request.onStatus,
       sessionId: request.session.sessionId,
+      drains: new Set(),
       isCurrent: () => captures.get(key) === capture,
       onBatchUnavailable: () => {
         if (!capture.isCurrent() || capture.warning) {
@@ -585,10 +582,11 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     }
     capture.stopping = true;
     publishCaptureEpoch(key);
-    // Retirement makes the transcripts runtime reject writes, so received finals drain first.
-    const draining = managersByAccountId.get(accountId)?.drainTranscriptsCapture(source, capture);
-    if (draining) {
-      await draining;
+    // Retirement makes the transcripts runtime reject writes, so accepted ones finish first.
+    // The capture holds them itself: a concurrent leave may already have dropped the voice session.
+    const draining = [...capture.drains].flatMap((drain) => drain() ?? []);
+    if (draining.length > 0) {
+      await Promise.all(draining);
     }
     // A replacement or repeated stop may have retired this capture while it drained.
     if (captures.get(key) === capture) {

@@ -88,7 +88,7 @@ export class DiscordRealtimeSpeakerSession {
   private retiredForIdle = false;
   private recordingDrainRequested = false;
   private assistantIsClosed = false;
-  private assistantClosed = createDeferred<void>();
+  private readonly assistantClosed = createDeferred<void>();
   private readonly recording: DiscordRealtimeRecording;
   private lifecycle: {
     status: "inactive" | "starting" | "active" | "closing" | "stopped";
@@ -549,19 +549,6 @@ export class DiscordRealtimeSpeakerSession {
     }
   }
 
-  /** Explicit transcripts stop reuses the leave drain while the conversation stays open. */
-  drainRecording(capture: DiscordVoiceTranscriptCapture): Promise<unknown> | undefined {
-    const recording = this.recording.finishFor(capture);
-    if (this.assistantTail?.capture !== capture) {
-      return recording || undefined;
-    }
-    this.assistantClosed.resolve();
-    if (!this.isStopped()) {
-      this.assistantClosed = createDeferred<void>();
-    }
-    return Promise.all([recording, this.assistantTail.done]);
-  }
-
   drain(): void {
     this.inputOpen = false;
     for (const capture of this.captures) {
@@ -761,10 +748,10 @@ export class DiscordRealtimeSpeakerSession {
     }
     this.assistantPending += 1;
     this.assistantBytes += bytes;
-    const released = this.assistantClosed.promise;
+    const stopped = createDeferred<void>();
     const publish = async () => {
       if (input && !input.complete) {
-        await Promise.race([input.whenComplete(), released]);
+        await Promise.race([input.whenComplete(), this.assistantClosed.promise, stopped.promise]);
       }
       const question = input && this.questionReady.get(input);
       if (input?.complete && input.unavailable && question) {
@@ -772,7 +759,8 @@ export class DiscordRealtimeSpeakerSession {
         try {
           await Promise.race([
             question.promise,
-            released,
+            this.assistantClosed.promise,
+            stopped.promise,
             new Promise<void>((resolve) => {
               timer = setTimeout(resolve, 500);
             }),
@@ -801,11 +789,17 @@ export class DiscordRealtimeSpeakerSession {
       .finally(() => {
         this.assistantPending -= 1;
         this.assistantBytes -= bytes;
+        capture.drains.delete(drain);
         if (this.assistantTail?.done === tail) {
           this.assistantTail = undefined;
         }
       });
     this.assistantTail = { capture, done: tail };
+    const drain = () => {
+      stopped.resolve();
+      return tail;
+    };
+    capture.drains.add(drain);
   }
 
   private async trackOperation<T>(operation: () => Promise<T>): Promise<T> {

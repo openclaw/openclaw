@@ -74,7 +74,6 @@ export type VoiceRealtimeSpeakerTurn = {
 };
 
 export type VoiceRealtimeSession = {
-  drainRecording: (capture: DiscordVoiceTranscriptCapture) => Promise<unknown> | undefined;
   beginSpeakerTurn: (
     context: VoiceRealtimeSpeakerContext,
     userId: string,

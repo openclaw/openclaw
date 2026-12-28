@@ -19,7 +19,6 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
       resolveAccessTarget: vi.fn(async () => undefined),
       startTranscriptsCapture: vi.fn(async () => ({ ok: true, message: "joined" })),
       stopTranscriptsCapture: vi.fn(async () => {}),
-      drainTranscriptsCapture: vi.fn(() => undefined),
       hasRealtimeCapture: vi.fn(() => false),
       watchChannelOccupancy: vi.fn(() => vi.fn()),
       ...params.manager,
@@ -105,7 +104,7 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
     const stopTranscriptsCapture = vi.fn(async () => {});
     registerManager({
       accountId: "drain-test",
-      manager: { drainTranscriptsCapture: vi.fn(() => drained.promise), stopTranscriptsCapture },
+      manager: { stopTranscriptsCapture },
     });
     const source = { accountId: "drain-test", guildId: "guild", channelId: "voice" };
     const reader = bindDiscordCaptureReceipts(source, managers.get("drain-test")!);
@@ -123,6 +122,7 @@ describe("discordVoiceTranscriptsSourceProvider", () => {
       });
       const clock = new BigInt64Array(reader.state);
       const capture = reader.resolve(Atomics.load(clock, 0))!;
+      capture.drains.add(() => drained.promise);
       const stopping = discordVoiceTranscriptsSourceProvider.stop!({
         sessionId: "drain",
         source: { providerId: "discord-voice", ...source },

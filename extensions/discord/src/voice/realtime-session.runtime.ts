@@ -18,7 +18,6 @@ import {
   DiscordRealtimeSpeakerSession,
   type DiscordRealtimeSessionParams,
 } from "./realtime-speaker-session.js";
-import type { DiscordVoiceTranscriptCapture } from "./recording-types.js";
 import type {
   VoiceRealtimeSession,
   VoiceRealtimeAgentTurnParams,
@@ -133,16 +132,6 @@ export class DiscordRealtimeVoiceSession implements VoiceRealtimeSession {
       this.closeCompletion = Promise.allSettled(this.closingSpeakers.keys()).then(() => undefined);
     }
     return this.closeCompletion;
-  }
-
-  drainRecording(capture: DiscordVoiceTranscriptCapture): Promise<unknown> | undefined {
-    const sessions = new Set([
-      ...(this.warmSession ? [this.warmSession] : []),
-      ...[...this.sessions].map((speaker) => speaker.session),
-      ...this.closingSpeakers.values(),
-    ]);
-    const drains = [...sessions].flatMap((session) => session.drainRecording(capture) ?? []);
-    return drains.length > 0 ? Promise.all(drains) : undefined;
   }
 
   beginSpeakerTurn(

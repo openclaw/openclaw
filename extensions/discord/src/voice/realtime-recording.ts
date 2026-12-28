@@ -107,6 +107,7 @@ export class DiscordRealtimeRecording {
   private stopped = false;
   private publishing = false;
   private finishCompletion: ReturnType<typeof createDeferred<void>> | undefined;
+  private readonly drain = () => this.finish();
   private bytes = 0;
   private finals: Array<{
     text: string;
@@ -142,6 +143,7 @@ export class DiscordRealtimeRecording {
         }
         this.latestInput = input;
         this.capture = input.capture;
+        this.capture?.drains.add(this.drain);
         this.speaker ??= speaker;
         this.inputCount += 1;
         this.firstStartedAt ??= input.startedAt;
@@ -217,10 +219,6 @@ export class DiscordRealtimeRecording {
     return this.finishCompletion.promise;
   }
 
-  finishFor(capture: DiscordVoiceTranscriptCapture): void | Promise<void> {
-    return this.capture === capture ? this.finish() : undefined;
-  }
-
   close(): void {
     this.stopped = true;
     for (const input of this.inputs.keys()) {
@@ -233,6 +231,7 @@ export class DiscordRealtimeRecording {
     }
     this.finals = [];
     if (!this.publishing) {
+      this.capture?.drains.delete(this.drain);
       this.finishCompletion?.resolve();
     }
   }
@@ -268,7 +267,7 @@ export class DiscordRealtimeRecording {
       }
     } finally {
       this.publishing = false;
-      if (this.finishCompletion) {
+      if (this.finishCompletion || this.stopped) {
         this.close();
       }
     }
