@@ -65,7 +65,8 @@ export function prepareCliRunTerminalReply(context: PreparedCliRunContext, outpu
   const echoesMirror = output.taskNotificationClose && mirroredTexts?.has(prepared.text.trim());
   const earlierParts =
     (prepared.terminalReply.disposition === "silent" || output.pendingUserReply) &&
-    output.answerNativeIds
+    output.answerNativeIds &&
+    !context.params.finalAnswerOnly
       ? (output.textParts ?? []).map((part, index) => {
           const earlier = prepareAgentRunTerminalReply({ rawText: part });
           return output.answerNativeIds?.[index] && earlier.terminalReply.disposition === "visible"

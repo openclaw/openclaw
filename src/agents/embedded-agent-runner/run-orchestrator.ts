@@ -398,7 +398,6 @@ async function runEmbeddedAgentForSession(
               preparedModelRuntimeOwnerSnapshot,
             );
             const runPrepared = async () => {
-              params = refresh.withDeliveryCallbacks(params);
               const preparedAgentId = workspaceResolution.agentId;
               const resolvedWorkspace = workspaceResolution.workspaceDir;
               const progressController = createEmbeddedRunProgressController({
@@ -689,7 +688,7 @@ async function runEmbeddedAgentForSession(
             assistantErrorTranscript?.settle(failed && !callerAbortSignal?.aborted);
           }
         }
-        refresh.mergeTerminalReceipt(result);
+        refresh.mergeTerminalDelivery(result);
         if (
           result.meta.executionTrace?.runner !== "cli" &&
           params.isFinalFallbackAttempt === undefined

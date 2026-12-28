@@ -396,6 +396,9 @@ it.each(["create", "delete", "replace", "truncate", "temporary file churn"] as c
     const file = trajectoryLogPath(fixture.sourcePath, currentId);
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, "header\nold\n");
+    if (action === "temporary file churn") {
+      await fs.utimes(path.dirname(file), 1, 1);
+    }
     const prepared = await prepareSessionArchiveSnapshot(fixture.sourcePath, fixture.root);
     const database = fixture.database();
     let cuts = 0;

@@ -1,4 +1,5 @@
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { sql } from "kysely";
 import {
   jsonArrayElements,
@@ -25,6 +26,7 @@ import {
   getActiveTranscriptKysely,
   getMessageRangeReaders,
   parseActiveTranscriptMessageRow,
+  readProjectionTranscriptPayload,
   selectMessageMetadata,
   selectMessagePayload,
   selectMessageRows,
@@ -50,6 +52,7 @@ import {
   withVisibleResetBoundary,
   type VisibleMessageCursor,
 } from "./session-accessor.sqlite-visible-cursor.js";
+import { mayContainTouchedFileTool } from "./session-touched-file-tools.js";
 import {
   resolveSqliteSessionTranscriptReadFence,
   SessionTranscriptReadFenceError,
@@ -265,6 +268,9 @@ function readVisibleDeltaPage(
     projection?: VisibleMessageDeltaReadOptions["projection"];
   },
 ): VisibleDeltaPage {
+  if (bounds.projection === "touched-files") {
+    return readTouchedFilesVisibleDeltaPage(projection, cursor, range, bounds);
+  }
   const metadata = readVisibleDeltaMetadata(projection, range, bounds);
   let serializedBytes = 0;
   let selectedCount = 0;
@@ -291,7 +297,6 @@ function readVisibleDeltaPage(
           keptSelected.length === 0
             ? { start: range.start, endExclusive: lastMessagePosition + 1 }
             : { positions: selected.map((row) => row.message_position) },
-          bounds.projection,
         );
   const requiredBytes =
     selectedCount === 0 && metadata[0] ? metadata[0].serialized_bytes : undefined;
@@ -305,7 +310,13 @@ function readVisibleDeltaPage(
   };
 }
 
-function readVisibleDeltaMetadata(
+const SKIPPED_TOUCHED_FILES_NAVIGATION_ROLES = [
+  JSON.stringify({ navigation: { message: { role: "toolResult" } } }),
+  JSON.stringify({ navigation: { message: { role: "user" } } }),
+  JSON.stringify({ navigation: { message: { role: "custom" } } }),
+];
+
+function selectVisibleDeltaRangeRows(
   projection: CurrentTranscriptProjection,
   range: VisibleDeltaRange,
   bounds: { endExclusive: number; maxMessages: number },
@@ -316,7 +327,7 @@ function readVisibleDeltaMetadata(
     start: keptHead[0] ?? range.start,
     endExclusive: bounds.endExclusive,
   });
-  const selection =
+  return (
     keptHead.length === 0
       ? rows
       : rows.where((eb) =>
@@ -329,44 +340,187 @@ function readVisibleDeltaMetadata(
               sql<number>`(SELECT CAST(value AS BIGINT) FROM ${jsonArrayElements(projection.database.db, sql.val(JSON.stringify(keptHead)))})`,
             ),
           ]),
-        );
-  return executeSqliteQuerySync(
-    projection.database.db,
-    selectMessageMetadata(selection).limit(limit),
-  ).rows;
+        )
+  ).limit(limit);
 }
 
-function readVisibleDeltaPayload(
+function readTouchedFilesVisibleDeltaPage(
   projection: CurrentTranscriptProjection,
-  selection: MessageRangeSelection,
-  purpose: VisibleMessageDeltaReadOptions["projection"],
-): VisibleDeltaPage["events"] {
-  const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
-  const selected =
-    purpose === "touched-files" && !isPostgresSqlConnection(projection.database.db)
-      ? rows.where((eb) => {
-          const compressedToolResult = eb.and([
+  cursor: VisibleMessageCursor,
+  range: VisibleDeltaRange,
+  bounds: { endExclusive: number; maxBytes: number; maxMessages: number },
+): VisibleDeltaPage {
+  const selection = selectVisibleDeltaRangeRows(projection, range, bounds);
+  const isSqlite = !isPostgresSqlConnection(projection.database.db);
+  const metadata = executeSqliteQuerySync(
+    projection.database.db,
+    selectMessageMetadata(selection).select((eb) => {
+      const skipPayload = isSqlite
+        ? eb.and([
             eb("event.event_json", "is", null),
             eb("event.event_zstd", "is not", null),
             eb("event.navigation_type", "=", "message"),
             eb("event.navigation_valid", "=", 1),
-            eb("event.message_role", "=", "toolResult"),
-          ]);
-          const roles = jsonObjectFieldsForScan(
-            projection.database.db,
-            eb.fn.coalesce("event.navigation_json", eb.val("{}")),
-            { navigation: { message: { role: true } } },
-          );
-          return eb(
-            eb.case().when(compressedToolResult).then(roles).else("").end(),
-            "!=",
-            JSON.stringify({ navigation: { message: { role: "toolResult" } } }),
-          );
-        })
-      : rows;
+            eb.or([
+              eb("event.message_role", "in", ["toolResult", "user", "custom"]),
+              eb("event.message_role", "is", null),
+            ]),
+            eb(
+              jsonObjectFieldsForScan(
+                projection.database.db,
+                eb.fn.coalesce("event.navigation_json", eb.val("{}")),
+                { navigation: { message: { role: true } } },
+              ),
+              "in",
+              SKIPPED_TOUCHED_FILES_NAVIGATION_ROLES,
+            ),
+          ])
+        : eb.val(false);
+      return [eb.case().when(skipPayload).then(1).else(0).end().as("skip_payload")];
+    }),
+  ).rows;
+  const scanned = metadata.slice(0, bounds.maxMessages);
+  const maxInspectedBytes = Math.max(bounds.maxBytes * 4, bounds.maxBytes);
+  let hasMore = metadata.length > bounds.maxMessages;
+  let serializedBytes = 0;
+  let inspectedBytes = 0;
+  let lastEventSeq = cursor.lastEventSeq;
+  let lastMessagePosition = cursor.lastMessagePosition;
+  let requiredBytes: number | undefined;
+  const events: VisibleDeltaPage["events"] = [];
+  let index = 0;
+  while (index < scanned.length) {
+    const entry = scanned[index]!;
+    if (entry.skip_payload === 1) {
+      lastEventSeq = entry.event_seq;
+      lastMessagePosition = entry.message_position;
+      index += 1;
+      continue;
+    }
+    if (events.length === 0 && entry.serialized_bytes > bounds.maxBytes) {
+      hasMore = true;
+      requiredBytes = entry.serialized_bytes;
+      break;
+    }
+    const remainingReturn = bounds.maxBytes - serializedBytes;
+    if (
+      serializedBytes >= bounds.maxBytes ||
+      (events.length > 0 &&
+        (entry.serialized_bytes > remainingReturn || remainingReturn < bounds.maxBytes / 2)) ||
+      (inspectedBytes > 0 && inspectedBytes + entry.serialized_bytes > maxInspectedBytes)
+    ) {
+      hasMore = true;
+      break;
+    }
+    const batch: typeof scanned = [];
+    let batchBytes = 0;
+    const batchBudget = Math.min(remainingReturn, Math.max(1, maxInspectedBytes - inspectedBytes));
+    let endIndex = index;
+    while (endIndex < scanned.length) {
+      const candidate = scanned[endIndex]!;
+      if (candidate.skip_payload === 1) {
+        endIndex += 1;
+        continue;
+      }
+      if (candidate.serialized_bytes > remainingReturn) {
+        break;
+      }
+      if (batch.length > 0 && batchBytes + candidate.serialized_bytes > batchBudget) {
+        break;
+      }
+      batch.push(candidate);
+      batchBytes += candidate.serialized_bytes;
+      endIndex += 1;
+      if (batchBytes >= batchBudget) {
+        break;
+      }
+    }
+    const payloadRows = readVisibleDeltaPayloadRows(projection, {
+      positions: batch.map((item) => item.message_position),
+    });
+    const payloadByPosition = new Map(
+      payloadRows.map((row) => [row.message_position, row] as const),
+    );
+    let stopped = false;
+    for (let cursorIndex = index; cursorIndex < endIndex; cursorIndex += 1) {
+      const item = scanned[cursorIndex]!;
+      if (item.skip_payload === 1) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      const payloadRow = payloadByPosition.get(item.message_position);
+      if (!payloadRow) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      inspectedBytes += item.serialized_bytes;
+      const rawJson = readProjectionTranscriptPayload(projection, payloadRow, item.event_seq);
+      if (!mayContainTouchedFileTool(rawJson)) {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      const parsed = asOptionalObjectRecord(JSON.parse(rawJson));
+      const parsedMessage = asOptionalObjectRecord(parsed?.message);
+      if (!parsed || parsedMessage?.role !== "assistant") {
+        lastEventSeq = item.event_seq;
+        lastMessagePosition = item.message_position;
+        continue;
+      }
+      if (serializedBytes + item.serialized_bytes > bounds.maxBytes) {
+        hasMore = true;
+        if (events.length === 0) {
+          requiredBytes = item.serialized_bytes;
+        }
+        stopped = true;
+        break;
+      }
+      serializedBytes += item.serialized_bytes;
+      lastEventSeq = item.event_seq;
+      lastMessagePosition = item.message_position;
+      events.push({
+        event: parsed,
+        eventSeq: item.event_seq,
+        parentId: payloadRow.parent_id,
+        seq: item.message_position + 1,
+      });
+    }
+    if (stopped) {
+      break;
+    }
+    index = endIndex;
+  }
+  return {
+    kind: "page",
+    cursor: encodeVisibleMessageCursor({ ...cursor, lastEventSeq, lastMessagePosition }),
+    events,
+    hasMore,
+    ...(requiredBytes !== undefined ? { requiredBytes } : {}),
+    serializedBytes,
+  };
+}
+
+function readVisibleDeltaMetadata(
+  projection: CurrentTranscriptProjection,
+  range: VisibleDeltaRange,
+  bounds: { endExclusive: number; maxMessages: number },
+) {
   return executeSqliteQuerySync(
     projection.database.db,
-    selectMessagePayload(selected)
+    selectMessageMetadata(selectVisibleDeltaRangeRows(projection, range, bounds)),
+  ).rows;
+}
+
+function readVisibleDeltaPayloadRows(
+  projection: CurrentTranscriptProjection,
+  selection: MessageRangeSelection,
+) {
+  const rows = selectMessageRows(projection.database, projection.resolved.sessionId, selection);
+  return executeSqliteQuerySync(
+    projection.database.db,
+    selectMessagePayload(rows)
       .leftJoin("session_transcript_active_events as parent_active", (join) =>
         join
           .onRef("parent_active.session_id", "=", "active.session_id")
@@ -380,7 +534,14 @@ function readVisibleDeltaPayload(
           .onRef("parent_identity.seq", "=", "parent_active.event_seq"),
       )
       .select("parent_identity.event_id as parent_id"),
-  ).rows.map((row) => {
+  ).rows;
+}
+
+function readVisibleDeltaPayload(
+  projection: CurrentTranscriptProjection,
+  selection: MessageRangeSelection,
+): VisibleDeltaPage["events"] {
+  return readVisibleDeltaPayloadRows(projection, selection).map((row) => {
     const { event, eventSeq, seq } = parseActiveTranscriptMessageRow(row, projection);
     return { event, eventSeq, parentId: row.parent_id, seq };
   });

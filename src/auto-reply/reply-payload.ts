@@ -4,6 +4,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import type { MessagingToolSend } from "../agents/embedded-agent-messaging.types.js";
 import type { FailoverReason } from "../agents/failover/signal.js";
 import type { ProgressContinuationCapability } from "../channels/progress-continuation.js";
 import type { ReplyToMode } from "../config/types.base.js";
@@ -240,6 +241,7 @@ export type ReplyInputLane = {
 };
 
 export type ReplyPayloadMetadata = {
+  providerNoticeSentence?: string;
   providerNoticeRendered?: true;
   silentReply?: true;
   postCompactionModelFailure?: true;
@@ -248,6 +250,18 @@ export type ReplyPayloadMetadata = {
   assistantMessageStartIndex?: number;
   independentInputAnswer?: true;
   precedingInputAnswer?: true;
+  deferredFromFirstInput?: true;
+  precedingInputSends?: {
+    messagingToolSentTargets: MessagingToolSend[];
+    sentTexts: string[];
+    sentMediaUrls?: string[];
+  };
+  carriedMediaSends?: readonly {
+    sources: readonly string[];
+    messagingToolSentTargets: MessagingToolSend[];
+    messagingToolSentMediaUrls: string[];
+  }[];
+  toolVoiceMediaUrls?: readonly string[];
   blockSourceText?: string;
   blockSourceRange?: readonly [start: number, end: number];
   streamedSourceBoundary?: true;
@@ -317,6 +331,7 @@ export type ReplyPayloadMetadata = {
   providerFailure?: {
     reason: FailoverReason | null;
     rawError?: string;
+    code?: string;
     rateLimitResetAt?: number;
     rateLimitRetriesExhausted?: number;
   };

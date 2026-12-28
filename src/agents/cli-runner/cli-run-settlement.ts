@@ -552,6 +552,9 @@ export function buildCliRunResult(params: {
   ) {
     textParts = textParts.with(textParts.length - 1, preparedReply.finalMessageText);
   }
+  if (runParams.finalAnswerOnly) {
+    textParts = [...textParts.slice(0, -1).map(() => ""), preparedReply.finalMessageText ?? ""];
+  }
   const independentInputAnswer =
     output.pendingUserReply &&
     !sourceReplyMirror.delivered &&
@@ -597,6 +600,7 @@ export function buildCliRunResult(params: {
     toolAudioAsVoice: output.toolAudioAsVoice,
     toolTrustedLocalMedia: output.toolTrustedLocalMedia,
     sourceReplyDeliveryMode: runParams.sourceReplyDeliveryMode,
+    finalAnswerOnly: runParams.finalAnswerOnly,
   });
   const replyExpectation = resolveReplyExpectation(runParams);
   const payloadsForVisibleCompletion = filterAgentRunTerminalPayloadsForPresentation({

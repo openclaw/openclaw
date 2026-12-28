@@ -29,7 +29,7 @@ import { maybeNotifyOnExit, prepareExecExitNotification } from "./bash-tools.exe
 import {
   buildExecRuntimeErrorOutcome,
   EXEC_MANUAL_COLLECTION_FOLLOW_UP,
-  hasExitWake,
+  describeExitWake,
   type ExecProcessOutcome,
 } from "./bash-tools.exec-output.js";
 import { resolveExecNotificationDefaults } from "./bash-tools.exec-request-preparation.js";
@@ -40,7 +40,7 @@ import { isAcceptedTurnHandoff } from "./embedded-agent-runner/run/attempt-sessi
 import { projectMcpCallToolResult } from "./mcp-content.js";
 import { redactMcpDiagnosticError } from "./mcp-error.js";
 import { describeUnconfirmedMcpStop, McpTaskLostError } from "./mcp-task.js";
-import { isAgentRunRestartAbortReason } from "./run-termination.js";
+import { isAgentRunRestartAbortReason, readAgentRunAbortCause } from "./run-termination.js";
 import { isToolResultValueDelivery } from "./tool-result-limits.js";
 import {
   getGatewayToolCallerIdentity,
@@ -48,6 +48,7 @@ import {
 } from "./tools/gateway-caller-context.js";
 
 const DEFAULT_FOREGROUND_MS = 10_000;
+const MAX_RESULT_CHARS = 800_000;
 
 type McpTaskResult = Awaited<ReturnType<McpTaskFollower>>;
 
@@ -190,7 +191,29 @@ export async function followMcpTask(
   };
   const settled = createDeferredCore<McpTaskResult>();
   void settled.promise.catch(() => undefined);
-  await prepareExecExitNotification(session, false, false, defaults.sessionKey);
+  await prepareExecExitNotification(
+    session,
+    false,
+    defaults.sessionsYieldAvailabilityRef?.value === true,
+    defaults.sessionKey,
+  );
+  const complete = async (result: McpTaskResult) => {
+    const text = session.backgrounded ? await renderResult(result, session) : "";
+    session.maxOutputChars += Math.min(text.length, MAX_RESULT_CHARS);
+    if (result.isError) {
+      await finish(failure(text));
+      return;
+    }
+    appendOutput(session, "stdout", `\n${text}`);
+    await finish({
+      status: "completed",
+      exitCode: 0,
+      exitSignal: null,
+      durationMs: Date.now() - startedAt,
+      aggregated: session.aggregated,
+      timedOut: false,
+    });
+  };
   const follow = async () => {
     const releaseLease = call.acquireLease();
     try {
@@ -201,32 +224,30 @@ export async function followMcpTask(
       if (!session.backgrounded) {
         settled.resolve(result);
       }
-      const text = session.backgrounded ? await renderResult(result, session) : "";
-      if (result.isError) {
-        await finish(failure(text));
-      } else {
-        appendOutput(session, "stdout", `\n${text}`);
-        await finish({
-          status: "completed",
-          exitCode: 0,
-          exitSignal: null,
-          durationMs: Date.now() - startedAt,
-          aggregated: session.aggregated,
-          timedOut: false,
-        });
-      }
+      await complete(result);
       settled.resolve(result);
     } catch (error) {
       settled.reject(error);
       if (stopController.signal.aborted) {
+        let result: McpTaskResult | undefined;
         try {
-          await task.cancel();
-          await finish(
-            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
-          );
+          result = await task.cancel();
         } catch (cancelError) {
           session.cleanupUncertain = true;
           await finish(failure(describeUnconfirmedMcpStop(cancelError)));
+          return;
+        }
+        if (
+          result &&
+          !operatorAuthority?.signal?.aborted &&
+          readAgentRunAbortCause(requestSignal?.reason) !== "authority-revoked"
+        ) {
+          session.notifyOnExit = false;
+          await complete(result);
+        } else {
+          await finish(
+            failure("The MCP server confirmed that the job is no longer running.", "manual-cancel"),
+          );
         }
       } else if (error instanceof McpTaskLostError && isGatewayRestartDraining()) {
         leaveToRestartNotice();
@@ -251,11 +272,10 @@ export async function followMcpTask(
   const yielded = createDeferredCore<McpTaskResult>();
   const yieldToBackground = () => {
     markBackgrounded(session);
+    const exitWake = describeExitWake(session);
     const notice = [
       `The MCP server is still working on this call; it now runs in the background as session ${session.id}.`,
-      hasExitWake(session)
-        ? "Its result starts a new turn in this conversation when it is ready. If only waiting remains, end this turn now."
-        : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
+      exitWake ? `${exitWake} now.` : EXEC_MANUAL_COLLECTION_FOLLOW_UP,
       "Do not call the tool again for the same result.",
       "Use process poll, log or kill with that session to check on it or cancel it.",
     ].join(" ");

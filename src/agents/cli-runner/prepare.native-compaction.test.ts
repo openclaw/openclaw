@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import {
   createNoisyPngBuffer,
@@ -37,6 +38,7 @@ import {
   createCliRunnerPrepareFixture,
   createTestMcpLoopbackClientGrant,
 } from "../cli-runner.test-helpers.js";
+import { resolveClaudeCliProjectDirForWorkspace } from "../command/claude-cli-project-dir.js";
 import { FailoverError } from "../failover-error.js";
 import { SessionManager } from "../sessions/session-manager.js";
 import { makeAgentAssistantMessage } from "../test-helpers/agent-message-fixtures.js";
@@ -258,6 +260,31 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     (await saveMediaBuffer(blue, "image/png")).id,
   );
   await append("Missing callout", "missing.png");
+  const reply = {
+    ...makeAgentAssistantMessage({
+      provider: "claude-cli",
+      content: [{ type: "text", text: "Recorded" }],
+    }),
+    __openclaw: {
+      importedFrom: "claude-cli",
+      cliSessionId: nativeSessionId,
+      externalId: "missing-picture",
+    },
+  };
+  await manager.appendMessageAsync(reply);
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(dir, ".claude"));
+  const project = resolveClaudeCliProjectDirForWorkspace({ workspaceDir: dir });
+  await fs.promises.mkdir(project, { recursive: true });
+  const result = { type: "tool_result", tool_use_id: "read", name: "Read", content: "BLUE-412" };
+  await fs.promises.writeFile(
+    path.join(project, `${nativeSessionId}.jsonl`),
+    [
+      { type: "user", message: { role: "user", content: [result] } },
+      { type: "assistant", uuid: "missing-picture", message: reply },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join("\n"),
+  );
   await manager.appendMessageAsync(makeUserMessage("Earlier text only.", 0));
   await append("", saved.id);
   const sessionId = manager.getSessionId();
@@ -312,6 +339,7 @@ it("restores saved screenshots in fresh and retried plugin forks", async ({ onTe
     png.toString("base64"),
     currentScreenshot.toString("base64"),
   ]);
+  expect(retry?.prompt).toContain("Tool result (Read): BLUE-412");
   expect(retry?.prompt.includes("Discarded caption")).toBe(false);
   expect(retry?.prompt).toMatch(
     /Partial caption\n\[Screenshot 2\][\s\S]*Missing callout\n\[Screenshot 3\][\s\S]*\[Screenshot 4\]/,

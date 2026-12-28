@@ -313,31 +313,39 @@ it("rejects a supplemental factory if its inspection ends before resolution resu
       scopes: [toolScope(config, state.workspaceDir, ["selected_tool"])],
     });
     const load = pluginLoader.loadOpenClawPluginsAsync;
+    let pendingLoad: ReturnType<typeof load> | undefined;
     using supplementalLoad = vi
       .spyOn(pluginLoader, "loadOpenClawPluginsAsync")
-      .mockImplementation(async (options) => {
-        const registry = await load(options);
-        expect(readEvents(events, "register").map((event) => event.plugin)).toEqual(ids);
-        void inspection.release();
-        return registry;
+      .mockImplementation((options) => {
+        pendingLoad = load(options);
+        return pendingLoad;
       });
-    await expect(
-      resolvePluginTools(
-        {
-          ...toolScope(config, state.workspaceDir, ["extra_tool"]),
-          runtimeRegistry: inspection.registry,
-        },
-        "async",
-      ),
-    ).rejects.toThrow("Plugin tool inspection has been released");
-    expect(supplementalLoad).toHaveBeenCalledOnce();
-    await inspection.release();
-    expect(readEvents(events, "factory")).toHaveLength(0);
-    expect(
-      readEvents(events, "dispose")
-        .map((event) => event.plugin)
-        .toSorted(),
-    ).toEqual(ids.toSorted());
+    const pending = resolvePluginTools(
+      {
+        ...toolScope(config, state.workspaceDir, ["extra_tool"]),
+        runtimeRegistry: inspection.registry,
+      },
+      "async",
+    );
+    const settled = Promise.allSettled([pending]);
+    try {
+      assert(pendingLoad, "supplemental loading started");
+      await pendingLoad;
+      expect(readEvents(events, "register").map((event) => event.plugin)).toEqual(ids);
+      const released = inspection.release();
+      await expect(pending).rejects.toThrow("Plugin tool inspection has been released");
+      expect(supplementalLoad).toHaveBeenCalledOnce();
+      await released;
+      expect(readEvents(events, "factory")).toHaveLength(0);
+      expect(
+        readEvents(events, "dispose")
+          .map((event) => event.plugin)
+          .toSorted(),
+      ).toEqual(ids.toSorted());
+    } finally {
+      await inspection.release();
+      await settled;
+    }
   });
 });
 

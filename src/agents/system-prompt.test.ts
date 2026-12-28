@@ -561,6 +561,35 @@ describe("buildAgentSystemPrompt", () => {
     }
   });
 
+  it.each<[string, Parameters<typeof renderPrompt>[0]]>([
+    ["file reads", { toolNames: ["read"] }],
+    ["CLI-backend file reads", { promptSurface: "cli_backend", toolNames: [] }],
+    ["direct skill reads", { toolNames: ["skills_read"] }],
+    ["direct skill reads and search", { toolNames: ["skills_read", "skills_search"] }],
+    [
+      "dispatched skill reads and search",
+      {
+        toolNames: ["dispatch_action"],
+        capabilityToolNames: ["dispatch_action", "skills_read", "skills_search"],
+      },
+    ],
+    ["Code Mode reads", { codeModeActive: true, capabilityToolNames: ["skills_read"] }],
+    [
+      "Code Mode reads and search",
+      { codeModeActive: true, capabilityToolNames: ["skills_read", "skills_search"] },
+    ],
+    ["search without listed skills", { toolNames: ["read", "skills_search"], skillsPrompt: "" }],
+  ])("reuses loaded skill instructions with %s", (_name, params) => {
+    const prompt = renderPrompt({
+      ...(params.codeModeActive ? { toolNames: ["exec", "wait"] } : {}),
+      skillsPrompt: SKILLS,
+      ...params,
+    });
+    expect(prompt.split("## Skills\n")[1]?.split("\n## ")[0]).toContain(
+      "\nReuse complete skill text still in context; reread if missing, truncated or changed.\n",
+    );
+  });
+
   it("keeps CLI-backend skills when the external harness owns file tools", () => {
     const prompt = renderPrompt({
       promptSurface: "cli_backend",

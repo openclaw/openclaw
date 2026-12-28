@@ -11,6 +11,7 @@ export type GatewayCronServiceContract = CronServiceContract & {
   suspendOpenClawIdJobs?: import("../cron/service.js").CronService["suspendOpenClawIdJobs"];
   reauthorizeOpenClawIdJobs?: import("../cron/service.js").CronService["reauthorizeOpenClawIdJobs"];
   openClawIdResetImpact?: ScheduledWorkImpact;
+  readCreatorChannels: import("../cron/service.js").CronService["readCreatorChannels"];
   getLoadedJobs(): readonly CronStoredJob[] | undefined;
   acceptsScriptPayload(job: CronStoredJob, script: string): boolean;
   /** Records an automation review; an offer survives only while the job keeps that definition. */

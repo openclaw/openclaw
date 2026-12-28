@@ -205,6 +205,7 @@ export async function prepareEmbeddedAttemptBundleTools(params: {
       attempt.trigger !== "cron" &&
       !participationCeiling &&
       tools.some((tool) => tool.name === "process"),
+    sessionsYieldAvailabilityRef: { value: tools.some((tool) => tool.name === "sessions_yield") },
     backgroundMs: execConfig.backgroundMs,
     cleanupMs: execConfig.cleanupMs,
     eventRouting: resolveEventSessionRoutingPolicy({
