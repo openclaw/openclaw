@@ -25,6 +25,25 @@ import { startCodexAttemptTurn } from "./run-attempt-turn-start.js";
 import { createCodexAttemptTurnState } from "./run-attempt-turn-state.js";
 import type { CodexRunAttemptOptions } from "./run-attempt-types.js";
 
+function historyOverflowUserMessage(params: CodexRunAttemptParams): string {
+  const triggers = params.config?.session?.resetTriggers;
+  const command = triggers?.length
+    ? triggers.find((trigger) => /^\/[\w-]+$/u.test(trigger))
+    : "/new";
+  const startFresh = command
+    ? `Send ${command} to start a new session`
+    : "Start a new session using this chat's reset trigger";
+  if (
+    params.continuation ||
+    params.pluginRuntimeRefreshMessages ||
+    params.fallbackReason ||
+    params.suppressNextUserMessagePersistence
+  ) {
+    return `The saved chat history is too large to continue. Check what already ran. ${startFresh}, then ask for any remaining work.`;
+  }
+  return `Your request did not start because the saved chat history is too large. ${startFresh}, then resend your request.`;
+}
+
 export async function runCodexAppServerAttempt(
   params: CodexRunAttemptParams,
   options: CodexRunAttemptOptions,
@@ -218,10 +237,7 @@ export async function runCodexAppServerAttempt(
       throw new AgentHarnessPreflightError(failure.message, {
         cause,
         summaryAsTitle: true,
-        userMessage:
-          params.continuation || params.pluginRuntimeRefreshMessages || params.fallbackReason
-            ? "The saved chat history is too large to continue. Check what already ran, then send /new and ask for any remaining work."
-            : "Your request did not start because the saved chat history is too large. Send /new to start a new session, then resend your request.",
+        userMessage: historyOverflowUserMessage(params),
       });
     }
     throw cause;

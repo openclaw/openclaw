@@ -574,6 +574,9 @@ it("explains how to recover on each short follow-up when missed turns cannot fit
   await transcript.appendMessageAsync(userMessage("OFF_THREAD_QUESTION", later));
   await transcript.appendMessageAsync(previous(`LONG_ANSWER ${"a".repeat(40_000)}`, later + 1));
   params.contextTokenBudget = 2_000;
+  const saved = transcript.getEntries();
+  const checkpoint = (await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough;
+  expect(checkpoint).toBeDefined();
   const offset = harness.requests.length;
   for (const [index, prompt] of ["hello", "???"].entries()) {
     const attempt = runTurn({ ...params, prompt }, harness, `codex-resume-${index}`);
@@ -584,13 +587,32 @@ it("explains how to recover on each short follow-up when missed turns cannot fit
         "Your request did not start because the saved chat history is too large. Send /new to start a new session, then resend your request.",
     });
   }
+  await expect(
+    runTurn(
+      {
+        ...params,
+        prompt: "Deliver the completed reply",
+        suppressNextUserMessagePersistence: true,
+      },
+      harness,
+      "delivery-retry",
+    ),
+  ).rejects.toMatchObject({
+    userMessage:
+      "The saved chat history is too large to continue. Check what already ran. Send /new to start a new session, then ask for any remaining work.",
+  });
   const failed = harness.requests.slice(offset);
   expect(selectedHistoryRequests(failed)).toEqual([]);
   expect(failed.some(({ method }) => method === "turn/start")).toBe(false);
+  expect(transcript.getEntries()).toEqual(saved);
+  expect((await readCodexAppServerBinding(params.sessionFile))?.historyCoveredThrough).toBe(
+    checkpoint,
+  );
 });
 
 it("avoids advising a resend when a completed tool result blocks a continuation", async () => {
   const { params } = seedParams();
+  params.config = { ...params.config, session: { resetTriggers: ["/fresh"] } };
   params.authoredContextTokenCap = 40_000;
   params.contextTokenBudget = 40_000;
   params.continuation = {
@@ -607,7 +629,7 @@ it("avoids advising a resend when a completed tool result blocks a continuation"
   await expect(runTurn(params, selectedHarness(), "continue")).rejects.toMatchObject({
     message: expect.stringContaining("category=tool_result"),
     userMessage:
-      "The saved chat history is too large to continue. Check what already ran, then send /new and ask for any remaining work.",
+      "The saved chat history is too large to continue. Check what already ran. Send /fresh to start a new session, then ask for any remaining work.",
   });
 });
 
