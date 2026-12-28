@@ -162,21 +162,26 @@ describe("presentToolErrorResult", () => {
     const structured = blocks.find((text) => text.startsWith("structuredContent:\n"));
 
     expect(blocks).toHaveLength(2);
-    expect(blocks.every((text) => text.length <= 2_000)).toBe(true);
+    expect(blocks.join("").length).toBeLessThanOrEqual(2_100);
     expect(JSON.parse(structured?.split("\n").slice(1).join("\n") ?? "null").recovery).toBe(
       "sign in again",
     );
   });
 
-  it("shortens MCP error text that is itself JSON", () => {
+  it.each([
+    { label: "an object", value: { stderr: long, hint: "retry" }, lead: "" },
+    { label: "an indented object", value: { message: long, hint: "retry" }, lead: "\n  " },
+    { label: "a list", value: [{ message: long }, { hint: "retry" }], lead: "" },
+  ])("keeps MCP error text that is $label valid JSON", ({ value, lead }) => {
     const result = projectMcpCallToolResult(
-      { content: [{ type: "text", text: JSON.stringify({ stderr: long }) }], isError: true },
+      { content: [{ type: "text", text: `${lead}${JSON.stringify(value)}` }], isError: true },
       { mcpServer: "docs" },
     );
+    const shown = JSON.parse(textOf(presentToolErrorResult(result, source)));
 
-    expect(delivered(JSON.parse(textOf(presentToolErrorResult(result, source))))).toBeLessThan(
-      2_003,
-    );
+    expect(Array.isArray(shown)).toBe(Array.isArray(value));
+    expect(JSON.stringify(shown)).toContain('"hint":"retry"');
+    expect(delivered(shown)).toBeLessThanOrEqual(2_002);
   });
 
   it("shortens the error of a tool called through Tool Search", () => {

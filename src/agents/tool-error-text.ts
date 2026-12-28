@@ -138,50 +138,52 @@ export function presentToolError(
   return shortenToolErrorText(identity.length > 0 ? `${identity.join(" ")}: ${text}` : text, "");
 }
 
-function shortenStrings(value: unknown, note: string): unknown {
+function shortenStrings(value: unknown, note: string, maxChars: number): unknown {
   const encoded = JSON.stringify(value);
-  for (let limit = KEPT_TOOL_ERROR_TEXT_CHARS; limit >= 100; limit = Math.floor(limit / 2)) {
+  const start = Math.min(KEPT_TOOL_ERROR_TEXT_CHARS, maxChars);
+  for (let limit = start; limit >= 100; limit = Math.floor(limit / 2)) {
     const shown: unknown = JSON.parse(encoded, (_key, item: unknown) =>
       typeof item === "string" && encodedLength(item) > limit + note.length
         ? shortenToolErrorText(item, note, limit + note.length)
         : item,
     );
-    if (!isOversizedToolErrorText(JSON.stringify(shown))) {
+    if (!isOversizedToolErrorText(JSON.stringify(shown), maxChars)) {
       return shown;
     }
   }
-  return value;
+  return undefined;
 }
 
-function parseJsonRecord(text: string): Record<string, unknown> | undefined {
+function splitJson(text: string): { prefix: string; value: object } | undefined {
+  const prefix = text.startsWith(STRUCTURED_PREFIX) ? STRUCTURED_PREFIX : "";
   try {
-    const value: unknown = text.startsWith("{") ? JSON.parse(text) : undefined;
-    return isRecord(value) ? value : undefined;
+    const value: unknown = JSON.parse(text.slice(prefix.length));
+    return typeof value === "object" && value !== null ? { prefix, value } : undefined;
   } catch {
     return undefined;
   }
 }
 
-function shortenErrorPayload(text: string, wholeRecord: boolean, note: string): string | undefined {
-  const prefix = wholeRecord && text.startsWith(STRUCTURED_PREFIX) ? STRUCTURED_PREFIX : "";
-  const payload = parseJsonRecord(text.slice(prefix.length));
-  if (!payload) {
-    return undefined;
-  }
-  const { error, message } = payload;
-  const fields = wholeRecord
-    ? payload
+function shortenErrorJson(
+  text: string,
+  { prefix, value }: { prefix: string; value: object },
+  options: { whole: boolean; note: string; maxChars: number },
+): string {
+  const { error, message } = isRecord(value) ? value : {};
+  const fields = options.whole
+    ? value
     : {
         ...(error === undefined ? {} : { error }),
         ...(message === undefined ? {} : { message }),
       };
-  if (!isOversizedToolErrorText(JSON.stringify(fields))) {
+  if (!isOversizedToolErrorText(JSON.stringify(fields), options.maxChars)) {
     return text;
   }
-  const shown = shortenStrings(fields, note);
-  return shown === fields
-    ? text
-    : `${prefix}${JSON.stringify(isRecord(shown) ? { ...payload, ...shown } : payload)}`;
+  const shown = shortenStrings(fields, options.note, options.maxChars);
+  if (shown === undefined) {
+    return text;
+  }
+  return `${prefix}${JSON.stringify(isRecord(shown) ? { ...value, ...shown } : shown)}`;
 }
 
 type DeliverableToolResult = { content: unknown[]; details?: unknown; isError?: boolean };
@@ -221,30 +223,27 @@ export function presentToolErrorResult<T extends DeliverableToolResult>(
   const savedPath = bounded === raw ? undefined : getToolResultSpillDetails(bounded)?.path;
   const savedNote = savedPath ? formatFullOutputFooter(savedPath) : "";
   const note = savedNote && joinText(bounded.content).includes(savedNote) ? savedNote : "";
-  const fromMcp = typeof details.mcpServer === "string";
-  const plain: string[] = [];
-  const content = raw.content.flatMap((block): unknown[] => {
-    if (!isTextBlock(block)) {
-      return [];
-    }
-    const text = shortenErrorPayload(block.text, fromMcp, note);
-    if (text === undefined) {
-      plain.push(block.text);
-      return [];
-    }
-    return [{ type: "text", text }];
-  });
-  const plainText = plain.join("\n");
-  const isErrorText = details.status === "error" || details.error === plainText;
-  if (plainText) {
-    if (!isErrorText) {
-      return bounded;
-    }
-    const text = isOversizedToolErrorText(plainText)
-      ? shortenToolErrorText(plainText, note)
-      : plainText;
-    content.unshift({ type: "text", text });
+  const blocks = raw.content
+    .filter(isTextBlock)
+    .map(({ text }) => ({ text, json: splitJson(text) }));
+  const plainText = blocks.flatMap(({ text, json }) => (json ? [] : [text])).join("\n");
+  if (plainText && details.status !== "error" && details.error !== plainText) {
+    return bounded;
   }
+  const parts = blocks.filter(({ json }) => json).length + (plainText ? 1 : 0);
+  const maxChars = Math.floor(MAX_TOOL_ERROR_TEXT_CHARS / parts);
+  const whole = typeof details.mcpServer === "string";
+  const texts = blocks.flatMap(({ text, json }) =>
+    json ? [shortenErrorJson(text, json, { whole, note, maxChars })] : [],
+  );
+  if (plainText) {
+    texts.unshift(
+      isOversizedToolErrorText(plainText, maxChars)
+        ? shortenToolErrorText(plainText, note, maxChars)
+        : plainText,
+    );
+  }
+  const content = texts.map((text) => ({ type: "text", text }));
   if (joinText(content).length >= joinText(bounded.content).length) {
     return bounded;
   }
