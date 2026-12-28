@@ -503,15 +503,6 @@
   height: var(--chat-action-gap);
 }
 
-.chat-group-messages > .chat-context-attachment:hover + .chat-message-actions-row,
-.chat-group-messages
-  > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
-  + .chat-context-attachment
-  + .chat-message-actions-row,
-.chat-group-messages
-  > .chat-bubble:is(:hover, :focus-within, .chat-bubble--actions-revealed)
-  + .chat-context-attachment
-  + .chat-message-footer,
 .chat-group-messages
   > :is(.chat-bubble, .chat-message--reply):hover
   + :is(.chat-message-actions-row, .chat-message-footer),
@@ -541,8 +532,6 @@
   ):hover,
 .chat-group:has(
   > .chat-group-messages > .chat-bubble:last-child:hover,
-  > .chat-group-messages > .chat-bubble:hover + .chat-context-attachment:last-child,
-  > .chat-group-messages > .chat-context-attachment:last-child:hover,
   > .chat-group-messages > .chat-message--reply:last-child:hover,
   > .chat-group-messages > .chat-agent-run-body:hover
 ),
@@ -553,9 +542,6 @@
 .chat-group:has(
   > .chat-group-messages
     > .chat-bubble:last-child:is(:focus-within, .chat-bubble--actions-revealed),
-  > .chat-group-messages
-    > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed)
-    + .chat-context-attachment:last-child,
   > .chat-group-messages
     > .chat-message--reply:last-child
     > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed),
@@ -1897,7 +1883,7 @@ button.chat-reply-attribution__target:disabled {
     }
 
     .chat-group-messages > .chat-bubble:hover + .chat-message-footer,
-    .chat-group-messages > .chat-message--reply:has(> .chat-bubble:hover) + .chat-message-footer,
+    .chat-group-messages > .chat-message--reply:hover + .chat-message-footer,
     .chat-message-footer:hover,
     .chat-group-messages
       > .chat-bubble:is(:focus-within, .chat-bubble--actions-revealed)
@@ -1910,30 +1896,6 @@ button.chat-reply-attribution__target:disabled {
       --chat-footer-disclosure-pointer-events: auto;
       --chat-footer-action-opacity: 0.6;
     }
-  }
-
-  .chat-group.user.chat-group--peer
-    .chat-group-messages
-    > .chat-context-attachment:hover
-    + .chat-message-footer,
-  .chat-group.user.chat-group--peer
-    .chat-group-messages
-    > .chat-bubble:hover
-    + .chat-context-attachment
-    + .chat-message-footer,
-  .chat-group.user.chat-group--peer
-    .chat-group-messages
-    > .chat-bubble:focus-within
-    + .chat-context-attachment
-    + .chat-message-footer,
-  .chat-group.user.chat-group--peer
-    .chat-group-messages
-    > .chat-bubble--actions-revealed
-    + .chat-context-attachment
-    + .chat-message-footer {
-    --chat-footer-disclosure-opacity: 1;
-    --chat-footer-disclosure-pointer-events: auto;
-    --chat-footer-action-opacity: 0.6;
   }
 
   .chat-group.chat-group--reply {

@@ -1,5 +1,6 @@
 import type { JSX } from "@solidjs/web";
 import { createMemo, createSignal, For, onSettled, Show } from "solid-js";
+import { readMessageWorkContext } from "../../../../../src/chat/work-context.js";
 import { messageSubagentCompletions } from "../../../../../src/shared/subagent-completion.js";
 import { PersonName } from "../../../components/person-activity-link-solid.tsx";
 import { personActivityLink } from "../../../components/person-activity-link.ts";
@@ -421,6 +422,16 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
     !frame().isTurnBlock;
   const bubbleReactions = () =>
     !frame().rowReactions || (props.index < frame().lastMessageIndex && !showActions());
+  const message = () => (
+    <PreparedMessage
+      group={frame().group}
+      item={props.item}
+      index={props.index}
+      options={options()}
+      prepared={prepared()}
+      bubbleReactions={bubbleReactions()}
+    />
+  );
   return (
     <>
       {}
@@ -431,27 +442,17 @@ function FramedMessage(props: { frame: MessageGroupFrame; item: GroupMessage; in
             {frame().isPeerGroup ? (
               <ReplyLineView line={line()} actions={frame().options} />
             ) : undefined}
-            <PreparedMessage
-              group={frame().group}
-              item={props.item}
-              index={props.index}
-              options={options()}
-              prepared={prepared()}
-              bubbleReactions={bubbleReactions()}
-            />
+            <Show when={readMessageWorkContext(props.item.message)} fallback={message()}>
+              <div class="chat-message--reply" style={{ display: "contents" }}>
+                {message()}
+              </div>
+            </Show>
           </>
         }
       >
         <div ref={(element) => (replyElements.group = element)} class="chat-message--reply">
           <ReplyLineView line={line()} actions={frame().options} elements={replyElements} />
-          <PreparedMessage
-            group={frame().group}
-            item={props.item}
-            index={props.index}
-            options={options()}
-            prepared={prepared()}
-            bubbleReactions={bubbleReactions()}
-          />
+          {message()}
           <GroupAvatar
             frame={props.frame}
             elementRef={(element) => (replyElements.avatar = element)}
