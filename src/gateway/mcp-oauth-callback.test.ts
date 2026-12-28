@@ -164,10 +164,12 @@ it("explains a grant refused by the configured scope limit", async () => {
   expect(result.response.getBody()).not.toMatch(/4711|scopes\.example/);
   expect(result.warn).toHaveBeenCalledExactlyOnceWith(
     expect.stringContaining(
-      'Scope names: "acme-tenant-4711.docs", "https://scopes.example/docs.admin?***".',
+      'MCP OAuth callback failed for server "calendar": The sign-in service for MCP server "calendar" granted an OAuth scope that `oauth.strictScope` does not allow.',
     ),
   );
-  expect(result.response.getBody() + String(result.warn.mock.calls)).not.toContain(privateValue);
+  expect(result.response.getBody() + String(result.warn.mock.calls)).not.toMatch(
+    new RegExp(`4711|scopes\\.example|${privateValue}`),
+  );
 });
 
 it("leaves other methods and paths unclaimed", async () => {

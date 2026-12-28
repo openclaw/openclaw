@@ -167,7 +167,7 @@ export async function handleMcpOAuthCallback(
   } catch (error) {
     const refusal = error instanceof McpOAuthScopeLimitError ? error : undefined;
     params.log.warn(
-      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${refusal?.operatorMessage ?? formatErrorMessage(error)}`,
+      `MCP OAuth callback failed for server "${configuredServer.serverName}": ${refusal?.message ?? formatErrorMessage(error)}`,
     );
     respondHtml(res, 400, refusal ? renderRetryHtml(refusal.message) : RETRY_HTML);
   }

@@ -29,6 +29,8 @@ export async function startScopedMcpServer() {
     expiresIn: number;
     unauthorizedError: string;
     unauthorizedScope?: string;
+    firstChallenge?: { status: 401 | 403; header: string };
+    challengeOnlyDiscovery?: boolean;
     writeStatus: number;
     writeChallenge: string;
     keepsRefusalsOpen?: boolean;
@@ -50,16 +52,23 @@ export async function startScopedMcpServer() {
   };
   const handle = async (request: IncomingMessage, response: ServerResponse) => {
     const path = request.url ?? "/";
-    if (path.startsWith("/.well-known/oauth-protected-resource")) {
+    const issuer = control.challengeOnlyDiscovery ? `${origin}/sign-in` : origin;
+    if (
+      path === "/discovery" ||
+      (!control.challengeOnlyDiscovery && path.startsWith("/.well-known/oauth-protected-resource"))
+    ) {
       return respondJson(response, {
         resource: `${origin}/mcp`,
-        authorization_servers: [origin],
+        authorization_servers: [issuer],
         scopes_supported: ["docs.read", "docs.write"],
       });
     }
-    if (path.startsWith("/.well-known/oauth-authorization-server")) {
+    if (
+      path ===
+      `/.well-known/oauth-authorization-server${control.challengeOnlyDiscovery ? "/sign-in" : ""}`
+    ) {
       return respondJson(response, {
-        issuer: origin,
+        issuer,
         authorization_endpoint: `${origin}/authorize`,
         token_endpoint: `${origin}/token`,
         registration_endpoint: `${origin}/register`,
@@ -123,6 +132,9 @@ export async function startScopedMcpServer() {
     bearers.push(bearer);
     const permissions = accessScopes.get(bearer);
     if (permissions === undefined) {
+      if (!bearer && control.firstChallenge) {
+        return refuse(response, control.firstChallenge.status, control.firstChallenge.header);
+      }
       const scope = control.unauthorizedScope;
       return refuse(
         response,

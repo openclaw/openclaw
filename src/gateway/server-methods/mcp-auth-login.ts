@@ -13,6 +13,7 @@ import {
   startOperatorMcpOAuthLink,
 } from "../../agents/mcp-oauth-link.js";
 import type { McpOAuthLoginLifecycle } from "../../agents/mcp-oauth-provider.js";
+import { McpOAuthScopeLimitError } from "../../agents/mcp-oauth-scope-limit.js";
 import { describeMcpOAuthSignInFailure } from "../../agents/mcp-oauth-sign-in-failure.js";
 import {
   cancelMcpOAuthAuthorization,
@@ -85,11 +86,21 @@ export const mcpAuthLoginHandlers: GatewayRequestHandlers = {
               };
         respond(true, result);
       } catch (error) {
-        reject(
-          error instanceof Error
-            ? error.message
-            : "MCP sign-in could not be completed. Try connecting again.",
-        );
+        if (error instanceof McpOAuthScopeLimitError) {
+          respond(
+            false,
+            undefined,
+            errorShape(ErrorCodes.INVALID_REQUEST, error.message, {
+              details: { mcpOAuthScopeNames: error.operatorDetail },
+            }),
+          );
+        } else {
+          reject(
+            error instanceof Error
+              ? error.message
+              : "MCP sign-in could not be completed. Try connecting again.",
+          );
+        }
       }
       return;
     }

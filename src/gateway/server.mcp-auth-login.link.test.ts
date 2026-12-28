@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core";
 import { beforeAll, describe, expect, it } from "vitest";
 import type {
@@ -10,8 +12,12 @@ import {
   resolveMcpOAuthAccessToken,
 } from "../agents/mcp-oauth.js";
 import { seedMcpOAuthStoreForTest } from "../agents/mcp-oauth.test-support.js";
+import { resolveStateDir } from "../config/paths.js";
+import { isVerbose, setVerbose } from "../global-state.js";
+import { flushLogger, setLoggerOverride } from "../logging/logger.js";
 import { installMcpAuthLoginSuite } from "./server.mcp-auth-login.test-support.js";
 import { connectOk, rpcReq } from "./test-helpers.server.js";
+import { getGatewayWsLogStyle, setGatewayWsLogStyle } from "./ws-logging.js";
 
 describe("registered mcp.authLogin shared links", () => {
   const suite = installMcpAuthLoginSuite();
@@ -210,6 +216,10 @@ describe("registered mcp.authLogin shared links", () => {
         scope: "docs.read docs.write",
       },
     });
+    const logFile = path.join(resolveStateDir(), "scope-refusals.log");
+    const priorVerbose = isVerbose();
+    const priorStyle = getGatewayWsLogStyle();
+    setLoggerOverride({ level: "debug", consoleLevel: "silent", file: logFile });
     try {
       expect((await rpcReq(readOnly, "mcp.authStatus", {})).payload).toEqual({
         servers: [{ serverName: "docs", state: "requires-authorization" }],
@@ -242,18 +252,42 @@ describe("registered mcp.authLogin shared links", () => {
         redirect.searchParams.set("code", "fixture-code");
         return redirect.href;
       };
-      const pasted = await rpcReq(owner, "mcp.authLogin", {
-        serverName: "docs",
-        callbackUrl: await approvedLink(),
-      });
-      expect(pasted.error?.message).toBe(operatorRefusal);
+      for (const [verbose, style] of [
+        [false, "auto"],
+        [true, "auto"],
+        [true, "compact"],
+        [true, "full"],
+      ] as const) {
+        setVerbose(verbose);
+        setGatewayWsLogStyle(style);
+        const pasted = await rpcReq(owner, "mcp.authLogin", {
+          serverName: "docs",
+          callbackUrl: await approvedLink(),
+        });
+        expect(pasted.error).toMatchObject({
+          message: refusal,
+          details: {
+            mcpOAuthScopeNames: '"acme-tenant-4711.docs", "https://scopes.example/docs.admin?***"',
+          },
+        });
+      }
       const page = await fetch(await approvedLink());
       expect(page.status).toBe(400);
       const html = await page.text();
       expect(html).toContain("granted an OAuth scope that `oauth.strictScope` does not allow");
       expect(html).not.toMatch(/4711|scopes\.example/);
       expect((await store()).tokens?.access_token).toBe("saved-access");
+      await flushLogger();
+      const log = await readFile(logFile, "utf8");
+      expect(log.match(/MCP sign-in failed for server[^\n]*scope-limit/g)).toHaveLength(1);
+      expect(
+        log.match(/mcp\.authLogin[^\n]*errorMessage=[^\n]*granted an OAuth scope/g),
+      ).toHaveLength(4);
+      expect(log).not.toMatch(/4711|scopes\.example|Scope names:/);
     } finally {
+      setVerbose(priorVerbose);
+      setGatewayWsLogStyle(priorStyle);
+      setLoggerOverride({ level: "silent", consoleLevel: "silent" });
       suite.effects.endpoint = undefined;
       await suite.configure();
       await clearMcpOAuthCredentials(identity());

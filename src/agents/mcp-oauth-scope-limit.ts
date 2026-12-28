@@ -12,19 +12,11 @@ const OFFLINE_ACCESS = "offline_access";
 const STRICT_STATE_PREFIX = "strict-";
 
 export class McpOAuthScopeLimitError extends Error {
-  readonly #summary: string;
   readonly #detail: string | undefined;
 
-  constructor(
-    identity: McpOAuthIdentity,
-    summary: string,
-    scopes: readonly string[] = [],
-    options?: ErrorOptions,
-  ) {
-    const pointsToLog = scopes.length > 0 && identity.principal === "operator";
-    super(pointsToLog ? `${summary} The Gateway log shows the scope names.` : summary, options);
+  constructor(summary: string, scopes: readonly string[] = [], options?: ErrorOptions) {
+    super(summary, options);
     this.name = "McpOAuthScopeLimitError";
-    this.#summary = summary;
     this.#detail = scopes.length > 0 ? describeScopes(scopes) : undefined;
   }
 
@@ -33,7 +25,7 @@ export class McpOAuthScopeLimitError extends Error {
   }
 
   get operatorMessage(): string {
-    return this.#detail ? `${this.#summary} Scope names: ${this.#detail}.` : this.#summary;
+    return this.#detail ? `${this.message} Scope names: ${this.#detail}.` : this.message;
   }
 }
 
@@ -83,12 +75,16 @@ export function createMcpOAuthState(limit: McpOAuthScopeLimit | undefined): stri
   return `${limit ? STRICT_STATE_PREFIX : ""}${randomUUID()}`;
 }
 
+export function isStrictMcpOAuthRequest(requested: URLSearchParams): boolean {
+  return requested.get("state")?.startsWith(STRICT_STATE_PREFIX) === true;
+}
+
 export function canReuseMcpOAuthRequest(
   limit: McpOAuthScopeLimit | undefined,
   requested: URLSearchParams,
 ): boolean {
   if (!limit) {
-    return requested.get("state")?.startsWith(STRICT_STATE_PREFIX) !== true;
+    return !isStrictMcpOAuthRequest(requested);
   }
   const scope = requested.get("scope") ?? undefined;
   return isWithinMcpOAuthScopeLimit(limit, scope) && scopeNames(scope).length === limit.length;
@@ -123,7 +119,6 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
   const refused = requested.filter((name) => !limit.includes(name));
   if (refused.length > 0) {
     throw new McpOAuthScopeLimitError(
-      params.identity,
       `MCP server "${params.identity.serverName}" asked for an OAuth scope that \`oauth.strictScope\` does not allow. The saved sign-in was not changed. ${nextStep(params.identity, "An operator can allow this by adding the scope to `oauth.scope` and signing in again.", "Ask an operator to review this permission.")}`,
       refused,
     );
@@ -132,7 +127,6 @@ export function assertMcpOAuthScopeChallengeAllowed(params: {
   const needed = requested.length > 0 ? requested : limit.filter((name) => name !== OFFLINE_ACCESS);
   if (needed.every((name) => granted.includes(name))) {
     throw new McpOAuthScopeLimitError(
-      params.identity,
       `MCP server "${params.identity.serverName}" refused this request for insufficient OAuth scope. The saved sign-in already has every scope it can get under \`oauth.strictScope\`, so signing in again would not change this. ${nextStep(params.identity, "An operator can change the allowed scopes in `oauth.scope`.", "Ask an operator to review which scopes are allowed.")}`,
     );
   }
@@ -158,7 +152,7 @@ export function confirmMcpOAuthGrantedScope(
   } else if (unasked.length > 0) {
     summary = `${service} an OAuth scope that OpenClaw did not ask for in this request. The new token was not saved. ${nextStep(identity, "An operator needs to sign in again to ask for every allowed scope.", "Sign in again to ask for every allowed scope.")}`;
   }
-  throw new McpOAuthScopeLimitError(identity, summary, refused.length > 0 ? refused : unasked);
+  throw new McpOAuthScopeLimitError(summary, refused.length > 0 ? refused : unasked);
 }
 
 export function limitMcpOAuthRefreshRequest(
@@ -178,7 +172,6 @@ export function mcpOAuthRefreshScopeRejectedError(
   cause: Error,
 ): McpOAuthScopeLimitError {
   return new McpOAuthScopeLimitError(
-    identity,
     `The sign-in service for MCP server "${identity.serverName}" refused to renew the sign-in with the requested OAuth scopes. ${nextStep(identity, "An operator needs to sign in again. If this happens again, they can remove the scopes that the service does not grant from `oauth.scope`.", "Sign in again. If this happens again, ask an operator to review the allowed scopes.")}`,
     scopeNames(requested),
     { cause },

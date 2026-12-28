@@ -8,7 +8,7 @@ export type McpOAuthSignInAudience = "operator" | "anyone";
 
 export function logMcpOAuthScopeRefusal(error: unknown): void {
   if (error instanceof McpOAuthScopeLimitError) {
-    logWarn(`bundle-mcp: OAuth scope limit: ${error.operatorMessage}`);
+    logWarn(`bundle-mcp: OAuth scope limit: ${error.message}`);
   }
 }
 
@@ -18,10 +18,10 @@ export async function createMcpOAuthSignInError(
   audience: McpOAuthSignInAudience = "anyone",
 ): Promise<Error> {
   logMcpOAuthScopeRefusal(error);
-  const failure = await describeMcpOAuthSignInFailure(error);
-  if (audience === "operator" && failure?.operatorMessage) {
-    return new Error(failure.operatorMessage);
+  if (audience === "operator" && error instanceof McpOAuthScopeLimitError) {
+    return error;
   }
+  const failure = await describeMcpOAuthSignInFailure(error);
   // The SDK error can carry raw provider responses and submitted client metadata.
   // Only the sanitized message may cross the chat or Gateway boundary.
   return new Error(failure?.message ?? fallback);
@@ -81,7 +81,6 @@ export async function describeMcpOAuthSignInFailure(
     return {
       reason: "scope-limit",
       message: error.message,
-      detail: error.operatorDetail,
       operatorMessage: error.operatorMessage,
     };
   }
