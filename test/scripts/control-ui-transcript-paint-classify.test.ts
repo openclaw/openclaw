@@ -121,6 +121,19 @@ function withLinkedPaths(
   });
 }
 
+function invalidText(text: string, kind: "malformed UTF-8" | "BOM", marker: string) {
+  if (kind === "BOM") {
+    return Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(text)]);
+  }
+  const bytes = Buffer.from(text);
+  const offset = bytes.indexOf(marker);
+  if (offset < 0) {
+    throw new Error(`Missing encoding fixture marker: ${marker}`);
+  }
+  bytes[offset] = 0xff;
+  return bytes;
+}
+
 describe("transcript paint classifier CLI", () => {
   it.each([
     [["--wat"], 2],
@@ -363,6 +376,74 @@ describe("transcript paint classifier CLI", () => {
       });
     },
   );
+
+  it.each(["malformed UTF-8", "BOM"] as const)(
+    "rejects %s in the observation index before creating output",
+    (kind) => {
+      withDirectory((directory) => {
+        const output = path.join(directory, "output");
+        const metadata = fs.readFileSync(path.join(fixtures, "observations.jsonl"), "utf8");
+        fs.writeFileSync(
+          path.join(directory, "observations.jsonl"),
+          invalidText(metadata, kind, "synthetic"),
+        );
+        const result = run(directory, output);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toMatch(kind === "BOM" ? /JSON|Unexpected token/ : /utf-8/);
+        expect(fs.existsSync(output)).toBe(false);
+      });
+    },
+  );
+
+  it.each(["malformed UTF-8", "BOM"] as const)(
+    "records %s in an audit as an observation failure",
+    (kind) => {
+      withFixture(
+        (source, output) => {
+          const audit = path.join(source, "marked-c.transcript-layout.json");
+          fs.writeFileSync(audit, invalidText(fs.readFileSync(audit, "utf8"), kind, "\ue000"));
+          const result = run(source, output, "--expected-bundles", "0");
+          expect(result.status).toBe(1);
+          expect(fs.existsSync(path.join(output, "marked-c.json"))).toBe(false);
+          expect(readJson(path.join(output, "summary.json"))).toMatchObject({
+            observations: [],
+            failures: [
+              {
+                stem: "marked-c",
+                error: expect.stringMatching(kind === "BOM" ? /JSON|Unexpected token/ : /utf-8/),
+              },
+            ],
+          });
+        },
+        ["marked-c"],
+      );
+    },
+  );
+
+  it.skipIf(!nativeTools)("preserves valid Unicode in comparison cells and audits", () => {
+    withFixture(
+      (source, output) => {
+        const index = path.join(source, "observations.jsonl");
+        const unicode = "配置 🦊";
+        fs.writeFileSync(
+          index,
+          fs.readFileSync(index, "utf8").replaceAll('"synthetic"', JSON.stringify(unicode)),
+        );
+        const result = run(source, output, "--expected-bundles", "0");
+        expect(result.status, result.stderr).toBe(0);
+        expect(readJson(path.join(output, "marked-c.json"))).toMatchObject({
+          metadata: { configuration: unicode },
+        });
+        expect(readJson(path.join(output, "summary.json"))).toMatchObject({
+          failures: [],
+          arms: [
+            expect.objectContaining({ cell: expect.objectContaining({ configuration: unicode }) }),
+          ],
+        });
+      },
+      ["marked-c"],
+    );
+  });
 
   it.skipIf(!nativeTools).each(["bundle", "pair"])(
     "does not summarize valid observations missing %s",

@@ -50,6 +50,10 @@ const HELP =
 
 class InputError extends Error {}
 
+function readUtf8(file) {
+  return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(fs.readFileSync(file));
+}
+
 function parseJson(text) {
   return JSON.parse(text, (_key, value, context) =>
     typeof value === "number" && !Number.isSafeInteger(value) && /^-?\d+$/.test(context.source)
@@ -818,7 +822,7 @@ async function* decodeFrames(directory, images, size) {
 }
 
 async function classify(source, metadata, classifierHash) {
-  const audit = parseJson(fs.readFileSync(source, "utf8"));
+  const audit = parseJson(readUtf8(source));
   if (metadata.status !== "passed") {
     throw new InputError("scenario did not pass");
   }
@@ -1090,8 +1094,7 @@ async function main() {
     .update(fs.readFileSync(fileURLToPath(import.meta.url)))
     .digest("hex");
   const metadata = new Map();
-  for (const line of fs
-    .readFileSync(path.join(source, "observations.jsonl"), "utf8")
+  for (const line of readUtf8(path.join(source, "observations.jsonl"))
     .split(/\r?\n/)
     .filter((entry, i, lines) => i !== lines.length - 1 || entry !== "")) {
     const item = parseJson(line);
