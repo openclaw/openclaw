@@ -331,7 +331,7 @@ it.each(["known", "legacy", "unavailable"] as const)(
     expect(current).not.toHaveBeenCalled();
     expect(local).not.toHaveBeenCalled();
     expect(unknownCancel).not.toHaveBeenCalled();
-    expect(await effects.countUnknownCommands!()).toBe(source === "known" ? 0 : 1);
+    expect(effects.countUnknownCommands!()).toBe(source === "known" ? 0 : 1);
     observed.resolve();
     if (source !== "known") {
       await vi.waitFor(() =>
@@ -437,6 +437,6 @@ it.each([
   ).toBe(status);
   expect(warn).toHaveBeenCalledWith(expect.stringContaining("unreadable"));
   if (!closing) {
-    expect(await effects.countUnknownCommands!()).toBeNull();
+    expect(effects.countUnknownCommands!()).toBeNull();
   }
 });

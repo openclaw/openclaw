@@ -69,7 +69,8 @@ export type OpenClawIdEffects = {
   cancelRuns?: (connectionIds: readonly string[]) => Promise<number>;
   stopPredecessorWork?: (lineage: ScheduleLineage) => Promise<OperatorStopResult>;
   /** Commands on this computer with no record of who started them, or null if it can't tell. */
-  countUnknownCommands?: () => Promise<number | null>;
+  countUnknownCommands?: () => number | null;
+  onCommandsChanged?: (listener: () => void) => () => void;
   cancelProfileWork?: (profileId: string) => Promise<void>;
   stopRemovedMember?: (profileId: string, activeGrantIds: ReadonlySet<string>) => Promise<void>;
   closeConnections: (
@@ -598,10 +599,26 @@ export function createOpenClawIdService(params: {
 
   let endedAccess: string | undefined;
   let stopUnconfirmed = false;
-  let endingAccess: string | undefined;
-  const stopGenerationWork = async (lineage: ScheduleLineage) => {
+  let stopCountUpdates: (() => void) | undefined;
+  let stopAttempt: { ended: string; work?: Promise<void> } | undefined;
+  /** A reset asks for this when it commits and again when it publishes. Both share one attempt. */
+  const stopGenerationWork = (lineage: ScheduleLineage): Promise<void> => {
     const ended = "v" in lineage ? lineage.generation : lineage.rootPub;
-    endingAccess = ended;
+    if (stopAttempt?.ended === ended && stopAttempt.work) {
+      return stopAttempt.work;
+    }
+    const attempt: typeof stopAttempt = { ended };
+    stopAttempt = attempt;
+    attempt.work = runStopAttempt(lineage, ended, () => stopAttempt === attempt).finally(() => {
+      attempt.work = undefined;
+    });
+    return attempt.work;
+  };
+  const runStopAttempt = async (
+    lineage: ScheduleLineage,
+    ended: string,
+    isLatest: () => boolean,
+  ) => {
     const stopping = Promise.resolve(getEffects()).then((effects) => {
       if (!effects?.stopPredecessorWork) {
         throw new Error("Remote-work cleanup is unavailable");
@@ -615,7 +632,7 @@ export function createOpenClawIdService(params: {
     const unconfirmed = result?.status === "unconfirmed";
     // One that finishes late says nothing about the reset or unlink after it.
     if (
-      ended === endingAccess &&
+      isLatest() &&
       (unconfirmed !== stopUnconfirmed || (!unconfirmed && ended !== endedAccess))
     ) {
       stopUnconfirmed = unconfirmed;
@@ -1739,7 +1756,20 @@ export function createOpenClawIdService(params: {
       if (ended === undefined) {
         return undefined;
       }
-      const count = await (await getEffects())?.countUnknownCommands?.();
+      const effects = await getEffects();
+      const count = effects?.countUnknownCommands?.();
+      if (count && !stopCountUpdates && !closed) {
+        const stop = effects?.onCommandsChanged?.(() => {
+          if (effects.countUnknownCommands?.() !== count) {
+            stopCountUpdates?.();
+            peopleChanged();
+          }
+        });
+        stopCountUpdates = () => {
+          stop?.();
+          stopCountUpdates = undefined;
+        };
+      }
       return count === 0 || count === undefined ? undefined : { count, endedAccess: ended };
     },
 
@@ -1835,6 +1865,7 @@ export function createOpenClawIdService(params: {
 
     stop(): Promise<void> {
       closed = true;
+      stopCountUpdates?.();
       authorityLifetime.abort();
       clearTimeout(recoveryTimer);
       stopRoleChanges();

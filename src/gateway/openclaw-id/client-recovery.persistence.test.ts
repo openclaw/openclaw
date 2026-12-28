@@ -41,7 +41,7 @@ import {
   finishRestoringServices,
   resetRestoredServices,
 } from "../../agents/bash-process-control.js";
-import { addSession } from "../../agents/bash-process-registry.js";
+import { addSession, markExited } from "../../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../../agents/bash-process-registry.test-support.js";
 import { createDefaultDeps } from "../../cli/deps.js";
@@ -2815,6 +2815,7 @@ function runUnknownCommand() {
   // SAFETY: stopping and listing read only these durable functions.
   Object.assign(session, {
     unitWithoutRequester: "unknown.service",
+    sessionKey: "agent:main:main",
     durable: { cancel, observe: async () => {} },
   });
   addSession(session);
@@ -2826,6 +2827,7 @@ function runUnknownCommand() {
   } as unknown as GatewayRequestContext;
   return {
     cancel,
+    end: () => markExited(session, 0, null, "completed"),
     effects: createOpenClawIdRemovalEffects({
       clients: () => [],
       context: () => context,
@@ -2923,7 +2925,14 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
   const cleanup = Promise.withResolvers<void>();
   const unknown = runUnknownCommand();
   let stuck = false;
+  let attempts = 0;
+  let mostAttempts = 0;
   const stopPredecessorWork = vi.fn(async (lineage: ScheduleLineage) => {
+    mostAttempts = Math.max(mostAttempts, ++attempts);
+    await new Promise((resolve) => {
+      setTimeout(resolve, 50);
+    });
+    attempts -= 1;
     if (interrupted) {
       await cleanup.promise;
     }
@@ -3120,6 +3129,7 @@ async function checkLiveReset(state: OpenClawTestState, noDevices: boolean, inte
     expect(unknown.cancel).not.toHaveBeenCalled();
     expect(service.stopUnconfirmed()).toBe(false);
     expect(await service.unknownCommands()).toEqual({ count: 1, endedAccess: "g1" });
+    expect(mostAttempts).toBe(1);
     expect(sends).toEqual(["second:original-request"]);
     expect(createReset).toHaveBeenCalledOnce();
     const settled = await restart("fourth");
@@ -4117,6 +4127,7 @@ async function checkMemberAndNodeGrants(
         removeNodePairings,
         stopPredecessorWork,
         countUnknownCommands: unknown.effects.countUnknownCommands,
+        onCommandsChanged: unknown.effects.onCommandsChanged,
         closeConnections: vi.fn(),
         revokeDeviceTokens: async (tokens) => [...tokens],
       }));
@@ -4127,6 +4138,12 @@ async function checkMemberAndNodeGrants(
       expect(await readStoredClaw()).toBeUndefined();
       expect(unknown.cancel).not.toHaveBeenCalled();
       expect(await service.unknownCommands()).toMatchObject({ count: 1 });
+      const changed = vi.fn();
+      const unsubscribe = service.onPeopleChanged(changed);
+      unknown.end();
+      await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce(), 8_000);
+      unsubscribe();
+      expect(await service.unknownCommands()).toBeUndefined();
       expect(captureConnections).toHaveBeenCalledWith([peer(19), peer(20), peer(21)]);
       expect(cancelRuns).toHaveBeenCalledWith(["member-run", "node-run"]);
       expect(removeNodePairings).toHaveBeenCalledWith([peer(21)]);

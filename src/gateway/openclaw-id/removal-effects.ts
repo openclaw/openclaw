@@ -4,6 +4,7 @@ import {
   listServicesWithoutRequester,
   stopRestoredExecServices,
 } from "../../agents/bash-process-control.js";
+import { onBackgroundProcessesChanged } from "../../agents/bash-process-registry.js";
 import { revokeDeviceToken } from "../../infra/device-pairing-tokens.js";
 import { formatErrorMessage } from "../../infra/errors.js";
 import {
@@ -156,14 +157,9 @@ export function createOpenClawIdRemovalEffects(params: {
       ]);
       return restored ? result : { ...result, status: "unconfirmed" };
     },
-    async countUnknownCommands() {
-      if (couldNotRestoreServices()) {
-        return null;
-      }
-      // A slow check mustn't delay the status. The next one shows what it found.
-      void listServicesWithoutRequester().catch(() => {});
-      return knownServicesWithoutRequester().length;
-    },
+    countUnknownCommands: () =>
+      couldNotRestoreServices() ? null : knownServicesWithoutRequester().length,
+    onCommandsChanged: onBackgroundProcessesChanged,
     async cancelProfileWork(profileId) {
       await stopWorkStartedBy(params.context(), { profileId, stopReason: "access-reduced" });
     },
