@@ -8,6 +8,7 @@ import type { PluginListResult } from "../../lib/plugins/index.ts";
 import { createApplicationGatewaySnapshot } from "../../test-helpers/application-context-fixtures.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
+import { mountSolid } from "../../test-helpers/mount-solid.ts";
 import * as iconLoader from "../plugins/icon-loader.ts";
 import { createChatToolIcons } from "./chat-tool-icon-controller.ts";
 
@@ -122,6 +123,7 @@ function setup(isPresented?: () => boolean) {
     update,
     dispose,
     snapshot,
+    icons,
     context,
     request,
     fetch,
@@ -153,7 +155,7 @@ describe("chat tool icon ownership", () => {
 
   it.each([false, true])("cancels hidden image loads (reconnect: %s)", async (reconnect) => {
     const [visible, show] = createSignal(true);
-    const { icon, request, snapshot, update, fetch, revoke } = setup(visible);
+    const { icon, icons, request, snapshot, update, fetch, revoke } = setup(visible);
     snapshot.hello!.server = { bootId: "stable-boot" };
     snapshot.pluginCapabilities = { ok: true, descriptors: [], generation: 2 };
     update();
@@ -168,8 +170,7 @@ describe("chat tool icon ownership", () => {
     expect(fetch.mock.calls[1]?.[0].signal?.aborted).toBe(true);
     if (reconnect) {
       image.reject(new Error("offline"));
-      snapshot.phase = "connected";
-      snapshot.hello = { ...snapshot.hello! };
+      Object.assign(snapshot, { phase: "connected", hello: { ...snapshot.hello! } });
       update();
     } else {
       image.resolve("blob:retired");
@@ -182,7 +183,12 @@ describe("chat tool icon ownership", () => {
     await vi.dynamicImportSettled();
     expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([2, reconnect ? 2 : 3]);
     await vi.waitFor(() => expect(icon("meeting_status")?.url).toBe("blob:plugin-icon"));
-    expect(request).toHaveBeenCalledTimes(reconnect ? 4 : 2);
+    const row = mountSolid(() => () => icons.get("meeting_list", "cached")?.url);
+    expect(row.container.textContent).toBe("");
+    icon("meeting_list", "open");
+    flush();
+    expect(row.container.textContent).toBe("blob:plugin-icon");
+    expect([request.mock.calls.length, fetch.mock.calls.length]).toEqual([reconnect ? 4 : 2, 3]);
   });
 
   it.each(["socket", "reader", "generation"])("retires icons and reads on %s", async (change) => {

@@ -73,10 +73,7 @@ type ToolIconSource = {
   session: { sessionKey: string; agentId?: string } | undefined;
 };
 
-export function createChatToolIcons(
-  readSource: () => ToolIconSource,
-  isPresented: () => boolean = () => true,
-) {
+export function createChatToolIcons(readSource: () => ToolIconSource, isPresented = () => true) {
   const readBinding = () => {
     const { context, session } = readSource();
     const { snapshot } = context.gateway;
@@ -111,7 +108,7 @@ export function createChatToolIcons(
       loading?: boolean;
     } = { ...current, controller: new AbortController() };
     let disposed = false;
-    const [toolKeys, setToolKeys] = createSignal<Map<string, string[]>>();
+    const [toolKeys, setToolKeys] = createSignal(new Map<string, string[]>());
     const [urls, setUrls] = createSignal<Record<string, string>>({});
     const artwork = new Map<string, { pluginId: string; tool?: string; branding: boolean }>();
     const known = new Set<string>();
@@ -174,10 +171,7 @@ export function createChatToolIcons(
           }
           setToolKeys(keys);
           loader.reconcileKeys(new Set(artwork.keys()));
-          if (!isPresented()) {
-            return;
-          }
-          for (const name of requested) {
+          for (const name of isPresented() ? requested : []) {
             const key = keys.get(name)?.[0];
             if (key) {
               loader.load(key);
@@ -201,18 +195,17 @@ export function createChatToolIcons(
         const keys = toolKeys();
         const images = urls();
         const cached = mode === "cached";
-        if (!isCurrent() || !isPresented() || (cached && !requested.has(name))) {
+        const admitted = requested.has(name);
+        if (!isCurrent() || !isPresented() || (cached && !admitted)) {
           return undefined;
         }
         requested.add(name);
-        if (mode === "open" && loader) {
-          for (const key of keys?.get(name)?.filter(loader.isUnavailable) ?? []) {
-            loader.invalidate(key);
-          }
-        }
-        const retry = mode === "open" && !owner.loading;
-        const revalidate = mode === "open" && keys && owner.generation === undefined;
-        if (revalidate || (!cached && !keys?.has(name) && (retry || !known.has(name)))) {
+        const opening = mode === "open";
+        const missed = opening && loader ? keys.get(name)?.filter(loader.isUnavailable) : null;
+        missed?.forEach((key) => loader?.invalidate(key));
+        const retry = opening && !owner.loading;
+        const revalidate = opening && loader && owner.generation === undefined;
+        if (revalidate || (!cached && !keys.has(name) && (retry || !known.has(name)))) {
           if (revalidate) {
             setToolKeys((previous) => new Map(previous).set(name, []));
             if (owner.loading) {
@@ -231,12 +224,15 @@ export function createChatToolIcons(
         if (!currentLoader) {
           return undefined;
         }
-        for (const key of keys?.get(name) ?? []) {
+        for (const key of keys.get(name) ?? []) {
           if (currentLoader.isUnavailable(key)) {
             continue;
           }
           currentLoader.load(key);
           const url = images[key];
+          if (url && opening && !admitted) {
+            setUrls((previous) => ({ ...previous }));
+          }
           return url
             ? {
                 url,
