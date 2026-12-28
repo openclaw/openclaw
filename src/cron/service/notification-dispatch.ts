@@ -236,7 +236,7 @@ async function transportFailureAlert(
           recordResult !== "stale" &&
           outcome.status === "not-delivered"
         ) {
-          await enqueueCronNotification(state, params, routing, { failedTransport: outcome });
+          await enqueueCronNotification(state, params, routing, { failedTransport: true });
         }
       },
     })

@@ -7,7 +7,7 @@ import type { CronFailureNotificationDelivery, CronJob } from "../types.js";
 const REPAIR_DEFINITION_MAX_CHARS = 6_000;
 const REPAIR_ERROR_MAX_CHARS = 1_000;
 
-export function formatCronFailureAlertDeliveryNote(
+function formatCronFailureAlertDeliveryNote(
   status: string,
   delivery: CronFailureNotificationDelivery,
 ): string {

@@ -368,6 +368,7 @@ describe("cron failure alert outcome write-back", () => {
     const store = fixtures.makeStorePath();
     const job: CronStoredJob = createAlertJob({ id: params.id, dueAt });
     if (params.fallbackAudience === "blocked") {
+      job.sessionTarget = "session:agent:main:shared-report";
       job.delivery = { mode: "announce", directPolicy: "block" };
     } else if (params.fallbackAudience === "creator") {
       job.agentId = "main";
@@ -816,7 +817,7 @@ describe("cron failure alert outcome write-back", () => {
   );
 
   it.each(["shared", "blocked", "creator"] as const)(
-    "limits transport details for the %s fallback audience",
+    "keeps transport details in the job record for the %s fallback",
     async (fallbackAudience) => {
       const err = new Error(
         `webhook rejected: token=abcdefghijklmnopqrstuvwxyz123456 ${"x".repeat(2_000)}`,
@@ -854,19 +855,16 @@ describe("cron failure alert outcome write-back", () => {
       const [fallbackMessage, target] = enqueueSessionEvent.mock.calls[0] ?? [];
       expect(fallbackMessage).toContain("The failure alert couldn't be sent.");
       expect(fallbackMessage).not.toContain("not-delivered");
-      if (fallbackAudience === "shared") {
-        expect(fallbackMessage).not.toContain("webhook rejected");
-      } else {
-        expect(target).toMatchObject({ deliver: false });
-        expect(fallbackMessage).toContain("webhook rejected");
-        expect(fallbackMessage).toContain("<prompt-data>");
-        if (fallbackAudience === "creator") {
-          expect(target).toMatchObject({
-            sessionKey: "agent:main:creator",
-            requireExactSessionKey: true,
-          });
-          expect(fallbackMessage).toContain(" [truncated]");
-        }
+      expect(fallbackMessage).not.toContain("webhook rejected");
+      expect(fallbackMessage).not.toContain("<prompt-data>");
+      if (fallbackAudience === "blocked") {
+        expect(target).toMatchObject({ sessionKey: "agent:main:shared-report", deliver: false });
+      } else if (fallbackAudience === "creator") {
+        expect(target).toMatchObject({
+          sessionKey: "agent:main:creator",
+          requireExactSessionKey: true,
+          deliver: false,
+        });
       }
       expect(fallbackMessage).not.toContain("abcdefghijklmnopqrstuvwxyz123456");
     },

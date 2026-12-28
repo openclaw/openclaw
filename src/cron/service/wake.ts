@@ -16,9 +16,8 @@ import { resolveCronJobConfigRevision } from "../config-revision.js";
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import type { CronServiceContract } from "../service-contract.js";
 import { resolveCronStaggerMs } from "../stagger.js";
-import type { CronFailureNotificationDelivery, CronJob, CronStoredJob } from "../types.js";
+import type { CronJob, CronStoredJob } from "../types.js";
 import type { DeferredHookAction } from "../wake-contract.js";
-import { formatCronFailureAlertDeliveryNote } from "./failure-repair-brief.js";
 import {
   computeJobNextRunAtMs,
   hasScheduledNextRunAtMs,
@@ -279,7 +278,7 @@ export async function enqueueCronNotification(
   state: CronServiceState,
   notification: Exclude<CronNotificationIntent, { kind: "failure-repair" }>,
   routing: CronNotificationRouting,
-  options?: { failedTransport: CronFailureNotificationDelivery },
+  options?: { failedTransport: true },
 ): Promise<void> {
   const { job, kind } = notification;
   const failureRoute = kind === "failure-alert" ? notification.route : undefined;
@@ -300,15 +299,7 @@ export async function enqueueCronNotification(
       failureRoute.directPolicy === "block");
   const message = kind === "failure-alert" ? (notification.payload.text ?? "") : notification.text;
   const text = failedTransport
-    ? [
-        message,
-        formatCronFailureAlertDeliveryNote(
-          "The failure alert couldn't be sent.",
-          privateFallback ? failedTransport : { status: failedTransport.status },
-        ),
-      ]
-        .filter(Boolean)
-        .join("\n")
+    ? [message, "The failure alert couldn't be sent."].filter(Boolean).join("\n")
     : message;
   const deliveryContext = privateFallback
     ? { channel: INTERNAL_MESSAGE_CHANNEL }
