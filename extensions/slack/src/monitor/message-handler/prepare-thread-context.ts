@@ -351,19 +351,23 @@ export async function resolveSlackThreadContextData(params: {
             });
       const historyBody = (entry: SlackThreadStarter) =>
         entry.ts === currentBotRootTs && threadStarterBody ? threadStarterBody : entry.text;
-      const filterAnsweredHistory = async (entries: SlackThreadStarter[]) => {
+      const filterAnsweredHistory = async (
+        entries: SlackThreadStarter[],
+        readBody: (entry: SlackThreadStarter) => string,
+      ) => {
         const { filterAnsweredChannelHistory } =
           await import("openclaw/plugin-sdk/session-transcript-runtime");
         const history = [];
         for (const entry of entries) {
-          const { render } = await resolveSlackUserMentions([entry.text], (id) =>
+          const body = readBody(entry);
+          const { render } = await resolveSlackUserMentions([body], (id) =>
             params.ctx.resolveUserName(id, params.eventScope),
           );
           history.push({
             sender: entry.userId ?? entry.botId ?? "",
             messageId: entry.ts,
             timestamp: resolveSlackTimestampMs(entry.ts),
-            body: render(entry.text),
+            body: render(body),
           });
         }
         return filterAnsweredChannelHistory({
@@ -382,9 +386,8 @@ export async function resolveSlackThreadContextData(params: {
           (entry) => entry.ts === currentBotRootTs && isCurrentBotAuthor(entry),
         );
         const remaining = await filterAnsweredHistory(
-          visibleThreadHistory
-            .filter((entry) => entry !== botRoot)
-            .map((entry) => ({ ...entry, text: historyBody(entry) })),
+          visibleThreadHistory.filter((entry) => entry !== botRoot),
+          historyBody,
         );
         remainingMessageIds = new Set(remaining.map((entry) => entry.messageId));
         if (botRoot) {
@@ -466,7 +469,7 @@ export async function resolveSlackThreadContextData(params: {
           renderQueuedHistory = async (text) => {
             const include =
               text !== null &&
-              (hasMedia || (await filterAnsweredHistory([{ ...historyMsg, text }])).length > 0);
+              (hasMedia || (await filterAnsweredHistory([historyMsg], () => text)).length > 0);
             return (
               reusedHistoryParts
                 .toSpliced(

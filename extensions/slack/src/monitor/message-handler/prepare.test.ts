@@ -1836,7 +1836,13 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           lastInteractionAt: now,
         },
       });
-      const root = { text: "the service uses port 3000", user: "U1", ts: "700.000" };
+      const threadNumber = answered === "before queueing" ? 700 : 710;
+      const root = {
+        text: "the service uses port 3000",
+        user: "U1",
+        ts: `${threadNumber}.000`,
+      };
+      const replyTs = `${threadNumber + 1}.000`;
       await appendSessionTranscriptMessageByIdentity({
         ...target,
         message: {
@@ -1865,9 +1871,9 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
           slackReply([
             root,
             ...(answered === "before queueing"
-              ? [{ text: "Noted", bot_id: "B1", ts: "700.500" }]
+              ? [{ text: "Noted", bot_id: "B1", ts: `${threadNumber}.500` }]
               : []),
-            { text: "which port?", user: "U1", ts: "701.000" },
+            { text: "which port?", user: "U1", ts: replyTs },
           ]),
         );
       const ctx = createInboundSlackCtx({
@@ -1877,7 +1883,7 @@ Second paragraph should still reach the agent after Slack's preview cutoff.`;
       setRuntimeConfigSnapshot(ctx.cfg);
       const prepared = await prepareInbound(ctx, {
         text: "which port?",
-        ts: "701.000",
+        ts: replyTs,
         thread_ts: root.ts,
       });
       assert(prepared);
