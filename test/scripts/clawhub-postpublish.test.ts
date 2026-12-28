@@ -1964,10 +1964,17 @@ describe("ClawHub detached postpublish verification", () => {
     "verifies the Docker-only receipt after a parent retry (main: %s)",
     async (parentOnMain) => {
       const f = retryFixture({ parentOnMain, jobName: "record_docker_only_scope" });
-      const step = requiredWorkflowStep<WorkflowStep[]>(
-        readWorkflow(parentWorkflow).jobs.record_docker_only_scope.steps,
+      const steps: WorkflowStep[] =
+        readWorkflow(parentWorkflow).jobs.record_docker_only_scope.steps;
+      const step = requiredWorkflowStep(
+        steps,
         "Record absence of ClawHub dispatch in Docker-only recovery",
       );
+      expect(steps[steps.indexOf(step) - 1]).toStrictEqual({
+        name: "Setup supported Node runtime",
+        uses: "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+        with: { "node-version": "${{ env.NODE_VERSION }}", "package-manager-cache": false },
+      });
       const env = {
         PATH: process.env.PATH,
         SystemRoot: process.env.SystemRoot,
