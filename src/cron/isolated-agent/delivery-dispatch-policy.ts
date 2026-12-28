@@ -386,14 +386,21 @@ export async function waitForCronDeliveryConversation(
   params: Pick<
     DispatchCronDeliveryParams,
     "job" | "resolvedDelivery" | "abortSignal" | "onLaneWait"
-  >,
-  timeoutMs = 5 * 60_000,
+  > &
+    Partial<Pick<DispatchCronDeliveryParams, "deliveryAttemptFence" | "undeliveredRunStatus">>,
 ): Promise<"idle" | "waited" | "timed-out" | "interrupted"> {
-  if (!params.resolvedDelivery.ok || !waitsForCronDestinationReply(params.job)) {
+  if (
+    !params.resolvedDelivery.ok ||
+    params.undeliveredRunStatus === "error" ||
+    !waitsForCronDestinationReply(params.job, params.resolvedDelivery)
+  ) {
     return "idle";
   }
   const pending = pendingRepliesTo(params.resolvedDelivery);
-  if (!pending.length) {
+  // The run must send and settle before the job's next one, or that run is skipped.
+  const nextRunInMs = params.deliveryAttemptFence?.nextRunInMs?.() ?? Infinity;
+  const timeoutMs = Math.min(5 * 60_000, nextRunInMs - 10_000);
+  if (!pending.length || timeoutMs <= 0) {
     return "idle";
   }
   params.onLaneWait?.({ waiting: true, stage: "delivery-conversation" });

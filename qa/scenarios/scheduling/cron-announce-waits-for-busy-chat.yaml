@@ -28,6 +28,7 @@ scenario:
     - In the delivery chat, the answer arrives before the recurring report.
     - A one-shot announcement arrives before the busy chat finishes answering.
     - With the busy turn in a different chat, the report arrives before that chat's answer.
+    - When the answer outlasts the job's next run, the report is sent before that run and every run starts on time.
     - The delivery chat receives the report exactly once, and each answer stays in the chat that asked.
     - The job's 4-second timeout, shorter than the busy turn, does not abort the finished report while it waits.
   docsRefs:
@@ -181,4 +182,77 @@ flow:
               - set: outcomes
                 value:
                   expr: "[...outcomes, `${busyCase}: ${order}`]"
+        - set: tag
+          value:
+            expr: "`cadence-${randomUUID().slice(0, 8)}`"
+        - set: startIndex
+          value:
+            expr: "state.getSnapshot().messages.length"
+        - set: startedAt
+          value:
+            expr: "Date.now()"
+        - sendInbound:
+            conversation:
+              id: { expr: config.reportRoom }
+              kind: channel
+              title: QA Busy Room
+            senderId: alice
+            senderName: Alice
+            text:
+              expr: "`Busy chat announce QA question ${tag}`"
+        - call: env.gateway.call
+          saveAs: added
+          args:
+            - cron.add
+            - agentId: qa
+              name:
+                expr: "`qa-busy-chat-announce-${tag}`"
+              enabled: true
+              schedule:
+                expr: "({ kind: 'every', everyMs: 16000, anchorMs: startedAt + 3000 })"
+              sessionTarget: isolated
+              wakeMode: now
+              payload:
+                kind: agentTurn
+                message:
+                  expr: "`Busy chat announce QA report ${tag}`"
+              delivery:
+                mode: announce
+                channel: qa-channel
+                to:
+                  expr: "`channel:${config.reportRoom}`"
+        - call: waitForOutboundMessage
+          args:
+            - ref: state
+            - lambda:
+                params: [candidate]
+                expr: "candidate.direction === 'outbound' && String(candidate.text ?? '').includes(`QA-BUSY-CHAT-ANSWER-${tag}`)"
+            - 90000
+        - call: sleep
+          args: [12000]
+        - call: env.gateway.call
+          saveAs: history
+          args:
+            - cron.runs
+            - id: { expr: added.id }
+              limit: 20
+            - timeoutMs: 30000
+        - call: env.gateway.call
+          args:
+            - cron.remove
+            - id: { expr: added.id }
+            - timeoutMs: 30000
+        - set: cadence
+          value:
+            expr: "state.getSnapshot().messages.slice(startIndex).filter((message) => message.direction === 'outbound' && String(message.text ?? '').includes(tag)).map((message) => `${String(message.text).includes('ANSWER') ? 'answer' : 'report'}@${message.timestamp - startedAt}ms`)"
+        - set: runStarts
+          value:
+            expr: "history.entries.map((entry) => entry.runAtMs - startedAt).toSorted((left, right) => left - right)"
+        - set: outcomes
+          value:
+            expr: "[...outcomes, `cadence: ${cadence.join(' > ')}; runs=${runStarts.map((at) => `${at}ms`).join()}`]"
+        - assert:
+            expr: "runStarts.length >= 2 && runStarts.every((at, index) => Math.abs(at - 3000 - index * 16000) < 2000) && cadence[0]?.startsWith('report') && Number(/\\d+/.exec(cadence[0])[0]) > 6000"
+            message:
+              expr: "`the wait did not end before the next run: ${outcomes.at(-1)}`"
       detailsExpr: "outcomes.join(' | ')"

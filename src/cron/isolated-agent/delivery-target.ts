@@ -36,6 +36,8 @@ export type DeliveryTargetResolution =
       accountId?: string;
       threadId?: string | number;
       mode: "explicit" | "implicit";
+      /** The stored recipient was a name that a directory turned into this address. */
+      lookedUp?: true;
       sessionRoute?: OutboundSessionRoute;
     }
   | {
@@ -603,6 +605,7 @@ export async function resolveDeliveryTarget(
     accountId,
     threadId,
     mode,
+    ...(resolvedTarget.source === "directory" ? { lookedUp: true as const } : {}),
     ...(sessionRoute ? { sessionRoute } : {}),
   };
 }

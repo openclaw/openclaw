@@ -36,7 +36,8 @@ export function planBusyChatAnnounceTurn(params: {
   if (!question) {
     return null;
   }
-  if (countCurrentToolOutputs(params.input) > 0) {
+  // The cadence case needs an answer that outlasts the job's next run.
+  if (countCurrentToolOutputs(params.input) >= (question.startsWith("cadence") ? 3 : 1)) {
     return buildAssistantEvents(`QA-BUSY-CHAT-ANSWER-${question}`);
   }
   const command = `sleep ${QA_BUSY_CHAT_TURN_SECONDS}; echo checked`;

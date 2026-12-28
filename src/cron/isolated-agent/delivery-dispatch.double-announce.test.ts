@@ -517,6 +517,38 @@ describe("dispatchCronDelivery", () => {
       },
     );
 
+    it.each<[string, (params: DispatchCronDeliveryParams) => void]>([
+      ["a paced job", ({ job }) => (job.pacing = { min: "1m" })],
+      ["a triggered job", ({ job }) => (job.trigger = { script: "json({ fire: true })" })],
+      ["a failed run", (params) => (params.undeliveredRunStatus = "error")],
+      [
+        "a recipient found in a directory",
+        (params) => (params.resolvedDelivery = makeResolvedDelivery({ lookedUp: true })),
+      ],
+      [
+        "a run whose successor is due",
+        (params) =>
+          (params.deliveryAttemptFence = {
+            beforeAttempt: async () => {},
+            assertCurrent() {},
+            nextRunInMs: () => 9_000,
+          }),
+      ],
+    ])("does not hold %s", async (_name, change) => {
+      const turn = chatTurn("agent:main:telegram:direct:123456");
+      const params = makeBaseParams({ synthesizedText: "Report" });
+      change(params);
+      const onLaneWait = vi.fn(() => turn.complete());
+      params.onLaneWait = onLaneWait;
+      try {
+        await dispatchCronDelivery(params);
+        expect(onLaneWait).not.toHaveBeenCalled();
+        expect(send).toHaveBeenCalledOnce();
+      } finally {
+        turn.complete();
+      }
+    });
+
     it("sends a current-session announcement once at the five-minute bound", async () => {
       const turn = chatTurn("agent:main:telegram:direct:123456");
       const params = makeBaseParams({ synthesizedText: "Report", sessionTarget: "current" });
@@ -548,7 +580,6 @@ describe("dispatchCronDelivery", () => {
         await expect(
           waitForCronDeliveryConversation(
             makeBaseParams({ synthesizedText: "Report", sessionTarget: `session:${key}` }),
-            20,
           ),
         ).resolves.toBe("idle");
       } finally {

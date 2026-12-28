@@ -36,6 +36,7 @@ import {
 import { cronSchedulingInputsEqual } from "../schedule-identity.js";
 import { isJobEnabled, isRecurringTimeSchedule } from "../service/jobs-scheduling.js";
 import { findCronRunRecoveryInDatabase } from "../service/run-history-recovery.js";
+import { waitsForCronDestinationReply } from "../session-target.js";
 import { cronStreamExecApprovalBinding } from "../stream-exec-authority.js";
 import type { CronStoredJob, CronStoreFile } from "../types.js";
 import { createCronCreatorChannelGuard, planCronJobMutation } from "./job-mutations.js";
@@ -434,6 +435,7 @@ export function mutateCronJobsInWorker(
             const after = changes.nextById.get(id);
             if (
               before &&
+              waitsForCronDestinationReply(before) &&
               (!after ||
                 (isJobEnabled(before) && !isJobEnabled(after)) ||
                 before.ownerProfileId !== after.ownerProfileId)

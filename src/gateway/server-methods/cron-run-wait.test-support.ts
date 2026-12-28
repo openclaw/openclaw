@@ -204,6 +204,17 @@ export function registerCronRunWaitTests({
       schedule: { kind: "every" as const, everyMs: 60000 },
       payload: { kind: "agentTurn" as const, message: "Report" },
     },
+    {
+      channel: "telegram",
+      callerKey: "agent:ops:telegram:group:-100123",
+      transportKey: "agent:main:main",
+      from: "-100123",
+      to: "-100123",
+      lookedUp: true as const,
+      waits: true,
+      schedule: { kind: "every" as const, everyMs: 60000 },
+      payload: { kind: "agentTurn" as const, message: "Looked-up report" },
+    },
     ...destinationReplyCases.map(({ schedule, payload, holds }) => ({
       channel: "telegram",
       callerKey: "agent:ops:telegram:group:-100123",
@@ -226,12 +237,13 @@ export function registerCronRunWaitTests({
     },
   ])(
     "acknowledges a forced $channel $schedule.kind / $payload.kind run (wait for outcome=$waits)",
-    async ({ channel, callerKey, transportKey, from, to, schedule, payload, waits }) => {
+    async ({ channel, callerKey, transportKey, from, to, schedule, payload, waits, ...rest }) => {
       const kind = channel === "telegram" ? ("group" as const) : ("direct" as const);
       const route = vi.spyOn(cronDeliveryTarget, "resolveDeliveryTarget").mockResolvedValue({
         ok: true,
         channel,
         to,
+        ...rest,
         mode: "explicit",
         sessionRoute: {
           sessionKey: transportKey,

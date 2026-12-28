@@ -46,7 +46,7 @@ When `gateway.publicOrigin` is configured and the Control UI is enabled, chat no
 
 With `cron.labelResults: true` (default off), an announced result with text opens with a `[job name]` line (or job id).
 
-With `announce`, the delivered result also becomes an assistant message in the receiving chat's history, as context for the next reply. Recurring `isolated` and `current` agent reports wait up to five minutes for an answer underway there.
+With `announce`, the delivered result joins the receiving chat's history as an assistant message for later context. Recurring `isolated`/`current` reports wait for its answer until the next run, five minutes maximum.
 
 - Delivery to a different chat or topic writes the result **only in the destination**.
 - With no external route, such as a WebChat-created job, the creating conversation receives the result.

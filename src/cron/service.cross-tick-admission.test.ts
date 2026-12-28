@@ -23,7 +23,9 @@ import { createTestCronOperatorSource } from "./execution-context.test-support.j
 import { waitForCronDeliveryConversation } from "./isolated-agent/delivery-dispatch-policy.js";
 import { makeResolvedDelivery } from "./isolated-agent/delivery-dispatch.test-fixtures.js";
 import { createNoopLogger, mockCronAvailableMemory } from "./service.test-harness.js";
+import { computeJobNextRunAtMs } from "./service/jobs-scheduling.js";
 import { handOver, start, stop } from "./service/ops-lifecycle.js";
+import { run as runJob } from "./service/ops-run.js";
 import {
   captureCronProviderBackoff,
   watchCronProviderPushback,
@@ -109,6 +111,75 @@ it("starts a ninth due job while eight finished reports wait for their replies",
     await wake(state);
     await vi.waitFor(() => expect(finished).toEqual(["report-8"]));
     expect(waiting).toHaveLength(8);
+  } finally {
+    turn.complete();
+    await waitForCronRunQueue(state);
+    stop(state);
+  }
+});
+
+it.each<{ name: string; schedule: CronJob["schedule"]; manual?: true }>([
+  { name: "every", schedule: { kind: "every", everyMs: 60_000 } },
+  { name: "cron", schedule: { kind: "cron", expr: "* * * * *", tz: "UTC" } },
+  {
+    name: "staggered cron",
+    schedule: { kind: "cron", expr: "* * * * *", tz: "UTC", staggerMs: 30_000 },
+  },
+  { name: "manual", schedule: { kind: "every", everyMs: 60_000 }, manual: true },
+])("ends a report's wait before the job's next run ($name)", async ({ schedule, manual }) => {
+  let nowMs = Date.now();
+  const job = dueJob("minutely", nowMs);
+  job.schedule = schedule.kind === "every" ? { ...schedule, anchorMs: nowMs + 1000 } : schedule;
+  const slotMs = expectDefined(computeJobNextRunAtMs(job, nowMs), "first run");
+  job.state.nextRunAtMs = slotMs;
+  const nextMs = manual ? slotMs : expectDefined(computeJobNextRunAtMs(job, slotMs), "second run");
+  if (manual) {
+    nowMs = slotMs - 30_000;
+  }
+  const store = await seedJobs([job]);
+  const turn = createReplyOperation({
+    sessionKey: "agent:main:telegram:direct:123456",
+    sessionId: "busy",
+    resetTriggered: false,
+  });
+  trackReplyDestination(turn, makeResolvedDelivery());
+  const starts: number[] = [];
+  const waits: string[] = [];
+  const state = cron.createCronRegressionState({
+    storePath: store.storePath,
+    nowMs: () => nowMs,
+    runIsolatedAgentJob: async ({ job: running, deliveryAttemptFence, onLaneWait }) => {
+      starts.push(nowMs);
+      if (starts.length === 1) {
+        nowMs = nextMs - 10_100;
+        waits.push(
+          await waitForCronDeliveryConversation({
+            job: running,
+            resolvedDelivery: makeResolvedDelivery(),
+            deliveryAttemptFence,
+            onLaneWait,
+          }),
+        );
+        nowMs = nextMs - 5_000;
+      }
+      return { status: "ok" as const };
+    },
+  });
+  const { wake } = await captureCronSchedulerWakeForTest(() => start(state));
+  try {
+    if (manual) {
+      void runJob(state, job.id, "force");
+    } else {
+      nowMs = slotMs;
+      await wake(state);
+    }
+    await vi.waitFor(() => expect(waits).toEqual(["timed-out"]));
+    await waitForCronRunQueue(state);
+    expect((await loadCronStore(store.storePath)).jobs[0]?.state.nextRunAtMs).toBe(nextMs);
+    nowMs = nextMs;
+    await wake(state);
+    await vi.waitFor(() => expect(starts).toHaveLength(2));
+    expect(starts[1]).toBe(nextMs);
   } finally {
     turn.complete();
     await waitForCronRunQueue(state);

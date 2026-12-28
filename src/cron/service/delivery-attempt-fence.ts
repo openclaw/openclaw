@@ -13,7 +13,9 @@ import {
   CronRunReceiptRevisionError,
   type CronRunReceiptHandle,
 } from "../store/run-receipt.types.js";
+import { parseCronScheduledRunId } from "../store/run-request-id.js";
 import type { CronJob } from "../types.js";
+import { computeJobNextRunAtMs, shouldPreserveEveryAnchor } from "./jobs-scheduling.js";
 import { finishCronRun } from "./run-history.js";
 import { runCronRuntimeMutation } from "./runtime-mutation.js";
 import type { CronServiceState } from "./state.js";
@@ -74,6 +76,19 @@ export function createCronCompletionDeliveryFence(params: {
       },
     },
     assertCurrent,
+    nextRunInMs() {
+      const job = state.store?.jobs.find(({ id }) => id === handle.jobId);
+      const nowMs = state.deps.nowMs();
+      let nextRunAtMs = job?.state.nextRunAtMs;
+      // A scheduled run still holds its own slot; settlement computes the next one like this.
+      if (job && (nextRunAtMs ?? 0) <= nowMs && parseCronScheduledRunId(handle.receiptId)) {
+        const settled = { ...job, state: { ...job.state, lastRunAtMs: handle.startedAtMs } };
+        nextRunAtMs = computeJobNextRunAtMs(settled, nowMs, {
+          preserveEveryAnchor: shouldPreserveEveryAnchor(job),
+        });
+      }
+      return nextRunAtMs && nextRunAtMs - nowMs;
+    },
     async recordWithheld({ runId, sessionKey, error }) {
       await finishCronRun(state, {
         taskRunId: `${handle.receiptId}:followup:${runId}`,

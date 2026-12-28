@@ -6,6 +6,7 @@ export type CronCompletionDeliveryFence = {
   prepare?: () => Promise<void>;
   beforeAttempt: () => Promise<void>;
   assertCurrent: () => void;
+  nextRunInMs?: () => number | undefined;
   recordWithheld?: (outcome: {
     runId: string;
     sessionKey?: string;
