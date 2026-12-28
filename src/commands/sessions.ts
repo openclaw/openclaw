@@ -50,6 +50,7 @@ import {
   formatSessionFlagsCell,
   formatSessionKeyCell,
   formatSessionModelCell,
+  resolveSessionAgentId,
   toSessionDisplayRow,
 } from "./sessions-table.js";
 
@@ -136,10 +137,6 @@ const formatKindCell = (kind: SessionKind, rich: boolean) => {
   };
   return colorize(rich, colors[kind], kind);
 };
-
-function resolveSessionAgentId(sessionKey: string, storeAgentId: string): string {
-  return parseAgentSessionKey(sessionKey)?.agentId ?? storeAgentId;
-}
 
 function resolveSessionStoreDisplayPath(target: { agentId: string; storePath: string }): string {
   return resolveSqliteTargetFromSessionStorePath(target.storePath, {
