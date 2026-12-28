@@ -1,6 +1,7 @@
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import {
+  readProviderFailure,
   REJECTED_LABEL,
   withoutRejectedInput,
 } from "../../../packages/ai/src/utils/provider-failure.js";
@@ -32,6 +33,14 @@ export function classificationSignal(input: FailoverSignal) {
     ? []
     : undefined;
   const message = input.message && withoutRejectedInput(input.message, 0, previews);
+  if (previews && input.message) {
+    // A generic SDK headline may omit the quoted text from the selected attempt.
+    // Only a complete match can identify the clipped copy in this message.
+    const selected = readProviderFailure(input, input.message)?.rejection?.message;
+    if (selected && selected !== input.message) {
+      withoutRejectedInput(selected, 0, previews);
+    }
+  }
   const details = input.details?.map((text) => cleanDetail(text, previews));
   const rejectedInput =
     message !== input.message ||

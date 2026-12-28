@@ -372,7 +372,14 @@ export function resolveProviderErrorRetrySeconds(
       ownDataValue(response, "data"),
       ownDataValue(ownDataValue(error, "error"), "message"),
     ];
-    return textSources.some((source) => hasExplicitRetryText(source, nowMs))
+    // A rejected value cannot displace a bucket reset if the runner
+    // will discard the same value when computing the explicit delay.
+    return textSources.some((source) =>
+      hasExplicitRetryText(
+        filterText && typeof source === "string" ? filterText(source) : source,
+        nowMs,
+      ),
+    )
       ? undefined
       : timing.resetSeconds;
   } catch {

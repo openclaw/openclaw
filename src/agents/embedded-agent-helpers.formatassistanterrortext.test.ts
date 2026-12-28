@@ -680,6 +680,37 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
+  it("matches a clipped preview to the selected proxy detail under a generic headline", () => {
+    const message =
+      'Invalid value for mode: "too many concurrent requests ' + "x".repeat(900) + '"';
+    const headline = "Invalid request.";
+    const projected = projectProviderError({
+      status: 400,
+      message: headline,
+      error: {
+        message: headline,
+        type: "invalid_request_error",
+        attempts: [{ status: 400, details: { error: { message } } }],
+      },
+    });
+    const signal = buildAssistantFailoverSignal(makeAssistantMessageFixture(projected));
+    expect(projected.errorBody).toContain("[truncated]");
+    const seen: string[] = [];
+    const classification = classifyFailoverSignalCore(signal, ({ errorMessage }) => {
+      seen.push(errorMessage);
+      return errorMessage.includes("too many concurrent requests") ? "rate_limit" : null;
+    });
+    expect(seen.some((text) => text.includes("too many concurrent requests"))).toBe(false);
+    expect(classification).toMatchObject({ reason: "format" });
+    expect(shouldRetryFailoverSignal({ signal, classification: null })).toBe(false);
+    expect(
+      shouldRetryFailoverSignal({
+        signal: { ...signal, message: "400 Different validation error" },
+        classification: null,
+      }),
+    ).toBe(true);
+  });
+
   it("recognizes a clipped preview only when it repeats a complete rejected value", () => {
     const message = `Invalid value for mode: "too many concurrent requests ${"a".repeat(1100)}"`;
     const error = new APIError(400, { message }, undefined, new Headers());

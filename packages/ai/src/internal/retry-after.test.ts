@@ -127,6 +127,20 @@ describe("provider error retry authority", () => {
     }
   });
 
+  it("retains an exhausted bucket reset when only a rejected value gives retry advice", () => {
+    const quote = 'Invalid value for mode: "retry after 75 seconds"';
+    for (const message of [
+      quote,
+      JSON.stringify({ error: "validation failed", received: quote }),
+    ]) {
+      const delay = (text: string) =>
+        providerSeconds({ ...exhausted, message: text }, EXAMPLE_TIMESTAMP, withoutRejectedInput);
+      expect(delay(message)).toBe(300);
+      expect(delay(message + ". Retry in 12 seconds.")).toBeUndefined();
+      expect(providerSeconds({ ...exhausted, message })).toBeUndefined();
+    }
+  });
+
   it("keeps a header and genuine RetryInfo when rejected data contains a delay", () => {
     const body = { error: "validation failed", received: { retryDelay: "75s" } };
     const headers = { "retry-after": "2" };
