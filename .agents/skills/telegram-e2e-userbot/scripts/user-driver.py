@@ -208,18 +208,19 @@ def extract_prebuilt_archive(tar, destination):
     tar.extractall(destination)
 
 
-def ensure_prebuilt_tdjson(*, download=True):
+def ensure_prebuilt_tdjson(*, download=True, read_only_cache=None):
     entry = TDLIB_PREBUILT.get((platform.system().lower(), platform.machine().lower()))
     if not entry:
         return None
     package, libname, sha512 = entry
     # Cache key matches the old bootstrap layout so bootstrapped machines reuse
     # their existing extraction.
-    cache_dir = TDLIB_CACHE_ROOT / sha512[:16]
+    root = TDLIB_CACHE_ROOT if read_only_cache is None else read_only_cache
+    cache_dir = root / sha512[:16]
     lib = cache_dir / "package" / libname
     if lib.exists():
         return lib
-    if not download:
+    if read_only_cache is not None or not download:
         return None
     url = (
         f"https://registry.npmjs.org/@prebuilt-tdlib/{package}"
@@ -255,6 +256,17 @@ def ensure_prebuilt_tdjson(*, download=True):
 
 
 def find_tdjson(config):
+    # A host cache hit outranks the saved config. An explicit override owns
+    # selection even when its file is missing.
+    host_cache = os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR")
+    if host_cache and not os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_PATH"):
+        try:
+            cached = ensure_prebuilt_tdjson(read_only_cache=Path(host_cache).expanduser())
+        except PermissionError:
+            # Confinement can hide the host cache while allowing the configured or private library.
+            cached = None
+        if cached:
+            return cached
     explicit = env_or_config("TELEGRAM_USER_DRIVER_TDLIB_PATH", config, "tdlibPath")
     if explicit:
         path = Path(explicit).expanduser()

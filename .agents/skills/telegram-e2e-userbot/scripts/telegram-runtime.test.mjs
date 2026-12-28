@@ -132,6 +132,42 @@ process.stdout.write(JSON.stringify(createTelegramRuntimeEnvironment(${JSON.stri
   }
 });
 
+test(
+  "runtime discovery passes cache selection to the real driver",
+  { skip: process.platform === "win32" },
+  (context) => {
+    const root = useAutoCleanupTempDirTracker((cleanup) => context.after(cleanup)).make(
+      "telegram-cache-",
+    );
+    const python = path.join(root, "python");
+    const uv = path.join(root, "uv");
+    const called = path.join(root, "python-called");
+    fs.writeFileSync(python, '#!/bin/sh\necho unexpected > "$HOME/python-called"\nexit 1\n', {
+      mode: 0o700,
+    });
+    fs.writeFileSync(uv, '#!/bin/sh\n[ "$1 $2" = "python find" ] && echo "$HOME/python"\n', {
+      mode: 0o700,
+    });
+    const host = { HOME: root, PATH: root, TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: "~/cache" };
+    const resolve = (env) => createTelegramRuntimeEnvironment(path.join(root, "state"), env);
+    const runtime = resolve(host);
+    assert.equal(runtime.UV_PYTHON, python);
+    assert.equal(runtime.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR, path.join(root, "cache"));
+    assert.notEqual(
+      runtime.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
+      runtime.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR,
+    );
+    const explicit = { ...host, TELEGRAM_USER_DRIVER_TDLIB_PATH: "/custom/libtdjson" };
+    assert.equal(
+      resolve(explicit).TELEGRAM_USER_DRIVER_TDLIB_PATH,
+      explicit.TELEGRAM_USER_DRIVER_TDLIB_PATH,
+    );
+    assert.equal(fs.existsSync(called), false);
+    fs.unlinkSync(uv);
+    assert.equal(resolve(explicit).TELEGRAM_USER_DRIVER_TDLIB_PATH, undefined);
+  },
+);
+
 test("the private HOME still finds the host's installed Playwright browsers", (context) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "telegram-browsers-"));
   context.after(() => fs.rmSync(root, { recursive: true, force: true }));

@@ -102,39 +102,18 @@ export function createTelegramRuntimeEnvironment(stateRoot, hostEnv = process.en
     // Credential restoration can run without uv; readiness owns its diagnostic.
     return env;
   }
-  const python = fs.realpathSync(found.stdout.trim());
-  env.UV_PYTHON = python;
-  // Use the driver's pin/cache layout, never a second copy of its package facts.
-  const cached = spawnSync(
-    python,
-    [
-      "-I",
-      "-S",
-      "-B",
-      "-c",
-      `import importlib.util, json, sys
-spec = importlib.util.spec_from_file_location("driver", sys.argv[1])
-driver = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(driver)
-library = driver.ensure_prebuilt_tdjson(download=False)
-print(json.dumps(str(library) if library else None))`,
-      path.join(import.meta.dirname, "user-driver.py"),
-    ],
-    {
-      env: {
-        ...discoveryEnv,
-        TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR: hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR,
-      },
-      encoding: "utf8",
-      timeout: DISCOVERY_TIMEOUT_MS,
-    },
-  );
-  if (cached.status !== 0) {
-    throw new Error("Telegram cached TDLib discovery failed");
-  }
-  const library = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH || JSON.parse(cached.stdout);
-  if (library) {
-    env.TELEGRAM_USER_DRIVER_TDLIB_PATH = library;
+  env.UV_PYTHON = fs.realpathSync(found.stdout.trim());
+  if (hostEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH) {
+    env.TELEGRAM_USER_DRIVER_TDLIB_PATH = hostEnv.TELEGRAM_USER_DRIVER_TDLIB_PATH;
+  } else {
+    // The driver's HOME is private. Preserve the host cache as a read-only source
+    // and let the interpreter that loads TDLib select its own architecture.
+    const cache =
+      hostEnv.TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR ||
+      "~/.cache/openclaw/telegram-e2e-userbot/tdlib";
+    const home = hostEnv.HOME ?? os.userInfo().homedir;
+    env.TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR =
+      cache.replace(/^~(?=\/|$)/u, () => home.replace(/\/+$/u, "")) || "/";
   }
   return env;
 }
