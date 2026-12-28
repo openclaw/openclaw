@@ -22,6 +22,7 @@ import {
   buildOpenAICompletionsParams as buildParams,
   failTransportStream,
 } from "openclaw/plugin-sdk/provider-transport-runtime";
+import { LOCAL_SERVICE_RECONCILE_FETCH } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { useAutoCleanupTempDirTracker, withServer } from "openclaw/plugin-sdk/test-env";
 import { makeAgentAssistantMessage } from "openclaw/plugin-sdk/test-fixtures";
 import { withMockedPlatform } from "openclaw/plugin-sdk/test-node-mocks";
@@ -548,6 +549,39 @@ describe("llama.cpp provider plugin", () => {
         expect(image).toContain("2048");
         expect(image).not.toMatch(/shorten or split/i);
         expect(release).toHaveBeenCalledTimes(3);
+      },
+    );
+  });
+
+  it("uses the current chat's guarded transport for one pending media reload", async () => {
+    const managed =
+      await vi.importActual<typeof import("./src/managed-server.js")>("./src/managed-server.js");
+    const preset = path.join(tempDirs.make("llama-chat-reload-"), "models.ini");
+    const reconcile = expectDefined(registerTextProvider().reconcileLocalService, "chat hook");
+    await withServer(
+      (_req, res) => res.writeHead(401).end(),
+      async (origin) => {
+        const baseUrl = origin + "/v1";
+        await managed.prepareManagedLlamaServer({
+          localService: { command: process.execPath, args: ["--models-preset", preset] },
+          chatModel: { mode: "preserve" },
+          embeddingModelPath: "/models/embedding.gguf",
+          embeddingProjectorPath: "/models/projector.gguf",
+          reconcileBaseUrl: baseUrl,
+        });
+        expect(await fs.readFile(preset, "utf8")).toContain("embeddinggemma-2-media");
+        mocks.reconcileServer
+          .mockImplementationOnce(managed.reconcileManagedLlamaServer)
+          .mockImplementationOnce(managed.reconcileManagedLlamaServer);
+        const release = vi.fn(async () => {});
+        const fetchLocal = vi.fn(async () => ({ response: new Response("{}"), release }));
+        const context = { baseUrl, [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal };
+        await reconcile(context);
+        await reconcile(context);
+        expect(fetchLocal).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ url: origin + "/models?reload=1", body: undefined }),
+        );
+        expect(release).toHaveBeenCalledOnce();
       },
     );
   });

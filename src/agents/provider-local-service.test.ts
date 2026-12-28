@@ -373,6 +373,41 @@ describe("provider local service", () => {
     }
   });
 
+  it("uses only explicitly configured headers on a separate authenticated readiness origin", async () => {
+    const seen: http.IncomingHttpHeaders[] = [];
+    const server = http.createServer((req, res) => {
+      seen.push(req.headers);
+      const ready = req.headers["x-ready-key"] === "configured" && !req.headers.authorization;
+      res.writeHead(ready ? 200 : 401).end();
+    });
+    const port = await listen(server);
+    try {
+      const url = baseUrl(await fixture.claimPort());
+      const provider = {
+        baseUrl: url,
+        headers: { "X-Ready-Key": "configured" },
+        models: [],
+        localService: localService(port, { args: ["--version"], readyTimeoutMs: 1_000 }),
+      };
+      const acquire = createConfiguredProviderLocalServiceAcquirer(() => ({
+        models: { providers: { demo: provider } },
+      }));
+      const headers = {
+        ...provider.headers,
+        Authorization: "Bearer profile",
+        "X-Request": "private",
+      };
+      const lease = await acquire({ providerId: "demo", baseUrl: url, headers });
+      expectDefined(lease, "ready service").release();
+      expect(seen).toHaveLength(1);
+      expect(seen[0]?.["x-ready-key"]).toBe("configured");
+      expect(seen[0]?.authorization).toBeUndefined();
+      expect(seen[0]?.["x-request"]).toBeUndefined();
+    } finally {
+      await closeServer(server);
+    }
+  });
+
   it("sends provider request headers on local service health probes", async () => {
     const port = await fixture.claimPort();
     const healthUrl = `http://127.0.0.1:${port}/v1/models`;

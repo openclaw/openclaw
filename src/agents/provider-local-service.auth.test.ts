@@ -12,6 +12,12 @@ import { isPidAlive } from "../shared/pid-alive.js";
 import { createEnteredGate } from "./entered-gate.test-support.js";
 import * as localServiceProcess from "./provider-local-service-process.js";
 import {
+  LOCAL_SERVICE_RECONCILE_FETCH,
+  type LocalServiceReconcileFetch,
+  type ProviderLocalServiceReconcileContext,
+} from "./provider-local-service-reconcile.js";
+import { configuredLocalService } from "./provider-local-service-target.js";
+import {
   attachModelProviderLocalService,
   ensureModelProviderLocalService,
   getManagedProviderLocalServiceDiagnosticsForTest,
@@ -240,6 +246,96 @@ describe("local service credential authority", () => {
       expect(state.revokedProbes).toBe(0);
     },
   );
+
+  it("uses configured probe headers and binds authenticated reconciliation to the current chat", async () => {
+    const { state, model } = fixture;
+    const calls: string[] = [];
+    const health = createServer((req, res) => {
+      const ready = req.headers["x-tenant"] === "configured" && !req.headers.authorization;
+      calls.push(ready ? "ready" : "denied");
+      res.writeHead(ready ? 200 : 401).end();
+    });
+    const healthUrl = await listenLoopback(health);
+    const origin = new URL(model.baseUrl).origin;
+    const request = { url: origin + "/healthy", timeoutMs: 2000, auditContext: "test-reload" };
+    let retained: LocalServiceReconcileFetch | undefined;
+    state.onProbe = (req, res) => {
+      const authorized = req.headers.authorization === "Bearer chat-key";
+      calls.push(authorized ? "reload" : "unauthorized");
+      if (req.url === "/v1/models") {
+        res.writeHead(302, { location: healthUrl }).end();
+      } else {
+        res.writeHead(authorized ? 200 : 401).end();
+      }
+      return true;
+    };
+    const reconcileLocalService = async (
+      ctx: ProviderLocalServiceReconcileContext & {
+        [LOCAL_SERVICE_RECONCILE_FETCH]?: LocalServiceReconcileFetch;
+      },
+    ) => {
+      const send = ctx[LOCAL_SERVICE_RECONCILE_FETCH];
+      if (!send) {
+        throw new Error("Missing guarded local request");
+      }
+      retained = send;
+      expect(JSON.stringify(ctx)).not.toContain("chat-key");
+      await expect(send({ ...request, url: healthUrl })).rejects.toThrow("configured origin");
+      await expect(send({ ...request, url: origin + "/v1/models" })).rejects.toThrow(/redirect/i);
+      const { response, release } = await send(request);
+      try {
+        expect(response.status).toBe(200);
+      } finally {
+        await release();
+      }
+      expect(state.modelRequests).toBe(0);
+    };
+    const configured = { "X-Tenant": "configured", Authorization: "Bearer configured-key" };
+    const service = configuredLocalService({
+      headers: configured,
+      localService: { command: process.execPath, args: ["--version"], healthUrl },
+    });
+    const target = attachModelProviderRuntimePluginHandle(
+      attachModelProviderLocalService({ ...model, headers: configured }, service),
+      { plugin: { reconcileLocalService } } as never,
+    );
+    try {
+      const response = await buildGuardedModelFetch(target)(model.baseUrl + "/chat/completions", {
+        method: "POST",
+        headers: headers("chat-key"),
+        body: "{}",
+      });
+      expect(await response.text()).toBe("ok");
+      expect(state.modelRequests).toBe(1);
+      expect(calls).toEqual(["ready", "reload", "reload"]);
+      await expect(retained?.(request)).rejects.toThrow("already finished");
+    } finally {
+      await closeHttpServer(health);
+    }
+  });
+
+  it("does not send a reload if the request credential was revoked after readiness", async () => {
+    const { state, model } = fixture;
+    state.started = true;
+    const target = attachModelProviderRuntimePluginHandle(model, {
+      plugin: {
+        reconcileLocalService: async (ctx: {
+          [LOCAL_SERVICE_RECONCILE_FETCH]: LocalServiceReconcileFetch;
+        }) => {
+          state.current = false;
+          await ctx[LOCAL_SERVICE_RECONCILE_FETCH]({
+            url: model.baseUrl + "/reload",
+            timeoutMs: 2000,
+            auditContext: "test-revocation",
+          });
+        },
+      },
+    } as never);
+    await expect(ensureModelProviderLocalService(target, headers("current"))).rejects.toThrow(
+      retired,
+    );
+    expect(state.modelRequests).toBe(0);
+  });
 
   it("rejects after deferred reconciliation without sending a model request or losing another lease", async () => {
     const { state, model, acquire } = fixture;

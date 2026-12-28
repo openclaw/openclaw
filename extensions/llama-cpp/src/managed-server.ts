@@ -15,6 +15,8 @@ import {
 import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   hasManagedProviderLocalServices,
+  LOCAL_SERVICE_RECONCILE_FETCH,
+  type LocalServiceReconcileFetch,
 } from "openclaw/plugin-sdk/ssrf-runtime-internal";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { racePromiseWithAbortSignal } from "openclaw/plugin-sdk/time-runtime";
@@ -595,6 +597,7 @@ export async function reconcileManagedLlamaServer(
   params: {
     baseUrl: string;
     authorization?: string | null;
+    [LOCAL_SERVICE_RECONCILE_FETCH]?: LocalServiceReconcileFetch;
     signal?: AbortSignal;
   },
   embeddingWeightsChanged?: AbortSignal,
@@ -618,41 +621,44 @@ export async function reconcileManagedLlamaServer(
         : action === "reload"
           ? "/models?reload=1"
           : "/models";
-      const headers = new Headers();
-      if (params.authorization) {
-        headers.set("authorization", params.authorization);
-      }
-      if (unload) {
-        headers.set("content-type", "application/json");
-      }
-      const { response, release } = await fetchConfiguredLocalOriginWithSsrFGuard({
-        url: origin + route,
-        maxRedirects: 0,
-        capture: false,
-        configuredLocalOriginBaseUrl: origin,
-        policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
-        signal,
-        timeoutMs: LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS,
-        auditContext: unload
-          ? "llama-server-refilled-model"
-          : action === "reload"
-            ? "llama-server-preset-reload"
-            : "llama-server-model-inventory",
-        init: unload
-          ? {
-              method: "POST",
-              headers,
-              body: JSON.stringify({ model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID }),
-            }
-          : { headers },
-      });
+      const url = origin + route;
+      const body = unload
+        ? JSON.stringify({ model: DEFAULT_LLAMA_CPP_EMBEDDING_MODEL_ID })
+        : undefined;
+      const timeoutMs = LLAMA_CPP_PRESET_RELOAD_TIMEOUT_MS;
+      const auditContext = unload
+        ? "llama-server-refilled-model"
+        : action === "reload"
+          ? "llama-server-preset-reload"
+          : "llama-server-model-inventory";
+      const fetchLocal = params[LOCAL_SERVICE_RECONCILE_FETCH];
+      const { response, release } = fetchLocal
+        ? await fetchLocal({ url, timeoutMs, auditContext, body })
+        : await fetchConfiguredLocalOriginWithSsrFGuard({
+            url,
+            maxRedirects: 0,
+            capture: false,
+            configuredLocalOriginBaseUrl: origin,
+            policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
+            signal,
+            timeoutMs,
+            auditContext,
+            init: {
+              method: unload ? "POST" : "GET",
+              headers: {
+                ...(params.authorization ? { authorization: params.authorization } : {}),
+                ...(unload ? { "content-type": "application/json" } : {}),
+              },
+              body,
+            },
+          });
       try {
         if (!response.ok) {
           if (unload && response.status === 400) {
-            const body = asOptionalRecord(
+            const result = asOptionalRecord(
               await readProviderJsonResponse(response, "llama.cpp model unload"),
             );
-            if (asOptionalRecord(body?.error)?.message === "model is not running") {
+            if (asOptionalRecord(result?.error)?.message === "model is not running") {
               return { value: "unloaded" };
             }
           }

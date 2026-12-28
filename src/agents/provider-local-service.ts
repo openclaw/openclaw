@@ -15,6 +15,7 @@ import {
   fetchConfiguredLocalOriginWithSsrFGuard,
   type GuardedFetchResult,
 } from "../infra/net/fetch-guard.js";
+import { ssrfPolicyFromHttpBaseUrlAllowedOrigin } from "../infra/net/ssrf.js";
 import { mergeProcessEnv } from "../infra/process-env.js";
 import { registerProcessExitCleanup } from "../infra/process-exit-cleanup.js";
 import type { Model } from "../llm/types.js";
@@ -42,13 +43,20 @@ import {
   unrefLocalServiceOutput,
   type ManagedLocalServiceProcess,
 } from "./provider-local-service-process.js";
-import { getModelProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
+import {
+  getModelProviderLocalServiceReconciler,
+  LOCAL_SERVICE_RECONCILE_FETCH,
+  type LocalServiceReconcileFetch,
+} from "./provider-local-service-reconcile.js";
 import type {
   AcquireConfiguredProviderLocalService,
   ProviderLocalServiceLease,
   ProviderLocalServiceTarget,
 } from "./provider-local-service-target.js";
-import { resolveConfiguredProviderLocalServiceTarget } from "./provider-local-service-target.js";
+import {
+  configuredHealthHeaders,
+  resolveConfiguredProviderLocalServiceTarget,
+} from "./provider-local-service-target.js";
 import { setManagedProviderLocalServicesStop } from "./provider-runtime-lifecycle.js";
 import { unwrapHeadersInitSentinelsForProviderEgress } from "./provider-secret-egress.js";
 
@@ -166,6 +174,7 @@ export async function ensureModelProviderLocalService(
     ),
     signal,
     diagnosticHeaders,
+    headers?.get("authorization"),
   );
 }
 
@@ -180,18 +189,61 @@ async function ensureProviderLocalServiceWithDiagnostics(
   target: ProviderLocalServiceTarget,
   signal?: AbortSignal | null,
   diagnosticHeaders?: Headers,
+  authorization?: string | null,
 ): Promise<ProviderLocalServiceLease | undefined> {
   const lease = await acquireProviderLocalService(target, signal, diagnosticHeaders);
   if (!lease || !target.reconcile) {
     return lease;
   }
-  try {
-    await target.reconcile({ baseUrl: target.baseUrl, signal: signal ?? undefined });
+  const { baseUrl } = target;
+  let active = true;
+  const assertCurrent = () => {
+    if (!active) {
+      throw new Error("Local service reconciliation already finished");
+    }
     throwIfAborted(signal);
     assertProviderAuthAuthority(target);
+  };
+  const fetchLocal: LocalServiceReconcileFetch = async ({ url, timeoutMs, auditContext, body }) => {
+    assertCurrent();
+    const origin = new URL(baseUrl).origin;
+    const destination = new URL(url);
+    if (destination.origin !== origin || origin === "null") {
+      throw new Error("Local service reconciliation must stay on the configured origin");
+    }
+    const headers = unwrapHeadersInitSentinelsForProviderEgress(
+      {
+        ...(authorization ? { authorization } : {}),
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      "to reconcile a local model service",
+    );
+    return await fetchConfiguredLocalOriginWithSsrFGuard({
+      url: destination.href,
+      configuredLocalOriginBaseUrl: origin,
+      policy: ssrfPolicyFromHttpBaseUrlAllowedOrigin(origin),
+      beforeRequest: assertCurrent,
+      signal: signal ?? undefined,
+      capture: false,
+      maxRedirects: 0,
+      timeoutMs,
+      auditContext,
+      init: { method: body === undefined ? "GET" : "POST", headers, body },
+    });
+  };
+  try {
+    const context = {
+      baseUrl,
+      signal: signal ?? undefined,
+      ...(authorization ? { [LOCAL_SERVICE_RECONCILE_FETCH]: fetchLocal } : {}),
+    };
+    await target.reconcile(context);
+    assertCurrent();
   } catch (error) {
     lease.release();
     throw error;
+  } finally {
+    active = false;
   }
   return lease;
 }
@@ -218,7 +270,7 @@ async function acquireProviderLocalService(
   const healthHeaders =
     origin && origin !== "null" && URL.parse(healthUrl)?.origin === origin
       ? providerHeaders
-      : undefined;
+      : configuredHealthHeaders(service, providerHeaders);
   const outputHeaders = diagnosticHeaders ?? providerHeaders;
   const key = localServiceKey(target.providerId, service, healthUrl);
   installExitHandler();
@@ -429,6 +481,7 @@ async function probeHealth(
       url,
       configuredLocalOriginBaseUrl: url,
       init: { headers: egressHeaders },
+      originBoundHeaderNames: egressHeaders ? [...new Headers(egressHeaders).keys()] : undefined,
       signal: signal ?? undefined,
       timeoutMs: DEFAULT_PROBE_TIMEOUT_MS,
       policy: { allowPrivateNetwork: true },

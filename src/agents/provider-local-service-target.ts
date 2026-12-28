@@ -6,11 +6,16 @@ import type {
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import type { ProviderLocalServiceReconciler } from "./provider-local-service-reconcile.js";
 
+const CONFIGURED_HEADERS = Symbol.for("openclaw.localServiceConfiguredHeaders");
+
 export type ProviderLocalServiceTarget = {
   providerId: string;
   baseUrl: string;
   headers?: HeadersInit;
-  service?: ModelProviderLocalServiceConfig & { providerName?: string };
+  service?: ModelProviderLocalServiceConfig & {
+    providerName?: string;
+    [CONFIGURED_HEADERS]?: Headers;
+  };
   reconcile?: ProviderLocalServiceReconciler | undefined;
   onReadinessWait?: (waiting: boolean) => void;
 };
@@ -20,10 +25,42 @@ export type ConfiguredProviderLocalServiceTarget = Omit<ProviderLocalServiceTarg
 export type ProviderLocalServiceLease = { release: () => void };
 
 export function configuredLocalService(
-  provider: Pick<ModelProviderConfig, "localService" | "name">,
+  provider: Pick<ModelProviderConfig, "localService" | "name"> & { headers?: unknown },
 ): ProviderLocalServiceTarget["service"] {
   const service = provider.localService;
-  return service && provider.name ? { ...service, providerName: provider.name } : service;
+  if (!service) {
+    return undefined;
+  }
+  const headers = new Headers();
+  if (provider.headers && typeof provider.headers === "object") {
+    for (const [name, value] of Object.entries(provider.headers)) {
+      if (typeof value === "string") {
+        headers.set(name, value);
+      }
+    }
+  }
+  return {
+    ...service,
+    ...(provider.name ? { providerName: provider.name } : {}),
+    ...([...headers].length ? { [CONFIGURED_HEADERS]: headers } : {}),
+  };
+}
+
+export function configuredHealthHeaders(
+  service: NonNullable<ProviderLocalServiceTarget["service"]>,
+  request: Headers | undefined,
+): Headers | undefined {
+  const configured = service[CONFIGURED_HEADERS];
+  if (!configured || !request) {
+    return undefined;
+  }
+  const headers = new Headers();
+  for (const [name, value] of request) {
+    if (configured.get(name) === value) {
+      headers.set(name, value);
+    }
+  }
+  return [...headers].length ? headers : undefined;
 }
 
 export type AcquireConfiguredProviderLocalService = (

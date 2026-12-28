@@ -1,3 +1,14 @@
+import type { GuardedFetchResult } from "../infra/net/fetch-guard.js";
+
+export const LOCAL_SERVICE_RECONCILE_FETCH = Symbol.for("openclaw.localServiceReconcileFetch");
+
+export type LocalServiceReconcileFetch = (request: {
+  url: string;
+  timeoutMs: number;
+  auditContext: string;
+  body?: string;
+}) => Promise<GuardedFetchResult>;
+
 export type ProviderLocalServiceReconcileContext = {
   baseUrl: string;
   signal?: AbortSignal;

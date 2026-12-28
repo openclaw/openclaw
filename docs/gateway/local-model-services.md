@@ -63,7 +63,7 @@ If the Gateway crashed and its old llama.cpp server still runs, startup can repo
 }
 ```
 
-Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts and long replies do not time out. Set `healthUrl` if your server does not answer at `/models` under the base URL. If the health check requires provider credentials, use the same scheme, host, and port as `baseUrl`. OpenClaw omits provider headers when probing a different origin.
+Set `timeoutSeconds` on the provider, not in `localService`, so that slow starts and long replies do not time out. Set `healthUrl` if your server does not answer at `/models` under the base URL. A separate readiness origin receives only matching headers explicitly set in `models.providers.<id>.headers`. Use the same scheme, host, and port as `baseUrl` if the check needs the request’s resolved API key.
 
 ## Fields
 
