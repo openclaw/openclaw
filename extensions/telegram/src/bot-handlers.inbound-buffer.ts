@@ -157,8 +157,14 @@ export function createTelegramInboundBuffers({
   let cancelledCount = 0;
   const inboundDebouncer = createInboundDebouncer<TelegramDebounceEntry>({
     debounceMs: resolveDebounceMs(),
-    maxWaitMs: (entry) =>
-      entry.debounceLane === "forward" ? FORWARD_BURST_MAX_WAIT_MS : fragmentGapMs * 5,
+    maxWaitMs: (entry) => {
+      if (entry.debounceLane === "forward") {
+        return FORWARD_BURST_MAX_WAIT_MS;
+      }
+      return isNearLimit(entry)
+        ? fragmentGapMs * 5
+        : Math.max(fragmentGapMs * 5, resolveDebounceMs() + FORWARD_BURST_MAX_WAIT_MS);
+    },
     serializeImmediate: true,
     resolveDebounceMs: resolveTelegramDebounceEntryMs,
     buildKey: (entry) => entry.debounceKey,
@@ -187,7 +193,9 @@ export function createTelegramInboundBuffers({
           isRecord(msg.from) &&
           msg.from.id === first.msg.from?.id &&
           (forwardPending ||
-            (typeof msg.date === "number" && sentWithinTextWindow(last.msg, msg.date)))
+            (msg.media_group_id == null &&
+              typeof msg.date === "number" &&
+              sentWithinTextWindow(last.msg, msg.date)))
         );
       });
     },

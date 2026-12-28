@@ -1119,6 +1119,43 @@ describe("Telegram durable ingress coalescing", () => {
     }
   });
 
+  it("does not hold typed text for a forwarded album member pending on the lane", async () => {
+    const update = forwardedPhotoUpdate({ updateId: 1_702, messageId: 2 });
+    const forwardedAlbumUpdate = {
+      ...update,
+      message: { ...update.message, media_group_id: "forwarded-album" },
+    };
+    const { monitor } = await createMonitor({
+      config: {
+        messages: { inbound: { debounceMs: 1_000 } },
+        channels: { telegram: { dmPolicy: "open", allowFrom: ["*"] } },
+      },
+    });
+    vi.useFakeTimers({ toFake: ["performance"] });
+    const quietTimers = holdTelegramMediaTimeouts(1_000);
+    const dispatched = captureNextDownstreamTurn();
+    const queue = openTelegramIngressQueue({ stateDir });
+    try {
+      await spoolBehindPausedPump({
+        monitor,
+        queue,
+        stateDir,
+        first: textUpdate({ updateId: 1_701, messageId: 1, text: "Typed question" }),
+        second: forwardedAlbumUpdate,
+      });
+      flushHeldQuietWindow(quietTimers, 1_000);
+      const turn = await dispatched;
+      expect(turn.RawBody).toBe("Typed question");
+      monitor.start();
+      await monitor.waitForIdle();
+      flushHeldQuietWindow(quietTimers, 1_000);
+      await monitor.waitForDeferredClaims();
+      await tombstones(1_701, 1_702);
+    } finally {
+      quietTimers.mockRestore();
+    }
+  });
+
   it.each([
     {
       buffer: "album",
