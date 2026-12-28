@@ -254,7 +254,7 @@ its 4 newest within its 24 KiB metadata budget; `workboard_verify` returns an er
 One dispatch pass:
 
 1. Promotes dependency-ready cards.
-2. Blocks timed-out runs. For expired claims, the Gateway sends completed sessions to review and blocks the rest.
+2. Blocks timed-out runs. After a claim and its grace period expire, the Gateway moves completed sessions to review and blocks the rest.
 3. Marks board-configured triage cards as orchestration candidates.
 4. Claims a small batch of ready cards and starts workers for them.
 
@@ -339,17 +339,16 @@ surfaces, or a Gateway client with `operator.write`/`operator.admin`.
 
 ## Session lifecycle sync
 
-Choose **Add to Workboard** in a session's header or the Sessions tab. The header shows the card's title and status. Select it to open the card.
+Use **Add to Workboard** in a session's header or the Sessions tab to capture it as a card. Its header then shows the linked card's title and
+status; select it to open the card.
 
-Active cards follow their sessions even with the browser closed:
+Active cards follow their sessions even with the browser closed. A timed claim keeps work `running` between turns through the heartbeat grace period.
 
 | Linked session state                  | Card status |
 | ------------------------------------- | ----------- |
 | active                                | `running`   |
 | completed                             | `review`    |
 | failed, killed, timed out, or aborted | `blocked`   |
-
-Between turns, cards stay `running` through claim expiry and heartbeat grace. Claims without expiry still allow automatic review.
 
 **Manual review states win.** Moving a card to `review`, `blocked`, or `done` stops auto-sync for that card until you move it back to `todo` or
 `running`.

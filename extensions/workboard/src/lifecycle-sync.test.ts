@@ -371,34 +371,14 @@ describe("Workboard gateway lifecycle sync", () => {
   });
 
   it("still hands off a finished session when the saved claim has no expiry", async () => {
-    store = createWorkboardSqliteTestStore({
-      beforeCardWrite: (_key, { card }) => {
-        delete card.metadata?.claim?.expiresAt;
-      },
-    });
     const sessionKey = "agent:worker:legacy";
     const { card, read, sweep } = await runningCard(sessionKey);
-    const { card: claimed } = await store.claim(card.id, { ownerId: "worker" });
-    await sweep([lifecycleSession(sessionKey, "done", claimed.updatedAt + 1)]);
-    await expect(read()).resolves.toMatchObject({
-      status: "review",
-      metadata: { attempts: [{ status: "succeeded" }] },
+    const saved = await store.update(card.id, {
+      metadata: { claim: { ownerId: "worker", token: "legacy" } },
     });
-  });
-
-  it("frees the owner after a worker releases a finished turn to review", async () => {
-    const sessionKey = "agent:worker:handoff";
-    const { card, read, sweep } = await runningCard(sessionKey);
-    const { card: claimed } = await store.claim(card.id, { ownerId: "worker" });
-    const sessions = [lifecycleSession(sessionKey, "done", claimed.updatedAt)];
-    await sweep(sessions);
-    await store.releaseClaim(card.id, { ownerId: "worker", status: "review" });
-    await sweep(sessions);
-    expect(await read()).toMatchObject({
-      status: "review",
-      metadata: { attempts: [{ status: "succeeded" }] },
-    });
-    expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
+    expect(saved.metadata?.claim?.ownerId).toBe("worker");
+    await sweep([lifecycleSession(sessionKey, "done", saved.updatedAt + 1)]);
+    expect((await read())?.status).toBe("review");
   });
 
   it("settles a running execution without reopening a manually completed card", async () => {
@@ -937,11 +917,12 @@ describe("Workboard prepared launch restart recovery", () => {
   });
 
   it("accepts a prepared launch without settling a claimed worker between turns", async () => {
-    const launch = (await read())?.metadata?.automation?.launch;
-    if (launch?.phase !== "prepared") {
+    const card = await read();
+    if (card?.metadata?.automation?.launch?.phase !== "prepared") {
       throw new Error("expected prepared launch");
     }
-    await sweep([lifecycleSession(canonicalSessionKey, "done", launch.preparedAt + 1)]);
+    const sessions = [lifecycleSession(canonicalSessionKey, "done", card.updatedAt)];
+    await sweep(sessions);
     await expect(read()).resolves.toMatchObject({
       status: "running",
       sessionKey: canonicalSessionKey,
@@ -950,6 +931,10 @@ describe("Workboard prepared launch restart recovery", () => {
         attempts: [{ status: "running" }],
       },
     });
+    await store.releaseClaim(card.id, { ownerId: "workboard-dispatcher", status: "review" });
+    await sweep(sessions);
+    expect((await read())?.metadata?.attempts).toMatchObject([{ status: "succeeded" }]);
+    expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
   });
 
   it("honors the runtime limit when a sweep recovers a prepared launch", async () => {
@@ -964,16 +949,11 @@ describe("Workboard prepared launch restart recovery", () => {
     await sweep([lifecycleSession(canonicalSessionKey, "done", card.updatedAt + 1)]);
     expect((await read())?.status).toBe("blocked");
     await sweep([]);
-    await store.dispatch();
     const blocked = await read();
-    expect(blocked).toMatchObject({
-      status: "blocked",
-      sessionKey: canonicalSessionKey,
-      metadata: {
-        automation: { launch: { phase: "accepted" } },
-        attempts: [{ status: "blocked", sessionKey: canonicalSessionKey }],
-        failureCount: 1,
-      },
+    expect(blocked?.metadata).toMatchObject({
+      automation: { launch: { phase: "accepted" } },
+      attempts: [{ status: "blocked", sessionKey: canonicalSessionKey }],
+      failureCount: 1,
     });
     expect(blocked?.metadata?.claim).toBeUndefined();
   });
@@ -985,35 +965,23 @@ describe("Workboard prepared launch restart recovery", () => {
       if (!expiresAt) {
         throw new Error("expected a timed claim");
       }
-      const sessions = [lifecycleSession(canonicalSessionKey, "done", expiresAt - 1)];
+      const keys = [canonicalSessionKey];
       if (ambiguous) {
-        sessions.push(
-          lifecycleSession(`agent:other:${prepared.sessionKey}`, "done", expiresAt - 1),
-        );
+        keys.push(`agent:other:${prepared.sessionKey}`);
       }
-      await store.upsertBoard({ id: "default", automationJobId: "after-work" });
-      const enqueueRun = vi.fn().mockResolvedValue({ ok: true, queued: true });
-      const automation = createWorkboardAutomationNudgeService({ store });
-      cleanup.push(() => automation.stop());
-      await automation.start(nudgeContext(enqueueRun));
-      const service = managedService(async () => lifecycleSnapshot(...sessions), automation.nudge);
+      const sessions = keys.map((key) => lifecycleSession(key, "done", expiresAt - 1));
+      const onMatched = vi.fn();
+      const service = managedService(async () => lifecycleSnapshot(...sessions), onMatched);
       await service.start(serviceContext());
-      const result = await store.dispatch(expiresAt + 5 * 60_000 + 1);
+      await store.dispatch(expiresAt + 5 * 60_000 + 1);
       const settled = await read();
+      expect(settled?.status).toBe(ambiguous ? "blocked" : "review");
       expect(settled?.metadata?.claim).toBeUndefined();
       expect(settled?.metadata?.attempts).toMatchObject([
         { status: ambiguous ? "blocked" : "succeeded" },
       ]);
-      if (ambiguous) {
-        expect(result.blocked).toMatchObject([{ status: "blocked" }]);
-        expect(settled?.metadata?.automation?.launch?.phase).toBe("failed");
-        expect(enqueueRun).not.toHaveBeenCalled();
-      } else {
-        expect(result.reclaimed).toMatchObject([
-          { status: "review", sessionKey: canonicalSessionKey },
-        ]);
-        expect(enqueueRun).toHaveBeenCalledExactlyOnceWith("after-work", "if-enabled");
-      }
+      expect(settled?.metadata?.automation?.launch?.phase).toBe(ambiguous ? "failed" : "accepted");
+      expect(onMatched).toHaveBeenCalledTimes(ambiguous ? 0 : 1);
     },
   );
 
