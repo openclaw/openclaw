@@ -175,7 +175,15 @@ async function scanWindowsStartupEntries(
   env: Record<string, string | undefined>,
   errors: GatewayServiceInventory["errors"],
   deadline: number,
+  timeline?: WindowsGatewayInventoryTimeline,
 ): Promise<InspectedGatewayService[]> {
+  const deadlineExpired = () => {
+    if (performance.now() < deadline) {
+      return false;
+    }
+    timeline?.limit("startup");
+    return true;
+  };
   const {
     readScheduledTaskCommand,
     readStartupEntryCommand,
@@ -201,14 +209,14 @@ async function scanWindowsStartupEntries(
         try {
           return await fs.readdir(directory);
         } catch (error) {
-          if (!hasErrnoCode(error, "ENOENT") || performance.now() >= deadline) {
+          if (!hasErrnoCode(error, "ENOENT") || deadlineExpired()) {
             throw error;
           }
           const ancestor = await findExistingAncestor(directory);
           if (
             !ancestor ||
             ancestor === path.resolve(directory) ||
-            performance.now() >= deadline ||
+            deadlineExpired() ||
             !(await fs.stat(ancestor)).isDirectory()
           ) {
             throw error;
@@ -220,6 +228,7 @@ async function scanWindowsStartupEntries(
       () => performance.now(),
     );
     if (found === ABSOLUTE_DEADLINE_EXPIRED) {
+      timeline?.limit("startup");
       throw new Error("Startup inventory deadline expired.");
     }
     entries = found;
@@ -247,7 +256,7 @@ async function scanWindowsStartupEntries(
   }
   const services: InspectedGatewayService[] = [];
   for (const entry of entries.toSorted()) {
-    if (performance.now() >= deadline) {
+    if (deadlineExpired()) {
       errors.push({ source: directory, message: "Startup inventory deadline expired." });
       break;
     }
@@ -293,7 +302,7 @@ async function scanWindowsStartupEntries(
         ...(profile.kind === "resolved" ? { windowsProfile: profile.profile } : {}),
       });
     } catch {
-      const expired = performance.now() >= deadline;
+      const expired = deadlineExpired();
       if (expired || gateway || selected.has(pathIdentity)) {
         errors.push({ source: pathname, message: "Startup launcher could not be inspected." });
       }
@@ -720,8 +729,13 @@ async function scanGatewayServices(
     }
     // Startup entries are independent of Task Scheduler and may appear during
     // its closing COM enumeration. Keep their directory scan after that read.
-    const readStartup = () => scanWindowsStartupEntries(env, errors, deadline);
-    for (const service of await (timeline?.measure("startup", readStartup) ?? readStartup())) {
+    const errorsBeforeStartup = errors.length;
+    const readStartup = () => scanWindowsStartupEntries(env, errors, deadline, timeline);
+    for (const service of await (timeline?.measure(
+      "startup",
+      readStartup,
+      () => errors.length > errorsBeforeStartup,
+    ) ?? readStartup())) {
       push(service);
     }
     return inventory;

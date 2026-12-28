@@ -111,11 +111,11 @@ export class WindowsGatewayInventoryTimeline {
     };
   }
 
-  async measure<T>(phase: Phase, run: () => Promise<T>): Promise<T> {
+  async measure<T>(phase: Phase, run: () => Promise<T>, failed?: () => boolean): Promise<T> {
     const finish = this.start(phase);
     try {
       const result = await run();
-      finish();
+      finish(failed?.() ?? false);
       return result;
     } catch (error) {
       finish(true);

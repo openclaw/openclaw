@@ -330,29 +330,49 @@ describe("Startup entries", () => {
     expect(output).not.toContain("schtasks /Delete");
   });
 
-  it("shares the inventory deadline with a late Startup launcher", async () => {
-    const { startupPath } = await startup("9.4", "Recovery");
-    let now = 10_000;
-    vi.spyOn(performance, "now").mockImplementation(() => now);
-    vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {
-      now += 59_990;
-      return [];
-    });
-    const readFile = fs.readFile.bind(fs);
-    vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
-      const contents = await readFile(...args);
-      if (args[0] === startupPath) {
-        now += 20;
+  it.each(["doctor", "complete"] as const)(
+    "shares the %s inventory deadline with a late Startup launcher",
+    async (route) => {
+      const { startupPath } = await startup("9.4", "Recovery");
+      let now = 10_000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+      vi.mocked(taskProbe.listScheduledTasks).mockImplementation(() => {
+        now += 59_990;
+        return [];
+      });
+      const readFile = fs.readFile.bind(fs);
+      vi.spyOn(fs, "readFile").mockImplementation(async (...args) => {
+        const contents = await readFile(...args);
+        if (args[0] === startupPath) {
+          now += 20;
+        }
+        return contents;
+      });
+      const timeline = new WindowsGatewayInventoryTimeline();
+      const inventory =
+        route === "complete"
+          ? await listManagedOpenClawGatewayServices(environment(), undefined, timeline)
+          : await findExtraGatewayServices(environment(), { deep: true });
+      expect(inventory.services).toHaveLength(0);
+      expect(inventory.errors).toContainEqual({
+        source: startupPath,
+        message: "Startup launcher could not be inspected.",
+      });
+      if (route === "complete") {
+        expect(
+          timeline.receipt("incomplete", inventory.services.length, inventory.errors.length),
+        ).toMatchObject({
+          budgetMs: 60_000,
+          budgetStop: "startup",
+          firstLimit: { phase: "startup" },
+          phases: {
+            startup: { count: 1, failures: 1, remainingBeforeMs: 10, remainingAfterMs: -10 },
+          },
+          outcome: "incomplete",
+        });
       }
-      return contents;
-    });
-    const inventory = await findExtraGatewayServices(environment(), { deep: true });
-    expect(inventory.services).toHaveLength(0);
-    expect(inventory.errors).toContainEqual({
-      source: startupPath,
-      message: "Startup launcher could not be inspected.",
-    });
-  });
+    },
+  );
 
   it("reports recognizable malformed and unreadable entries without treating unrelated files as Gateways", async () => {
     const env = { ...environment(), OPENCLAW_WINDOWS_TASK_NAME: "Selected Custom" };
