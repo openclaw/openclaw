@@ -27,7 +27,6 @@ import type { OpenClawConfig } from "../types.openclaw.js";
 import { retainConversationBindingFacts } from "./conversation-binding-facts.js";
 import type { ConversationIdentity } from "./conversation-identity.js";
 import {
-  isObservedInboundConversation,
   isUnobservedDirectParticipant,
   normalizeStoredConversationRef,
 } from "./conversation-record-policy.js";
@@ -676,7 +675,9 @@ export async function resolveObservedSessionConversation(
     record.kind === "direct" && !inThread
       ? { ...record, parentConversationRef: undefined, threadId: undefined }
       : record;
-  const [observed, ...others] = conversations.filter(isObservedInboundConversation);
+  const [observed, ...others] = conversations.filter(
+    (record) => record.routeContext?.targetObserved,
+  );
   const chat = observed && chatOf(observed);
   return chat &&
     others.every((other) => buildConversationRef(chatOf(other)) === buildConversationRef(chat))

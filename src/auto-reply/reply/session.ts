@@ -713,7 +713,12 @@ async function initSessionStateAttemptLocked(
     !isSystemEvent &&
     sessionCtxForState.InboundAccessAuthorized === true &&
     sessionCtxForState.ConversationRouteContextObserved === true
-      ? (conversationRouteContextFromMsgContext(sessionCtxForState) ?? null)
+      ? keepDeliveryRoute || isInterSession
+        ? (conversationRouteContextFromMsgContext(sessionCtxForState) ?? null)
+        : {
+            ...conversationRouteContextFromMsgContext(sessionCtxForState),
+            targetObserved: true as const,
+          }
       : undefined;
   let bindSessionCreation = params.bindSessionCreation;
   if (entry && bindSessionCreation && params.adoptConcurrentSessionCreation) {

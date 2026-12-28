@@ -16,11 +16,6 @@ export function isUnobservedDirectParticipant(record: ConversationRecord): boole
   return record.kind === "direct" && record.role === "participant" && !record.routeContextObserved;
 }
 
-export function isObservedInboundConversation(record: ConversationRecord): boolean {
-  const targetId = record.target.split(":").at(-1);
-  return Boolean(record.routeContextObserved) && `:${record.peerId}:`.includes(`:${targetId}:`);
-}
-
 export function normalizeStoredConversationRef(value: string): string {
   const normalized = value.trim().toLowerCase();
   if (!/^conv_[a-f0-9]{32}$/u.test(normalized)) {
