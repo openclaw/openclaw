@@ -161,6 +161,8 @@ type SessionForkRunParams = SessionForkTurnInput & {
   abortSignal?: AbortSignal;
   assertCallerCurrent?: () => void;
   onExecutionPhase?: (info: EmbeddedAgentExecutionPhaseInfo) => void;
+  /** Runs whenever the model sends output. */
+  onModelProgress?: () => void;
   onSourceAdmitted?: (entry: {
     sessionId: string;
     lifecycleRevision?: string | null;
@@ -1106,6 +1108,7 @@ async function runSessionForkInner(
       cleanupBundleMcpOnRunEnd: true,
       verboseLevel: "off",
       ...(params.onExecutionPhase ? { onExecutionPhase: params.onExecutionPhase } : {}),
+      ...(params.onModelProgress ? { onMemoryFlushModelProgress: params.onModelProgress } : {}),
     }).catch((error: unknown) => {
       abortSignal.throwIfAborted();
       throw contextLimit ?? error;

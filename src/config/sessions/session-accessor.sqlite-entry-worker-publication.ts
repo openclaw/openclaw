@@ -468,12 +468,13 @@ export function retainSessionEntryWorkerPublication(params: {
       }
       const changes: SessionRowChange[] = [];
       const sharingUnchanged = new Set(replacement?.sharingUnchangedKeys);
-      const { prepared, currentMetadata, readCurrent } = prepareSessionEntryPublicationFacts({
-        replacement,
-        owner,
-        databaseIdentity: params.databaseIdentity,
-        unknown,
-      });
+      const { prepared, currentMetadata, readCurrent, snapshot } =
+        prepareSessionEntryPublicationFacts({
+          replacement,
+          owner,
+          databaseIdentity: params.databaseIdentity,
+          unknown,
+        });
       const publishedKeys = new Set([...changed, ...(replacement?.current.keys() ?? [])]);
       for (const sessionKey of publishedKeys) {
         if (!current(sessionKey) && !changed.includes(sessionKey)) {
@@ -535,7 +536,7 @@ export function retainSessionEntryWorkerPublication(params: {
                   }
                 : undefined;
         }
-        const currentFacts = (): SessionRowFacts | undefined => {
+        const currentFacts = (mode: "check" | "read"): SessionRowFacts | undefined => {
           if (!known || !currentMetadata(sessionKey)) {
             return undefined;
           }
@@ -547,7 +548,8 @@ export function retainSessionEntryWorkerPublication(params: {
             ? {
                 kind: "replacement",
                 membership: currentEntry.projection.membership,
-                communicationBinding: communicationEntryBinding(currentEntry.entry),
+                communicationBinding:
+                  mode === "read" ? communicationEntryBinding(currentEntry.entry) : undefined,
                 lifecycleChanged: !generationUnchanged.has(sessionKey),
               }
             : undefined;
@@ -557,10 +559,10 @@ export function retainSessionEntryWorkerPublication(params: {
           storePath: ownsCreation ? creationSource.path : params.storePath,
           sessionKey,
           get facts() {
-            return currentFacts();
+            return currentFacts("read");
           },
           get factsInvalidated() {
-            return currentFacts() ? undefined : true;
+            return currentFacts("check") ? undefined : true;
           },
           ...(receipt && !unknown ? { scope: "session-entry" as const } : {}),
         };
@@ -636,8 +638,8 @@ export function retainSessionEntryWorkerPublication(params: {
         sessionChanges.emitBatch([...changes, ...committedTranscriptChanges]);
         return replacement
           ? {
-              previous: new Map([...replacement.previous].filter(([key]) => current(key))),
-              current: new Map([...replacement.current].filter(([key]) => current(key))),
+              previous: snapshot(replacement.previous),
+              current: snapshot(replacement.current),
               prepared,
             }
           : undefined;

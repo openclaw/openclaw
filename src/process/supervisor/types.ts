@@ -21,6 +21,7 @@ export type ProcessRunActivity = {
   readonly deadlineAtMs?: number;
   readonly resultSettled: boolean;
   readonly lastOutputAtMs: number;
+  readonly escalateCancellation?: () => boolean;
 };
 
 export type RunExit = {
