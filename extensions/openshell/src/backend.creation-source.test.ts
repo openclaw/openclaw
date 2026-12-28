@@ -81,6 +81,63 @@ describe("OpenShell creation-source admission", () => {
     },
   );
 
+  it.each(["Dockerfile", "directory", "missing-policy"])(
+    "redacts %s first-start failures before allocation",
+    async (kind) => {
+      await using temp = await createOpenShellTestWorkspace("private-creation-input");
+      const workspace = path.join(temp.dir, "workspace");
+      const operator = path.join(temp.dir, "operator");
+      await fs.mkdir(workspace);
+      await fs.mkdir(operator);
+      vi.stubEnv("OPENCLAW_CONFIG_PATH", path.join(operator, "openclaw.json"));
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) =>
+        args.includes("--help")
+          ? { code: 0, stdout: "  --detach", stderr: "" }
+          : { code: 1, stdout: "", stderr: "sandbox not found" },
+      );
+      const missing = kind === "missing-policy";
+      if (kind === "Dockerfile") {
+        await fs.writeFile(path.join(operator, "Dockerfile"), "FROM scratch\n");
+      }
+      const factory = createOpenShellSandboxBackendFactory({
+        config: {},
+        pluginConfig: resolveOpenShellPluginConfig({
+          mode: "remote",
+          ...(missing
+            ? { policy: path.join(operator, "missing.yaml") }
+            : { from: kind === "directory" ? operator : path.join(operator, "Dockerfile") }),
+        }),
+      });
+      const backend = await factory({
+        sessionKey: "agent:main:test",
+        scopeKey: "agent:main",
+        workspaceDir: workspace,
+        agentWorkspaceDir: workspace,
+        cfg: createOpenShellBackendSandboxConfig(),
+      });
+      await expect(backend.runShellCommand({ script: "true" })).rejects.toMatchObject(
+        missing
+          ? {
+              code: "SANDBOX_CREATION_POLICY_MISSING",
+              message:
+                "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
+              cause: expect.objectContaining({ code: "ENOENT" }),
+            }
+          : {
+              code: "SANDBOX_LOCAL_IMAGE_UNSUPPORTED",
+              message:
+                "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
+            },
+      );
+      expect(
+        cliMocks.runOpenShellCli.mock.calls.some(
+          ([call]) => call.args[1] === "create" && !call.args.includes("--help"),
+        ),
+      ).toBe(false);
+      expect(cliMocks.createOpenShellSshSession).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(["workspace", "symlink", "hardlink", "environment", "other-agent", "rootfs"])(
     "rejects %s-owned creation input before provider allocation",
     async (kind) => {

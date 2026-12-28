@@ -314,6 +314,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "OpenShell creation source has an unsafe parent directory. Check parent ownership and remove group and other write access or choose a trusted directory.",
     ],
     [
+      "SANDBOX_LOCAL_IMAGE_UNSUPPORTED",
+      "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
+    ],
+    [
+      "SANDBOX_CREATION_POLICY_MISSING",
+      "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
+    ],
+    [
       "SANDBOX_UNTRUSTED_CREATION_SOURCE",
       "OpenShell creation source is not operator-owned. Ask the operator to move it outside agent workspaces and configure its trusted path.",
     ],

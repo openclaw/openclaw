@@ -170,8 +170,11 @@ export async function withOpenShellCreationSource<T>(params: {
   let sourceIdentity = `image:${from}`;
   if (looksLocal || (rootfsArchive && localExists)) {
     if (!rootfsArchive) {
-      throw new Error(
-        "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
+      throw Object.assign(
+        new Error(
+          "OpenShell no longer builds local Dockerfiles or directories. Build and tag the image with the gateway's container engine, then configure its image reference.",
+        ),
+        { code: "SANDBOX_LOCAL_IMAGE_UNSUPPORTED" },
       );
     }
     const source = await admitFile(configuredFrom);
@@ -201,7 +204,18 @@ export async function withOpenShellCreationSource<T>(params: {
   if (!configuredPolicy) {
     return await run(undefined, "gateway-default");
   }
-  const policy = await admitFile(configuredPolicy);
+  const policy = await admitFile(configuredPolicy).catch((cause: unknown) => {
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      throw Object.assign(
+        new Error(
+          "OpenShell creation policy file not found. Ask the operator to restore the policy file or configure its correct trusted path.",
+          { cause },
+        ),
+        { code: "SANDBOX_CREATION_POLICY_MISSING" },
+      );
+    }
+    throw cause;
+  });
   try {
     const bytes = await policy.handle.readFile();
     const tempRoot = await assertOutsideWorkspaces(resolvePreferredOpenClawTmpDir());
