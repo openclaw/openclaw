@@ -5,10 +5,10 @@ import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeli
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
-  isSqliteWorkerError,
   SqliteWorkerError,
   wrapSqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
+import { hasSqliteWorkerErrorCode } from "../../infra/sqlite-worker-error.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -467,12 +467,13 @@ export async function preparePendingInputStore(
             undefined,
             (facts) => checkGrant("transaction", facts),
           ).catch(async (error: unknown) => {
-            if (!cancellation || !isSqliteWorkerError(error, "outcome-unknown")) {
+            if (!cancellation || !hasSqliteWorkerErrorCode(error, "outcome-unknown")) {
               throw error;
             }
             const { admission, retained } = cancellation;
             const settlement = await retained.settled;
             const retired =
+              !(error instanceof AggregateError) &&
               settlement.kind === "unknown" &&
               settlement.nativeStopped &&
               !admission.committed &&

@@ -1,3 +1,4 @@
+import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -62,6 +63,7 @@ import { rpcSourceTesting } from "../sessions/session-lifecycle-admission.test-s
 import { buildPersistedUserTurnMessage } from "../sessions/user-turn-transcript.message.js";
 import { createAgentDatabaseStartupObservation } from "../state/agent-database-startup-observation.js";
 import { openOpenClawAgentDatabase } from "../state/openclaw-agent-db.js";
+import * as agentExecution from "../state/openclaw-agent-execution.js";
 import { setDisplayName, setUserProfileRole } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { createTestGatewayScheduler } from "../test-utils/gateway-scheduler-clock.js";
@@ -1374,6 +1376,7 @@ function prepareRecoveredDispatch(fixture: Fixture, preparingLater: boolean, del
 }
 
 function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
+  const lostReply = wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
   let finishes = 0;
   let restore: (() => void) | undefined;
   const hook = interceptPendingInputWorker((worker, context) => {
@@ -1404,12 +1407,13 @@ function loseStopReceipt(runId: string, outcome: "queued" | "committed") {
             .mockReturnValue({ ...receipt.settlement, kind: "unknown" });
           restore = () => spy.mockRestore();
         }
-        throw wrapSqliteWorkerError("Unconfirmed cancellation", "outcome-unknown");
+        throw lostReply;
       },
     };
   });
 
   return {
+    lostReply,
     get finishes() {
       return finishes;
     },
@@ -1425,6 +1429,7 @@ it.for([
   { outcome: "committed", stage: "first" },
   { outcome: "queued", stage: "restore" },
   { outcome: "committed", stage: "restore" },
+  { outcome: "committed", stage: "cleanup" },
   { outcome: "queued", stage: "prepared" },
   { outcome: "committed", stage: "prepared" },
   { outcome: "queued", stage: "script" },
@@ -1523,7 +1528,7 @@ it.for([
     const recover = operatorRecovery.restoreGatewayQueuedOperatorRecovery;
     const after = dashboardAuthority.createChatSendDashboardAuthority;
     using prep =
-      stage === "restore"
+      stage === "restore" || stage === "cleanup"
         ? vi
             .spyOn(operatorRecovery, "restoreGatewayQueuedOperatorRecovery")
             .mockImplementationOnce(recover)
@@ -1563,8 +1568,43 @@ it.for([
         expect(isRpcSourceWaitingForTurn(source)).toBe(true);
       }
       const respond = vi.fn<RespondFn>();
+      const cleanup = new Error("Executor release failed");
+      const capture = agentExecution.captureOpenClawAgentDatabaseExecutionAsync;
+      using releaseFailure =
+        stage === "cleanup"
+          ? vi
+              .spyOn(agentExecution, "captureOpenClawAgentDatabaseExecutionAsync")
+              .mockImplementation(async (...args) => {
+                const executor = await capture(...args);
+                const close = executor.release.bind(executor);
+                const run = executor.runExisting.bind(executor);
+                let lost = false;
+                executor.runExisting = async (...params) => {
+                  try {
+                    return await run(...params);
+                  } catch (error) {
+                    lost = collectNestedErrorCandidates(error).includes(fault.lostReply);
+                    throw error;
+                  }
+                };
+                executor.release = async () => {
+                  await close();
+                  if (lost) {
+                    throw cleanup;
+                  }
+                };
+                return executor;
+              })
+          : undefined;
       await expect(stopRecoveringInput(fixture, respond, "uncertain")).rejects.toSatisfy(
-        hasSqliteWorkerOutcomeUnknown,
+        (error: unknown) => {
+          if (releaseFailure) {
+            const causes = collectNestedErrorCandidates(error);
+            expect(causes).toContain(fault.lostReply);
+            expect(causes).toContain(cleanup);
+          }
+          return hasSqliteWorkerOutcomeUnknown(error);
+        },
       );
       expect(respond).not.toHaveBeenCalled();
       release.resolve();
@@ -1602,6 +1642,16 @@ it.for([
       expect(delivered).toEqual(outcome === "committed" ? [later] : []);
       expect(result[0]?.status).toBe(outcome === "committed" ? "fulfilled" : "rejected");
       expect(blocked.retryInBackground).toBe(outcome !== "committed");
+      if (stage === "cleanup") {
+        await expect(
+          dismissRetiredSessionPendingInputs(fixture.scope, [id], () => retained.assertCurrent(), {
+            profileId: created.profile.id,
+          }),
+        ).resolves.toMatchObject({ kind: "dismissed", inputIds: [id] });
+        expect(
+          (await listSessionPendingInputs(fixture.scope)).items.find((row) => row.id === id),
+        ).toMatchObject({ state: "cancelled", endCause: "delete", message: { display: false } });
+      }
       expect(
         owners.hasRegisteredSessionPendingInputOwner(retained.target.storePath, {
           input_id: id,
