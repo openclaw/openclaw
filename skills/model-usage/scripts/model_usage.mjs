@@ -41,6 +41,21 @@ function options() {
   return values;
 }
 
+function parseReport(raw) {
+  const text = raw.replace(/^\uFEFF/, "");
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    // Older exports can contain Python's unquoted non-finite numbers. Their costs
+    // are unusable, but valid rows and strings containing those words still count.
+    if (!/(?:NaN|Infinity)/.test(text)) throw error;
+    const cleaned = text.replace(/"(?:[^"\\]|\\[\s\S])*"|-?Infinity|NaN/g, (token) =>
+      token.startsWith('"') ? token : "null",
+    );
+    return JSON.parse(cleaned);
+  }
+}
+
 function load({ provider, input, days }) {
   let raw;
   if (input) {
@@ -60,7 +75,7 @@ function load({ provider, input, days }) {
       throw new Error(`codexbar cost failed (${result.signal || `exit ${result.status}`}).`);
     raw = result.stdout;
   }
-  const data = JSON.parse(raw.replace(/^\uFEFF/, ""));
+  const data = parseReport(raw);
   if (!input && !Array.isArray(data)) throw new Error("Expected codexbar cost JSON array.");
   if (Array.isArray(data)) {
     const selected = data.find((entry) => entry?.provider === provider);

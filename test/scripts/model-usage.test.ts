@@ -52,6 +52,14 @@ describe("bundled model-usage helper", () => {
     });
     expect(result.stdout).toContain('\n  "dailyRowCount": 3');
   });
+  it("retains valid costs and quoted names in exports containing bare non-finite numbers", () => {
+    const input = String.raw`{"daily":[{"modelBreakdowns":[{"modelName":"NaN \"Infinity\"","cost":1.5},{"modelName":"x","cost":NaN},{"modelName":"y","cost":-Infinity},{"modelName":"z","cost":Infinity}]}]}`;
+    const result = run(["--input", "-", "--mode", "all", "--format", "json"], input);
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).models).toEqual([
+      { model: 'NaN "Infinity"', totalCostUSD: 1.5 },
+    ]);
+  });
   it("renders finite costs in descending order with stable ties from a file", () => {
     const root = createTempDir("openclaw-cost-input-");
     const file = path.join(root, "input with spaces.json");
@@ -162,6 +170,7 @@ describe("bundled model-usage helper", () => {
   it.each([
     [["--input", "-"], '{"provider":"claude"}', 1, "Provider 'codex' not found"],
     [["--input", "-"], "{", 1, ""],
+    [["--input", "-"], '{"daily":[NaN0]}', 1, ""],
     [["--input", "-"], "{}", 2, "No model data"],
     [
       ["--input", "-", "--mode", "all"],
