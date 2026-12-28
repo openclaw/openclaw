@@ -74,7 +74,7 @@ export function isLocalStorageOutcomeError(error: unknown): boolean {
   }
 }
 
-export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+function storageFailureContext(error: unknown) {
   let primaryError = error;
   let outcomeUnknown = false;
   let unavailable: GatewayStorageFailure | undefined;
@@ -99,13 +99,19 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
     }
     current = cause;
   }
+  return { primaryError, outcomeUnknown, unavailable };
+}
+
+export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFailure | undefined {
+  const { primaryError, outcomeUnknown, unavailable } = storageFailureContext(error);
   if (outcomeUnknown || hasSqliteWorkerOutcomeUnknown(primaryError)) {
     return "session_actor_reconciliation";
   }
-  if (hasStorageWorkerMemoryFailure(primaryError)) {
+  if (hasStorageWorkerMemoryFailure([primaryError])) {
     return "storage-worker-memory";
   }
   let cancellation: GatewayStorageFailure | undefined;
+  let workerUnavailable = unavailable;
   let reconciliation: GatewayStorageFailure | undefined;
   for (const candidate of collectNestedErrorCandidates(primaryError)) {
     const failure = classifyStorageFailure(candidate);
@@ -114,13 +120,13 @@ export function classifyGatewayStorageFailure(error: unknown): GatewayStorageFai
     } else if (failure === "57014") {
       cancellation = failure;
     } else if (failure === "unavailable") {
-      unavailable = failure;
+      workerUnavailable = failure;
     } else if (failure) {
       return failure;
     }
   }
   return (
-    unavailable ??
+    workerUnavailable ??
     reconciliation ??
     cancellation ??
     (hasSqliteWorkerOutcomeUnknown(error) ? "session_actor_reconciliation" : undefined)
@@ -131,41 +137,62 @@ function errorCode(value: object): unknown {
   return readOwnErrorDataProperty(value, "errorCode") ?? readOwnErrorDataProperty(value, "code");
 }
 
-function hasStorageWorkerMemoryFailure(error: unknown): boolean {
+function hasStorageWorkerMemoryFailure(errors: readonly unknown[]): boolean {
   const seen = new Set<object>();
-  for (
-    let current = error;
-    isRecord(current) && !isProxy(current) && !seen.has(current);
-    current = readOwnErrorDataProperty(current, "cause")
-  ) {
-    seen.add(current);
-    const code = errorCode(current);
-    if (code === "storage-worker-memory") {
-      return true;
-    }
-    const storageWorker =
-      isSqliteWorkerError(current, "closed") ||
-      isSqliteWorkerError(current, "overloaded") ||
-      isSqliteWorkerError(current, "unavailable") ||
-      isSqliteWorkerError(current, "outcome-unknown") ||
-      (readOwnErrorDataProperty(current, "errorType") === "SqliteWorkerError" &&
-        typeof code === "string");
-    if (!storageWorker) {
-      continue;
-    }
-    const nestedSeen = new Set<object>();
+  const nestedSeen = new Set<object>();
+  for (const error of errors) {
     for (
-      let nested = readOwnErrorDataProperty(current, "cause");
-      isRecord(nested) && !isProxy(nested) && !nestedSeen.has(nested);
-      nested = readOwnErrorDataProperty(nested, "cause")
+      let current = error;
+      isRecord(current) && !isProxy(current) && !seen.has(current);
+      current = readOwnErrorDataProperty(current, "cause")
     ) {
-      nestedSeen.add(nested);
-      if (errorCode(nested) === "ERR_WORKER_OUT_OF_MEMORY") {
+      seen.add(current);
+      const code = errorCode(current);
+      if (code === "storage-worker-memory") {
         return true;
+      }
+      const storageWorker =
+        isSqliteWorkerError(current, "closed") ||
+        isSqliteWorkerError(current, "overloaded") ||
+        isSqliteWorkerError(current, "unavailable") ||
+        isSqliteWorkerError(current, "outcome-unknown") ||
+        (readOwnErrorDataProperty(current, "errorType") === "SqliteWorkerError" &&
+          typeof code === "string");
+      if (!storageWorker) {
+        continue;
+      }
+      for (
+        let nested = readOwnErrorDataProperty(current, "cause");
+        isRecord(nested) && !isProxy(nested) && !nestedSeen.has(nested);
+        nested = readOwnErrorDataProperty(nested, "cause")
+      ) {
+        nestedSeen.add(nested);
+        if (errorCode(nested) === "ERR_WORKER_OUT_OF_MEMORY") {
+          return true;
+        }
       }
     }
   }
   return false;
+}
+
+export function findMaskedStorageDiagnosis(error: unknown): GatewayStorageFailure | undefined {
+  const { primaryError } = storageFailureContext(error);
+  const candidates = collectNestedErrorCandidates(primaryError);
+  if (hasStorageWorkerMemoryFailure(candidates)) {
+    return "storage-worker-memory";
+  }
+  let diagnosis: GatewayStorageFailure | undefined;
+  for (const candidate of candidates) {
+    const failure = classifyStorageFailure(candidate);
+    if (failure === "SQLITE_FULL") {
+      return failure;
+    }
+    if (failure !== "unavailable" && failure !== "session_actor_reconciliation") {
+      diagnosis ??= failure;
+    }
+  }
+  return diagnosis;
 }
 
 function classifyStorageFailure(error: unknown): GatewayStorageFailure | undefined {

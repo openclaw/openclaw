@@ -5,9 +5,10 @@ import { observeDiagnosticsTimelinePhases } from "../../infra/diagnostics-timeli
 import { throwSqliteLifecycleErrors } from "../../infra/sqlite-lifecycle-errors.js";
 import {
   hasSqliteWorkerOutcomeUnknown,
-  isSqliteWorkerError,
   SqliteWorkerError,
+  wrapSqliteWorkerError,
 } from "../../infra/sqlite-worker-contract.js";
+import { hasSqliteWorkerErrorCode } from "../../infra/sqlite-worker-error.js";
 import { assertExistingDatabaseIdentity } from "../../infra/sqlite-worker-identity.js";
 import { registerOpenClawAgentDatabaseAsyncResource } from "../../state/openclaw-agent-db-resources.js";
 import { runOpenClawAgentWriteTransaction } from "../../state/openclaw-agent-db.js";
@@ -466,12 +467,13 @@ export async function preparePendingInputStore(
             undefined,
             (facts) => checkGrant("transaction", facts),
           ).catch(async (error: unknown) => {
-            if (!cancellation || !isSqliteWorkerError(error, "outcome-unknown")) {
+            if (!cancellation || !hasSqliteWorkerErrorCode(error, "outcome-unknown")) {
               throw error;
             }
             const { admission, retained } = cancellation;
             const settlement = await retained.settled;
             const retired =
+              !(error instanceof AggregateError) &&
               settlement.kind === "unknown" &&
               settlement.nativeStopped &&
               !admission.committed &&
@@ -515,8 +517,13 @@ export async function preparePendingInputStore(
                     verify,
                   );
                   verify();
-                  const row =
-                    snapshot?.kind === "source" && snapshot.current ? snapshot.pending : undefined;
+                  if (snapshot?.kind !== "source") {
+                    throw error;
+                  }
+                  if (!snapshot.current) {
+                    return;
+                  }
+                  const row = snapshot.pending;
                   if (
                     !row ||
                     row.seq !== original.seq ||
@@ -573,9 +580,10 @@ export async function preparePendingInputStore(
             if (!retired) {
               throw error;
             }
-            throw new SqliteWorkerError(
+            throw wrapSqliteWorkerError(
               "Database worker stopped without saving the cancellation",
               "unavailable",
+              hasSqliteWorkerOutcomeUnknown(settlement.error) ? undefined : settlement.error,
             );
           });
         })(),
