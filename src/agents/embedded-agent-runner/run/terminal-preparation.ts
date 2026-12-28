@@ -306,7 +306,15 @@ export function prepareEmbeddedRunTerminal(input: {
     };
     setReplyPayloadMetadata(failurePayload, {
       terminalProviderError: true,
-      ...(copy ? {} : { providerFailure: { reason: failure.reason ?? null, rawError: message } }),
+      ...(copy
+        ? {}
+        : {
+            providerFailure: {
+              reason: failure.reason ?? null,
+              rawError: message,
+              code: failure.code,
+            },
+          }),
     });
     if (runParams.sourceReplyDeliveryMode === "message_tool_only") {
       markReplyPayloadForSourceSuppressionDelivery(failurePayload);
