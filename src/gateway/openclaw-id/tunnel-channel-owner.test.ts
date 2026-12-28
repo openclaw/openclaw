@@ -54,11 +54,11 @@ it("publishes the verified grant only for its live channel and discards it on lo
   const record = vi.fn();
   setOpenClawIdTunnelActivityRecorder(record);
   try {
-    recordOpenClawIdTunnelActivity(admitted!);
+    recordOpenClawIdTunnelActivity(admitted!, "iPhone");
     recordOpenClawIdTunnelActivity(structuredClone(admitted!));
     active = false;
     recordOpenClawIdTunnelActivity(admitted!);
-    expect(record).toHaveBeenCalledExactlyOnceWith(clientKey);
+    expect(record).toHaveBeenCalledExactlyOnceWith(clientKey, "iPhone");
   } finally {
     setOpenClawIdTunnelActivityRecorder(undefined);
   }

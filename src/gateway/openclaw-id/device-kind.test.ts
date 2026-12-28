@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
-import { deviceKindOf, deviceLabel } from "./device-kind.js";
+import type { ClientTrust } from "./client-trust.js";
+import { deviceKindOf, deviceLabel, recoveryUsesOf } from "./device-kind.js";
 
 it.each([
   ["iPhone", { platform: "iPhone" }],
@@ -26,4 +27,28 @@ it.each([
 ])("labels a device named %s with saved kind %s", (label, kind, shown) => {
   const deviceKinds = kind ? { peer: kind } : undefined;
   expect(deviceLabel({ deviceKinds }, { peerKey: "peer", label })).toBe(shown);
+});
+
+it("names the device in recovery kit history, keeping real names and removed devices", () => {
+  const use = (peerKey: string, deviceLabel: string) => ({
+    seq: 1,
+    accountId: "alice",
+    memberName: "Alice",
+    deviceLabel,
+    peerKey,
+    peerFp: "fp",
+    usedAt: 1,
+  });
+  const uses = [use("phone", "Device"), use("named", "Kitchen tablet"), use("gone", "Device")];
+  // SAFETY: the label helper reads only deviceKinds from the trust.
+  const trust = { deviceKinds: { phone: "iPhone", named: "iPad" } } as unknown as ClientTrust;
+  const labels = (record: Parameters<typeof recoveryUsesOf>[0]) =>
+    recoveryUsesOf(record).map((entry) => entry.deviceLabel);
+  expect(labels({ client_trust: trust, member_recovery_uses: uses })).toEqual([
+    "iPhone",
+    "Kitchen tablet",
+    "Device",
+  ]);
+  expect(labels({ member_recovery_uses: uses })).toEqual(["Device", "Kitchen tablet", "Device"]);
+  expect(labels(undefined)).toEqual([]);
 });

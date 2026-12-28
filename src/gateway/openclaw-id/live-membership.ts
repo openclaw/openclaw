@@ -25,7 +25,7 @@ import {
   type ClientRecoveryTrustSource,
 } from "./client-recovery-operations.js";
 import type { ClientTrust, Subject, V2Invite } from "./client-trust.js";
-import { deviceLabel } from "./device-kind.js";
+import { deviceLabel, recoveryUsesOf } from "./device-kind.js";
 import { registrationForRun } from "./exclusive-registration.js";
 import { ownerScopeDigest, validateLiveTrust } from "./live-authority-inventory.js";
 import type { OpenClawIdMemberActivityReader } from "./member-activity.js";
@@ -261,7 +261,7 @@ export function createLiveMembership(owner: {
                   : undefined,
               }))
             : [],
-        recoveryUses: actor.kind === "owner" ? (record.member_recovery_uses ?? []) : [],
+        recoveryUses: actor.kind === "owner" ? recoveryUsesOf(record) : [],
       };
     },
     receive(mail: JoinMail, guard: () => void) {

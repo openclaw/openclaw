@@ -1,5 +1,6 @@
 import type { StoredClaw } from "./claw-store.js";
 import { isEnrollmentApprover } from "./client-recovery.js";
+import { recoveryUsesOf } from "./device-kind.js";
 import { isPendingExpired } from "./invite-expiry.js";
 import type { MemberRecoveryUse } from "./member-recovery-use-contract.js";
 import type { PublishOutcome } from "./publisher.js";
@@ -117,7 +118,7 @@ export function listOwnerAttention(record: StoredClaw | undefined, now: number):
     return [];
   }
   const items = pendingRequests(record, now);
-  for (const use of record.member_recovery_uses ?? []) {
+  for (const use of recoveryUsesOf(record)) {
     items.push({
       kind: "recovery-use",
       id: recoveryId(record.claw_id, use),

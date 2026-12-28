@@ -1,3 +1,4 @@
+import type { StoredClaw } from "./claw-store.js";
 import type { ClientTrust } from "./client-trust.js";
 
 export const DEVICE_KINDS = [
@@ -55,4 +56,18 @@ export function deviceLabel(
   }
   const saved = trust.deviceKinds?.[device.peerKey];
   return DEVICE_KINDS.find((kind) => kind === saved) ?? device.label;
+}
+
+export function recoveryUsesOf(
+  record: Pick<StoredClaw, "client_trust" | "member_recovery_uses"> | undefined,
+) {
+  const { client_trust: trust, member_recovery_uses: uses = [] } = record ?? {};
+  return trust
+    ? uses.map((use) =>
+        Object.assign({}, use, {
+          deviceLabel:
+            deviceLabel(trust, { peerKey: use.peerKey, label: use.deviceLabel }) ?? use.deviceLabel,
+        }),
+      )
+    : uses;
 }

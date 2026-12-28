@@ -6,6 +6,7 @@ import {
 import { getRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawIdAuthority } from "./authority.js";
 import type { StoredClaw } from "./claw-store.js";
+import { recoveryUsesOf } from "./device-kind.js";
 import { listInviteViews } from "./invites-view.js";
 import { listMemberBrowserRequests } from "./member-browser-requests.js";
 import { describeMemberDevices } from "./membership-views.js";
@@ -143,7 +144,7 @@ export async function readOwnerLinkStatus(params: {
     browserRequests: defer
       ? []
       : listMemberBrowserRequests(record, members, Math.floor(Date.now() / 1000)),
-    recoveryUses: defer ? [] : (record?.member_recovery_uses ?? []),
+    recoveryUses: defer ? [] : recoveryUsesOf(record),
     existingProfiles: await (await getAuthority()).inviteProfiles(),
     invites: listInviteViews(record, Math.floor(Date.now() / 1000)).filter(
       (i) => !defer || i.status !== "pending",
