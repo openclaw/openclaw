@@ -30,11 +30,9 @@ function createRigRepository() {
   }
 
   const script = path.join(scriptsDev, "computer-use-macos-live-rig.sh");
-  const fixture = path.join(scriptsDev, "computer-use-linux-x11-fixture.py");
   const proof = path.join(scriptsDev, "computer-use-macos-live-proof.ts");
   fs.copyFileSync(rigScriptSource, script);
   fs.chmodSync(script, 0o755);
-  fs.writeFileSync(fixture, "# committed fixture\n");
   const captureInvocation = `#!${process.execPath}
 console.log(JSON.stringify({
   args: process.argv.slice(2),
@@ -59,7 +57,7 @@ console.log(JSON.stringify({
   runGit(root, "add", "scripts");
   runGit(root, "commit", "-q", "-m", "fixture");
 
-  return { root, script, fakeBin, app, fixture, proof };
+  return { root, script, fakeBin, app, proof };
 }
 
 function runRig(params: { root: string; script: string; fakeBin: string; args: string[] }) {
@@ -84,8 +82,8 @@ function runRig(params: { root: string; script: string; fakeBin: string; args: s
 async function prepareRig(platform: "macos" | "linux", dirty = false) {
   const fixture = createRigRepository();
   if (dirty) {
-    fs.writeFileSync(
-      platform === "macos" ? fixture.proof : fixture.fixture,
+    fs.appendFileSync(
+      platform === "macos" ? fixture.proof : fixture.script,
       platform === "macos" ? "// locally modified proof\n" : "# locally modified fixture\n",
     );
   }
