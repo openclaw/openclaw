@@ -61,7 +61,7 @@ function makePage<T extends Record<string, unknown>>(overrides: T) {
   return page;
 }
 function makeAriaSnapshotPage(ariaSnapshot = vi.fn()) {
-  return makePage({ ariaSnapshot });
+  return makePage({ ariaSnapshot, locator: () => ({ evaluateAll: async () => [] }) });
 }
 function frameElement(frame: object) {
   return {
@@ -173,6 +173,39 @@ describe("pw-tools-core aria snapshot storage", () => {
     await expect(pending).rejects.toBe(reason);
     expect(publishRefs).not.toHaveBeenCalled();
   });
+
+  it.each(["timeout", "abort", "ref abort"])(
+    "stops a stalled field scan on %s before publishing refs",
+    async (stop) => {
+      const fields = createDeferred<never[]>();
+      const controller = new AbortController();
+      const evaluateAll = vi.fn(() =>
+        stop === "ref abort" ? Promise.resolve([]) : fields.promise,
+      );
+      const evaluate = vi.fn(() => fields.promise);
+      makePage({
+        ariaSnapshot: async () => '- textbox "Email" [ref=e1]: test',
+        locator: () => ({ evaluateAll, evaluate }),
+      });
+      await withFakeTimers(async () => {
+        const pending = snapshot({ refsMode: "aria", timeoutMs: 500, signal: controller.signal });
+        void pending.catch(() => {});
+        await vi.advanceTimersByTimeAsync(0);
+        expect(evaluateAll).toHaveBeenCalledOnce();
+        expect(evaluate).toHaveBeenCalledTimes(stop === "ref abort" ? 1 : 0);
+        if (stop !== "timeout") {
+          controller.abort();
+        }
+        await vi.advanceTimersByTimeAsync(stop === "timeout" ? 500 : 0);
+        await expect(Promise.race([pending, Promise.resolve("still pending")])).rejects.toThrow(
+          stop === "timeout" ? /timed out/ : /aborted/i,
+        );
+        fields.resolve([]);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(publishRefs).not.toHaveBeenCalled();
+      });
+    },
+  );
 
   it("bounds a stalled ARIA snapshot with timeoutMs=750", async () => {
     const timeoutMs = 750;
@@ -404,8 +437,8 @@ describe("pw-tools-core aria snapshot storage", () => {
   );
 
   it("stores only complete refs after truncating ai snapshots", async () => {
-    const first = '- button "Visible" [ref=e1]';
-    const second = `- button "Hidden ${"X".repeat(100)} 🙂" [ref=e2]`;
+    const first = '- button "Visible" [ref=f3e1]';
+    const second = `- button "Hidden ${"X".repeat(100)} 🙂" [ref=f3e2]`;
     const marker = "[...TRUNCATED - page too large]";
     const ariaSnapshotMock = vi.fn().mockResolvedValue(`${first}\n${second}`);
     const page = makeAriaSnapshotPage(ariaSnapshotMock);
@@ -417,12 +450,12 @@ describe("pw-tools-core aria snapshot storage", () => {
     });
 
     expect(result).toMatchObject({ snapshot: `${first}\n\n${marker}`, truncated: true });
-    expect(result.refs).toEqual({ e1: { role: "button", name: "Visible" } });
+    expect(result.refs).toEqual({ f3e1: { role: "button", name: "Visible" } });
     expect(publishRefs).toHaveBeenLastCalledWith({
       page,
       cdpUrl: target.cdpUrl,
       targetId: target.targetId,
-      refs: { e1: { role: "button", name: "Visible" } },
+      refs: { f3e1: { role: "button", name: "Visible" } },
       mode: "aria",
     });
   });

@@ -552,9 +552,15 @@ export function createTelegramTransport(
     }
     const method = extractTelegramApiMethod(input);
     const freshConnection = method === "sendmessage" || method === "sendrichmessage";
+    // getFile is read-only, so a reset is safe to replay on the next route; sends are not.
+    // A reset says little about the route, so that traversal stays in this request and
+    // leaves the sticky route alone: a promotion could strand later requests on a dead path.
+    const isGetFileReset = (error: unknown) =>
+      method === "getfile" && isTelegramDownloadConnectionReset(error);
+    let resetFallback = false;
     const shouldRetryRequest = (error: unknown) =>
       !closed &&
-      shouldRetryTelegramTransportFallback(error) &&
+      (shouldRetryTelegramTransportFallback(error) || isGetFileReset(error)) &&
       (!freshConnection || isSafeToRetrySendError(error));
     const requestFetch = bindTelegramTransportAuthority(
       sourceFetch,
@@ -625,7 +631,7 @@ export function createTelegramTransport(
         transportAttempts[attemptIndex],
         "transport attempt loop index",
       );
-      if (attemptIndex > startIndex) {
+      if (attemptIndex > startIndex && !resetFallback) {
         promoteStickyAttempt(attemptIndex, err);
       }
       const cooldownError = getAttemptCooldownError(attemptIndex);
@@ -685,6 +691,7 @@ export function createTelegramTransport(
         if (!shouldRetryRequest(err)) {
           throw err;
         }
+        resetFallback ||= isGetFileReset(err);
       }
     }
 

@@ -9,6 +9,7 @@ import type {
   UsersSelectModelAccountResult,
   UsersUnlinkAuthProfileResult,
 } from "../../packages/gateway-protocol/src/schema/users.js";
+import { personalSignInChanges } from "../agents/auth-profiles/personal-store.js";
 import { resolveSharedMainAuthAgentDir } from "../agents/auth-profiles/shared-main-dir.js";
 import {
   ensureAuthProfileStoreWithoutExternalProfiles,
@@ -139,6 +140,9 @@ export function createModelAccountConnectService(options: {
   getConfig: () => OpenClawConfig;
   onChanged?: () => void;
 }) {
+  const stopSignInChanges = options.onChanged
+    ? personalSignInChanges.subscribe(options.onChanged)
+    : undefined;
   const operations = new Map<string, ConnectOperation>();
   let stopped = false;
   const pendingWrites = new Set<Promise<unknown>>();
@@ -307,6 +311,7 @@ export function createModelAccountConnectService(options: {
   };
   const beginClose = () => {
     stopped = true;
+    stopSignInChanges?.();
     for (const operation of operations.values()) {
       if (operation.settlement) {
         operation.session?.cancel();
@@ -611,9 +616,19 @@ export function createModelAccountConnectService(options: {
       const step = operation.session?.getCurrentStep();
       if (!operation.session || step?.id !== stepId || step.type === "progress") {
         const result = await projectResultAsync(action, operation);
-        return result.status === "pending"
-          ? { ...result, error: "This step has changed. Follow the current sign-in instructions." }
-          : result;
+        if (result.status !== "pending") {
+          return result;
+        }
+        const currentStep = result.step;
+        const hasInstructions =
+          currentStep &&
+          (currentStep.type !== "progress" || currentStep.externalUrl || currentStep.deviceCode);
+        return {
+          ...result,
+          error: hasInstructions
+            ? "This step has changed. Follow the current sign-in instructions."
+            : "This step has changed.",
+        };
       }
       if (step.sensitive && typeof value === "string") {
         registerSecretValueForRedaction(value);

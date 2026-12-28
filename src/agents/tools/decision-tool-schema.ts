@@ -38,7 +38,7 @@ export const DecisionEvaluateInput = Type.Unsafe({
     state: {
       ...entry,
       description:
-        "With contractVersion 2: {type: 'text', text}, {type: 'json', value}, {type: 'image', dataUri, text?}, or {type: 'list', items: [{id, content}]}. Image dataUri is inline PNG/JPEG/WebP base64, at most 4 MiB decoded; provider limits also apply.",
+        "With contractVersion 2: {type: 'text', text}, {type: 'json', value}, {type: 'image' | 'audio' | 'video' | 'document', dataUri, text?}, or {type: 'list', items: [{id, content}]}. Use one inline base64 data URI (up to 4 MiB decoded). Images: PNG/JPEG/WebP. Documents: PDF. The selected model must support the media type.",
     },
     questions: {
       type: "object",

@@ -15,6 +15,7 @@ import { resolveLaunchAgentLabel } from "./launchd-label.js";
 import { clearLaunchAgentOperatorDisable } from "./launchd-operator-disable.js";
 import { scheduleDetachedLaunchdRestartHandoff } from "./launchd-restart-handoff.js";
 import {
+  assertNotMacAppLoginItem,
   bootstrapLaunchAgentOrThrow,
   isLaunchctlAlreadyLoaded,
   isUnsupportedGuiDomain,
@@ -33,6 +34,7 @@ import {
   isSystemLaunchDaemonOwnershipError,
 } from "./launchd-system.js";
 import { formatLine } from "./output.js";
+import { ServiceOwnershipRefusalError } from "./service-inspection-error.js";
 import { createGatewayLifecycleMutationReporter } from "./service-mutation.js";
 import { resolveServiceManagerEnv } from "./service-process-env.js";
 import { inspectLaunchdProcessMembershipSync } from "./service-process-membership.js";
@@ -81,14 +83,15 @@ export async function repairLaunchAgentBootstrap(args: {
   const serviceTarget = `${domain}/${label}`;
   try {
     await assertNoSystemLaunchDaemonOwnership(label);
+    await assertNotMacAppLoginItem(env);
   } catch (error) {
-    if (!isSystemLaunchDaemonOwnershipError(error)) {
+    if (!(error instanceof ServiceOwnershipRefusalError)) {
       throw error;
     }
     return {
       ok: false as const,
       status:
-        error.ownership.status === "unverifiable"
+        isSystemLaunchDaemonOwnershipError(error) && error.ownership.status === "unverifiable"
           ? ("system-launchdaemon-unverifiable" as const)
           : ("system-launchdaemon-conflict" as const),
       detail: error.message,
@@ -283,6 +286,7 @@ async function prepareLaunchAgentActivation(
   const serviceTarget = `${domain}/${label}`;
   const reportMutation = createGatewayLifecycleMutationReporter(args.onMutation);
   await assertNoSystemLaunchDaemonOwnership(label);
+  await assertNotMacAppLoginItem(serviceEnv);
   const bootstrap = {
     domain,
     serviceTarget,
@@ -376,6 +380,60 @@ export async function startLaunchAgent(params: GatewayServiceControlArgs): Promi
   await finishLaunchAgentActivation(params, "Started LaunchAgent", activation.serviceTarget);
 }
 
+export async function prepareLaunchAgentGatewayPort(
+  serviceEnv: GatewayServiceEnv,
+  serviceTarget: string,
+  { assertCurrent, deadline }: Pick<GatewayServiceControlArgs, "assertCurrent" | "deadline"> = {},
+): Promise<void> {
+  const {
+    env: cleanupEnv,
+    port: cleanupPort,
+    probeHosts,
+  } = await resolveLaunchAgentGatewayContext(serviceEnv);
+  if (cleanupPort === null) {
+    return;
+  }
+  assertGatewayServiceUpdateCurrent();
+  await cleanStaleGatewayProcesses(cleanupPort, {
+    env: cleanupEnv,
+    assertCurrent: () => {
+      assertGatewayServiceUpdateCurrent();
+      assertCurrent?.();
+    },
+    resolveProtectedPid: () => {
+      const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
+      assertGatewayServiceUpdateCurrent();
+      return pid;
+    },
+  });
+  const diagnostics = await inspectPortUsage(cleanupPort, {
+    probeHosts,
+  }).catch(() => null);
+  if (diagnostics?.status !== "busy") {
+    return;
+  }
+  const runtime = await readLaunchAgentRuntime(serviceEnv, {
+    timeoutMs: deadline?.remainingMs(),
+  });
+  const managedPid = runtime.pid;
+  const ownedByLaunchAgent =
+    managedPid !== undefined &&
+    diagnostics.listeners.length > 0 &&
+    [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
+      (pid) =>
+        pid === managedPid ||
+        (pid !== undefined && inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
+    );
+  if (!ownedByLaunchAgent) {
+    throw new Error(
+      [
+        `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${resolveLaunchAgentLabel(serviceEnv)}`,
+        ...formatPortDiagnostics(diagnostics),
+      ].join("\n"),
+    );
+  }
+}
+
 export async function restartLaunchAgent(
   params: GatewayServiceControlArgs,
 ): Promise<GatewayServiceRestartResult> {
@@ -386,52 +444,7 @@ export async function restartLaunchAgent(
   const detached = await isCurrentProcessInsideLaunchdService(label);
   try {
     if (!detached) {
-      const {
-        env: cleanupEnv,
-        port: cleanupPort,
-        probeHosts,
-      } = await resolveLaunchAgentGatewayContext(serviceEnv);
-      if (cleanupPort !== null) {
-        assertGatewayServiceUpdateCurrent();
-        await cleanStaleGatewayProcesses(cleanupPort, {
-          env: cleanupEnv,
-          assertCurrent: () => {
-            assertGatewayServiceUpdateCurrent();
-            assertCurrent?.();
-          },
-          resolveProtectedPid: () => {
-            const pid = readLaunchAgentPidForCleanupSync(serviceTarget);
-            assertGatewayServiceUpdateCurrent();
-            return pid;
-          },
-        });
-        const diagnostics = await inspectPortUsage(cleanupPort, {
-          probeHosts,
-        }).catch(() => null);
-        if (diagnostics?.status === "busy") {
-          const runtime = await readLaunchAgentRuntime(serviceEnv, {
-            timeoutMs: params.deadline?.remainingMs(),
-          });
-          const managedPid = runtime.pid;
-          const ownedByLaunchAgent =
-            managedPid !== undefined &&
-            diagnostics.listeners.length > 0 &&
-            [...new Set(diagnostics.listeners.map((listener) => listener.pid))].every(
-              (pid) =>
-                pid === managedPid ||
-                (pid !== undefined &&
-                  inspectLaunchdProcessMembershipSync(pid, managedPid) === "inside"),
-            );
-          if (!ownedByLaunchAgent) {
-            throw new Error(
-              [
-                `gateway port ${cleanupPort} is busy but is not verifiably owned by LaunchAgent ${label}`,
-                ...formatPortDiagnostics(diagnostics),
-              ].join("\n"),
-            );
-          }
-        }
-      }
+      await prepareLaunchAgentGatewayPort(serviceEnv, serviceTarget, params);
     }
   } catch (error) {
     if (preserveDefinition) {

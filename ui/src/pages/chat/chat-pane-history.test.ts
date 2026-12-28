@@ -1,6 +1,7 @@
 /* @vitest-environment jsdom */
 
 import type { UsersMentionableResult } from "@openclaw/gateway-protocol";
+import { expectDefined } from "@openclaw/normalization-core";
 import { createComponent, createMemo, merge } from "solid-js";
 import { expect, it, vi } from "vitest";
 import { composeTranscriptDisplay } from "../../../../src/chat/transcript-display-position.ts";
@@ -30,6 +31,8 @@ import {
   stagedPagesRequest,
 } from "./chat-pane-history.test-support.ts";
 import { applyChatPendingInputs } from "./chat-pending-inputs.ts";
+import { forwardChatWheelToTranscript } from "./chat-scroll-input.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
 import { createComposerQuestions } from "./components/chat-composer-questions.ts";
 import { ChatComposer, resetChatComposerState } from "./components/chat-composer.tsx";
 import { reduceChatSessionProjection } from "./history-merge.ts";
@@ -268,6 +271,280 @@ it("keeps the accepted steer and live tail visible while pane refresh is pending
   }
 });
 
+it.each([
+  "full",
+  "evicted",
+  "unanchored",
+  "commentary",
+  "retired",
+  "same note",
+  "prior user",
+  "queued",
+  "queued after input",
+  "queued after input with evicted start",
+  "split",
+  "tool result",
+])("shows each native progress note once across history pages (%s)", async (mode) => {
+  const split = mode === "split";
+  const commentary = mode === "commentary" || split;
+  const repeated = mode === "same note";
+  const retired = mode === "retired" || repeated;
+  const runId = "active-read";
+  const notes: [string, string, string] = [
+    "Checking amber.",
+    "Checking cobalt.",
+    "Checking indigo.",
+  ];
+  if (repeated) {
+    notes[1] = notes[0];
+  }
+  const imported = (id: string, content: unknown[]) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content,
+    __openclaw: {
+      id,
+      runId:
+        mode.startsWith("queued") ||
+        mode === "unanchored" ||
+        mode === "prior user" ||
+        mode === "tool result"
+          ? undefined
+          : runId,
+      importedFrom: "claude-cli",
+      cliSessionId: "colors",
+      externalId: id,
+    },
+  });
+  const rows: unknown[] = notes.flatMap((text, i) => [
+    imported(`note-${i}`, [{ type: "text", text }]),
+    imported(`call-${i}`, [{ type: "toolcall", id: `read-${i}`, name: "read" }]),
+  ]);
+  if (repeated) {
+    rows.splice(2, 1);
+  }
+  if (mode === "prior user") {
+    rows.unshift(message("user", "Check the colors.", { id: "prior" }));
+  }
+  if (split) {
+    rows.splice(1, 0, imported("other", [{ type: "text", text: "Inspect the label." }]));
+  }
+  if (mode === "tool result") {
+    rows.splice(2, 0, {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "read-0", content: "ok" }],
+      __openclaw: { id: "result", runId, importedFrom: "claude-cli" },
+    });
+    rows.unshift(message("user", "Check the colors.", { id: "input", runId }));
+  }
+  if (mode.startsWith("queued")) {
+    rows.splice(-2, 0, message("user", "Next request.", { id: "queued", runId: "next" }));
+  }
+  if (mode.startsWith("queued after input")) {
+    rows.unshift(message("user", "Check the colors.", { id: "input", runId }));
+    const queued = rows.splice(-3, 1);
+    rows.splice(3, 0, ...queued);
+  }
+  const request = vi.fn();
+  const { pane, state } = createNativeShowEarlierPane(request);
+  state.chatMessages = [];
+  const buffered = commentary || retired ? notes.slice(1) : notes;
+  const events = notes.map((_, i) =>
+    agentEvent(
+      runId,
+      i + 2,
+      "tool",
+      {
+        phase: "start",
+        name: "read",
+        toolCallId: `read-${i}`,
+        bufferEnd:
+          commentary && !i
+            ? undefined
+            : notes.slice(retired || commentary ? 1 : 0, i + 1).join("\n\n").length,
+      },
+      state.sessionKey,
+    ),
+  );
+  if (mode.includes("evicted") || retired) {
+    events.shift();
+  }
+  if (commentary) {
+    events.unshift({
+      ...agentEvent(
+        runId,
+        1,
+        "item",
+        {
+          kind: "preamble",
+          itemId: "note",
+          phase: "end",
+          progressText: split ? notes[0] + "\n\nInspect the label." : notes[0],
+        },
+        state.sessionKey,
+      ),
+      ts: expectDefined(events[0], "first buffered tool event").ts - 1,
+    });
+  }
+  request
+    .mockResolvedValueOnce({
+      messages: rows.slice(-2),
+      ...pagination(rows.length, 2),
+      sessionInfo: {
+        key: state.sessionKey,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [runId],
+      },
+      inFlightRun: {
+        runId,
+        text: [...buffered, notes[0]].join("\n\n"),
+        events,
+      },
+    })
+    .mockResolvedValueOnce({ messages: rows.slice(0, -2), ...pagination(rows.length) });
+  await loadChatHistory(state);
+  const visible = () => renderedText(state).filter(Boolean);
+  expect.soft(visible().filter((text) => text === notes[2])).toHaveLength(1);
+  await pane.loadOlderMessages(false);
+  expect(state.chatMessages).toEqual(rows);
+  const output = visible();
+  if (repeated) {
+    expect(output.filter((text) => text === notes[0])).toHaveLength(3);
+  } else {
+    const expected = [...notes, notes[0]];
+    if (mode.startsWith("queued")) {
+      expected.splice(mode.startsWith("queued after input") ? 1 : 2, 0, "Next request.");
+    }
+    if (split) {
+      expected.splice(1, 0, "Inspect the label.");
+    }
+    expect(output.filter((text) => text !== "Check the colors.")).toEqual(expected);
+  }
+});
+
+it("does not consume a second identical keyed note when prepending older history", async () => {
+  const request = vi.fn();
+  const { pane, state } = createNativeShowEarlierPane(request);
+  state.chatMessages = [];
+  const runId = "review";
+  const text = "Checking the workspace.";
+  const imported = (id: string, content: unknown[]) => ({
+    role: "assistant",
+    provider: "claude-cli",
+    content,
+    __openclaw: { id, runId, importedFrom: "claude-cli", externalId: id },
+  });
+  request
+    .mockResolvedValueOnce({
+      messages: [
+        imported("intro", [{ type: "text", text }]),
+        imported("call", [{ type: "toolcall", id: "read", name: "read" }]),
+      ],
+      ...pagination(3, 2),
+      sessionInfo: {
+        key: state.sessionKey,
+        status: "running",
+        hasActiveRun: true,
+        activeRunIds: [runId],
+      },
+      inFlightRun: {
+        runId,
+        text: "",
+        events: [
+          ...["first", "second"].map((itemId, index) =>
+            agentEvent(
+              runId,
+              index + 1,
+              "item",
+              { kind: "preamble", itemId, phase: "end", progressText: text },
+              state.sessionKey,
+            ),
+          ),
+          agentEvent(
+            runId,
+            3,
+            "tool",
+            { phase: "start", toolCallId: "read", name: "read" },
+            state.sessionKey,
+          ),
+        ],
+      },
+    })
+    .mockResolvedValueOnce({
+      messages: [message("user", "Check the workspace.", { id: "input", runId })],
+      ...pagination(3),
+    });
+  await loadChatHistory(state);
+  const visible = () => renderedText(state).filter((value) => value === text);
+  expect(visible()).toHaveLength(2);
+  await pane.loadOlderMessages(false);
+  expect(state.chatMessages).toHaveLength(3);
+  expect(visible()).toHaveLength(2);
+});
+
+it.each(["two notes", "no further note"])(
+  "keeps recorded tool boundaries across a queued prompt with %s",
+  async (mode) => {
+    const request = vi.fn();
+    const { pane, state } = createNativeShowEarlierPane(request);
+    state.chatMessages = [];
+    const runId = "review";
+    const notes = mode === "two notes" ? ["Checking.", "Reading."] : ["Checking."];
+    const imported = (id: string, content: unknown[]) => ({
+      role: "assistant",
+      provider: "claude-cli",
+      content,
+      __openclaw: { id, importedFrom: "claude-cli", externalId: id },
+    });
+    const call = (id: string) => imported(id, [{ type: "toolcall", id, name: "read" }]);
+    const start = (toolCallId: string, seq: number) =>
+      agentEvent(
+        runId,
+        seq,
+        "tool",
+        { phase: "start", toolCallId, name: "read" },
+        state.sessionKey,
+      );
+    const messages = [
+      message("user", "Start.", { id: "request", runId }),
+      ...notes.map((text, i) => imported(`note-${i}`, [{ type: "text", text }])),
+      call("first"),
+      message("user", "Next.", { id: "queued", runId: "next" }),
+      call("last"),
+    ];
+    const events = [
+      ...notes.map((progressText, i) =>
+        agentEvent(
+          runId,
+          i + 1,
+          "item",
+          { kind: "preamble", itemId: `item-${i}`, phase: "end", progressText },
+          state.sessionKey,
+        ),
+      ),
+      start("first", 3),
+      start("last", 4),
+    ];
+    request
+      .mockResolvedValueOnce({
+        messages: messages.slice(-1),
+        ...pagination(messages.length, 1),
+        sessionInfo: {
+          key: state.sessionKey,
+          status: "running",
+          hasActiveRun: true,
+          activeRunIds: [runId],
+        },
+        inFlightRun: { runId, text: "Done.", events },
+      })
+      .mockResolvedValueOnce({ messages: messages.slice(0, -1), ...pagination(messages.length) });
+    await loadChatHistory(state);
+    await pane.loadOlderMessages(false);
+    expect(renderedText(state).filter(Boolean)).toEqual(["Start.", ...notes, "Next.", "Done."]);
+  },
+);
+
 it("publishes older history with its own cursor after a sibling advances", async () => {
   const { pane, state } = historyPane(historyPage([1, 2], { sessionId: "session-id" }));
   state.chatMessagesBySession = new Map();
@@ -302,11 +579,7 @@ it("preserves terminal ownership when custody retires during an older-page load"
   reduceChatSessionProjection(state, {
     type: "sendPending",
     runId,
-    message: {
-      role: "user",
-      content: "Accepted input",
-      __openclaw: { idempotencyKey: `${runId}:user` },
-    },
+    message: untimedMessage("user", "Accepted input", { idempotencyKey: `${runId}:user` }),
   });
   const loading = pane.loadOlderMessages();
   handleChatGatewayEvent(state, {
@@ -611,7 +884,7 @@ it("loads earlier messages with Shift+Space when already at the top", async () =
   await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
 });
 
-it("starts exactly one load per upward reader intent on a short page", () => {
+it("loads another short page only after the reader continues upward", () => {
   const { pane, state } = historyPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 900, clientHeight: 600, scrollTop: 300 });
@@ -629,6 +902,14 @@ it("starts exactly one load per upward reader intent on a short page", () => {
   scroll(220);
   pane.evaluateHistoryEdge();
   expect(load).toHaveBeenCalledOnce();
+  vi.spyOn(pane.transcript, "continuesReading", "get").mockReturnValue(true);
+  const wheel = () => pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -40 }));
+  wheel();
+  expect(load).toHaveBeenCalledOnce();
+  thread.scrollTop = 180;
+  wheel();
+  scroll(180);
+  expect(load).toHaveBeenCalledTimes(2);
 });
 
 it("keeps the short-viewport fill one-shot", () => {
@@ -685,7 +966,8 @@ it.each([
     if (readerInput) {
       pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
     }
-    expect(request).not.toHaveBeenCalled();
+    expect(request).toHaveBeenCalledTimes(Number(readerInput));
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
     thread.scrollTop = 0;
     const event = new Event("scroll");
     Object.defineProperty(event, "target", { value: thread });
@@ -697,7 +979,7 @@ it.each([
   },
 );
 
-it("prefetches older history from upward intent well before the top edge", async () => {
+it("keeps offset-only scrolling on the normal history edge", async () => {
   const { pane, state, request } = historyPane();
   state.handleChatScroll = vi.fn();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
@@ -708,6 +990,122 @@ it("prefetches older history from upward intent well before the top edge", async
   scroll(1_200);
   await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
   expectOlderRequest(request, state.sessionKey);
+});
+
+it.each([true, false])(
+  "shares the first upward read at the edge (already resolved: %s)",
+  async (ready) => {
+    const older = createDeferred<ChatHistoryResult>();
+    const { pane, state, request, thread } = historyPane(older.promise);
+    state.handleChatScroll = vi.fn();
+    const scroll = scrollTo(pane, thread);
+    thread.scrollTop = 1_400;
+    const wheel = () =>
+      pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -0.75 }));
+    wheel();
+    scroll(1_400);
+    expectOlderRequest(request, state.sessionKey);
+    if (ready) {
+      older.resolve(historyPage());
+      await pane.stagedOlder.load;
+    }
+    wheel();
+    expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+    expect(pane.history.loadingOlder).toBe(false);
+    scroll(1_200);
+    if (!ready) {
+      older.resolve(historyPage());
+    }
+    await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+    expect(request).toHaveBeenCalledOnce();
+  },
+);
+
+it("does not insert on reversal and discards a pending read when the history is replaced", async () => {
+  const older = createDeferred<ChatHistoryResult>();
+  const { pane, state, request, thread } = historyPane(older.promise, historyPage());
+  state.handleChatScroll = vi.fn();
+  thread.scrollTop = 1_300;
+  pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "PageUp" }));
+  expectOlderRequest(request, state.sessionKey);
+  scrollTo(pane, thread)(1_400);
+  expect(pane.historyReaderIntent).toBe(false);
+  const pending = pane.stagedOlder.load;
+  resetChatHistoryProjection(state);
+  state.chatMessages = [nativeHistoryMessage(3), nativeHistoryMessage(4)];
+  state.chatHistoryPagination = pagination(4, 2);
+  older.resolve(historyPage([0]));
+  await pending;
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
+  await pane.loadOlderMessages();
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]);
+});
+
+it("pages at the top with a retained highlight after the pointer is released", async () => {
+  const { pane, state, thread, request } = historyPane();
+  thread.scrollTop = 0;
+  const selection = document.getSelection()!;
+  document.body.append(thread);
+  try {
+    thread.textContent = "Selected text";
+    selection.selectAllChildren(thread);
+    pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -230 }));
+    await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+    expect(request).toHaveBeenCalledOnce();
+  } finally {
+    selection.removeAllRanges();
+    thread.remove();
+  }
+});
+
+it("stops failed preparation at this cursor but still reads at the edge", async () => {
+  const { pane, state, thread, request } = historyPane();
+  request
+    .mockReset()
+    .mockRejectedValueOnce(new Error("Permission denied"))
+    .mockResolvedValueOnce(historyPage());
+  const wheel = () => pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", { deltaY: -230 }));
+  thread.scrollTop = 1600;
+  wheel();
+  await pane.stagedOlder.load;
+  wheel();
+  await pane.stagedOlder.load;
+  expect(request).toHaveBeenCalledOnce();
+  expect(pane.history.olderError).toBeNull();
+  thread.scrollTop = 0;
+  wheel();
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it("does not prepare history while selecting text or while the pane is hidden", () => {
+  const { pane, thread, request } = historyPane();
+  thread.scrollTop = 1_300;
+  pane.handleTranscriptHistoryIntent(
+    new KeyboardEvent("keydown", { key: "ArrowUp", shiftKey: true }),
+  );
+  const wheel = new WheelEvent("wheel", { deltaY: -230 });
+  const selection = document.getSelection()!;
+  document.body.append(thread);
+  try {
+    thread.textContent = "Selected text";
+    selection.selectAllChildren(thread);
+    const drag = { deltaY: -230, buttons: 1, cancelable: true };
+    pane.handleTranscriptHistoryIntent(new WheelEvent("wheel", drag));
+    const scrollBy = vi.fn();
+    thread.scrollBy = scrollBy;
+    thread.addEventListener("wheel", (event) => pane.handleTranscriptHistoryIntent(event));
+    forwardChatWheelToTranscript(new WheelEvent("wheel", drag), thread);
+    expect(scrollBy).toHaveBeenCalledOnce();
+    selection.removeAllRanges();
+    pane.visuallyPresented = false;
+    pane.handleTranscriptHistoryIntent(wheel);
+    expect(request).not.toHaveBeenCalled();
+  } finally {
+    selection.removeAllRanges();
+    thread.remove();
+  }
 });
 
 it("loads when a layout correction, not the reader, lands a Home press at the edge", async () => {
@@ -721,10 +1119,12 @@ it("loads when a layout correction, not the reader, lands a Home press at the ed
   const scroll = scrollTo(pane, thread);
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
   scroll(1_250);
-  expect(request).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
   vi.spyOn(pane.transcript, "isMaintenanceScroll", "get").mockReturnValue(true);
   scroll(0);
-  await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4]));
+  expect(request).toHaveBeenCalledOnce();
 });
 
 it("reuses a staged page after an incremental refresh", async () => {
@@ -750,7 +1150,9 @@ it("reuses a staged page after an incremental refresh", async () => {
   const tail = loadChatHistory(state, { deferBranches: true });
   pane.evaluateHistoryEdge();
   await tail;
-  await pane.loadOlderMessages();
+  const applying = pane.loadOlderMessages();
+  expect(pane.history.loadingOlder).toBe(false);
+  await applying;
   expect(state.chatMessages.map(nativeHistorySeq)).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
   expect(request).toHaveBeenCalledTimes(3);
 });
@@ -772,6 +1174,7 @@ it.each([false, true])(
     await pane.loadOlderMessages();
     await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
     const joined = pane.loadOlderMessages();
+    expect(pane.history.loadingOlder).toBe(true);
     if (refresh) {
       await loadChatHistory(state);
       await expect(pane.loadOlderMessages()).resolves.toBe(true);
@@ -838,17 +1241,17 @@ it("keeps prefetch failures silent and retries reactively", async () => {
 });
 
 it("withdraws reader intent on a viewport reset", () => {
-  const request = vi.fn();
-  const { pane, state } = testPane(request);
-  state.chatHistoryPagination = pagination(4, 2);
+  const { pane, state, request } = historyPane();
   const thread = appendChatThread(pane, { scrollHeight: 4_000, clientHeight: 600 });
   thread.scrollTop = 2_000;
   pane.handleTranscriptHistoryIntent(new KeyboardEvent("keydown", { key: "Home" }));
   expect(pane.historyReaderIntent).toBe(true);
+  expect(request).toHaveBeenCalledOnce();
   pane.resetOlderMessagesViewport();
   thread.scrollTop = 0;
   pane.evaluateHistoryEdge();
-  expect(request).not.toHaveBeenCalled();
+  expect(request).toHaveBeenCalledOnce();
+  expect(state.chatMessages.map(nativeHistorySeq)).toEqual([3, 4]);
 });
 
 it("deduplicates projected catalog transcript records by catalog message id", () => {

@@ -1,6 +1,4 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
-import path from "node:path";
 import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
@@ -8,22 +6,24 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { CODEX_TOOL_POLICY_SAFE_DENY_NAMES } from "../../native-tool-policy.js";
 import type { CodexAppServerClient } from "./client.js";
-import { createCodexNativeTestState } from "./native-app-server.test-support.js";
 import { isJsonObject, type JsonObject } from "./protocol.js";
+import {
+  createNativeRunFixture,
+  readNativeRequest,
+  nativeResponse,
+  nativeAnswer,
+  nativeToolCalls,
+  callOutput,
+} from "./run-attempt-native-fixtures.test-support.js";
 import { seedRunSessionOwnerForTest } from "./run-attempt-session-owners.test-support.js";
 import {
   bindProductionHarnessHostCapabilitiesForTest,
-  createParams,
   runCodexAppServerAttempt,
   setCodexTestModelSupportsTools,
   setupRunAttemptTestHooks,
-  tempDir,
 } from "./run-attempt-test-harness.js";
 import { setAgentWorkspaceForTest } from "./run-attempt-workspace.test-support.js";
-import {
-  createIsolatedCodexAppServerClient,
-  type CodexAppServerClientFactory,
-} from "./shared-client.js";
+import type { CodexAppServerClientFactory } from "./shared-client.js";
 
 type ToolCall = { name: string; namespace?: string };
 const upstream = vi.hoisted(() => ({
@@ -40,52 +40,20 @@ vi.mock("openclaw/plugin-sdk/ssrf-runtime", async (importOriginal) => {
       if (args.url !== "https://api.openai.com/v1/responses") {
         return actual.fetchWithSsrFGuard(args);
       }
-      const body: unknown = await new Response(args.init?.body).json();
-      assert(isJsonObject(body));
+      const body = await readNativeRequest(args.init?.body, "json");
       upstream.bodies.push(body);
       args.beforeRequest?.();
       const id = `safe-deny-${upstream.bodies.length}`;
       const items =
         upstream.bodies.length === 1
-          ? upstream.calls.map((call, index) => ({
-              type: "function_call",
-              id: `fc-${index}`,
-              call_id: `call-${index}`,
-              ...call,
-              arguments: "{}",
-            }))
-          : [
-              {
-                type: "message",
-                role: "assistant",
-                id: "safe-deny-answer",
-                content: [{ type: "output_text", text: "DONE" }],
-              },
-            ];
-      const events = [
-        { type: "response.created", response: { id } },
-        ...items.map((item) => ({ type: "response.output_item.done", item })),
-        {
-          type: "response.completed",
-          response: { id, usage: { input_tokens: 10, output_tokens: 2, total_tokens: 12 } },
-        },
-      ];
-      return {
-        response: new Response(
-          events
-            .map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
-            .join(""),
-          { headers: { "content-type": "text/event-stream" } },
-        ),
-        release: async () => {},
-      };
+          ? nativeToolCalls(upstream.calls)
+          : [nativeAnswer("safe-deny-answer")];
+      return nativeResponse(id, items);
     },
   };
 });
 
 setupRunAttemptTestHooks();
-
-const MODEL = "gpt-5.6-luna";
 
 function toolNames(value: unknown): string[] {
   if (!Array.isArray(value)) {
@@ -102,15 +70,28 @@ function toolNames(value: unknown): string[] {
   });
 }
 
-function callOutput(body: JsonObject | undefined, callId: string): string {
-  const input = Array.isArray(body?.input) ? body.input : [];
-  const output = input.find(
-    (entry) =>
-      isJsonObject(entry) && entry.type === "function_call_output" && entry.call_id === callId,
-  );
-  return isJsonObject(output) && typeof output.output === "string"
-    ? output.output
-    : JSON.stringify(output);
+function recordThreadStarts(startClient: CodexAppServerClientFactory) {
+  const threadStarts: JsonObject[] = [];
+  let client: CodexAppServerClient | undefined;
+  const factory: CodexAppServerClientFactory = async (options) => {
+    assert(options?.startOptions);
+    client ??= await startClient(options);
+    const request = client.request.bind(client);
+    vi.spyOn(client, "request").mockImplementation(((method: string, ...rest: unknown[]) => {
+      const [requestParams] = rest;
+      if (method === "thread/start" && isJsonObject(requestParams)) {
+        threadStarts.push(requestParams);
+      }
+      return (request as (...args: unknown[]) => unknown)(method, ...rest);
+    }) as typeof client.request);
+    return client;
+  };
+  async function closeClient() {
+    if (client) {
+      expect(await client.closeAndWait()).toMatchObject({ exited: true });
+    }
+  }
+  return { factory, threadStarts, closeClient };
 }
 
 describe("native Codex exact tool denies", () => {
@@ -136,84 +117,28 @@ describe("native Codex exact tool denies", () => {
     "keeps native shell and code tools when tools.deny names $denied.name",
     async ({ denied: deniedCall, control }) => {
       const denied = deniedCall.name;
-      const native = await createCodexNativeTestState(path.join(tempDir, "native"));
-      const childEnv = Object.fromEntries(
-        Object.entries(native.env).filter(
-          (entry): entry is [string, string] => entry[1] !== undefined,
-        ),
-      );
-      for (const [name, value] of Object.entries(native.env)) {
-        if (name !== "PATH") {
-          vi.stubEnv(name, value);
-        }
-      }
-      vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+      const { native, startClient, runParams, writeConfig } = await createNativeRunFixture();
       await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
       upstream.bodies = [];
       upstream.calls = [deniedCall, control];
-      const threadStarts: JsonObject[] = [];
-      let client: CodexAppServerClient | undefined;
+      const { factory, threadStarts, closeClient } = recordThreadStarts(startClient);
       let closeHost: (() => void) | undefined;
       try {
-        await fs.writeFile(
-          path.join(native.codexHome, "config.toml"),
-          [
-            `model="${MODEL}"`,
-            'model_provider="safe-deny-fixture"',
-            'cli_auth_credentials_store="ephemeral"',
-            'web_search="disabled"',
-            'approval_policy="never"',
-            'sandbox_mode="read-only"',
-            "allow_login_shell=false",
-            "[features]",
-            "shell_snapshot=false",
-            "[analytics]",
-            "enabled=false",
-            "[feedback]",
-            "enabled=false",
-            "[model_providers.safe-deny-fixture]",
-            'name="OpenAI"',
-            'base_url="https://api.openai.com/v1"',
-            'wire_api="responses"',
-            "requires_openai_auth=false",
-            "supports_websockets=false",
-            "request_max_retries=0",
-            "stream_max_retries=0",
-          ].join("\n"),
-        );
-        const factory: CodexAppServerClientFactory = async (options) => {
-          const startOptions = options?.startOptions;
-          assert(startOptions);
-          client ??= await createIsolatedCodexAppServerClient({
-            ...options,
-            startOptions: {
-              ...startOptions,
-              managedCommandOrder: "package-only",
-              transport: "stdio",
-              args: startOptions.args ?? ["app-server"],
-              cwd: native.cwd,
-              headers: {},
-              env: childEnv,
-              clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
-            },
-          });
-          const request = client.request.bind(client);
-          vi.spyOn(client, "request").mockImplementation(((method: string, ...rest: unknown[]) => {
-            const [requestParams] = rest;
-            if (method === "thread/start" && isJsonObject(requestParams)) {
-              threadStarts.push(requestParams);
-            }
-            return (request as (...args: unknown[]) => unknown)(method, ...rest);
-          }) as typeof client.request);
-          return client;
-        };
-        const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
-          prompt: `Call ${denied}, then reply DONE.`,
-        });
-        params.modelId = MODEL;
-        params.model = { ...params.model, id: MODEL, name: MODEL };
-        params.timeoutMs = 60_000;
-        params.permissionMode = "full";
+        await writeConfig("safe-deny-fixture", [
+          'cli_auth_credentials_store="ephemeral"',
+          'web_search="disabled"',
+          'approval_policy="never"',
+          'sandbox_mode="read-only"',
+          "allow_login_shell=false",
+          "[features]",
+          "shell_snapshot=false",
+          "[analytics]",
+          "enabled=false",
+          "[feedback]",
+          "enabled=false",
+        ]);
+
+        const params = runParams("session.jsonl", `Call ${denied}, then reply DONE.`);
         assert(params.config);
         params.config = { ...params.config, tools: { ...params.config.tools, deny: [denied] } };
         const restricted = !(CODEX_TOOL_POLICY_SAFE_DENY_NAMES as readonly string[]).includes(
@@ -254,9 +179,7 @@ describe("native Codex exact tool denies", () => {
         expect(callOutput(upstream.bodies[1], "call-1")).not.toMatch(/^unsupported call/);
       } finally {
         try {
-          if (client) {
-            expect(await client.closeAndWait()).toMatchObject({ exited: true });
-          }
+          await closeClient();
         } finally {
           closeHost?.();
           clearRuntimeConfigSnapshot();
@@ -267,88 +190,32 @@ describe("native Codex exact tool denies", () => {
   );
 
   it("disables native web search and user questions without restricting the turn", async () => {
-    const native = await createCodexNativeTestState(path.join(tempDir, "native"));
-    const childEnv = Object.fromEntries(
-      Object.entries(native.env).filter(
-        (entry): entry is [string, string] => entry[1] !== undefined,
-      ),
-    );
-    for (const [name, value] of Object.entries(native.env)) {
-      if (name !== "PATH") {
-        vi.stubEnv(name, value);
-      }
-    }
-    vi.stubEnv("OPENCLAW_STATE_DIR", path.join(tempDir, "state"));
+    const { native, startClient, runParams, writeConfig } = await createNativeRunFixture();
     await seedRunSessionOwnerForTest("session-1", "agent:main:session-1");
     upstream.bodies = [];
     upstream.calls = [];
-    const threadStarts: JsonObject[] = [];
-    let client: CodexAppServerClient | undefined;
+    const { factory, threadStarts, closeClient } = recordThreadStarts(startClient);
     let closeHost: (() => void) | undefined;
     try {
-      await fs.writeFile(
-        path.join(native.codexHome, "config.toml"),
-        [
-          `model="${MODEL}"`,
-          'model_provider="safe-deny-fixture"',
-          'cli_auth_credentials_store="ephemeral"',
-          'web_search="live"',
-          'approval_policy="never"',
-          'sandbox_mode="read-only"',
-          "allow_login_shell=false",
-          "[features]",
-          "shell_snapshot=false",
-          "default_mode_request_user_input=true",
-          "[tools.experimental_request_user_input]",
-          "enabled=true",
-          "[analytics]",
-          "enabled=false",
-          "[feedback]",
-          "enabled=false",
-          "[model_providers.safe-deny-fixture]",
-          'name="OpenAI"',
-          'base_url="https://api.openai.com/v1"',
-          'wire_api="responses"',
-          "requires_openai_auth=false",
-          "supports_websockets=false",
-          "request_max_retries=0",
-          "stream_max_retries=0",
-        ].join("\n"),
-      );
-      const factory: CodexAppServerClientFactory = async (options) => {
-        const startOptions = options?.startOptions;
-        assert(startOptions);
-        client ??= await createIsolatedCodexAppServerClient({
-          ...options,
-          startOptions: {
-            ...startOptions,
-            managedCommandOrder: "package-only",
-            transport: "stdio",
-            args: startOptions.args ?? ["app-server"],
-            cwd: native.cwd,
-            headers: {},
-            env: childEnv,
-            clearEnv: Object.keys(process.env).filter((name) => !(name in childEnv)),
-          },
-        });
-        const request = client.request.bind(client);
-        vi.spyOn(client, "request").mockImplementation(((method: string, ...rest: unknown[]) => {
-          const [requestParams] = rest;
-          if (method === "thread/start" && isJsonObject(requestParams)) {
-            threadStarts.push(requestParams);
-          }
-          return (request as (...args: unknown[]) => unknown)(method, ...rest);
-        }) as typeof client.request);
-        return client;
-      };
+      await writeConfig("safe-deny-fixture", [
+        'cli_auth_credentials_store="ephemeral"',
+        'web_search="live"',
+        'approval_policy="never"',
+        'sandbox_mode="read-only"',
+        "allow_login_shell=false",
+        "[features]",
+        "shell_snapshot=false",
+        "default_mode_request_user_input=true",
+        "[tools.experimental_request_user_input]",
+        "enabled=true",
+        "[analytics]",
+        "enabled=false",
+        "[feedback]",
+        "enabled=false",
+      ]);
+
       const deny = ["web_search", "ask_user"];
-      const params = createParams(path.join(tempDir, "session.jsonl"), native.cwd, {
-        prompt: "Reply DONE.",
-      });
-      params.modelId = MODEL;
-      params.model = { ...params.model, id: MODEL, name: MODEL };
-      params.timeoutMs = 60_000;
-      params.permissionMode = "full";
+      const params = runParams("session.jsonl", "Reply DONE.");
       assert(params.config);
       params.config = { ...params.config, tools: { ...params.config.tools, deny } };
       expect(CODEX_TOOL_POLICY_SAFE_DENY_NAMES).toEqual(expect.arrayContaining(deny));
@@ -379,9 +246,7 @@ describe("native Codex exact tool denies", () => {
       expect(body).not.toContain('"type":"web_search"');
     } finally {
       try {
-        if (client) {
-          expect(await client.closeAndWait()).toMatchObject({ exited: true });
-        }
+        await closeClient();
       } finally {
         closeHost?.();
         clearRuntimeConfigSnapshot();

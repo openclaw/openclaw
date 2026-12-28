@@ -53,6 +53,7 @@ type AgentHarnessToolSurfaceBindingOptions = Readonly<{
 export type AgentHarnessHostCapabilities = Readonly<{
   kind: "agent-harness-host-capability";
   version: 1;
+  readOnly?: boolean;
   assertActive: () => void;
   prepareBoundedSeed?: (
     request: Readonly<{
@@ -61,6 +62,8 @@ export type AgentHarnessHostCapabilities = Readonly<{
       tokenBudget?: number;
     }>,
   ) => Promise<readonly AgentMessage[]>;
+  /** Finds an ACP request's reply, else its prompt; without an ID, any entry an ACP turn saved. */
+  findAcpRequest?: (requestId?: string, signal?: AbortSignal) => Promise<unknown>;
   prepareContinuationRetryCount?: (workspace: Readonly<{ cwd: string }>) => void;
   captureRequestCustody?: () =>
     | import("../../infra/exec-request-context.js").ExecRequestCustody
@@ -89,6 +92,7 @@ export type AgentHarnessHostCapabilities = Readonly<{
   resolveInputAttachmentMedia?: () => Promise<
     readonly Readonly<import("../../media/media-facts.js").MediaFact>[]
   >;
+  prepareInputAudio?: () => Promise<readonly { mimeType: string; data: string }[]>;
   prepareInputAttachments?: (request: {
     placement: "local-host";
     maxChars: number;
@@ -178,6 +182,15 @@ export type AgentHarnessHostCapabilities = Readonly<{
       nativeOperation?: Readonly<{ cwd?: string }>;
     },
   ) => ReturnType<(typeof import("../agent-tools.before-tool-call.js"))["runBeforeToolCallHook"]>;
+  recordNativeSkillUse?: (
+    use: Readonly<{
+      path: string;
+      activation: "command" | "read";
+      cwd?: string;
+      toolName: string;
+      toolCallId?: string;
+    }>,
+  ) => void;
   requestApproval: (request: {
     signal?: AbortSignal;
     title: string;

@@ -41,6 +41,7 @@ vi.mock("./session-transcript-title-reader.js", () => ({
   readSessionTitleFieldsFromTranscriptAsync: mocks.readTranscript,
 }));
 
+import { AgentHarnessModelRequestPolicyError } from "../agents/harness/errors.js";
 import { clearAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
 import type { WorktreeSourceStage } from "../agents/worktrees/types.js";
 import type { SessionEntry } from "../config/sessions/types.js";
@@ -57,6 +58,7 @@ import {
   prepareDashboardSessionTitle,
 } from "./dashboard-session-title.js";
 import { deriveGoalSessionTitle } from "./derive-goal-session-title.js";
+import { sessionTitleRequests } from "./session-title-state.js";
 
 const cfg: OpenClawConfig = {
   agents: { defaults: { model: { primary: "openai/gpt-5.5" } } },
@@ -151,10 +153,59 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       ).resolves.toBe("Release Planning");
       expect(mocks.prepareSkills).toHaveBeenCalledTimes(preparations);
       expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ userMessage: "Plan the release", utilityOnly: true }),
+        expect.objectContaining({
+          userMessage: "Plan the release",
+          utilityOnly: true,
+          streamParamsMode: "preferred",
+        }),
       );
     },
   );
+
+  it("resolves a library-slug /skill command through the pinned session entry", async () => {
+    const skillLibrarySelections = [
+      {
+        skillId: "00000000-0000-0000-0000-000000000001",
+        revision: "1".repeat(64),
+        name: "guide",
+        ownerProfileId: null,
+      },
+    ];
+    const entry = { ...baseEntry, skillLibrarySelections };
+    const librarySpec = {
+      name: "s_guide_abc",
+      skillName: "s_guide_abc",
+      librarySlug: "topic",
+      description: "Discuss a topic",
+    };
+    // Library specs materialize from the pinned entry's selections, which only
+    // reach title preparation on the entry-carrying path.
+    mocks.prepareSkills.mockImplementation(async (params: { sessionEntry?: SessionEntry }) =>
+      params.sessionEntry?.skillLibrarySelections?.length ? [librarySpec] : [],
+    );
+    mockSessionUpdate(entry);
+
+    await expect(
+      maybeGenerateDashboardSessionTitle({
+        ...titleParams(entry),
+        userMessage: "[Wed 2026-10-28 12:00 PDT] /skill topic Plan the release",
+      }),
+    ).resolves.toBe(true);
+
+    expect(mocks.prepareSkills).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        sessionEntry: expect.objectContaining({ skillLibrarySelections }),
+        sessionKey: "agent:main:dashboard:chat-1",
+      }),
+      expect.any(Function),
+    );
+    expect(mocks.generate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        userMessage: "Plan the release",
+        streamParamsMode: "preferred",
+      }),
+    );
+  });
 
   it.each(Object.entries(INTERNAL_WAKE_TRANSCRIPT_PROMPTS))(
     "does not generate a title from a %s wake",
@@ -176,6 +227,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         utilityModelRef: "anthropic/claude-haiku-4-5@work",
         regularModelRef: "anthropic/claude-fable-5@work",
         preferredProfile: "work",
+        streamParamsMode: "preferred",
       },
       {
         ...baseEntry,
@@ -284,6 +336,7 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       }),
     ).resolves.toBe(true);
 
+    expect(mocks.generate.mock.calls[0]?.[0].streamParamsMode).toBeUndefined();
     const update = mocks.patch.mock.calls[0]?.[1];
     expect(await update?.({ ...entry })).toEqual({ displayName: "Release Planning" });
   });
@@ -326,8 +379,15 @@ describe("maybeGenerateDashboardSessionTitle", () => {
     expect(mocks.patch).not.toHaveBeenCalled();
   });
 
-  it.each(["unavailable", "renamed"])(
-    "finishes a contended title safely when the session is %s",
+  it("keeps the fallback title without retrying a blocked request after the reply", async () => {
+    mocks.generate.mockRejectedValueOnce(new AgentHarnessModelRequestPolicyError());
+    await maybeGenerateDashboardSessionTitle({ ...titleParams(), retryAfter: Promise.resolve() });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect(mocks.load().titleFallbackReady).toBe(true);
+  });
+
+  it.each(["unavailable", "renamed", "recovered"])(
+    "shows the fallback while waiting to retry a title (%s)",
     async (outcome) => {
       vi.useFakeTimers();
       const reply = createDeferredCore();
@@ -343,25 +403,38 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         onFallback,
       });
       await label.started;
-      label.reject(new Error("conversation label generation failed (primary fallback)"));
       try {
-        await vi.advanceTimersByTimeAsync(0);
+        const owner = sessionTitleRequests.get(params);
+        expect(owner).toBeDefined();
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
         expectCalls(0, mocks.patch, onFallback);
+        label.reject(new Error("conversation label generation failed (primary fallback)"));
+        await vi.advanceTimersByTimeAsync(0);
+        expect(mocks.load().titleFallbackReady).toBe(true);
+        expect(sessionTitleRequests.isPending(params)).toBe(false);
+        expect(sessionTitleRequests.get(params)).toBe(owner);
+        expect(mocks.generate).toHaveBeenCalledOnce();
+        expect(onFallback).not.toHaveBeenCalled();
         if (outcome === "renamed") {
           mockSessionUpdate({ ...baseEntry, label: "My custom name" });
         }
       } finally {
+        label.resolve("Release Planning");
         reply.resolve();
         await pending;
       }
-      await expect(pending).resolves.toBe(false);
+      await expect(pending).resolves.toBe(outcome === "recovered");
       if (outcome === "unavailable") {
+        expect(mocks.patch).toHaveBeenCalledOnce();
         expect(mocks.load().titleFallbackReady).toBe(true);
         expect(mocks.load().displayName).toBeUndefined();
         expect(onFallback).toHaveBeenCalledOnce();
-      } else {
+      } else if (outcome === "renamed") {
         expect(mocks.load()).toMatchObject({ label: "My custom name" });
         expect(mocks.load().displayName).toBeUndefined();
+        expect(onFallback).not.toHaveBeenCalled();
+      } else {
+        expect(mocks.load().displayName).toBe("Release Planning");
         expect(onFallback).not.toHaveBeenCalled();
       }
       expect(mocks.generate).toHaveBeenCalledTimes(2);

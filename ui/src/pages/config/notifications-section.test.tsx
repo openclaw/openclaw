@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import type { WebPushNotificationPreferences } from "../../../../packages/gateway-protocol/src/schema/push.js";
 import { createDeferredCore } from "../../../../src/shared/deferred.ts";
 import { createDeferred } from "../../../../test/helpers/promise.ts";
+import { createNativeNotificationsCapability } from "../../app/native-notifications.ts";
 import type { WebPushSnapshot } from "../../app/web-push.ts";
 import "../../lib/toast-host.tsx";
 import { mountSolid } from "../../test-helpers/mount-solid.ts";
@@ -112,6 +113,44 @@ it("does not replay a native failure from a status snapshot", () => {
   expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
 });
 
+it("announces newly blocked notifications through the permission row instead of a retry toast", async () => {
+  const postMessage = vi.fn();
+  vi.stubGlobal("webkit", { messageHandlers: { openclawNotifications: { postMessage } } });
+  const bridge = expectDefined(createNativeNotificationsCapability(), "native bridge");
+  const [native, setNative] = createSignal(bridge.snapshot);
+  const stop = bridge.subscribe(setNative);
+  const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
+  onTestFinished(() => {
+    stop();
+    bridge.dispose();
+    host.remove();
+    vi.unstubAllGlobals();
+  });
+  const publish = (detail: unknown) =>
+    window.dispatchEvent(new CustomEvent("openclaw:native-notifications-status", { detail }));
+  publish({ permission: "granted", test: null });
+  const view = renderSection({
+    get nativeNotifications() {
+      return native();
+    },
+    onNativeNotificationsSendTest: bridge.sendTest,
+  });
+  const button = view.getByRole("button", { name: "Send test" });
+  button.click();
+  publish({ permission: "granted", test: { state: "pending" } });
+  await waitForSolid(() => expect(button.hasAttribute("disabled")).toBe(true));
+  publish({ permission: "denied", test: { state: "error", message: "Synthetic native failure" } });
+  const hint = "Allow OpenClaw in macOS System Settings > Notifications.";
+  await waitForSolid(() => {
+    expect(view.queryByRole("button", { name: "Send test" })).toBeNull();
+    expect(view.getByRole("button", { name: "Open System Settings" })).toBeDefined();
+    expect(view.getByText("Denied")).toBeDefined();
+    expect(view.container.querySelector('.sr-only[role="status"]')?.textContent).toBe(hint);
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+  expect(postMessage.mock.calls).toEqual([[{ type: "status" }], [{ type: "send-test" }]]);
+});
+
 it("establishes the polite live region before announcing a successful test", async () => {
   const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>({
     permission: "granted",
@@ -143,17 +182,17 @@ it("establishes the polite live region before announcing a successful test", asy
 
 it.for([
   {
+    fixture: "legacy permission advice",
     message: "Notification could not be sent. Check System Settings → Notifications and try again.",
-    toast: "Check System Settings → Notifications and try again.",
   },
   {
+    fixture: "arbitrary native error detail",
     message:
       "Synthetic private native error detail. Check System Settings → Notifications and try again.",
-    toast: "Couldn’t send the test notification. Try again.",
   },
 ])(
-  "announces one failed native send with only verified recovery copy: $toast",
-  async ({ message, toast }) => {
+  "announces a failed native send without forwarding its message: $fixture",
+  async ({ message }) => {
     const [native, setNative] = createSignal<NonNullable<NotificationProps["nativeNotifications"]>>(
       {
         permission: "granted",
@@ -162,8 +201,8 @@ it.for([
     );
     const host = document.body.appendChild(document.createElement("openclaw-toast-host"));
     onTestFinished(() => host.remove());
-    type TestOutcome = NonNullable<NonNullable<NotificationProps["nativeNotifications"]>["test"]>;
-    let completion = createDeferredCore<TestOutcome>();
+    type Snapshot = NonNullable<NotificationProps["nativeNotifications"]>;
+    let completion = createDeferredCore<Snapshot>();
     const onSend = vi.fn(() => {
       setNative({ permission: "granted", test: { state: "pending" } });
       return completion.promise;
@@ -189,13 +228,14 @@ it.for([
       button.click();
       expect(onSend).toHaveBeenCalledTimes(result.state === "error" ? 1 : 2);
       setNative({ permission: "granted", test: result });
-      completion.resolve(result);
+      completion.resolve({ permission: "granted", test: result });
       await waitForSolid(() => {
         expect(button.disabled).toBe(false);
         if (result.state === "error") {
           expect(host.querySelectorAll('[role="alert"]')).toHaveLength(1);
-          expect(host.textContent).toContain(toast);
-          expect(host.textContent).not.toContain("Synthetic private native error detail");
+          expect(host.querySelector('[role="alert"]')?.textContent).toBe(
+            "Couldn’t send the test notification. Try again.",
+          );
           expect(container.querySelector('.sr-only[role="status"]')?.textContent).toBe("");
           expect(container.textContent).not.toContain("Not sent");
         } else {
@@ -203,7 +243,7 @@ it.for([
         }
         expect(container.querySelector('[role="alert"]')).toBeNull();
       });
-      completion = createDeferredCore<TestOutcome>();
+      completion = createDeferredCore<Snapshot>();
       expect(container.querySelector("button")).toBe(button);
     }
     expect(onSend).toHaveBeenCalledTimes(2);
@@ -324,13 +364,11 @@ it("keeps settings available after an admitted command rejects", async () => {
 
 type DevicePreferencesListener = NonNullable<NotificationProps["onWebPushSetDevicePreferences"]>;
 
-function renderPreferences(
-  options: {
-    onDevice?: DevicePreferencesListener;
-    onUser?: NotificationProps["onWebPushSetUserPreferences"];
-    timeZone?: string;
-  } = {},
-) {
+function renderPreferences(options: {
+  onDevice?: DevicePreferencesListener;
+  onUser?: NotificationProps["onWebPushSetUserPreferences"];
+  timeZone?: string;
+}) {
   const [timeZone, setTimeZone] = createSignal(options.timeZone ?? "UTC");
   const device = { enabled: true, label: "phone", agentIds: ["main"] };
   const mounted = renderSection({

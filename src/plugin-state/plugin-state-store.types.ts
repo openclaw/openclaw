@@ -89,12 +89,13 @@ export type PluginStateKeyRange = {
   keyEndExclusive: string;
   limit: number;
   order?: "asc" | "desc";
+  exclusiveStart?: boolean;
+  valueFilter?: { path: string; equals: string };
 };
 
 export type PluginStateKeyRangeParams = {
   pluginId: string;
   namespace: string;
-  valueFilter?: { path: string; equals: string };
 } & PluginStateKeyRange;
 
 export type PluginStateMoveEntries = {

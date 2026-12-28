@@ -8,15 +8,21 @@ import {
   providerToolResultObserver,
   type BaseOpenAIStreamOptions,
 } from "../provider-options.js";
-import { prepareModelRequestBody } from "../transports/model-request-body.js";
-import { isNativeOpenAIEndpoint } from "../transports/openai-completions-compat.js";
+import {
+  modelRequestBodyState,
+  prepareModelRequestBody,
+} from "../transports/model-request-body.js";
+import {
+  isNativeOpenAIEndpoint,
+  usesNativeOpenAICodexResponsesBackend,
+} from "../transports/openai-completions-compat.js";
 import {
   responsesServiceTierObserver,
   type OpenAIResponsesRequestParams,
 } from "../transports/openai-responses-contracts.js";
 import { ResponsesStreamFailure } from "../transports/openai-responses-debug.js";
 import type { OpenAIResponsesReplayMode } from "../transports/openai-responses-item-recovery.js";
-import { normalizeOpenAIServiceTier } from "../transports/openai-responses-payload-policy.js";
+import { resolveOpenAIRequestTierForPricing } from "../transports/openai-responses-payload-policy.js";
 import {
   createResponsesStreamWithRecovery,
   createResponsesItemConflictRecovery,
@@ -69,32 +75,64 @@ export {
   createOpenAIResponsesAssistantOutput as createResponsesAssistantOutput,
 } from "../transports/openai-responses-replay-internal.js";
 
-const fastPricing = new Map([
+type ResponsesServiceTierPrice = {
+  multiplier: number;
+  nativeOnly: boolean;
+  promotion?: { multiplier: number; endsAt: number };
+};
+
+const fastPricing = new Map<string, ResponsesServiceTierPrice>([
   ["gpt-5.5", { multiplier: 2.5, nativeOnly: false }],
   ["gpt-4.1", { multiplier: 1.75, nativeOnly: true }],
   ["gpt-4.1-2025-04-14", { multiplier: 1.75, nativeOnly: true }],
 ]);
 
+const promotionalUltrafastPrice: ResponsesServiceTierPrice = {
+  multiplier: 6,
+  nativeOnly: false,
+  promotion: { multiplier: 3, endsAt: Date.parse("2027-03-01T08:00:00Z") },
+};
+
+const ultrafastPricing = new Map<string, ResponsesServiceTierPrice>([
+  ["gpt-6-astra", { multiplier: 6, nativeOnly: true }],
+  ["gpt-6.1-sol", { multiplier: 6, nativeOnly: true }],
+  ["gpt-6.2-astra", promotionalUltrafastPrice],
+  ["gpt-6.2-sol", promotionalUltrafastPrice],
+]);
+
 export function applyResponsesServiceTierPricing(
   usage: Usage,
   serviceTier: ResponseCreateParamsStreaming["service_tier"] | "fast" | undefined,
-  model: Pick<Model, "id"> & Partial<Pick<Model, "baseUrl">>,
+  model: Pick<Model, "id"> & Partial<Pick<Model, "baseUrl" | "api" | "provider">>,
   baseUrl = model.baseUrl,
 ): void {
   let multiplier = 1;
   if (serviceTier === "flex") {
     multiplier = 0.5;
-  } else if (serviceTier === "priority" || serviceTier === "fast") {
-    const rate = fastPricing.get(model.id);
-    multiplier =
-      rate && (!rate.nativeOnly || !baseUrl || isNativeOpenAIEndpoint({ baseUrl }))
-        ? rate.multiplier
-        : 2;
-  } else if (
-    serviceTier === "ultrafast" &&
-    /^(?:openai\/)?gpt-6\.2-(?:astra|sol)(?:-\d{4}-\d{2}-\d{2})?$/.test(model.id)
-  ) {
-    multiplier = Date.now() < Date.parse("2027-03-01T08:00:00Z") ? 3 : 6;
+  } else if (serviceTier === "priority" || serviceTier === "fast" || serviceTier === "ultrafast") {
+    const ultrafast = serviceTier === "ultrafast";
+    const rate = ultrafast
+      ? ultrafastPricing.get(model.id.replace(/^openai\//, "").replace(/-\d{4}-\d{2}-\d{2}$/, ""))
+      : fastPricing.get(model.id);
+    if (
+      rate &&
+      (!rate.nativeOnly ||
+        !baseUrl?.trim() ||
+        isNativeOpenAIEndpoint({ baseUrl }) ||
+        (ultrafast &&
+          usesNativeOpenAICodexResponsesBackend({
+            api: model.api,
+            provider: model.provider,
+            baseUrl,
+          })))
+    ) {
+      multiplier =
+        rate.promotion && Date.now() < rate.promotion.endsAt
+          ? rate.promotion.multiplier
+          : rate.multiplier;
+    } else {
+      multiplier = ultrafast ? 1 : 2;
+    }
   }
   if (multiplier === 1) {
     return;
@@ -201,7 +239,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
   buildParams: (
     model: Model<TApi>,
     replayMode: OpenAIResponsesReplayMode,
-  ) => OpenAIResponsesRequestParams;
+  ) => OpenAIResponsesRequestParams | Promise<OpenAIResponsesRequestParams>;
   processStreamOptions?: (
     baseUrl: string,
   ) => Pick<ResponsesStreamOptions, "serviceTier" | "applyServiceTierPricing">;
@@ -215,9 +253,9 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     itemRecovery = createResponsesItemConflictRecovery(output, model, options);
     const recovery = itemRecovery;
     const client = await params.createClient(model);
-    const encodeBody = prepareModelRequestBody(options);
+    const encodeBody = prepareModelRequestBody(options, undefined, "service_tier");
     const buildRequest = async (replayMode?: OpenAIResponsesReplayMode) => {
-      let request = params.buildParams(model, replayMode);
+      let request = await params.buildParams(model, replayMode);
       const nextRequest = await awaitProviderLifecycleCallback(
         options?.onPayload ? () => options.onPayload?.(request, model) : undefined,
         options?.signal,
@@ -244,7 +282,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     firstEventAbort = firstEvent;
     let started = false;
     let admittedRequest: OpenAIResponsesRequestParams | undefined;
-    let requestedTier: unknown;
+    let requestedTier: string | undefined;
     let responseHeaders: Headers | undefined;
     const requestOptions: ResponsesRequestOptions = {
       signal: firstEvent.signal,
@@ -260,10 +298,11 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       buildFullHistoryRequest: () => buildRequest(),
       buildItemConflictRequest: () => recovery.retry(buildRequest),
       canRetryStream: () => output.content.length === 0,
+      onReplayOverride: options && modelRequestBodyState(options).onReplayOverride,
       onServiceTierRejected: (tier) => responsesServiceTierObserver.reject(options, tier),
-      async wrapStream({ stream: openaiStream, response, attempt }) {
+      async wrapStream({ stream: openaiStream, response, attempt, requestServiceTier }) {
         responseHeaders = response.headers;
-        requestedTier = attempt.request.service_tier;
+        requestedTier = requestServiceTier;
         admittedRequest = attempt.kind === "initial" ? attempt.request : undefined;
         await prepareProviderResponseStream({
           signal: firstEvent.signal,
@@ -300,7 +339,7 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
       onProviderToolResult: providerToolResultObserver.get(options),
       promptCacheTtl: requestParams.prompt_cache_options?.ttl,
       resolveServiceTier: (responseTier) =>
-        responseTier ?? normalizeOpenAIServiceTier(requestedTier),
+        responseTier ?? resolveOpenAIRequestTierForPricing(requestedTier, model, client.baseURL),
       onServiceTier: (responseTier, response) =>
         responsesServiceTierObserver.observe(options, requestedTier, responseTier, response),
       canRetryIdentityConflict: () => hasOnlyResponsesFunctionTools(admittedRequest),
@@ -316,15 +355,22 @@ export async function runResponsesStreamLifecycle<TApi extends Api>(params: {
     if (
       params.model.provider === "openai" &&
       params.model.api === "openai-responses" &&
-      isRecord(rawError) &&
-      rawError.code === "misalignment_policy_violation"
+      isRecord(rawError)
     ) {
-      const review = readOpenAIMisalignmentReview(rawError.misalignment, false);
-      appendAssistantMessageDiagnostic(output, {
-        type: "provider_refusal",
-        timestamp: Date.now(),
-        details: { provider: "openai", category: "misalignment", ...(review ? { review } : {}) },
-      });
+      if (rawError.code === "misalignment_policy_violation") {
+        const review = readOpenAIMisalignmentReview(rawError.misalignment, false);
+        appendAssistantMessageDiagnostic(output, {
+          type: "provider_refusal",
+          timestamp: Date.now(),
+          details: { provider: "openai", category: "misalignment", ...(review ? { review } : {}) },
+        });
+      } else if (rawError.code === "cyber_policy") {
+        appendAssistantMessageDiagnostic(output, {
+          type: "provider_refusal",
+          timestamp: Date.now(),
+          details: { provider: "openai", category: "cyber" },
+        });
+      }
     }
     failTransportStream({
       stream,

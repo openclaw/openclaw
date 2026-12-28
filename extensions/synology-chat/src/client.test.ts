@@ -389,6 +389,8 @@ describe("resolveLegacyWebhookNameToChatUserId", () => {
     ]);
     expect(await lookup("jmn")).toBe(4);
     expect(await lookup("jmn67")).toBe(4);
+    expect(await lookup("broken")).toBeUndefined();
+    expect(get).toHaveBeenCalledOnce();
   });
 
   it("keeps user cache scoped per incoming URL", async () => {

@@ -1,3 +1,4 @@
+import { withProviderAcceptanceObserver } from "@openclaw/ai/transports";
 import type { StreamFn } from "openclaw/plugin-sdk/agent-core";
 import { captureSessionModelContextView } from "../../../config/sessions/session-model-context-view.js";
 import {
@@ -5,10 +6,16 @@ import {
   type SessionSourceAssertion,
 } from "../../../config/sessions/session-source-authority.js";
 import type { ImageContent, UserMessage } from "../../../llm/types.js";
+import { isRecordedAudioFact, readPersistedMediaFacts } from "../../../media/media-facts.js";
+import { readUnsentTurnRecordings } from "../../../sessions/reply-operation-steered-input.js";
 import { readModelPromptProjection } from "../../../sessions/user-turn-transcript.message.js";
 import type { createTrajectoryRuntimeRecorder } from "../../../trajectory/runtime.js";
 import { isTextContentBlock } from "../../content-blocks.js";
-import { type ContextHandoffRecord, withContextHandoff } from "../../harness/context-handoff.js";
+import {
+  type ContextHandoffRecord,
+  emitContextHandoff,
+  withContextHandoff,
+} from "../../harness/context-handoff.js";
 import type { Agent, AgentMessage } from "../../runtime/index.js";
 import type { NextUserMessagePersistence } from "../../session-tool-result-guard.js";
 import { buildSessionsYieldContextMessage } from "../../sessions-yield-context.js";
@@ -27,10 +34,9 @@ import {
 } from "../prompt-cache-observability.js";
 import type { MeasuredRequestContext } from "../prompt-cache-request-observer.js";
 import type { ActiveEmbeddedRunAttachment } from "../run-state.js";
-import { updateActiveEmbeddedRunSnapshot } from "../runs.js";
+import { recordActiveEmbeddedRunPrompt } from "../runs.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import { truncateOversizedToolResultsInMessages } from "../tool-result-truncation.js";
-import { snapshotRecentMessages } from "./attempt-context-summary.js";
 import { installModelPromptProjection, resolveModelPromptText } from "./attempt-llm-boundary.js";
 import type { UserTranscriptContext } from "./attempt-llm-boundary.types.js";
 import {
@@ -39,6 +45,7 @@ import {
 } from "./attempt-sessions-yield.js";
 import { waitForEmbeddedAbortSettle } from "./attempt-subscription-cleanup.js";
 import { wrapStreamFnWithMessageTransform } from "./message-transform-stream-wrapper.js";
+import type { RequestContextObservation } from "./preemptive-compaction.js";
 import type { createRequestBoundaryCompaction } from "./request-boundary-compaction.js";
 import { RequestBoundaryCompactedSignal } from "./request-boundary-signal.js";
 import {
@@ -83,17 +90,20 @@ export async function submitEmbeddedAttemptPrompt(input: {
     | "skipPreparedUserTurnMessage"
     | "afterRepetition"
     | "suppressNextUserMessagePersistence"
+    | "replyOperation"
     | "userTurnTranscriptRecorder"
     | "inputAlreadyDelivered"
     | "abortSignal"
   >;
+  beforePrompt?: () => Promise<void>;
   registration?: ActiveEmbeddedRunAttachment;
   activeSession: PromptSubmissionSession;
   appendContext?: string;
   contextTokenBudget: number;
   compactBeforeRequest?: ReturnType<typeof createRequestBoundaryCompaction>;
+  measureRequestBoundaryCompaction?: (compact: () => Promise<void>) => Promise<void>;
   /** The switch view this attempt opens its model's run with; its replies record it. */
-  contextHandoff?: ContextHandoffRecord;
+  contextHandoff?: { record: ContextHandoffRecord; runId: string };
   images: ImageContent[];
   modelPrompt: string;
   normalizeToolCallIds?: Parameters<typeof wrapStreamFnWithMessageTransform>[1];
@@ -101,15 +111,20 @@ export async function submitEmbeddedAttemptPrompt(input: {
   assertHostActive?: SessionSourceAssertion;
   getUserTranscriptContexts?: () => readonly UserTranscriptContext[] | undefined;
   withTranscriptWrite?: <T>(write: () => Promise<T>) => Promise<T>;
-  prepareRequestTokenPressure?: (context: Parameters<StreamFn>[1]) => FixedRequestTokenPressure;
+  prepareRequestTokenPressure?: (
+    context: Parameters<StreamFn>[1],
+    foregroundModel?: Parameters<StreamFn>[0],
+  ) => FixedRequestTokenPressure;
   onModelRequest?: (
     model: Parameters<StreamFn>[0],
     context: Parameters<StreamFn>[1],
     signal?: AbortSignal,
     fixedTokenPressure?: FixedRequestTokenPressure,
     extendsRequest?: MeasuredRequestContext,
-  ) => MeasuredRequestContext | undefined | Promise<MeasuredRequestContext | undefined>;
+  ) => RequestContextObservation | undefined | Promise<RequestContextObservation | undefined>;
   persistToolResultProjections: () => Promise<void>;
+  recordPrepWait?: (name: string, startedAt: number) => void;
+  startProviderRequestPreparation?: () => void;
   prependContext?: string;
   promptActiveSession: PromptActiveSession;
   runtimeContextMessage?: RuntimeContextCustomMessage;
@@ -120,7 +135,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
   toolResultMaxChars: number;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
   trajectoryRecorder: TrajectoryRecorder | null;
-  transcriptLeafId: string | null;
   transcriptPrompt: string;
 }): Promise<void> {
   const { activeSession, attempt } = input;
@@ -164,10 +178,18 @@ export async function submitEmbeddedAttemptPrompt(input: {
       ? [buildRepetitionRecoveryReminder()]
       : []),
   ];
+  const { recordPrepWait } = input;
+  let promptSubmissionStartedAt: number | undefined;
+  let agentLoopStartedAt: number | undefined;
+  let agentLoopContextStartedAt: number | undefined;
+  let promptProjectionWaitMs = 0;
+  let firstStreamRequest = true;
   const installProviderPromptHistoryTransform = (): (() => void) => {
     const baseStreamFn = activeSession.agent.streamFn;
     let attemptDispatched = false;
     const persistThenStream: StreamFn = async (model, context, options) => {
+      const measure = firstStreamRequest && recordPrepWait;
+      firstStreamRequest = false;
       const assembledView =
         captureCurrentPromptForModel &&
         input.compactBeforeRequest &&
@@ -182,39 +204,56 @@ export async function submitEmbeddedAttemptPrompt(input: {
             options?.signal?.throwIfAborted();
             (input.assertHostActive?.assertScopeCurrent ?? input.assertHostActive)?.();
           };
+          const persistenceStartedAt =
+            !attemptDispatched && recordPrepWait ? Date.now() : undefined;
           await userTurnRecorder?.waitForRuntimePersistence();
           assertRequestCurrent();
           await input.persistToolResultProjections();
+          if (persistenceStartedAt !== undefined) {
+            recordPrepWait?.("model-dispatch.transcript-persistence", persistenceStartedAt);
+          }
           assertRequestCurrent();
           const foregroundRequest = captureCurrentPromptForModel && !activeSession.isCompacting;
+          const tokenPressureStartedAt = measure && foregroundRequest ? Date.now() : undefined;
           const fixedTokenPressure = foregroundRequest
-            ? input.prepareRequestTokenPressure?.(context)
+            ? input.prepareRequestTokenPressure?.(context, model)
             : undefined;
-          const requestAnchor = foregroundRequest
+          if (tokenPressureStartedAt !== undefined) {
+            recordPrepWait?.("model-dispatch.token-pressure", tokenPressureStartedAt);
+          }
+          const observation = foregroundRequest
             ? await input.onModelRequest?.(model, context, options?.signal, fixedTokenPressure)
             : undefined;
           assertRequestCurrent();
-          if (foregroundRequest && input.compactBeforeRequest) {
-            await input.compactBeforeRequest(
-              async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
-                await input.onModelRequest?.(
-                  compactionModel,
-                  compactionContext,
-                  compactionOptions?.signal,
-                  input.prepareRequestTokenPressure?.(compactionContext),
-                  extendsRequest,
-                );
-                assertRequestCurrent();
-                return baseStreamFn(compactionModel, compactionContext, compactionOptions);
-              },
-              model,
-              context,
-              options,
-              requestAnchor,
-              fixedTokenPressure,
-              assembledView,
-            );
-            assertRequestCurrent();
+          const { compactBeforeRequest, measureRequestBoundaryCompaction } = input;
+          if (foregroundRequest && compactBeforeRequest) {
+            const compact = async () => {
+              await compactBeforeRequest(
+                async (compactionModel, compactionContext, compactionOptions, extendsRequest) => {
+                  await input.onModelRequest?.(
+                    compactionModel,
+                    compactionContext,
+                    compactionOptions?.signal,
+                    input.prepareRequestTokenPressure?.(compactionContext),
+                    extendsRequest,
+                  );
+                  assertRequestCurrent();
+                  input.startProviderRequestPreparation?.();
+                  return baseStreamFn(compactionModel, compactionContext, compactionOptions);
+                },
+                model,
+                context,
+                options,
+                observation?.previousRequest,
+                fixedTokenPressure,
+                observation?.projectedPressure,
+                assembledView,
+              );
+              assertRequestCurrent();
+            };
+            await (measureRequestBoundaryCompaction
+              ? measureRequestBoundaryCompaction(compact)
+              : compact());
           }
           assertRequestCurrent();
           input.assertHostActive?.();
@@ -224,20 +263,68 @@ export async function submitEmbeddedAttemptPrompt(input: {
               : undefined;
           const capture = projectionRecorder?.captureModelPromptProjection;
           if (sent && capture && readModelPromptProjection(sent) === undefined) {
+            const projectionStartedAt = measure ? Date.now() : undefined;
             const text =
               typeof sent.content === "string"
                 ? sent.content
                 : (sent.content.find(isTextContentBlock)?.text ?? "");
             const freeze = () => capture(text, assertRequestCurrent);
             await (input.withTranscriptWrite ? input.withTranscriptWrite(freeze) : freeze());
+            if (projectionStartedAt !== undefined) {
+              recordPrepWait?.("model-dispatch.prompt-projection-fallback", projectionStartedAt);
+            }
             assertRequestCurrent();
           }
+          let requestOptions = options;
           if (foregroundRequest) {
+            if (!attemptDispatched && input.contextHandoff) {
+              emitContextHandoff({
+                ...input.contextHandoff,
+                sessionKey: attempt.sessionKey,
+                provider: model.provider,
+                model: model.id,
+              });
+            }
             attemptDispatched = true;
-            projectionRecorder?.markSentToProvider?.();
+            const recordings = readUnsentTurnRecordings(attempt.replyOperation, projectionRecorder);
+            if (!recordings.some(({ recorder }) => recorder === projectionRecorder)) {
+              projectionRecorder?.markSentToProvider?.();
+            }
+            const submitted = recordings.filter(({ recorder }) => {
+              const key = persistedUserTurnKey(recorder);
+              return (
+                key &&
+                context.messages.some(
+                  (message) =>
+                    message.role === "user" &&
+                    "idempotencyKey" in message &&
+                    message.idempotencyKey === key &&
+                    readPersistedMediaFacts(message)?.some(isRecordedAudioFact),
+                )
+              );
+            });
+            if (submitted.length) {
+              const confirm = async () => {
+                for (const { recorder } of submitted) {
+                  recorder.markSentToProvider?.(assertRequestCurrent);
+                  await recorder.waitForRuntimePersistence();
+                }
+              };
+              requestOptions = withProviderAcceptanceObserver<NonNullable<typeof options>>(
+                {
+                  ...options,
+                  onResponse: async (response, responseModel) => {
+                    await confirm();
+                    return options?.onResponse?.(response, responseModel);
+                  },
+                },
+                ({ kind }) => (kind === "provider_stream_opened" ? confirm() : undefined),
+              );
+            }
           }
-          const stream = await baseStreamFn(model, context, options);
-          const handoff = foregroundRequest ? input.contextHandoff : undefined;
+          input.startProviderRequestPreparation?.();
+          const stream = await baseStreamFn(model, context, requestOptions);
+          const handoff = foregroundRequest ? input.contextHandoff?.record : undefined;
           if (handoff) {
             // Later turns of this model's run keep the view only when its replies record it.
             const result = stream.result.bind(stream);
@@ -251,6 +338,14 @@ export async function submitEmbeddedAttemptPrompt(input: {
     const providerPromptStreamFn = wrapStreamFnWithMessageTransform(
       persistThenStream,
       (messages, model) => {
+        if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+          recordPrepWait?.(
+            "model-dispatch.agent-loop-context",
+            agentLoopContextStartedAt + promptProjectionWaitMs,
+          );
+        }
+        const historyTransformStartedAt =
+          firstStreamRequest && recordPrepWait ? Date.now() : undefined;
         const providerPromptHistoryTruncation = truncateOversizedToolResultsInMessages(
           messages,
           input.contextTokenBudget,
@@ -265,7 +360,12 @@ export async function submitEmbeddedAttemptPrompt(input: {
         if (providerPromptHistoryTruncation.aggregateTruncatedCount > 0) {
           recordAggregateTruncation(attempt);
         }
-        return input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        const normalizedMessages =
+          input.normalizeToolCallIds?.(providerMessages, model) ?? providerMessages;
+        if (historyTransformStartedAt !== undefined) {
+          recordPrepWait?.("model-dispatch.stream-history-transform", historyTransformStartedAt);
+        }
+        return normalizedMessages;
       },
     );
     activeSession.agent.streamFn = providerPromptStreamFn;
@@ -275,19 +375,6 @@ export async function submitEmbeddedAttemptPrompt(input: {
       }
     };
   };
-
-  input.onFinalPromptText(transcriptPrompt);
-  input.trajectoryRecorder?.recordEvent("prompt.submitted", {
-    prompt: input.modelPrompt,
-    systemPrompt: input.systemPrompt,
-    messages: activeSession.messages,
-    imagesCount: input.images.length,
-  });
-  updateActiveEmbeddedRunSnapshot(input.registration, {
-    transcriptLeafId: input.transcriptLeafId,
-    messages: snapshotRecentMessages(activeSession.messages),
-    inFlightPrompt: transcriptPrompt,
-  });
 
   const internalPrompt =
     continueFromTranscript ||
@@ -308,11 +395,34 @@ export async function submitEmbeddedAttemptPrompt(input: {
         appendContext: input.appendContext,
         shouldCapturePrompt: () => captureCurrentPromptForModel,
         recorder: projectionRecorder,
+        recordPromptProjectionWait: recordPrepWait
+          ? (startedAt) => {
+              if (agentLoopContextStartedAt !== undefined && firstStreamRequest) {
+                const now = Date.now();
+                promptProjectionWaitMs += Math.max(0, now - startedAt);
+                recordPrepWait("model-dispatch.prompt-projection", now - promptProjectionWaitMs);
+              }
+            }
+          : undefined,
         withTranscriptWrite: input.withTranscriptWrite,
         getUserTranscriptContexts: input.getUserTranscriptContexts,
         assertCurrent: input.assertHostActive,
       });
+  const transformContext = activeSession.agent.transformContext;
+  if (recordPrepWait && transformContext) {
+    activeSession.agent.transformContext = (messages, signal) => {
+      if (agentLoopStartedAt !== undefined && agentLoopContextStartedAt === undefined) {
+        recordPrepWait("model-dispatch.prompt-submission", agentLoopStartedAt);
+        agentLoopContextStartedAt = Date.now();
+      }
+      return transformContext.call(activeSession.agent, messages, signal);
+    };
+  }
   const armModelPromptTransform = (submitted: boolean) => {
+    if (submitted && promptSubmissionStartedAt !== undefined && agentLoopStartedAt === undefined) {
+      recordPrepWait?.("model-dispatch.prompt-preflight", promptSubmissionStartedAt);
+      agentLoopStartedAt = Date.now();
+    }
     captureCurrentPromptForModel ||= submitted;
   };
   const promptOptions = {
@@ -330,6 +440,22 @@ export async function submitEmbeddedAttemptPrompt(input: {
       activeSession[agentSessionQueuePromptContext](message),
     );
     try {
+      const beforePromptStartedAt = recordPrepWait && input.beforePrompt ? Date.now() : undefined;
+      await input.beforePrompt?.();
+      if (beforePromptStartedAt !== undefined) {
+        recordPrepWait?.("model-dispatch.before-prompt", beforePromptStartedAt);
+      }
+      attempt.abortSignal?.throwIfAborted();
+      input.assertHostActive?.();
+      input.onFinalPromptText(transcriptPrompt);
+      input.trajectoryRecorder?.recordEvent("prompt.submitted", {
+        prompt: input.modelPrompt,
+        systemPrompt: input.systemPrompt,
+        messages: activeSession.messages,
+        imagesCount: input.images.length,
+      });
+      recordActiveEmbeddedRunPrompt(input.registration, transcriptPrompt);
+      promptSubmissionStartedAt = recordPrepWait ? Date.now() : undefined;
       await input.promptActiveSession(submittedPrompt, promptOptions);
     } finally {
       for (const cleanup of cleanupPromptContext) {
@@ -341,6 +467,9 @@ export async function submitEmbeddedAttemptPrompt(input: {
       input.setNextUserMessagePersistence?.("normal");
     }
     cleanupProviderPromptHistoryTransform();
+    if (recordPrepWait && transformContext) {
+      activeSession.agent.transformContext = transformContext;
+    }
     cleanupModelPromptTransform();
   }
 }
@@ -395,13 +524,27 @@ type EmbeddedAttemptPromptErrorOutcome = {
   };
 };
 
+/** Saves accepted messages the closing attempt withdrew, in order, for the next attempt to read. */
+export async function saveWithdrawnMail(
+  session: AgentSession,
+  mail: readonly UserMessage[] = [],
+  signal?: AbortSignal,
+): Promise<void> {
+  for (const message of mail) {
+    signal?.throwIfAborted();
+    if (await session.sessionManager.appendMessageAsync(message)) {
+      session.messages.push(message);
+    }
+  }
+}
+
 export async function handleEmbeddedAttemptPromptError(input: {
   activeSession: AgentSession;
   attempt: PromptErrorAttempt;
   error: unknown;
   markYieldAborted: () => void;
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
-  withdrawnYieldMail?: readonly UserMessage[];
+  withdrawnMail?: readonly UserMessage[];
   yieldAbortSettled: Promise<void> | null;
   yieldDetected: boolean;
   yieldMessage: string | null;
@@ -422,12 +565,11 @@ export async function handleEmbeddedAttemptPromptError(input: {
         input.activeSession.sessionManager,
         async () => {
           const rewritten = await stripSessionsYieldArtifacts(input.activeSession);
-          for (const message of input.withdrawnYieldMail ?? []) {
-            input.attempt.abortSignal?.throwIfAborted();
-            if (await input.activeSession.sessionManager.appendMessageAsync(message)) {
-              input.activeSession.messages.push(message);
-            }
-          }
+          await saveWithdrawnMail(
+            input.activeSession,
+            input.withdrawnMail,
+            input.attempt.abortSignal,
+          );
           return rewritten;
         },
       );

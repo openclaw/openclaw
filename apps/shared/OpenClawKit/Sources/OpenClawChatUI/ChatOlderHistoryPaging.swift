@@ -33,7 +33,7 @@ extension View {
         self.onScrollGeometryChange(for: CGFloat.self) { geometry in
             geometry.contentOffset.y + geometry.contentInsets.top
         } action: { _, topDistance in
-            // A failed read stays manual until "Show earlier" succeeds (web `chat-pane-history.ts:332-337`).
+            // A failed read stays manual until "Try again" succeeds (web `chat-pane-history.ts:332-337`).
             guard reader.observe(topDistance: topDistance, readerScrolling: scroll.isUserScrolling),
                   viewModel.canLoadOlderHistory, !viewModel.isLoadingOlderHistory,
                   !viewModel.olderHistoryLoadFailed else { return }
@@ -52,8 +52,9 @@ extension View {
     }
 }
 
-/// First List row while older history exists. Its height is constant across idle, loading and
-/// failed states so the rows below it never move until a page is prepended.
+/// First List row while older history exists. It always lays out the failure line, hidden unless
+/// the read failed, so its height is the same in the idle, loading and failed states and the rows
+/// below never move until a page is prepended, even when that line wraps at large text sizes.
 struct ChatOlderHistoryBoundaryRow: View {
     let viewModel: OpenClawChatViewModel
     let load: @MainActor () -> Void
@@ -61,17 +62,20 @@ struct ChatOlderHistoryBoundaryRow: View {
     var body: some View {
         if self.viewModel.canLoadOlderHistory {
             ZStack {
+                self.failureLine.hidden()
                 if self.viewModel.isLoadingOlderHistory {
                     ProgressView()
                         .controlSize(.small)
                         .accessibilityLabel(Text("Loading earlier messages"))
                 } else if self.viewModel.olderHistoryLoadFailed {
                     Button(action: self.load) {
-                        Text("Show earlier")
-                            .font(OpenClawChatTypography.footnote)
+                        self.failureLine
+                            .frame(maxHeight: .infinity)
+                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(.secondary)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(Text("Couldn’t load earlier messages, Try again"))
+                    .accessibilityHint(Text("Loads the earlier messages again."))
                     .accessibilityIdentifier("chat-older-history-retry")
                 }
             }
@@ -80,6 +84,25 @@ struct ChatOlderHistoryBoundaryRow: View {
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
         }
+    }
+
+    private var failureLine: some View {
+        Text(Self.failureMessage)
+            .font(OpenClawChatTypography.footnote)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+    }
+
+    /// One translatable sentence; only the action keeps the primary color.
+    private static var failureMessage: AttributedString {
+        let action = String(localized: "Try again")
+        var message = AttributedString(
+            String(format: String(localized: "Couldn’t load earlier messages · %@"), action))
+        message.foregroundColor = .secondary
+        if let range = message.range(of: action, options: .backwards) {
+            message[range].foregroundColor = .primary
+        }
+        return message
     }
 }
 #endif

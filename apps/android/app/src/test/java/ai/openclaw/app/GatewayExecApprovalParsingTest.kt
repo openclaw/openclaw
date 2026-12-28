@@ -196,6 +196,34 @@ class GatewayExecApprovalParsingTest {
   }
 
   @Test
+  fun participantApprovalDecodesReviewFieldsAndOffersAllowOnceAndDeny() {
+    fun payload(
+      canDecide: String = "true",
+      hasReviewEvidence: String = "true",
+    ): String =
+      """
+      {"approval":{
+        "id":"plugin:participant-write","urlPath":"/approve/plugin%3Aparticipant-write","status":"pending",
+        "createdAtMs":100,"expiresAtMs":200,"canDecide":$canDecide,
+        "presentation":{
+          "kind":"plugin","title":"Allow Carol to use write?","description":"Carol is a participant in this session.",
+          "detail":"{\n  \"content\": \"a  b\\u{202E}\"\n}…[truncated]","hasReviewEvidence":$hasReviewEvidence,
+          "severity":"warning","toolName":"write","allowedDecisions":["allow-once","deny"]
+        }
+      },"canDecide":$canDecide}
+      """.trimIndent()
+
+    val pending =
+      parseGatewayExecApprovalGetPayload(payload(), json, "plugin:participant-write") as GatewayExecApprovalSnapshot.Pending
+    assertEquals(GatewayApprovalKind.Plugin, pending.summary.kind)
+    assertEquals(listOf("allow-once", "deny"), pending.summary.allowedDecisions)
+    assertEquals("{\n  \"content\": \"a  b\\u{202E}\"\n}…[truncated]", pending.summary.commandPreview)
+    assertTrue(parseGatewayExecApprovalGetPayload(payload(canDecide = "false"), json, "plugin:participant-write") is GatewayExecApprovalSnapshot.Pending)
+    assertNull(parseGatewayExecApprovalGetPayload(payload(canDecide = "\"yes\""), json, "plugin:participant-write"))
+    assertNull(parseGatewayExecApprovalGetPayload(payload(hasReviewEvidence = "1"), json, "plugin:participant-write"))
+  }
+
+  @Test
   fun unifiedParsingRejectsWrongOwnerIdentityAndMalformedVerdicts() {
     assertNull(
       parseGatewayExecApprovalGetPayload(

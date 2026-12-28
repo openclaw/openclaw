@@ -224,22 +224,6 @@ extension EnvironmentValues {
     /// Set by the user bubble for the reactions pill it anchors.
     @Entry var openClawReactionPillOnUserBubble = false
 }
-
-/// Reaction errors stay under the message; the pill itself has no room for text.
-@MainActor
-struct ChatMessageReactionError: View {
-    let viewModel: OpenClawChatViewModel
-    let message: OpenClawChatMessage
-
-    var body: some View {
-        if let error = self.viewModel.reactionError(for: self.message) {
-            Text(error)
-                .font(OpenClawChatTypography.caption)
-                .foregroundStyle(OpenClawChatTheme.danger)
-                .accessibilityIdentifier("chat-reaction-error")
-        }
-    }
-}
 #endif
 
 enum ChatReactionNames {

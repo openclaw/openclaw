@@ -519,6 +519,59 @@ describe("auth publication generation recovery", () => {
     }
   });
 
+  it.for(["before", "after", "worker-only"] as const)(
+    "keeps workspace plugins and publishes current credentials across overlapping updates (%s)",
+    async (phase, { signal }) => {
+      const agents =
+        phase === "worker-only" ? ["default", "middle", "worker"] : ["default", "worker"];
+      const config = {};
+      mocks.configuredAgentIds = agents;
+      await refresh(config, { gatewayLifecycle: true, catalogMode: "static" });
+      const inputs = agents.map((id) => fixture.agentInput(id, config));
+      const before = await Promise.all(inputs.map((input) => prepare(input)));
+      const capture = createEnteredGate();
+      expect(before[0]?.pluginRegistry).not.toBe(before[1]?.pluginRegistry);
+      mocks.resolveAmbientCredentials.mockClear();
+      if (phase === "after") {
+        mocks.resolveAmbientCredentials.mockImplementationOnce(() => ({}));
+      }
+      mocks.resolveAmbientCredentials.mockImplementationOnce(async () => {
+        await capture.wait();
+        return {};
+      });
+      const mutate = () => mocks.mutationListener?.({ affectsInheritedStores: true });
+      mutate();
+      const waiting = Promise.all(inputs.map((input) => prepare(input)));
+      const latest = { custom: { type: "api_key" as const, key: "latest" } };
+      try {
+        await withinTest(capture.entered, signal);
+        mocks.authStorage.getAll.mockReturnValue(latest);
+        if (phase === "worker-only") {
+          mocks.mutationListener?.({
+            agentDir: fixture.state.agentDir("worker"),
+            affectsInheritedStores: false,
+          });
+        } else {
+          mutate();
+        }
+      } finally {
+        capture.release();
+      }
+      const current = await waiting;
+      if (phase === "worker-only") {
+        expect(mocks.resolveAmbientCredentials).toHaveBeenCalledTimes(agents.length + 1);
+      }
+      for (const [i, snapshot] of current.entries()) {
+        expect(snapshot.isCurrent()).toBe(true);
+        expect(before[i]?.isCurrent()).toBe(false);
+        expect(snapshot.pluginRegistry).toBe(before[i]?.pluginRegistry);
+        expect(
+          getPreparedModelRuntimeAuthStore(snapshot)?.profiles["custom:default"],
+        ).toMatchObject(latest.custom);
+      }
+    },
+  );
+
   it("refreshes owners merged into an already queued recovery component", async () => {
     const { config, registry } = await publishOwner(["default", "worker"]);
     const currentRegistry = createEmptyPluginRegistry();

@@ -12,6 +12,10 @@ import { flattenTranslations } from "./control-ui-i18n-sync-plan.ts";
 import { exactIdFilter } from "./rolldown-id-filter.mts";
 
 const namespace = "publicReader.";
+const localeMemoryPaths = (rootDir: string) =>
+  SUPPORTED_LOCALES.filter((locale) => locale !== DEFAULT_LOCALE).map((locale) =>
+    path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl"),
+  );
 
 export function loadPublicSessionLocales(
   rootDir = process.cwd(),
@@ -46,9 +50,7 @@ export function loadPublicSessionLocales(
 }
 
 export function createPublicSessionLocalesLoader(rootDir = process.cwd()) {
-  const memoryPaths = SUPPORTED_LOCALES.filter((locale) => locale !== DEFAULT_LOCALE).map(
-    (locale) => path.join(rootDir, "ui/src/i18n/.i18n", locale + ".tm.jsonl"),
-  );
+  const memoryPaths = localeMemoryPaths(rootDir);
   let cached:
     | { locales: ReturnType<typeof loadPublicSessionLocales>; inputs: string[] }
     | undefined;
@@ -86,6 +88,10 @@ export function createPublicSessionLocalesPlugin(
       handler(_code, id) {
         if (path.normalize(id) !== runtimePath) {
           return undefined;
+        }
+        for (const file of localeMemoryPaths(rootDir)) {
+          recordInput?.(file);
+          this.addWatchFile(file);
         }
         const locales = loadLocales((file) => {
           recordInput?.(file);

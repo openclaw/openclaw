@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { readConfigMachineStateRowInDatabase } from "../state/config-machine-state-row.js";
 import { writeConfigMachineStateInDatabase } from "../state/config-machine-state-write.js";
+import type { OpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { approveDevicePairingInWorker } from "./device-pairing-approval.kernel.js";
 import { removePairedDeviceRoleInWorker } from "./device-pairing-core.kernel.js";
 import type {
@@ -21,7 +22,13 @@ type NodeListing = Pick<OpenClawIdNodePairingProvenance, "peerKey" | "authority"
 
 const receiptKey = ({ peerKey, authority }: NodeListing) =>
   `devicePairing.openclawIdNode.${peerKey}.${createHash("sha256")
-    .update(JSON.stringify([authority.clawId, authority.rootPub, authority.listedSeq]))
+    .update(
+      JSON.stringify(
+        "v" in authority
+          ? [authority.v, authority.clawId, authority.generation, authority.grantId]
+          : [authority.clawId, authority.rootPub, authority.listedSeq],
+      ),
+    )
     .digest("hex")}`;
 
 export function consumeOpenClawIdNodePairingInWorker(
@@ -103,11 +110,14 @@ export function approveOpenClawIdNodeInWorker(
   return result;
 }
 
-export function removeOpenClawIdNodePairingsInWorker(input: {
-  peerKeys: readonly string[];
-  sources?: readonly OpenClawIdNodePairingProvenance[];
-  nowMs: number;
-}): string[] {
+export function removeOpenClawIdNodePairingsInWorker(
+  input: {
+    peerKeys: readonly string[];
+    sources?: readonly OpenClawIdNodePairingProvenance[];
+    nowMs: number;
+  },
+  context: { database: OpenClawStateDatabase },
+): string[] {
   const peers = new Set(input.peerKeys);
   const removed: string[] = [];
   const state = loadDevicePairingStateForMutation(input.nowMs);
@@ -117,22 +127,19 @@ export function removeOpenClawIdNodePairingsInWorker(input: {
       !provenance ||
       !peers.has(provenance.peerKey) ||
       (input.sources &&
-        !input.sources.some(
-          (source) =>
-            source.peerKey === provenance.peerKey &&
-            source.authority.clawId === provenance.authority.clawId &&
-            source.authority.rootPub === provenance.authority.rootPub &&
-            source.authority.listedSeq === provenance.authority.listedSeq,
-        ))
+        !input.sources.some((source) => receiptKey(source) === receiptKey(provenance)))
     ) {
       continue;
     }
     if (
-      removePairedDeviceRoleInWorker({
-        deviceId: device.deviceId,
-        role: "node",
-        nowMs: input.nowMs,
-      })
+      removePairedDeviceRoleInWorker(
+        {
+          deviceId: device.deviceId,
+          role: "node",
+          nowMs: input.nowMs,
+        },
+        context,
+      )
     ) {
       removed.push(device.deviceId);
     }

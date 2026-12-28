@@ -28,7 +28,7 @@ type AgentCommandFn = (
   ...args: unknown[]
 ) => Promise<AgentCommandResult | void>;
 type SendWhatsAppFn = (...args: unknown[]) => Promise<{ messageId: string; toJid: string }>;
-export type RunBtwSideQuestionFn = (...args: unknown[]) => Promise<unknown>;
+export type RunSessionSideForkFn = (...args: unknown[]) => Promise<unknown>;
 type DispatchInboundMessageFn = (
   ...args: Parameters<typeof import("../auto-reply/dispatch.js").dispatchInboundMessage>
 ) => Promise<unknown>;
@@ -72,7 +72,7 @@ const gatewayTestHoisted = resolveGatewayTestFileFixture(
     },
     cronIsolatedRun: vi.fn<CronIsolatedRunFn>(async () => ({ status: "ok", summary: "ok" })),
     agentCommand: vi.fn<AgentCommandFn>().mockResolvedValue(undefined),
-    runBtwSideQuestion: vi.fn<RunBtwSideQuestionFn>().mockResolvedValue(undefined),
+    runSessionSideFork: vi.fn<RunSessionSideForkFn>().mockResolvedValue(undefined),
     dispatchInboundMessage: vi.fn<DispatchInboundMessageFn>(),
     testIsNixMode: { value: false },
     embeddedRunMock: {

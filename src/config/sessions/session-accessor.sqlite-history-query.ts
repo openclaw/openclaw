@@ -1,15 +1,11 @@
 import { channel } from "node:diagnostics_channel";
 import { resolveIntegerOption } from "@openclaw/normalization-core/number-coercion";
-import type {
-  SessionTranscriptDisplayDeltaResult,
-  SessionTranscriptMessageByIdOptions,
-} from "../../gateway/session-transcript-read.types.js";
+import type { SessionTranscriptMessageByIdOptions } from "../../gateway/session-transcript-read.types.js";
 import {
   resolveTranscriptStandInThresholdBytes,
   SOURCE_PAGE_MAX_BYTES,
 } from "../../gateway/session-transcript-source-pages.js";
 import { registerNodeSqliteDisposeCallback } from "../../infra/kysely-sync-cache-state.js";
-import { executeSqliteQuerySync } from "../../infra/kysely-sync.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 import { isPostgresSqlConnection, sqlPublicationAnchor } from "../../infra/sql-connection.js";
 import { hasUncommittedSqliteWrites } from "../../infra/sqlite-schema-facts.js";
@@ -26,10 +22,7 @@ import {
 } from "../../sessions/transcript-display-row.js";
 import type { TranscriptReadWindowOptions } from "../../sessions/transcript-read-window.js";
 import { isVisibleTranscriptRecord } from "../../sessions/transcript-record-visibility.js";
-import type {
-  SessionTranscriptRawDeltaLimits,
-  TranscriptEvent,
-} from "./session-accessor.sqlite-contract.js";
+import type { TranscriptEvent } from "./session-accessor.sqlite-contract.js";
 import { positionTranscriptDisplayEvents } from "./session-accessor.sqlite-display-position.js";
 import {
   parseStoredTranscriptEvent,
@@ -51,14 +44,12 @@ import type {
   VisibleHistoryProjection,
 } from "./session-accessor.sqlite-history-projection.types.js";
 import {
-  getActiveTranscriptKysely,
   readSnapshotEventRows,
   type SessionTranscriptMessageAnchorPage,
   type SessionTranscriptMessageEventPage,
   type CurrentTranscriptProjection,
   type SessionTranscriptMessageEvent,
 } from "./session-accessor.sqlite-projection-read.js";
-import { readTranscriptRawDeltaFromProjection } from "./session-accessor.sqlite-raw-delta-read.js";
 import {
   hasUnindexedVisibleMessages,
   iterateVisibleMessageRange,
@@ -125,6 +116,7 @@ function readVisibleHistoryRange(
   endExclusive: number,
   history: VisibleHistoryProjection,
   standInAboveBytes?: number,
+  omitDisplayPositions = false,
 ): SessionTranscriptMessageEvent[] {
   const range = resolveVisibleHistoryRange(history, start, endExclusive);
   if (range.boundedEnd <= range.boundedStart) {
@@ -141,11 +133,10 @@ function readVisibleHistoryRange(
     range.boundaries.values(),
     standInAboveBytes,
   );
-  return positionTranscriptDisplayEvents(
-    projection,
-    history.displaySource,
-    Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents)),
-  );
+  const events = Array.from(mergeVisibleHistoryEvents(range, messages, boundaryEvents));
+  return omitDisplayPositions
+    ? events
+    : positionTranscriptDisplayEvents(projection, history.displaySource, events);
 }
 
 function* mergeVisibleHistoryEvents(
@@ -297,58 +288,6 @@ function resolveHistoryEventById(
       };
 }
 
-export type { SessionTranscriptDisplayDeltaResult } from "../../gateway/session-transcript-read.types.js";
-
-export function readTranscriptDisplayDeltaFromProjection(
-  projection: CurrentTranscriptProjection,
-  readLimits: SessionTranscriptRawDeltaLimits = {},
-): SessionTranscriptDisplayDeltaResult {
-  const result = readTranscriptRawDeltaFromProjection(projection, readLimits);
-  if (result.kind !== "page") {
-    return result;
-  }
-  if (result.events.length === 0) {
-    return { ...result, activeLeafEntryId: projection.state.leafEventId };
-  }
-  const history = resolveVisibleHistoryProjection(projection);
-  const visible = resolveVisibleMessagePositions(projection);
-  const firstSeq = result.events[0]!.seq;
-  const lastSeq = result.events.at(-1)!.seq;
-  const db = getActiveTranscriptKysely(projection.database);
-  const sequences = new Map(
-    executeSqliteQuerySync(
-      projection.database.db,
-      db
-        .selectFrom("session_transcript_active_events")
-        .select(["event_seq", "message_position"])
-        .where("session_id", "=", projection.resolved.sessionId)
-        .where("event_seq", ">=", firstSeq)
-        .where("event_seq", "<=", lastSeq)
-        .where("message_position", "is not", null),
-    ).rows.map((row) => [
-      row.event_seq,
-      row.message_position === null
-        ? undefined
-        : resolveHistoryMessageSequence(visible, history, row.message_position),
-    ]),
-  );
-  for (const event of result.events) {
-    const boundary = history.boundariesBySeq.get(event.seq);
-    if (boundary) {
-      sequences.set(boundary.eventSeq, boundary.displayPosition + 1);
-    }
-  }
-  const events = positionTranscriptDisplayEvents(
-    projection,
-    history.displaySource,
-    result.events.map((row) => {
-      const messageSeq = sequences.get(row.seq);
-      return { ...row, eventSeq: row.seq, ...(messageSeq === undefined ? {} : { messageSeq }) };
-    }),
-  );
-  return { ...result, activeLeafEntryId: projection.state.leafEventId, events };
-}
-
 function readRecentHistoryInSnapshot(
   projection: CurrentTranscriptProjection,
   history: VisibleHistoryProjection,
@@ -473,6 +412,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     maxBytes?: number;
     allowOversizedFirst?: boolean;
     recentAtHead?: TranscriptRecentReadLimits;
+    omitDisplayPositions?: boolean;
   } & TranscriptReadWindowOptions,
 ): SessionTranscriptMessageEventPage {
   let options = inputOptions;
@@ -534,6 +474,7 @@ export function readSessionTranscriptHistoryEventPageFromProjection(
     endExclusive,
     history,
     resolveTranscriptStandInThresholdBytes(maxBytes),
+    options.omitDisplayPositions,
   );
   return {
     activeLeafEntryId: projection.state.leafEventId,

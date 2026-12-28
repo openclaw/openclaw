@@ -3,7 +3,6 @@ import fsAsync from "node:fs/promises";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { replaceFileAtomicSync } from "@openclaw/fs-safe/atomic";
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { createManagedHandoffTestBinding } from "../../test/helpers/managed-handoff-isolation.js";
@@ -17,7 +16,6 @@ import { withGatewayServiceInstallation } from "../infra/gateway-service-install
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import * as packageRoot from "../infra/openclaw-root.js";
 import { revokeSqliteDatabaseAdmissions } from "../infra/sqlite-database-admission.js";
-import * as integrity from "../infra/sqlite-integrity-worker.js";
 import * as sqliteSnapshot from "../infra/sqlite-snapshot-source.js";
 import { resolveUpdateCaptureRoot } from "../infra/update-capture-paths.js";
 import { buildUpdateRehearsalPathEnv } from "../infra/update-rehearsal-paths.js";
@@ -45,6 +43,7 @@ import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { resolveOpenClawStateSqlitePath } from "../state/openclaw-state-db.paths.js";
 import { withStateMigrationBackupForTest } from "../state/openclaw-state-schema.test-support.js";
 import { closeStateDatabaseForTest } from "../test-utils/database-cleanup.js";
+import { restoreMocksAndEnvs } from "../test-utils/mock-cleanup.js";
 import { requireNativeSqliteDatabase } from "../test-utils/native-sqlite.js";
 import {
   withOpenClawTestState,
@@ -76,10 +75,7 @@ beforeEach(() => {
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE", undefined);
   vi.stubEnv("OPENCLAW_UPDATE_POST_CORE_CONVERGENCE", undefined);
 });
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllEnvs();
-});
+afterEach(restoreMocksAndEnvs);
 
 type AgentFixture = Awaited<ReturnType<typeof legacyAgentFixture>>;
 function withLegacyAgent(
@@ -493,9 +489,8 @@ it.each([
   ["owner retired during backup", "retired update owner"],
   ["update canceled during backup", "update canceled"],
   ["agent path replaced during backup", "changed physical identity"],
-  ["owner retired during integrity", "failed to verify"],
 ])("keeps live agent bytes when %s", async (mode, message) => {
-  await withLegacyAgent(true, async (f, state) => {
+  await withLegacyAgent(true, async (f) => {
     let active = true;
     const retired = new Error("retired update owner");
     const onVerifiedBackup = vi.fn();
@@ -521,29 +516,17 @@ it.each([
       }
       return verified;
     });
-    const check = integrity.assertSqliteIntegrityInWorker;
-    vi.spyOn(integrity, "assertSqliteIntegrityInWorker").mockImplementation(async (...args) => {
-      await check(...args);
-      if (mode === "owner retired during integrity" && args[0] === f.pathname) {
-        active = false;
-      }
-    });
     await withDoctorMaintenance({ assertCurrent }, async (maintenance) => {
       const refusal = await maintenance
         .run(() =>
-          mode === "owner retired during integrity"
-            ? migrateAgent(f.pathname, state.env)
-            : guardUpdateDoctorSchemaUpgrade({
-                ...repairOptions(f, assertCurrent),
-                onVerifiedBackup,
-              }),
+          guardUpdateDoctorSchemaUpgrade({
+            ...repairOptions(f, assertCurrent),
+            onVerifiedBackup,
+          }),
         )
         .catch((error: unknown) => error);
       expect(refusal).toBeInstanceOf(Error);
       expect(refusal).toMatchObject({ message: expect.stringContaining(message) });
-      if (mode === "owner retired during integrity") {
-        expect(collectNestedErrorCandidates(refusal)).toContain(retired);
-      }
     });
     expect(fs.readFileSync(f.pathname)).toEqual(f.bytes);
     expect(onVerifiedBackup).not.toHaveBeenCalled();

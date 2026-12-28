@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, expect, it, onTestFinished, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import type { AgentRuntimeRestrictionErrorDetails } from "../../../../packages/gateway-protocol/src/index.js";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
@@ -8,6 +8,7 @@ import type { SessionsPatchResult } from "../../api/types.ts";
 import { createSessionsListResult } from "../../test-helpers/chat-model.ts";
 import { createTestGatewayClient } from "../../test-helpers/gateway-client.ts";
 import { sessionMutationGatewayHello } from "../../test-helpers/gateway-methods.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import { waitForConfirmDialogActions } from "../../test-helpers/modal-dialog.ts";
 import { createStorageMock } from "../../test-helpers/storage.ts";
 import { waitForFast } from "../../test-helpers/wait-for.ts";
@@ -17,10 +18,7 @@ import { retireChatModelSelectionOwnership, switchChatModel } from "./chat-sessi
 import { getPendingChatPickerPatch, patchChatSessionSettings } from "./chat-settings-patches.ts";
 import { installOutboxBrowserStorage } from "./outbox-browser.test-support.ts";
 
-afterEach(() => {
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-});
+useMockCleanup({ unstubGlobals: true });
 
 const recovery = {
   action: "use-native-permissions",
@@ -296,6 +294,30 @@ it.each([
     });
     expect(patches[1]?.[1]).not.toHaveProperty("nativeRuntimeConsent");
     expect(requestCalls(host.request, "config.patch")).toHaveLength(0);
+  },
+);
+
+it.each([
+  ["permission-mode", "OpenCode can’t enforce this session’s current permissions."],
+  ["sandbox", "OpenCode runs on the computer running OpenClaw, outside this session’s sandbox."],
+  [
+    "tool-policy",
+    "OpenCode can’t enforce this session’s restrictions on the tools it runs itself.",
+  ],
+  ["workspace-only", "OpenCode can’t limit its own file access to this session’s workspace."],
+] as const)(
+  "explains the %s refusal before and after canceling confirmation",
+  async (reason, text) => {
+    const { host, selection, modal } = await selecting({ details: { reason } });
+    expect(modal.textContent).toContain(text);
+    expect(modal.textContent).toContain("OpenClaw-managed tools keep their own policy checks.");
+    click(modal, "Cancel");
+    await expect(selection).resolves.toBe(false);
+    expect(host.chatError).toBe(
+      `${text} Choose another model to keep this session’s current execution restrictions.`,
+    );
+    expect(host.chatMessage).toBe("Keep this draft; never replay it");
+    expectRequestCounts(host.request, { "sessions.patch": 1, "config.patch": 0, "chat.send": 0 });
   },
 );
 

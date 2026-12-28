@@ -14,6 +14,64 @@ import * as workflow from "./ci-workflow.test-support.js";
 
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 
+it.each([
+  ["ffmpeg ffprobe", "", 0, 0],
+  ["", "ffmpeg ffprobe", 0, 0],
+  ["ffprobe", "", 0, 1],
+  ["ffmpeg", "", 0, 1],
+  ["", "ffmpeg ffprobe", 100, 100],
+] as const)(
+  "requires both media tools using only Ubuntu (present: %s, installed: %s, update: %s)",
+  (present, installed, updateStatus, status) => {
+    const root = tempDirs.make("openclaw-media-tools-");
+    const aptSource = path.join(root, "sources.list.d/ubuntu.sources");
+    const disabledSources = path.join(root, "openclaw-ui-media-apt-sourceparts-disabled");
+    mkdirSync(path.dirname(aptSource));
+    writeFileSync(aptSource, "Types: deb\n");
+    const tools = (names: string) => names.split(" ").filter(Boolean);
+    for (const name of tools(present)) {
+      workflow.writeExecutable(path.join(root, name), ["#!/bin/bash", "exit 0"]);
+    }
+    const result = workflow.runWorkflowShellScript(
+      `PATH=${workflow.quoteShell(root)}
+       sudo() {
+         if [[ "$*" != "apt-get -o Dir::Etc::sourcelist=$APT_SOURCE -o Dir::Etc::sourceparts=$APT_SOURCE_PARTS "* ]]; then
+           echo "403 unrelated image repository" >&2
+           return 100
+         fi
+         shift 5
+         echo "$*" >&2
+         case "$*" in
+           "update --no-list-cleanup") return 0 ;;
+           "update --no-list-cleanup --error-on=any") return "$UPDATE_STATUS" ;;
+           "install -y --no-install-recommends ffmpeg")
+             for name in $INSTALL; do /bin/ln -s /bin/bash "$PATH/$name"; done ;;
+           *) return 86 ;;
+         esac
+       }
+       ${readFileSync("scripts/ci-install-ui-media.sh", "utf8").replaceAll("/etc/apt/", root + path.sep)}`,
+      {
+        env: {
+          ...process.env,
+          RUNNER_TEMP: root,
+          APT_SOURCE: aptSource,
+          APT_SOURCE_PARTS: disabledSources,
+          INSTALL: installed,
+          UPDATE_STATUS: String(updateStatus),
+        },
+        linuxWorkflow: true,
+      },
+    );
+    expect(result.status, result.stderr).toBe(status);
+    const aptCommands =
+      present === "ffmpeg ffprobe" ? [] : ["update --no-list-cleanup --error-on=any"];
+    if (aptCommands.length && updateStatus === 0) {
+      aptCommands.push("install -y --no-install-recommends ffmpeg");
+    }
+    expect(result.stderr.trim().split("\n").filter(Boolean)).toEqual(aptCommands);
+  },
+);
+
 it("installs WebKit once when its suites fit together and splits a WebKit-only selection", () => {
   const suites = [
     "ui/src/pages/workboard/workboard-native-bundle.e2e.test.ts",

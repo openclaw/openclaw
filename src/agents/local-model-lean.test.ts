@@ -20,7 +20,7 @@ function defaultLeanConfig(
 
 function filteredNames(
   config: OpenClawConfig,
-  options: Omit<Parameters<typeof filterLocalModelLeanTools>[0], "config" | "tools"> = {},
+  options: Omit<Parameters<typeof filterLocalModelLeanTools>[0], "config" | "tools">,
   names = ["read", "browser", "cron", "message", "exec"],
 ) {
   return filterLocalModelLeanTools({ config, tools: tools(names), ...options }).map(

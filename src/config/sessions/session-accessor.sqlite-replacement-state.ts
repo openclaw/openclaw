@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { deserialize, serialize } from "node:v8";
 import type { OpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { hasPendingSessionTranscriptArchives } from "./session-accessor.sqlite-archive-store-kernel.js";
 import { assertSessionCreationLabelAvailable } from "./session-accessor.sqlite-creation-read.js";
@@ -23,11 +24,31 @@ import type {
   SessionEntryReplacementCommitted,
 } from "./session-accessor.sqlite-replacement-types.js";
 import { appendTranscriptEventsInTransaction } from "./session-accessor.sqlite-transcript-store.js";
+import type { TranscriptEvent } from "./session-accessor.types.js";
 import { commitSessionCreationReceipt } from "./session-creation-receipts.js";
 import type { SessionEntryWindowRow } from "./session-entry-window.types.js";
 import type { SessionEntryWritePostimages } from "./session-entry-write-postimage.js";
 import type { SessionMaintenancePreservationSnapshot } from "./store-maintenance-preserve-snapshot.types.js";
 import type { SessionEntry } from "./types.js";
+
+const TRANSCRIPT_BLOCK_EVENTS = 8;
+
+export function encodeTranscriptBlocks(events: readonly TranscriptEvent[]): Uint8Array[] {
+  const blocks: Uint8Array[] = [];
+  for (let start = 0; start < events.length; start += TRANSCRIPT_BLOCK_EVENTS) {
+    blocks.push(serialize(events.slice(start, start + TRANSCRIPT_BLOCK_EVENTS)));
+  }
+  return blocks;
+}
+
+function* decodeTranscriptBlocks(
+  blocks: readonly Uint8Array[],
+): Generator<TranscriptEvent, void, unknown> {
+  for (const block of blocks) {
+    const events: TranscriptEvent[] = deserialize(block);
+    yield* events;
+  }
+}
 
 export function commitSessionEntryReplacementsInDatabase(
   database: OpenClawAgentDatabase,
@@ -55,6 +76,7 @@ export function commitSessionEntryReplacementsInDatabase(
   const transactionRows = new Map<string, ResolvedSessionEntryRow>();
   const windows = new Map<string, SessionEntryWindowRow | null>();
   const writtenPostimages: SessionEntryWritePostimages = postimages ?? new Map();
+  const changed = new Set<string>();
   let readValidation: ReturnType<typeof prepareExactSessionEntryRowReads> | undefined;
   for (const sessionKey of input.validationKeys) {
     readValidation ??= prepareExactSessionEntryRowReads(
@@ -77,6 +99,10 @@ export function commitSessionEntryReplacementsInDatabase(
       : transactionRow?.row.entry_json === expectedRow?.row.entry_json &&
         sqliteSessionEntriesEqual(transactionRow?.entry, expectedRow?.entry);
     if (!unchanged) {
+      if (input.skipChangedExactRows) {
+        changed.add(sessionKey);
+        continue;
+      }
       throw new Error(`SQLite session entry changed before replacement for ${sessionKey}`);
     }
     if (transactionRow) {
@@ -89,17 +115,20 @@ export function commitSessionEntryReplacementsInDatabase(
   }
   beforeReplacements();
   if (input.preparedTranscript) {
-    const { sessionKey, sessionId, events } = input.preparedTranscript;
+    const { sessionKey, sessionId, encodedBlocks } = input.preparedTranscript;
     appendTranscriptEventsInTransaction(
       database,
       { agentId: database.agentId, path: database.path, sessionKey, sessionId },
-      events,
+      decodeTranscriptBlocks(encodedBlocks),
     );
   }
   const previous = new Map<string, SessionEntry>();
   const current = new Map<string, SessionEntry>();
   const membershipInvalidatedKeys: string[] = [];
   for (const replacement of input.replacements) {
+    if (changed.has(replacement.sessionKey)) {
+      continue;
+    }
     const sourceEntries = [
       replacement.sessionKey,
       ...(replacement.previousSessionKeys ?? []),

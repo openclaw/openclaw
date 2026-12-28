@@ -4,6 +4,10 @@ import { isSubagentSessionKey } from "../../routing/session-key.js";
 import { AgentHarnessPreflightError } from "../harness/errors.js";
 import { resolveSandboxRuntimeStatus } from "../sandbox/runtime-status.js";
 
+export function isDelegatedCliSession(sessionKey: string | undefined, spawnedBy?: string): boolean {
+  return isSubagentSessionKey(sessionKey) || Boolean(spawnedBy?.trim());
+}
+
 export function assertSandboxedDelegatedChildNotCli(params: {
   useCliExecution: boolean;
   cliExecutionProvider: string;
@@ -12,12 +16,10 @@ export function assertSandboxedDelegatedChildNotCli(params: {
   sessionAgentId: string;
   sessionEntry: SessionEntry | undefined;
 }): void {
-  if (!params.useCliExecution) {
-    return;
-  }
-  const delegatedChild =
-    isSubagentSessionKey(params.sessionKey) || Boolean(params.sessionEntry?.spawnedBy?.trim());
-  if (!delegatedChild) {
+  if (
+    !params.useCliExecution ||
+    !isDelegatedCliSession(params.sessionKey, params.sessionEntry?.spawnedBy)
+  ) {
     return;
   }
   const placement = resolveSandboxRuntimeStatus({

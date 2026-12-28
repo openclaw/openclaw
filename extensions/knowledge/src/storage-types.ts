@@ -1,5 +1,5 @@
 import type { SourceIdentity } from "./ingestion-contract.js";
-import type { LoadedRecord, Scope } from "./model.js";
+import type { LoadedRecord } from "./model.js";
 import { CorrectInput, WithdrawInput, type Receipt } from "./mutation-contract.js";
 import type { FileChange } from "./publication-files.js";
 import type { PlannedItem } from "./remember.js";
@@ -12,8 +12,7 @@ export const canonical = (x: unknown): string =>
       ? Object.fromEntries(Object.entries(v).toSorted(([a], [b]) => a.localeCompare(b)))
       : v,
   );
-export const scopeKey = (scope: Scope) =>
-  scope.visibility === "conversation" ? `conversations/${scope.sessionId}` : "private";
+export { scopeKey } from "./model.js";
 export const blocked = () =>
   new Error(
     "Knowledge publication pending or conflicted; inspect mutation history and retry the original request. No partial catalog returned.",
@@ -26,6 +25,7 @@ export type DuplicateRememberPlan = {
   rememberPlan: PlannedItem[];
 };
 export type Plan = {
+  memoryImportRows?: { requestId: string; path: string; sha256: string; partial?: boolean }[];
   originals?: Record<string, string>;
   descriptors?: Record<string, string>;
   activity?: ActivityOrigin;
@@ -45,6 +45,7 @@ export type Plan = {
   restored?: string[];
 };
 export type Prepared = {
+  memoryImportRows?: Plan["memoryImportRows"];
   requiredDescriptors?: Record<string, string>;
   record: LoadedRecord;
   artifacts: Record<string, string>;
@@ -112,6 +113,25 @@ export function decodeClaimPlan(serialized: string, members: string[]): Plan {
   return { ...group, record: records[0]!, records, members };
 }
 export type JournalPlan = Plan | DuplicateRememberPlan | ClaimMemberPlan;
+export function isSingleRecordUpdate(
+  plan: JournalPlan,
+  receipt: Pick<Receipt, "operation" | "items">,
+): plan is Plan {
+  return (
+    !("bulk" in plan) &&
+    !("duplicateOnly" in plan) &&
+    !plan.members &&
+    !plan.restored &&
+    !plan.rememberPlan &&
+    !plan.memoryImportRows &&
+    !plan.source &&
+    !plan.conversationWindow &&
+    plan.changes.length === 2 &&
+    plan.records?.length === 1 &&
+    !receipt.operation &&
+    !receipt.items
+  );
+}
 export type Row = {
   scope: string;
   request: string;

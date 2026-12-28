@@ -3,6 +3,7 @@
 import { Blob as NodeBlob } from "node:buffer";
 import { assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
+import { clearWarmBootState } from "../../app/warm-boot-retirement.ts";
 import { parseSidebarSnapshot } from "../../components/sidebar-snapshot-data.ts";
 import { sidebarSnapshot } from "../../components/sidebar-snapshot.test-support.ts";
 import {
@@ -12,6 +13,8 @@ import {
 import { chatThumbnailWeight } from "../../lib/chat/row-display-facts.ts";
 import { cacheChatBoardSnapshotAfterHydration } from "./chat-board-snapshot.ts";
 import { prewarmChatSnapshot } from "./chat-snapshot-prewarm.ts";
+import { untimedMessage } from "./chat-thread-fixtures.test-support.ts";
+import { MAX_CACHED_CHAT_SESSIONS } from "./session-cache.ts";
 import {
   cacheChatSessionSnapshot,
   readChatSessionSnapshot,
@@ -181,11 +184,9 @@ describe("persistent chat session snapshots", () => {
     const thumbnail = new Blob([new Uint8Array(256 * 1024)], { type: "image/webp" });
     const make = (prefix: string, count: number): ChatSessionSnapshot => ({
       ...snapshot(),
-      messages: Array.from({ length: count }, (_, index) => ({
-        role: "assistant",
-        content: "Synthetic image",
-        __openclaw: { id: `${prefix}-${index}` },
-      })),
+      messages: Array.from({ length: count }, (_, index) =>
+        untimedMessage("assistant", "Synthetic image", { id: `${prefix}-${index}` }),
+      ),
       rowDisplay: Object.fromEntries(
         Array.from({ length: count }, (_, index) => [
           `${prefix}-${index}`,
@@ -323,7 +324,10 @@ describe("persistent chat session snapshots", () => {
         speed: { active: false, currentOverride: "off", label: "Standard", supported: true },
         thinkingLevel: "high",
         thinkingDefault: "medium",
-        thinkingLevels: [{ id: "high", label: "High" }],
+        thinkingLevels: [
+          { id: "medium", label: "Medium", fallback: true },
+          { id: "high", label: "High" },
+        ],
         permissionMode: "full",
         defaultPermissionMode: "workspace",
       },
@@ -361,6 +365,22 @@ describe("persistent chat session snapshots", () => {
     const reading = reader.read(sessionKey);
     reader.forget(sessionKey);
     expect(await reading).toBeNull();
+  });
+
+  it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
+    const reader = new SessionSnapshotStore();
+    await reader.loadSavedAtIndex();
+    // Saved after this store seeded its index, as another tab would.
+    await seed(snapshot("saved elsewhere"));
+    const reads = vi.spyOn(snapshotDatabase, "readStoredChatSnapshotRecord");
+    const warming = reader.warm(sessionKey);
+    // The open stopped waiting before the read finished; the pane hydrates asynchronously.
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    const hydrated = await reader.read(sessionKey);
+    expect(hydrated).toBe(await warming);
+    expect(JSON.stringify(hydrated?.messages)).toContain("saved elsewhere");
+    expect(reads).toHaveBeenCalledOnce();
+    reads.mockRestore();
   });
 
   it("persists board removal before any transcript is in memory", async () => {
@@ -420,16 +440,53 @@ describe("persistent chat session snapshots", () => {
       ...snapshotHost,
       client: { recoveryScope: "account-b", recoveryScopeReady: true },
     };
-    for (const host of [snapshotHost, other, second]) {
-      cacheChatSessionSnapshot(memory, host, target, snapshot(host.settings.gatewayUrl));
-    }
+    cacheChatSessionSnapshot(memory, snapshotHost, target, snapshot("First account"));
+    cacheChatSessionSnapshot(memory, other, target, snapshot("Other Gateway"));
+    cacheChatSessionSnapshot(memory, second, target, snapshot("Second account"));
     await store.flush();
     const firstKey = resolveChatSnapshotKey(snapshotHost, target);
-    await clearStoredChatSnapshots(firstKey.slice(0, firstKey.indexOf("\u0000") + 1));
+    const otherKey = resolveChatSnapshotKey(other, target);
+    const secondKey = resolveChatSnapshotKey(second, target);
+    const warmed = await store.warm(secondKey);
+    expect(warmed).toEqual(snapshot("Second account"));
+    expect(store.readReady(firstKey)).toBeUndefined();
+    expect(store.readReady(otherKey)).toBeUndefined();
+    await prewarmChatSnapshot(firstKey);
+    const pending = store.read(firstKey);
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(await pending).toBeNull();
+    expect(store.readReady(firstKey)).toBeUndefined();
     expect(memory.has(firstKey)).toBe(false);
     expect(await store.read(firstKey)).toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(other, target))).not.toBeNull();
-    expect(await store.read(resolveChatSnapshotKey(second, target))).not.toBeNull();
+    expect(store.readReady(secondKey)).toBe(warmed);
+    expect(await store.read(secondKey)).toEqual(snapshot("Second account"));
+    expect(await store.read(otherKey)).toEqual(snapshot("Other Gateway"));
+  });
+
+  it("retires a warmed chat even after other reads evict its hydration entry", async () => {
+    const reader = makeStore(undefined, true);
+    const now = vi.spyOn(Date, "now").mockReturnValue(1);
+    await seed(snapshot("Retired conversation"));
+    expect(await reader.warm(sessionKey)).toEqual(snapshot("Retired conversation"));
+
+    now.mockReturnValue(2);
+    const newer = Array.from({ length: MAX_CACHED_CHAT_SESSIONS }, (_, index) =>
+      key(`agent:main:newer-${index}`),
+    );
+    for (const cacheKey of newer) {
+      writeSnapshotFixture(writer, cacheKey, snapshot("Newer conversation"));
+    }
+    await writer.flush();
+    const reads = await Promise.all(newer.map((cacheKey) => reader.read(cacheKey)));
+    expect(reads.every((value) => value !== null)).toBe(true);
+    expect(await readRawRecord(sessionKey)).toBeUndefined();
+    for (const cacheKey of newer) {
+      expect(reader.readReady(cacheKey)).toBeUndefined();
+    }
+
+    await clearWarmBootState(snapshotHost.settings.gatewayUrl, snapshotHost.client);
+    expect(reader.readReady(sessionKey)).toBeUndefined();
+    expect(await reader.read(sessionKey)).toBeNull();
   });
 
   it("isolates account-less snapshots by client or host identity", () => {
@@ -501,6 +558,19 @@ describe("persistent chat session snapshots", () => {
     expect(await new SessionSnapshotStore().read(sessionKey)).toBeNull();
     expect(await readRawRecord(sessionKey)).toBeUndefined();
     expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
+  });
+
+  it.each(["direct", "prewarmed"])("retires a v19 folded Matrix snapshot (%s)", async (mode) => {
+    const foldedKey = key("agent:main:main:thread:$ab");
+    await putRawRecord(foldedKey, boardSnapshot(foldedKey, "Ambiguous thread reply"), {
+      projectionVersion: 19,
+    });
+    if (mode === "prewarmed") {
+      void prewarmChatSnapshot(foldedKey);
+    }
+    expect(await new SessionSnapshotStore().read(foldedKey)).toBeNull();
+    expect(await readRawRecord(foldedKey)).toBeUndefined();
+    expect(await readRawRecord(foldedKey, METADATA)).toBeUndefined();
   });
 
   it("purges all legacy unscoped history rather than adopting an unknown account", async () => {

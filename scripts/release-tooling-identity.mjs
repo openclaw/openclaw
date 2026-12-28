@@ -670,9 +670,9 @@ async function main(argv = process.argv.slice(2)) {
       ) {
         fail("candidate qualification identity cannot authorize publication tooling");
       }
-      const { verifyQualificationAdmission } =
+      const { verifyQualificationAdmissionWithCapabilities } =
         await import("./release-qualification-admission.mjs");
-      const admission = verifyQualificationAdmission({
+      const admission = verifyQualificationAdmissionWithCapabilities({
         descriptor: options.qualificationAdmission,
         repository: options.repository,
         candidateSha: options.candidateSha,
@@ -683,9 +683,10 @@ async function main(argv = process.argv.slice(2)) {
       if (process.env.GITHUB_OUTPUT) {
         appendFileSync(
           process.env.GITHUB_OUTPUT,
-          "performance_exempt=" +
+          `package_only_supported=${admission.packageOnlySupported}\n` +
+            "performance_exempt=" +
             String(
-              admission.coverage.exemptions?.some(
+              admission.receipt.coverage.exemptions?.some(
                 (entry) => entry.childRole === "productPerformance",
               ) ?? false,
             ) +

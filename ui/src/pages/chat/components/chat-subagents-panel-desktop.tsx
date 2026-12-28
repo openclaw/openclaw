@@ -39,7 +39,7 @@ function groupLabel(group: Group) {
   );
 }
 
-export type ChatSubagentsPanelDesktopProps = {
+type ChatSubagentsPanelDesktopProps = {
   sessionKey: string;
   agentId: string;
   rows: readonly SubagentsPanelRow[];

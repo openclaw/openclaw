@@ -145,6 +145,7 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
     supportedDurationSeconds: input?.durations ?? [],
     aspectRatios: input?.aspectRatios ?? [],
     resolutions: input?.resolutions ?? [],
+    supportsDuration: Boolean(input?.durations?.length),
     supportsAspectRatio: Boolean(input?.aspectRatios),
     supportsResolution: Boolean(input?.resolutions),
     supportsAudio: Boolean(input?.audioField),
@@ -157,7 +158,12 @@ function modeCapabilities(input?: ModelInput): VideoGenerationModeCapabilities {
 function kieVideoCapabilities(family: ModelFamily): VideoGenerationProviderCapabilities {
   return {
     generate: modeCapabilities(family.text),
-    imageToVideo: { ...modeCapabilities(family.image), enabled: true, maxInputImages: 1 },
+    imageToVideo: {
+      ...modeCapabilities(family.image),
+      enabled: true,
+      maxInputImages: 1,
+      supportedImageRoles: ["first_frame"],
+    },
     videoToVideo: { enabled: false },
   };
 }
@@ -398,6 +404,7 @@ export function buildKieVideoGenerationProvider(): VideoGenerationProvider {
       if (!taskId) {
         throw new Error("Kie AI video generation response missing taskId.");
       }
+      deadline.label = `Kie AI video generation task ${taskId}`;
       const completed = await pollProviderOperationJson<Record<string, unknown>>({
         url: `${http.baseUrl}/api/v1/jobs/recordInfo?taskId=${encodeURIComponent(taskId)}`,
         headers: http.headers,

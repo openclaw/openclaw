@@ -30,7 +30,6 @@ export function createSessionsListResult(
     defaultsModel?: string | null;
     defaultsProvider?: string | null;
     defaultsThinkingLevels?: SessionsListResult["defaults"]["thinkingLevels"];
-    defaultsThinkingOptions?: string[];
     defaultsThinkingDefault?: string;
     thinkingDefault?: string;
     thinkingLevels?: GatewaySessionRow["thinkingLevels"];
@@ -61,21 +60,20 @@ export function createSessionsListResult(
     model: defaultsModel,
     contextTokens: null,
     ...(fields.defaultsThinkingLevels ? { thinkingLevels: fields.defaultsThinkingLevels } : {}),
-    ...(fields.defaultsThinkingOptions ? { thinkingOptions: fields.defaultsThinkingOptions } : {}),
     ...(fields.defaultsThinkingDefault ? { thinkingDefault: fields.defaultsThinkingDefault } : {}),
   });
 }
 
 export function createResolvedModelPatch(
   model: string,
-  modelProvider?: string | null,
+  modelProvider: string,
 ): SessionsPatchResult {
   return {
     ok: true,
     path: "",
     key: "main",
     entry: { sessionId: "main" },
-    resolved: { model, modelProvider: modelProvider ?? undefined },
+    resolved: { model, modelProvider },
   };
 }
 

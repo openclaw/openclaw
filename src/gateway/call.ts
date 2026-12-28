@@ -24,7 +24,7 @@ import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createAbortError } from "../infra/abort-signal.js";
 import { getAsyncWorkSignal } from "../shared/async-work-scope.js";
 import type { DeviceAuthEntry } from "../shared/device-auth.js";
-import { roleScopesAllow } from "../shared/operator-scope-compat.js";
+import { operatorScopeSatisfied, roleScopesAllow } from "../shared/operator-scope-compat.js";
 import { VERSION } from "../version.js";
 import {
   GatewayCredentialsRequiredError,
@@ -47,6 +47,7 @@ import {
 } from "./call-scopes.js";
 import { modelRunWaitOptions, resolveGatewayCallTimeout } from "./call-timeout.js";
 import { isReadOnlyGatewayCliCall } from "./cli-read-policy.js";
+import { cliGatewayTraceOptions } from "./cli-trace.js";
 import {
   ensureExplicitGatewayAuth,
   GatewayExplicitAuthRequiredError,
@@ -83,7 +84,7 @@ import {
   resolveGatewayConnectionAuth,
 } from "./explicit-connection-policy.js";
 import { assertGatewayCliMessageContext } from "./operator-cli-message-input.js";
-import { ADMIN_SCOPE, type OperatorScope } from "./operator-scopes.js";
+import { ADMIN_SCOPE, READ_SCOPE, type OperatorScope } from "./operator-scopes.js";
 import {
   type GatewayTransportErrorKind,
   createGatewayCloseTransportError,
@@ -468,8 +469,11 @@ function isAllowlistedGatewayConnectRequestError(err: Error): boolean {
 async function callGatewayWithScopes<T = Record<string, unknown>>(
   input: CallGatewayBaseOptions,
   scopes: OperatorScope[] | undefined,
-  { localCliAbort = false, explicitScopes = false } = {},
+  { localCliAbort = false, explicitScopes = false, preferRead = false } = {},
 ): Promise<T> {
+  if (input.expectedSessionMutationTarget) {
+    throw new Error("A bound session mutation target requires in-process Gateway dispatch.");
+  }
   const context = await resolveGatewayCallContext(input);
   const { timeoutMs, startupTimeoutMs, safeTimerTimeoutMs } = resolveGatewayCallTimeout(
     input.timeoutMs,
@@ -495,7 +499,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       ? {}
       : {
           overrideAuthErrorHint:
-            "Fix: pass --token or --password with --url (or gatewayToken in tools).",
+            "Fix: with --url, also pass --token or --password. In tools, pass gatewayToken.",
         }),
   });
   ensureRemoteModeUrlConfigured({
@@ -525,13 +529,13 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   });
   const opts = { ...input, ...clientOptions };
   let storedAuth: DeviceAuthEntry | null | undefined = opts.preparedDeviceAuth;
-  if (useStoredDeviceAuth) {
+  if (useStoredDeviceAuth || (preferRead && deviceIdentity && !token && !password)) {
     storedAuth ??= await loadStoredOperatorDeviceAuthToken(
       deviceIdentity,
       deviceAuthScope,
       opts.sharedStateMode,
     );
-    if (!storedAuth?.token && deviceAuthScope) {
+    if (useStoredDeviceAuth && !storedAuth?.token && deviceAuthScope) {
       throw new GatewayStoredDeviceAuthUnavailableError(
         [
           "No stored device auth for this gateway origin.",
@@ -594,15 +598,24 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
   const requestScopes = await fitScopesToStoredDeviceGrant({
     opts,
     scopes,
-    keepRequest: explicitScopes || useStoredDeviceAuth || Boolean(token || password),
+    keepRequest: explicitScopes || useStoredDeviceAuth,
+    sharedAuth: Boolean(token || password),
     loadGrant: async () =>
-      storedAuth ??
-      (await loadStoredOperatorDeviceAuthToken(
-        deviceIdentity,
-        deviceAuthScope,
-        opts.sharedStateMode,
-      )),
+      storedAuth === undefined
+        ? await loadStoredOperatorDeviceAuthToken(
+            deviceIdentity,
+            deviceAuthScope,
+            opts.sharedStateMode,
+          )
+        : storedAuth,
   });
+  const readGranted =
+    preferRead &&
+    (deviceIdentity
+      ? !token &&
+        !password &&
+        Boolean(storedAuth?.token && operatorScopeSatisfied(READ_SCOPE, storedAuth.scopes))
+      : omitDeviceIdentity);
   const effectiveScopes: OperatorScope[] | undefined =
     requestedStoredDeviceAuth && hasExplicitAuth && opts.requiredStoredDeviceAuthScopes
       ? opts.requiredStoredDeviceAuthScopes
@@ -610,7 +623,9 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
         ? undefined
         : localCliAbort && omitDeviceIdentity && !deviceIdentity
           ? [ADMIN_SCOPE]
-          : requestScopes;
+          : readGranted
+            ? [READ_SCOPE]
+            : requestScopes;
   const surfaceGatewayClientRequestErrors =
     useStoredDeviceAuth ||
     opts.requireLocalBackendSharedAuth === true ||
@@ -687,6 +702,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
       assertConnectionCurrent: opts.assertConnectionCurrent,
       instanceId: opts.instanceId ?? randomUUID(),
       clientName: opts.clientName ?? GATEWAY_CLIENT_NAMES.CLI,
+      traceRequest: opts.traceRequest,
       clientDisplayName: resolveGatewayClientDisplayName(opts),
       clientVersion: opts.clientVersion ?? VERSION,
       caps: [
@@ -742,6 +758,7 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
               return;
             }
             opts.assertDispatchCurrent?.();
+            opts.onDispatch?.();
             primaryRequestStarted = true;
             const result = await client.request<T>(opts.method, opts.params, {
               expectFinal: opts.expectFinal,
@@ -775,6 +792,12 @@ async function callGatewayWithScopes<T = Record<string, unknown>>(
               ? createGatewayUnreachableTransportError({
                   cause: info.connectError,
                   connectionDetails,
+                  requestDispatched: primaryRequestStarted,
+                  matchesLocalGatewayConfig:
+                    connectionDetails.urlSource === "local loopback" &&
+                    context.config.gateway?.mode === "local" &&
+                    (input.localPortOverride === undefined ||
+                      input.localPortOverride === resolveGatewayPort(context.config)),
                 })
               : info.connectError,
           );
@@ -910,13 +933,16 @@ export async function callGatewayCli<T = Record<string, unknown>>(
     isReadOnlyGatewayCliCall(input.method, input.params)
       ? getAsyncWorkSignal()
       : undefined;
-  const opts = signal ? { ...input, signal } : input;
+  const opts = { ...cliGatewayTraceOptions(), ...input, ...(signal ? { signal } : {}) };
   if (Array.isArray(input.scopes)) {
     return await callGatewayWithScopes(opts, input.scopes, { explicitScopes: true });
   }
   const scopes = await resolveDefaultCliScopes(input);
   if (input.method === "chat.abort" || input.method === "sessions.abort") {
     return await callGatewayWithScopes(opts, scopes, { localCliAbort: true });
+  }
+  if (input.method === "system-presence") {
+    return await callGatewayWithScopes(opts, scopes, { preferRead: true });
   }
   return await callGatewayWithScopeEscalation(opts, scopes);
 }

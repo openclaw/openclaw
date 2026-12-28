@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { describe, expect, it, vi } from "vitest";
+import { beginGatewayBootLifecycle } from "../../infra/gateway-boot-lifecycle.js";
 import { resolveGatewayLockPaths } from "../../infra/gateway-lock.js";
 import { resolveRuntimeWorkerUrl } from "../../infra/runtime-worker-url.js";
 import { resolveTestNodeExecPath } from "../../test-utils/node-process.js";
@@ -19,6 +20,7 @@ const moduleUrl = (entry: Parameters<typeof resolveRuntimeWorkerUrl>[0]) =>
 const childScript = `
   import fs from "node:fs";
   import http from "node:http";
+  import { beginGatewayBootLifecycle, completeGatewayBootLifecycle } from ${moduleUrl(gatewayDirectStopEntrypoints.bootLifecycle)};
   import { runGatewayLoop } from ${moduleUrl(gatewayDirectStopEntrypoints.runLoop)};
   import { runCliWithExitFinalization } from ${moduleUrl(cliMessageExitEntrypoints.oneShotExit)};
   import { setGatewayRestartPolicy } from ${moduleUrl(gatewayDirectStopEntrypoints.restartPolicy)};
@@ -26,11 +28,17 @@ const childScript = `
   const [faultPath, closeFailure, persistMs, blockAfterCustody] = process.argv.slice(1);
   setGatewayRestartPolicy({ allowExternal: true });
   let starts = 0;
+  let bootId;
+  const recordBoot = closeFailure.startsWith("rejected");
   try {
     process.once("beforeExit", () => process.stdout.write("natural-exit\\n"));
     process.exitCode = await runGatewayLoop({
       ownsProcessLifecycle: true,
-      completeBoot: persistMs ? async () => {
+      beginBoot: recordBoot ? async () => {
+        bootId = (await beginGatewayBootLifecycle()).id;
+      } : undefined,
+      completeBoot: recordBoot || persistMs ? async (completion) => {
+        if (recordBoot) return completeGatewayBootLifecycle(bootId, completion);
         await new Promise(resolve => setTimeout(resolve, Number(persistMs)));
         process.stdout.write("persisted\\n");
       } : undefined,
@@ -205,6 +213,11 @@ describe("runGatewayLoop failed-restart process lifetime", { timeout: 60_000 }, 
       expect(fixture.output()).not.toContain("loop-returned:");
     } else {
       expect(bundle.evidence.shutdown.step).toBe("gateway-server-close");
+      const successor = await beginGatewayBootLifecycle({ OPENCLAW_STATE_DIR: fixture.stateDir });
+      expect(successor.restartResumeWindow).toBeDefined();
+      expect(successor.previousCrash?.reason).toBe(
+        `${stop ? "stop (SIGTERM)" : "restart (SIGUSR2)"}; ${reason}`,
+      );
     }
   });
 

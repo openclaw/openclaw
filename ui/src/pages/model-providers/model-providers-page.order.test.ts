@@ -1,6 +1,6 @@
 /* @vitest-environment jsdom */
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type {
   ModelsAuthLogoutParams,
   ModelsAuthOrderSetParams,
@@ -8,6 +8,7 @@ import type {
 import { createDeferred as deferred } from "../../../../test/helpers/promise.js";
 import type { ModelAuthStatusProfile, WizardNextResult } from "../../api/types.ts";
 import { currentConfigObject } from "../../lib/config/config-state-model.ts";
+import { useMockCleanup } from "../../test-helpers/mock-cleanup.ts";
 import {
   getRenderedModalDialog,
   installDialogPolyfill,
@@ -41,11 +42,7 @@ import {
   submitCredential,
 } from "./model-providers-page.test-support.tsx";
 
-afterEach(() => {
-  document.body.replaceChildren();
-  vi.useRealTimers();
-  vi.restoreAllMocks();
-});
+useMockCleanup({ clearBody: true, realTimers: true });
 
 describe("ModelProvidersPage profile actions", () => {
   it("refreshes uncertain status after a committed Reset", async () => {
@@ -85,10 +82,13 @@ describe("ModelProvidersPage profile actions", () => {
       return originalRequest(method);
     });
     const page = appendPage(context);
+    await waitForProviders(page);
     await expandProvider(page, "openai");
-    await waitForSolid(() =>
-      expect(page.querySelectorAll(".model-providers__profile")).toHaveLength(2),
-    );
+    await waitForSolid(() => {
+      expect(page.querySelectorAll(".model-providers__profile")).toHaveLength(2);
+      expect(page.view.props.configBusy).toBe(false);
+      expect(page.view.props.mutationBlockedReason).toBeNull();
+    });
 
     page.view.props.onProfileOrderChange("openai", "openai", profileIds);
 

@@ -1,6 +1,9 @@
 {
   "id": "openrouter",
   "categories": ["models"],
+  "homepage": "https://openrouter.ai/",
+  "privacyPolicyUrl": "https://openrouter.ai/privacy",
+  "termsOfServiceUrl": "https://openrouter.ai/terms",
   "capabilityCatalogEntry": "./capability-catalog.ts",
   "activation": {
     "onStartup": false
@@ -316,7 +319,8 @@
   "providerRequest": {
     "providers": {
       "openrouter": {
-        "family": "openrouter"
+        "family": "openrouter",
+        "appliesToUsage": true
       }
     }
   },
@@ -360,6 +364,7 @@
       "onboardingFeatured": true
     }
   ],
+  "providerUsageProfileTypes": { "openrouter": ["api_key"] },
   "contracts": {
     "mediaUnderstandingProviders": ["openrouter"],
     "imageGenerationProviders": ["openrouter"],

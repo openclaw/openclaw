@@ -7,6 +7,7 @@ import { Worker } from "node:worker_threads";
 import { afterEach, expect, it, vi } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
+import { settleSandboxRegistryWrite } from "../agents/sandbox/registry-lifecycle.js";
 import { createDeferredCore } from "../shared/deferred.js";
 import { readConfigMachineStateAsync as readMachineState } from "../state/config-machine-state-async.js";
 import { createOpenClawDatabaseMaintenanceScope as createMaintenance } from "../state/openclaw-state-db-async-lifecycle.js";
@@ -458,6 +459,41 @@ poolIt.each(["ordinary", "cleanup"] as const)(
     await expect(readContext(firstContext)).resolves.toBeUndefined();
   },
 );
+
+poolIt("lets cleanup await accepted operations before replacing a failed actor", async () => {
+  const { firstContext, peerContext, worker } = await maintenancePair();
+  const { admission } = firstContext;
+  const input = { containerName: "reserved-runtime", owner: "original-holder" };
+  const acquire = (owner: string) =>
+    runOperation(
+      firstContext,
+      (scope) => scope.execute({ type: "sandboxRegistry.acquireLock", input: { ...input, owner } }),
+      {
+        createAdmission: sqliteWorkers.createSqliteWorkerWriteAdmission(admission.assertCurrent, [
+          admission.databasePath,
+        ]),
+      },
+    );
+  await expect(acquire(input.owner)).resolves.toBe(true);
+  const gate = pause();
+  const accepted = track(runOperation(peerContext, () => gate.wait()));
+  await gate.entered;
+  await worker.terminate();
+  await expect(openCleanup(firstContext)).rejects.toMatchObject({ code: "unavailable" });
+
+  const recovered = track(
+    settleSandboxRegistryWrite(firstContext, admission.identity, {
+      type: "sandboxRegistry.releaseLock",
+      input,
+    }),
+  );
+  const waiting = Symbol("cleanup still waiting");
+  expect(await Promise.race([recovered, nextTurn(waiting)])).toBe(waiting);
+  gate.resume();
+  await accepted;
+  await recovered;
+  await expect(acquire("next-holder")).resolves.toBe(true);
+});
 
 function holdWorkerExit(worker: Worker) {
   const gate = pause();

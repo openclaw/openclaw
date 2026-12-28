@@ -128,7 +128,7 @@ class ChatSwarmHeaderLayoutTest {
           updatedAtMs = 1,
           displayName = "Worker $index",
           parentSessionKey = parent,
-          swarmGroupId = "swarm:$parent:$label",
+          swarmGroupId = label,
           status = status,
         )
       }

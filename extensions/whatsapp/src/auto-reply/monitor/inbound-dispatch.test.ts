@@ -293,6 +293,30 @@ describe("prepared WhatsApp inbound boundary", () => {
     expect(target).toMatchObject({ replyToId: null });
     expect(buildWhatsAppInboundTransportContext(msg).correlationId).toBeUndefined();
   });
+
+  it.each([
+    { name: "incoming direct message", sender: "  Alice  ", expected: "Alice" },
+    { name: "missing sender name", kind: "direct" as const },
+    { name: "blank sender name", sender: "   " },
+    { name: "self-sent direct message", sender: "Owner", fromMe: true },
+    { name: "incoming group message", sender: "Alice", kind: "group" as const, chatId: "123@g.us" },
+  ])(
+    "resolves ConversationLabel for $name",
+    async ({ sender, fromMe = false, kind = "direct", chatId = "+1000", expected = chatId }) => {
+      const prepared = await prepare({
+        msg: message({
+          platform: { chatJid: kind === "direct" ? "1000@s.whatsapp.net" : chatId, fromMe },
+          admission: { conversation: { kind, id: chatId } },
+          ...(kind === "group" ? { group: { subject: "Team Room" } } : {}),
+        }),
+        route: route({ sessionKey: `agent:main:whatsapp:${kind}:${chatId}` }),
+        sender: { id: "+1000", name: sender, e164: "+1000" },
+      });
+      expect(prepared.inbound.conversation.label).toBe(expected);
+      expect(prepared.ctxPayload.ConversationLabel).toBe(expected);
+      expect(prepared.ctxPayload.SenderName).toBe(sender);
+    },
+  );
 });
 
 describe("WhatsApp reply delivery", () => {

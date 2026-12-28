@@ -4,7 +4,6 @@ import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../api/gateway.ts";
 import type { GatewaySessionRow } from "../api/types.ts";
-import { normalizeSidebarEntries } from "../app-navigation.ts";
 import { isRouteId, locationForRoute, routePageSpec, type RouteId } from "../app-route-paths.ts";
 import { selectShellRouteState } from "../app/app-host-route-state.ts";
 import type { ApplicationContext } from "../app/context.ts";
@@ -14,6 +13,7 @@ import {
   childSessionListQuery,
 } from "../lib/sessions/child-session-data.ts";
 import * as toast from "../lib/toast.ts";
+import { normalizeSidebarEntries } from "../sidebar-entries.ts";
 import { createFrameClock } from "../test-helpers/animation-frame-clock.ts";
 import {
   createContext,
@@ -112,6 +112,10 @@ async function openAgentMenu(sidebar: Sidebar) {
   await vi.dynamicImportSettled();
   await sidebar.updateComplete;
 }
+function openPinMenu(sidebar: Sidebar, pin: Element) {
+  pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
+  return sidebar.updateComplete;
+}
 async function removePin(sidebar: Sidebar) {
   expect(sidebar.querySelector(".sidebar-rail-pin-menu")).not.toBeNull();
   await click(sidebar, '.sidebar-rail-pin-menu [data-value="remove"]');
@@ -127,7 +131,7 @@ async function seed(sidebar: Sidebar, rows: Parameters<Sidebar["pinnedSessions"]
   await sidebar.updateComplete;
 }
 function cachedPin(key: string, label = "Saved title") {
-  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] }, "");
+  return restoreSnapshotSession({ key, label, pinned: true, isChild: false, children: [] });
 }
 async function pinLookup(key = "agent:other:unloaded", fallback = false) {
   const base = await fixture();
@@ -185,6 +189,41 @@ describe("personal navigation rail", () => {
         [...home.querySelectorAll('[role="img"]')].map((el) => el.getAttribute("aria-label")),
       ).toEqual(labels);
     }
+  });
+
+  it("marks rail Home as the current page while the chat page shows Home", async () => {
+    const { sidebar, dom } = await fixture();
+    sidebar.setSessionOwnerFilter("self");
+    const current = () =>
+      dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-current") ?? "none";
+    for (const [activeRouteId, sessionKey, expected] of [
+      ["chat", "agent:main:main", "page"],
+      ["chat", "main", "page"],
+      ["chat", "agent:main:mine", "none"],
+      ["usage", "agent:main:main", "none"],
+    ] as const) {
+      await update(sidebar, { activeRouteId, sessionKey });
+      expect(current(), `${activeRouteId} ${sessionKey}`).toBe(expected);
+    }
+  });
+
+  it("presses rail Home while the Home dock is open", async () => {
+    const { context, dom } = await fixture();
+    const pressed = () => dom.query(".sidebar-footer-bar__home")!.getAttribute("aria-pressed");
+    let homeOpen = true;
+    context.assistantDock.attach({
+      get homeOpen() {
+        return homeOpen;
+      },
+      openSessionKey: null,
+      openSession: vi.fn(),
+      closeSession: vi.fn(),
+      openHomePage: vi.fn(),
+    });
+    await waitForSolid(() => expect(pressed()).toBe("true"));
+    homeOpen = false;
+    context.assistantDock.notify();
+    await waitForSolid(() => expect(pressed()).toBe("false"));
   });
 
   it("spins rail Home only after a child is confirmed running", async () => {
@@ -377,8 +416,7 @@ describe("personal navigation rail", () => {
     expect(rail(sidebar, "person:offline")).toBe(person);
     expect(pin.querySelector("a")).toBe(pinLink);
     await sidebar.sidebarMenus.preloadMenuRenderer();
-    pin.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, pin);
     await removePin(sidebar);
     expect(sidebar.sidebarEntries).toEqual(retained);
   });
@@ -428,10 +466,7 @@ describe("personal navigation rail", () => {
         "true",
       );
       await sidebar.sidebarMenus.preloadMenuRenderer();
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await removePin(sidebar);
       expect(sidebar.sidebarEntries).toEqual(["route:cron"]);
       expect(rail(sidebar, "portal:notes")).toBeNull();
@@ -454,10 +489,7 @@ describe("personal navigation rail", () => {
     ]);
     await sidebar.sidebarMenus.preloadMenuRenderer();
     for (let step = 0; step < 2; step += 1) {
-      rail(sidebar, "portal:notes")!.dispatchEvent(
-        new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-      );
-      await sidebar.updateComplete;
+      await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
       await click(sidebar, '.sidebar-rail-pin-menu [data-value="before"]');
     }
     expect(sidebar.sidebarEntries).toEqual([
@@ -494,10 +526,7 @@ describe("personal navigation rail", () => {
       "route:usage",
       "more",
     ]);
-    rail(sidebar, "portal:notes")!.dispatchEvent(
-      new MouseEvent("contextmenu", { bubbles: true, cancelable: true }),
-    );
-    await sidebar.updateComplete;
+    await openPinMenu(sidebar, rail(sidebar, "portal:notes")!);
     await removePin(sidebar);
     await click(sidebar, "[data-rail-more]");
     await vi.dynamicImportSettled();
@@ -978,6 +1007,45 @@ describe("personal navigation rail", () => {
       expect(sessions.patch).not.toHaveBeenCalled();
     },
   );
+
+  it("rejects nesting in either direction for visible cron rows", async () => {
+    const { sidebar, gateway, sessions, result, dom } = await fixture({ sessionsShowCron: true });
+    gateway.publish({
+      hello: gatewayHelloForMethods(["sessions.list", "sessions.patch"], ["operator.admin"]),
+    });
+    const cron = "agent:main:cron:daily",
+      first = "agent:main:dashboard:first",
+      second = "agent:main:dashboard:second";
+    sessions.publishList({
+      agentId: "main",
+      result: {
+        ...result,
+        sessions: [first, second, cron].map((key) =>
+          Object.assign({}, result.sessions[1]!, {
+            key,
+            sessionId: key,
+            sharingRole: "owner" as const,
+          }),
+        ),
+      },
+    });
+    await sidebar.updateComplete;
+    const row = (key: string) => dom.query(`.sidebar-recent-session[data-session-key="${key}"]`)!;
+    const over = (from: string, to: string) => {
+      const transfer = createDataTransferStub();
+      drag(row(from), "dragstart", transfer);
+      const allowed = drag(row(to), "dragover", transfer).defaultPrevented;
+      if (!allowed) {
+        drag(row(to), "drop", transfer);
+      }
+      drag(row(from), "dragend", transfer);
+      return allowed;
+    };
+    expect(over(first, second)).toBe(true);
+    expect(over(first, cron)).toBe(false);
+    expect(over(cron, first)).toBe(false);
+    expect(sessions.patch).not.toHaveBeenCalled();
+  });
 
   it("reorders a descriptor-only personal pin without requiring a loaded roster row", async () => {
     const { sidebar, gateway, sessions, result, key, pending, read, dom } =

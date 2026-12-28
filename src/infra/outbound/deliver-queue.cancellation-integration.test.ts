@@ -122,7 +122,7 @@ describe("queued cancellation during adapter preparation", () => {
     releases.push(() => caller.abort());
     return caller;
   }
-  function dispatch(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]> = {}) {
+  function dispatch(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]>) {
     const delivery = deliverOutboundPayloads({
       ...destination,
       payloads: [{ text: "question" }],
@@ -131,7 +131,7 @@ describe("queued cancellation during adapter preparation", () => {
     pending.push(delivery.catch(() => undefined));
     return delivery;
   }
-  function start(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]> = {}) {
+  function start(params: Partial<Parameters<typeof deliverOutboundPayloads>[0]>) {
     const id = createDeferred<string>();
     const operation = dispatch({
       onDeliveryIntent: ({ id: value }) => id.resolve(value),
@@ -182,6 +182,91 @@ describe("queued cancellation during adapter preparation", () => {
       expect(await pendingDeliveries()).toEqual([]);
     },
   );
+
+  it.each([false, true])(
+    "retires a refused dispatch only before any earlier attempt (dispatched: %s)",
+    async (dispatched) => {
+      const adapter = adapterFixture(true);
+      adapter.releasePreparation();
+      adapter.releaseProvider();
+      const caller = createCaller();
+      const assertCurrent = () => caller.signal.throwIfAborted();
+      adapter.send.mockImplementationOnce(async (ctx) => {
+        if (dispatched) {
+          await ctx.onPlatformSendDispatch?.();
+        }
+        caller.abort(new Error("notice retired"));
+        await ctx.onPlatformSendDispatch?.();
+        throw new Error("unexpected dispatch");
+      });
+      await dispatch({
+        bestEffort: true,
+        assertDirectAdapterHandoff: assertCurrent,
+        onPlatformSendDispatch: async () => assertCurrent(),
+      });
+      expect(adapter.send).toHaveBeenCalledOnce();
+      if (dispatched) {
+        expect(await pendingDeliveries()).toMatchObject([{ recoveryState: "unknown_after_send" }]);
+      } else {
+        expect(await pendingDeliveries()).toEqual([]);
+        await recover();
+        expect(adapter.send).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it("keeps the original send unknown when a live final retry is refused", async () => {
+    const adapter = adapterFixture();
+    adapter.releasePreparation();
+    adapter.releaseProvider();
+    const caller = createCaller();
+    const assertCurrent = () => caller.signal.throwIfAborted();
+    const terminals = audit(true);
+    adapter.send
+      .mockImplementationOnce(async (ctx) => {
+        await ctx.onPlatformSendDispatch?.();
+        throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+      })
+      .mockImplementationOnce(async (ctx) => {
+        caller.abort(new Error("reply retired"));
+        await ctx.onPlatformSendDispatch?.();
+        throw new Error("unexpected dispatch");
+      });
+    await expect(
+      dispatch({
+        retryAmbiguousFinalText: true,
+        deliveryRetryOwner: "caller",
+        assertDirectAdapterHandoff: assertCurrent,
+        onPlatformSendDispatch: async () => assertCurrent(),
+      }),
+    ).rejects.toThrow("reply retired");
+    expect(adapter.send).toHaveBeenCalledTimes(2);
+    expect(terminals).toEqual(["unknown"]);
+  });
+
+  it("releases a final refused before its first dispatch without reporting possible delivery", async () => {
+    const adapter = adapterFixture();
+    adapter.releasePreparation();
+    adapter.releaseProvider();
+    const caller = createCaller();
+    const assertCurrent = () => caller.signal.throwIfAborted();
+    const terminals = audit(true);
+    adapter.send.mockImplementationOnce(async (ctx) => {
+      caller.abort(new Error("reply retired"));
+      await ctx.onPlatformSendDispatch?.();
+      throw new Error("unexpected dispatch");
+    });
+    const { outcome } = start({
+      retryAmbiguousFinalText: true,
+      deliveryRetryOwner: "caller",
+      assertDirectAdapterHandoff: assertCurrent,
+      onPlatformSendDispatch: async () => assertCurrent(),
+    });
+    expect(await outcome).toMatchObject({ sentBeforeError: false, queueCustody: "released" });
+    expect(adapter.send).toHaveBeenCalledOnce();
+    expect(await pendingDeliveries()).toEqual([]);
+    expect(terminals).toEqual(["failed"]);
+  });
 
   it("recovers the valid payload after an active caller's mixed best-effort failures", async () => {
     const adapter = adapterFixture();

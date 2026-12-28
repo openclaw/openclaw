@@ -25,6 +25,8 @@ function collectPluginIdentities(extensionsRoot) {
         typeof manifest?.id === "string" && manifest.id.length > 0 ? manifest.id : null;
       return {
         dirName: entry.name,
+        hasPackageJson,
+        doctorContract: manifest?.doctorContract,
         manifestId,
         providers: manifest?.providers ?? [],
         known: hasPackageJson || manifestId !== null,
@@ -74,6 +76,51 @@ export function resolveDockerPluginSelection(params) {
   return [...resolvedDirs].toSorted((left, right) => left.localeCompare(right));
 }
 
+function collectBuildPluginDirs(params, selected) {
+  if (!selected.length) {
+    return [];
+  }
+  const excluded = collectRootPackageExcludedExtensionDirs({
+    cwd: path.dirname(params.rootPackagePath),
+  });
+  const plugins = collectPluginIdentities(params.extensionsRoot);
+  if (plugins.some(({ dirName }) => !PLUGIN_ID_RE.test(dirName))) {
+    return [];
+  }
+  const aliases = new Set(
+    plugins
+      .filter((plugin) => plugin.manifestId !== plugin.dirName)
+      .map((plugin) => plugin.manifestId),
+  );
+  const retained = [];
+  for (const { dirName, manifestId, hasPackageJson, doctorContract } of plugins) {
+    if (!hasPackageJson) {
+      continue;
+    }
+    if (
+      excluded.has(dirName) &&
+      !selected.includes(dirName) &&
+      manifestId === dirName &&
+      !aliases.has(dirName) &&
+      doctorContract === undefined
+    ) {
+      const file = path.join(params.extensionsRoot, dirName, "package.json");
+      const pkg = JSON.parse(fs.readFileSync(file, "utf8"));
+      if (
+        typeof pkg?.name === "string" &&
+        pkg.name.trim() &&
+        pkg.openclaw?.build?.bundledDist === false &&
+        pkg.openclaw.assetScripts === undefined &&
+        pkg.scripts === undefined
+      ) {
+        continue;
+      }
+    }
+    retained.push(dirName);
+  }
+  return retained;
+}
+
 function collectRequiredBundledPluginDirs(params) {
   const excluded = collectRootPackageExcludedExtensionDirs({
     cwd: path.dirname(params.rootPackagePath),
@@ -100,7 +147,9 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       selection: process.argv[3] ?? "",
     };
     let resolved = resolveDockerPluginSelection(params);
-    if (process.argv[4] === "--required-bundled") {
+    if (process.argv[4] === "--build-workspaces") {
+      resolved = collectBuildPluginDirs({ ...params, rootPackagePath: process.argv[5] }, resolved);
+    } else if (process.argv[4] === "--required-bundled") {
       resolved = [
         ...new Set([
           ...resolved,

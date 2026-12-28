@@ -25,6 +25,9 @@ export type MediaFact = {
   durationMs?: number;
   width?: number;
   height?: number;
+  nativeAudio?: true;
+  audioUpload?: true;
+  audioCaption?: string;
   transcribed?: boolean;
   messageId?: string;
   source?: "quote";
@@ -237,6 +240,9 @@ export function canonicalizePersistedUserMessageMedia<T extends object>(
       ...(fact.durationMs ? { durationMs: fact.durationMs } : {}),
       ...(fact.width ? { width: fact.width } : {}),
       ...(fact.height ? { height: fact.height } : {}),
+      ...(fact.nativeAudio ? { nativeAudio: true } : {}),
+      ...(fact.audioUpload ? { audioUpload: true } : {}),
+      ...(fact.audioCaption ? { audioCaption: fact.audioCaption } : {}),
       ...(fact.transcribed ? { transcribed: true } : {}),
       ...(fact.messageId ? { messageId: fact.messageId } : {}),
       ...(fact.workspaceDir ? { workspaceDir: fact.workspaceDir } : {}),
@@ -372,6 +378,9 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
     ...(durationMs ? { durationMs } : {}),
     ...(width ? { width } : {}),
     ...(height ? { height } : {}),
+    ...(input.nativeAudio === true ? { nativeAudio: true as const } : {}),
+    ...(input.audioUpload === true ? { audioUpload: true as const } : {}),
+    ...(input.audioCaption ? { audioCaption: normalizeOptionalString(input.audioCaption) } : {}),
     transcribed: input.transcribed === true || defaults.transcribed?.(input, index) === true,
     messageId: normalizeOptionalString(input.messageId) ?? defaults.messageId,
     ...(input.source === "quote" ? { source: "quote" } : {}),
@@ -381,8 +390,24 @@ function normalizeMediaFact<TInput extends MediaFactInput>(
   };
 }
 
+export function isRecordedAudioFact(fact: MediaFact): boolean {
+  return fact.nativeAudio === true && !fact.audioUpload;
+}
+
+export function asOrdinaryAudioUpload(fact: MediaFact): MediaFact {
+  return fact.audioUpload
+    ? { ...fact, nativeAudio: undefined, audioUpload: undefined, audioCaption: undefined }
+    : fact;
+}
+
+export function isWorkspaceMediaCandidate(fact: MediaFactInput): boolean {
+  return fact.nativeAudio !== true;
+}
+
 export function hasStagedMediaFacts(media: readonly MediaFactInput[] | null | undefined): boolean {
-  const stageable = normalizeMediaFacts(media).filter((fact) => Boolean(fact.path));
+  const stageable = normalizeMediaFacts(media).filter(
+    (fact) => fact.path && isWorkspaceMediaCandidate(fact),
+  );
   return (
     stageable.length > 0 &&
     stageable.every((fact) => Boolean(fact.workspaceDir) || fact.staged === true)

@@ -4,6 +4,9 @@
   "categories": [
     "models"
   ],
+  "homepage": "https://celeris.ai/",
+  "privacyPolicyUrl": "https://celeris.ai/privacy",
+  "termsOfServiceUrl": "https://celeris.ai/terms",
   "activation": {
     "onStartup": false
   },

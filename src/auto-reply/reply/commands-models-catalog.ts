@@ -38,6 +38,7 @@ import { getPreparedModelRuntimeAuthStore } from "../../agents/prepared-model-ru
 import { resolveProviderDisplayName } from "../../agents/provider-display-name.js";
 import { resolveDefaultAgentWorkspaceDir } from "../../agents/workspace.js";
 import type { SessionEntry } from "../../config/sessions.js";
+import { resolveCollapsedSessionAuthPinSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveProviderChannelLoginChoice } from "../../plugins/provider-login-options.js";
 import { resolveModelRuntimeRoute } from "../../shared/model-runtime-route.js";
@@ -171,8 +172,8 @@ export async function loadModelsProviderData(
     isCurrent: owner.isCurrent,
     preferredProfileId: options.sessionEntry?.authProfileOverride,
     pinnedProfileId:
-      options.sessionEntry?.authProfileOverrideSource === "user"
-        ? options.sessionEntry.authProfileOverride
+      resolveCollapsedSessionAuthPinSource(options.sessionEntry) === "user"
+        ? options.sessionEntry?.authProfileOverride
         : undefined,
     profileProvider: options.sessionEntry?.providerOverride ?? options.sessionEntry?.modelProvider,
     runtimeOverride: options.sessionEntry?.agentRuntimeOverride,

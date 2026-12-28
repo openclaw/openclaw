@@ -24,21 +24,22 @@ suite.define(() => {
       const composer = page.locator(".agent-chat__input").first();
       const picker = composer.locator(".chat-controls__model-picker");
       const trigger = picker.locator("[data-chat-model-select]");
+      const search = picker.locator("[data-chat-model-search]");
       await expect.poll(() => trigger.textContent()).toContain("Opus 5.5");
       const opusButtonLabel = await trigger.textContent();
       await trigger.click();
       const opus = await revealChatModelOption(picker, "claude-cli/opus");
       const sonnet = await revealChatModelOption(picker, "claude-cli/sonnet");
       const writing = await revealChatModelOption(picker, "claude-cli/opus-custom");
-      const labels = await picker.locator(".chat-controls__model-option-name").allTextContents();
+      await search.fill("");
       const frame = await takeControlUiScreenshotFrame(page, composer, [opus, sonnet, writing], {
         animations: "disabled",
         elements: [picker],
       });
+      const labels = await picker.locator(".chat-controls__model-option-name").allTextContents();
       await writeFile(`${suite.artifactDir}/model-alias-labels.png`, frame.png);
       await writeFile(`${suite.artifactDir}/model-alias-labels-picker.png`, frame.elements[0]!.png);
 
-      const search = picker.locator("[data-chat-model-search]");
       await search.fill("sonnet");
       await sonnet.waitFor({ state: "visible" });
       await expect.poll(() => opus.isVisible()).toBe(false);

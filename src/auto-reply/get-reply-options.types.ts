@@ -127,6 +127,10 @@ type TurnAdoptionAdmission = "exclusive" | "cancel-only";
 
 export type TurnAdoptionLifecycle = {
   admission?: TurnAdoptionAdmission;
+  queuedMessage?: {
+    original: string;
+    read: (signal: AbortSignal) => Promise<string | undefined>;
+  };
   originatingLeafEntryId?: string | null;
   onAdopted: () => void | Promise<void>;
   onDeferred?: () => boolean | void;
@@ -157,18 +161,45 @@ export type ReasoningStreamPayload = Pick<
 
 type ProgressCallbackResult = boolean | void;
 
+type GroupHistoryPart = Pick<HistoryEntry, "body" | "structuredContext" | "timestamp"> & {
+  id?: string;
+  omission?: "marked" | "hidden";
+};
+
+export type GroupHistorySnapshot = {
+  entries: readonly {
+    senderIds: readonly string[];
+    sender: string;
+    timestamp?: number;
+    mediaType?: string;
+    parts: GroupHistoryPart[];
+  }[];
+  truncated?: true;
+  replyTarget?: { messageId: string; senderIds: readonly string[]; body: string | null };
+};
+
 export type GetReplyOptions = {
   pendingGroupHistory?: {
     owner: symbol;
     key: string;
     limit: number;
     rowCount: number;
+    replyTarget?: {
+      entry: HistoryEntry;
+      retainedEntry?: HistoryEntry;
+      snapshot?: () => GroupHistorySnapshot["replyTarget"];
+      readNewerCaption: () => { body: string; historyWithoutCaption: string } | undefined;
+    };
     retainQueuedRows?: (
       pending: () => readonly HistoryEntry[],
       until: AbortSignal,
+      onEdit?: () => void | Promise<void>,
     ) => (entry: HistoryEntry) => string;
     senders: WeakMap<HistoryEntry, readonly string[]>;
     includesSender: (senderIds: readonly string[]) => boolean;
+    capture?: (snapshot: GroupHistorySnapshot) => Promise<void>;
+    parts?: (entry: HistoryEntry) => readonly GroupHistoryPart[] | undefined;
+    truncated?: boolean;
   };
   providerReviewAcknowledgment?: import("../sessions/provider-review.js").ProviderReviewAcknowledgment;
   groupThreadReplyFormatter?: (

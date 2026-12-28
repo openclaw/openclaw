@@ -41,7 +41,9 @@ export function ModelAccounts(props: ModelAccountsProps) {
   onSettled(() => {
     const target = props.target;
     const sync = () => {
-      state.applySnapshot(target.read());
+      const snapshot = target.read();
+      state.applySnapshot(snapshot);
+      state.syncReconnect(snapshot.reconnect);
       state.publish();
     };
     const stopTarget = target.subscribe(sync);

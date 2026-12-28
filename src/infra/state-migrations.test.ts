@@ -52,17 +52,25 @@ function autoMigrateLegacyState(params: CoreMigrationParams<AutoMigrateLegacySta
   });
 }
 
+function doctorOptions(
+  cfg: AutoMigrateLegacyStateParams["cfg"],
+  env: NodeJS.ProcessEnv,
+  root: string,
+) {
+  return {
+    cfg,
+    env,
+    homedir: () => root,
+    doctorOnlyStateMigrations: true,
+  };
+}
+
 function runDoctorMigrations(
   cfg: AutoMigrateLegacyStateParams["cfg"],
   env: NodeJS.ProcessEnv,
   root: string,
 ) {
-  return autoMigrateLegacyState({
-    cfg,
-    env,
-    homedir: () => root,
-    doctorOnlyStateMigrations: true,
-  });
+  return autoMigrateLegacyState(doctorOptions(cfg, env, root));
 }
 
 const migrationDatabaseClosers = new Set<() => void | Promise<void>>([
@@ -80,8 +88,20 @@ async function reloadStateDirFixtureGraph() {
   migrationDatabaseClosers.add(native.closeStateDatabaseForTest);
 }
 
-async function rerunAutomaticMigrationAfterRestart(params: AutoMigrateLegacyStateParams) {
-  return await rerunStateMigrationFixtureAfterRestart(params, native, migrationDatabaseClosers);
+async function expectUnchangedStoreAfterRestart(
+  storePath: string,
+  params: AutoMigrateLegacyStateParams,
+) {
+  const firstBytes = await fs.readFile(storePath, "utf8");
+  const rerun = await rerunStateMigrationFixtureAfterRestart(
+    params,
+    native,
+    migrationDatabaseClosers,
+  );
+  expect(rerun.skipped).toBe(false);
+  expect(rerun.warnings).toEqual([]);
+  await expect(fs.readFile(storePath, "utf8")).resolves.toBe(firstBytes);
+  return rerun;
 }
 
 const tempDirs = createTrackedTempDirs();
@@ -126,11 +146,118 @@ legacyChannelStateMigrationEntries.entries = [
 
 const createTempDir = () => tempDirs.make("openclaw-state-migrations-test-");
 
+function createMemoryCoreDoctorEntry(
+  id: string,
+  label: string,
+  detectLegacyState: PluginDoctorStateMigration["detectLegacyState"],
+  change: string,
+) {
+  return {
+    pluginId: "memory-core",
+    migration: {
+      id,
+      label,
+      detectLegacyState,
+      migrateLegacyState: vi.fn(() => ({ changes: [change], warnings: [] })),
+    },
+  };
+}
+
 async function createDefaultMigrationFixture() {
   return {
     ...native.createMigrationContext(await createTempDir()),
     cfg: native.createConfig(),
   };
+}
+
+async function seedChatappAllowFrom(stateDir: string) {
+  const credentialsDir = path.join(stateDir, "credentials");
+  await fs.mkdir(credentialsDir, { recursive: true });
+  await fs.writeFile(
+    path.join(credentialsDir, "chatapp-allowFrom.json"),
+    '["123456789"]\n',
+    "utf8",
+  );
+}
+
+async function createVoiceStoreFixture(scope?: "global") {
+  const { root, env } = native.createMigrationContext(await createTempDir());
+  const store = path.join(root, "stores", "{agentId}", "sessions.json");
+  const storePath = path.join(root, "stores", "voice", "sessions.json");
+  await fs.mkdir(path.dirname(storePath), { recursive: true });
+  const cfg = {
+    session: scope ? { scope, store } : { store },
+    agents: { entries: { main: {} } },
+    plugins: {
+      entries: {
+        "voice-call": { config: { agentId: "voice" } },
+      },
+    },
+  } as OpenClawConfig;
+  return { root, env, storePath, cfg };
+}
+
+function acpEntry(sessionId: string, updatedAt: number, agent: string, runtimeSessionName: string) {
+  return native.createLegacyAcpSessionEntry(
+    sessionId,
+    updatedAt,
+    agent,
+    runtimeSessionName,
+    updatedAt,
+  );
+}
+
+function readAcpMeta(
+  env: NodeJS.ProcessEnv,
+  agentId: string,
+  sessionKey: string,
+  sessionId?: string,
+) {
+  return native.readAcpSessionMetaForEntry({
+    sessionKey,
+    entry:
+      sessionId === undefined
+        ? { lifecycleRevision: undefined }
+        : { sessionId, lifecycleRevision: undefined },
+    agentId,
+    env,
+  });
+}
+
+async function readSessionStoreFixture(storePath: string) {
+  return JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
+    string,
+    { sessionId?: string; sessionFile?: string; acp?: unknown }
+  >;
+}
+
+async function createSharedSessionStoreFixture() {
+  const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
+  const storeTemplate = path.join(
+    stateDir,
+    "agents",
+    "{agentId}",
+    "..",
+    "main",
+    "sessions",
+    "sessions.json",
+  );
+  const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(storePath), { recursive: true });
+  return { root, stateDir, env, storeTemplate, storePath };
+}
+
+async function runDefaultIngressMigration(env: NodeJS.ProcessEnv, root: string) {
+  const detected = await detectLegacyStateMigrations({
+    cfg: native.createConfig(),
+    env,
+    homedir: () => root,
+  });
+  return runLegacyStateMigrations({
+    detected,
+    config: native.createConfig(),
+    env,
+  });
 }
 
 async function writeJsonFixture(filePath: string, value: unknown) {
@@ -227,29 +354,19 @@ function seedSchemaOnlyLegacyAgentDatabase(
 async function createLegacyStateFixture(params?: { includePreKey?: boolean }) {
   const { root, stateDir, env, cfg } = await createDefaultMigrationFixture();
 
-  await fs.mkdir(path.join(stateDir, "sessions"), { recursive: true });
-  await fs.mkdir(path.join(stateDir, "agents", "worker-1", "sessions"), { recursive: true });
+  const legacyStorePath = path.join(stateDir, "sessions", "sessions.json");
+  const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
+  await fs.mkdir(path.dirname(legacyStorePath), { recursive: true });
+  await fs.mkdir(path.dirname(targetStorePath), { recursive: true });
   await fs.mkdir(path.join(stateDir, "agent"), { recursive: true });
   await fs.mkdir(path.join(stateDir, "credentials"), { recursive: true });
 
   await fs.writeFile(
-    path.join(stateDir, "sessions", "sessions.json"),
+    legacyStorePath,
     `${JSON.stringify({ legacyDirect: { sessionId: "legacy-direct", updatedAt: 10 } }, null, 2)}\n`,
     "utf8",
   );
   await fs.writeFile(path.join(stateDir, "sessions", "trace.jsonl"), "{}\n", "utf8");
-  await fs.writeFile(
-    path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json"),
-    `${JSON.stringify(
-      {
-        "group:mobile-room": { sessionId: "group-session", updatedAt: 5 },
-        "group:legacy-room": { sessionId: "generic-group-session", updatedAt: 4 },
-      },
-      null,
-      2,
-    )}\n`,
-    "utf8",
-  );
   await fs.writeFile(path.join(stateDir, "agent", "settings.json"), '{"ok":true}\n', "utf8");
   await fs.writeFile(path.join(stateDir, "credentials", "creds.json"), '{"auth":true}\n', "utf8");
   if (params?.includePreKey) {
@@ -266,12 +383,7 @@ async function createLegacyStateFixture(params?: { includePreKey?: boolean }) {
     "utf8",
   );
 
-  return {
-    root,
-    stateDir,
-    env,
-    cfg,
-  };
+  return { root, stateDir, env, cfg, legacyStorePath, targetStorePath };
 }
 
 function createWorktreeInserter(db: EngineConnection, root: string, stateDir: string) {
@@ -387,13 +499,7 @@ describe("state migrations", () => {
       } satisfies OpenClawConfig,
       "main",
     );
-    const credentialsDir = path.join(stateDir, "credentials");
-    await fs.mkdir(credentialsDir, { recursive: true });
-    await fs.writeFile(
-      path.join(credentialsDir, "chatapp-allowFrom.json"),
-      '["123456789"]\n',
-      "utf8",
-    );
+    await seedChatappAllowFrom(stateDir);
     const plugin = native.createChannelTestPluginBase({
       id: "chatapp",
       config: {
@@ -479,13 +585,7 @@ describe("state migrations", () => {
       agents: { ownership: "explicit", entries: { main: {}, ops: {} } },
       channels: { chatapp: {} },
     };
-    const credentialsDir = path.join(stateDir, "credentials");
-    await fs.mkdir(credentialsDir, { recursive: true });
-    await fs.writeFile(
-      path.join(credentialsDir, "chatapp-allowFrom.json"),
-      '["123456789"]\n',
-      "utf8",
-    );
+    await seedChatappAllowFrom(stateDir);
     const plugin = native.createChannelTestPluginBase({
       id: "chatapp",
       config: { defaultAccountId: (config) => native.resolveDefaultAgentId(config) },
@@ -1078,16 +1178,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg: native.createConfig(),
-      env,
-      homedir: () => root,
-    });
-    const result = await runLegacyStateMigrations({
-      detected,
-      config: native.createConfig(),
-      env,
-    });
+    const result = await runDefaultIngressMigration(env, root);
 
     expect(mutableLanePresentDuringMigration).toBe(true);
     expect(result.changes).toContain("ingress revocation test migrated");
@@ -1153,16 +1244,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg: native.createConfig(),
-      env,
-      homedir: () => root,
-    });
-    const result = await runLegacyStateMigrations({
-      detected,
-      config: native.createConfig(),
-      env,
-    });
+    const result = await runDefaultIngressMigration(env, root);
 
     expect(result.changes).toContain("ingress trust test ran");
     expect(detectionLanes.length).toBeGreaterThan(0);
@@ -1179,16 +1261,7 @@ describe("state migrations", () => {
         pluginDoctorStateMigrationEntries.entries = [
           { pluginId: "line", channelIds: ["line"], migration },
         ];
-        const detected = await detectLegacyStateMigrations({
-          cfg: native.createConfig(),
-          env,
-          homedir: () => root,
-        });
-        const result = await runLegacyStateMigrations({
-          detected,
-          config: native.createConfig(),
-          env,
-        });
+        const result = await runDefaultIngressMigration(env, root);
         expect(result.changes).toContain("ingress latch test migrated");
       },
     });
@@ -1246,12 +1319,7 @@ describe("state migrations", () => {
       },
     ];
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     const result = await runLegacyStateMigrations({ detected, config: cfg, env });
 
     expect(result.warnings).toEqual([]);
@@ -1393,36 +1461,19 @@ describe("state migrations", () => {
   });
 
   it("runs legacy state migrations and canonicalizes the per-agent session store", async () => {
-    const { root, stateDir, env, cfg } = await createLegacyStateFixture({ includePreKey: true });
-    cfg.session = { ...cfg.session, mainKey: "Desk" };
-    const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
-    const targetStore = JSON.parse(await fs.readFile(targetStorePath, "utf8")) as Record<
-      string,
-      unknown
-    >;
-    targetStore["agent:main:desk"] = { sessionId: "explicit-foreign", updatedAt: 30 };
-    targetStore["voice:15550001111"] = native.createLegacyAcpSessionEntry(
-      "shared-voice",
-      20,
-      "worker-1",
-      "shared-runtime",
-      20,
-    );
-    targetStore["agent:worker-1:acp:task"] = native.createLegacyAcpSessionEntry(
-      "canonical-acp",
-      15,
-      "worker-1",
-      "canonical-runtime",
-      15,
-    );
-    targetStore["Agent:main:desk"] = { sessionId: "mixed-case-foreign", updatedAt: 40 };
-    targetStore["legacy-prototype"] = {
-      sessionId: "prototype-row",
-      updatedAt: 10,
-      sessionFile: "trace.jsonl",
+    const { root, stateDir, env, cfg, targetStorePath, legacyStorePath } =
+      await createLegacyStateFixture({ includePreKey: true });
+    const targetStore = {
+      "group:mobile-room": { sessionId: "group-session", updatedAt: 5 },
+      "group:legacy-room": { sessionId: "generic-group-session", updatedAt: 4 },
+      "agent:main:desk": { sessionId: "explicit-foreign", updatedAt: 30 },
+      "voice:15550001111": acpEntry("shared-voice", 20, "worker-1", "shared-runtime"),
+      "agent:worker-1:acp:task": acpEntry("canonical-acp", 15, "worker-1", "canonical-runtime"),
+      "Agent:main:desk": { sessionId: "mixed-case-foreign", updatedAt: 40 },
+      "legacy-prototype": { sessionId: "prototype-row", updatedAt: 10, sessionFile: "trace.jsonl" },
     };
     await fs.writeFile(targetStorePath, `${JSON.stringify(targetStore, null, 2)}\n`, "utf8");
-    cfg.session = { ...cfg.session, store: targetStorePath };
+    cfg.session = { ...cfg.session, mainKey: "Desk", store: targetStorePath };
 
     const detected = await detectLegacyStateMigrations({
       cfg,
@@ -1457,12 +1508,7 @@ describe("state migrations", () => {
       outcome: "completed",
     });
 
-    const mergedStore = JSON.parse(
-      await fs.readFile(
-        path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json"),
-        "utf8",
-      ),
-    ) as Record<string, { sessionId: string; sessionFile?: string; acp?: unknown }>;
+    const mergedStore = await readSessionStoreFixture(targetStorePath);
     expect(mergedStore["group:mobile-room"]).toBeUndefined();
     expect(mergedStore["group:legacy-room"]).toBeUndefined();
     expect(mergedStore["agent:worker-1:unknown:group:mobile-room"]?.sessionId).toBe(
@@ -1483,9 +1529,7 @@ describe("state migrations", () => {
     await expect(fs.readFile(path.join(stateDir, "sessions", "trace.jsonl"), "utf8")).resolves.toBe(
       "{}\n",
     );
-    await expect(
-      fs.readFile(path.join(stateDir, "sessions", "sessions.json"), "utf8"),
-    ).resolves.toContain("legacy-direct");
+    await expect(fs.readFile(legacyStorePath, "utf8")).resolves.toContain("legacy-direct");
 
     await expect(
       fs.readFile(path.join(stateDir, "agents", "worker-1", "agent", "settings.json"), "utf8"),
@@ -1594,13 +1638,7 @@ describe("state migrations", () => {
     await fs.mkdir(path.dirname(targetStorePath), { recursive: true });
     await writeJsonFixture(targetStorePath, {
       "agent:main:desk": { sessionId: "foreign-main", updatedAt: 30 },
-      "agent:worker-1:main": native.createLegacyAcpSessionEntry(
-        "worker-main",
-        20,
-        "worker-1",
-        "legacy-runtime",
-        20,
-      ),
+      "agent:worker-1:main": acpEntry("worker-main", 20, "worker-1", "legacy-runtime"),
       "voice:15550001111": { sessionId: "legacy-voice", updatedAt: 10 },
     });
     const configuredStorePath = path.join(stateDir, "configured-sessions.json");
@@ -1616,10 +1654,7 @@ describe("state migrations", () => {
     } as OpenClawConfig;
 
     const result = await runDoctorMigrations(cfg, env, root);
-    const targetStore = JSON.parse(await fs.readFile(targetStorePath, "utf8")) as Record<
-      string,
-      { sessionId: string }
-    >;
+    const targetStore = await readSessionStoreFixture(targetStorePath);
     expect(targetStore["agent:main:desk"]?.sessionId).toBe("foreign-main");
     expect(targetStore["agent:worker-1:main"]?.sessionId).toBe("worker-main");
     expect(targetStore["agent:worker-1:desk"]).toBeUndefined();
@@ -1671,10 +1706,7 @@ describe("state migrations", () => {
     const result = await runDoctorMigrations(cfg, env, root);
 
     expect((await fs.lstat(storePath)).isSymbolicLink()).toBe(true);
-    const outsideStore = JSON.parse(await fs.readFile(outsideStorePath, "utf8")) as Record<
-      string,
-      { sessionId: string }
-    >;
+    const outsideStore = await readSessionStoreFixture(outsideStorePath);
     expect(outsideStore["voice:15550001111"]?.sessionId).toBe("outside-voice");
     const blockerIndex = result.stepReceipts.findIndex(
       (receipt) => receipt.id === "orphan-session-keys",
@@ -1701,13 +1733,7 @@ describe("state migrations", () => {
     const outsideStorePath = path.join(root, "outside-sessions.json");
     const pendingKey = "agent:main:task";
     await writeJsonFixture(outsideStorePath, {
-      [pendingKey]: native.createLegacyAcpSessionEntry(
-        pendingKey,
-        10,
-        "main",
-        "outside-runtime",
-        10,
-      ),
+      [pendingKey]: acpEntry(pendingKey, 10, "main", "outside-runtime"),
     });
     const configuredStorePath = path.join(root, "configured-sessions.json");
     await fs.symlink(outsideStorePath, configuredStorePath);
@@ -1719,20 +1745,10 @@ describe("state migrations", () => {
     const result = await runDoctorMigrations(cfg, env, root);
 
     expect((await fs.lstat(configuredStorePath)).isSymbolicLink()).toBe(true);
-    const outsideStore = JSON.parse(await fs.readFile(outsideStorePath, "utf8")) as Record<
-      string,
-      { sessionId?: string; acp?: unknown }
-    >;
+    const outsideStore = await readSessionStoreFixture(outsideStorePath);
     expect(outsideStore[pendingKey]?.sessionId).toBe(pendingKey);
     expect(outsideStore[pendingKey]?.acp).toBeDefined();
-    expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: pendingKey,
-        entry: { sessionId: pendingKey, lifecycleRevision: undefined },
-        agentId: "main",
-        env,
-      }),
-    ).toBeUndefined();
+    expect(readAcpMeta(env, "main", pendingKey, pendingKey)).toBeUndefined();
     expect(result.warnings).toContain(
       `Deferred ACP metadata migration in final-component symlink store ${configuredStorePath}; configure one canonical session.store path, then rerun openclaw doctor --fix`,
     );
@@ -1746,13 +1762,7 @@ describe("state migrations", () => {
     const targetStorePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
     await fs.mkdir(path.dirname(targetStorePath), { recursive: true });
     await writeJsonFixture(targetStorePath, {
-      "agent:main:task": native.createLegacyAcpSessionEntry(
-        "canonical-acp",
-        10,
-        "main",
-        "hardlink-runtime",
-        10,
-      ),
+      "agent:main:task": acpEntry("canonical-acp", 10, "main", "hardlink-runtime"),
     });
     const configuredStorePath = path.join(root, "configured-sessions.json");
     await fs.link(targetStorePath, configuredStorePath);
@@ -1764,10 +1774,7 @@ describe("state migrations", () => {
     const result = await runDoctorMigrations(cfg, env, root);
 
     for (const storePath of [targetStorePath, configuredStorePath]) {
-      const store = JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
-        string,
-        { acp?: unknown }
-      >;
+      const store = await readSessionStoreFixture(storePath);
       expect(store["agent:main:task"]?.acp).toBeDefined();
     }
     expect(result.changes).not.toContain(
@@ -1779,35 +1786,13 @@ describe("state migrations", () => {
   });
 
   it("preserves foreign ACP aliases in templated plugin stores", async () => {
-    const { root, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(root, "stores", "{agentId}", "sessions.json");
-    const storePath = path.join(root, "stores", "voice", "sessions.json");
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const { root, env, storePath, cfg } = await createVoiceStoreFixture("global");
     await writeJsonFixture(storePath, {
-      "agent:main:main": native.createLegacyAcpSessionEntry(
-        "foreign-main",
-        20,
-        "voice",
-        "foreign-runtime",
-        20,
-      ),
+      "agent:main:main": acpEntry("foreign-main", 20, "voice", "foreign-runtime"),
     });
-    const cfg = {
-      session: { scope: "global", store: storeTemplate },
-      agents: { entries: { main: {} } },
-      plugins: {
-        entries: {
-          "voice-call": { config: { agentId: "voice" } },
-        },
-      },
-    } as OpenClawConfig;
-
     const result = await runDoctorMigrations(cfg, env, root);
 
-    const store = JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
-      string,
-      { sessionId: string; acp?: unknown }
-    >;
+    const store = await readSessionStoreFixture(storePath);
     expect(store["agent:main:main"]?.sessionId).toBe("foreign-main");
     expect(store["agent:main:main"]?.acp).toBeDefined();
     expect(store.global).toBeUndefined();
@@ -1818,9 +1803,7 @@ describe("state migrations", () => {
   });
 
   it("migrates malformed agent-shaped rows in single-owner plugin stores", async () => {
-    const { root, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(root, "stores", "{agentId}", "sessions.json");
-    const storePath = path.join(root, "stores", "voice", "sessions.json");
+    const { root, env, storePath, cfg } = await createVoiceStoreFixture();
     const cases = [
       {
         legacyKey: "agent::matrix:channel:!RoomAbC:example.org",
@@ -1835,32 +1818,18 @@ describe("state migrations", () => {
         runtimeSessionName: "invalid-runtime",
       },
     ];
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
     await writeJsonFixture(
       storePath,
       Object.fromEntries(
         cases.map(({ legacyKey, sessionId, runtimeSessionName }) => [
           legacyKey,
-          native.createLegacyAcpSessionEntry(sessionId, 10, "voice", runtimeSessionName, 10),
+          acpEntry(sessionId, 10, "voice", runtimeSessionName),
         ]),
       ),
     );
-    const cfg = {
-      session: { store: storeTemplate },
-      agents: { entries: { main: {} } },
-      plugins: {
-        entries: {
-          "voice-call": { config: { agentId: "voice" } },
-        },
-      },
-    } as OpenClawConfig;
-
     const result = await runDoctorMigrations(cfg, env, root);
 
-    const store = JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
-      string,
-      { sessionId: string; acp?: unknown }
-    >;
+    const store = await readSessionStoreFixture(storePath);
     for (const { legacyKey, canonicalKey, sessionId, runtimeSessionName } of cases) {
       expect(store[legacyKey]).toBeUndefined();
       expect(store[canonicalKey]).toEqual({
@@ -1868,22 +1837,10 @@ describe("state migrations", () => {
         updatedAt: 10,
         delivery: { kind: "none" },
       });
-      expect(
-        native.readAcpSessionMetaForEntry({
-          sessionKey: canonicalKey,
-          entry: { sessionId, lifecycleRevision: undefined },
-          agentId: "voice",
-          env,
-        })?.runtimeSessionName,
-      ).toBe(runtimeSessionName);
-      expect(
-        native.readAcpSessionMetaForEntry({
-          sessionKey: legacyKey,
-          entry: { sessionId, lifecycleRevision: undefined },
-          agentId: "voice",
-          env,
-        }),
-      ).toBeUndefined();
+      expect(readAcpMeta(env, "voice", canonicalKey, sessionId)?.runtimeSessionName).toBe(
+        runtimeSessionName,
+      );
+      expect(readAcpMeta(env, "voice", legacyKey, sessionId)).toBeUndefined();
     }
     expect(result.changes).toContain("Migrated 2 ACP session metadata rows → shared SQLite state");
     expect(result.warnings).toHaveLength(0);
@@ -1900,40 +1857,17 @@ describe("state migrations", () => {
   });
 
   it("preserves multi-owner rows through coalesced templated-store migration", async () => {
-    const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(
-      stateDir,
-      "agents",
-      "{agentId}",
-      "..",
-      "main",
-      "sessions",
-      "sessions.json",
-    );
-    const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const { root, stateDir, env, storeTemplate, storePath } =
+      await createSharedSessionStoreFixture();
     await writeJsonFixture(storePath, {
-      "voice:15550001111": native.createLegacyAcpSessionEntry(
-        "shared-voice",
-        20,
-        "voice",
-        "shared-runtime",
-        20,
-      ),
-      "agent:voice::matrix:channel:!room:example.org": native.createLegacyAcpSessionEntry(
+      "voice:15550001111": acpEntry("shared-voice", 20, "voice", "shared-runtime"),
+      "agent:voice::matrix:channel:!room:example.org": acpEntry(
         "malformed-owner",
         10,
         "voice",
         "malformed-runtime",
-        10,
       ),
-      "agent:_bad:opaque": native.createLegacyAcpSessionEntry(
-        "invalid-owner",
-        5,
-        "voice",
-        "invalid-runtime",
-        5,
-      ),
+      "agent:_bad:opaque": acpEntry("invalid-owner", 5, "voice", "invalid-runtime"),
     });
     const legacyStorePath = path.join(stateDir, "sessions", "sessions.json");
     await fs.mkdir(path.dirname(legacyStorePath), { recursive: true });
@@ -1946,10 +1880,7 @@ describe("state migrations", () => {
 
     const result = await runDoctorMigrations(cfg, env, root);
 
-    const store = JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
-      string,
-      { sessionId: string; acp?: unknown }
-    >;
+    const store = await readSessionStoreFixture(storePath);
     expect(store["voice:15550001111"]?.sessionId).toBe("shared-voice");
     expect(store["voice:15550001111"]?.acp).toBeDefined();
     expect(store["agent:voice::matrix:channel:!room:example.org"]?.sessionId).toBe(
@@ -2002,30 +1933,12 @@ describe("state migrations", () => {
       readFile.mockRestore();
     }
     await expect(fs.readFile(storePath)).resolves.toEqual(originalBytes);
-    expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: pendingKey,
-        entry: { lifecycleRevision: undefined },
-        agentId: "main",
-        env,
-      }),
-    ).toBeUndefined();
+    expect(readAcpMeta(env, "main", pendingKey)).toBeUndefined();
 
     const result = await runDoctorMigrations(cfg, env, root);
 
     expect(result.changes).toContain("Migrated 1 ACP session metadata row → shared SQLite state");
-    const afterStore = JSON.parse(await fs.readFile(storePath, "utf8")) as Record<
-      string,
-      {
-        sessionId?: string;
-        initializationPending?: boolean;
-        acp?: unknown;
-        displayName?: string;
-        providerOverride?: string;
-        modelOverride?: string;
-        modelOverrideSource?: string;
-      }
-    >;
+    const afterStore = await readSessionStoreFixture(storePath);
     expect(afterStore[pendingKey]).toMatchObject({
       initializationPending: true,
       displayName: "Pending ACP session",
@@ -2035,58 +1948,19 @@ describe("state migrations", () => {
     });
     expect(afterStore[pendingKey]?.sessionId).toBeUndefined();
     expect(afterStore[pendingKey]?.acp).toBeUndefined();
-    expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: pendingKey,
-        entry: { lifecycleRevision: undefined },
-        agentId: "main",
-        env,
-      })?.runtimeSessionName,
-    ).toBe("existing-runtime");
+    expect(readAcpMeta(env, "main", pendingKey)?.runtimeSessionName).toBe("existing-runtime");
 
-    const firstBytes = await fs.readFile(storePath, "utf8");
-    const rerun = await rerunAutomaticMigrationAfterRestart({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
-    expect(rerun.skipped).toBe(false);
-    expect(rerun.warnings).toEqual([]);
-    await expect(fs.readFile(storePath, "utf8")).resolves.toBe(firstBytes);
+    const rerun = await expectUnchangedStoreAfterRestart(storePath, doctorOptions(cfg, env, root));
     expect(rerun.changes).not.toContain(
       "Migrated 1 ACP session metadata row → shared SQLite state",
     );
   });
 
   it("migrates multi-owner ACP metadata in one canonical session phase", async () => {
-    const { root, stateDir, env } = native.createMigrationContext(await createTempDir());
-    const storeTemplate = path.join(
-      stateDir,
-      "agents",
-      "{agentId}",
-      "..",
-      "main",
-      "sessions",
-      "sessions.json",
-    );
-    const storePath = path.join(stateDir, "agents", "main", "sessions", "sessions.json");
-    await fs.mkdir(path.dirname(storePath), { recursive: true });
+    const { root, env, storeTemplate, storePath } = await createSharedSessionStoreFixture();
     await writeJsonFixture(storePath, {
-      "agent:voice:main": native.createLegacyAcpSessionEntry(
-        "voice-main",
-        10,
-        "voice",
-        "voice-runtime",
-        10,
-      ),
-      "agent:main:existing": native.createLegacyAcpSessionEntry(
-        "existing-main",
-        20,
-        "main",
-        "existing-runtime",
-        20,
-      ),
+      "agent:voice:main": acpEntry("voice-main", 10, "voice", "voice-runtime"),
+      "agent:main:existing": acpEntry("existing-main", 20, "main", "existing-runtime"),
     });
     const cfg: OpenClawConfigWithLegacyRoster = {
       session: { mainKey: "desk", store: storeTemplate },
@@ -2096,29 +1970,12 @@ describe("state migrations", () => {
     const result = await runDoctorMigrations(cfg, env, root);
 
     expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: "agent:main:existing",
-        entry: { sessionId: "existing-main", lifecycleRevision: undefined },
-        agentId: "main",
-        env,
-      })?.runtimeSessionName,
+      readAcpMeta(env, "main", "agent:main:existing", "existing-main")?.runtimeSessionName,
     ).toBe("existing-runtime");
-    expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: "agent:voice:desk",
-        entry: { sessionId: "voice-main", lifecycleRevision: undefined },
-        agentId: "voice",
-        env,
-      })?.runtimeSessionName,
-    ).toBe("voice-runtime");
-    expect(
-      native.readAcpSessionMetaForEntry({
-        sessionKey: "agent:voice:main",
-        entry: { sessionId: "voice-main", lifecycleRevision: undefined },
-        agentId: "voice",
-        env,
-      }),
-    ).toBeUndefined();
+    expect(readAcpMeta(env, "voice", "agent:voice:desk", "voice-main")?.runtimeSessionName).toBe(
+      "voice-runtime",
+    );
+    expect(readAcpMeta(env, "voice", "agent:voice:main", "voice-main")).toBeUndefined();
     expect(result.changes).toContain("Migrated 2 ACP session metadata rows → shared SQLite state");
   });
 
@@ -2208,12 +2065,7 @@ describe("state migrations", () => {
 
     const runtime = await detectLegacyStateMigrations({ cfg, env, homedir: () => root });
     expect(runtime.commitments?.hasLegacy).toBe(false);
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.preview).toContain(
       "- Commitments: discard retired commitments/commitments.json rows without import, archive, or export",
     );
@@ -2254,12 +2106,7 @@ describe("state migrations", () => {
     expect(runtime.preview).not.toContain(
       "- Managed worktrees: discard rows without provisioned-file ledgers",
     );
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.preview).toContain(
       "- Managed worktrees: discard rows without provisioned-file ledgers",
     );
@@ -2299,12 +2146,7 @@ describe("state migrations", () => {
     for (const id of ["legacy-b", "legacy-a"]) {
       insertWorktree(id, 1);
     }
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     const result = await runLegacyStateMigrations({
       detected,
       config: cfg,
@@ -2361,21 +2203,14 @@ describe("state migrations", () => {
         db.close();
       }
       const detectLegacyState = vi.fn(() => ({ preview: ["plugin state"] }));
-      const migrateLegacyState = vi.fn(() => ({
-        changes: ["plugin state migrated"],
-        warnings: [],
-      }));
-      pluginDoctorStateMigrationEntries.entries = [
-        {
-          pluginId: "memory-core",
-          migration: {
-            id: "memory-core-schema-failure-test",
-            label: "Memory Core schema failure test migration",
-            detectLegacyState,
-            migrateLegacyState,
-          },
-        },
-      ];
+      const entry = createMemoryCoreDoctorEntry(
+        "memory-core-schema-failure-test",
+        "Memory Core schema failure test migration",
+        detectLegacyState,
+        "plugin state migrated",
+      );
+      const { migrateLegacyState } = entry.migration;
+      pluginDoctorStateMigrationEntries.entries = [entry];
 
       const migrate =
         scope === "plugin-only"
@@ -2397,10 +2232,13 @@ describe("state migrations", () => {
 
   it("continues plugin doctor migrations when one detector throws", async () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["healthy plugin state migrated"],
-      warnings: [],
-    }));
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-healthy-config-test",
+      "Memory Core healthy config test migration",
+      () => ({ preview: ["healthy plugin state"] }),
+      "healthy plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
     pluginDoctorStateMigrationEntries.entries = [
       {
         pluginId: "msteams",
@@ -2413,15 +2251,7 @@ describe("state migrations", () => {
           migrateLegacyState: vi.fn(() => ({ changes: [], warnings: [] })),
         },
       },
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-healthy-config-test",
-          label: "Memory Core healthy config test migration",
-          detectLegacyState: () => ({ preview: ["healthy plugin state"] }),
-          migrateLegacyState,
-        },
-      },
+      entry,
     ];
 
     const result = await native.autoMigrateLegacyPluginDoctorState({
@@ -2441,21 +2271,14 @@ describe("state migrations", () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
     native.openOpenClawStateDatabase({ env });
     native.closeOpenClawStateDatabaseForTest();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["plugin state migrated"],
-      warnings: [],
-    }));
-    pluginDoctorStateMigrationEntries.entries = [
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-lock-test",
-          label: "Memory Core lock test migration",
-          detectLegacyState: () => ({ preview: ["plugin state"] }),
-          migrateLegacyState,
-        },
-      },
-    ];
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-lock-test",
+      "Memory Core lock test migration",
+      () => ({ preview: ["plugin state"] }),
+      "plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
+    pluginDoctorStateMigrationEntries.entries = [entry];
     const result = await native.withGatewayLockHeld(env, 18_791, () =>
       native.autoMigrateLegacyPluginDoctorState({ config: cfg, env, homedir: () => root }),
     );
@@ -2467,34 +2290,25 @@ describe("state migrations", () => {
 
   it("skips stale plugin doctor plans when refresh detection fails", async () => {
     const { root, env, cfg } = await createDefaultMigrationFixture();
-    const migrateLegacyState = vi.fn(() => ({
-      changes: ["stale plugin state migrated"],
-      warnings: [],
-    }));
-    pluginDoctorStateMigrationEntries.entries = [
-      {
-        pluginId: "memory-core",
-        migration: {
-          id: "memory-core-stale-plan-test",
-          label: "Memory Core stale plan test migration",
-          detectLegacyState: () => ({ preview: ["stale plugin state"] }),
-          migrateLegacyState,
-        },
-      },
-    ];
+    const entry = createMemoryCoreDoctorEntry(
+      "memory-core-stale-plan-test",
+      "Memory Core stale plan test migration",
+      () => ({ preview: ["stale plugin state"] }),
+      "stale plugin state migrated",
+    );
+    const { migrateLegacyState } = entry.migration;
+    pluginDoctorStateMigrationEntries.entries = [entry];
     const detected = await detectLegacyStateMigrations({ cfg, env, homedir: () => root });
     expect(detected.pluginPlans?.hasLegacy).toBe(true);
 
     pluginDoctorStateMigrationEntries.entries = [
       {
-        pluginId: "memory-core",
+        ...entry,
         migration: {
-          id: "memory-core-stale-plan-test",
-          label: "Memory Core stale plan test migration",
+          ...entry.migration,
           detectLegacyState: () => {
             throw new TypeError("config.agents.list is not iterable");
           },
-          migrateLegacyState,
         },
       },
     ];
@@ -2568,12 +2382,7 @@ describe("state migrations", () => {
       },
     });
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.apns.hasLegacy).toBe(true);
     expect(detected.preview).toContain("- APNs registrations: legacy JSON → shared SQLite state");
 
@@ -2606,12 +2415,7 @@ describe("state migrations", () => {
       },
     });
 
-    const detected = await detectLegacyStateMigrations({
-      cfg,
-      env,
-      homedir: () => root,
-      doctorOnlyStateMigrations: true,
-    });
+    const detected = await detectLegacyStateMigrations(doctorOptions(cfg, env, root));
     expect(detected.nodeHost.hasLegacy).toBe(true);
     expect(detected.preview).toContain(
       "- Node-host config: legacy node.json → shared SQLite state",
@@ -2745,10 +2549,8 @@ describe("state migrations", () => {
   });
 
   it("preserves a readable target store when normalization rejects an existing key", async () => {
-    const { root, stateDir, env, cfg } = await createLegacyStateFixture();
-
-    const targetStorePath = path.join(stateDir, "agents", "worker-1", "sessions", "sessions.json");
-    const legacyStorePath = path.join(stateDir, "sessions", "sessions.json");
+    const { root, stateDir, env, cfg, targetStorePath, legacyStorePath } =
+      await createLegacyStateFixture();
     const targetBytes = `${JSON.stringify(
       {
         desk: { sessionId: "valid-session", updatedAt: 50 },
@@ -2785,15 +2587,7 @@ describe("state migrations", () => {
   it.runIf(process.platform !== "win32")(
     "preserves a key-shaped pending row during per-agent session key repair",
     async () => {
-      const { root, stateDir, env, cfg } = await createLegacyStateFixture();
-
-      const targetStorePath = path.join(
-        stateDir,
-        "agents",
-        "worker-1",
-        "sessions",
-        "sessions.json",
-      );
+      const { root, stateDir, env, cfg, targetStorePath } = await createLegacyStateFixture();
       const pendingKey = "agent:worker-1:desk";
       const transcriptKey = "agent:worker-1:desk:transcript";
       const ordinaryKey = "ordinary";
@@ -2821,11 +2615,8 @@ describe("state migrations", () => {
       );
 
       const result = await autoMigrateLegacyState({
-        cfg,
-        env,
-        homedir: () => root,
+        ...doctorOptions(cfg, env, root),
         now: () => 1234,
-        doctorOnlyStateMigrations: true,
       });
 
       expect(result.warnings).toEqual([]);
@@ -2837,23 +2628,7 @@ describe("state migrations", () => {
         fs.readFile(path.join(stateDir, "sessions", `${pendingKey}.jsonl`), "utf8"),
       ).resolves.toBe('{"type":"session"}\n');
 
-      const afterStore = JSON.parse(await fs.readFile(targetStorePath, "utf8")) as Record<
-        string,
-        {
-          sessionId?: string;
-          sessionFile?: string;
-          initializationPending?: boolean;
-          updatedAt?: number;
-          displayName?: string;
-          label?: string;
-          category?: string;
-          providerOverride?: string;
-          modelOverride?: string;
-          modelOverrideSource?: string;
-          groupActivation?: string;
-          delivery?: { kind?: string };
-        }
-      >;
+      const afterStore = await readSessionStoreFixture(targetStorePath);
       expect(afterStore[pendingKey]).toMatchObject({
         initializationPending: true,
         updatedAt: 50,
@@ -2871,17 +2646,10 @@ describe("state migrations", () => {
       expect(afterStore[transcriptKey]?.sessionFile).toBeUndefined();
       expect(afterStore["agent:worker-1:ordinary"]?.sessionId).toBe("ordinary-session");
 
-      const firstBytes = await fs.readFile(targetStorePath, "utf8");
-      const rerun = await rerunAutomaticMigrationAfterRestart({
-        cfg,
-        env,
-        homedir: () => root,
+      const rerun = await expectUnchangedStoreAfterRestart(targetStorePath, {
+        ...doctorOptions(cfg, env, root),
         now: () => 1234,
-        doctorOnlyStateMigrations: true,
       });
-      expect(rerun.skipped).toBe(false);
-      expect(rerun.warnings).toEqual([]);
-      await expect(fs.readFile(targetStorePath, "utf8")).resolves.toBe(firstBytes);
       expect(rerun.changes.some((change) => change.startsWith("Merged sessions store"))).toBe(
         false,
       );

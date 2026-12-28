@@ -28,6 +28,7 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.js";
 import { setDisplayName } from "../state/user-profile-writes.worker.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { withStateDirEnv } from "../test-helpers/state-dir-env.js";
+import { gatewayWithRole } from "./operator-role.test-support.js";
 import type { GatewayClient } from "./server-methods/types.js";
 import { gatewayConnect, gatewayProfile } from "./server/client-fixtures.test-support.js";
 import { profileActor, writeListEntry } from "./session-list-entry.test-support.js";
@@ -145,7 +146,8 @@ test("profile reads reuse roster facets and select only associated rows after me
     const cfg = initialize();
     const reader = viewer("reader");
     const selected = viewer("selected").authenticatedUserProfile!.profileId;
-    const unrelated = viewer("unrelated").authenticatedUserProfile!.profileId;
+    const other = viewer("unrelated");
+    const unrelated = other.authenticatedUserProfile!.profileId;
     const now = 1_800_000_000_000;
     using _ = vi.spyOn(Date, "now").mockReturnValue(now);
     let random = 3034;
@@ -177,6 +179,7 @@ test("profile reads reuse roster facets and select only associated rows after me
     let indexed = false;
     let rosterRows = 0;
     let candidateRows = 0;
+    let referenceRows = 0;
     using selectionSpy = vi
       .spyOn(rowSelection, "createSessionRowSelection")
       .mockImplementation((...args) => {
@@ -197,7 +200,12 @@ test("profile reads reuse roster facets and select only associated rows after me
               indexed && index
                 ? {
                     activityFacetRevision: index.activityFacetRevision,
-                    references: (reference) => index.references(reference),
+                    *references(...referenceArgs) {
+                      for (const pair of index.references(...referenceArgs)) {
+                        referenceRows++;
+                        yield pair;
+                      }
+                    },
                     *entries(profileId) {
                       for (const pair of index.entries(profileId)) {
                         candidateRows++;
@@ -245,6 +253,7 @@ test("profile reads reuse roster facets and select only associated rows after me
         expect(baseline.sessions.every((row) => row.visibility !== "draft")).toBe(true);
         indexed = true;
         candidateRows = 0;
+        referenceRows = 0;
         const current = await listProjectedSessions({
           projection: after,
           client: reader,
@@ -255,9 +264,20 @@ test("profile reads reuse roster facets and select only associated rows after me
           expect(rosterRows - baselineVisits).toBe(0);
         }
         expect(candidateRows).toBeLessThan(256);
+        expect(referenceRows).toBeLessThanOrEqual(1);
       }
       const partitionMisses = () =>
         getSessionRowSelectionMetrics().partitions.reduce((sum, part) => sum + part.misses, 0);
+      const anotherProfile = { ...opts, involvingProfileId: unrelated };
+      const beforeSwitch = partitionMisses();
+      const readOther = (client: GatewayClient) =>
+        listProjectedSessions({ projection: after, client, opts: anotherProfile });
+      const switched = await readOther(reader);
+      expect(switched.involvingProfileId).toBe(unrelated);
+      expect(partitionMisses()).toBe(beforeSwitch);
+      assert(switched.totalCount !== undefined);
+      expect((await readOther(other)).totalCount).toBeGreaterThan(switched.totalCount);
+      expect(digest(await readOther(reader))).toBe(digest(switched));
       const misses = partitionMisses();
       const selectionBuilds = selectionSpy.mock.calls.length;
       patchEntry(store, "agent:main:activity-20", { label: "Renamed" });
@@ -305,14 +325,11 @@ test("reuses invited pages until committed membership changes their visible rost
     const scopes = ["operator.read", "operator.write"] as const;
     const cfg = initialize({
       agents: { entries: { main: {}, work: {} } },
-      gateway: {
-        roles: {
-          default: "guest",
-          definitions: {
-            guest: { agents: "*", scopes: [...scopes], sessions: { others: "invited" } },
-          },
-        },
-      },
+      gateway: gatewayWithRole("guest", {
+        agents: "*",
+        scopes: [...scopes],
+        sessions: { others: "invited" },
+      }),
     });
     const guest = viewer("guest");
     const other = viewer("other");
@@ -324,11 +341,17 @@ test("reuses invited pages until committed membership changes their visible rost
       ...Object.fromEntries(
         Array.from({ length: 256 }, (_, i) => [
           `agent:main:uninvited-${i}`,
-          { sessionId: `uninvited-${i}`, updatedAt: 100 + i, createdActor: profileActor(otherId) },
+          {
+            sessionId: `uninvited-${i}`,
+            label: "fixture",
+            updatedAt: 100 + i,
+            createdActor: profileActor(otherId),
+          },
         ]),
       ),
       [granted.sessionKey]: {
         sessionId: granted.sessionId,
+        label: "fixture",
         updatedAt: 5,
         createdActor: profileActor(otherId),
       },
@@ -337,17 +360,27 @@ test("reuses invited pages until committed membership changes their visible rost
         updatedAt: 4,
         createdActor: profileActor("another-owner"),
       },
-      "agent:main:own": { sessionId: "own", updatedAt: 3, createdActor: profileActor(guestId) },
+      "agent:main:own": {
+        sessionId: "own",
+        label: "fixture",
+        updatedAt: 3,
+        createdActor: profileActor(guestId),
+      },
     });
     await addSessionMember(granted, { identityId: guestId, addedBy: otherId });
     const release = retainSessionListForegroundWork();
     const projection = await createSessionRowProjection({ cfg, modelCatalog: [] });
     using checkMembership = vi.spyOn(projection, "hasMembership");
-    const read = (offset = 0) =>
+    const read = (offset = 0, limit = 1, client = guest, search?: string) =>
       listProjectedSessions({
         projection,
-        client: guest,
-        opts: { limit: 1, ownerFirst: true, offset },
+        client,
+        opts: {
+          limit,
+          ownerFirst: true,
+          offset,
+          ...(search ? { search, searchTitlesOnly: true } : {}),
+        },
       });
     try {
       await projection.ensureMaterialized();
@@ -355,10 +388,21 @@ test("reuses invited pages until committed membership changes their visible rost
       expectPage(warm, ["own", "granted"], 2);
       expect(warm).toMatchObject({ hasMore: true, nextOffset: 1 });
       const owners = warm.owners;
+      checkMembership.mockClear();
+      expectPage(
+        await read(0, 2, { ...guest, connId: "guest-second-connection" }),
+        ["own", "granted"],
+        2,
+      );
       expectPage(await read(1), ["own"], 2);
+      expect(checkMembership).not.toHaveBeenCalled();
       checkMembership.mockClear();
       expectPage(await read(), ["own", "granted"], 2);
       expect(checkMembership).not.toHaveBeenCalled();
+      expectPage(await read(0, 1, guest, "fixture"), ["own", "granted"], 2);
+      checkMembership.mockClear();
+      expectPage(await read(0, 2, guest, "fixture"), ["own", "granted"], 2);
+      expect(checkMembership).toHaveBeenCalled();
 
       await addSessionMember(later, { identityId: guestId, addedBy: otherId });
       checkMembership.mockClear();

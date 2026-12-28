@@ -21,6 +21,18 @@ vi.mock("openclaw/plugin-sdk/runtime-env", () => ({
 
 import { buildCliSpeechProvider } from "./speech-provider.js";
 
+const profileFormat = vi.hoisted(() => vi.fn<() => "wav" | undefined>());
+vi.mock("./model-profiles/speech.generated.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./model-profiles/speech.generated.js")>();
+  return {
+    ...actual,
+    get TTS_LOCAL_CLI_SPEECH_DEFAULTS() {
+      const defaults = actual.TTS_LOCAL_CLI_SPEECH_DEFAULTS;
+      return { ...defaults, outputFormat: profileFormat() ?? defaults.outputFormat };
+    },
+  };
+});
+
 const TEST_CFG: OpenClawConfig = {};
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const MAX_AUDIO_OUTPUT_BYTES = 50 * 1024 * 1024;
@@ -165,6 +177,26 @@ describe("buildCliSpeechProvider", () => {
 
   it("advertises the existing command timeout as its provider default", () => {
     expect(buildCliSpeechProvider().defaultTimeoutMs).toBe(120_000);
+  });
+
+  it("uses the profile for omitted and unsupported formats but honors explicit formats", async () => {
+    const script = createCliFixture();
+    for (const outputFormat of [undefined, "invalid"]) {
+      const result = await synthesize(baseProviderConfig(script, { outputFormat }));
+      expect(result).toMatchObject({ outputFormat: "mp3", fileExtension: ".mp3" });
+    }
+    expect(runFfmpegMock).toHaveBeenCalledTimes(2);
+    profileFormat.mockReturnValue("wav");
+    try {
+      const implicit = await synthesize(baseProviderConfig(script, { outputFormat: undefined }));
+      expect(implicit).toMatchObject({ outputFormat: "wav", fileExtension: ".wav" });
+      expect(parseAudioPayload(implicit).args[1]).toMatch(/speech\.wav$/u);
+      expect(runFfmpegMock).toHaveBeenCalledTimes(2);
+      const explicit = await synthesize(baseProviderConfig(script, { outputFormat: " MP3 " }));
+      expect(explicit.outputFormat).toBe("mp3");
+    } finally {
+      profileFormat.mockReset();
+    }
   });
 
   it("passes text through stdin when args omit the text template", async () => {

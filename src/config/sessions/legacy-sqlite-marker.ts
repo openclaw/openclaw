@@ -10,8 +10,17 @@ const SQLITE_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):([^:]+):(.*)$/;
 const SQLITE_POSIX_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):(.+?):(\/.*)$/;
 const SQLITE_WINDOWS_SESSION_FILE_MARKER_RE = /^sqlite:([^:]+):(.+):([a-zA-Z]:[/\\].*|\\\\.*)$/;
 
+function formatMarker(agentId: string, sessionId: string, absolutePath: string): string {
+  return `sqlite:${agentId}:${sessionId}:${absolutePath}`;
+}
+
 export function formatSqliteSessionFileMarker(marker: SqliteSessionFileMarker): string {
-  return `sqlite:${marker.agentId}:${marker.sessionId}:${path.resolve(marker.storePath)}`;
+  return formatMarker(marker.agentId, marker.sessionId, path.resolve(marker.storePath));
+}
+
+export function createSqliteSessionFileMarkerFormatter(agentId: string, storePath: string) {
+  const absolutePath = path.resolve(storePath);
+  return (sessionId: string) => formatMarker(agentId, sessionId, absolutePath);
 }
 
 export function parseSqliteSessionFileMarker(

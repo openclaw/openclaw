@@ -60,8 +60,11 @@ function describeTelegramDirectSendFailure(params: { error: unknown }): string |
   if (/user is deactivated/i.test(message)) {
     return "This Telegram account is deactivated.";
   }
-  if (/bot can't initiate conversation with a user|chat not found/i.test(message)) {
+  if (/bot can't initiate conversation with a user/i.test(message)) {
     return "Telegram won't let this bot message you until you open it in Telegram and press Start.";
+  }
+  if (/chat not found/i.test(message)) {
+    return "Telegram couldn’t find the chat. Try selecting Start in the bot’s chat, or check which Telegram account you linked.";
   }
   return undefined;
 }

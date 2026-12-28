@@ -214,6 +214,48 @@ describe("findCutPoint", () => {
     ).toEqual({ firstKeptEntryIndex: 2, turnStartIndex: -1, isSplitTurn: false });
   });
 
+  it.each([
+    { maxBytes: 600, maxEvents: 6, firstKeptEntryIndex: 1 },
+    { maxBytes: 599, maxEvents: 6, firstKeptEntryIndex: 2 },
+    { maxBytes: 600, maxEvents: 5, firstKeptEntryIndex: 2 },
+    { maxBytes: 100, maxEvents: 6, firstKeptEntryIndex: 6 },
+  ])(
+    "retains adjacent state within $maxBytes bytes and $maxEvents events",
+    ({ maxBytes, maxEvents, firstKeptEntryIndex }) => {
+      const states = [
+        { type: "model_change", provider: "test-provider", modelId: "retained-model" },
+        { type: "thinking_level_change", thinkingLevel: "high" },
+        { type: "custom", customType: "plugin-state", data: { enabled: true } },
+        { type: "session_info", name: "Retained session" },
+        { type: "label", targetId: "entry-6", label: "Retained label" },
+      ] as const;
+      const entries: SessionTreeEntry[] = [
+        messageEntry(userText("Earlier work", 1), 0),
+        ...states.map((state, index) =>
+          Object.assign(
+            {
+              id: `entry-${index + 1}`,
+              parentId: `entry-${index}`,
+              timestamp: new Date(2).toISOString(),
+            },
+            state,
+          ),
+        ),
+        messageEntry(userText("Continue here", 3), 6),
+      ];
+      expect(
+        findCutPoint(entries, 0, entries.length, 1, {
+          storedHistory: {
+            maxBytes,
+            maxEvents,
+            entryBytes: new Map(entries.map((entry) => [entry.id, 100])),
+            emptyTailEntryId: "checkpoint",
+          },
+        }),
+      ).toMatchObject({ firstKeptEntryIndex, isSplitTurn: false });
+    },
+  );
+
   it("trims the prefix instead of keeping the whole transcript", () => {
     const entries = buildTranscriptWithToolResult();
 

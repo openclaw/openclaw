@@ -621,6 +621,7 @@ describe("audit run explanation", () => {
     await auditListCommand({ explain: true, runId: "session-run" }, runtime);
     const output = vi.mocked(runtime.log).mock.calls.flat().join("\n");
     expect(output).toContain("Candidate: execution-1");
+    expect(output).toContain("Decisions\n  No decision receipts returned on this page.");
     expect(output).toContain("--execution <id> --explain");
 
     callGateway.mockReset();

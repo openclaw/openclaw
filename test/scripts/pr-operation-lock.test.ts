@@ -2500,25 +2500,32 @@ exec ${shellQuote(mktemp)} "$@"
     expect(result.stdout).not.toContain("unexpected-cleanup-completed");
     expect(readFileSync(ref, "utf8")).toBe("broken\n");
   });
-  it("parses docs and mixed file lists without temp files or producer processes", () => {
-    const repoDir = createRepo();
-    const unusableTmpDir = join(repoDir, "missing-tmp");
-    const result = runLockShell(repoDir, [
-      `TMPDIR='${unusableTmpDir}'`,
-      "printf() { echo 'unexpected producer' >&2; return 99; }",
-      "set +e",
-      "file_list_is_docsish_only ''",
-      'empty_status="$?"',
-      "file_list_is_docsish_only $'docs/guide.md\\nREADME.md'",
-      'docs_status="$?"',
-      "file_list_is_docsish_only $'docs/guide.md\\nsrc/index.ts'",
-      'mixed_status="$?"',
-      'command printf "%s %s %s\\n" "$empty_status" "$docs_status" "$mixed_status"',
-    ]);
-    expect(result.status, result.stdout + "\n" + result.stderr).toBe(0);
-    expect(result.stdout.trim()).toBe("1 0 1");
-    expect(result.stderr).not.toContain("unexpected producer");
-  });
+  it.each(["+f", "-f"])(
+    "parses literal docs paths without temp files or producers under set %s",
+    (globbing) => {
+      const repoDir = createRepo();
+      writeFixtureFile(repoDir, "probe-only.md", "");
+      const result = runLockShell(repoDir, [
+        `TMPDIR='${join(repoDir, "missing-tmp")}'`,
+        "printf() { echo 'unexpected producer' >&2; return 99; }",
+        `set ${globbing}`,
+        "set +e",
+        "flags=$-",
+        "saved_ifs=$IFS",
+        "file_list_is_docsish_only ''",
+        'empty_status="$?"',
+        "file_list_is_docsish_only $'\\ndocs/two words\\n\\nREADME.md\\n'",
+        'docs_status="$?"',
+        "file_list_is_docsish_only $'docs/guide.md\\nprobe-*'",
+        'mixed_status="$?"',
+        '[[ $- == "$flags" && $IFS == "$saved_ifs" ]] || exit 1',
+        'command printf "%s %s %s\\n" "$empty_status" "$docs_status" "$mixed_status"',
+      ]);
+      expect(result.status, result.stdout + "\n" + result.stderr).toBe(0);
+      expect(result.stdout.trim()).toBe("1 0 1");
+      expect(result.stderr).not.toContain("unexpected producer");
+    },
+  );
   it("binds missing moved worktree cleanup through the original admin ID", () => {
     const repoDir = createRepo();
     const git = (...args: string[]) =>

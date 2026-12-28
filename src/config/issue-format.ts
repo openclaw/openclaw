@@ -16,7 +16,7 @@ type ConfigIssueFormatOptions = {
   sourceFile?: string;
 };
 
-function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValidationIssue {
+export function normalizeConfigIssue(issue: ConfigValidationIssue): ConfigValidationIssue {
   const hasAllowedValues = Array.isArray(issue.allowedValues) && issue.allowedValues.length > 0;
   const normalized: ConfigValidationIssue = {
     path: normalizeOptionalString(issue.path) ?? "<root>",

@@ -532,6 +532,7 @@ type Observation = {
       ReturnType<Awaited<ReturnType<typeof createEngineMemoryCollector>>["capture"]>
     >;
     resources: unknown;
+    processBeforeCollection: ReturnType<typeof processMemory>;
     process: ReturnType<typeof processMemory>;
   }>;
   error?: string;
@@ -665,11 +666,6 @@ try {
   if (values["live-region-audit"] && scenarios.some((scenario) => scenario.navigation)) {
     throw new Error("Live-region diagnostics require non-navigation scenarios");
   }
-  if (engines.includes("firefox") && scenarios.some((scenario) => scenario.memory)) {
-    throw new Error(
-      "Firefox does not expose forced GC or heap snapshots in this harness; select non-memory steps",
-    );
-  }
   if (
     networkProfiles.some(({ name }) => name !== "localhost") &&
     scenarios.some(
@@ -763,6 +759,7 @@ try {
           cpuCounters: false,
           nativeTraces: false,
           heapSnapshots: false,
+          garbageCollection: "two bounded requests; complete collection is not guaranteed",
           mobile: "viewport and touch only; isMobile emulation unavailable",
           layoutInstability: "detected per observation; unsupported is null, not zero",
         }
@@ -835,7 +832,7 @@ try {
     boundary:
       "Production bundle and HTTP owner; synthetic Gateway. Cold means fresh context; warm means same-context document reload. Mock routing disables HTTP cache in both engines. Nonlocal profiles add the configured delay to every HTTP request. Boot/page scenarios also delay incoming mock Gateway frames (including the connect challenge); rapid scenarios retain immediate synthetic Gateway replies. No added throughput cap. Mobile transcript-top uses a native scrollport jump, not wheel input. No live Gateway/provider latency.",
     memoryContract:
-      "Opt-in memory-* scenes retain one document, drain 4.1 s retirement timers, clear synthetic request history, then force two collections at each named checkpoint. Compare warm and late checkpoints; heap/native categories/RSS and DOM wrapper/native counts have different engine-specific meanings. Memory-scene elapsed times include forced GC and snapshots and are not latency evidence.",
+      "Opt-in memory-* scenes retain one document, drain 4.1 s retirement timers, clear synthetic request history, sample process-tree RSS, then request two collections at each named checkpoint and sample RSS again. Firefox collection is not guaranteed and has no heap snapshot or detached-node counts. Compare warm and late checkpoints within an engine; heap/native categories/RSS and DOM wrapper/native counts have different meanings. Memory-scene elapsed times include collection requests and available snapshots and are not latency evidence.",
     idleContract: `Idle CPU spans a Node-side ${idleDurationMs} ms wait. Hidden idle defaults to 60000 ms of warmup after native visibility settles; visible idle defaults to 0 ms. An explicit idle-warmup-ms overrides either default; 0 measures the initial transition, which can include background memory reclamation. Each idle scenario records its resolved warmup. Counter/request endpoints also include measurement instrumentation setup/draining; reveal and clock recovery occur afterward. Blank/static controls retain shared observation instrumentation without loading the app or Gateway.`,
     scenarios: scenarios.map((scenario) => ({
       id: scenario.id,
@@ -845,6 +842,7 @@ try {
       memory: scenario.memory,
       diagnostic: scenario.diagnostic,
       viewports: scenario.viewports,
+      engines: scenario.engines,
       ...(isEngineIdleScenario(scenario) ? { idleWarmupMs: resolveIdleWarmupMs(scenario) } : {}),
     })),
     ...(pageBenchmark
@@ -957,6 +955,13 @@ try {
             if (scenario.viewports && !scenario.viewports.some((name) => name === viewport.name)) {
               observation.status = "skipped";
               observation.skipReason = "This control is unavailable at this viewport.";
+              observations.push(observation);
+              await observationWriter.record(observation);
+              continue;
+            }
+            if (scenario.engines && !scenario.engines.includes(engine)) {
+              observation.status = "skipped";
+              observation.skipReason = `This scenario requires ${scenario.engines.join(" or ")}.`;
               observations.push(observation);
               await observationWriter.record(observation);
               continue;
@@ -1454,6 +1459,7 @@ try {
                               },
                               { identity: artifactPrefix, timeOrigin },
                             );
+                            const processBeforeCollection = processMemory(observationBrowser);
                             const metrics = await memory!.capture(
                               path.join(
                                 artifactDir,
@@ -1464,6 +1470,7 @@ try {
                               checkpoint,
                               ...checkpointState,
                               metrics,
+                              processBeforeCollection,
                               process: processMemory(observationBrowser),
                             });
                             await writeJson(`${artifactPrefix}-memory.json`, observation.memory);
@@ -2125,7 +2132,7 @@ await writeFile(
     "",
     `Synthetic Gateway; production HTTP/bundle. ${values.trace ? "Traced samples include profiler overhead." : values["cpu-only"] ? "Sampled WebKit process CPU; Chromium main-thread CPU. No timeline or script profiler." : "Untraced wall samples; WebKit/Firefox native counters are unavailable (null)."} Wall time includes automation and assertions, not INP. WebKit Inspector script/layout/style durations are wall time; Chromium CDP uses thread CPU. Do not compare these as CPU ratios. Cold contexts are fresh; warm reload retains IndexedDB but mock routing disables HTTP cache.`,
     "",
-    `Completed ${observations.length}/${planned} observations; ${observations.filter(({ status }) => status === "failed").length} failed; ${observations.filter(({ status }) => status === "skipped").length} unsupported-viewport cells skipped. Timing summaries retain completed intervals with browser errors; failures are never passing proof. Browser-local boot milestones, metrics, counts, CPU coverage, host load and errors: [observations](observations.json), [summary](summary.json), [manifest](manifest.json).`,
+    `Completed ${observations.length}/${planned} observations; ${observations.filter(({ status }) => status === "failed").length} failed; ${observations.filter(({ status }) => status === "skipped").length} unsupported cells skipped. Timing summaries retain completed intervals with browser errors; failures are never passing proof. Browser-local boot milestones, metrics, counts, CPU coverage, host load and errors: [observations](observations.json), [summary](summary.json), [manifest](manifest.json).`,
     "",
     ...(observations.some((row) => row.idle)
       ? [
@@ -2196,7 +2203,7 @@ await writeFile(
         value
           ? `${value.median.toFixed(1)} / ${value.p95.toFixed(1)} (n=${value.n})`
           : cell?.skipped
-            ? "unsupported viewport"
+            ? "unsupported"
             : cell?.failed
               ? "failed/unavailable"
               : "unavailable";
@@ -2251,15 +2258,18 @@ await writeFile(
           "",
         ]
       : []),
-    "Memory checkpoints follow two explicit GCs. WebKit snapshot self sizes omit some backing stores; engine categories and browser-tree RSS provide separate native/allocation evidence. RSS includes Inspector overhead and may exclude reparented platform services. Compare warm-to-late checkpoints within an engine, not absolute heap sizes between engines. Detached counts cover JSC wrappers versus V8 native DOM nodes; see per-checkpoint notes and unresolved counts. Memory scenario durations are excluded from the timing table.",
+    "Memory checkpoints sample browser-tree RSS before and after two collection requests. Firefox does not guarantee complete collection and exposes no heap snapshots or detached-node counts. WebKit snapshot self sizes omit some backing stores; engine categories and RSS provide separate native/allocation evidence. RSS includes Inspector overhead and may exclude reparented platform services. Compare warm-to-late checkpoints within an engine, not absolute heap sizes between engines. Detached counts cover JSC wrappers versus V8 native DOM nodes; see per-checkpoint notes and unresolved counts. Memory scenario durations are excluded from the timing table.",
     "",
-    "| Engine | Scenario | Bundle/pair | Checkpoint | Heap MiB | Engine MiB | Browser-tree RSS MiB | Detached | Unknown |",
-    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    "| Engine | Scenario | Bundle/pair | Checkpoint | Heap MiB | Engine MiB | Pre-collection RSS MiB | Post-collection RSS MiB | Detached | Unknown |",
+    "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ...observations.flatMap((row) =>
-      (row.memory ?? []).map(({ checkpoint, metrics, process: memory }) => {
-        const mib = (bytes: number) => (bytes / 1024 ** 2).toFixed(2);
-        return `| ${row.engine} | ${row.step} | ${row.bundle}/${row.pair + 1} | ${checkpoint} | ${mib(metrics.heapUsedBytes)} | ${metrics.engineMemory ? mib(metrics.engineMemory.bytes) : "—"} | ${mib(memory.processTreeRssBytes)} | ${metrics.dom.detachedNodes} | ${metrics.dom.unresolvedDetachedness} |`;
-      }),
+      (row.memory ?? []).map(
+        ({ checkpoint, metrics, processBeforeCollection, process: memory }) => {
+          const mib = (bytes: number | null) =>
+            bytes === null ? "—" : (bytes / 1024 ** 2).toFixed(2);
+          return `| ${row.engine} | ${row.step} | ${row.bundle}/${row.pair + 1} | ${checkpoint} | ${mib(metrics.heapUsedBytes)} | ${metrics.engineMemory ? mib(metrics.engineMemory.bytes) : "—"} | ${mib(processBeforeCollection.processTreeRssBytes)} | ${mib(memory.processTreeRssBytes)} | ${metrics.dom?.detachedNodes ?? "—"} | ${metrics.dom?.unresolvedDetachedness ?? "—"} |`;
+        },
+      ),
     ),
     "",
   ].join("\n"),

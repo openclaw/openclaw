@@ -184,6 +184,27 @@ describe("tool media and operation receipts", () => {
   );
 });
 
+function handoffStart(
+  kind: "prepare" | "publish",
+  request: string,
+  content: unknown[],
+  receipt: object,
+) {
+  const runId = `${kind}-run`;
+  return [
+    makeMessage(`${kind}-request`, 1, { role: "user", runId, content: request, timestamp: 1_000 }),
+    { role: "assistant", runId, timestamp: 2_000, stopReason: "toolUse", content },
+    {
+      role: "toolResult",
+      runId,
+      timestamp: 2_001,
+      toolCallId: `${kind}-call`,
+      toolName: "github_publish",
+      content: [{ type: "text", text: JSON.stringify(receipt) }],
+    },
+  ];
+}
+
 describe("PR preparation handoff", () => {
   const prepareCall = {
     type: "toolCall",
@@ -193,27 +214,12 @@ describe("PR preparation handoff", () => {
   };
   const receipt = { status: "started", async: true, yielded: true };
   const messages = [
-    makeMessage("prepare-request", 1, {
-      role: "user",
-      runId: "prepare-run",
-      content: "Prepare my PR.",
-      timestamp: 1_000,
-    }),
-    {
-      role: "assistant",
-      runId: "prepare-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [{ type: "text", text: "Preparing your PR." }, prepareCall],
-    },
-    {
-      role: "toolResult",
-      runId: "prepare-run",
-      timestamp: 2_001,
-      toolCallId: "prepare-call",
-      toolName: "github_publish",
-      content: [{ type: "text", text: JSON.stringify(receipt) }],
-    },
+    ...handoffStart(
+      "prepare",
+      "Prepare my PR.",
+      [{ type: "text", text: "Preparing your PR." }, prepareCall],
+      receipt,
+    ),
     {
       role: "user",
       runId: "resume-run",
@@ -288,15 +294,9 @@ describe("PR preparation handoff", () => {
       expect(chain.transcriptItems.map((item) => item.kind)).toEqual([
         "group",
         "agent-run-frame",
-        "notice",
         "agent-run-frame",
       ]);
-      expect(chain.transcriptItems[2]).toMatchObject({
-        label: "System",
-        startsTurn: true,
-        timestamp: 3_000,
-        text: 'PR preparation result: {"status":"prepared","url":"https://github.com/example/app/pull/1"}',
-      });
+      expect(JSON.stringify(chain.transcriptItems)).not.toContain("PR preparation result:");
       if (showToolCalls) {
         expect(JSON.stringify(frames[0])).toContain("prepare_pr");
         expect(JSON.stringify(frames[0])).toContain("https://github.com/example/app/pull/1");
@@ -413,29 +413,11 @@ describe("workspace publication handoff", () => {
   const report =
     "Published example/app branch fix/menus: https://github.com/example/app/pull/2 Using @bot (Own account).";
   const messages = [
-    makeMessage("publish-request", 1, {
-      role: "user",
-      runId: "publish-run",
-      content: "Publish my fix.",
-      timestamp: 1_000,
+    ...handoffStart("publish", "Publish my fix.", [publishCall], {
+      status: "started",
+      async: true,
+      yielded: true,
     }),
-    {
-      role: "assistant",
-      runId: "publish-run",
-      timestamp: 2_000,
-      stopReason: "toolUse",
-      content: [publishCall],
-    },
-    {
-      role: "toolResult",
-      runId: "publish-run",
-      timestamp: 2_001,
-      toolCallId: "publish-call",
-      toolName: "github_publish",
-      content: [
-        { type: "text", text: JSON.stringify({ status: "started", async: true, yielded: true }) },
-      ],
-    },
     {
       role: "assistant",
       timestamp: 3_000,

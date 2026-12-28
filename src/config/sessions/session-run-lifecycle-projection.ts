@@ -12,6 +12,7 @@ import {
   isSubagentSessionKey,
 } from "../../routing/session-key.js";
 import type { ProviderReviewTerminalFact } from "../../sessions/provider-review-terminal.js";
+import { STALLED_TURN_NOTICE_TEXT } from "../../sessions/session-controller.watchdog-error.js";
 import {
   createLiveRestartResumeMarker,
   createRestartResumeMarker,
@@ -50,6 +51,7 @@ export type SessionLifecyclePatchEffects = {
     runId: string;
     error: unknown;
     errorKind?: "state_contention";
+    sessionRefreshRequired?: true;
     suppressErrorNotice?: boolean;
     notice?: string;
     summaryAsTitle?: true;
@@ -73,6 +75,7 @@ export type LifecycleEventLike = { ts: number; sessionId?: string } & {
     stopReason?: unknown;
     error?: unknown;
     errorKind?: unknown;
+    sessionRefreshRequired?: unknown;
     suppressErrorNotice?: unknown;
     errorNotice?: unknown;
     summaryAsTitle?: unknown;
@@ -442,11 +445,12 @@ export function projectSessionLifecyclePatch(
       operatorSource: params.restartOperatorSource ?? { kind: "unavailable", reason: "no-source" },
     });
   } else if (
-    params.gatewayShutdown &&
-    patch.status === "done" &&
     eventRunId &&
-    entry.lifecycleRunId === eventRunId &&
-    entry.resumeAfterRestart?.sourceRunId === eventRunId
+    entry.resumeAfterRestart?.sourceRunId === eventRunId &&
+    ((params.gatewayShutdown && patch.status === "done" && entry.lifecycleRunId === eventRunId) ||
+      (terminal?.stopReason === "aborted" &&
+        (entry.lifecycleRunId === eventRunId ||
+          (!entry.lifecycleRunId && entry.activeWriterRunId === eventRunId))))
   ) {
     patch.resumeAfterRestart = undefined;
   }
@@ -472,11 +476,16 @@ export function projectSessionLifecyclePatch(
   if (
     (phase === "error" || phase === "end") &&
     eventRunId &&
-    (patch.status === "failed" || patch.status === "timeout")
+    (patch.status === "failed" ||
+      patch.status === "timeout" ||
+      (patch.status === "killed" && params.event.data?.errorNotice === STALLED_TURN_NOTICE_TEXT))
   ) {
     effects.failedRun = {
       runId: eventRunId,
       errorObservation: params.event.data?.errorObservation,
+      ...(params.event.data?.sessionRefreshRequired === true
+        ? { sessionRefreshRequired: true }
+        : {}),
       suppressErrorNotice: params.event.data?.suppressErrorNotice === true,
       errorKind:
         params.event.data?.errorKind === "state_contention" ? "state_contention" : undefined,

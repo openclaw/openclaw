@@ -11,6 +11,7 @@ import {
   withinTest,
 } from "../../test/helpers/promise.js";
 import { TEST_TLS_CERT_PEM, TEST_TLS_KEY_PEM } from "../../test/helpers/tls-fixture.js";
+import { createTestCheckpoint } from "../agents/entered-gate.test-support.js";
 import { replaceSessionEntry } from "../config/sessions/session-accessor.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { loadOrCreateDeviceIdentity } from "../infra/device-identity.js";
@@ -222,7 +223,7 @@ it(
           ...extra,
         });
 
-      const prepared = createDeferred();
+      const prepared = createTestCheckpoint();
       const originalPrepare = sendPreparation.prepareChatSendAcpMetadata;
       prepareSend = vi
         .spyOn(sendPreparation, "prepareChatSendAcpMetadata")
@@ -235,13 +236,7 @@ it(
       const preparingId = randomUUID();
       const preparing = send(first, preparingId);
       void preparing.catch(() => {});
-      await wait(
-        awaitGateBeforeSettlement(
-          prepared.promise,
-          preparing,
-          "Input settled before operator preparation",
-        ),
-      );
+      await wait(prepared.waitBefore(preparing, "Input settled before operator preparation"));
       expect(await stop(second, preparingId)).toMatchObject({
         aborted: true,
         runIds: [preparingId],
@@ -406,7 +401,7 @@ it(
           "Revocation run settled before provider",
         ),
       );
-      const abortPrepared = createDeferred();
+      const abortPrepared = createTestCheckpoint();
       const originalAbort = abortPreparation.prepareChatAbortSessionSnapshot;
       prepareAbort = vi
         .spyOn(abortPreparation, "prepareChatAbortSessionSnapshot")
@@ -418,13 +413,7 @@ it(
         });
       const denied = stop(reconnected, revokeRun.runId);
       void denied.catch(() => {});
-      await wait(
-        awaitGateBeforeSettlement(
-          abortPrepared.promise,
-          denied,
-          "Stop settled before metadata preparation",
-        ),
-      );
+      await wait(abortPrepared.waitBefore(denied, "Stop settled before metadata preparation"));
       setUserProfileRole(aliceId, "none");
       releaseAbort.resolve();
       await expect(denied).rejects.toThrow("gateway closed (4001): gateway policy changed");

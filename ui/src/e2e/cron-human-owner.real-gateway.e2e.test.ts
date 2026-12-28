@@ -5,7 +5,10 @@ import { buffer } from "node:stream/consumers";
 import type { Page } from "playwright";
 import type { ViteDevServer } from "vite";
 import { expect, it } from "vitest";
-import { summarizeMockInferenceRequest } from "../../../scripts/e2e/lib/mock-inference-facts.ts";
+import {
+  readMockUserText,
+  summarizeMockInferenceRequest,
+} from "../../../scripts/e2e/lib/mock-inference-facts.ts";
 import { loadCronStore, saveCronStore } from "../../../src/cron/store.ts";
 import type { CronStoredJob } from "../../../src/cron/types.ts";
 import { writeToolCall } from "../../../src/gateway/gateway-provider-fixture.test-support.ts";
@@ -68,6 +71,7 @@ let chatEditToolResult: string | undefined;
 const suite = createControlUiE2eSuite({
   name: "Human automation ownership through the real Gateway",
   startServerBeforeBrowser: true,
+  trackBrowserContexts: true,
   async startServer() {
     const provider = await reserveTestPortListener({
       offsets: [0],
@@ -91,7 +95,9 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(namingPrompt)) {
+            const userText =
+              body.input?.map(readMockUserText).findLast((text) => text !== undefined) ?? "";
+            if (userText.includes(namingPrompt)) {
               namingModels.push(body.model);
               writeOpenAiResponsesText(response, {
                 text: namingTitle,
@@ -100,7 +106,7 @@ const suite = createControlUiE2eSuite({
               });
               return;
             }
-            if (JSON.stringify(body.input)?.includes(chatEditRequest)) {
+            if (userText.includes(chatEditRequest)) {
               const result = body.input?.findLast((item) => item.type === "function_call_output");
               if (!result) {
                 writeToolCall(response, "automations", {
@@ -118,7 +124,7 @@ const suite = createControlUiE2eSuite({
               }
               return;
             }
-            if (JSON.stringify(body.input).includes(handoffPrompt)) {
+            if (userText.includes(handoffPrompt)) {
               const account = people.findIndex(
                 (_person, i) => request.headers.authorization === "Bearer synthetic-handoff-" + i,
               );
@@ -730,6 +736,9 @@ suite.define(() => {
         "legacy-agent-edit",
         "Agent-edited legacy job executed after " + operation + ".",
       );
+    }
+    for (const page of pages) {
+      await suite.closeBrowserContext(page.context());
     }
     await instance.stopGateway();
     await withEnvAsync(instance.state.envVars, async () => {

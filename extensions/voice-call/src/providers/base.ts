@@ -16,6 +16,8 @@ import type {
   WebhookVerificationResult,
 } from "../types.js";
 
+export class CallNeedsHangupError extends Error {}
+
 export interface VoiceCallProvider {
   readonly name: ProviderName;
 
@@ -35,7 +37,7 @@ export interface VoiceCallProvider {
 
   hangupCall(input: HangupCallInput): Promise<void>;
 
-  playTts(input: PlayTtsInput): Promise<void>;
+  playTts(input: PlayTtsInput): Promise<void | { interrupted: true }>;
 
   playMessageAndHangup?(input: PlayTtsInput): Promise<void>;
 

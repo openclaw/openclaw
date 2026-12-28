@@ -6,6 +6,7 @@ import {
 } from "../../gateway/cron-creator-authority-grant.js";
 import { consumeCronNextCheckProposal } from "../../infra/agent-run-registry.automation.js";
 import * as runRegistry from "../../infra/agent-run-registry.js";
+import * as sessionNotice from "../../sessions/session-notice.js";
 import type { AnyAgentTool } from "./common.js";
 import { createCronTool } from "./cron-tool.js";
 import { withCronManagementCaller } from "./cron-tool.management.test-support.js";
@@ -36,7 +37,11 @@ async function withAdminTool(
   storedJob?: Record<string, unknown>,
   creatorOptions: Pick<
     CronToolOptions,
-    "config" | "creatorToolAllowlist" | "creatorToolAllowlistCaptureRef"
+    | "config"
+    | "creatorToolAllowlist"
+    | "creatorToolAllowlistCaptureRef"
+    | "currentDeliveryContext"
+    | "currentChatType"
   > = {},
 ) {
   const runId = "admin-management-tool-run";
@@ -57,7 +62,7 @@ async function withAdminTool(
           return (
             method === "cron.get"
               ? { id: jobId, configRevision, payload, ...storedJob }
-              : { id: jobId }
+              : { id: jobId, removed: method === "cron.remove" }
           ) as T;
         });
       }
@@ -75,6 +80,15 @@ async function withAdminTool(
   );
 }
 
+it("does not reassign an automation to main for an unrepresentable agent ID", async () => {
+  await withAdminTool("unknown", undefined, async (tool, calls) => {
+    await expect(
+      tool.execute("update", { action: "update", jobId, job: { agentId: "客服" } }),
+    ).rejects.toThrow("agentId");
+    expect(calls).toEqual([]);
+  });
+});
+
 const command = { kind: "command", argv: ["printf", "proof"] };
 it.each([
   { origin: "channel-owner", input: { ...command, timeoutSeconds: 30 }, stored: undefined },
@@ -89,10 +103,10 @@ it.each([
   });
 });
 
-const MANAGEMENT_ONLY_REFUSAL =
-  "This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.";
+const managementOnlyRefusal = (action: string) =>
+  `OpenClaw did not run the automation ${action} action. This turn can only list, get, update, run, remove, or bind automations. Use the Automations page for other actions.`;
 const COMMAND_EDIT_REFUSAL =
-  "I did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
+  "OpenClaw did not change this automation. Changing command or on-exit automations needs a Control UI administrator or the configured channel owner. Ask one of them in chat, or use the Automations page.";
 
 async function withUngrantedTool(
   storedPayload: Record<string, unknown> | undefined,
@@ -194,7 +208,7 @@ describe("refuses full-definition calls the turn's authority does not cover", ()
   ])("on a management-only turn: %s", async (action, fields) => {
     await withAdminTool("unknown", undefined, async (tool, calls) => {
       await expect(tool.execute(action, { action, ...fields })).rejects.toMatchObject({
-        message: MANAGEMENT_ONLY_REFUSAL,
+        message: managementOnlyRefusal(action),
       });
       expect(calls).toEqual([]);
     });
@@ -256,6 +270,86 @@ it.each<
     },
     { config, creatorToolAllowlist: tools, creatorToolAllowlistCaptureRef: capture },
   );
+});
+
+it("tells the chat when it turns an automation off or deletes it", async () => {
+  const generation = {
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  };
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue(generation);
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+      await tool.execute("remove", { action: "remove", jobId });
+    },
+    { name: "Competitor prices" },
+  );
+  expect(post.mock.calls.map(([call]) => call.notice.text)).toEqual([
+    'Automation "existing-job" is paused.\nTo start it again, ask here or turn it back on in Automations.',
+    'Automation "Competitor prices" was deleted.',
+  ]);
+});
+
+it.each([
+  ["direct", { channel: "telegram", to: "42" }],
+  ["group", undefined],
+] as const)("sends the chat notice out only from a private chat (%s)", async (chatType, onlyTo) => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+    },
+    undefined,
+    { currentChatType: chatType, currentDeliveryContext: { channel: "telegram", to: "42" } },
+  );
+  expect(post.mock.calls[0]?.[0].onlyTo).toEqual(onlyTo);
+});
+
+it("keeps the chat notice in the chat when the chat app send fails", async () => {
+  using _ = vi.spyOn(sessionNotice, "captureSessionGeneration").mockResolvedValue({
+    agentId: "main",
+    storePath: "/store",
+    sessionKey: "s",
+    sessionId: "id",
+    lifecycleRevision: null,
+  });
+  using post = vi
+    .spyOn(sessionNotice, "postSessionNotice")
+    .mockResolvedValueOnce({ status: "failed", stage: "delivery", error: "offline" })
+    .mockResolvedValue({ status: "posted", delivered: false });
+  await withAdminTool(
+    "channel-owner",
+    undefined,
+    async (tool) => {
+      await tool.execute("update", { action: "update", jobId, job: { enabled: false } });
+    },
+    undefined,
+    { currentChatType: "direct", currentDeliveryContext: { channel: "telegram", to: "42" } },
+  );
+  expect(post.mock.calls.map(([call]) => call.onlyTo)).toEqual([
+    { channel: "telegram", to: "42" },
+    undefined,
+  ]);
 });
 
 it("limits management authority to its admitted actions", async () => {

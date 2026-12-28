@@ -1,13 +1,11 @@
-import { resolveProviderEndpoint } from "openclaw/plugin-sdk/provider-http";
+import {
+  resolveGoogleVertexOrigin,
+  resolveProviderEndpoint,
+} from "openclaw/plugin-sdk/provider-http";
 import { resolveAnthropicVertexRegion } from "./region.js";
 
 export function resolveAnthropicVertexBaseUrl(env?: NodeJS.ProcessEnv): string {
-  const region = resolveAnthropicVertexRegion(env);
-  return region === "global"
-    ? "https://aiplatform.googleapis.com"
-    : region === "us" || region === "eu"
-      ? `https://aiplatform.${region}.rep.googleapis.com`
-      : `https://${region}-aiplatform.googleapis.com`;
+  return resolveGoogleVertexOrigin(resolveAnthropicVertexRegion(env));
 }
 
 export function resolveAnthropicVertexRegionFromBaseUrl(baseUrl?: string): string | undefined {

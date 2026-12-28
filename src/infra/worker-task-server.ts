@@ -193,6 +193,7 @@ function serve<Output, Input>(
       },
       initialize(port) {
         loggingState.forceConsoleToStderr = true;
+        loggingState.consoleTimestampPrefix = true;
         memoryPort = port;
       },
       onReady() {

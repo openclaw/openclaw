@@ -189,10 +189,14 @@ function capContinuationOutput(text: string, maxUtf16Units: number): string {
   return `${head}\n${TRUNCATION_MARKER}\n${tail}`;
 }
 
-function escapeExecOutputDelimiters(text: string): string {
+export function escapeExecOutputDelimiters(text: string): string {
   return text
     .replaceAll(UNTRUSTED_OUTPUT_BEGIN, "[escaped untrusted exec output begin marker]")
     .replaceAll(UNTRUSTED_OUTPUT_END, "[escaped untrusted exec output end marker]");
+}
+
+export function frameUntrustedExecOutput(text: string): string {
+  return `${UNTRUSTED_OUTPUT_BEGIN}\n${escapeExecOutputDelimiters(text)}\n${UNTRUSTED_OUTPUT_END}`;
 }
 
 export function formatExecApprovalContinuationSourceOutput(

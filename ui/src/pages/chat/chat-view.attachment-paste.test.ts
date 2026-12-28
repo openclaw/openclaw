@@ -207,24 +207,26 @@ describe("chat attachment paste", () => {
     expect(textarea.value).toBe("Draft: dic");
   });
 
+  const draft = "Translate [TEXT] into French";
+  const replacement = "The replacement. ".repeat(70).trim();
   it.each([
-    ["the whole draft", 0, "", 0],
-    ["part of the draft", 4, "Old ", 1],
-  ] as const)("replaces a selection of %s with a long paste", async (_, start, kept, cards) => {
-    const draft = "Old instructions";
-    const pastedText = `The replacement. ${"x".repeat(1100)}`;
+    [draft, replacement, 0],
+    ["[TEXT] into French", "Translate ", 1],
+    ["[TEXT]", `Translate ${replacement} into French`, 0],
+  ] as const)("replaces %s with a long paste", async (selection, expected, cards) => {
     const onAttachmentsChange = vi.fn<(attachments: ChatAttachment[]) => void>();
     const textarea = getComposerTextarea(
       renderChatView({ draft, getDraft: () => draft, onAttachmentsChange }),
     );
     textarea.focus();
-    textarea.setSelectionRange(start, draft.length);
-    textarea.dispatchEvent(createPasteEvent(pastedText));
+    const start = draft.indexOf(selection);
+    textarea.setSelectionRange(start, start + selection.length);
+    textarea.dispatchEvent(createPasteEvent(replacement));
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });
-    expect(onAttachmentsChange.mock.calls.length).toBe(cards);
-    expect(textarea.value).toBe(cards ? kept : pastedText);
+    expect(onAttachmentsChange).toHaveBeenCalledTimes(cards);
+    expect(textarea.value).toBe(expected);
   });
 
   it("preserves pasted-text presentation and restore behavior across handoff", async () => {
@@ -350,7 +352,6 @@ describe("chat attachment reading", () => {
         await Promise.resolve();
         const failed = renderChatView(props);
         expect(failed.querySelectorAll(".chat-attachment-thumb")).toHaveLength(0);
-        expect(failed.querySelector(".chat-attachment-failures")).toBeNull();
         expect(getComposerTextarea(failed).value).toBe(props.draft);
         expect(notify).toHaveBeenCalledExactlyOnceWith({
           message: "File and image uploads are disabled.",

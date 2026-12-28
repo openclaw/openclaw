@@ -65,6 +65,32 @@ describe("embedded compaction recovery authority", () => {
     vi.restoreAllMocks();
   });
 
+  it("revokes a copied prompt reader before maintenance after overflow", async () => {
+    await withRecoveryFixture({ oversized: false }, async (fixture) => {
+      const accounting = fixture.recoveryState.beginAttempt(fixture.controller.signal);
+      accounting.onCompactionRequestBudget(undefined, () => "Only during recovery");
+      accounting.close();
+      const compact = realCompactor(fixture);
+      const model = {
+        provider: "fixture-provider",
+        id: "fixture-model",
+        api: "openai-completions" as const,
+        baseUrl: "https://example.invalid",
+      };
+      let read: (() => string | undefined) | undefined;
+      fixture.compact.mockImplementationOnce(async (params) => {
+        const reader = readRecoveryAccountingRecorder(
+          params.runtimeContext,
+        )?.readOverflowSystemPrompt;
+        read = () => reader?.(model);
+        expect(read()).toBe("Only during recovery");
+        return compact(params);
+      });
+      await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
+      expect(expectDefined(read, "captured reader")()).toBeUndefined();
+    });
+  });
+
   it("keeps the admitted request identity after compaction rotates the session", async () => {
     await withRecoveryFixture({ oversized: false }, async (fixture) => {
       const writer = await fixture.openWriter();
@@ -88,13 +114,27 @@ describe("embedded compaction recovery authority", () => {
       fixture.runParams.userTurnTranscriptRecorder = recorder;
 
       const successorId = randomUUID();
-      fixture.compact.mockResolvedValueOnce(recoveryCompaction({ sessionId: successorId }));
+      fixture.compact.mockImplementationOnce(async ({ runtimeContext }) => {
+        expect(runtimeContext?.requestFromEntryId).toBe(admission.entryId);
+        Object.freeze(runtimeContext);
+        return recoveryCompaction({ sessionId: successorId });
+      });
       await expect(fixture.recover()).resolves.toEqual({ action: "retry" });
       const successorTarget = expectDefined(
         fixture.getSessionTarget(),
         "Compaction must install a successor session target",
       );
       expect(successorTarget.sessionId).toBe(successorId);
+      expect(fixture.maintain).toHaveBeenCalledOnce();
+      const maintenance = expectDefined(
+        fixture.maintain.mock.calls[0]?.[0],
+        "Compaction must maintain the successor session",
+      );
+      expect(maintenance.sessionId).toBe(successorId);
+      expect(maintenance.runtimeContext).not.toHaveProperty("requestFromEntryId");
+      expect(readRecoveryAccountingRecorder(maintenance.runtimeContext)?.requestFromEntryId).toBe(
+        admission.entryId,
+      );
 
       const observation: PersistedUserTurnMessage = {
         role: "user",
@@ -126,6 +166,7 @@ describe("embedded compaction recovery authority", () => {
       fixture.compact.mockImplementationOnce(async (params) => {
         const accounting = readRecoveryAccountingRecorder(params.runtimeContext);
         expect(accounting?.requestFromEntryId).toBe(admission.entryId);
+        expect(params.runtimeContext).not.toHaveProperty("requestFromEntryId");
         const requestBoundary = accounting?.requestFromEntryId
           ? {
               requestBoundary: {

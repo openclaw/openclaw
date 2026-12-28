@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { sha256StableValue } from "@openclaw/normalization-core/node-crypto";
+import { GatewayProtocolRequestError } from "../../packages/gateway-client/src/protocol-request.js";
 import { CHAT_MESSAGE_MAX_CHARS } from "../../packages/gateway-protocol/src/schema/chat-history-constants.js";
 import type { ChatHistoryCursorResult } from "../../packages/gateway-protocol/src/schema/logs-chat.js";
 import { missingMessageBoundarySeparator } from "../agents/cli-output-records.js";
@@ -108,9 +110,29 @@ function replayPageContents(page: ReplayPage) {
   ];
 }
 
+export async function requestChatHistory<T>(
+  gateway: GatewayClient,
+  params: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<T> {
+  try {
+    return await gateway.request<T>("chat.history", params, { signal });
+  } catch (error) {
+    if (
+      !(error instanceof GatewayProtocolRequestError) ||
+      !error.retryable ||
+      error.retryAfterMs === undefined
+    ) {
+      throw error;
+    }
+    await delay(error.retryAfterMs, undefined, { signal });
+    return await gateway.request<T>("chat.history", params, { signal });
+  }
+}
+
 export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey: string) {
   const readPage = (window: { cursor?: string; offset?: number } = {}) =>
-    gateway.request<ReplayPage>("chat.history", { sessionKey, maxChars: 500_000, ...window });
+    requestChatHistory<ReplayPage>(gateway, { sessionKey, maxChars: 500_000, ...window });
   const first = await readPage();
   let useOffsets = !first.olderCursor;
   const rechecks: (() => Promise<boolean>)[] = [];
@@ -195,7 +217,7 @@ export async function readSessionReplayChunks(gateway: GatewayClient, sessionKey
   }
   if (pages.length > 1 || readFullMessage) {
     if (first.deltaCursor) {
-      const check = await gateway.request<ChatHistoryCursorResult>("chat.history", {
+      const check = await requestChatHistory<ChatHistoryCursorResult>(gateway, {
         sessionKey,
         cursor: first.deltaCursor,
       });

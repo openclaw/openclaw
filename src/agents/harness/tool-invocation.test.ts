@@ -12,6 +12,7 @@ import {
 import type { PluginHookAfterToolCallEvent } from "../../plugins/hook-types.js";
 import { createMockPluginRegistry } from "../../plugins/hooks.test-fixtures.js";
 import { setPluginToolMeta } from "../../plugins/tool-metadata.js";
+import { expectCallCount, expectNoCalls } from "../../test-utils/mock-call-assertions.js";
 import {
   gateAgentToolExecution,
   isAgentToolExecutionAvailable,
@@ -76,9 +77,7 @@ it("records a turn refusal without argument preparation, validation, or dispatch
     failureKind: "blocked",
     boundary: { executionStarted: false, executionPrevented: true },
   });
-  expect(prepareArguments).not.toHaveBeenCalled();
-  expect(beforeExecute).not.toHaveBeenCalled();
-  expect(validateArguments).not.toHaveBeenCalled();
+  expectNoCalls(prepareArguments, beforeExecute, validateArguments);
   expect(source.execute).not.toHaveBeenCalled();
 });
 
@@ -159,9 +158,7 @@ it("runs host-system scoped reads through hooks while preserving trusted managem
     });
     expect(readToolExecutionRefusal(denied.rawResult)).toMatchObject({ kind: "gated" });
     expect(execute).toHaveBeenCalledTimes(1);
-    expect(beforeHook).toHaveBeenCalledTimes(2);
-    expect(beforeExecute).toHaveBeenCalledTimes(2);
-    expect(validateArguments).toHaveBeenCalledTimes(2);
+    expectCallCount(2, beforeHook, beforeExecute, validateArguments);
     expect(
       events
         .filter((event) => event.runId === "system-turn" && event.type !== "tool.execution.started")
@@ -377,8 +374,8 @@ it("bounds the error text an adapter sends to the model", async () => {
 
 function invokeTool(
   result: AgentToolResult<unknown>,
-  args: Record<string, unknown> = {},
-  applyMiddleware: Middleware = async (event) => event.result,
+  args: Record<string, unknown>,
+  applyMiddleware: Middleware,
 ) {
   return runAgentHarnessToolInvocation({
     tool: {
