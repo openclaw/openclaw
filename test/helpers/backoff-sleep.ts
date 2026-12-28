@@ -10,7 +10,7 @@ export function spyOnScaledBackoffSleep() {
     .mockImplementation((ms, signal, options) => realSleep(scaleMs(ms), signal, options));
   return {
     restore: () => spy.mockRestore(),
-    waitBeforeNextRetry: (pending: readonly Promise<unknown>[]) =>
+    waitBeforeNextSleep: (pending: readonly Promise<unknown>[]) =>
       spy.mockImplementationOnce(async (ms, signal, options) => {
         await Promise.all(pending);
         return realSleep(scaleMs(ms), signal, options);

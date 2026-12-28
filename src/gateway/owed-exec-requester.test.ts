@@ -3,6 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { spyOnScaledBackoffSleep } from "../../test/helpers/backoff-sleep.js";
+import { createDeferred } from "../../test/helpers/promise.js";
 import "../test-utils/prepare-compiled-subprocesses.js";
 import { createAdmittedRunOperatorAuthority } from "../agents/admitted-run-context.js";
 import { captureExecRequestCancellation } from "../agents/bash-process-control.js";
@@ -1293,9 +1294,12 @@ describe("a running command's result", () => {
         authorities.set(undefined, authority);
         processes.push(await start());
       },
-      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1]) => {
+      finish: async (duringTurn?: Parameters<typeof wakesDuring>[1], afterNotify?: () => void) => {
         try {
-          return await wakesDuring(notify, duringTurn);
+          return await wakesDuring(
+            afterNotify ? () => notify().finally(afterNotify) : notify,
+            duringTurn,
+          );
         } finally {
           endTurn();
         }
@@ -1608,7 +1612,7 @@ describe("a running command's result", () => {
           const saved: ReturnType<typeof rows>[] = [];
           authorize.mockImplementationOnce(() => {
             saved.push(rows(exec));
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
           const [wake, ...others] = await exec.finish();
@@ -1928,6 +1932,8 @@ describe("a running command's result", () => {
             held: { commands: 2, source: "saved" },
             role: accessRole,
           });
+          const notified = createDeferred();
+          backoffSleep?.waitBeforeNextSleep([notified.promise]);
           const saved: Promise<unknown>[] = [];
           authorize.mockClear();
           authorize.mockImplementationOnce(() => {
@@ -1936,10 +1942,10 @@ describe("a running command's result", () => {
                 .listSessionPendingInputs(exec.target)
                 .then(({ items }) => items.map(({ state }) => state)),
             );
-            backoffSleep?.waitBeforeNextRetry(saved);
+            backoffSleep?.waitBeforeNextSleep(saved);
             throw new GatewayOperatorAccessUnavailableError();
           });
-          const [wake, ...others] = await exec.finish();
+          const [wake, ...others] = await exec.finish(undefined, () => notified.resolve());
           expect(await Promise.all(saved)).toEqual([["queued", "queued"]]);
           expect(others).toEqual([]);
           expect(wake?.text.split("\n")).toHaveLength(2);

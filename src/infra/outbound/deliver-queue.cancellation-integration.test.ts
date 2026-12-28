@@ -11,6 +11,7 @@ import type { ChannelOutboundAdapter } from "../../channels/plugins/types.public
 import { resolveDeliveryQueueMediaDir } from "../../config/paths.js";
 import { createInitialDeliveryProducerClaim } from "../delivery-queue-sqlite-claim.kernel.js";
 import { getDeliveryQueueEntryStatus } from "../delivery-queue-sqlite.test-support.js";
+import { isDeliveryRecoveryOwnedRetry } from "../delivery-recovery.shared.js";
 import { PlatformMessageNotDispatchedError } from "./deliver-types.js";
 import {
   installQueueTestPlugin,
@@ -180,6 +181,42 @@ describe("queued cancellation during adapter preparation", () => {
       await recover();
       expect(adapter.send).not.toHaveBeenCalled();
       expect(await pendingDeliveries()).toEqual([]);
+    },
+  );
+
+  it.each(["retired", "unavailable"] as const)(
+    "keeps an unconfirmed final ambiguous after a refused retry (%s)",
+    async (reason) => {
+      const adapter = adapterFixture();
+      adapter.releasePreparation();
+      adapter.releaseProvider();
+      const caller = createCaller();
+      const assertCurrent = () => caller.signal.throwIfAborted();
+      const terminals = audit(true);
+      adapter.send.mockImplementationOnce(async (ctx) => {
+        await ctx.onPlatformSendDispatch?.();
+        if (reason === "retired") {
+          caller.abort(new Error("reply retired"));
+        }
+        throw Object.assign(new Error("read ECONNRESET"), { code: "ECONNRESET" });
+      });
+      adapter.send.mockRejectedValueOnce(
+        new PlatformMessageNotDispatchedError("temporarily unavailable", {
+          cause: new Error("not dispatched"),
+        }),
+      );
+      const { outcome } = start({
+        retryAmbiguousFinalText: true,
+        deliveryRetryOwner: "caller",
+        assertDirectAdapterHandoff: assertCurrent,
+        onPlatformSendDispatch: async () => assertCurrent(),
+      });
+      const failure = await outcome;
+      expect(adapter.send).toHaveBeenCalledTimes(reason === "retired" ? 1 : 2);
+      expect(await pendingDeliveries()).toEqual([]);
+      expect(failure).toMatchObject({ sentBeforeError: true, queueCustody: "released" });
+      expect(isDeliveryRecoveryOwnedRetry(failure)).toBe(false);
+      expect(terminals).toEqual(["unknown"]);
     },
   );
 
