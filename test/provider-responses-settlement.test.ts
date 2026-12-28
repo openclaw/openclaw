@@ -2273,6 +2273,13 @@ it.each(
         "late revised",
         "early revised",
         "early retained",
+        ...["timed", "untimed"].flatMap((end) =>
+          ["complete", "partial"].flatMap((fragment) =>
+            ["retained", "revised", "shared", "dropped"].map((final) =>
+              [end, fragment, final].join(" "),
+            ),
+          ),
+        ),
         "nested revised",
         "nested retained",
         "prefix retained",
@@ -2301,13 +2308,16 @@ it.each(
       nextCallId: () => "model-call",
     })(openRouterModel, { messages: [] });
     const tool = { type: "toolCall" as const, id: "call", name: "read", arguments: { q: "ready" } };
+    const terminalCase = mode.startsWith("timed ") || mode.startsWith("untimed ");
+    const dropped = mode.endsWith(" dropped");
     const retained = {
       ...tool,
       ...(mode !== "ordinary" ? { async: true as const } : {}),
       id: mode === "replaced" ? "other" : "call",
       name: mode === "renamed" ? "different" : tool.name,
-      arguments:
-        mode === "nested revised"
+      arguments: mode.endsWith(" shared")
+        ? { q: "read later" }
+        : mode === "nested revised"
           ? { status: "open" }
           : mode === "nested retained"
             ? { filters: { status: "open" } }
@@ -2347,15 +2357,17 @@ it.each(
       });
     }
     clock.mockReturnValue(start + 60);
-    const fragments = mode.startsWith("nested ")
-      ? ['{"status":']
-      : mode.startsWith("prefix ")
-        ? ['"ready"}']
-        : mode.startsWith("signature ")
-          ? ['{"q": "rea']
-          : mode.startsWith("split ")
-            ? ['{"q":"', 'ready"}']
-            : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
+    const fragments = mode.includes(" partial ")
+      ? ['{"q":"rea']
+      : mode.startsWith("nested ")
+        ? ['{"status":']
+        : mode.startsWith("prefix ")
+          ? ['"ready"}']
+          : mode.startsWith("signature ")
+            ? ['{"q": "rea']
+            : mode.startsWith("split ")
+              ? ['{"q":"', 'ready"}']
+              : [mode === "formatted" ? '{ "q": "ready" }' : JSON.stringify(tool.arguments)];
     if (mode === "prefix end revised") {
       source.push({
         type: "toolcall_end",
@@ -2371,6 +2383,12 @@ it.each(
         clock.mockReturnValue(start + 70);
       }
     }
+    if (terminalCase) {
+      source.push(
+        { type: "toolcall_end", contentIndex: 0, partial, toolCall: { ...tool, async: true } },
+        mode.startsWith("timed ") ? { snapshotAt: start + 70, provisional: true } : undefined,
+      );
+    }
     if (mode.startsWith("early ") || mode === "signature after end") {
       source.push({
         type: "toolcall_end",
@@ -2384,7 +2402,7 @@ it.each(
     clock.mockReturnValue(start + 100);
     const message = makeAssistantMessageFixture({
       stopReason: reason,
-      content: [retained, { type: "text", text: "ready" }],
+      content: [...(dropped ? [] : [retained]), { type: "text", text: "ready" }],
     });
     if (mode === "late revised") {
       source.push({
@@ -2408,9 +2426,15 @@ it.each(
       }
     }
     expect(deltas).toEqual(["ready"]);
-    expect((await stream.result()).content).toEqual([retained, { type: "text", text: "ready" }]);
-    const first =
-      mode === "seed retained"
+    expect((await stream.result()).content).toEqual([
+      ...(dropped ? [] : [retained]),
+      { type: "text", text: "ready" },
+    ]);
+    const first = terminalCase
+      ? mode.endsWith(" retained") || mode.endsWith(" partial shared")
+        ? 60
+        : 80
+      : mode === "seed retained"
         ? undefined
         : [
               "async",

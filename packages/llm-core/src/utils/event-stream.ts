@@ -547,14 +547,10 @@ export class AssistantMessageEventStream
       }
     }
     if (!this.done && this.pendingTools) {
-      if (event.type === "toolcall_end") {
-        const pending = this.pendingTools.get(event.contentIndex);
-        if (pending) {
-          for (const preview of [pending.seed, pending.live]) {
-            if (preview) {
-              preview.decision.confirmed = confirmsPreview(preview, event.toolCall);
-            }
-          }
+      if (event.type === "toolcall_end" && this.pendingTools.has(event.contentIndex)) {
+        const observed = assistantEventTimes.get(event);
+        if (observed && !observed.pendingOutput) {
+          assistantEventTimes.set(event, { ...observed, pendingOutput: this.toolPreview(event) });
         }
       } else if (event.type === "error" || event.type === "done" || event.type === "start") {
         this.settleToolPreviews(event.type === "done" ? event.message : undefined);
@@ -695,15 +691,9 @@ export class AssistantMessageEventStream
             retained.async === true))
           ? retained
           : undefined;
-      const retainedEnd = !pending.end || confirmsPreview(pending.end, accepted);
-      if (pending.end) {
-        pending.end.decision.confirmed = retainedEnd;
-      }
-      for (const preview of [pending.seed, pending.live]) {
+      for (const preview of [pending.seed, pending.live, pending.end]) {
         if (preview) {
-          preview.decision.confirmed =
-            retainedEnd &&
-            (preview.decision.confirmed === true || confirmsPreview(preview, accepted));
+          preview.decision.confirmed = confirmsPreview(preview, accepted);
         }
       }
     }
