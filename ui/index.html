@@ -1819,13 +1819,19 @@
           scheduleRecovery();
         }
 
+        function recoveryUrl() {
+          var url = new URL(window.location.href);
+          url.searchParams.set("openclaw_mount_recovery", recoveryNavigation + 1);
+          return url.href;
+        }
+
         // Safari remembers a failed import across reloads until the file is fetched past its cache.
         // The names carry their build, so fresh copies never mix two builds.
         function reloadFresh() {
           var files = new Set(failedImport ? [failedImport] : []);
           document
             .querySelectorAll(
-              'script[type="importmap"],script[type="module"],[rel="modulepreload"]',
+              "[type=importmap],[type=module],[rel=modulepreload],[rel=stylesheet],[as=style]",
             )
             .forEach(function (file) {
               if (file.type !== "importmap") return files.add(file.src || file.href);
@@ -1839,20 +1845,16 @@
             if (recoveryController !== controller || controller.signal.aborted) return;
             window.clearTimeout(recoveryTimer);
             controller.abort();
-            window.location.replace(documentUrl.href);
+            window.location.replace(recoveryUrl());
           }
-          var documentUrl = new URL(window.location.href);
-          documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
           // A file that stalls must not keep the page from reloading.
           recoveryTimer = window.setTimeout(navigate, delay);
           Promise.allSettled(
-            Array.from(files, function (file) {
-              return fetch(file, { cache: "reload", signal: controller.signal }).then(
-                function (response) {
-                  return response.arrayBuffer();
-                },
-              );
-            }),
+            Array.from(files, (file) =>
+              fetch(file, { cache: "reload", signal: controller.signal }).then((response) =>
+                response.arrayBuffer(),
+              ),
+            ),
           ).then(navigate);
         }
 
@@ -1863,22 +1865,20 @@
             setSummary("This browser can’t retry automatically. Reload the page to try again.");
             return;
           }
-          setManualRecovery(false);
-          var documentUrl = new URL(window.location.href);
           if (recoveryNavigation >= maxRecoveryNavigations) {
             setManualRecovery(true);
             setSummary("Close OpenClaw or this tab completely, then open it again.");
             return;
           }
-          recoveryAttempt += 1;
-          documentUrl.searchParams.set("openclaw_mount_recovery", String(recoveryNavigation + 1));
+          // Once Reload is offered, it stays: a stalled check must not take it away.
+          if (++recoveryAttempt < 3) setManualRecovery(false);
           var controller = new AbortController();
           recoveryController = controller;
           var requestTimer = window.setTimeout(function () {
             controller.abort();
           }, delay);
           window
-            .fetch(documentUrl.href, {
+            .fetch(recoveryUrl(), {
               cache: "no-store",
               credentials: "same-origin",
               signal: controller.signal,

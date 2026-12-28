@@ -358,16 +358,28 @@ describe("Control UI mount fallback", () => {
       imports: { "./assets/_1_.js": "/assets/main.runtime-12345678.js" },
     });
     win.document.head.append(map);
+    // A stylesheet can be named only by its link.
+    for (const [rel, href] of [
+      ["stylesheet", "/assets/boot-12345678.css"],
+      ["preload", "/assets/chat-12345678.css"],
+    ]) {
+      const link = win.document.createElement("link");
+      Object.assign(link, { rel, href });
+      if (rel === "preload") {
+        link.setAttribute("as", "style");
+      }
+      win.document.head.append(link);
+    }
     const failed = "http://localhost:3000/src/main.runtime.ts";
     win.dispatchEvent(new win.CustomEvent("openclaw-control-ui-import-failed", { detail: failed }));
     await vi.advanceTimersByTimeAsync(0);
     const refreshed = fetch.mock.calls.filter(([url]) => url.includes("/assets/"));
-    expect(refreshed).toEqual([
-      [
-        "http://localhost:3000/assets/main.runtime-12345678.js",
+    expect(refreshed).toEqual(
+      ["main.runtime-12345678.js", "boot-12345678.css", "chat-12345678.css"].map((name) => [
+        `http://localhost:3000/assets/${name}`,
         expect.objectContaining({ cache: "reload" }),
-      ],
-    ]);
+      ]),
+    );
     expect(fetch.mock.calls.map(([url]) => url)).toContain(failed);
     expect(fallbackElement(win).hidden).toBe(false);
   });
@@ -417,6 +429,26 @@ describe("Control UI mount fallback", () => {
     reload.click();
     expect(fetch.mock.calls.map(([url]) => url)).toContain(preload.href);
     expect(fetch.mock.calls.every(([, init]) => init.cache === "reload")).toBe(true);
+  });
+
+  it("keeps Reload on screen while a later check stalls", async () => {
+    let checks = 0;
+    const fetch = vi.fn(() =>
+      ++checks < 3 ? Promise.reject(new Error("offline")) : new Promise<Response>(() => {}),
+    );
+    const win = boot(fetch as never, "http://localhost:3000/chat", "complete");
+    const reload = () =>
+      win.document.querySelector<HTMLElement>(".mount-fallback__actions")!.style.display;
+    win.dispatchEvent(
+      new win.CustomEvent("openclaw-control-ui-import-failed", { detail: "/a.js" }),
+    );
+    expect(reload()).toBe("none");
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(checks).toBe(3);
+    expect(reload()).toBe("");
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(checks).toBe(3);
+    expect(reload()).toBe("");
   });
 
   it("leaves an app that started after all alone when Reload was pressed", async () => {
