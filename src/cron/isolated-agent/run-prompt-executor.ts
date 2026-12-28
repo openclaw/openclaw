@@ -3,6 +3,7 @@ import {
   cliBackendAcceptsAuthProfileForwarding,
   resolveCliExecutionAuthProfileId,
 } from "../../agents/cli-execution-auth.js";
+import { readCliExitUsage } from "../../agents/cli-runner/exit-usage.js";
 import { resolveCliRuntimeToolsAllow } from "../../agents/cli-runner/tool-policy.js";
 import { settleCliSessionResult } from "../../agents/cli-session-store.js";
 import {
@@ -303,6 +304,7 @@ export function createCronPromptExecutor(
         const liveAuth = resolveLiveAuth(providerOverride);
         params.lifecycle.beginAttempt();
         attemptMediaTaskIds = getGeneratedMediaTaskIdsForSessionKey(params.runSessionKey);
+        params.beforeCandidate?.();
         if (params.abortSignal?.aborted) {
           throw new Error(params.abortReason());
         }
@@ -549,6 +551,7 @@ export function createCronPromptExecutor(
             );
             return result;
           } catch (error) {
+            params.onFailedCandidateUsage?.(readCliExitUsage(error));
             deferredLifecycle.signal.throwIfAborted();
             throw error;
           } finally {
