@@ -330,27 +330,27 @@ describe("resolveEffectiveToolPolicy", () => {
     expect(resolveEffectiveToolPolicy({ config }).profileAlsoAllow).toBeUndefined();
   });
 
-  it("gives the configured-section advice once for each agent", async () => {
-    const readOnly = {
-      profile: "minimal",
-      alsoAllow: ["read"],
-      fs: { workspaceOnly: true },
-    } as const;
-    const config = {
-      agents: { entries: { reader: { tools: readOnly }, helper: { tools: readOnly } } },
-    } as unknown as OpenClawConfig;
-    const adviceAfterResolving = async (agentId: string) => {
+  it("repeats the configured-section advice only for another agent or gap", async () => {
+    const adviceAfterResolving = async (agentId: string, alsoAllow: string[]) => {
+      const config: OpenClawConfig = {
+        agents: {
+          entries: {
+            [agentId]: { tools: { profile: "minimal", alsoAllow, fs: { workspaceOnly: true } } },
+          },
+        },
+      };
       const logs = createWarnLogCapture("openclaw-agent-tools-policy-once-test");
       try {
-        expect(resolveEffectiveToolPolicy({ config, agentId }).profileAlsoAllow).toEqual(["read"]);
+        expect(resolveEffectiveToolPolicy({ config, agentId }).profileAlsoAllow).toEqual(alsoAllow);
         return await logs.findText("no longer implicitly widen");
       } finally {
         logs.cleanup();
       }
     };
-    expect(await adviceAfterResolving("reader")).toContain('Add alsoAllow: ["write", "edit"]');
-    expect(await adviceAfterResolving("reader")).toBeUndefined();
-    expect(await adviceAfterResolving("helper")).toContain('(agent "helper")');
+    expect(await adviceAfterResolving("reader", ["read"])).toContain('["write", "edit"]');
+    expect(await adviceAfterResolving("reader", ["read"])).toBeUndefined();
+    expect(await adviceAfterResolving("reader", ["read", "write"])).toContain('["edit"]');
+    expect(await adviceAfterResolving("helper", ["read"])).toContain('(agent "helper")');
   });
 
   it("does not warn about a provider wildcard deny", async () => {
