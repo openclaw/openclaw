@@ -214,6 +214,12 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
           runtime.skillUsagePaths,
         ),
       ).toBe(`Read "${target}", file://${target}, ${target} and [instructions](${target}).`);
+      expect(
+        remapSkillReferencePaths(
+          `Read [usage](${file}#usage), file://${file}#usage and ${virtual}#usage.`,
+          runtime.skillUsagePaths,
+        ),
+      ).toBe(`Read [usage](${target}#usage), file://${target}#usage and ${target}#usage.`);
       const companion = `workspace-skill://workspace/${name}/references/setup.md`;
       expect(remapSkillReferencePaths(companion, runtime.skillUsagePaths)).toBe(companion);
     }
@@ -223,6 +229,9 @@ describe("resolveSandboxSkillRuntimeInputs", () => {
       "/host/plugin/admitted/other.md",
       "workspace-skill://workspace/hidden-gateway/SKILL.md",
       "/host/agents/reviewer.md.bak",
+      "/host/agents/reviewer.md.bak#usage",
+      "/host/agents/reviewer.md-notes#usage",
+      "prefix#/host/agents/reviewer.md#usage",
       "/host/agents/reviewer.md/notes",
       "/host/agents/reviewer-other.md",
       "/prefix/host/agents/reviewer.md",

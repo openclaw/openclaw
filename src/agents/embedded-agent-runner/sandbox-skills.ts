@@ -247,10 +247,7 @@ export function remapSkillReferencePaths(
       mappings.push([item.skillFile, physicalTarget.readPath, physicalTarget.resourceScope]);
     }
   }
-  for (const [source, target, scope] of mappings) {
-    if (scope !== "file") {
-      continue;
-    }
+  for (const [source, target] of mappings) {
     result = rewriteSkillInstructionReference(result, source, target);
   }
   for (const [source, target, scope] of mappings) {

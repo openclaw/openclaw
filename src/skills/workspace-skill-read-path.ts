@@ -31,7 +31,7 @@ export function rewriteSkillInstructionReference(
 ): string {
   const boundary = "[\\s\"'`<>()\\[\\]{}=,:;!?]";
   const prefix = "((?:^|" + boundary + ")(?:file://)?)";
-  const suffix = "(?=$|" + boundary + "|\\.(?:$|" + boundary + "))";
+  const suffix = "(?=$|#|" + boundary + "|\\.(?:$|" + boundary + "))";
   return text.replaceAll(
     new RegExp(prefix + escapeRegExp(source) + suffix, "g"),
     (_match, leading: string) => leading + target,

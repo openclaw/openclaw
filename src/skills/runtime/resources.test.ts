@@ -476,7 +476,10 @@ it("recreates stable session paths and prompt bytes independent of delivery orde
 });
 
 it("rewrites exact skill locations before directory aliases without choosing between same-named sources", async () => {
-  await writeSkill("guide");
+  const instructions = `${markdown}\n## Usage\nRead reference.md.\n`;
+  const companion = "Companion instructions.\n";
+  const directory = await writeSkill("guide", instructions);
+  await fs.writeFile(path.join(directory, "reference.md"), companion);
   const delivery = (await prepare(await loadSnapshot()))!;
   const name = "Review & Guide";
   const source = delivery.skills[0]!;
@@ -503,7 +506,15 @@ it("rewrites exact skill locations before directory aliases without choosing bet
   const legacy = skills.find((skill) => skill.name === "legacy")!;
   expect(materialized.rewriteReferences("/legacy/agents/")).toBe(`${legacy.baseDir}${path.sep}`);
   expect(materialized.rewriteReferences("/legacy/agents/skills.md")).toBe(legacy.filePath);
-  expect(await read(legacy.filePath)).toBe(markdown);
+  expect(await read(legacy.filePath)).toBe(instructions);
+  const legacyAnchor = materialized.rewriteReferences("/legacy/agents/skills.md#usage");
+  expect(legacyAnchor).toBe(`${legacy.filePath}#usage`);
+  expect(await read(legacyAnchor.slice(0, -"#usage".length))).toBe(instructions);
+  expect(await read(materialized.rewriteReferences("/legacy/agents/reference.md"))).toBe(companion);
+  expect((await fs.readdir(legacy.baseDir)).toSorted()).toEqual(["SKILL.md", "reference.md"]);
+  const flatAnchor = materialized.rewriteReferences("/first/agents/agent.md#usage");
+  expect(flatAnchor).toBe(`${flat.filePath}#usage`);
+  expect(await read(flatAnchor.slice(0, -"#usage".length))).toBe(instructions);
   const second = skills.find((skill) => skill.displayName === "second")!;
   expect
     .soft(materialized.rewriteReferences("Read /first/agents/agent.md."))

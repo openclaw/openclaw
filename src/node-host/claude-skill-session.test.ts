@@ -152,8 +152,29 @@ describe("node Claude Workshop result settlement", () => {
 });
 
 describe("node Claude skill artifact cleanup", () => {
-  it("rewrites one-file directory references for paired Claude", async () => {
-    const session = await prepareSession({ resources }).session;
+  it("rewrites one-file directory references and anchored legacy instructions for paired Claude", async () => {
+    const legacySourcePath = path.resolve("synthetic-skills/reviewer/skills.md");
+    const legacyMarkdown = `${markdown}\n## Usage\nRead reference.md.\n`;
+    const companion = "Legacy companion instructions.\n";
+    const legacyFiles = [
+      { path: "SKILL.md", content: legacyMarkdown },
+      { path: "reference.md", content: companion },
+    ];
+    const session = await prepareSession({
+      resources: {
+        ...resources,
+        skills: [
+          ...resources.skills,
+          {
+            name: "reviewer",
+            description: "Legacy reviewer",
+            sourcePath: legacySourcePath,
+            files: legacyFiles,
+            revision: prepareSkillBundle(legacyFiles).revision,
+          },
+        ],
+      },
+    }).session;
     try {
       const instruction = session.rewriteReferences(sourcePath);
       const sourceDirectory = `${path.dirname(sourcePath)}${path.sep}`;
@@ -162,6 +183,24 @@ describe("node Claude skill artifact cleanup", () => {
       expect(instruction).not.toBe(sourcePath);
       expect(await fs.readFile(instruction, "utf8")).toBe(markdown);
       expect((await fs.stat(path.dirname(instruction))).isDirectory()).toBe(true);
+      const legacyInstruction = session.rewriteReferences(legacySourcePath);
+      expect(path.basename(legacyInstruction)).toBe("SKILL.md");
+      const anchoredInstruction = session.rewriteReferences(`${legacySourcePath}#usage`);
+      expect(anchoredInstruction).toBe(`${legacyInstruction}#usage`);
+      expect(session.rewriteReferences(`[usage](${legacySourcePath}#usage)`)).toBe(
+        `[usage](${legacyInstruction}#usage)`,
+      );
+      expect(await fs.readFile(anchoredInstruction.slice(0, -"#usage".length), "utf8")).toBe(
+        legacyMarkdown,
+      );
+      const companionPath = session.rewriteReferences(
+        path.join(path.dirname(legacySourcePath), "reference.md"),
+      );
+      expect(await fs.readFile(companionPath, "utf8")).toBe(companion);
+      expect((await fs.readdir(path.dirname(legacyInstruction))).toSorted()).toEqual([
+        "SKILL.md",
+        "reference.md",
+      ]);
     } finally {
       try {
         await session.close();

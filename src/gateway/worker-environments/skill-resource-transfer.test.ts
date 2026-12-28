@@ -22,8 +22,15 @@ import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspac
 import { skillCommandsToExplicitSelections } from "../../skills/discovery/chat-command-invocation.js";
 import { buildWorkspaceSkillCommandSpecs } from "../../skills/discovery/command-specs.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
+import {
+  readInstalledClawHubSkillFiles,
+  recordClawHubSkillInstall,
+} from "../../skills/lifecycle/clawhub-store.js";
 import { formatSkillsCompactForPrompt } from "../../skills/loading/skill-contract.js";
-import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
+import {
+  loadSkillRootRecords,
+  loadWorkspaceSkillSourceEntries,
+} from "../../skills/loading/skill-root-loader.js";
 import { loadWorkspaceSkills } from "../../skills/loading/workspace-skill-loader.js";
 import { buildSkillSnapshot } from "../../skills/loading/workspace-skill-prompt.js";
 import { readWorkspaceSkillSources } from "../../skills/loading/workspace-skill-source-reader.js";
@@ -262,6 +269,25 @@ it.each(["prompt", "discovery"])(
   "shares delivered paired-node %s instructions with search and read",
   async (mode) => {
     const { workspace, filePath } = await createSource(16);
+    const legacyDirectory = path.join(workspace, "skills", "legacy-reviewer");
+    const legacyFile = path.join(legacyDirectory, "skills.md");
+    const legacyCompanion = path.join(legacyDirectory, "reference.txt");
+    const legacyInstructions =
+      "---\nname: legacy-reviewer\ndescription: Legacy review\n---\n## Usage\nRead reference.txt.\n";
+    await writeFile(legacyDirectory, "skills.md", legacyInstructions);
+    await writeFile(legacyDirectory, "reference.txt", "Legacy companion");
+    await recordClawHubSkillInstall({
+      workspaceDir: workspace,
+      skillDir: legacyDirectory,
+      origin: {
+        version: 1,
+        registry: "https://registry.example.test",
+        slug: "legacy-reviewer",
+        installedVersion: "1.0.0",
+        installedAt: 1,
+        ...(await readInstalledClawHubSkillFiles({ skillDir: legacyDirectory })),
+      },
+    });
     const agentsDir = path.join(workspace, "agents");
     const reviewerFile = path.join(agentsDir, "reviewer.md");
     const manualRoot = path.join(workspace, "manual-real");
@@ -283,7 +309,9 @@ it.each(["prompt", "discovery"])(
     const canonicalDirectoryFile = await fs.realpath(manualDirectoryFile);
     const entries = [
       ...[
-        ...loadWorkspaceSkills(workspace, { workspaceOnly: true }),
+        ...loadWorkspaceSkillSourceEntries(
+          resolveWorkspaceSkillSourcePlan(workspace, { workspaceOnly: true }),
+        ),
         ...loadSkillRootRecords({ dir: reviewerFile, source: "openclaw-extra", markdown: true }),
       ].map((entry) =>
         Object.assign({}, entry, {
@@ -365,6 +393,29 @@ it.each(["prompt", "discovery"])(
           sessionAgentId: "main",
           assertCurrent,
         });
+        const legacyMount = resources!.mounts.find((mount) => mount.hostPath === legacyDirectory);
+        expect(legacyMount).toBeDefined();
+        const legacyTarget = path.posix.join(legacyMount!.containerPath, "SKILL.md");
+        const legacyPrompt = remapSkillReferencePaths(
+          `Read "${legacyFile}", "${legacyFile}#usage", and "${legacyCompanion}".`,
+          prepared.skillReferencePaths,
+        );
+        const legacyLocations = [...legacyPrompt.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
+        expect(legacyLocations).toEqual([
+          legacyTarget,
+          `${legacyTarget}#usage`,
+          path.posix.join(legacyMount!.containerPath, "reference.txt"),
+        ]);
+        expect(
+          remapSkillReferencePaths(`[usage](${legacyFile}#usage)`, prepared.skillReferencePaths),
+        ).toBe(`[usage](${legacyTarget}#usage)`);
+        expect(await fs.readFile(legacyLocations[0]!, "utf8")).toBe(legacyInstructions);
+        expect(await fs.readFile(legacyLocations[1]!.slice(0, -"#usage".length), "utf8")).toBe(
+          legacyInstructions,
+        );
+        expect(await fs.readFile(legacyLocations[2]!, "utf8")).toBe("Legacy companion");
+        await expectMissing(path.join(legacyMount!.containerPath, "skills.md"));
+        expect(await fs.readFile(legacyFile, "utf8")).toBe(legacyInstructions);
         const sourceScript = path.join(path.dirname(filePath), "scripts/check.sh");
         const references = [
           reviewerFile,
@@ -434,6 +485,7 @@ it.each(["prompt", "discovery"])(
         }
         const catalog = getCatalog();
         expect(catalog.map((skill) => skill.name).toSorted()).toEqual([
+          "legacy-reviewer",
           "manual",
           "manual-directory",
           "reviewer",
