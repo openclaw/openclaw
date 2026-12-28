@@ -572,6 +572,7 @@ test.each([
   { previous: 600_000, rotation: 600_001, first: 600_002 },
   { previous: -5_000, rotation: 600_000, first: 0 },
   { previous: -5_000, rotation: -5_000, first: 0 },
+  { previous: -1_000, rotation: -11_000, first: 0 },
 ])(
   "records first use after rotation and clock correction: %o",
   async ({ previous, rotation, first }) => {
@@ -588,7 +589,10 @@ test.each([
     if (first > 0) {
       await reconnectAt(now, rotated.entry.token);
     }
+    await listDevicePairing(baseDir);
+    using dispatch = vi.spyOn(stateWorker, "runOpenClawStateWorkerOperation");
     await reconnectAt(now + 1, rotated.entry.token);
+    expect(dispatch).not.toHaveBeenCalled();
     expect(await paired()).toMatchObject({
       lastSeenAtMs: now,
       tokens: { operator: { lastUsedAtMs: now, rotatedAtMs: now + rotation } },

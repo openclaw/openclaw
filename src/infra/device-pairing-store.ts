@@ -275,14 +275,14 @@ export function loadPairedDevicePairingStoreRecordFromDatabase(
 
 export function updatePairedDeviceInTransaction<T>(
   deviceId: string,
-  update: (device: PairedDevice | null, db: EngineConnection) => PairedDeviceUpdate<T>,
+  update: (device: PairedDevice | null) => PairedDeviceUpdate<T>,
 ): T {
   return runDevicePairingStoreMutation(undefined, ({ db }) => {
     const normalizedDeviceId = deviceId.trim();
     const device = loadPairedDevicePairingStoreRecordFromDatabase(db, normalizedDeviceId);
     const paired = transactionPairedRecords(db);
     const stored = paired?.[normalizedDeviceId];
-    const result = update(device, db);
+    const result = update(device);
     const patch = result.patch;
     if (!patch || Object.keys(patch).length === 0) {
       return { mutated: false, value: result.value };
