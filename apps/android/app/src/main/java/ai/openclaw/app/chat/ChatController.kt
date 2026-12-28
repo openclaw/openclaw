@@ -8,6 +8,7 @@ import ai.openclaw.app.asJsonStringOrNull
 import ai.openclaw.app.asLongOrNull
 import ai.openclaw.app.asObjectOrNull
 import ai.openclaw.app.asStringOrNull
+import ai.openclaw.app.chatMetadataAffectsAgent
 import ai.openclaw.app.gateway.ChatSendAck
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -2624,6 +2625,8 @@ class ChatController internal constructor(
     refreshChatMetadata(ChatMetadataRefreshReason.Invalidation)
   }
 
+  internal fun acceptsMetadataChange(change: JsonObject?): Boolean = change.chatMetadataAffectsAgent(resolveAgentIdForSessionKey(_sessionKey.value))
+
   internal fun refreshCommandsFromLegacyHint(): Boolean =
     synchronized(gatewayScopeApplyLock) {
       val active = chatMetadataRefresh
@@ -2646,10 +2649,18 @@ class ChatController internal constructor(
     }
   }
 
-  private fun refreshChatMetadata(reason: ChatMetadataRefreshReason): Job? {
+  private fun refreshChatMetadata(
+    reason: ChatMetadataRefreshReason,
+    change: JsonObject? = null,
+  ): Job? {
     val refresh =
       synchronized(gatewayScopeApplyLock) {
         val metadataScope = currentChatMetadataScope() ?: return null
+        if (!change.chatMetadataAffectsAgent(metadataScope.agentId)) return null
+        if (change?.get("modelSelectionChanged").asBooleanOrNull() == true) {
+          _modelCatalog.value = emptyList()
+          _sessions.value.firstOrNull { it.key == _sessionKey.value }?.let(::publishSelectedSessionSettings)
+        }
         val cacheScope = currentCacheScope()
         val active = chatMetadataRefresh
         if (
@@ -4187,9 +4198,7 @@ class ChatController internal constructor(
 
       "chat.metadata.changed" -> {
         val change = payloadJson?.let { runCatching { json.parseToJsonElement(it).asObjectOrNull() }.getOrNull() }
-        val changedAgentId = change.nonBlankString("agentId")
-        val selectedAgentId = resolveAgentIdForSessionKey(_sessionKey.value)
-        val affectsSelectedAgent = changedAgentId == null || selectedAgentId == null || changedAgentId.equals(selectedAgentId, ignoreCase = true)
+        val affectsSelectedAgent = acceptsMetadataChange(change)
         // Usage publications leave commands and model choices unchanged. Missing
         // flags retain the full refresh used by older Gateways.
         if (
@@ -4203,10 +4212,10 @@ class ChatController internal constructor(
               )
           )
         ) {
-          refreshCommands()
+          refreshChatMetadata(ChatMetadataRefreshReason.Invalidation, change)
         } else if (affectsSelectedAgent && change?.get("modelCatalogStatusChanged").asBooleanOrNull() == true) {
           // Pending-provider settlement does not invalidate the rows already being read.
-          refreshChatMetadata(ChatMetadataRefreshReason.Status)
+          refreshChatMetadata(ChatMetadataRefreshReason.Status, change)
         }
       }
 

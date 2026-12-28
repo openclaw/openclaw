@@ -139,6 +139,8 @@ class ChatControllerCatalogTest {
       for (payload in listOf(
         """{"agentId":"main","modelCatalogChanged":false,"authChanged":false,"commandsChanged":false}""",
         """{"agentId":"other","modelCatalogChanged":true,"authChanged":true}""",
+        """{"agentId":"other","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""",
+        """{"agentId":"other","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}""",
         """{"agentId":"main","modelCatalogChanged":false,"modelCatalogStatusChanged":true,"authChanged":false,"commandsChanged":false}""",
       )) {
         controller.handleGatewayEvent("chat.metadata.changed", payload)
@@ -152,6 +154,7 @@ class ChatControllerCatalogTest {
         """{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""",
         """{"agentId":"main","modelCatalogChanged":false,"commandsChanged":true}""",
         """{"modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""",
+        """{"agentId":"other","modelSelectionChanged":true,"modelCatalogChanged":false,"commandsChanged":false}""",
         "{}",
       )) {
         requests.clear()
@@ -159,6 +162,57 @@ class ChatControllerCatalogTest {
         advanceUntilIdle()
         assertEquals(payload, 1, requests.count { it.first == "chat.metadata" })
         assertEquals(payload, 1, requests.count { it.first == "models.list" })
+      }
+    }
+
+  @Test
+  fun catalogNotificationsRejectLateRowsAndAllowRetry() =
+    runTest {
+      for ((payload, retained) in listOf(
+        """{"agentId":" MAIN ","modelCatalogChanged":true,"modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
+        """{"modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
+        """{"agentId":"other","modelSelectionChanged":true,"commandsChanged":false}""" to emptyList(),
+        """{"agentId":"main","modelCatalogChanged":true,"authChanged":true,"commandsChanged":false}""" to listOf("previous"),
+        """{"agentId":"main","modelCatalogChanged":false,"authChanged":true,"commandsChanged":false}""" to listOf("previous"),
+      )) {
+        val late = CompletableDeferred<String>()
+        var reads = 0
+        val controller =
+          createScriptedChatController {
+            respond("models.list") {
+              when (++reads) {
+                1 -> """{"models":[{"id":"previous","name":"Previous","provider":"fixture"}]}"""
+                2 -> late.await()
+                3 -> throw GatewayRequestRejected(ErrorShape("UNAVAILABLE", "catalog read failed", retryable = true))
+                4 -> """{"models":[{"id":"compatible","name":"Compatible","provider":"fixture"}],"refreshFailed":true}"""
+                else -> """{"models":[{"id":"current","name":"Current","provider":"fixture"}]}"""
+              }
+            }
+          }
+        controller.load("agent:main:work")
+        advanceUntilIdle()
+        assertEquals(listOf("previous"), controller.modelCatalog.value.map { it.id })
+        controller.refreshCommands()
+        runCurrent()
+        assertEquals(2, reads)
+        val lateRows = """{"models":[{"id":"late","name":"Late","provider":"fixture"}]}"""
+        if (retained.isNotEmpty()) late.complete(lateRows)
+        controller.handleGatewayEvent("chat.metadata.changed", payload)
+        assertEquals(payload, retained, controller.modelCatalog.value.map { it.id })
+        runCurrent()
+        if (!late.isCompleted) late.complete(lateRows)
+        advanceUntilIdle()
+        assertEquals(3, reads)
+        assertEquals("Could not refresh models. Tap Refresh to try again.", controller.errorText.value)
+        assertEquals(payload, retained, controller.modelCatalog.value.map { it.id })
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("compatible"), controller.modelCatalog.value.map { it.id })
+        assertTrue(controller.errorOffersRefresh.value)
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(listOf("current"), controller.modelCatalog.value.map { it.id })
+        assertNull(controller.errorText.value)
       }
     }
 
