@@ -909,11 +909,20 @@ describe("formatAssistantErrorText", () => {
   it.each([
     ["Upstream connect error.", undefined, undefined, "server_error"],
     ["Request rejected", "Service temporarily unavailable.", undefined, "overloaded"],
-    ["Service temporarily unavailable.", undefined, "unknown_parameter", "format"],
+    ["Service temporarily unavailable.", undefined, { code: "unknown_parameter" }, "format"],
     ["Request rejected", undefined, undefined, "format"],
+    ["Request rejected", undefined, { type: "overloaded_error" }, "overloaded"],
+    ["Request rejected", undefined, { code: "upstream_error" }, "server_error"],
+    ["Request rejected", undefined, { code: "EHOSTDOWN" }, "server_error"],
+    [
+      "Request rejected",
+      undefined,
+      { code: "unknown_parameter", type: "overloaded_error" },
+      "format",
+    ],
   ] as const)(
-    "keeps the selected proxy decision when JSON is clipped (%s, %s, %s)",
-    (message, detail, code, reason) => {
+    "keeps the selected proxy decision when JSON is clipped (%s, %s, %j)",
+    (message, detail, labels, reason) => {
       for (const clipped of [false, true]) {
         const error = {
           message,
@@ -928,7 +937,7 @@ describe("formatAssistantErrorText", () => {
             {
               status: 503,
               details: {
-                error: { message: 'Invalid value for mode: "ordinary"', ...(code && { code }) },
+                error: { message: 'Invalid value for mode: "ordinary"', ...labels },
               },
             },
           ],
@@ -948,6 +957,8 @@ describe("formatAssistantErrorText", () => {
 
   it.each([
     [{ detail: "Upstream connect error." }, {}, {}, "server_error"],
+    [{ type: "overloaded_error" }, {}, {}, "overloaded"],
+    [{}, { type: "server_error" }, {}, "server_error"],
     [{}, { body: JSON.stringify({ error: "HTTP 503: Dependency incident." }) }, {}, "server_error"],
     [{}, {}, { detail: { message: "Service temporarily unavailable." } }, "overloaded"],
     [{}, {}, { body: "HTTP 503: Dependency incident." }, "server_error"],
@@ -967,7 +978,14 @@ describe("formatAssistantErrorText", () => {
         const error = {
           message: "Request rejected",
           attempts: [
-            { status: 503, details: { message: "Bad gateway", padding: "x".repeat(length) } },
+            {
+              status: 503,
+              details: {
+                type: "overloaded_error",
+                message: "Bad gateway",
+                padding: "x".repeat(length),
+              },
+            },
             {
               status: 503,
               details: { error: { message: 'Invalid value for mode: "ordinary"' }, ...selected },
@@ -987,6 +1005,20 @@ describe("formatAssistantErrorText", () => {
       }
     },
   );
+
+  it("projects a nested RetryInfo before clipping the body preview", () => {
+    const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
+    const projected = projectProviderError({
+      status: 503,
+      message: "Bad gateway",
+      headers: { "retry-after": "2" },
+      body: { body: { details }, padding: "x".repeat(800) },
+    });
+    expect(projected.errorBody).toContain("[truncated]");
+    expect(projected.retryAfterMs).toBe(12000);
+    const assistant = makeAssistantMessageFixture(structuredClone(projected));
+    expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(12000);
+  });
 
   it.each([false, true])(
     "retains independent RetryInfo (%s) beside a rejected delay",

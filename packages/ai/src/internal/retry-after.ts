@@ -312,6 +312,38 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
   return floor;
 }
 
+// Only traverse the bounded SDK snapshot. Revisiting the raw provider
+// object here would spend its descriptor budget twice.
+function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
+  const seen = new Set<object>();
+  let floor: number | undefined;
+  function visit(value: unknown) {
+    if (
+      !value ||
+      typeof value !== "object" ||
+      Array.isArray(value) ||
+      seen.has(value) ||
+      seen.size >= 16
+    ) {
+      return;
+    }
+    seen.add(value);
+    floor = maxDefined(floor, googleStatusRetryDelaySeconds(value));
+    const attempts = ownDataValue(value, "attempts");
+    if (Array.isArray(attempts) && attempts.length) {
+      visit(ownDataValue(attempts, String(attempts.length - 1)));
+    }
+    for (const key of ["error", "body", "errorBody", "detail", "details"]) {
+      visit(ownDataValue(value, key));
+    }
+  }
+  visit(snapshot);
+  const response = ownDataValue(snapshot, "response");
+  visit(ownDataValue(response, "body"));
+  visit(ownDataValue(response, "data"));
+  return floor;
+}
+
 type FilterRetryText = (text: string) => string;
 
 export function parseGoogleRetryDelaySeconds(
@@ -353,12 +385,14 @@ export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
   filterText?: FilterRetryText,
+  diagnosticSnapshot?: unknown,
 ): number | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
       parseGoogleRetryDelaySeconds(error, filterText),
+      nestedRetryInfoSeconds(diagnosticSnapshot),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
       return explicitSeconds;

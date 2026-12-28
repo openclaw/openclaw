@@ -254,12 +254,13 @@ export function projectProviderError(
     if (replay) {
       return { ...replay, stopReason: signal?.aborted ? "aborted" : replay.stopReason };
     }
+    let localSnapshot = projectDiagnosticValue(error);
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(
       error,
       Date.now(),
       withoutRejectedInput,
+      localSnapshot,
     );
-    let localSnapshot = projectDiagnosticValue(error);
     let localServiceFailure = false;
     for (
       let cause = asOptionalRecord(localSnapshot);

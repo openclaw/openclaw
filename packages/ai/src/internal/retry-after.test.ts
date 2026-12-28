@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { projectDiagnosticValue } from "../utils/credential-redaction.js";
 import { withoutRejectedInput } from "../utils/provider-failure.js";
 import {
   parseGoogleRetryDelaySeconds as googleDelay,
@@ -152,6 +153,25 @@ describe("provider error retry authority", () => {
       expect(seconds(JSON.stringify({ ...body, details }))).toBe(12);
     }
     expect(googleDelay(JSON.stringify({ error: "upstream", received: body.received }))).toBe(75);
+  });
+
+  it("limits nested timing to typed diagnostics from the selected attempt", () => {
+    const details = [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "12s" }];
+    const delay = (body: unknown) =>
+      providerSeconds(
+        { body, headers: { "retry-after": "2" } },
+        EXAMPLE_TIMESTAMP,
+        withoutRejectedInput,
+        projectDiagnosticValue({ body }),
+      );
+    const get = vi.fn(() => ({ details }));
+    const cycle: Record<string, unknown> = { received: { details } };
+    cycle.body = cycle;
+    expect(delay(Object.defineProperty(cycle, "error", { get }))).toBe(2);
+    expect(delay({ attempts: [{ details: { details } }, {}] })).toBe(2);
+    expect(delay({ attempts: [{}, { details: { error: { details } } }] })).toBe(12);
+    expect(delay({ body: { details: [{ "@type": "other", retryDelay: "12s" }] } })).toBe(2);
+    expect(get).not.toHaveBeenCalled();
   });
 
   it("reads RetryInfo in any key order without invoking getters", () => {

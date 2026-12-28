@@ -326,6 +326,15 @@ function classifySelectedProxyFailure(
   if (wrapperReason === "format" || failoverReasonFromClassification(classification) === "format") {
     return toReasonClassification("format");
   }
+  const labels = [
+    signal.code,
+    signal.errorType,
+    selected.proxy.code,
+    selected.proxy.type,
+    selected.code,
+    selected.type,
+    ...(selected.additionalLabels ?? []),
+  ];
   // An echoed value alone cannot override a separate connection failure,
   // timeout or overload. Explicit parameter codes still win below.
   let outage: FailoverReason | null = null;
@@ -335,18 +344,19 @@ function classifySelectedProxyFailure(
         ? wrapperReason
         : ([...(selected.proxy.details ?? []), ...(signal.details ?? [])]
             .map(proseReason)
-            .find(isServerFailure) ?? null);
+            .find(isServerFailure) ??
+          labels
+            .map(
+              (label) =>
+                classifyFailoverReasonFromCode(label) ??
+                classifyCoreFailoverReasonFromErrorType(label, false),
+            )
+            .find(isServerFailure) ??
+          null);
     if (!outage) {
       return toReasonClassification("format");
     }
   }
-  const labels = [
-    signal.code,
-    selected.proxy.code,
-    selected.code,
-    selected.type,
-    ...(selected.additionalLabels ?? []),
-  ];
   if (labels.some((label) => classifyFailoverReasonFromCode(label) === "format")) {
     return toReasonClassification("format");
   }

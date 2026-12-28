@@ -301,6 +301,7 @@ function proxyFailure(payload: ErrorPayload, status: number, selected: ErrorPayl
   return {
     status,
     code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
+    type: readStringField(wrapper, "type") ?? readStringField(payload, "type"),
     ...(message && { message: boundedDetail(message, true) }),
     ...(details && { details: Object.freeze(details) }),
   };
@@ -446,7 +447,13 @@ export type ApiRejection = {
   status?: number;
   errorCode?: string;
   errorType?: string;
-  proxy?: { status: number; code?: string; message?: string; details?: readonly string[] };
+  proxy?: {
+    status: number;
+    code?: string;
+    type?: string;
+    message?: string;
+    details?: readonly string[];
+  };
   rejection?: {
     message: string;
     codePrefixed?: boolean;
@@ -534,7 +541,11 @@ export function rememberProviderFailure(
   const selected = Object.freeze({
     message: target.errorMessage,
     ...(failure.proxy && {
-      proxy: Object.freeze({ ...failure.proxy, code: label(failure.proxy.code) }),
+      proxy: Object.freeze({
+        ...failure.proxy,
+        code: label(failure.proxy.code),
+        type: label(failure.proxy.type),
+      }),
     }),
     ...(status === undefined ? {} : { status }),
     ...(rejection ? { rejection } : {}),
