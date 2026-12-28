@@ -1,7 +1,16 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import process from "node:process";
 import { raceWithTimeout } from "../../packages/retry/src/index.js";
 import { createLazyRuntimeNamedExport } from "../shared/lazy-runtime.js";
 import type { CliHarnessCleanup } from "./runtime-cleanup-scope.js";
+
+const failureReporter = new AsyncLocalStorage<(name: string, error: unknown) => void>();
+export function withCliDisposerFailures<T>(
+  record: (name: string, error: unknown) => void,
+  run: () => T,
+): T {
+  return failureReporter.run(record, run);
+}
 
 const DISPOSER_TIMEOUT_MS = 5_000;
 const pendingDisposers = new Map<
@@ -69,6 +78,7 @@ export async function runCliDisposer(
   const operation = Promise.resolve()
     .then(() => (runCleanup ? runCleanup(dispose) : dispose()))
     .catch(async (error: unknown) => {
+      failureReporter.getStore()?.(name, error);
       const { formatErrorMessage } = await import("../infra/errors.js");
       console.error(`CLI cleanup failed: ${name}: ${formatErrorMessage(error)}`);
     })

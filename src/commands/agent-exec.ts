@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { BigIntStats } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -9,6 +10,7 @@ import { createAgentToolExecutionBudget } from "../agents/agent-tool-source-exec
 import {
   recordAgentCleanupFailure,
   createAgentCleanupScope,
+  runOwnedAgentCleanup,
 } from "../agents/run-cleanup-timeout.js";
 import { isExecutionIdentityCollectionEnabled } from "../audit/audit-config.js";
 import type { LocalWorkRetirement } from "../cli/local-state-owner.js";
@@ -98,6 +100,14 @@ export async function agentExecCommand(
   opts: AgentExecCliOptions,
   runtime: RuntimeEnv,
 ): Promise<AgentExecCommandResult> {
+  return (await prepareAgentExecCommand(positionalMessage, opts, runtime))();
+}
+
+export async function prepareAgentExecCommand(
+  positionalMessage: string | undefined,
+  opts: AgentExecCliOptions,
+  runtime: RuntimeEnv,
+): Promise<(joinCliResources?: () => Promise<void>) => Promise<AgentExecCommandResult>> {
   const sessionId = randomUUID();
   const abortController = new AbortController();
   const signal = abortController.signal;
@@ -120,6 +130,7 @@ export async function agentExecCommand(
   let allocatedRoot: Awaited<ReturnType<typeof witnessExecCaptureRoot>> | undefined;
   let captureResult: Promise<CaptureHolder | undefined> | undefined;
   let temporaryStateDir: string | undefined;
+  let temporaryIdentity: BigIntStats | undefined;
   let sandboxCleanupError: Error | undefined;
   let retireSandbox: LocalWorkRetirement | undefined;
   let restoreEnvironment: (() => void) | undefined;
@@ -148,6 +159,7 @@ export async function agentExecCommand(
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
     if (temporaryStateDir) {
+      temporaryIdentity = await fs.lstat(temporaryStateDir, { bigint: true });
       if (
         process.platform === "win32" &&
         /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
@@ -486,88 +498,115 @@ export async function agentExecCommand(
       : configIo?.clearRuntimeConfigSnapshot(),
   );
   runCleanupStep(() => runtimePaths?.pinRuntimePaths());
-  if (temporaryStateDir && !cleanupError) {
-    let removed = false;
-    try {
-      captureWitness?.beforeRemoval();
-      await fs.rm(temporaryStateDir, { recursive: true, force: true });
-      removed = true;
-      markExecCleanup("rm-done");
-      await reportAgentExecState({ disposition: "removed" });
-    } catch (error) {
-      markExecCleanup(removed ? "removed-ack" : "rm", error, temporaryStateDir);
-      cleanupError ??= error;
-      const record = asOptionalObjectRecord(error);
-      if (
-        process.platform === "win32" &&
-        !removed &&
-        record?.code === "EBUSY" &&
-        typeof record.path === "string" &&
-        targetClass(temporaryStateDir, record.path) === "ordinary" &&
-        /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
-      ) {
-        const file = record.path;
-        // Start at the failing leaf while its worker is live. The supervisor's
-        // retained-state acknowledgement below takes precedence over waiting for the probe.
-        captureResult = (
-          captureWitness?.inspect(file, cleanupDeadline, record.syscall) ??
-          Promise.resolve(unverifiedCaptureHolder(file, record.syscall))
-        ).catch(() => undefined);
+  return async (joinCliResources) => {
+    if (temporaryStateDir && !cleanupError) {
+      let removed = false;
+      try {
+        if (joinCliResources) {
+          const { createSubsystemLogger } = await import("../logging/subsystem.js");
+          await runtimeCleanup.run(() =>
+            runOwnedAgentCleanup({
+              sessionId,
+              runId: sessionId,
+              oneShotCliRun: true,
+              settlement: "required",
+              step: "CLI capture retirement",
+              cleanup: joinCliResources,
+              log: createSubsystemLogger("agent/exec"),
+            }),
+          );
+        }
+        const current = await fs.lstat(temporaryStateDir, { bigint: true });
+        if (
+          !temporaryIdentity?.isDirectory() ||
+          !current.isDirectory() ||
+          current.ino === 0n ||
+          temporaryIdentity.dev !== current.dev ||
+          temporaryIdentity.ino !== current.ino ||
+          temporaryIdentity.birthtimeNs !== current.birthtimeNs
+        ) {
+          throw new Error("Agent execution temporary directory was replaced; cleanup refused.");
+        }
+        captureWitness?.beforeRemoval();
+        await fs.rm(temporaryStateDir, { recursive: true, force: true });
+        removed = true;
+        markExecCleanup("rm-done");
+        await reportAgentExecState({ disposition: "removed" });
+      } catch (error) {
+        markExecCleanup(removed ? "removed-ack" : "rm", error, temporaryStateDir);
+        cleanupError ??= error;
+        const record = asOptionalObjectRecord(error);
+        if (
+          process.platform === "win32" &&
+          !removed &&
+          record?.code === "EBUSY" &&
+          typeof record.path === "string" &&
+          targetClass(temporaryStateDir, record.path) === "ordinary" &&
+          /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
+        ) {
+          const file = record.path;
+          // Start at the failing leaf while its worker is live. The supervisor's
+          // retained-state acknowledgement below takes precedence over waiting for the probe.
+          captureResult = (
+            captureWitness?.inspect(file, cleanupDeadline, record.syscall) ??
+            Promise.resolve(unverifiedCaptureHolder(file, record.syscall))
+          ).catch(() => undefined);
+        }
       }
     }
-  }
-  const receivedSignal = signalBridge?.getReceivedSignal();
-  if (cleanupError) {
-    recordAgentCleanupFailure();
-    // The standalone parent reports a cancelled invocation’s directory once, including
-    // when its deadline prevents this worker from reaching the diagnostic below.
-    const recovery =
-      receivedSignal && temporaryStateDir
-        ? reportAgentExecState({ disposition: "retained", directory: temporaryStateDir })
-        : undefined;
-    await recovery;
-    const cleanupFailure = new Error(
-      `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
-        (!recovery &&
-        (sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
-        temporaryStateDir
-          ? ` Retained state: ${temporaryStateDir}`
-          : ""),
-    );
-    if (!commandResult.envelope.ok || receivedSignal) {
-      runtime.error(cleanupFailure.message);
+    const receivedSignal = signalBridge?.getReceivedSignal();
+    if (cleanupError) {
+      recordAgentCleanupFailure();
+      // The standalone parent reports a cancelled invocation’s directory once, including
+      // when its deadline prevents this worker from reaching the diagnostic below.
+      const recovery =
+        receivedSignal && temporaryStateDir
+          ? reportAgentExecState({ disposition: "retained", directory: temporaryStateDir })
+          : undefined;
+      await recovery;
+      const cleanupFailure = new Error(
+        `Agent exec cleanup failed: ${formatErrorMessage(cleanupError)}` +
+          (!recovery &&
+          (sandboxCleanupError || receivedSignal || runtimeCleanup.outcome === "uncertain") &&
+          temporaryStateDir
+            ? ` Retained state: ${temporaryStateDir}`
+            : ""),
+      );
+      if (!commandResult.envelope.ok || receivedSignal) {
+        runtime.error(cleanupFailure.message);
+      }
+      if (commandResult.envelope.ok) {
+        commandResult = resultForEnvelope({
+          ...commandResult.envelope,
+          ok: false,
+          status: "error",
+          error: { message: cleanupFailure.message, kind: "cleanup" },
+        });
+      }
     }
-    if (commandResult.envelope.ok) {
-      commandResult = resultForEnvelope({
-        ...commandResult.envelope,
-        ok: false,
-        status: "error",
-        error: { message: cleanupFailure.message, kind: "cleanup" },
-      });
-    }
-  }
 
-  const captureHolder = await captureResult;
-  if (captureHolder) {
-    markExecCaptureHolder(captureHolder);
-  }
-  captureWitness?.close();
-  signalBridge?.dispose();
-  markExecCleanup("cleanup-end");
-  if (receivedSignal) {
-    runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+    const captureHolder = await captureResult;
+    if (captureHolder) {
+      markExecCaptureHolder(captureHolder);
+    }
+    captureWitness?.close();
+    signalBridge?.dispose();
+    markExecCleanup("cleanup-end");
+    if (receivedSignal) {
+      runtime.exit(receivedSignal === "SIGINT" ? 130 : 143, { resetStream: process.stderr });
+      return commandResult;
+    }
+
+    const envelope = commandResult.envelope;
+    const json = opts.json === true;
+    if (json) {
+      writeRuntimeJson(runtime, envelope);
+    } else if (envelope.final) {
+      writeRuntimeStdout(runtime, envelope.final);
+    }
+    if (!envelope.ok && envelope.error) {
+      runtime.error(envelope.error.message);
+    }
     return commandResult;
-  }
-
-  const envelope = commandResult.envelope;
-  const json = opts.json === true;
-  if (json) {
-    writeRuntimeJson(runtime, envelope);
-  } else if (envelope.final) {
-    writeRuntimeStdout(runtime, envelope.final);
-  }
-  if (!envelope.ok && envelope.error) {
-    runtime.error(envelope.error.message);
-  }
-  return commandResult;
+  };
 }
