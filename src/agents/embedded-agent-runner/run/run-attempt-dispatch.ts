@@ -108,7 +108,6 @@ export async function prepareAndDispatchEmbeddedRunAttempt(
   );
 
   const { preserveActiveTurn, afterRepetition } = sessionPromptState.activePrompt;
-  delete sessionPromptState.activePrompt.preserveActiveTurn;
   delete sessionPromptState.activePrompt.afterRepetition;
 
   if (!input.startupStagesEmitted) {
