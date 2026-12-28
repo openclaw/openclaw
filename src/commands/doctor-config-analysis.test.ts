@@ -464,11 +464,22 @@ describe("origin warnings", () => {
     expect(await collectWarnings({ channels: { qqbot: { enabled: true, accounts } } })).toEqual([]);
   });
 
-  it("notes QQBot accounts that nobody can message", async () => {
+  it.each([
+    ["", "1. Save channels.qqbot.appId", "If QQBOT_APP_ID is set for the Gateway, remove it too"],
+    ["app-1", "1. Remove QQBOT_APP_ID", "2. Save channels.qqbot.appId"],
+  ])("orders the QQBot steps with QQBOT_APP_ID=%j", async (QQBOT_APP_ID, first, second) => {
+    const accounts = { work: { appId: "app-2" } };
+    const [text] = await withEnvAsync({ QQBOT_APP_ID }, () =>
+      collectWarnings({ channels: { qqbot: { enabled: false, accounts } } }),
+    );
+    expectContains(text, [first, second]);
+  });
+
+  it("notes QQBot accounts whose allowFrom names no one", async () => {
     const locked = "openclaw:approval-disabled";
     const silent = { appId: "app-1", dmPolicy: "allowlist", allowFrom: [locked] };
     const accounts = {
-      work: { ...silent },
+      work: { ...silent, dmPolicy: undefined },
       named: { ...silent, allowFrom: [locked, "M1"] },
       open: { ...silent, dmPolicy: "open" },
       off: { ...silent, enabled: false },
