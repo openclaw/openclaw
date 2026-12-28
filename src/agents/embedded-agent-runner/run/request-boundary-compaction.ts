@@ -140,11 +140,13 @@ export function createRequestBoundaryCompaction(params: {
    * cut would replace, so only the full-source cold summary may commit.
    */
   projectedHistory?: boolean;
+  shortenedHistory?: boolean;
   timeoutMs: number;
   authProfileId?: string;
   assertActive: () => void;
   withTranscriptWrite: <T>(write: () => Promise<T>) => Promise<T>;
   onCompacted: () => void;
+  onHistoryOmitted?: () => Promise<void>;
   onFallbackRequested?: (failure: FailoverError) => void;
   summaryHandOff?: SummaryHandOff;
   beforeBoundaryCompaction?: () => Promise<string>;
@@ -176,6 +178,10 @@ export function createRequestBoundaryCompaction(params: {
   let handedOffFailure =
     summaryHandOff !== undefined && "failed" in summaryHandOff ? summaryHandOff.failed : undefined;
   let failed = handedOffFailure !== undefined;
+  let guardSummaryFailed = failed;
+  let overWindowSummaryFailed = false;
+  let liveHistoryDropped = false;
+  let omissionReported = false;
   const onFallbackRequested = failed ? undefined : params.onFallbackRequested;
   const engineBoundary =
     params.engineRequest &&
@@ -208,6 +214,7 @@ export function createRequestBoundaryCompaction(params: {
     const historyGuard = params.session.sessionManager.getHistoryGuardPressure(
       resolveEmbeddedSessionContextLimits({ contextTokenBudget: params.contextTokenBudget }),
     );
+    liveHistoryDropped ||= historyGuard.historyDropped;
     const assertActive = () => {
       requestOptions.signal?.throwIfAborted();
       params.assertActive();
@@ -645,25 +652,32 @@ export function createRequestBoundaryCompaction(params: {
     if (params.session.agent.state.pendingToolCalls.size > 0) {
       return undefined;
     }
-    const continueWithoutCompaction = (compactionError?: Error) => {
-      if (historyGuard.shouldCompact) {
-        throw compactionError ?? new Error(HISTORY_SUMMARY_FAILED_MESSAGE);
-      }
+    const continueWithoutCompaction = async (compactionError?: Error) => {
       if (overWindow) {
-        if (compactionError !== undefined) {
-          throw compactionError;
-        }
-        throw new Error(`Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`);
+        throw (
+          compactionError ??
+          new Error(
+            historyGuard.shouldCompact
+              ? HISTORY_SUMMARY_FAILED_MESSAGE
+              : `Auto-compaction failed. ${CONTEXT_OVERFLOW_ERROR_MESSAGE}`,
+          )
+        );
       }
-      return undefined;
+      if (liveHistoryDropped && !omissionReported) {
+        omissionReported = true;
+        await params.onHistoryOmitted?.();
+        assertActive();
+      }
     };
     const boundarySafe = params.isToolBoundarySafe?.() === true;
     const priorFailure = handedOffFailure;
     handedOffFailure = undefined;
     if (priorFailure) {
+      overWindowSummaryFailed = overWindow;
       return continueWithoutCompaction(priorFailure);
     }
-    if (failed && !(historyGuard.shouldCompact && boundarySafe)) {
+    const requiredSummaryFailed = overWindow ? overWindowSummaryFailed : guardSummaryFailed;
+    if (failed && (requiredSummaryFailed || !historyGuard.shouldCompact || !boundarySafe)) {
       return continueWithoutCompaction();
     }
     if (!overWindow && !boundarySafe) {
@@ -674,6 +688,10 @@ export function createRequestBoundaryCompaction(params: {
     if (mayUseHeldSummary) {
       await applyHeldSummary(true, transportBudget, announced);
     }
+    const liveHistoryIncomplete =
+      params.projectedHistory ||
+      liveHistoryDropped ||
+      (historyGuard.shouldCompact && params.shortenedHistory);
     // The warm request may differ only outside the cached prefix. Where the protocol keeps
     // `tool_choice` out of its cache key, forbid a tool call the summary would never run.
     await runBoundaryMemoryCheckpoint();
@@ -686,7 +704,7 @@ export function createRequestBoundaryCompaction(params: {
         ? (requiredReplyTokens(window, transport) ?? maxOutputTokens)
         : Math.max(maxOutputTokens, transportOutputTokens ?? 0);
     const compactionError = await compact(
-      historyGuard.shouldCompact || overWindow || params.projectedHistory
+      overWindow || liveHistoryIncomplete
         ? undefined
         : async (instructions, signal, onProgress) => {
             const instruction = {
@@ -744,9 +762,11 @@ export function createRequestBoundaryCompaction(params: {
     }
     const alreadyFailed = failed;
     failed = true;
+    guardSummaryFailed ||= historyGuard.shouldCompact;
+    overWindowSummaryFailed ||= overWindow;
     log.warn(
-      historyGuard.shouldCompact
-        ? "Request-boundary compaction committed nothing; stopping before the history limit"
+      overWindow
+        ? "Request-boundary compaction committed nothing; the request exceeds the context window"
         : "Request-boundary compaction committed nothing; continuing without it",
     );
     const failure = compactionError && formatErrorMessage(compactionError);
