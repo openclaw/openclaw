@@ -661,11 +661,15 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
       ),
       hookContext,
     });
+    const interactiveToolNames = configuredMcp?.interactiveToolNames;
+    const creatorTools = interactiveToolNames
+      ? toolBridge.availableTools.filter((tool) => !interactiveToolNames.has(tool.name))
+      : toolBridge.availableTools;
     const captureCronCreatorToolAllowlist = async () => {
       await captureFinalCodexCronCreatorToolAllowlist(
         cronCreatorToolAllowlist,
         cronCreatorToolAllowlistCaptureRef,
-        toolBridge.availableTools,
+        creatorTools,
         { nativeToolSurfaceEnabled },
       );
       if (
@@ -740,7 +744,7 @@ export async function prepareCodexAttemptTools(runtime: CodexAttemptRuntime) {
           await captureFinalCodexCronCreatorToolAllowlist(
             authorityTools,
             captureRef,
-            [...toolBridge.availableTools, ...configuredTools],
+            [...creatorTools, ...configuredTools],
             { nativeToolSurfaceEnabled },
           );
           if (!captureRef.value) {

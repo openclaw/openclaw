@@ -680,6 +680,30 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
     },
   );
 
+  it("keeps prompt-only configured tools in chat and out of scheduled authority", async () => {
+    const params = createMcpAuthorityParams();
+    params.toolsAllow = ["automations", "fake__*"];
+    admitLocalOperatorCronAuthority(params);
+    mcpMocks.useRealStaticMcp = true;
+
+    const { harness, finish } = await startMcpAttempt(params);
+    try {
+      const threadStart = harness.requests.find((request) => request.method === "thread/start")
+        ?.params as { dynamicTools?: CodexDynamicToolSpec[] } | undefined;
+      expect(flattenCodexDynamicToolFunctions(threadStart?.dynamicTools)).toContainEqual(
+        expect.objectContaining({ name: "fake__show" }),
+      );
+      const resolve = mcpMocks.authorityResolvers[0]!;
+      await expect(resolve()).rejects.toThrow("fake/show: requires interactive Codex approval");
+      expect(mcpMocks.captureCalls[0]!.storedNames).not.toContain("fake__show");
+      const visible = await resolve({ toolScope: "visible" });
+      const names = visible.tools.map((tool) => (typeof tool === "string" ? tool : tool.name));
+      expect(names).not.toContain("fake__show");
+    } finally {
+      await finish();
+    }
+  });
+
   it("preserves advertised configured MCP names when capturing automation authority", async () => {
     const params = createMcpAuthorityParams();
     params.config!.mcp!.servers!.fake!.codex = { defaultToolsApprovalMode: "approve" };
@@ -696,6 +720,7 @@ describe("runCodexAppServerAttempt configured MCP creator authority", () => {
         .filter((name) => name.startsWith("fake__"))
         .toSorted();
       expect(advertisedMcpNames).toContain("fake__show");
+      expect(mcpMocks.captureCalls[0]!.storedNames).toContain("fake__show");
 
       const authority = await mcpMocks.authorityResolvers[0]!();
       const inheritedMcpNames = authority.tools
