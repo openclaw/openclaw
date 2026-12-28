@@ -357,7 +357,7 @@ const ClaimUserStatement = Type.Object(
   {
     kind: Type.Literal("claim"),
     userExcerpt: ClaimUserExcerpt,
-    body: Type.Optional(Type.String({ minLength: 1, maxLength: 500 })),
+    body: Type.Optional(common.body),
   },
   { additionalProperties: false },
 );

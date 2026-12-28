@@ -766,6 +766,17 @@ it("binds a correction reference to the selected active record and its search sc
   const correct = (overrides = {}) => s.tool("knowledge_correct", { ...input, ...overrides });
   const tool = s.registeredTools().find((t) => t.name === "knowledge_correct");
   expect(Check(tool!.parameters, input)).toBe(true);
+  expect(
+    Check(tool!.parameters, {
+      ...input,
+      replacement: {
+        kind: "claim",
+        body: "A".repeat(501),
+        attribution: "Alex",
+        evidence: [s.evidence],
+      },
+    }),
+  ).toBe(true);
   await expect(correct({ id: hit.id })).rejects.toThrow(/correctionRef/);
   await expect(correct({ expectedVaultId: randomUUID() })).rejects.toThrow(/correctionRef/);
   await expect(correct({ correctionRef: hit.correctionRef + ":extra" })).rejects.toThrow(
