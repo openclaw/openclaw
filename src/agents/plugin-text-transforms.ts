@@ -53,7 +53,7 @@ function* replacementOffsets(text: string, from: string | RegExp): Generator<Reg
 function replacementWidth(
   spans: RegExpIndicesArray,
   prefixSpans: RegExpIndicesArray,
-  textLength: number,
+  text: string,
   length: number,
   to: string,
 ) {
@@ -61,12 +61,24 @@ function replacementWidth(
   const [start, end] = whole;
   let retained = 0;
   let copied = 0;
+  const appendLiteral = (literal: string) => {
+    if (copied === retained) {
+      for (
+        let i = 0;
+        i < literal.length && start + copied < end && text[start + copied] === literal[i];
+        i++
+      ) {
+        copied++;
+      }
+    }
+    retained += literal.length;
+  };
   let prefixEnd = 0;
   let suffixStart: number | undefined;
   let offset = 0;
   const substitutions = spans.groups ? /\$([$&`']|\d{1,2}|<[^>]*>)/gu : /\$([$&`']|\d{1,2})/gu;
   for (const token of to.matchAll(substitutions)) {
-    retained += token.index - offset;
+    appendLiteral(to.slice(offset, token.index));
     offset = token.index + token[0].length;
     const key = token[0].slice(1);
     let span: [number, number] | undefined;
@@ -78,7 +90,7 @@ function replacementWidth(
       span = [0, start];
       prefixSpan = span;
     } else if (key === "'") {
-      span = [end, textLength];
+      span = [end, text.length];
       prefixSpan = [prefixSpans[0]?.[1] ?? end, length];
     } else if (key.startsWith("<") && spans.groups) {
       const name = key.slice(1, -1);
@@ -96,7 +108,7 @@ function replacementWidth(
         offset--;
       }
       if (!(index > 0 && index < spans.length)) {
-        retained += key === "$" ? 1 : token[0].length;
+        appendLiteral(key === "$" ? "$" : token[0]);
         continue;
       }
       span = spans[index];
@@ -121,20 +133,9 @@ function replacementWidth(
       }
     }
   }
-  retained += to.length - offset;
+  appendLiteral(to.slice(offset));
 
   return { retained, partial: false, prefixEnd, suffixStart, copied };
-}
-
-function retainedMatchPrefix(text: string, start: number, width: number, to: string, copied = 0) {
-  if (copied) {
-    return Math.min(width, copied);
-  }
-  let length = 0;
-  while (length < width && to[length] !== "$" && text[start + length] === to[length]) {
-    length++;
-  }
-  return length;
 }
 
 function rewrittenPrefixLength(text: string, length: number, from: string | RegExp, to: string) {
@@ -154,14 +155,12 @@ function rewrittenPrefixLength(text: string, length: number, from: string | RegE
     retained += start - cursor;
     const standalone = initial?.next();
     if (standalone?.done || (standalone ? standalone.value[0]?.[0] !== start : end > length)) {
-      const copied = to.startsWith("$")
-        ? replacementWidth(spans, spans, text.length, text.length, to).copied
-        : undefined;
-      return retained + retainedMatchPrefix(text, start, Math.min(end, length) - start, to, copied);
+      const { copied } = replacementWidth(spans, spans, text, text.length, to);
+      return retained + Math.min(copied ?? 0, length - start);
     }
     const prefixSpans = standalone?.value ?? spans;
     cursor = end;
-    const width = replacementWidth(spans, prefixSpans, text.length, length, to);
+    const width = replacementWidth(spans, prefixSpans, text, length, to);
     retained += width.retained;
     if (width.partial) {
       return retained;
@@ -185,7 +184,7 @@ export function applyPluginTextReplacements(
   let next = text;
   for (const { from, to } of replacements) {
     if (queuedPrefix?.liveRange) {
-      mapSnapshotRanges(next, queuedPrefix.liveRange, from, to, true);
+      mapSnapshotRanges(next, queuedPrefix.liveRange, from, to);
       queuedPrefix.length = queuedPrefix.liveRange[0] ?? 0;
     } else if (queuedPrefix?.length) {
       queuedPrefix.length = rewrittenPrefixLength(next, queuedPrefix.length, from, to);
@@ -322,13 +321,22 @@ function transformAssistantEventText(
         initial
           ? (sourceEnd, outputStart) => {
               if (sourceEnd === source.length) {
-                return true;
+                return rewritten.length;
+              }
+              const proven = { length: sourceEnd };
+              if (liveRange) {
+                applyPluginTextReplacements(
+                  source,
+                  copyReplacementState(initial),
+                  undefined,
+                  proven,
+                );
               }
               const early = applyPluginTextReplacements(source.slice(0, sourceEnd), initial);
-              return (
-                early.startsWith(rewritten.slice(0, outputStart)) &&
+              return early.startsWith(rewritten.slice(0, outputStart)) &&
                 early.codePointAt(outputStart) === rewritten.codePointAt(outputStart)
-              );
+                ? Math.min(early.length, liveRange ? proven.length : prefix.length)
+                : 0;
             }
           : undefined,
       );
@@ -384,15 +392,8 @@ function wrapStreamTextTransforms(
   return stream;
 }
 
-function mapSnapshotRanges(
-  text: string,
-  ends: number[],
-  from: string | RegExp,
-  to: string,
-  queued = false,
-) {
+function mapSnapshotRanges(text: string, ends: number[], from: string | RegExp, to: string) {
   const lengthIndex = ends.length - 1;
-  let checkLiveBoundary = queued;
   const cursors = [0, 1];
   const substitution = to.includes("$");
   let shift = 0;
@@ -403,10 +404,9 @@ function mapSnapshotRanges(
     }
     const [start, end] = match;
     const replacement = substitution
-      ? replacementWidth(spans, spans, text.length, text.length, to)
+      ? replacementWidth(spans, spans, text, text.length, to)
       : undefined;
     const width = replacement?.retained ?? to.length;
-    const preserved = retainedMatchPrefix(text, start, end - start, to, replacement?.copied);
     for (const side of [0, 1]) {
       let index = cursors[side]!;
       while (index < lengthIndex) {
@@ -428,17 +428,10 @@ function mapSnapshotRanges(
           ends[index] = start + shift + replacement.suffixStart;
         } else if (position === start) {
           ends[index] = start + shift + side * (replacement?.prefixEnd ?? 0);
-        } else if (position <= start + preserved) {
+        } else if (to.startsWith("$&")) {
           ends[index] = position + shift;
-        } else if (checkLiveBoundary && side === 0 && index > 0 && width > preserved) {
-          checkLiveBoundary = false;
-          const independent = rewrittenPrefixLength(text, position, from, to);
-          ends[index] = Math.max(
-            start + shift + preserved,
-            Math.min(start + shift + width, independent),
-          );
         } else {
-          ends[index] = start + shift + (side === 0 ? preserved : width);
+          ends[index] = start + shift + side * width;
         }
         index += 2;
       }
@@ -473,7 +466,7 @@ function projectSnapshotText(
       if (start >= 0 && partEnds?.length) {
         const end = start + from.length;
         const spans: RegExpIndicesArray = [[start, end]];
-        const width = replacementWidth(spans, spans, prefix.length, prefix.length, to).retained;
+        const width = replacementWidth(spans, spans, prefix, prefix.length, to).retained;
         partEnds.forEach((position, index) => {
           if (position > start) {
             partEnds[index] =

@@ -1112,6 +1112,9 @@ it.each([
   { order: "native null at finish", finish: "tool_calls", stop: "error" },
   { order: "native null at EOF", stop: "error" },
   { order: "native interrupted", stop: "error", bound: 60 },
+  { order: "native length interrupted", finish: "length", stop: "error" },
+  { order: "recovered length interrupted", finish: "length", stop: "error" },
+  { order: "native rejection interrupted", finish: "content_filter", stop: "error" },
   { order: "recovered before name only", finish: "tool_calls", stop: "error" },
   { order: "recovered before null", finish: "tool_calls", stop: "error" },
   { order: "recovered interrupted", stop: "error", bound: 60 },
@@ -1148,6 +1151,9 @@ it.each([
       if (stop === "error") {
         now = start + 80;
         if (interrupted) {
+          if (finish === "length" || finish === "content_filter") {
+            yield makeCompletionsChunk({}, finish);
+          }
           throw new Error("wire interrupted");
         }
         const invalid = malformed
@@ -1254,6 +1260,38 @@ it.each([
 
 const liveRewrites = [
   {
+    prefix: "live later lookahead capture",
+    from: /^col(?=:(col))/,
+    to: "$1or",
+    expected: "color:col",
+    exact: false,
+    chunks: ["col:", "col"],
+  },
+  {
+    prefix: "live later named lookahead capture",
+    from: /^col(?=:(?<tail>col))/,
+    to: "$<tail>or",
+    expected: "color:col",
+    exact: false,
+    chunks: ["col:", "col"],
+  },
+  {
+    prefix: "live escaped dollar",
+    from: /\$\d+/,
+    to: "$$[amount]",
+    expected: "$[amount]",
+    exact: true,
+    chunks: ["$", "100"],
+  },
+  {
+    prefix: "live literal dollar",
+    from: /\$\d+/,
+    to: "$[amount]",
+    expected: "$[amount]",
+    exact: true,
+    chunks: ["$", "100"],
+  },
+  {
     prefix: "live numbered capture",
     from: /(col)our/g,
     to: "$1or",
@@ -1347,11 +1385,13 @@ it.each(replaySchedules)(
       prefix === "first live removed" ? "X" : prefix === "two live removed" ? "XY" : "";
     const live = liveRewrites.find((rule) => rule.prefix === prefix);
     const [early, late] =
-      live?.expected === "[number]"
-        ? ["1", "23"]
-        : live?.expected === "color" || live?.expected === "paint"
-          ? ["col", prefix === "live later capture" ? "col" : "our"]
-          : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
+      live && "chunks" in live
+        ? live.chunks
+        : live?.expected === "[number]"
+          ? ["1", "23"]
+          : live?.expected === "color" || live?.expected === "paint"
+            ? ["col", prefix === "live later capture" ? "col" : "our"]
+            : [prefix.endsWith("leading character") ? "hA" : "A", "B"];
     const context = prefix.startsWith("context");
     const leading = prefix.endsWith("leading character");
     const output = [

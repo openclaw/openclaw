@@ -223,6 +223,10 @@ export async function processCompletionsStream(
   let sawNativeToolCallDelta = false;
   const nativeToolAcceptance: { confirmed?: boolean } = {};
   const recoveredToolAcceptance: { confirmed?: boolean } = {};
+  const rejectToolPreviews = () => {
+    nativeToolAcceptance.confirmed = false;
+    recoveredToolAcceptance.confirmed = false;
+  };
   const validateToolDeltas = (
     delta?: ChatCompletionChunk.Choice.Delta,
     reason: ChatCompletionChunk.Choice["finish_reason"] = null,
@@ -234,8 +238,7 @@ export async function processCompletionsStream(
       normalizeToolCallDeltas.settle();
       return [];
     } catch (error) {
-      nativeToolAcceptance.confirmed = false;
-      recoveredToolAcceptance.confirmed = false;
+      rejectToolPreviews();
       throw error;
     }
   };
@@ -589,6 +592,9 @@ export async function processCompletionsStream(
       });
       finishReason = finishReasonResult.stopReason;
       output.stopReason = finishReasonResult.stopReason;
+      if (finishReason !== "stop" && finishReason !== "toolUse") {
+        rejectToolPreviews();
+      }
       if (finishReasonResult.errorMessage) {
         output.errorMessage = finishReasonResult.errorMessage;
       }
@@ -656,6 +662,7 @@ export async function processCompletionsStream(
         replayBufferedOutput(() => {
           flushGemmaToolCallRecoverer(false);
           sawNativeToolCallDelta = true;
+          recoveredToolAcceptance.confirmed = false;
           flushReasoningTagTextPartitioner(false);
           for (const part of deepSeekTextFilter?.settle() ?? []) {
             appendVisibleTextDelta(part);

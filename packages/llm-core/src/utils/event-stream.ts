@@ -95,7 +95,7 @@ export function updateAssistantTextPrefix(
   event: Record<string, unknown>,
   length: number,
   liveRange?: number[],
-  confirmsLive?: (sourceEnd: number, outputStart: number) => boolean,
+  independentEnd?: (sourceEnd: number, outputStart: number) => number,
 ) {
   const times = assistantEventTimes.get(event);
   if (times?.firstTextLength === undefined) {
@@ -112,17 +112,21 @@ export function updateAssistantTextPrefix(
       const part = arrivals[i];
       const start = liveRange[offset];
       const latestStart = liveRange[offset + 1];
-      const end = liveRange[offset + 2];
+      let end = liveRange[offset + 2];
+      const latestEnd = liveRange[offset + 3];
       offset += 2;
       if (!part || start === undefined || start !== latestStart || end === undefined) {
         break;
       }
-      if (end > start) {
-        if (!live && confirmsLive && !confirmsLive(part.end, start)) {
+      if (!live && independentEnd && latestEnd !== undefined && latestEnd > start) {
+        end = Math.min(latestEnd, independentEnd(part.end, start));
+        if (end <= start) {
           markBuffered(event);
           assistantEventTimes.set(event, { ...replayTiming(times), pendingOutput: undefined });
           return;
         }
+      }
+      if (end > start) {
         live = { first: part.first, snapshotsSeen: part.snapshotsSeen, end, previous: live };
       }
     }
@@ -141,7 +145,7 @@ export function updateAssistantTextPrefix(
     }
     return;
   }
-  if (length === 0 || (confirmsLive && !confirmsLive(times.firstTextLength, 0))) {
+  if (length === 0 || (independentEnd && !independentEnd(times.firstTextLength, 0))) {
     markBuffered(event);
     assistantEventTimes.set(event, replayTiming(times));
   } else if (times.firstTextLength !== length) {
