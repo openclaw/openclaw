@@ -12,9 +12,11 @@ From this directory in an OpenClaw checkout:
 ./install.sh
 ```
 
-The installer requires an existing Omarchy installation, Python 3, and the
-Python GObject bindings (`python-gobject` on Arch Linux). It validates the plugin
-against the installed Omarchy manifest schema before writing files. It copies
+The installer builds the panel worker with the C++ compiler, `pkg-config`, and
+Qt 6 Core and D-Bus development files. Omarchy added the Arch packages
+`base-devel` and `qt6-base` to its base install in 4.5. On 4.0.x or a
+customized install, check for both packages first. The installer builds and validates the candidate
+before replacing your active plugin. It copies
 this plugin to `${XDG_CONFIG_HOME:-~/.config}/omarchy/plugins/openclaw.desktop`
 and enables it through Omarchy. It installs no dependencies and does not start,
 restart, or reconfigure a Gateway. Run it again to update the installed files;

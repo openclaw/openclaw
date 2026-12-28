@@ -14,7 +14,10 @@ installation and the desktop app, see [Linux](/platforms/linux).
 ## Requirements
 
 - Omarchy 4 with its Quickshell bar. Earlier Waybar-based versions are not supported.
-- Python 3 and PyGObject.
+- The Arch packages `base-devel` and `qt6-base` to build the panel at install time.
+  Omarchy has included both in its base install since 4.5. On 4.0.x or a customized
+  installation, check with `pacman -Q base-devel qt6-base`. If either is missing,
+  install it through your package manager before updating the plugin.
 - Either a connected OpenClaw Linux desktop app with Omarchy integration, or an
   `openclaw` CLI with a configured, reachable Gateway and support for
   `openclaw gateway call --expect-url`.

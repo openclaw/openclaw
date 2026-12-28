@@ -19,6 +19,10 @@ def response(method, params):
             {'id': 'research', 'name': 'Research', 'model': {'primary': 'example/model'}},
             {'id': 'builder', 'name': 'Builder'}]}
     if method == 'sessions.list':
+        if os.environ.get('FIXTURE_SESSION_OWNERS'):
+            key = 'agent:builder:review:é'
+            rows = [{'key': key}, {'key': key, 'agentId': 'research'}, {'key': 'shared:review'}]
+            return {'sessions': [] if params.get('activeOnly') else rows}
         now = int(time.time() * 1000)
         rows = [
             {'key': 'agent:research:report', 'agentId': 'research', 'label': 'Release research',
@@ -109,6 +113,8 @@ def desktop(mode):
             invocation.return_dbus_error('org.freedesktop.DBus.Error.Failed', 'Gateway changed')
             return
         elif method in ('ClaimPresenter', 'Activate'):
+            if method == 'ClaimPresenter' and os.environ.get('FIXTURE_SLOW_DESKTOP'):
+                record('renewals', sender, time.monotonic())
             invocation.return_value(GLib.Variant('()', ()))
             return
         elif not state['ready'] or (state.get('fail') and method == 'SendPrompt'):
@@ -125,7 +131,13 @@ def desktop(mode):
             result = response('chat.send' if args[2] else 'sessions.create', params)
         else:
             raise ValueError(method)
-        invocation.return_value(GLib.Variant('(s)', (json.dumps(result),)))
+        value = GLib.Variant('(s)', (json.dumps(result),))
+        if method == 'Snapshot' and os.environ.get('FIXTURE_SLOW_DESKTOP'):
+            # Other calls remain live while this read spans the ten-second lease.
+            record('slow-snapshot', sender, time.monotonic())
+            GLib.timeout_add(12000, lambda: invocation.return_value(value) or False)
+        else:
+            invocation.return_value(value)
 
     if mode != 'legacy':
         interface = Gio.DBusNodeInfo.new_for_xml(XML).interfaces[0]
@@ -143,7 +155,7 @@ def launch():
     # This process and the worker inherit only the private dbus-run-session bus.
     # Keeping the fixture alive retains its bus name until the worker exits.
     peer = desktop(sys.argv[2]) if sys.argv[2] != 'cli' else None
-    worker = subprocess.Popen([sys.executable, str(Path(__file__).with_name('bridge.py'))])
+    worker = subprocess.Popen([sys.argv[3]])
     try:
         sys.exit(worker.wait())
     finally:
