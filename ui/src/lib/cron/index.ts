@@ -238,7 +238,6 @@ export async function recoverCronAccount(state: CronState, job: CronJob) {
     }
     if (state.cronEditingJob === job && !state.cronFormEdited && saved.id === job.id) {
       startCronEdit(state, saved);
-      state.cronNotice = t("cron.form.recoveredAccount");
     }
     await reloadCronJobsSnapshot(state);
   });

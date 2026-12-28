@@ -215,7 +215,6 @@ const enCron = {
         "This automation uses the shared Gateway sign-in. Switch to your Gateway permissions for future runs.",
       separateAccess:
         "This automation has separate access-program permissions. Review them before changing accounts.",
-      recoveredAccount: "Future runs will use your Gateway permissions.",
       acceptTransfer: "Accept and use my account",
       cancelTransfer: "Cancel transfer",
       transferDraft: "Save or discard your edits before accepting or canceling the transfer.",
