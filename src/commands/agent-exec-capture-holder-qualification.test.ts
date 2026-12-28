@@ -5,7 +5,11 @@ import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { acquireSqliteStagingToken } from "../infra/sqlite-staging-token.js";
 import { retainPluginSourceCaptureInstance } from "../plugins/plugin-source-capture-directory.js";
 import { observeExecCaptureHolder } from "./agent-exec-capture-holder-qualification.js";
-import { markExecCaptureHolder, observeExecCleanup } from "./agent-exec-cleanup-qualification.js";
+import {
+  markExecCaptureHolder,
+  observeExecCleanup,
+  witnessExecCaptureRoot,
+} from "./agent-exec-cleanup-qualification.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => {
@@ -20,7 +24,7 @@ it("binds one busy leaf to the still-live capture and separates a reused process
   const generation = path.dirname(path.dirname(token.createDirectory()));
   const file = path.join(generation, "owner.sqlite");
   const calls: object[] = [];
-  const observer = await observeExecCaptureHolder(root, async (input) => {
+  const observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root), async (input) => {
     calls.push(input);
     const owner = { pid: process.pid, born };
     return { known: [owner], holders: [owner, { ...owner, born: "133014551234567891" }] };
@@ -76,7 +80,7 @@ it("refuses a changed file identity, a missing pair, an outside path and an expi
     }
     return { known: [{ pid: process.pid, born }], holders: [{ pid: process.pid, born }] };
   });
-  const witness = await observeExecCaptureHolder(root, read);
+  const witness = observeExecCaptureHolder(await witnessExecCaptureRoot(root), read);
   try {
     expect((await witness.inspect(file, Date.now() + 10_000)).status).toBe("unverified");
     expect(read).toHaveBeenCalledOnce();
@@ -88,6 +92,32 @@ it("refuses a changed file identity, a missing pair, an outside path and an expi
       (await witness.inspect(path.join(root, "outside.sqlite"), Date.now() + 10_000)).status,
     ).toBe("unverified");
     expect(read).not.toHaveBeenCalled();
+  } finally {
+    witness.close();
+  }
+});
+
+it("bounds a stalled listing and refuses a replaced invocation even with the same file names", async () => {
+  const parent = await fs.realpath(dirs.make("exec-holder-timeout-"));
+  const root = path.join(parent, "invocation");
+  const dir = path.join(root, "tmp", "plugin-captures", "12345678-1234-1234-1234-123456789abc");
+  await fs.mkdir(dir, { recursive: true });
+  const file = path.join(dir, "owner.sqlite");
+  await fs.writeFile(file, "");
+  await fs.writeFile(file + "-journal", "");
+  const original = await witnessExecCaptureRoot(root);
+  const stalled = vi.fn(() => new Promise<unknown>(() => {}));
+  const witness = observeExecCaptureHolder(original, stalled);
+  try {
+    // The witness reserves its final second for normal worker/supervisor settlement.
+    expect((await witness.inspect(file, Date.now() + 1_300)).status).toBe("unavailable");
+    expect(stalled).toHaveBeenCalledOnce();
+    await fs.rename(root, path.join(parent, "prior"));
+    await fs.mkdir(dir, { recursive: true });
+    await fs.writeFile(file, "");
+    await fs.writeFile(file + "-journal", "");
+    expect((await witness.inspect(file, Date.now() + 10_000)).status).toBe("unverified");
+    expect(stalled).toHaveBeenCalledOnce();
   } finally {
     witness.close();
   }

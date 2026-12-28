@@ -3,7 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { observeExecCaptureHolder } from "../src/commands/agent-exec-capture-holder-qualification.ts";
-import { targetClass } from "../src/commands/agent-exec-cleanup-qualification.ts";
+import {
+  targetClass,
+  witnessExecCaptureRoot,
+} from "../src/commands/agent-exec-cleanup-qualification.ts";
 import { retainPluginSourceCaptureInstance } from "../src/plugins/plugin-source-capture-directory.ts";
 
 async function check() {
@@ -11,7 +14,7 @@ async function check() {
     return { status: "unsupported-platform" };
   }
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "ocx-holder-")));
-  const observer = await observeExecCaptureHolder(root);
+  const observer = observeExecCaptureHolder(await witnessExecCaptureRoot(root));
   const token = retainPluginSourceCaptureInstance(root, "state");
   let released = false;
   try {

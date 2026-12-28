@@ -1,6 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn, type ChildProcess, type SendHandle } from "node:child_process";
-import { channel } from "node:diagnostics_channel";
 import { rm } from "node:fs/promises";
 import { Socket } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -370,6 +369,25 @@ class BrokerHost implements SpawnBrokerHost {
       serialization: "advanced",
     });
     this.process = child;
+    if (
+      this.resourceAuthority?.attachmentsOnly &&
+      captureBrokerObservers.size &&
+      /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
+    ) {
+      // Recheck this exact ChildProcess at both samples. A successor under the
+      // same host or a disconnected IPC endpoint is never an observed holder.
+      const readPid = () =>
+        this.process === child &&
+        child.connected &&
+        child.exitCode === null &&
+        child.signalCode === null &&
+        !this.nativeResourceAdmissionClosed
+          ? child.pid
+          : undefined;
+      for (const observe of captureBrokerObservers) {
+        observe(readPid);
+      }
+    }
     const exitError = observeBrokerChildDiagnostics(child);
     let closingAtFailure = false;
     const nativeCompletion = waitForBrokerChildCompletion(child);
@@ -737,10 +755,15 @@ class BrokerHost implements SpawnBrokerHost {
   }
 }
 
+const captureBrokerObservers = new Set<(readPid: () => number | undefined) => void>();
+export function observeAgentExecCaptureBrokerForTest(
+  observer: (readPid: () => number | undefined) => void,
+) {
+  captureBrokerObservers.add(observer);
+  return () => captureBrokerObservers.delete(observer);
+}
 export function createAttachmentBrokerHost(workerUrl: URL): AttachmentBrokerHost {
-  const host = new BrokerHost({ nativeResources: true, workerUrl }, true);
-  channel("openclaw.test.agent-exec.capture-broker").publish(host);
-  return host;
+  return new BrokerHost({ nativeResources: true, workerUrl }, true);
 }
 
 export function createSpawnBrokerHost(options?: SpawnBrokerHostOptions): SpawnBrokerHost {

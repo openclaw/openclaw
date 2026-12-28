@@ -1,6 +1,46 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import type { CaptureHolder } from "./agent-exec-capture-holder-qualification.js";
+export const captureTokenLeaves = [
+  "owner.sqlite",
+  "owner.sqlite-journal",
+  "owner.sqlite-wal",
+  "owner.sqlite-shm",
+];
+const labels = ["database", "journal", "wal", "shm"] as const;
+export type CaptureHolder = {
+  status: "leaf-listed" | "leaf-empty" | "unverified" | "unavailable";
+  leaf: (typeof labels)[number] | "unknown";
+  syscall: "unlink" | "rmdir" | "lstat" | "open" | "unknown";
+  worker: number;
+  broker: number;
+  unknown: number;
+  localReferences: number;
+  loaded: number;
+  brokerRetained: number;
+  processBorrowers: number;
+  operationBorrowers: number;
+  otherBorrowers: number;
+};
+export function unverifiedCaptureHolder(file: string, syscall?: unknown): CaptureHolder {
+  return {
+    status: "unverified",
+    leaf: labels[captureTokenLeaves.indexOf(path.basename(file))] ?? "unknown",
+    syscall:
+      syscall === "unlink" || syscall === "rmdir" || syscall === "lstat" || syscall === "open"
+        ? syscall
+        : "unknown",
+    worker: 0,
+    broker: 0,
+    unknown: 0,
+    localReferences: 0,
+    loaded: 0,
+    brokerRetained: 0,
+    processBorrowers: 0,
+    operationBorrowers: 0,
+    otherBorrowers: 0,
+  };
+}
 
 // Qualification branch only. The caller owns this terminal; emit fixed labels
 // after the actual worker/supervisor decisions, never paths, tokens or messages.
@@ -50,6 +90,16 @@ const ordinary =
   /^tmp\/plugin-captures\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/owner\.sqlite(?:-journal|-wal|-shm)?$/u;
 const compact = /^tmp\/pg\/[a-z0-9]{25}\/owner\.sqlite(?:-journal|-wal|-shm)?$/u;
 const marker = (nonce: string) => "OCX-" + nonce + ":";
+export async function witnessExecCaptureRoot(root: string) {
+  const stat = await fs.lstat(root, { bigint: true });
+  if (!stat.isDirectory() || !stat.ino || (process.platform === "win32" && !stat.dev)) {
+    throw new Error("Unverified invocation root");
+  }
+  return {
+    physicalRoot: await fs.realpath(root),
+    initial: [stat.dev, stat.ino, stat.birthtimeNs].join(":"),
+  };
+}
 const holderStatuses = new Set(["leaf-listed", "leaf-empty", "unverified", "unavailable"]);
 const holderLeaves = new Set(["database", "journal", "wal", "shm", "unknown"]);
 const holderSyscalls = new Set(["unlink", "rmdir", "lstat", "open", "unknown"]);

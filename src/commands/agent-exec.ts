@@ -20,11 +20,14 @@ import {
 } from "../infra/installation-target-context.js";
 import { applyProcessEnvKeys } from "../infra/process-env.js";
 import { writeRuntimeJson, writeRuntimeStdout, type RuntimeEnv } from "../runtime.js";
-import type { CaptureHolder, CaptureWitness } from "./agent-exec-capture-holder-qualification.js";
+import type { CaptureWitness } from "./agent-exec-capture-holder-qualification.js";
 import {
+  type CaptureHolder,
   markExecCaptureHolder,
+  unverifiedCaptureHolder,
   markExecCleanup,
   targetClass,
+  witnessExecCaptureRoot,
 } from "./agent-exec-cleanup-qualification.js";
 import {
   applyExecConfigOverrides,
@@ -114,6 +117,7 @@ export async function agentExecCommand(
     reportAgentExecCleanupDeadline(deadline);
   });
   let captureWitness: CaptureWitness | undefined;
+  let allocatedRoot: Awaited<ReturnType<typeof witnessExecCaptureRoot>> | undefined;
   let captureResult: Promise<CaptureHolder | undefined> | undefined;
   let temporaryStateDir: string | undefined;
   let sandboxCleanupError: Error | undefined;
@@ -144,6 +148,12 @@ export async function agentExecCommand(
       : await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-agent-exec-"));
     temporaryStateDir = opts.stateDir ? undefined : stateDir;
     if (temporaryStateDir) {
+      if (
+        process.platform === "win32" &&
+        /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
+      ) {
+        allocatedRoot = await witnessExecCaptureRoot(temporaryStateDir).catch(() => undefined);
+      }
       await reportAgentExecState({ disposition: "temporary", directory: temporaryStateDir });
     }
     configIo = await import("../config/io.js");
@@ -234,12 +244,10 @@ export async function agentExecCommand(
     restoreEnvironment = () => applyProcessEnvKeys(Object.keys(previous), previous);
     runtimePaths.pinRuntimePaths();
     if (temporaryStateDir) {
-      if (
-        process.platform === "win32" &&
-        /^[0-9a-f]{12}$/u.test(process.env.OPENCLAW_TEST_EXEC_CLEANUP_RECEIPT ?? "")
-      ) {
+      if (allocatedRoot) {
+        const owned = allocatedRoot;
         captureWitness = await import("./agent-exec-capture-holder-qualification.js")
-          .then((fixture) => fixture.observeExecCaptureHolder(stateDir))
+          .then((fixture) => fixture.observeExecCaptureHolder(owned))
           .catch(() => undefined);
       }
       const { createOpenClawDatabaseMaintenanceScope } =
@@ -501,9 +509,7 @@ export async function agentExecCommand(
         // retained-state acknowledgement below takes precedence over waiting for the probe.
         captureResult = (
           captureWitness?.inspect(file, cleanupDeadline, record.syscall) ??
-          import("./agent-exec-capture-holder-qualification.js").then((fixture) =>
-            fixture.unverifiedCaptureHolder(file, record.syscall),
-          )
+          Promise.resolve(unverifiedCaptureHolder(file, record.syscall))
         ).catch(() => undefined);
       }
     }

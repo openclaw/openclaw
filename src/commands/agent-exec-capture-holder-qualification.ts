@@ -1,10 +1,10 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { channel } from "node:diagnostics_channel";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { promisify } from "node:util";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
+import { raceWithTimeout } from "@openclaw/retry";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
 import type { PluginCache } from "../plugins/plugin-cache.types.js";
@@ -13,25 +13,15 @@ import { observeAdmissionBindingsForTest } from "../plugins/plugin-native-admiss
 import type { AdmissionState } from "../plugins/plugin-native-admission-state.types.js";
 import { inspectLocalCaptureReferencesForTest } from "../plugins/plugin-source-capture-directory.js";
 import { subscribePluginNativeLoads } from "../plugins/plugin-source-capture-native-loads.js";
-import type { AttachmentBrokerHost } from "../process/spawn-broker/host-contract.js";
-import { targetClass } from "./agent-exec-cleanup-qualification.js";
+import { observeAgentExecCaptureBrokerForTest } from "../process/spawn-broker/host.js";
+import {
+  captureTokenLeaves,
+  type CaptureHolder,
+  targetClass,
+  unverifiedCaptureHolder,
+  type witnessExecCaptureRoot,
+} from "./agent-exec-cleanup-qualification.js";
 
-const leaves = ["owner.sqlite", "owner.sqlite-journal", "owner.sqlite-wal", "owner.sqlite-shm"];
-const labels = ["database", "journal", "wal", "shm"] as const;
-export type CaptureHolder = {
-  status: "leaf-listed" | "leaf-empty" | "unverified" | "unavailable";
-  leaf: (typeof labels)[number] | "unknown";
-  syscall: "unlink" | "rmdir" | "lstat" | "open" | "unknown";
-  worker: number;
-  broker: number;
-  unknown: number;
-  localReferences: number;
-  loaded: number;
-  brokerRetained: number;
-  processBorrowers: number;
-  operationBorrowers: number;
-  otherBorrowers: number;
-};
 export type CaptureWitness = Awaited<ReturnType<typeof observeExecCaptureHolder>>;
 
 async function identity(name: string, directory: boolean) {
@@ -48,25 +38,6 @@ async function identity(name: string, directory: boolean) {
 }
 
 type NativeQuery = (input: object, deadline: number) => Promise<unknown>;
-export function unverifiedCaptureHolder(file: string, syscall?: unknown): CaptureHolder {
-  return {
-    status: "unverified",
-    leaf: labels[leaves.indexOf(path.basename(file))] ?? "unknown",
-    syscall:
-      syscall === "unlink" || syscall === "rmdir" || syscall === "lstat" || syscall === "open"
-        ? syscall
-        : "unknown",
-    worker: 0,
-    broker: 0,
-    unknown: 0,
-    localReferences: 0,
-    loaded: 0,
-    brokerRetained: 0,
-    processBorrowers: 0,
-    operationBorrowers: 0,
-    otherBorrowers: 0,
-  };
-}
 async function query(input: object, deadline: number) {
   const repo = await resolveOpenClawPackageRoot({
     argv1: process.argv[1],
@@ -124,13 +95,14 @@ function rows(value: unknown, limit: number): Array<{ pid: number; born: string 
   });
 }
 
-export async function observeExecCaptureHolder(root: string, native: NativeQuery = query) {
-  const physicalRoot = await fs.realpath(root);
-  const initial = await identity(physicalRoot, true);
+export function observeExecCaptureHolder(
+  { physicalRoot, initial }: Awaited<ReturnType<typeof witnessExecCaptureRoot>>,
+  native: NativeQuery = query,
+) {
   const bindings = new Map<AdmissionState, Map<object, PluginCache>>();
   const loaded = new Set<string>();
   const retained = new Set<string>();
-  const brokers = new Set<AttachmentBrokerHost>();
+  const brokers = new Set<() => number | undefined>();
   let capped = false;
   function record(paths: Set<string>, file: string) {
     if (isPathInside(physicalRoot, file)) {
@@ -163,115 +135,128 @@ export async function observeExecCaptureHolder(root: string, native: NativeQuery
       }
     }),
   );
-  const bus = channel("openclaw.test.agent-exec.capture-broker");
-  const attach = (value: unknown) => {
-    if (brokers.size < 31) {
-      brokers.add(value as AttachmentBrokerHost);
-    } else {
-      capped = true;
+  resources.defer(
+    observeAgentExecCaptureBrokerForTest((readPid) => {
+      if (brokers.size < 31) {
+        brokers.add(readPid);
+      } else {
+        capped = true;
+      }
+    }),
+  );
+  async function inspectLive(
+    file: string,
+    until: number,
+    syscall?: unknown,
+  ): Promise<CaptureHolder> {
+    const result = unverifiedCaptureHolder(file, syscall);
+    const { leaf } = result;
+    if (
+      capped ||
+      targetClass(physicalRoot, file) !== "ordinary" ||
+      (leaf !== "database" && leaf !== "journal")
+    ) {
+      return result;
     }
-  };
-  bus.subscribe(attach);
-  resources.defer(() => bus.unsubscribe(attach));
-  return {
-    close() {
-      resources.dispose();
-    },
-    async inspect(file: string, deadline: number, syscall?: unknown): Promise<CaptureHolder> {
-      const result = unverifiedCaptureHolder(file, syscall);
-      const { leaf } = result;
-      if (
-        capped ||
-        targetClass(physicalRoot, file) !== "ordinary" ||
-        (leaf !== "database" && leaf !== "journal")
-      ) {
+    const generation = path.dirname(file);
+    const db = path.join(generation, captureTokenLeaves[0]!);
+    const files = [db, db + "-journal"];
+    const names = [
+      physicalRoot,
+      path.dirname(path.dirname(generation)),
+      path.dirname(generation),
+      generation,
+      ...files,
+    ];
+    const snapshot = () => Promise.all(names.map((name, i) => identity(name, i < 4)));
+    try {
+      const before = await snapshot();
+      if (before[0] !== initial) {
         return result;
       }
-      const generation = path.dirname(file);
-      const db = path.join(generation, leaves[0]!);
-      const files = [db, db + "-journal"];
-      const names = [
-        physicalRoot,
-        path.dirname(path.dirname(generation)),
-        path.dirname(generation),
-        generation,
-        ...files,
-      ];
-      const snapshot = () => Promise.all(names.map((name, i) => identity(name, i < 4)));
-      try {
-        const before = await snapshot();
-        if (before[0] !== initial) {
-          return result;
+      const active = [...brokers].flatMap((readPid) => {
+        const pid = readPid();
+        return pid ? [{ readPid, pid }] : [];
+      });
+      if (until <= Date.now()) {
+        return { ...result, status: "unavailable" };
+      }
+      const count = (paths: Set<string>) =>
+        [...paths].filter((f) => isPathInside(generation, f)).length;
+      result.localReferences = inspectLocalCaptureReferencesForTest(generation);
+      result.loaded = count(loaded);
+      result.brokerRetained = count(retained);
+      for (const [state, scopes] of bindings) {
+        if (
+          ![...state.roots].some((r) => isPathInside(generation, r.directory)) &&
+          ![...state.pins.keys()].some((p) => isPathInside(generation, p))
+        ) {
+          continue;
         }
-        const active = [...brokers].flatMap((host) =>
-          host.pid && !host.nativeResourceAdmissionClosed ? [{ host, pid: host.pid }] : [],
-        );
-        const until = Math.min(deadline - 1_000, Date.now() + 5_000);
-        if (until <= Date.now()) {
-          return { ...result, status: "unavailable" };
-        }
-        const count = (paths: Set<string>) =>
-          [...paths].filter((f) => isPathInside(generation, f)).length;
-        result.localReferences = inspectLocalCaptureReferencesForTest(generation);
-        result.loaded = count(loaded);
-        result.brokerRetained = count(retained);
-        for (const [state, scopes] of bindings) {
-          if (
-            ![...state.roots].some((r) => isPathInside(generation, r.directory)) &&
-            ![...state.pins.keys()].some((p) => isPathInside(generation, p))
-          ) {
-            continue;
-          }
-          for (const scope of state.borrowers) {
-            const kind = scopes.get(scope)?.kind;
-            if (kind === "process") {
-              result.processBorrowers++;
-            } else if (kind === "operation") {
-              result.operationBorrowers++;
-            } else {
-              result.otherBorrowers++;
-            }
-          }
-        }
-        let known, holders;
-        try {
-          const reply = await native(
-            { mode: "leaf-holder", leaf, files, pids: [process.pid, ...active.map((b) => b.pid)] },
-            until,
-          );
-          if (!isRecord(reply)) {
-            return { ...result, status: "unavailable" };
-          }
-          known = rows(reply.known, 32);
-          holders = rows(reply.holders, 64);
-        } catch {
-          return { ...result, status: "unavailable" };
-        }
-        const after = await snapshot();
-        if (Date.now() >= until || after.some((id, i) => id !== before[i])) {
-          return unverifiedCaptureHolder(file, syscall);
-        }
-        for (const holder of holders) {
-          const seen = known.some((key) => key.pid === holder.pid && key.born === holder.born);
-          if (seen && holder.pid === process.pid) {
-            result.worker++;
-          } else if (
-            seen &&
-            active.some(
-              ({ pid, host }) =>
-                pid === holder.pid && host.pid === pid && !host.nativeResourceAdmissionClosed,
-            )
-          ) {
-            result.broker++;
+        for (const scope of state.borrowers) {
+          const kind = scopes.get(scope)?.kind;
+          if (kind === "process") {
+            result.processBorrowers++;
+          } else if (kind === "operation") {
+            result.operationBorrowers++;
           } else {
-            result.unknown++;
+            result.otherBorrowers++;
           }
         }
-        result.status = holders.length ? "leaf-listed" : "leaf-empty";
-        return result;
+      }
+      let known, holders;
+      try {
+        const reply = await native(
+          { mode: "leaf-holder", leaf, files, pids: [process.pid, ...active.map((b) => b.pid)] },
+          until,
+        );
+        if (!isRecord(reply)) {
+          return { ...result, status: "unavailable" };
+        }
+        known = rows(reply.known, 32);
+        holders = rows(reply.holders, 64);
       } catch {
+        return { ...result, status: "unavailable" };
+      }
+      if (Date.now() >= until) {
+        return { ...result, status: "unavailable" };
+      }
+      const after = await snapshot();
+      if (Date.now() >= until || after.some((id, i) => id !== before[i])) {
         return unverifiedCaptureHolder(file, syscall);
       }
+      for (const holder of holders) {
+        const seen = known.some((key) => key.pid === holder.pid && key.born === holder.born);
+        if (seen && holder.pid === process.pid) {
+          result.worker++;
+        } else if (
+          seen &&
+          active.some(({ pid, readPid }) => pid === holder.pid && readPid() === pid)
+        ) {
+          result.broker++;
+        } else {
+          result.unknown++;
+        }
+      }
+      result.status = holders.length ? "leaf-listed" : "leaf-empty";
+      return result;
+    } catch {
+      return unverifiedCaptureHolder(file, syscall);
+    }
+  }
+  return {
+    close: () => resources.dispose(),
+    async inspect(file: string, deadline: number, syscall?: unknown): Promise<CaptureHolder> {
+      const until = Math.min(deadline - 1_000, Date.now() + 5_000);
+      const timeout = (): CaptureHolder => ({
+        ...unverifiedCaptureHolder(file, syscall),
+        status: "unavailable",
+      });
+      const remaining = until - Date.now();
+      if (remaining <= 0) {
+        return timeout();
+      }
+      return raceWithTimeout(() => inspectLive(file, until, syscall), remaining, timeout);
     },
   };
 }
