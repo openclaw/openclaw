@@ -76,7 +76,6 @@ import { listCatalogOAuthRuntimeOwners } from "./models-config.providers.catalog
 import { resolveImplicitProviderDiscoveryScope } from "./models-config.providers.discovery-scope.js";
 import { prepareImplicitProviderStaticCatalog } from "./models-config.providers.implicit.js";
 import { createProviderAuthResolver } from "./models-config.providers.secrets.js";
-import { repairPluginModelCatalogTransportMetadata } from "./plugin-model-catalog-repair.js";
 import { listCatalogAugmentPluginIds } from "./prepared-model-catalog-augment-owners.js";
 import { measurePreparedCatalogRetainedData } from "./prepared-model-catalog-retained-data.js";
 import {
@@ -438,16 +437,11 @@ async function runCatalogRequest(
       models.push(model);
       runtimeModels.set(provider, models);
     }
-    const plannedProviders = source.plannedCatalogs
-      ? source.plannedCatalogs.pluginCatalogs.flatMap(({ catalog }) =>
-          isRecord(catalog) && isRecord(catalog.providers) ? Object.keys(catalog.providers) : [],
-        )
-      : source.pluginCatalogs.flatMap(({ contents }) => {
-          const catalog = parseModelCatalogJson(contents, true);
-          return isRecord(catalog) && isRecord(catalog.providers)
-            ? Object.keys(catalog.providers)
-            : [];
-        });
+    const plannedProviders = source.pluginCatalogs.flatMap(({ contents }) => {
+      // SAFETY: provider keys are read from the same catalog input as the model registry.
+      const catalog = parseModelCatalogJson(contents, true) as { providers?: object };
+      return Object.keys(catalog.providers ?? {});
+    });
     for (const provider of [
       ...(facts.modelCatalog.providerOutcomes ?? []).map((outcome) => outcome.provider),
       ...plannedProviders,
@@ -483,16 +477,7 @@ async function runCatalogRequest(
       runtimeModels,
       providerExpiries: source.providerExpiries ?? new Map(),
       refreshedResponseKeys: source.refreshedResponseKeys,
-      pluginCatalogs: source.plannedCatalogs
-        ? value.input.readOnly
-          ? []
-          : source.plannedCatalogs.pluginCatalogs.map(({ pluginId, catalog }) => ({
-              pluginId,
-              contents: repairPluginModelCatalogTransportMetadata(
-                `${JSON.stringify(catalog, null, 2)}\n`,
-              ).contents,
-            }))
-        : source.pluginCatalogs,
+      pluginCatalogs: value.input.readOnly && source.plannedCatalogs ? [] : source.pluginCatalogs,
       configuredRuntimeModels: facts.configuredRuntimeModels,
       credentials: catalogCredentials,
       oauthRefreshProviders: withPluginRuntimeGenerationScope(pluginGenerationScope, () =>

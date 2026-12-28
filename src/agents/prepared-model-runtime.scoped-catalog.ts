@@ -9,7 +9,7 @@ import type { ModelCatalogSnapshot } from "./model-catalog.types.js";
 import { captureModelsJsonSource } from "./models-config-state.js";
 import {
   ensureOpenClawModelsJsonWithInput,
-  planOpenClawModelCatalogSourceWithInput,
+  planOpenClawModelsJsonSourceWithInput,
 } from "./models-config.core.js";
 import { loadPersistedPluginModelCatalogs } from "./plugin-model-catalog-execution.js";
 import type {
@@ -132,7 +132,7 @@ export async function prepareAgentCatalogSource(
   };
   const prepareSource = async () => {
     if (!persist) {
-      const source = await planOpenClawModelCatalogSourceWithInput(input.config, input.agentDir, {
+      const source = await planOpenClawModelsJsonSourceWithInput(input.config, input.agentDir, {
         ...options,
         ...(sourceOptions.authStore ? { authStore: sourceOptions.authStore } : {}),
       });

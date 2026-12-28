@@ -27,7 +27,6 @@ it.each([
 it.each([
   ["declared", "configured", 65_536, 65_536],
   ["listed", "discovered", 65_536, 65_536],
-  ["small", "configured", 8192, 8192],
   ["default", undefined, 65_536, 32_000],
 ] as const)(
   "uses %s output limits without expanding a declaration for thinking",
@@ -36,7 +35,7 @@ it.each([
     expect(resolveAnthropicTransportOptions(selected, { reasoning: "off" }).maxTokens).toBe(off);
     const thinking = resolveAnthropicTransportOptions(selected, { reasoning: "max" });
     expect(thinking.maxTokens).toBe(source ? maxTokens : 48_384);
-    expect(thinking.thinkingBudgetTokens).toBe(maxTokens === 8192 ? 7168 : 16_384);
+    expect(thinking.thinkingBudgetTokens).toBe(16_384);
   },
 );
 

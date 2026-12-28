@@ -329,7 +329,6 @@ describe("prepared catalog source composition", () => {
       .spyOn(modelsPlan, "planOpenClawModelsJson")
       .mockResolvedValue({ action: "skip" });
     vi.spyOn(catalogAuth, "capturePluginModelCatalogAuth").mockResolvedValue([]);
-    vi.spyOn(modelsPlan, "planOpenClawModelCatalogs").mockResolvedValue(undefined);
     const sql = observeMainThreadSql({ includeClose: true });
     resetModelsJsonReadyCacheForTest();
     try {

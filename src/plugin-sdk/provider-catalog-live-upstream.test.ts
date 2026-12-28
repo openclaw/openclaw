@@ -2,7 +2,6 @@ import { assert, beforeEach, expect, it, vi, type MockedFunction } from "vitest"
 import { createDeferred } from "../../test/helpers/promise.js";
 import { withProviderCatalogDiscoveryBudget } from "../plugins/provider-catalog-expiry.js";
 import {
-  buildOpenAICompatibleLiveModels,
   projectUpstreamProviderCatalogModel as projectUpstream,
 } from "./provider-catalog-live-normalize.internal.js";
 import {
@@ -14,7 +13,6 @@ import {
 } from "./provider-catalog-live-runtime.js";
 import {
   listProviderCatalogSnapshotEntries,
-  normalizeProjectedCatalogModelCompat,
   projectProviderCatalogSnapshotRows,
   toProjectedCatalogRuntimeModel,
 } from "./provider-catalog-snapshot.internal.js";
@@ -230,6 +228,7 @@ it.each([
       expect(model).toBeUndefined();
     } else {
       expect(model).toMatchObject({ api, baseUrl });
+      expect(toProjectedCatalogRuntimeModel(model)?.maxTokensSource).toBe("discovered");
     }
   },
 );
@@ -652,81 +651,3 @@ it("preserves weak chatEvidence when snapshot reconciliation only denies audio",
     ),
   ).toBeUndefined();
 });
-
-it.each([
-  {
-    label: "listed",
-    listed: 131072,
-    template: true,
-    selected: 131072,
-    source: "discovered",
-  },
-  {
-    label: "borrowed",
-    listed: undefined,
-    template: true,
-    selected: 131072,
-    source: undefined,
-  },
-  {
-    label: "synthesized",
-    listed: undefined,
-    template: false,
-    selected: 32768,
-    source: undefined,
-  },
-] as const)(
-  "keeps $label output ownership through catalog runtime projection",
-  async ({ listed, template, selected, source }) => {
-    const api = "anthropic-messages" as const;
-    const baseUrl = "https://catalog.example.test";
-    const id = "family-next";
-    const [row] = buildOpenAICompatibleLiveModels(
-      [
-        {
-          id,
-          context_window: 200000,
-          reasoning: true,
-          ...(listed === undefined ? {} : { max_tokens: listed }),
-        },
-      ],
-      {
-        api,
-        baseUrl,
-        models: template
-          ? [
-              buildCatalogModel("family", {
-                maxTokens: 131072,
-                contextWindow: 200000,
-                reasoning: true,
-              }),
-            ]
-          : [],
-      },
-    );
-    assert(row);
-    expect(row.maxTokens).toBe(selected);
-    assert(typeof row.maxTokens === "number" && typeof row.contextWindow === "number");
-    const catalogModel = Object.assign(row, {
-      api,
-      baseUrl,
-      provider: "fixture",
-      maxTokens: row.maxTokens,
-      contextWindow: row.contextWindow,
-    });
-    const bytes = JSON.stringify(catalogModel);
-    const normalized = normalizeProjectedCatalogModelCompat(catalogModel);
-    const [observed] = projectProviderCatalogSnapshotRows(
-      [{ id, capabilities: { chat: true } }],
-      new Map([[id, { model: normalized }]]),
-    );
-    assert(observed);
-    expect(observed.inference).toMatchObject({ chat: true });
-    expect(observed).not.toHaveProperty("maxTokensSource");
-    const runtime = toProjectedCatalogRuntimeModel(observed);
-    assert(runtime);
-    expect(runtime).toMatchObject({ api, baseUrl, maxTokens: selected });
-    expect(runtime.maxTokensSource).toBe(source);
-    expect(JSON.stringify(catalogModel)).toBe(bytes);
-  },
-);

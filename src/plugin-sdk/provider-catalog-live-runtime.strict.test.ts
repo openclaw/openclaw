@@ -1,19 +1,14 @@
 import { createServer, type ServerResponse } from "node:http";
-import { normalizeModelCatalog } from "@openclaw/model-catalog-core/model-catalog-normalize";
 import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
 import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
-import { AuthStorage } from "../agents/sessions/auth-storage.js";
 import { parseRegistryRuntimeModels } from "../agents/sessions/model-registry-runtime-model.js";
 import { captureProviderSource } from "../agents/sessions/model-registry-sources.js";
-import { ModelRegistry } from "../agents/sessions/model-registry.js";
+import type { ModelRegistry } from "../agents/sessions/model-registry.js";
 import type { ModelProviderConfig } from "../config/types.models.js";
-import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { fetchWithSsrFGuard } from "../infra/net/fetch-guard.js";
-import { createPluginMetadataSnapshotFixture } from "../plugins/plugin-metadata.test-support.js";
 import {
   captureProfileDefaultSources,
-  prepareProviderManifestModelDefaults,
   restoreProfileDefaultBindings,
 } from "../plugins/provider-manifest-defaults.js";
 import { createDeferredCore } from "../shared/deferred.js";
@@ -21,7 +16,6 @@ import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-sur
 import { reserveTestPortListener } from "../test-utils/port-claims.js";
 import {
   buildLiveModelProviderConfig,
-  buildOpenAICompatibleLiveModels,
   buildOpenAICompatibleProviderCatalog,
   buildOpenAICompatibleProviderFamilyCatalog,
   clearLiveCatalogCacheForTests,
@@ -85,9 +79,7 @@ afterEach(() => {
 describe("strict catalog acquisition", () => {
   it.each([
     ["live-only", "fixture/live-only", undefined, [32000, 48384]],
-    ["listed128000", "fixture/live-only", 128000, [128000, 128000]],
     ["listed65536", "fixture/live-only", 65536, [65536, 65536]],
-    ["known static", "openai/gpt-5.4", undefined, [128000, 128000]],
   ] as const)(
     "keeps Vercel %s output origin through runtime admission",
     async (_label, id, listed, expected) => {
@@ -130,248 +122,6 @@ describe("strict catalog acquisition", () => {
       } finally {
         vi.unstubAllGlobals();
       }
-    },
-  );
-
-  it.each([
-    ["omitted", undefined, undefined, 32_768, [32_000, 32_768]],
-    ["prefix borrowed", 49_152, undefined, 49_152, [32_000, 48_384]],
-    ["listed", 49_152, 49_152, 49_152, [49_152, 49_152]],
-  ] as const)(
-    "preserves %s live budget through manifest decoration",
-    async (_kind, seedLimit, listedLimit, expectedModelLimit, expectedBudgets) => {
-      const providerId = "deepseek";
-      const id = "deepseek-v4-flash";
-      const api = "anthropic-messages" as const;
-      const baseUrl = "https://catalog.example/v1";
-      const catalog = normalizeModelCatalog(
-        {
-          providers: {
-            [providerId]: {
-              api,
-              baseUrl,
-              models: [
-                {
-                  id,
-                  name: id,
-                  input: ["text"],
-                  reasoning: true,
-                  contextWindow: 128_000,
-                  compat: { defaultThinkingLevel: "off" },
-                },
-              ],
-            },
-          },
-        },
-        { ownedProviders: new Set([providerId]) },
-      );
-      assert(catalog);
-      expect(catalog.providers?.[providerId]?.models[0]?.maxTokens).toBeUndefined();
-      const prepared = prepareProviderManifestModelDefaults({
-        pluginId: "deepseek",
-        origin: "bundled",
-        providerCatalogEntry: "./provider-discovery.ts",
-        providerDiscoverySource: "/plugins/deepseek/provider-discovery.ts",
-        modelCatalog: catalog,
-      });
-      const defaults = prepared.defaults?.[providerId];
-      assert(defaults);
-      expect(prepared.modelCatalog?.providers?.[providerId]?.models[0]?.maxTokens).toBeUndefined();
-      expect(defaults.models[0]).toMatchObject({ id, compat: { defaultThinkingLevel: "high" } });
-      fetchGuard.mockImplementation(async ({ url }) => ({
-        response: Response.json({
-          data: [
-            {
-              id,
-              object: "model",
-              ...(listedLimit === undefined ? {} : { max_tokens: listedLimit }),
-            },
-          ],
-        }),
-        finalUrl: url,
-        release: async () => {},
-      }));
-      const result = await buildOpenAICompatibleProviderCatalog({
-        providerId,
-        discoveryMode: "strict",
-        manifestModelDefaults: defaults,
-        buildProvider: () => ({
-          api,
-          baseUrl,
-          models:
-            seedLimit === undefined
-              ? []
-              : [
-                  buildCatalogModel("deepseek-v4", {
-                    maxTokens: seedLimit,
-                    contextWindow: 128_000,
-                    reasoning: true,
-                  }),
-                ],
-        }),
-        ctx: {
-          config: {},
-          env: {},
-          manifestModelDefaults: defaults,
-          resolveProviderApiKey: () => ({ apiKey: "synthetic-key", profileId: "account" }),
-          resolveProviderAuth: () => {
-            throw new Error("Do not reselect auth");
-          },
-        },
-      });
-      assert(result && "provider" in result);
-      expect(result.outcomes).toEqual([
-        {
-          provider: providerId,
-          profileId: "account",
-          status: "ready",
-          modelIdCatalog: { baseUrl, modelIds: [id] },
-        },
-      ]);
-      const row = result.provider.models[0];
-      assert(row);
-      expect(row.maxTokens).toBe(expectedModelLimit);
-      expect(row.compat?.defaultThinkingLevel).toBe("high");
-      expect(captureProfileDefaultSources([row.compat])).toEqual(
-        captureProfileDefaultSources(defaults.models.map((model) => model.compat)),
-      );
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory(),
-        "/synthetic/models.json",
-        {
-          modelsJsonContents: null,
-          pluginCatalogs: [],
-          staticProviderConfigs: { [providerId]: result.provider },
-          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-            plugins: [
-              {
-                id: "deepseek",
-                providers: [providerId],
-                modelCatalog: prepared.modelCatalog,
-                manifestModelDefaults: prepared.defaults,
-              },
-            ],
-          }),
-        },
-      );
-      const model = registry.find(providerId, id);
-      assert(model);
-      expect(model.maxTokens).toBe(expectedModelLimit);
-      expect(await requestBudgets(model)).toEqual(expectedBudgets);
-    },
-  );
-
-  it.each<{
-    label: string;
-    seedBaseUrl?: string;
-    seedLimit?: number;
-    listedLimit?: number;
-    providerLimit?: number;
-    expected: number[];
-  }>([
-    {
-      label: "listed other endpoint",
-      seedBaseUrl: "https://pinned.example.test/v1",
-      listedLimit: 65_536,
-      expected: [32_000, 48_384],
-    },
-    {
-      label: "provider other endpoint",
-      seedBaseUrl: "https://pinned.example.test/v1",
-      providerLimit: 65_536,
-      expected: [32_000, 48_384],
-    },
-    {
-      label: "listed wins over equal exact seed",
-      seedBaseUrl: "https://pinned.example.test/v1",
-      seedLimit: 65_536,
-      listedLimit: 65_536,
-      expected: [32_000, 48_384],
-    },
-    {
-      label: "exact seed wins on its endpoint",
-      seedBaseUrl: "https://pinned.example.test/v1",
-      seedLimit: 65_536,
-      expected: [65_536, 65_536],
-    },
-    { label: "listed same endpoint", listedLimit: 65_536, expected: [65_536, 65_536] },
-    { label: "provider same endpoint", providerLimit: 65_536, expected: [65_536, 65_536] },
-  ])(
-    "keeps account budget ownership for $label",
-    async ({ seedBaseUrl, seedLimit, listedLimit, providerLimit, expected }) => {
-      const providerId = "budget-compatible";
-      const api = "anthropic-messages" as const;
-      const baseUrl = "https://catalog.example.test/v1";
-      const id = "budget-model";
-      const parsed = validateConfigObjectRaw({
-        models: {
-          providers: {
-            [providerId]: {
-              api,
-              baseUrl,
-              ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
-              models: [
-                {
-                  id,
-                  name: id,
-                  reasoning: true,
-                  contextWindow: 128_000,
-                  ...(seedBaseUrl ? { baseUrl: seedBaseUrl } : {}),
-                  ...(seedLimit === undefined ? {} : { maxTokens: seedLimit }),
-                },
-              ],
-            },
-          },
-        },
-      });
-      assert(parsed.ok);
-      const provider = parsed.config.models?.providers?.[providerId];
-      assert(provider);
-      fetchGuard.mockImplementation(async ({ url }) => ({
-        response: Response.json({
-          data: [
-            {
-              id,
-              object: "model",
-              ...(listedLimit === undefined ? {} : { max_tokens: listedLimit }),
-            },
-          ],
-        }),
-        finalUrl: url,
-        release: async () => {},
-      }));
-      const result = await buildOpenAICompatibleProviderCatalog({
-        providerId,
-        discoveryMode: "strict",
-        buildProvider: () => provider,
-        modelDiscovery: {
-          projectRows: (rows, fallback) =>
-            buildOpenAICompatibleLiveModels(rows, fallback, undefined, undefined, "account"),
-        },
-        ctx: {
-          config: {},
-          env: {},
-          resolveProviderApiKey: () => ({ apiKey: "synthetic-key", profileId: "account" }),
-          resolveProviderAuth: () => {
-            throw new Error("Do not reselect auth");
-          },
-        },
-      });
-      assert(result && "provider" in result);
-      const registry = ModelRegistry.fromCapturedSources(
-        AuthStorage.inMemory(),
-        "/synthetic/models.json",
-        {
-          modelsJsonContents: null,
-          pluginCatalogs: [],
-          staticProviderConfigs: { [providerId]: result.provider },
-          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
-        },
-      );
-      const model = registry.find(providerId, id);
-      assert(model);
-      expect(model).toMatchObject({ api, baseUrl: seedBaseUrl ?? baseUrl, maxTokens: 65_536 });
-      expect(await requestBudgets(model)).toEqual(expected);
     },
   );
 

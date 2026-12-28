@@ -27,13 +27,9 @@ import {
 } from "./agent-scope.js";
 import { resolveAuthProfileDatabasePath } from "./auth-profiles/sqlite.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import type { PlannedModelCatalogSources } from "./model-catalog-json.js";
 import { MODELS_JSON_STATE, publishModelsJsonCostSource } from "./models-config-state.js";
-import {
-  planOpenClawModelCatalogs,
-  planOpenClawModelsJson,
-  serializeModelCatalogPlan,
-  type PreparedModelsConfigContext,
-} from "./models-config.plan.js";
+import { planOpenClawModelsJson, type PreparedModelsConfigContext } from "./models-config.plan.js";
 import {
   capturePluginModelCatalogAuth,
   withPluginModelCatalogAuthObservations,
@@ -66,6 +62,7 @@ type PlanOpenClawModelsJsonSourceOptions = EnsureOpenClawModelsJsonOptions & {
 };
 
 type PlannedOpenClawModelsJsonSource = Readonly<{
+  plannedCatalogs?: PlannedModelCatalogSources;
   agentDir: string;
   modelsJsonContents: string | null;
   pluginCatalogs: readonly PersistedPluginModelCatalog[];
@@ -356,48 +353,29 @@ export async function planOpenClawModelsJsonSourceWithInput(
   agentDirOverride?: string,
   options: PlanOpenClawModelsJsonSourceOptions = {},
 ): Promise<PlannedOpenClawModelsJsonSource> {
-  return serializeOpenClawModelCatalogSource(
-    await planOpenClawModelCatalogSourceWithInput(config, agentDirOverride, options),
-  );
-}
-
-export function serializeOpenClawModelCatalogSource(
-  source: Awaited<ReturnType<typeof planOpenClawModelCatalogSourceWithInput>>,
-): PlannedOpenClawModelsJsonSource {
-  const plan = serializeModelCatalogPlan(source.plannedCatalogs, source.modelsJsonContents);
-  return {
-    agentDir: source.agentDir,
-    modelsJsonContents: plan.action === "write" ? plan.contents : source.modelsJsonContents,
-    pluginCatalogs:
-      plan.pluginCatalogWrites === undefined
-        ? source.pluginCatalogs
-        : materializePlannedPluginCatalogs(plan.pluginCatalogWrites),
-  };
-}
-
-export async function planOpenClawModelCatalogSourceWithInput(
-  config: ModelsConfigInput,
-  agentDirOverride?: string,
-  options: PlanOpenClawModelsJsonSourceOptions = {},
-) {
+  const { authStore } = options;
   const context = await prepareModelsConfigContext(config, agentDirOverride, options);
-  const existing = await readExistingModelsFile(path.join(context.agentDir, "models.json"));
-  const pluginCatalogs = await loadPersistedPluginModelCatalogs(
-    context.agentDir,
+  const { agentDir } = context;
+  const existingModelsFile = await readExistingModelsFile(path.join(agentDir, "models.json"));
+  const existingPluginCatalogs = await loadPersistedPluginModelCatalogs(
+    agentDir,
     undefined,
     context.env,
   );
-  const plannedCatalogs = await planOpenClawModelCatalogs({
+  const plan = await planOpenClawModelsJson({
     context,
-    ...(options.authStore ? { authStore: options.authStore } : {}),
-    existingRaw: existing.raw,
-    existingParsed: existing.parsed,
-    pluginCatalogs,
+    ...(authStore ? { authStore } : {}),
+    existingRaw: existingModelsFile.raw,
+    existingParsed: existingModelsFile.parsed,
+    pluginCatalogs: existingPluginCatalogs,
   });
   return {
-    agentDir: context.agentDir,
-    modelsJsonContents: existing.raw || null,
-    pluginCatalogs,
-    ...(plannedCatalogs ? { plannedCatalogs } : {}),
+    agentDir,
+    ...(plan.plannedCatalogs ? { plannedCatalogs: plan.plannedCatalogs } : {}),
+    modelsJsonContents: plan.action === "write" ? plan.contents : existingModelsFile.raw || null,
+    pluginCatalogs:
+      plan.pluginCatalogWrites === undefined
+        ? existingPluginCatalogs
+        : materializePlannedPluginCatalogs(plan.pluginCatalogWrites),
   };
 }

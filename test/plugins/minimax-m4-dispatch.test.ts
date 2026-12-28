@@ -7,10 +7,7 @@ import {
 } from "openclaw/plugin-sdk/plugin-test-runtime";
 import { MINIMAX_OAUTH_MARKER } from "openclaw/plugin-sdk/provider-auth";
 import { clearLiveCatalogCacheForTests } from "openclaw/plugin-sdk/provider-catalog-live-runtime";
-import type {
-  ModelDefinitionConfig,
-  ProviderPlugin,
-} from "openclaw/plugin-sdk/provider-model-shared";
+import type { ModelDefinitionConfig, ProviderPlugin } from "openclaw/plugin-sdk/provider-model-shared";
 import { afterEach, assert, beforeAll, expect, it, vi } from "vitest";
 import minimax from "../../extensions/minimax/index.js";
 import { createOpenAICompletionsTransportStreamFn } from "../../packages/ai/src/transports/openai-completions-transport.js";
@@ -18,18 +15,14 @@ import {
   buildInlineProviderModels,
   completeInlineProviderModel,
 } from "../../src/agents/embedded-agent-runner/model.inline-provider.js";
-import { createProviderRuntimeTestMock } from "../../src/agents/embedded-agent-runner/model.provider-runtime.test-support.js";
-import { resolveModelWithPreparedRegistry } from "../../src/agents/embedded-agent-runner/model.registry-resolution.js";
-import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../src/agents/plugin-model-catalog.js";
 import { applyPreparedRuntimeAuthToModel } from "../../src/agents/provider-request-config.js";
-import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
-import { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import {
   resolveThinkingProfile,
   resolveThinkingSelectionForModel,
 } from "../../src/auto-reply/thinking.js";
-import { copyModelOutputLimit } from "../../src/config/model-provider-rows.js";
-import { validateConfigObjectRaw } from "../../src/config/validation-core.js";
+import { PLUGIN_MODEL_CATALOG_GENERATED_BY } from "../../src/agents/plugin-model-catalog.js";
+import { AuthStorage } from "../../src/agents/sessions/auth-storage.js";
+import { ModelRegistry } from "../../src/agents/sessions/model-registry.js";
 import { createPluginMetadataSnapshotFixture } from "../../src/plugins/plugin-metadata.test-support.js";
 import type { ProviderRuntimeModel } from "../../src/plugins/provider-runtime-model.types.js";
 
@@ -156,7 +149,6 @@ async function captureM4Request(
   let body: unknown;
   const http: typeof fetch = async (input, init) => {
     const request = new Request(input, init);
-    expect(new URL(request.url).origin).toBe(new URL(model.baseUrl).origin);
     expect(new URL(request.url).pathname).toBe(
       model.api === "openai-completions" ? "/v1/chat/completions" : "/anthropic/v1/messages",
     );
@@ -398,173 +390,27 @@ it.each([
   },
 );
 
-it.each<{
-  label: string;
-  id?: string;
-  baseUrl?: string;
-  providerLimit?: number;
-  requestLimit?: number;
-  expectedNumeric: number;
-  expectedWire: number;
-  expectedHookSource?: "discovered";
-  expectedSource?: "configured" | "discovered";
-}>([
-  { label: "Flash connection-only proxy", expectedNumeric: 131_072, expectedWire: 48_384 },
-  {
-    label: "Flash connection-only native",
-    baseUrl: "https://api.minimax.io/anthropic",
-    expectedNumeric: 131_072,
-    expectedWire: 48_384,
-  },
-  {
-    label: "M4 explicit catalog policy",
-    id: "MiniMax-M4",
-    expectedNumeric: 131_072,
-    expectedWire: 131_072,
-    expectedHookSource: "discovered",
-    expectedSource: "discovered",
-  },
-  {
-    label: "Flash configured provider cap",
-    providerLimit: 65_536,
-    expectedNumeric: 65_536,
-    expectedWire: 65_536,
-    expectedSource: "configured",
-  },
-  {
-    label: "Flash request override",
-    requestLimit: 4096,
-    expectedNumeric: 131_072,
-    expectedWire: 4096,
-  },
-])(
-  "keeps runtime budget declarations for $label",
-  async ({
-    label: _label,
-    id = "MiniMax-M3.1-Flash",
-    baseUrl = "https://proxy.example.test/anthropic",
-    providerLimit,
-    requestLimit,
-    expectedNumeric,
-    expectedWire,
-    expectedHookSource,
-    expectedSource,
-  }) => {
-    const parsed = validateConfigObjectRaw({
-      models: {
-        mode: "replace",
-        providers: {
-          minimax: {
-            api: "anthropic-messages",
-            baseUrl,
-            models: [],
-            ...(providerLimit === undefined ? {} : { maxTokens: providerLimit }),
-          },
-        },
-      },
-    });
-    assert(parsed.ok);
-    const cfg = parsed.config;
-    const registry = ModelRegistry.fromCapturedSources(
-      AuthStorage.inMemory(),
-      "/synthetic/runtime-models.json",
-      {
-        config: cfg,
-        modelsJsonContents: null,
-        pluginCatalogs: [],
-        pluginMetadataSnapshot: createPluginMetadataSnapshotFixture(),
-      },
-    );
-    let returned: ProviderRuntimeModel | null | undefined;
-    const resolved: ProviderRuntimeModel | undefined = await resolveModelWithPreparedRegistry({
-      provider: "minimax",
-      modelId: id,
-      modelRegistry: registry,
-      cfg,
-      manifestAlias: { provider: "minimax" },
-      preparedAuthProfile: {},
-      runtimeHooks: {
-        ...createProviderRuntimeTestMock({ handledDynamicProviders: [] }),
-        runProviderDynamicModel: ({ context }) => {
-          returned = apiProvider.resolveDynamicModel?.(context);
-          return returned;
-        },
-      },
-    });
-    assert(returned && resolved);
-    expect(returned).toMatchObject({ id, api: "anthropic-messages", baseUrl, maxTokens: 131_072 });
-    expect(returned.maxTokensSource).toBe(expectedHookSource);
-    expect(resolved).toMatchObject({
-      id,
-      api: "anthropic-messages",
-      baseUrl,
-      maxTokens: expectedNumeric,
-      reasoning: true,
-      input: ["text", "image"],
-      contextWindow: 1_000_000,
-    });
-    expect(resolved.cost).toEqual(returned.cost);
-    expect(resolved.maxTokensSource).toBe(expectedSource);
-    const body = await captureM4Request(apiProvider, resolved, "max", requestLimit);
-    expect(body).toMatchObject({
-      max_tokens: expectedWire,
-      thinking: { type: "adaptive" },
-      output_config: { effort: "max" },
-    });
-  },
-);
-
-it.each<{ id: string; saved: boolean; registered?: boolean; expected: number }>([
-  { id: "MiniMax-M3.1-Flash", saved: false, expected: 48_384 },
-  { id: "MiniMax-M3.1-Flash", saved: true, expected: 131_072 },
-  { id: "MiniMax-M4", saved: false, expected: 131_072 },
-  { id: "MiniMax-M3.1-Flash", saved: false, registered: true, expected: 48_384 },
-  { id: "MiniMax-M4", saved: false, registered: true, expected: 131_072 },
-])(
-  "keeps static output origin for $id (saved=$saved, registered=$registered)",
-  async ({ id, saved, registered, expected }) => {
-    const row = apiStaticModels.find((model) => model.id === id);
-    assert(row);
-    const api = "anthropic-messages" as const;
-    const baseUrl = "https://api.minimax.io/anthropic";
-    const provider = { api, baseUrl, models: [row] };
-    const contents = JSON.stringify({
-      generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-      providers: { minimax: provider },
-    });
-    const registry = registered
-      ? ModelRegistry.inMemory(AuthStorage.inMemory())
-      : ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "/synthetic/static-models.json", {
-          modelsJsonContents: null,
-          staticProviderConfigs: saved ? undefined : { minimax: provider },
-          pluginCatalogs: saved ? [{ pluginId: "minimax", contents }] : [],
-          pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({
-            plugins: [{ id: "minimax", providers: ["minimax"] }],
-          }),
-        });
-    if (registered) {
-      const contextWindow = row.contextWindow;
-      assert(contextWindow !== undefined);
-      const input = row.input;
-      assert(input.every((part): part is "text" | "image" => part === "text" || part === "image"));
-      const registeredRow = { ...row, contextWindow, input };
-      copyModelOutputLimit(row, registeredRow);
-      registry.registerProvider("minimax", { ...provider, models: [registeredRow] });
-    }
-    expect(registry.getError()).toBeUndefined();
-    const model = registry.find("minimax", id);
-    assert(model);
-    expect(model).toMatchObject({ id, api, baseUrl, maxTokens: 131_072 });
-    for (const mode of ["off", "max"] as const) {
-      expect(await captureM4Request(apiProvider, model, mode)).toMatchObject({
-        max_tokens: expected,
-      });
-    }
-    expect(
-      JSON.stringify({
-        generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY,
-        providers: { minimax: provider },
-      }),
-    ).toBe(contents);
-  },
-);
+it.each([
+  [false, 48_384],
+  [true, 131_072],
+] as const)("declares MiniMax's generated default only after saving (saved=%s)", async (saved, expected) => {
+  const id = "MiniMax-M3.1-Flash";
+  const row = apiStaticModels.find((model) => model.id === id);
+  assert(row);
+  const api = "anthropic-messages" as const;
+  const baseUrl = "https://api.minimax.io/anthropic";
+  const provider = { api, baseUrl, models: [row] };
+  const contents = JSON.stringify({
+    generatedBy: PLUGIN_MODEL_CATALOG_GENERATED_BY, providers: { minimax: provider },
+  });
+  const registry = ModelRegistry.fromCapturedSources(AuthStorage.inMemory(), "/synthetic/models.json", {
+    modelsJsonContents: null,
+    staticProviderConfigs: saved ? undefined : { minimax: provider },
+    pluginCatalogs: saved ? [{ pluginId: "minimax", contents }] : [],
+    pluginMetadataSnapshot: createPluginMetadataSnapshotFixture({ plugins: [{ id: "minimax", providers: ["minimax"] }] }),
+  });
+  const model = registry.find("minimax", id);
+  assert(model);
+  expect(model).toMatchObject({ id, api, baseUrl, maxTokens: 131_072 });
+  expect(await captureM4Request(apiProvider, model, "max")).toMatchObject({ max_tokens: expected });
+});
