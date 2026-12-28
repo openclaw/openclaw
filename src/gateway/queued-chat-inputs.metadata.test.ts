@@ -20,6 +20,7 @@ import {
   captureSessionQueuedInputsForRestart,
   readSessionQueuedInputPage,
 } from "../config/sessions/session-pending-input-history.js";
+import * as pendingStore from "../config/sessions/session-pending-input-store.js";
 import { interceptPendingInputWorker } from "../config/sessions/session-pending-input.test-support.js";
 import { addSessionMember } from "../config/sessions/session-sharing-store.js";
 import { loadSessionTranscriptEvents } from "../config/sessions/session-transcript-events.js";
@@ -165,7 +166,33 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
       return prepare(params);
     }),
   );
+  const staged = createTestCheckpoint();
+  const authorize = dashboardAuthority.createChatSendDashboardAuthority;
+  cleanup.use(
+    vi
+      .spyOn(dashboardAuthority, "createChatSendDashboardAuthority")
+      .mockImplementationOnce((params) => {
+        staged.resolve();
+        return authorize(params);
+      }),
+  );
   let locked = false;
+  const prepareStore = pendingStore.preparePendingInputStore;
+  cleanup.use(
+    vi.spyOn(pendingStore, "preparePendingInputStore").mockImplementation(async (...args) => {
+      const store = await prepareStore(...args);
+      const mutate = store.mutate;
+      store.mutate = async (...params) => {
+        const [input] = params;
+        if (locked && input.kind === "finish" && input.runId === runId) {
+          release.resolve();
+          await staged.waitBefore(replay, "Recovery did not restage the message", signal);
+        }
+        return mutate(...params);
+      };
+      return store;
+    }),
+  );
   cleanup.use(
     interceptPendingInputWorker((worker) => ({
       execute: async (command, options) => {
@@ -185,7 +212,10 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
   );
   const replay = continueSessionQueuedInputs(fixture.context, retained.target, retained);
   const params = { sessionKey: fixture.scope.sessionKey, runId, userInitiated: true };
-  const respond = vi.fn<RespondFn>();
+  let atResponse: ReturnType<typeof listSessionPendingInputs> | undefined;
+  const respond = vi.fn<RespondFn>(() => {
+    atResponse = listSessionPendingInputs(fixture.scope);
+  });
   try {
     await entered.waitBefore(replay, "Recovery did not start", signal);
     await handleChatAbortRequest({
@@ -197,7 +227,7 @@ it("saves Stop before confirming a recovered message is cancelled despite a temp
       isWebchatConnect: () => true,
     });
     expect(respond).toHaveBeenCalledWith(true, { ok: true, aborted: true, runIds: [runId] });
-    const { items } = await listSessionPendingInputs(fixture.scope);
+    const { items } = await expectDefined(atResponse, "Stop response");
     expect(items).toMatchObject([{ runId, state: "cancelled", endCause: "user-stop" }]);
     expect(items[0]?.message.display).not.toBe(false);
     expect(locked).toBe(true);
