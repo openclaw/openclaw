@@ -99,9 +99,16 @@ export class ChatOutboxAdmissions {
     return undefined;
   }
 
-  canMutate(id: string): boolean {
+  verifyForMutation(id: string) {
     const entry = this.pending(id);
-    return !entry || (!entry.sourceId && entry.verify?.() === "admitted");
+    if (!entry) {
+      return "admitted";
+    }
+    return !entry.sourceId && entry.verify ? entry.verify() : "unverified";
+  }
+
+  canMutate(id: string): boolean {
+    return this.verifyForMutation(id) === "admitted";
   }
 
   verifyPending(host: Composer & { sessionKey: string }): boolean {

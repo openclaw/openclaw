@@ -1983,7 +1983,7 @@ async function uncertainFollowUp(missing = false) {
   return { host, wire, dataUrls, hold, ...(await submitUnverifiedFollowUp(host, missing)) };
 }
 
-it("distinguishes a pending save from a peer conflict when choosing Edit", async () => {
+async function unverifiedFollowUpPage(missing = false) {
   const client = createTestGatewayClient(async () => ({}));
   const page = pageState.createPageState(
     createInitializationContext(client),
@@ -1996,7 +1996,11 @@ it("distinguishes a pending save from a peer conflict when choosing Edit", async
   page.hasPendingInitialTurn = () => true;
   page.chatMessage = "Read the file";
   page.chatAttachments = [createStagedAttachment("pending-edit")];
-  const { owner, followUp, recover } = await submitUnverifiedFollowUp(page);
+  return { client, page, ...(await submitUnverifiedFollowUp(page, missing)) };
+}
+
+it("distinguishes a pending save from a peer conflict when choosing Edit", async () => {
+  const { client, page, owner, followUp, recover } = await unverifiedFollowUpPage();
   page.editQueuedChatMessage(followUp.id);
   expect(page.chatError).toBe(
     "Your browser hasn’t confirmed this message was saved. Keep this tab open and try Edit again shortly.",
@@ -2014,6 +2018,35 @@ it("distinguishes a pending save from a peer conflict when choosing Edit", async
   expect(page.chatError).toBe(QUEUED_MESSAGE_EDIT_CONFLICT_ERROR);
   expect(activeQueuedMessageEdit(page)).toBeNull();
   expect(page.chatMessage).toBe("Newer draft");
+});
+
+it("opens a missing follow-up on the first Edit click after reads recover", async () => {
+  const { page, followUp, recover } = await unverifiedFollowUpPage(true);
+  recover();
+  page.editQueuedChatMessage(followUp.id);
+  expect(page.chatError).toBeNull();
+  expect(activeQueuedMessageEdit(page)).toMatchObject({
+    id: followUp.id,
+    draftText: "Then summarize",
+    source: { sendState: "failed" },
+  });
+  const correction = "Summarize the changes";
+  page.updateQueuedChatMessageEdit(correction);
+  await handleSendChat(page, correction, { resumeQueuedMessageEditId: followUp.id });
+  expect(activeQueuedMessageEdit(page)).toBeNull();
+  expect(page.chatQueue.map((item) => item.text)).toEqual(["Read the file", correction]);
+  expect(page.chatMessage).toBe("Newer draft");
+});
+
+it("keeps a missing follow-up restored to the empty composer on the first Edit click", async () => {
+  const { page, followUp, recover } = await unverifiedFollowUpPage(true);
+  handleChatDraftChange(page, "");
+  recover();
+  page.editQueuedChatMessage(followUp.id);
+  expect(page.chatError).toBeNull();
+  expect(activeQueuedMessageEdit(page)).toBeNull();
+  expect(page.chatMessage).toBe("Then summarize");
+  expect(page.chatQueue.map((item) => item.text)).toEqual(["Read the file"]);
 });
 
 it.each(["Steer", "reorder", "Edit"] as const)(

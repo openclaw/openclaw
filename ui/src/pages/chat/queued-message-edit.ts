@@ -53,7 +53,7 @@ function currentQueuedMessageEditOwner(host: ChatOutboxHost) {
   };
 }
 
-type QueuedMessageEditResult = "started" | "unavailable";
+type QueuedMessageEditResult = "started" | "restored" | "unavailable";
 
 export const QUEUED_MESSAGE_EDIT_CONFLICT_ERROR =
   "A queued message is being edited in another pane. Finish or cancel that edit before editing it here.";
@@ -157,21 +157,34 @@ export function beginQueuedMessageEdit(
 ): QueuedMessageEditResult {
   const owner = currentQueuedMessageEditOwner(host);
   const outbox = chatOutboxOwner(host);
-  const item = locateVisibleQueuedMessage(host, id)?.item;
+  let item = locateVisibleQueuedMessage(host, id)?.item;
   if (
     !owner ||
     !item ||
     !isEditableQueuedItem(item) ||
     host.chatQueuedEdit?.verify ||
     activeQueuedMessageEdit(host) ||
-    isQueuedMessageBeingEdited(host, id) ||
-    !outbox.admissions.canMutate(id)
+    isQueuedMessageBeingEdited(host, id)
   ) {
     return "unavailable";
   }
+  const save = outbox.admissions.verifyForMutation(id);
+  if (save === "unverified") {
+    return "unavailable";
+  }
+  const draft = outbox.failedDraft(id);
+  if (save === "missing") {
+    if (!draft) {
+      return "restored";
+    }
+    item = locateVisibleQueuedMessage(host, id)?.item;
+    if (!item || !isEditableQueuedItem(item)) {
+      return "unavailable";
+    }
+  }
   host.chatQueuedEdit = {
     ...owner,
-    ...(outbox.failedDraft(id) ?? {
+    ...(draft ?? {
       attachments: item.attachments ?? [],
       draftText: item.text,
       mentions: item.mentions,
