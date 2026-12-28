@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { setTimeout } from "node:timers/promises";
 import { expect, vi } from "vitest";
 import {
   awaitGateBeforeSettlement,
@@ -238,12 +239,10 @@ export async function prepareSandboxCheckpointFixture(
   return projection;
 }
 
-export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
-  {
-    using first = await prepareSandboxCheckpointFixture(owner);
-    await expectText(first.workspaceDir, "source.txt", "original\n");
-  }
-  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "host edit\n");
+async function withHeldWorkspaceLease(
+  owner: LocalWorkspaceOwner,
+  run: (release: () => Promise<void>) => Promise<void>,
+) {
   const lease = Promise.withResolvers<void>();
   const held = Promise.withResolvers<void>();
   const holder = workspaceStore.withLocalWorkspaceStore(
@@ -253,15 +252,63 @@ export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
       await lease.promise;
     },
   );
-  await held.promise;
-  using sandbox = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
-  await expectText(sandbox.workspaceDir, "source.txt", "original\n");
-  const command = sandbox.provision(() =>
-    fs.readFile(path.join(sandbox.workspaceDir, "source.txt"), "utf8"),
-  );
-  lease.resolve();
-  await holder;
-  expect(await command).toBe("host edit\n");
+  const release = async () => {
+    lease.resolve();
+    await holder;
+  };
+  try {
+    await Promise.race([held.promise, holder]);
+    await run(release);
+  } finally {
+    await release();
+  }
+}
+
+export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    await expectText(first.workspaceDir, "source.txt", "original\n");
+  }
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "host edit\n");
+  await withHeldWorkspaceLease(owner, async (release) => {
+    using sandbox = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+    await expectText(sandbox.workspaceDir, "source.txt", "original\n");
+    const command = sandbox.provision(() =>
+      fs.readFile(path.join(sandbox.workspaceDir, "source.txt"), "utf8"),
+    );
+    await release();
+    expect(await command).toBe("host edit\n");
+  });
+}
+
+export async function proveMissingSkillFolderWaitsForReuseCheck(owner: LocalWorkspaceOwner) {
+  let copy: string;
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    copy = first.workspaceDir;
+  }
+  for (const root of [owner.worktree.path, copy]) {
+    await fs.rm(path.join(root, "skills"), { recursive: true, force: true });
+  }
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "host edit\n");
+  await fs.writeFile(path.join(copy, "source.txt"), "guest edit\n");
+  await withHeldWorkspaceLease(owner, async (release) => {
+    let settled = false;
+    const turn = prepareSandboxCheckpointFixture(owner, undefined, undefined, true).finally(() => {
+      settled = true;
+    });
+    const rejected = expect(turn).rejects.toThrow("conflict");
+    await setTimeout(200);
+    expect(settled).toBe(false);
+    await expectMissing(copy, "skills");
+    await release();
+    await rejected;
+  });
+  await expectMissing(copy, "skills");
+  await expectText(copy, "source.txt", "guest edit\n");
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "guest edit\n");
+  using settled = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  await expectText(settled.workspaceDir, "source.txt", "guest edit\n");
 }
 
 export async function proveReuseCheckSurvivesEndedTurn(owner: LocalWorkspaceOwner) {
@@ -269,33 +316,29 @@ export async function proveReuseCheckSurvivesEndedTurn(owner: LocalWorkspaceOwne
     using first = await prepareSandboxCheckpointFixture(owner);
     await expectText(first.workspaceDir, "source.txt", "original\n");
   }
-  const lease = Promise.withResolvers<void>();
-  const held = Promise.withResolvers<void>();
-  const holder = workspaceStore.withLocalWorkspaceStore(
-    { ...owner, worktreeId: owner.worktree.id },
-    async () => {
-      held.resolve();
-      await lease.promise;
-    },
-  );
-  await held.promise;
-  let ended = false;
-  const assertFirstTurn = () => {
-    if (ended) {
-      throw new Error("first turn ended");
-    }
-  };
-  using firstTurn = await prepareSandboxCheckpointFixture(owner, assertFirstTurn, undefined, true);
-  using secondTurn = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
-  const firstCommand = expect(firstTurn.provision(async () => "ran")).rejects.toThrow(
-    "first turn ended",
-  );
-  const secondCommand = secondTurn.provision(async () => "ran");
-  ended = true;
-  lease.resolve();
-  await holder;
-  await firstCommand;
-  expect(await secondCommand).toBe("ran");
+  await withHeldWorkspaceLease(owner, async (release) => {
+    let ended = false;
+    const assertFirstTurn = () => {
+      if (ended) {
+        throw new Error("first turn ended");
+      }
+    };
+    using firstTurn = await prepareSandboxCheckpointFixture(
+      owner,
+      assertFirstTurn,
+      undefined,
+      true,
+    );
+    using secondTurn = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+    const firstCommand = expect(firstTurn.provision(async () => "ran")).rejects.toThrow(
+      "first turn ended",
+    );
+    const secondCommand = secondTurn.provision(async () => "ran");
+    ended = true;
+    await release();
+    await firstCommand;
+    expect(await secondCommand).toBe("ran");
+  });
 }
 
 export async function proveSharedSandboxCheckpoints(
@@ -645,6 +688,10 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
   await fs.rm(copy("pnpm-lock.yaml"));
   await fs.copyFile(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
   await expectEarly(true);
+  await fs.chmod(source("pnpm-lock.yaml"), 0o755);
+  await expectEarly(process.platform === "win32");
+  await fs.chmod(source("pnpm-lock.yaml"), 0o644);
+  await expectEarly(true);
 
   for (const root of [source, copy]) {
     await fs.writeFile(root("pnpm-lock.yaml"), "");
@@ -676,10 +723,17 @@ export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner
   await fs.rename(source("manual"), source("docs"));
   await expectEarly(true);
 
-  await fs.rm(copy("skills"), { recursive: true, force: true });
+  for (const root of [source, copy]) {
+    await fs.rm(root("skills"), { recursive: true, force: true });
+  }
+  await expectEarly(false);
   await fs.writeFile(copy("skills"), "tracked file\n");
   await expectEarly(false);
-  await fs.rm(copy("skills"));
+  await fs.writeFile(source("skills"), "tracked file\n");
+  await expectEarly(true);
+  for (const root of [source, copy]) {
+    await fs.rm(root("skills"));
+  }
   await fs.mkdir(copy("skills"));
   await expectEarly(true);
 
