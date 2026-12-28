@@ -97,7 +97,6 @@ export function NewSessionModelControlView(props: {
     <ChatModelControls
       {...controls()}
       showEffort={props.showEffort}
-      effortFirst
       initialDefaultsPending={Boolean(initialDefaultsPending())}
       renderModelCatalogStatus={(render) => (
         <ModelCatalogStatus read={metadata} identity={read()}>
