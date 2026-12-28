@@ -826,7 +826,7 @@ try {
       const [head, anchor] = rows.slice(index * 2, index * 2 + 2);
       return !oid.test(head) || !oid.test(anchor) || head !== anchor;
     }).join("\n"));
-  } else if (operation === "verify" || operation === "bootstrap-verify") {
+  } else if (operation === "verify" || operation === "bootstrap-verify" || operation === "handoff-verify") {
     const [directory, ...components] = paths;
     const listing = git(repository, ["ls-tree", "-r", "-z", "--full-tree", revision, "--", ...components]);
     const text = listing.toString("utf8");
@@ -876,11 +876,19 @@ try {
     ) + '"').join("\n") + "\n";
     const actual = git(repository, ["hash-object", "--no-filters", "--stdin-paths"], input);
     if (!actual.equals(Buffer.from(expected.join("\n") + "\n"))) throw new Error("Anchor bytes differ");
+    if (operation === "handoff-verify") {
+      const helper = "scripts/pr-lib/cache-lifetime.mjs";
+      if (!components.includes("scripts/pr-lib")) throw new Error("Incomplete handoff inventory");
+      if (!names.has(helper) && lstatSync(join(directory, helper), { throwIfNoEntry: false })) {
+        throw new Error("Unexpected cache lifetime helper in selected workflow");
+      }
+      process.stdout.write(names.has(helper) ? "present" : "absent");
+    }
   } else {
     throw new Error("Unknown wrapper Git operation");
   }
 } catch (error) {
-  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-")) console.error(error.message);
+  if (operation.startsWith("workflow-") || operation.startsWith("bootstrap-") || operation === "handoff-verify") console.error(error.message);
   process.exitCode = 1;
 }
 EOF_WRAPPER_GIT
@@ -1166,6 +1174,13 @@ pr_collect_dependencies() {
     esac
   fi
   [ "$mode" = handoff ] || [ "${OPENCLAW_PR_CACHE_COLLECTION_PID:-}" != "$$" ] || return 0
+  if [ "$mode" = handoff ]; then
+    case "${4:-}" in
+      absent) return 0 ;;
+      present) ;;
+      *) echo "Cannot verify selected PR dependency cache helper." >&2; return 1 ;;
+    esac
+  fi
   # Recovery must retain its target and lock-recover needs no Node toolchain.
   case "$requested_subcommand:$mode" in
     workspace:* | *-recover:* | dependency-hold-release:* | worktree-recovery-plan:collect | worktree-recovery-plan:materializing) ;;
@@ -1197,6 +1212,9 @@ pr_materialize_dependencies() {
 }
 
 pr_dependency_tooling() {
+  local direct=""
+  case "$1" in collect|handoff) direct=1 ;; esac
+  ${direct:+exec} \
   node --input-type=module - "$1" "$canonical_repo_root" "$2" "${3:-${PR_WORKFLOW_SOURCE_REVISION:-}}" "$pr_bootstrap_root/scripts/pr-lib/cache-lifetime.mjs" "${pr_bootstrap_revision:-}" <<'EOF_TOOLING'
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1601,8 +1619,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
           [ "$canonical_wrapper_revision" = "$anchor_wrapper_revision" ] &&
           pr_git -C "$canonical_repo_root" -c core.preloadIndex=false diff --quiet HEAD -- "${anchor_components[@]/#/:(top)}"; then
           hold_pr_workflow_selection "$anchor_commit" "$canonical_repo_root" || exit 1
-          pr_batch_wrapper_git verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib || exit 1
-          pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" || exit $?
+          anchor_helper=$(pr_batch_wrapper_git handoff-verify "$canonical_repo_root" "$anchor_commit" "$canonical_repo_root" scripts/pr scripts/pr-lib) || exit 1
+          pr_collect_dependencies "$canonical_repo_root/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
           echo "scripts/pr wrapper in this worktree $wrapper_route_reason; running the canonical checkout's wrapper (matches the $anchor_description trust anchor): $canonical_repo_root" >&2
           pr_bind_git_invocation || exit 1
           exec "$canonical_self" "$@"
@@ -1645,8 +1663,8 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             # export fault can never smuggle different code past the
             # trust boundary. The temp dir is 0700 and exec'd immediately —
             # the same TOCTOU class as the canonical-substitution exec above.
-            if pr_batch_wrapper_git verify "$anchor_git_root" "$anchor_commit" \
-              "$anchor_exec_dir" "${anchor_components[@]}"; then
+            if anchor_helper=$(pr_batch_wrapper_git handoff-verify "$anchor_git_root" "$anchor_commit" \
+              "$anchor_exec_dir" "${anchor_components[@]}"); then
               anchor_extraction_valid=1
             fi
           fi
@@ -1664,7 +1682,7 @@ elif common_git_dir=$(pr_git -C "$script_parent_dir" rev-parse --path-format=abs
             if [ ! -f "$anchor_dependency_owner" ]; then
               anchor_dependency_owner="$pr_bootstrap_root/scripts/pr-lib/materialize-dependencies.mjs"
             fi
-            pr_collect_dependencies "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" || exit $?
+            pr_collect_dependencies "$anchor_exec_dir/scripts/pr-lib/cache-lifetime.mjs" handoff "$anchor_commit" "$anchor_helper" || exit $?
             if ! pr_materialize_dependencies "$anchor_dependency_owner" "$anchor_exec_dir/node_modules" "$anchor_commit"
             then
               exit 1

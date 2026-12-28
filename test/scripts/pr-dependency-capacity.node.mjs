@@ -435,6 +435,7 @@ test(
           false,
         );
       }
+      renameSync(cache, join(f.root, "failed-capacity-probes"));
       succeeded(run([floor, floor], olderLifetime), "cold install with older helpers");
       const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
       assert.equal(entries.length, 1);
@@ -552,14 +553,17 @@ node "$2" collect`);
       for (const subcommand of ["ls", "worktree-recovery-plan"]) {
         const unknown = standalone(
           `requested_subcommand=${subcommand}
-pr_collect_dependencies "$2" handoff`,
+pr_collect_dependencies "$2" handoff "" present`,
           { OPENCLAW_PR_DEFER_CACHE_COLLECTION: "1" },
         );
         assert.notEqual(unknown.status, 0);
         assert.match(unknown.stderr, /cannot verify.*deferral/i);
       }
       writeFileSync(olderLifetime, "process.exit(0);\n");
-      const incomplete = standalone('pr_collect_dependencies "$2" handoff');
+      const unverified = standalone('pr_collect_dependencies "$2" handoff "" ""');
+      assert.notEqual(unverified.status, 0);
+      assert.match(unverified.stderr, /cannot verify selected.*helper/i);
+      const incomplete = standalone('pr_collect_dependencies "$2" handoff "" present');
       assert.notEqual(incomplete.status, 0);
       assert.match(incomplete.stderr, /cannot verify.*collection policy/i);
       assert.equal(readFileSync(marker, "utf8"), "retain");
