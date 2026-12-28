@@ -17,10 +17,11 @@ RUN --mount=type=cache,id=openclaw-sandbox-trixie-apt-cache,target=/var/cache/ap
     python3 \
     ripgrep
 
-# The common image installs its chosen Node major through apt at this same path.
-COPY --from=node-runtime /usr/local/bin/node /usr/bin/node
+# The common image replaces this link without touching Node supplied by a custom base.
+COPY --from=node-runtime /usr/local/bin/node /usr/lib/openclaw-sandbox/node
 
-RUN useradd --create-home --shell /bin/bash sandbox
+RUN ln -s /usr/lib/openclaw-sandbox/node /usr/bin/node \
+  && useradd --create-home --shell /bin/bash sandbox
 USER sandbox
 WORKDIR /home/sandbox
 

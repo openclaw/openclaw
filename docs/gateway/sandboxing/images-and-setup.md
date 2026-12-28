@@ -24,8 +24,8 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
     openclaw doctor --fix
     ```
 
-    To build the image before you turn on sandboxing, run the builder yourself. For a global
-    npm install:
+    To rebuild an existing image after upgrading OpenClaw, run the packaged builder directly.
+    You can also run it before enabling sandboxing. For a global npm install:
 
     ```bash
     bash "$(npm root -g)/openclaw/scripts/sandbox-image-build.sh"
@@ -47,8 +47,9 @@ and [recreate the sandboxes](/cli/sandbox#openclaw-sandbox-recreate).
   <Step title="Optional: build the common image">
     The common image installs npm, pnpm, build tools, and the system libraries that Chromium
     needs. Its default Node major is 24. Set `NODE_MAJOR` when building to select another
-    major. With `INSTALL_NODE=0`, the build skips the Node installation and browser
-    libraries. Projects install their own browser.
+    major. Set `INSTALL_NODE=0 INSTALL_PNPM=0` to build the common image from the standard
+    base without Node, pnpm, or Chromium's system libraries. With those switches, a custom
+    base keeps its own Node installation. Projects install their own browser.
 
     From a source checkout:
 

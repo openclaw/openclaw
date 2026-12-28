@@ -25,7 +25,10 @@ ENV PATH=${BUN_INSTALL_DIR}/bin:${BREW_INSTALL_DIR}/bin:${BREW_INSTALL_DIR}/sbin
 
 RUN --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/cache/apt,sharing=locked \
   --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-lists,target=/var/lib/apt,sharing=locked \
-  apt-get update \
+  if [ "$(readlink /usr/bin/node)" = /usr/lib/openclaw-sandbox/node ]; then \
+    rm -f /usr/bin/node /usr/lib/openclaw-sandbox/node; \
+  fi \
+  && apt-get update \
   && apt-get install -y --no-install-recommends ${PACKAGES}
 
 RUN --mount=type=cache,id=openclaw-sandbox-common-trixie-apt-cache,target=/var/cache/apt,sharing=locked \

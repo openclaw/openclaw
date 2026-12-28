@@ -6,7 +6,6 @@ skill="$root/skills/meme-maker"
 image="openclaw-sandbox-smoke-base:trixie-slim"
 OPENCLAW_SANDBOX_IMAGE="$image" timeout --kill-after=30s 10m "$root/scripts/sandbox-image-build.sh"
 
-# Exercise a detached bundled CLI with the same non-root, offline access as an agent.
 timeout --kill-after=30s 2m docker run --rm --network none --read-only \
   --mount "type=bind,source=$skill,target=/skill,readonly" "$image" sh -ec '
     id -un | grep -qx sandbox

@@ -86,6 +86,22 @@ jobs:
           timeout --kill-after=30s 2m docker run --rm openclaw-sandbox-common-smoke:trixie-slim sh -lc \
             'set -e; test "$(id -un)" = sandbox; dpkg -S /usr/bin/node; node --version | grep -E "^v22[.]"; npm --version; pnpm --version'
 
+      - name: Verify the common image with Node and pnpm disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_IMAGE=openclaw-sandbox-smoke-base:trixie-slim \
+            TARGET_IMAGE=openclaw-sandbox-common-no-node:trixie-slim \
+            PACKAGES=ca-certificates INSTALL_NODE=0 INSTALL_PNPM=0 INSTALL_BUN=0 INSTALL_BREW=0 \
+            scripts/sandbox-common-setup.sh
+          timeout --kill-after=30s 2m docker run --rm --read-only --network none \
+            openclaw-sandbox-common-no-node:trixie-slim sh -ec '
+              test "$(id -un)" = sandbox
+              for tool in node npm pnpm; do
+                if command -v "$tool"; then exit 1; fi
+              done
+            '
+
       - name: Launch Chromium with system fonts as sandbox
         shell: bash
         run: |
