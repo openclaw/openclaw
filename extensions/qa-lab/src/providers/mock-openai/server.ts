@@ -2097,7 +2097,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         ? { plannedToolItemId: plannedTool.itemId }
         : {}),
     };
-    // Keep the plan separate so an active write never retains the request transcript.
+    // Keep the plan separate so active calls never retain the request transcript.
     const plan = {
       ...call,
       plannedToolName: plannedTool.name,
@@ -2126,15 +2126,11 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
       if (plan.plannedToolName === "sessions_yield") {
         task.started = true;
         // Other sessions can rotate the diagnostic log before a result arrives.
-        // Keep just this task's bounded identities, including duplicate yields.
+        // Keep this task's bounded plans, including duplicate yields.
         if (task.yields.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.yields.shift();
         }
-        task.yields.push({
-          ...call,
-          plannedToolName: "sessions_yield",
-          plannedWireToolName: plan.plannedWireToolName,
-        });
+        task.yields.push(plan);
       } else if (plan.plannedToolName === "write" && task.compactionRetryActive) {
         task.write = plan;
       } else if (plan.plannedToolName === "wait" && root) {

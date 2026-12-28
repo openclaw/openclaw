@@ -456,7 +456,7 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
-    // Editing the write arguments can leave the original target marker intact.
+    // Editing the arguments can leave the original target marker intact.
     // Bind replays to the same code that issued the call.
     if (
       call.name === "exec" &&
@@ -470,8 +470,10 @@ function conflictsWithToolPlan(
     ) {
       return true;
     }
+    // A yield recovered after restart has only an identity. Never bind it
+    // to arbitrary echoed arguments as if we had issued them.
     return (
-      expected.plannedToolName === "write" &&
+      (expected.plannedToolName === "write" || expected.plannedToolArgs !== undefined) &&
       !isDeepStrictEqual(target.args, expected.plannedToolArgs)
     );
   });

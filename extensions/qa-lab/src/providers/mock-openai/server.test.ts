@@ -2272,6 +2272,39 @@ describe("qa mock openai server", () => {
     },
   );
 
+  it.each(["sessions_yield", "exec"])(
+    "rejects changed arguments on an issued yield (%s)",
+    async (name) => {
+      const server = await startMockServer();
+      const options = {
+        tools: [MESSAGE_TOOL, ...(name === "exec" ? CODE_MODE_TOOLS : [SESSIONS_YIELD_TOOL])],
+        client_metadata: { session_id: "rejection" },
+      };
+      const input = userInputs(
+        "Yield rejection QA check.",
+        functionCall("image_generate", {}, "image"),
+        toolResult("image", '{"status":"accepted"}'),
+      );
+      const issued = findToolCall(await respondOpenAi(server, input, options), name);
+      // Reuse valid generated code so both the target marker and its source agree.
+      const other = findToolCall(
+        await respondOpenAi(server, "Subagent self yield QA worker.", {
+          ...options,
+          client_metadata: { session_id: "other" },
+        }),
+        name,
+      );
+      expect(other.arguments).not.toEqual(issued.arguments);
+      const receipt = toolResult(callIdOf(issued, name), '{"status":"error"}');
+      const replay = (call: Record<string, unknown>) =>
+        respondOpenAi(server, [...input, call, receipt], options);
+      expectNoTool(await replay({ ...issued, arguments: other.arguments }));
+      expect(callArgs(findToolCall(await replay(issued), "message"))).toMatchObject({
+        message: "QA-YIELD-REJECTION-ACK",
+      });
+    },
+  );
+
   it("acknowledges a rejected yield replay after restart", async () => {
     const server = await startMockServer();
     for (const flag of ["isError", "is_error"]) {
