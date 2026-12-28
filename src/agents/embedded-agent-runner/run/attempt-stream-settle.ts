@@ -69,6 +69,7 @@ import {
   wrapStreamFnWithProviderPromptState,
 } from "../provider-prompt-state.js";
 import { applySessionForkRequest, applySettledTurnRequest } from "../session-fork-request.js";
+import { markPromptDetourCheckpoint, PROMPT_DETOUR_CUSTOM_TYPE } from "../session-prompt-detour.js";
 import type { ToolResultPromptProjectionState } from "../session-prompt-state.js";
 import {
   resolveEmbeddedAgentApiKey,
@@ -107,6 +108,7 @@ export async function settleEmbeddedAttemptStream(input: {
   activeSession: AgentSession;
   sessionManager: SessionManager;
   toolResultPromptProjectionState: ToolResultPromptProjectionState;
+  promptDetour?: { replyId: string | undefined };
   withOwnedTranscriptWrite: WithOwnedTranscriptWrite;
   subscription: EmbeddedAttemptSubscription;
   state: {
@@ -308,6 +310,13 @@ export async function settleEmbeddedAttemptStream(input: {
             isCacheTtlEligibleProvider,
             toolResultPromptProjectionState: input.toolResultPromptProjectionState,
           });
+        }
+
+        if (input.promptDetour?.replyId && !timedOutDuringCompaction) {
+          await sessionManager.appendCustomEntryAsync(
+            PROMPT_DETOUR_CUSTOM_TYPE,
+            input.promptDetour,
+          );
         }
 
         if (timedOutDuringCompaction) {
@@ -600,7 +609,12 @@ export async function prepareEmbeddedAttemptTransport(input: {
         ? messages
         : projectAudioUploads(messages, audioUploadTranscripts);
       if (!attempt.sessionForkRequest?.cachedReply) {
-        return projected;
+        return attempt.exactToolGrant
+          ? projected
+          : markPromptDetourCheckpoint(
+              projected,
+              session.sessionManager[sessionManagerReadTranscriptBranch](),
+            );
       }
       const historyEnd = projected.findLastIndex((message) => message.role === "assistant");
       const fork = projected.slice();

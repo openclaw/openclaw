@@ -19,6 +19,7 @@ import { SessionManager } from "../../sessions/index.js";
 import { serializeCacheTtlToolResultProjections } from "../cache-ttl-checkpoint.js";
 import { readLastCacheTtlTimestamp } from "../cache-ttl.js";
 import { log } from "../logger.js";
+import { PROMPT_DETOUR_CUSTOM_TYPE } from "../session-prompt-detour.js";
 import {
   clearEmbeddedSessionPromptStates,
   createToolResultPromptProjectionState,
@@ -106,6 +107,17 @@ function settleWithPlugins(input: SettleInput) {
 describe("settleEmbeddedAttemptStream liveness", () => {
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it("records the chat's last reply only for a run with its own prompt series", async () => {
+    const sessionManager = SessionManager.inMemory();
+    await settleEmbeddedAttemptStream(createSettleFixture({ sessionManager }));
+    expect(sessionManager.getBranch()).toEqual([]);
+    const promptDetour = { replyId: "chat-reply" };
+    await settleEmbeddedAttemptStream(createSettleFixture({ sessionManager, promptDetour }));
+    expect(sessionManager.getBranch()).toMatchObject([
+      { type: "custom", customType: PROMPT_DETOUR_CUSTOM_TYPE, data: promptDetour },
+    ]);
   });
 
   it.each([false, true])("settles block-reply flush (held=%s)", async (held) => {

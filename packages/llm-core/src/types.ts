@@ -269,7 +269,8 @@ export interface UserMessage {
    */
   runtimeContextCarrierRetained?: boolean;
   operatorMessage?: { turnScoped: boolean };
-  cacheCheckpoint?: false;
+  /** False keeps cache markers off this message. True: an earlier request of this series ended here. */
+  cacheCheckpoint?: boolean;
 }
 
 export const RUNTIME_CONTEXT_CUSTOM_TYPE = "openclaw.runtime-context";
@@ -428,6 +429,7 @@ export interface ToolResultMessage<TDetails = unknown> {
   details?: TDetails;
   isError: boolean;
   timestamp: number;
+  cacheCheckpoint?: true;
 }
 
 export type HistoryUsage = Omit<Usage, "cost"> & { cost?: Usage["cost"] };

@@ -28,6 +28,7 @@ import { runContextEngineMaintenance } from "../context-engine-maintenance.js";
 import { hasCommittedMessagingToolDeliveryEvidence } from "../delivery-evidence.js";
 import { log } from "../logger.js";
 import { markActiveEmbeddedRunAbandoned, type EmbeddedAgentQueueHandle } from "../runs.js";
+import { PROMPT_DETOUR_CUSTOM_TYPE } from "../session-prompt-detour.js";
 import { buildEmbeddedForegroundPromptContext } from "./agent-end-context.js";
 import { buildEmbeddedAgentHookContext } from "./agent-hook-context.js";
 import type { EmbeddedAttemptExecutionPhaseInput } from "./attempt-execution-types.js";
@@ -222,7 +223,12 @@ export async function completeEmbeddedAttemptAfterTurn(
       let entryId = sessionManager.getLeafId();
       while (entryId) {
         const entry = sessionManager.getEntry(entryId);
-        if (!entry || entry.type !== "custom" || entry.customType !== "openclaw.cache-ttl") {
+        if (
+          !entry ||
+          entry.type !== "custom" ||
+          (entry.customType !== "openclaw.cache-ttl" &&
+            entry.customType !== PROMPT_DETOUR_CUSTOM_TYPE)
+        ) {
           terminalEntryId = entry ? entryId : null;
           break;
         }

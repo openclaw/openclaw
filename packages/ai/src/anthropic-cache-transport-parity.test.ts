@@ -144,6 +144,32 @@ describe("Anthropic cache checkpoint transport parity", () => {
     },
   );
 
+  it.each(["provider", "transport"] as const)(
+    "%s marks a series' previous checkpoint again after requests of another series",
+    async (implementation) => {
+      for (const chat of [context.messages, appendToolTurn(context.messages, 1)]) {
+        const first = await capture(implementation, { messages: chat });
+        const written = markerPaths(first).findLast((path) => path.startsWith("messages"))!;
+        const checkpoint = chat.at(-1)!;
+        const messages: Context["messages"] = [
+          ...chat.slice(0, -1),
+          Object.assign({}, checkpoint, { cacheCheckpoint: true }),
+        ];
+        for (let alert = 0; alert <= 12; alert++) {
+          messages.push(
+            assistantMessage(anthropicModel, [textBlock("ok")], { timestamp: 10 + alert * 2 }),
+            { role: "user", content: `Alert ${alert}`, timestamp: 11 + alert * 2 },
+          );
+        }
+        const next = await capture(implementation, { messages });
+        const last = (next.messages as unknown[]).length - 1;
+        expect(markerPaths(next).filter((path) => path.startsWith("messages"))).toEqual(
+          [written, `messages[${last}].content[0]`].toSorted(),
+        );
+      }
+    },
+  );
+
   it.each([
     { name: "absent", systemPrompt: undefined },
     { name: "only dynamic", systemPrompt: `${SYSTEM_PROMPT_CACHE_BOUNDARY}Dynamic` },

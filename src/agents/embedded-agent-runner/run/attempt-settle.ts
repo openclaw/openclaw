@@ -245,6 +245,7 @@ async function runSettledPhase(
           activeSession,
           sessionManager,
           toolResultPromptProjectionState,
+          promptDetour: sessionRuntime.sessionPromptState.detached,
           withOwnedTranscriptWrite: input.sessionLock.withOwnedTranscriptWrite,
           state: streamSettleState,
           getRunAbortDeadlineAtMs,

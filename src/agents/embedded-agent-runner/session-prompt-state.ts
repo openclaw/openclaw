@@ -38,6 +38,7 @@ import {
 import { log } from "./logger.js";
 import { buildSystemUpdateMessage } from "./run/runtime-context-prompt.js";
 import { promptDelta } from "./session-prompt-delta.js";
+import { findPromptDetourReplyId } from "./session-prompt-detour.js";
 import { resolvePromptHistoryId } from "./session-prompt-history-id.js";
 import {
   promptUpdateKeeps,
@@ -67,7 +68,7 @@ export type ToolResultPromptProjectionState = CacheTtlProjectionInput & {
 
 type EmbeddedSessionPromptState = {
   activeAttempts: number;
-  detached?: true;
+  detached?: { replyId: string | undefined };
   usageRanking?: {
     routeKey: string;
     historyId: string | null;
@@ -961,7 +962,13 @@ export function detachSessionPromptState(
     entries,
     historyBoundaryCount,
   });
-  return restart ? state : { activeAttempts: 0, toolResults: state.toolResults, detached: true };
+  return restart
+    ? state
+    : {
+        activeAttempts: 0,
+        toolResults: state.toolResults,
+        detached: { replyId: findPromptDetourReplyId(entries) },
+      };
 }
 
 export function composeSessionPermissionNotice(
