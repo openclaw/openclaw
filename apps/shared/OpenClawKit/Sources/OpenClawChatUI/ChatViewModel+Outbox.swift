@@ -244,7 +244,7 @@ extension OpenClawChatViewModel {
     }
 
     /// Earlier versions could save a transcript without its last entry while a message waited.
-    private func outboxBranchState(
+    func outboxBranchState(
         for scope: OpenClawChatOutboxScope,
         in outbox: any OpenClawChatCommandOutbox) async -> OpenClawChatOutboxBranchState?
     {

@@ -206,17 +206,19 @@ extension OpenClawChatViewModel {
                 ?? Self.transcriptLeafEntryID(in: messages)
         }
         guard transcriptCache != nil || tip != nil else { return }
-        let branchStateTask: Task<OpenClawChatOutboxBranchState?, Never>? = if let outbox, let scope, tip != nil {
-            Task { await outbox.branchState(for: scope) }
-        } else {
-            nil
-        }
         // Chain writes so an older snapshot can never land after a newer one;
         // detached tasks alone give no ordering guarantee across awaits.
         let confirmedOlderIDs = self.olderHistoryMessageIDs.subtracting(self.provisionalOlderHistoryIDs)
         let previous = pendingCacheWriteTask
-        pendingCacheWriteTask = Task.detached {
+        pendingCacheWriteTask = Task.detached { [weak self] in
             await previous?.value
+            let recovered: OpenClawChatOutboxBranchState? = if let outbox, let scope, transcriptCache != nil {
+                await self?.outboxBranchState(for: scope, in: outbox)
+            } else if let outbox, let scope, tip != nil {
+                await outbox.branchState(for: scope)
+            } else {
+                nil
+            }
             if let transcriptCache {
                 let redacted = messages.contains { $0.privateCommandRedactedContent != nil }
                     ? messages.map(\.retiringPrivateCommandDisplay) : messages
@@ -241,8 +243,7 @@ extension OpenClawChatViewModel {
             if let outbox,
                let scope,
                let tip,
-               let branchStateTask,
-               let expectedEpoch = await branchStateTask.value?.epoch
+               let expectedEpoch = recovered?.epoch
             {
                 _ = await outbox.updateLastActiveLeafEntryID(
                     tip,
