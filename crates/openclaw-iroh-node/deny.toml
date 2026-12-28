@@ -10,6 +10,6 @@ allow = [
     "Zlib",
 ]
 exceptions = [
-    { name = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
-    { name = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
