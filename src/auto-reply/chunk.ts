@@ -12,6 +12,7 @@ import {
   findListContinuationEdits,
   findMarkdownSplitSpans,
   findNestedMarkdownSplitSpans,
+  findUnclosedCodeEnd,
   type MarkdownSplitFence,
   type MarkdownSplitSpans,
   type MarkdownTextEdit,
@@ -221,9 +222,9 @@ function packParagraphs(
 
   for (const [index, { text: part, start: partStart }] of parts.entries()) {
     const trimmed = trimEndWhitespaceGraphemes(part);
-    const fence = nestedSpans && findFenceSpanAt(nestedSpans.fences, partStart + trimmed.length);
-    const endsInCode = fence?.endsWithContainer && !trimmed.endsWith(fence.marker);
-    const paragraph = endsInCode ? part.slice(0, fence.end - partStart) : trimmed;
+    const codeEnd =
+      nestedSpans && findUnclosedCodeEnd(normalized, nestedSpans, partStart + trimmed.length);
+    const paragraph = codeEnd === undefined ? trimmed : part.slice(0, codeEnd - partStart);
     if (!paragraph) {
       continue;
     }
@@ -241,7 +242,6 @@ function packParagraphs(
   if (nestedSpans) {
     const spansStillFit = normalized === packed || normalized === `${packed}\n`;
     const spans = spansStillFit ? nestedSpans : findMarkdownSplitSpans(packed);
-    // Dropping a line of nonbreaking spaces can put the next message inside a fence.
     if (!messages.some(({ start }) => findFenceSpanAt(spans.fences, start))) {
       const source = prepareMarkdownSplit(packed, limit, spans);
       return messages.flatMap(({ start, end }) => splitMarkdownRange(source, start, end));
@@ -312,6 +312,7 @@ function prepareMarkdownSplit(text: string, limit: number, splitSpans: MarkdownS
     ...splitSpans.fences,
     ...links.map(([start, end]) => ({ start, end })),
   ].toSorted((left, right) => left.start - right.start);
+  const openItems: MarkdownSplitSpans["listItems"] = [];
   return {
     ...splitSpans,
     text,
@@ -319,6 +320,7 @@ function prepareMarkdownSplit(text: string, limit: number, splitSpans: MarkdownS
     links,
     breakSpans,
     findEnd: createGraphemeChunkEndFinder(text),
+    cursor: { link: 0, listItem: 0, openItems },
   };
 }
 
@@ -328,22 +330,22 @@ function splitMarkdownRange(
   rangeEnd: number,
 ): string[] {
   const { text, normalizedLimit, fences: spans, links, listItems, breakSpans, findEnd } = source;
+  const { cursor } = source;
   const chunks: string[] = [];
-  let linkIndex = 0;
-  let itemIndex = 0;
-  let openItems: MarkdownSplitSpans["listItems"] = [];
   let start = rangeStart;
   let reopenFence: MarkdownSplitFence | undefined;
 
   while (start < rangeEnd) {
-    for (let item = listItems[itemIndex]; item && item.start < start; item = listItems[itemIndex]) {
-      openItems.push(item);
-      itemIndex += 1;
+    let item = listItems[cursor.listItem];
+    while (item && item.start < start) {
+      cursor.openItems.push(item);
+      cursor.listItem += 1;
+      item = listItems[cursor.listItem];
     }
-    openItems = openItems.filter((item) => item.end > start);
+    cursor.openItems = cursor.openItems.filter(({ end }) => end > start);
     let edits =
-      openItems.length > 0
-        ? findListContinuationEdits(text, source, openItems, start, normalizedLimit)
+      cursor.openItems.length > 0
+        ? findListContinuationEdits(text, source, cursor.openItems, start, normalizedLimit)
         : [];
     const reopenPrefix = reopenFence
       ? resolveFenceReopenPrefix(reopenFence, start, normalizedLimit, isMidLine(text, start, edits))
@@ -366,10 +368,10 @@ function splitMarkdownRange(
     const softBreak = pickSafeBreakIndex(text, start, windowEnd, breakSpans);
     const cutsReplacedPrefix = edits.some((edit) => edit.start < softBreak && softBreak < edit.end);
     let breakIdx = findEnd(start, windowEnd, cutsReplacedPrefix ? -1 : softBreak);
-    let link = links[linkIndex];
+    let link = links[cursor.link];
     while (link && link[1] <= breakIdx) {
-      linkIndex += 1;
-      link = links[linkIndex];
+      cursor.link += 1;
+      link = links[cursor.link];
     }
     if (link && link[0] > start && link[0] < breakIdx) {
       breakIdx = findEnd(start, link[0]);

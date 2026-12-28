@@ -571,6 +571,12 @@ describe("chunkMarkdownTextWithMode", () => {
     ["10. Run:\n\n    ```sh\n    go\n    \u00a0", ["10. Run:", "```sh\ngo\n\u00a0\n```"]],
     ["> ```sh\n> go\u00a0\n\n- Done", ["> ```sh\n> go\u00a0", "- Done"]],
     ["- Run:\n\n  ```sh\n  go\n  ```\u00a0", ["- Run:", "```sh\ngo\n```"]],
+    ["- Run:\n\n  ```sh\n  go ```\u00a0", ["- Run:", "```sh\ngo ```\u00a0\n```"]],
+    ["- Run:\n\n  ```sh\n  > ```\u00a0", ["- Run:", "```sh\n> ```\u00a0\n```"]],
+    ["- Run:\n\n  ```sh\n      ```\u00a0", ["- Run:", "```sh\n    ```\u00a0\n```"]],
+    ["- Run:\n\n   ```\n      ```\u00a0", ["- Run:", "```\n   ```\u00a0\n```"]],
+    ["- Run:\n\n  ```sh\n  go\u2028```\u00a0", ["- Run:", "```sh\ngo\u2028```\u00a0\n```"]],
+    ["- Run this:\n\n  ```\n  \u00a0", ["- Run this:", "```\n\u00a0\n```"]],
   ])("keeps the end of the code in %j in newline mode", (text, expected) => {
     expect(chunkMarkdownTextWithMode(text, 20, "newline")).toEqual(expected);
   });

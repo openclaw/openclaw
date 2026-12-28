@@ -296,6 +296,24 @@ export function findListContinuationEdits(
   return edits.toSorted((left, right) => left.start - right.start);
 }
 
+export function findUnclosedCodeEnd(
+  markdown: string,
+  { fences, containerLines }: MarkdownSplitSpans,
+  end: number,
+): number | undefined {
+  const fence = findFenceSpanAt(fences, end);
+  if (!fence?.endsWithContainer) {
+    return undefined;
+  }
+  const lineStart = markdown.lastIndexOf("\n", end - 1) + 1;
+  const line = containerLines[findFirstEndAfter(containerLines, lineStart)];
+  if (line?.start !== lineStart || lineStart === fence.start) {
+    return fence.end;
+  }
+  const code = " ".repeat(line.ownIndent) + markdown.slice(line.end, end);
+  return new RegExp(`^ {0,3}${fence.marker}+$`).test(code) ? undefined : fence.end;
+}
+
 function resolveOpenFenceEnd(
   fence: MarkdownSplitFence | undefined,
   start: number,
