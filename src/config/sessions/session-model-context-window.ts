@@ -38,9 +38,17 @@ function readToolResultOwners(messages: readonly AgentMessage[]): ModelContextPa
 export function selectBoundedModelRequests(
   requests: ModelContextRequest[],
   readSizes: (requests: readonly ModelContextRequest[]) => Map<ContextEntry, number>,
-  limits: SessionModelContextLimits,
+  budget: SessionModelContextLimits,
   prefix?: Partial<ModelContextPrefix>,
+  pending: readonly ModelContextRequest[] = [],
 ): ModelContextRequest[] {
+  const pendingBytes = pending.length
+    ? [...readSizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
+    : 0;
+  if (pendingBytes > budget.maxBytes) {
+    throw new RangeError("Required background result payload exceeds the model-context limit");
+  }
+  const limits = { ...budget, maxBytes: budget.maxBytes - pendingBytes };
   const boundary = requests.find(
     ({ entry }) => entry.type === "compaction" || entry.type === "reset",
   );

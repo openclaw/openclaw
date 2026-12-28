@@ -66,6 +66,20 @@ it("keeps the model window cutoff when reading only the recent history", () =>
     expect(cutoff(10, 8192)).toBe(1);
     expect(cutoff(3, 8192)).toBe(3);
     expect(cutoff(10, 2048)).toBe(2);
+    await appendTranscriptMessage(scope, {
+      eventId: "pending",
+      message: {
+        ...makeAgentAssistantMessage({
+          provider: "openclaw",
+          model: "automation-result",
+          content: [{ type: "text", text: "x".repeat(5000) }],
+        }),
+        excludeFromContext: true,
+        openclawModelPlacement: "pending",
+      },
+    });
+    await waitForSessionTranscriptProjection(scope);
+    expect(cutoff(10, 8192)).toBe(2);
   }));
 
 it("streams long full-fidelity contexts and closes early readers", () =>

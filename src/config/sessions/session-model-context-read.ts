@@ -85,20 +85,8 @@ export function projectSessionModelContext(
 ): SessionTranscriptModelContext {
   const requests = prepared?.requests ?? collectSessionModelContextRequests(entries);
   const pending = collectSessionPendingBackgroundResultRequests(entries);
-  const pendingBytes =
-    limits && pending.length
-      ? [...readModelEntrySizes(pending).values()].reduce((total, bytes) => total + bytes, 0)
-      : 0;
-  if (limits && pendingBytes > limits.maxBytes) {
-    throw new RangeError("Required background result payload exceeds the model-context limit");
-  }
   const selected = limits
-    ? selectBoundedModelRequests(
-        requests,
-        readModelEntrySizes,
-        { ...limits, maxBytes: limits.maxBytes - pendingBytes },
-        prepared?.prefix,
-      )
+    ? selectBoundedModelRequests(requests, readModelEntrySizes, limits, prepared?.prefix, pending)
     : requests;
   const payloads = readModelEntries(pending.length ? [...selected, ...pending] : selected);
   const retired = new Set<ContextEntry>();

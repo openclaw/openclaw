@@ -44,6 +44,7 @@ import {
 } from "./session-model-context-pages.js";
 import {
   collectSessionModelContextRequests,
+  collectSessionPendingBackgroundResultRequests,
   isModelContextSource,
 } from "./session-model-context-read.js";
 import {
@@ -191,44 +192,77 @@ export function readHistoryTailStart(
       .where("active.session_id", "=", resolved.sessionId)
       .where("active.event_seq", "<=", lastSeq)
       .select(["active.active_position", "active.event_seq"]);
-    const requestsFor = (sequences: number[]) => {
-      const rows = new Map<number, ModelContextNavigationRow>();
-      for (const batch of chunkItems(
-        sequences.filter((seq) => !navigation.has(seq)),
-        MODEL_CONTEXT_PAYLOAD_BATCH_SIZE,
-      )) {
-        for (const row of readRows(-1, lastSeq, batch)) {
-          rows.set(row.entry.seq, row);
+    function* loadRows(events: Iterable<{ event_seq: number }>) {
+      const load = (sequences: number[]) => {
+        const missing = sequences.filter((seq) => !navigation.has(seq));
+        const rows = new Map<number, ModelContextNavigationRow>();
+        if (missing.length) {
+          for (const row of readRows(-1, lastSeq, missing)) {
+            rows.set(row.entry.seq, row);
+          }
+        }
+        return sequences.map((seq) => (navigation.get(seq) ?? rows.get(seq))!);
+      };
+      const batch: number[] = [];
+      for (const { event_seq: seq } of events) {
+        batch.push(seq);
+        if (batch.length === MODEL_CONTEXT_PAYLOAD_BATCH_SIZE) {
+          yield* load(batch);
+          batch.length = 0;
         }
       }
-      const lookup = (seq: number) => navigation.get(seq) ?? rows.get(seq);
-      const entries = sequences.map((seq) => lookup(seq)!.entry);
+      yield* load(batch);
+    }
+    const deferred = new Map<string, ContextEntry>();
+    const excluded = active
+      .where("active.context_eligible", "=", 0)
+      .leftJoin("session_transcript_active_event_facts as facts", (join) =>
+        join
+          .onRef("facts.session_id", "=", "active.session_id")
+          .onRef("facts.seq", "=", "active.event_seq"),
+      )
+      .where((eb) =>
+        eb.or([eb("facts.seq", "is", null), eb("facts.dependency_navigation_json", "!=", "{}")]),
+      );
+    for (const row of loadRows(iterateSqliteQuerySync(database.db, excluded))) {
+      const { entry } = row;
+      if (entry.type === "message" && isPendingBackgroundResultMessage(entry.message)) {
+        navigation.set(entry.seq, row);
+        deferred.set(entry.id, entry);
+      }
+    }
+    const dependencies = [...deferred.values()];
+    if (dependencies.length) {
+      const controls = selectActiveTranscriptIdentityRows(database)
+        .select("active.event_seq")
+        .where("identity.session_id", "=", resolved.sessionId)
+        .where("identity.seq", "<=", lastSeq)
+        .where("identity.event_type", "in", ["custom", "reset", "branch_summary"]);
+      for (const row of loadRows(iterateSqliteQuerySync(database.db, controls))) {
+        if (row.entry.type !== "custom" || readBackgroundResultPlacement(row.entry)) {
+          dependencies.push(row.entry);
+        }
+      }
+    }
+    const pending = collectSessionPendingBackgroundResultRequests(
+      dependencies.toSorted((a, b) => a.seq - b.seq),
+    );
+    const requestsFor = (events: Iterable<{ event_seq: number }>) => {
+      const rows = Array.from(loadRows(events));
+      const entries = rows.map((row) => row.entry);
       const sources: ContextEntry[] = [];
       for (const entry of entries) {
         for (const id of readBackgroundResultPlacement(entry)?.resultEntryIds ?? []) {
-          if (entries.some((candidate) => candidate.id === id)) {
-            continue;
-          }
-          const source = executeSqliteQueryTakeFirstSync(
-            database.db,
-            selectActiveTranscriptIdentityRows(database)
-              .select("identity.seq")
-              .where("identity.session_id", "=", resolved.sessionId)
-              .where("identity.event_id", "=", id)
-              .where("identity.seq", "<", entry.seq),
-          );
-          if (source) {
-            const [row] = readRows(source.seq - 1, source.seq);
-            if (row) {
-              rows.set(source.seq, row);
-              sources.push(row.entry);
-            }
+          const source = deferred.get(id);
+          if (source && !entries.includes(source)) {
+            sources.push(source);
           }
         }
       }
+      const bySeq = new Map(rows.map((row) => [row.entry.seq, row]));
       return collectSessionModelContextRequests([...sources, ...entries]).map((request) => ({
         request,
-        row: lookup(request.entry.seq)!,
+        row: (navigation.get(request.entry.seq) ?? bySeq.get(request.entry.seq))!,
       }));
     };
     const candidates = active
@@ -243,7 +277,7 @@ export function readHistoryTailStart(
       );
       return {
         nextBefore: recent.at(-1)?.active_position ?? 0,
-        batch: requestsFor(recent.toReversed().map((row) => row.event_seq)),
+        batch: requestsFor(recent.toReversed()),
       };
     };
     const kept = reset
@@ -272,8 +306,8 @@ export function readHistoryTailStart(
       appendNewestFirst(page.batch);
       before = page.nextBefore;
     }
-    appendNewestFirst(requestsFor(Array.from(kept, (row) => row.event_seq)));
-    const selected = selectBoundedModelRequests(requests.toReversed(), readSizes, limits, {
+    appendNewestFirst(requestsFor(kept));
+    const prefix = {
       get bytes() {
         let bytes = 0;
         while (before > 0) {
@@ -285,7 +319,14 @@ export function readHistoryTailStart(
         }
         return bytes;
       },
-    });
+    };
+    const selected = selectBoundedModelRequests(
+      requests.toReversed(),
+      readSizes,
+      limits,
+      prefix,
+      pending,
+    );
     const entry = selected.find((request) => request.entry.type !== "reset")?.entry;
     return parseDateFirstTimestampMs(
       entry?.type === "message" ? entry.message.timestamp : entry?.timestamp,
