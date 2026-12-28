@@ -106,7 +106,7 @@ export function bindSessionPendingInputMentionInvitation(
 export function prepareCollectedInputOrigin(receipt: SessionPendingInputReceipt) {
   const sources = receiptOwners.get(receipt)?.sources;
   if (!sources) {
-    return;
+    return undefined;
   }
   const renewals: Promise<void>[] = [];
   for (const source of sources) {
@@ -248,6 +248,7 @@ export function bindSessionPendingInputSources(
     ...first,
     redeliveredMedia: undefined,
     assertCurrent: assertSessionPendingInputLifetimeCurrent.bind(undefined, first),
+    preparePendingClaim: undefined,
     assertMentionInvitationCurrent: undefined,
     authority: undefined,
     requesterOrigin: undefined,
@@ -435,7 +436,7 @@ async function stagePreparedPendingInput(
   const assertPrepared = (
     facts: PendingInputCustodyGrant | undefined,
     guard: () => void,
-    assertSourceCurrent = store.assertCurrent,
+    assertSourceCurrent: () => void,
   ) => {
     using _ = observeDiagnosticsTimelinePhases("persist.stage.commitAuthority");
     if (options.authority) {
@@ -641,7 +642,9 @@ async function stagePreparedPendingInput(
           }
           (options.authority?.assertLifetimeCurrent ?? assertCompletion)();
           completion = store
-            .mutate(completionInput(outcome), (_, facts) => assertPrepared(facts, assertCompletion))
+            .mutate(completionInput(outcome), (_, facts, assertSourceCurrent) =>
+              assertPrepared(facts, assertCompletion, assertSourceCurrent),
+            )
             .then((receipt) => {
               if (!receipt.outcome) {
                 throw new Error("Input completion omitted its committed outcome");
@@ -844,15 +847,19 @@ async function stagePreparedPendingInput(
                 ? JSON.stringify(origin.decodeQueuedOperatorRecoverySource(options.recoverySource))
                 : undefined),
           },
-          (_stage, facts) => {
-            assertPrepared(facts, () => {
-              options.assertCurrent();
-              if (!existing) {
-                options.assertFreshInputCurrent?.();
-              }
-              assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
-              assertUnowned(facts?.candidate);
-            });
+          (_stage, facts, assertSourceCurrent) => {
+            assertPrepared(
+              facts,
+              () => {
+                options.assertCurrent();
+                if (!existing) {
+                  options.assertFreshInputCurrent?.();
+                }
+                assertAgentRunLifecycleGenerationCurrent(lifecycleGeneration);
+                assertUnowned(facts.candidate);
+              },
+              assertSourceCurrent,
+            );
           },
           (facts, assertSourceCurrent) => {
             using _ = observeDiagnosticsTimelinePhases("persist.stage.publication");
