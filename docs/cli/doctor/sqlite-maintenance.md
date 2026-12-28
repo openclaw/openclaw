@@ -153,10 +153,15 @@ engine:
 3. Copy `database-archive/<number>/agent/openclaw-agent.sqlite` from the former
    agent folder to where the current database was. Copy it; do not move it, so
    the archive stays complete.
-4. Run `openclaw doctor --fix`, then start the Gateway: `openclaw gateway start`.
+4. Some older transcripts are stored as files, not in the database. If
+   `database-archive/<number>/sessions/cold/` exists, first copy the current
+   agent's `<state directory>/agents/<agent>/sessions/cold/` to your backup, then
+   copy the archived files into it. Without them those chats appear in the list
+   but their history does not open.
+5. Run `openclaw doctor --fix`, then start the Gateway: `openclaw gateway start`.
 
 To go back, stop the Gateway, move the database you copied away, and return the
-files from your backup.
+files from your backup, including the saved `sessions/cold/` files.
 
 ## Session SQLite migration
 

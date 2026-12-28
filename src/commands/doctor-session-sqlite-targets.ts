@@ -5,6 +5,8 @@ import { resolveAgentDir } from "../agents/agent-scope-config.js";
 import { formatCliCommand } from "../cli/command-format.js";
 import { loadConfig } from "../config/config.js";
 import { resolveStateDir } from "../config/paths.js";
+import { createUpdateHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "../config/sessions/session-sqlite-target-paths.js";
 import { selectSessionStoreMaintenanceTargets } from "../config/sessions/targets-maintenance.js";
 import {
   resolveAgentSessionStoreTargetsSync,
@@ -65,6 +67,11 @@ export async function prepareDoctorSessionSqliteTargets(
   const resolved = owned
     ? { targets: [owned], knownTargets: [owned] }
     : resolveDoctorSessionSqliteTargets(params);
+  const isHeldFormer = createUpdateHeldFormerDatabaseMatcher(params.cfg, params.env);
+  resolved.targets = resolved.targets.filter(
+    (target) =>
+      !isHeldFormer(resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path),
+  );
   if (isDestructiveDoctorSessionSqliteMode(params.mode)) {
     assertDoctorSessionSqliteTargetsNotAliased({ ...params, ...resolved });
   }

@@ -464,6 +464,21 @@ function readSchema(pathname: string) {
   }
 }
 
+const UPGRADE_STAGING_PREFIX = ".openclaw-upgrade-";
+
+function removeAbandonedUpgradeCopies(versionDirectory: string) {
+  for (const entry of fs.readdirSync(versionDirectory, { withFileTypes: true })) {
+    const staging = path.join(versionDirectory, entry.name);
+    if (
+      entry.isDirectory() &&
+      entry.name.startsWith(UPGRADE_STAGING_PREFIX) &&
+      fs.readdirSync(staging).every((name) => name.startsWith(DATABASE_NAME))
+    ) {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+}
+
 async function upgradeArchivedDatabase(
   pathname: string,
   env: NodeJS.ProcessEnv,
@@ -479,9 +494,9 @@ async function upgradeArchivedDatabase(
     );
   }
   checkpoint(pathname);
-  const staging = fs.mkdtempSync(
-    path.join(path.dirname(path.dirname(pathname)), "upgrade-staging-"),
-  );
+  const versionDirectory = path.dirname(path.dirname(pathname));
+  removeAbandonedUpgradeCopies(versionDirectory);
+  const staging = fs.mkdtempSync(path.join(versionDirectory, UPGRADE_STAGING_PREFIX));
   const copy = path.join(staging, DATABASE_NAME);
   try {
     fs.copyFileSync(pathname, copy);

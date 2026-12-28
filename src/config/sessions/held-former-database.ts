@@ -1,6 +1,7 @@
 import path from "node:path";
 import { normalizeAgentId } from "@openclaw/normalization-core/agent-id";
 import { listAgentIds } from "../../agents/agent-roster.js";
+import { isTruthyEnvValue } from "../../infra/env.js";
 import { isPathInside } from "../../infra/path-guards.js";
 import { listOpenClawRegisteredAgentDatabases } from "../../state/openclaw-agent-db-registry-listing.js";
 import { isSameOpenClawAgentDatabasePath } from "../../state/openclaw-agent-db.paths.js";
@@ -47,4 +48,10 @@ export function createHeldFormerDatabaseMatcher(
   );
   return (databasePath: string) =>
     held.some((row) => isSameOpenClawAgentDatabasePath(row.path, databasePath));
+}
+
+export function createUpdateHeldFormerDatabaseMatcher(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+  return isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)
+    ? createHeldFormerDatabaseMatcher(cfg, env)
+    : () => false;
 }

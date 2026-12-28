@@ -4,7 +4,10 @@ import { DatabaseSync } from "node:sqlite";
 import "../flows/doctor-health.test-support.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { loadCombinedSessionStoreForGatewayCore } from "../config/sessions/combined-store-gateway.native.js";
-import { createHeldFormerDatabaseMatcher } from "../config/sessions/held-former-database.js";
+import {
+  createHeldFormerDatabaseMatcher,
+  createUpdateHeldFormerDatabaseMatcher,
+} from "../config/sessions/held-former-database.js";
 import { seedClaim } from "../config/sessions/legacy-main-session-migration.test-support.js";
 import { writeOpenClawConfig } from "../config/test-helpers.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
@@ -837,8 +840,42 @@ it("keeps a file the operator put beside an archived database", async () => {
     expect(fs.readFileSync(`${database}.upgrade`, "utf8")).toBe("mine");
     expect(fs.readFileSync(path.join(beside, "note"), "utf8")).toBe("mine");
     expect(
-      fs.readdirSync(archiveOf(stateDir, 1)).filter((name) => name.startsWith("upgrade-staging-")),
+      fs
+        .readdirSync(archiveOf(stateDir, 1))
+        .filter((name) => name.startsWith(".openclaw-upgrade-")),
     ).toEqual([]);
+  });
+});
+
+it("removes the copy an interrupted upgrade left, and nothing else", async () => {
+  await withFormerStore(async ({ stateDir }) => {
+    await archive(config({ scribe: {} }));
+    const version = archiveOf(stateDir, 1);
+    const abandoned = path.join(version, ".openclaw-upgrade-old");
+    const kept = path.join(version, ".openclaw-upgrade-notes");
+    for (const [directory, name] of [
+      [abandoned, "openclaw-agent.sqlite"],
+      [kept, "note"],
+    ] as const) {
+      fs.mkdirSync(directory);
+      fs.writeFileSync(path.join(directory, name), "x");
+    }
+    setSchemaVersion(
+      path.join(version, "agent", "openclaw-agent.sqlite"),
+      OPENCLAW_AGENT_SCHEMA_VERSION - 1,
+    );
+    await archive(config({ scribe: {} }));
+    expect(fs.existsSync(abandoned)).toBe(false);
+    expect(fs.existsSync(kept)).toBe(true);
+  });
+});
+
+it("hides a former database from repairs only during an update", async () => {
+  await withFormerStore(async ({ former }) => {
+    const cfg = config({ scribe: {} });
+    expect(createUpdateHeldFormerDatabaseMatcher(cfg, process.env)(former)).toBe(false);
+    const env = { ...process.env, OPENCLAW_UPDATE_IN_PROGRESS: "1" };
+    expect(createUpdateHeldFormerDatabaseMatcher(cfg, env)(former)).toBe(true);
   });
 });
 
