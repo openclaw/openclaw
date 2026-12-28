@@ -546,6 +546,7 @@ export const nextcloudTalkPlugin: ChannelPlugin<ResolvedNextcloudTalkAccount> =
     outbound: {
       base: {
         deliveryMode: "direct",
+        uploadsLocalMedia: true,
         chunker: (text, limit) =>
           getNextcloudTalkRuntime().channel.text.chunkMarkdownText(text, limit),
         chunkerMode: "markdown",

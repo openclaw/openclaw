@@ -441,6 +441,7 @@ export const signalPlugin: ChannelPlugin<ResolvedSignalAccount, SignalProbe> =
     outbound: {
       base: {
         deliveryMode: "direct",
+        uploadsLocalMedia: true,
         resolveTarget: ({ cfg, to, accountId }) => {
           const raw = to?.trim();
           if (!raw) {

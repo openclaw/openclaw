@@ -482,6 +482,7 @@ export const smsPlugin: ChannelPlugin<ResolvedSmsAccount, SmsProbe> = createChat
   },
   outbound: {
     deliveryMode: "gateway",
+    uploadsLocalMedia: true,
     chunker: chunkTextForOutbound,
     chunkerMode: "text",
     textChunkLimit: 1500,

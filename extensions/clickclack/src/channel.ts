@@ -181,6 +181,7 @@ export const clickClackPlugin: ChannelPlugin<ResolvedClickClackAccount> = create
   outbound: {
     base: {
       deliveryMode: "direct",
+      uploadsLocalMedia: true,
     },
     attachedResults: {
       channel: CHANNEL_ID,

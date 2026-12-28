@@ -5,7 +5,9 @@ import { createSolidPngBuffer } from "../../../test/helpers/image-fixtures.js";
 import { onTrustedMessageAuditEventForTest } from "../../audit/message-audit-events.test-support.js";
 import type { ReplyPayload } from "../../auto-reply/reply-payload.js";
 import type { ChannelOutboundAdapter } from "../../channels/plugins/types.adapters.js";
-import { loadWebMedia } from "../../media/web-media.js";
+import { createImageProcessorWithPixelLimits } from "../../media/image-processor.js";
+import { HostReadMediaTypeError } from "../../media/local-media-access.js";
+import { sentMediaDigestScope } from "../../media/sent-media-digests.js";
 import type { PluginHookMessageSentEvent } from "../../plugins/hook-message.types.js";
 import {
   initializeGlobalHookRunner,
@@ -25,9 +27,18 @@ import {
 } from "./delivery-queue.test-helpers.js";
 import { acceptedPreparedOutboundEntries } from "./prepared-batch.js";
 
+vi.mock("../../media/image-processor.js", { spy: true });
+
 let deliverOutboundPayloads: typeof import("./deliver.js").deliverOutboundPayloads;
 
-function installMediaAdapter(sendMedia: NonNullable<ChannelOutboundAdapter["sendMedia"]>): void {
+function installMediaAdapter(
+  sendMedia: NonNullable<ChannelOutboundAdapter["sendMedia"]>,
+  uploadsLocalMedia?: boolean,
+  sendText: ChannelOutboundAdapter["sendText"] = async () => ({
+    channel: "matrix",
+    messageId: "t",
+  }),
+): void {
   setActivePluginRegistry(
     createTestRegistry([
       {
@@ -37,7 +48,8 @@ function installMediaAdapter(sendMedia: NonNullable<ChannelOutboundAdapter["send
           id: "matrix",
           outbound: {
             deliveryMode: "direct",
-            sendText: async () => ({ channel: "matrix", messageId: "t" }),
+            uploadsLocalMedia,
+            sendText,
             sendMedia,
           },
         }),
@@ -63,6 +75,18 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
       forceDocument: true,
       ...(skipQueue ? { skipQueue: true } : { queuePolicy: "required" }),
       mediaAccess: { localRoots: [sourceDir] },
+    });
+  const sendHostRead = (
+    payloads: ReplyPayload[],
+    options: Partial<Parameters<typeof deliverOutboundPayloads>[0]>,
+  ) =>
+    deliverOutboundPayloads({
+      cfg: {},
+      channel: "matrix",
+      to,
+      payloads,
+      mediaAccess: { localRoots: [sourceDir], readFile: fs.readFile },
+      ...options,
     });
   async function expectNoSpool() {
     expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
@@ -117,7 +141,9 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     await expect(fs.readFile(source)).rejects.toThrow();
 
     const recovered: { mediaUrl: string; bytes: Buffer; forceDocument?: boolean }[] = [];
+    const readFile = vi.fn(async (file: string) => await fs.readFile(file));
     installMediaAdapter(async (ctx) => {
+      expect(readFile).not.toHaveBeenCalled();
       const mediaUrl = ctx.mediaUrl ?? "";
       recovered.push({
         mediaUrl,
@@ -125,14 +151,15 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
         forceDocument: ctx.forceDocument,
       });
       return { channel: "matrix", messageId: "recovered" };
-    });
+    }, true);
     await drainPendingDeliveriesCore({
       drainKey: "media-directive-test",
       logLabel: "media-directive drain",
       cfg: {},
       log: createRecoveryLog(),
       stateDir: tmpDir,
-      deliver: deliverOutboundPayloads,
+      deliver: (params) =>
+        deliverOutboundPayloads({ ...params, mediaAccess: { localRoots: [spoolRoot], readFile } }),
       selectEntry: (e) => ({ match: e.channel === "matrix", bypassBackoff: true }),
     });
 
@@ -165,13 +192,13 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
     await expectNoSpool();
   });
 
-  it.for(["skipQueue", "sensitive"])(
-    "reports one failure per logical payload when %s preflight refuses media",
+  it.for(["best_effort", "required", "skipQueue", "sensitive"] as const)(
+    "refuses the whole message once per payload before a %s send",
     async (mode, { onTestFinished }) => {
       const html = path.join(sourceDir, "report.html");
       await fs.writeFile(html, "not an html document");
       const sendMedia = vi.fn();
-      installMediaAdapter(sendMedia);
+      installMediaAdapter(sendMedia, true);
       const registry = createEmptyPluginRegistry();
       const failures: string[] = [];
       addTestHook({
@@ -187,72 +214,95 @@ describe("delivery-queue MEDIA-directive durability (end-to-end)", () => {
       initializeGlobalHookRunner(registry);
       onTestFinished(resetGlobalHookRunner);
       const outcomes: string[] = [];
-      onTrustedMessageAuditEventForTest((event) => {
-        if (event.action === "message.outbound.finished") {
-          outcomes.push(event.outcome);
-        }
-      });
+      onTestFinished(
+        onTrustedMessageAuditEventForTest((event) => {
+          if (event.action === "message.outbound.finished") {
+            outcomes.push(event.outcome);
+          }
+        }),
+      );
 
       await expect(
-        deliverOutboundPayloads({
-          cfg: {},
-          channel: "matrix",
-          to,
-          payloads: [
+        sendHostRead(
+          [
             { text: "caption", mediaUrls: [source, html], sensitiveMedia: mode === "sensitive" },
             { text: "following payload" },
           ],
-          mediaAccess: { localRoots: [sourceDir], readFile: fs.readFile },
-          skipQueue: mode === "skipQueue",
-        }),
+          {
+            skipQueue: mode === "skipQueue",
+            ...(mode === "required" ? { queuePolicy: mode } : {}),
+          },
+        ),
       ).rejects.toThrow(/hostReadCapability/);
       expect(sendMedia).not.toHaveBeenCalled();
       expect.soft(failures).toEqual(["caption", "following payload"]);
       expect(outcomes).toEqual(["failed", "failed"]);
+      expect(await loadPendingDeliveries(tmpDir)).toHaveLength(0);
+      expect(await fs.readdir(spoolRoot).catch(() => [])).toEqual([]);
     },
   );
 
   it.each(["best_effort", "skipQueue", "sensitive"] as const)(
-    "rejects the complete host-read batch before sending when %s",
+    "hands a refused file to a reference-only transport on a %s send",
     async (mode) => {
-      const png = path.join(sourceDir, "image.png");
       const html = path.join(sourceDir, "report.html");
-      await fs.writeFile(
-        png,
-        Buffer.from(
-          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/a9sAAAAASUVORK5CYII=",
-          "base64",
-        ),
-      );
       await fs.writeFile(html, "not an html document");
-      const sendMedia = vi.fn(
-        async (ctx: Parameters<NonNullable<ChannelOutboundAdapter["sendMedia"]>>[0]) => {
-          await loadWebMedia(ctx.mediaUrl!, {
-            localRoots: [sourceDir],
-            readFile: fs.readFile,
-            hostReadCapability: true,
-          });
-          return { channel: "matrix", messageId: "sent" };
-        },
+      const references: string[] = [];
+      installMediaAdapter(async (ctx) => {
+        references.push(ctx.mediaUrl ?? "");
+        return { channel: "matrix", messageId: "sent" };
+      });
+
+      await sendHostRead(
+        [{ text: "caption", mediaUrls: [source, html], sensitiveMedia: mode === "sensitive" }],
+        { skipQueue: mode === "skipQueue" },
       );
-      installMediaAdapter(sendMedia);
-      await expect(
-        deliverOutboundPayloads({
-          cfg: {},
-          channel: "matrix",
-          to,
-          payloads: [
-            {
-              text: "caption",
-              mediaUrls: [png, html],
-              ...(mode === "sensitive" ? { sensitiveMedia: true } : {}),
-            },
-          ],
-          mediaAccess: { localRoots: [sourceDir], readFile: fs.readFile },
-          ...(mode === "skipQueue" ? { skipQueue: true } : {}),
-        }),
-      ).rejects.toThrow();
+
+      expect(references).toEqual([source, html]);
+    },
+  );
+
+  it("checks an unqueued image without optimizing it or recording a sent digest", async () => {
+    const digests = new Map<string, string>();
+    const readFile = vi.fn(async (file: string) => await fs.readFile(file));
+    const sendMedia = vi.fn(async () => {
+      expect(readFile).toHaveBeenCalledTimes(1);
+      expect(digests).toEqual(new Map());
+      expect(createImageProcessorWithPixelLimits).not.toHaveBeenCalled();
+      return { channel: "matrix" as const, messageId: "sent" };
+    });
+    installMediaAdapter(sendMedia, true);
+    vi.mocked(createImageProcessorWithPixelLimits).mockClear();
+
+    await sentMediaDigestScope.run(digests, () =>
+      sendHostRead([{ text: "caption", mediaUrl: source }], {
+        skipQueue: true,
+        mediaAccess: { localRoots: [sourceDir], readFile },
+      }),
+    );
+
+    expect(sendMedia).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["best_effort", "skipQueue"] as const)(
+    "keeps healthy payloads moving on a bestEffort %s batch and refuses a single payload",
+    async (mode) => {
+      const html = path.join(sourceDir, "report.html");
+      await fs.writeFile(html, "not an html document");
+      const sendMedia = vi.fn(async () => {
+        throw new HostReadMediaTypeError("refused by transport");
+      });
+      const sendText = vi.fn(async () => ({ channel: "matrix" as const, messageId: "t" }));
+      installMediaAdapter(sendMedia, true, sendText);
+      const refused = { text: "caption", mediaUrl: html };
+      const options = { bestEffort: true, skipQueue: mode === "skipQueue" };
+
+      await expect(sendHostRead([refused], options)).rejects.toThrow(/hostReadCapability/);
       expect(sendMedia).not.toHaveBeenCalled();
+
+      await expect(sendHostRead([refused, { text: "healthy" }], options)).resolves.toHaveLength(1);
+      expect(sendMedia).toHaveBeenCalledTimes(1);
+      expect(sendText).toHaveBeenCalledTimes(1);
     },
   );
 });

@@ -29,8 +29,6 @@ import {
   resolveChannelHandlerParams,
 } from "./deliver-payload.js";
 import {
-  isOutboundDeliveryAdmissionClosedError,
-  OutboundAttachmentSendError,
   OutboundDeliveryError,
   OutboundDeliveryQueueStartError,
   type OutboundDeliveryResult,
@@ -518,19 +516,11 @@ export async function deliverOutboundPayloadsCore(
         for (const unit of mediaUnits) {
           throwIfAborted(abortSignal);
           const resultIndex = results.length;
-          let delivery;
-          try {
-            delivery = await sendMedia(
-              unit.caption ?? "",
-              unit.mediaUrl,
-              withPreparedTarget(unit.overrides),
-            );
-          } catch (error) {
-            if (isOutboundDeliveryAdmissionClosedError(error)) {
-              throw error;
-            }
-            throw new OutboundAttachmentSendError(unit.mediaUrl, error);
-          }
+          const delivery = await sendMedia(
+            unit.caption ?? "",
+            unit.mediaUrl,
+            withPreparedTarget(unit.overrides),
+          );
           const recorded = await recordIdentifiedDeliveryResult(delivery);
           adoptSuccessfulResultsSince(resultIndex);
           if (recorded) {

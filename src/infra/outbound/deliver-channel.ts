@@ -78,6 +78,15 @@ async function loadBootstrappedChannelPlugin(params: {
   };
 }
 
+export async function channelUploadsLocalMedia(params: {
+  cfg: OpenClawConfig;
+  agentId?: string;
+  channel: string;
+}): Promise<boolean> {
+  const { plugin } = await loadBootstrappedChannelPlugin(params);
+  return plugin?.outbound?.uploadsLocalMedia === true;
+}
+
 function scopeChannelHandler(
   handler: ChannelHandler,
   registry: PluginRegistry | undefined,

@@ -60,7 +60,7 @@ function resolveArtifactExtension(source: string): string {
   return ARTIFACT_EXT_RE.test(extension) ? extension.toLowerCase() : "";
 }
 
-function isSpoolableSource(source: string): boolean {
+export function isSpoolableSource(source: string): boolean {
   return !isPassThroughRemoteMediaSource(source) && !/^data:/i.test(source);
 }
 

@@ -6,8 +6,6 @@ import type { MessageReceipt } from "../message/types.js";
 
 export type ChannelDeliveryOutcome = {
   messageIds?: string[];
-  failedAttachment?: string;
-  deliveryCertainty?: "unknown";
   receipt?: MessageReceipt;
   threadId?: string;
   replyToId?: string;

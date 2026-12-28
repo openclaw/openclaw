@@ -1,4 +1,3 @@
-import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import type {
   AuditMessageDeliveryKind,
   AuditMessageFailureStage,
@@ -208,26 +207,6 @@ export class OutboundDeliveryError extends Error {
       );
     this.stage = options.stage ?? "unknown";
   }
-}
-
-export class OutboundAttachmentSendError extends Error {
-  constructor(
-    readonly failedAttachment: string,
-    cause: unknown,
-  ) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
-    this.name = "OutboundAttachmentSendError";
-  }
-}
-
-export function attachmentFailureDetails(error: unknown) {
-  const failure = collectNestedErrorCandidates(error).find(
-    (candidate): candidate is OutboundAttachmentSendError =>
-      candidate instanceof OutboundAttachmentSendError,
-  );
-  return failure
-    ? { failedAttachment: failure.failedAttachment, deliveryCertainty: "unknown" as const }
-    : {};
 }
 
 export class OutboundDeliveryQueueStartError extends Error {}

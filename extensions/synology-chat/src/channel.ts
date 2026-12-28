@@ -471,6 +471,7 @@ export const synologyChatPlugin = {
           };
     },
     deliveryMode: "gateway" as const,
+    uploadsLocalMedia: true,
     chunker: chunkTextForOutbound,
     chunkerMode: "markdown" as const,
     textChunkLimit: SYNOLOGY_CHAT_TEXT_CHUNK_LIMIT,

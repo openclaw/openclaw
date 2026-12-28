@@ -55,7 +55,6 @@ import {
 import {
   applyMessageCrossContextMarker,
   executeGatewayAction,
-  projectMessageActionPartialDelivery,
 } from "./message-action-execution.js";
 import {
   collectAttachmentSources,
@@ -676,22 +675,6 @@ export async function executeMessageSend(
     bestEffort: sendPayload.bestEffort,
     reply,
     threadId: resolvedThreadId ?? undefined,
-  }).catch((error: unknown) => {
-    const partial =
-      input.actionOrigin === "message-tool" && !input.gatewayOwnedDelivery
-        ? projectMessageActionPartialDelivery(error)
-        : undefined;
-    if (!partial) {
-      throw error;
-    }
-    return {
-      handledBy: "core" as const,
-      payload: partial,
-      sendResult: undefined,
-      toolResult: undefined,
-      deliveredText: undefined,
-      deliveredPayloads: undefined,
-    };
   });
 
   if (send.handledBy === "core") {

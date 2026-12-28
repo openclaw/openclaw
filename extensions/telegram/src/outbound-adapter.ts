@@ -346,6 +346,7 @@ export function createTelegramOutboundAdapter(
 
   return {
     deliveryMode: "direct",
+    uploadsLocalMedia: true,
     sendPayloadGroupsMedia: true,
     chunker: null,
     extractMarkdownImages: true,

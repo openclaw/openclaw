@@ -464,6 +464,7 @@ export const imessagePlugin: ChannelPlugin<ResolvedIMessageAccount, IMessageProb
     outbound: {
       base: {
         deliveryMode: "direct",
+        uploadsLocalMedia: true,
         chunker: chunkMarkdownText,
         chunkerMode: "markdown",
         textChunkLimit: 4000,

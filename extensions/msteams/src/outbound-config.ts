@@ -12,6 +12,7 @@ export function resolveMSTeamsEffectiveTextChunkLimit(configuredLimit?: number):
 
 export const msteamsOutboundConfig = {
   deliveryMode: "direct",
+  uploadsLocalMedia: true,
   chunker: chunkTextForOutbound,
   chunkerMode: "markdown",
   textChunkLimit: MSTEAMS_TEXT_CHUNK_LIMIT,

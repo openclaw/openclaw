@@ -57,6 +57,11 @@ Forward the host's `mediaAccess` unchanged. It includes the hosts blocked by
 reply delivery, use `resolveOutboundMediaAccessForConfig(cfg)` from `openclaw/plugin-sdk/outbound-media`.
 `resolveOutboundMediaAccess(params)` combines `mediaAccess` with older local-root and reader parameters.
 
+Set `outbound.uploadsLocalMedia: true` when your sender uploads local files and fails if OpenClaw refuses
+one, such as an HTML file that OpenClaw did not generate. OpenClaw then checks every file before the first
+send, so a refused file stops the whole message. Leave it unset if you send the file reference as text or
+continue without the file.
+
 ### Temporary public URLs
 
 If the platform must fetch media from a public URL, use `createHostedOutboundMediaStore(...)` from

@@ -206,6 +206,7 @@ const createDiscordOutbound = (
   replyTarget?: Pick<DiscordOutboundContext, "replyToId">,
 ): ChannelOutboundAdapter => ({
   deliveryMode: "direct",
+  uploadsLocalMedia: true,
   chunker: (text, limit, ctx) =>
     chunkDiscordTextWithMode(text, {
       maxChars: limit,

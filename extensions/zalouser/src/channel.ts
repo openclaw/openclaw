@@ -559,6 +559,7 @@ export const zalouserPlugin: ChannelPlugin<ResolvedZalouserAccount, ZalouserProb
     },
     outbound: {
       deliveryMode: "direct" as const,
+      uploadsLocalMedia: true,
       chunker: chunkTextForOutbound,
       chunkerMode: "markdown" as const,
       sendPayload: async (ctx: { payload: object } & Parameters<typeof sendZalouserOutbound>[0]) =>

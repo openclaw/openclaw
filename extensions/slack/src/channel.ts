@@ -205,6 +205,7 @@ const resolveSlackAllowlistNames = createAccountScopedAllowlistNameResolver({
 
 const slackChannelOutbound: ChannelOutboundAdapter = {
   deliveryMode: "direct",
+  uploadsLocalMedia: true,
   chunker: null,
   textChunkLimit: SLACK_TEXT_LIMIT,
   normalizePayload: ({ payload }) => normalizeSlackReplyPayload(payload),

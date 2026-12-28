@@ -40,7 +40,10 @@ import { createQueuedDeliveryOwner } from "./deliver-queue-state.js";
 import type { OutboundDeliveryResult, OutboundPayloadDeliveryOutcome } from "./deliver-types.js";
 import { markDurableDeliveryQueued } from "./delivery-completion.js";
 import { startDeliveryProducerLease } from "./delivery-queue-lease.js";
-import { preflightUnqueuedOutboundMedia } from "./delivery-queue-media-preflight.js";
+import {
+  preflightUnqueuedOutboundMedia,
+  refusedMediaStopsDelivery,
+} from "./delivery-queue-media-preflight.js";
 import {
   claimReusableDeliveryPlatformSendAttempt,
   renewDeliveryPlatformSendLease,
@@ -464,19 +467,22 @@ async function runOutboundDeliveryWithQueue(
           ...(stablePreparationOwner
             ? { getStablePreparation: stablePreparationOwner.current }
             : {}),
-        }).catch((err: unknown) => {
+        }).catch(async (err: unknown) => {
           if (isDeliveryRecoveryOwnedRetry(err)) {
             throw err;
           }
+          const causes = collectNestedErrorCandidates(err);
+          const mediaRefused = causes.some((cause) => cause instanceof HostReadMediaTypeError);
           if (
             queuePolicy === "required" ||
-            collectNestedErrorCandidates(err).some(
-              (candidate) =>
-                candidate instanceof StableDeliveryPreparationLostError ||
-                candidate instanceof HostReadMediaTypeError,
-            )
+            causes.some((cause) => cause instanceof StableDeliveryPreparationLostError) ||
+            (mediaRefused && (await refusedMediaStopsDelivery(deliveryParams)))
           ) {
-            emitPreQueueFailure();
+            if (mediaRefused) {
+              emitPreparationFailure(err);
+            } else {
+              emitPreQueueFailure();
+            }
             throw err;
           }
           log.warn(
@@ -486,7 +492,7 @@ async function runOutboundDeliveryWithQueue(
         });
 
   const queueId = queued?.id ?? null;
-  if (!queueId) {
+  if (!queueId && params.deliveryQueueId === undefined) {
     try {
       await preflightUnqueuedOutboundMedia(deliveryParams);
     } catch (error) {

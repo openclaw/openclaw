@@ -82,6 +82,7 @@ const dispatchMessage = async (
 
 const outbound = {
   deliveryMode: "gateway",
+  uploadsLocalMedia: true,
   textChunkLimit: 4000,
   sanitizeText: ({ text }) => normalizeText(text),
   deliveryCapabilities: {
