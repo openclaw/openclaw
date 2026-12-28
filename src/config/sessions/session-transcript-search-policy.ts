@@ -14,7 +14,7 @@ const SEARCH_LIMIT_MAX = 25;
 const SEARCH_QUERY_MAX_CHARS = 4096;
 
 export function validateSessionTranscriptSearchQuery(input: string): string {
-  const query = input.trim();
+  const query = input.trim().normalize("NFC");
   if (!query) {
     throw new Error("query must not be empty");
   }

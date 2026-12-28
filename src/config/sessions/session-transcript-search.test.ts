@@ -249,6 +249,17 @@ describe("searchSessionTranscripts", () => {
     ]);
   });
 
+  it.each(["경비정산", "レポート", "café"])(
+    "finds %s when the query uses the decomposed Unicode form",
+    async (word) => {
+      await appendUserMessage("composed", "agent:main:main", `Please review ${word}.pdf`);
+      for (const query of [word, word.normalize("NFD")]) {
+        const result = await searchSessionTranscriptsAsync({ agentId: "main", env: env(), query });
+        expect(result.hits, query).toEqual([expect.objectContaining({ sessionId: "composed" })]);
+      }
+    },
+  );
+
   it("keeps word matching and session filters when retrying CJK searches", async () => {
     await appendUserMessage("false-positive", "agent:main:main", "明天开会议 scattered");
     await appendUserMessage("match", "agent:main:other", "明天开会议 cat");
