@@ -711,6 +711,11 @@ async function drainQueuedEntry(
     return "already-gone";
   }
   owner.claimId = recoveryPlatformAttemptId(entry, producerClaimId);
+  const settleUnconfirmedFinal = (error: string) =>
+    settleQueuedFailure(
+      { ...opts, error, claimedAttemptId: producerClaimId, events: messageSentEvents },
+      stateContext,
+    );
   const persistPostSendState = () =>
     persistQueuedPostSendState(
       {
@@ -810,7 +815,9 @@ async function drainQueuedEntry(
         { results, payloadCount: entry.preparedBatch.sourcePayloadCount, payloadOutcomes },
         entry,
       );
+    const emptyResend = replay === "blind" && results.length === 0 && failedOutcomes.length === 0;
     if (
+      emptyResend ||
       payloadOutcomes.some(hasMissingDeliveryIdentity) ||
       (entry.cronRunReceipt &&
         results.length > 0 &&
@@ -818,10 +825,15 @@ async function drainQueuedEntry(
         !confirmedBatch) ||
       (results.length === 0 &&
         failedOutcomes.length === 0 &&
-        (replay === "blind" ||
-          (platformSendStarted && !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))))
+        platformSendStarted &&
+        !areOutboundPayloadsIntentionallySuppressed(payloadOutcomes))
     ) {
       const error = "recovered platform send returned no delivery identity";
+      if (emptyResend) {
+        opts.onFailed?.(entry, error);
+        recordAttemptError(new Error(error));
+        return await settleUnconfirmedFinal(error);
+      }
       await owner.fail(failDeliveryAfterPlatformSend, error);
       if (entry.deliveryCompletion) {
         await settleDurableDelivery(
@@ -1011,10 +1023,7 @@ async function drainQueuedEntry(
       failureErrors.every((error) => isPermanentDeliveryError(formatErrorMessage(error)))
     ) {
       if (replay === "blind") {
-        return await settleQueuedFailure(
-          { ...opts, error: errMsg, claimedAttemptId: producerClaimId, events: messageSentEvents },
-          stateContext,
-        );
+        return await settleUnconfirmedFinal(errMsg);
       }
       return await settleQueuedFailure(
         {
