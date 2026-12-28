@@ -165,7 +165,10 @@ const MAX_COMMAND_EXPLANATION_NODES = 50_000;
 export class CommandExplanationWorkLimitError extends Error {}
 
 type SpanBase = {
-  mapOffset?: (offset: number) => { index: number; position: SourceSpan["startPosition"] };
+  mapOffset?: (
+    offset: number,
+    edge: "start" | "end",
+  ) => { index: number; position: SourceSpan["startPosition"] };
   joined?: boolean;
 };
 
@@ -179,8 +182,8 @@ function translateSpan(span: SourceSpan, base: SpanBase): SourceSpan {
   if (!base.mapOffset) {
     return span;
   }
-  const start = base.mapOffset(span.startIndex);
-  const end = base.mapOffset(span.endIndex);
+  const start = base.mapOffset(span.startIndex, "start");
+  const end = span.startIndex === span.endIndex ? start : base.mapOffset(span.endIndex, "end");
   return {
     startIndex: start.index,
     endIndex: end.index,
@@ -215,8 +218,9 @@ function advancePosition(
   return { row, column };
 }
 
-function decodedSourceOffsets(argument: CommandArgument): number[] {
+function decodedSourceOffsets(argument: CommandArgument) {
   const offsets: number[] = [];
+  const fragmentEnds = new Map<number, number>();
   const parts = (argument.fragments ?? [argument.node]).flatMap((node) =>
     node.type === "concatenation" ? node.children : [node],
   );
@@ -236,12 +240,15 @@ function decodedSourceOffsets(argument: CommandArgument): number[] {
     if (relative.length <= 1) {
       continue;
     }
-    offsets.pop();
+    const previousEnd = offsets.pop();
+    if (previousEnd !== undefined) {
+      fragmentEnds.set(offsets.length, previousEnd);
+    }
     for (const offset of relative) {
       offsets.push(start + offset);
     }
   }
-  return offsets;
+  return { offsets, fragmentEnds };
 }
 
 const COMMAND_ARGUMENT_NODE_TYPES = new Set([
@@ -1040,18 +1047,19 @@ function payloadBaseFromArgument(
   if (payloadOffset < 0) {
     return null;
   }
-  const sourceOffsets = decodedSourceOffsets(argument);
-  const rawPayloadOffset = sourceOffsets[payloadOffset];
+  const { offsets, fragmentEnds } = decodedSourceOffsets(argument);
+  const rawPayloadOffset = offsets[payloadOffset];
   if (rawPayloadOffset === undefined) {
     return null;
   }
   return {
     joined: parent.joined || Boolean(argument.fragments),
-    mapOffset(offset) {
-      const rawOffset = sourceOffsets[payloadOffset + offset];
-      const mappedRawOffset = rawOffset ?? rawPayloadOffset + offset;
+    mapOffset(offset, edge) {
+      const index = payloadOffset + offset;
+      const fragmentEnd = edge === "end" ? fragmentEnds.get(index) : undefined;
+      const mappedRawOffset = fragmentEnd ?? offsets[index] ?? rawPayloadOffset + offset;
       if (parent.mapOffset) {
-        return parent.mapOffset(argument.node.startIndex + mappedRawOffset);
+        return parent.mapOffset(argument.node.startIndex + mappedRawOffset, edge);
       }
       return {
         index: argument.span.startIndex + mappedRawOffset,

@@ -193,6 +193,7 @@ describe("command explainer tree-sitter runtime", () => {
     ["bash -c 'printf λ🦀'", ["printf", "λ🦀"], "printf λ🦀"],
     ['sh -c true""', ["true"], "true"],
     ["sh -c \"true\"''", ["true"], "true"],
+    ["sh -c 'printf'' %s ok'", ["printf", "%s", "ok"], "printf'' %s ok"],
     ["sh -c 'printf %s '\\$", ["printf", "%s", "$"], "printf %s '\\$"],
     ["sh -c 'printf %s '\"value\"", ["printf", "%s", "value"], "printf %s '\"value"],
     ['bash -c "printf a\\\nb"', ["printf", "ab"], "printf a\\\nb"],
@@ -207,6 +208,16 @@ describe("command explainer tree-sitter runtime", () => {
     expect(source.slice(command.span.startIndex, command.span.endIndex)).toBe(rawCommand);
     expect(command.span.startIndex).toBe(source.indexOf(rawCommand));
     expect(command.span.startPosition).toEqual({ row: 0, column: source.indexOf(rawCommand) });
+  });
+
+  it("keeps both executable boundaries across nested quote joins", async () => {
+    const source = `sh -c 'sh -c "printf'' x | ''wc -c"'`;
+    const { nestedCommands } = await explainShellCommand(source);
+    expect(
+      nestedCommands.map(({ executableSpan }) =>
+        source.slice(executableSpan.startIndex, executableSpan.endIndex),
+      ),
+    ).toEqual(["sh", "printf", "wc"]);
   });
 
   it("rejects CRLF shell text rather than normalizing it as a continuation", async () => {
