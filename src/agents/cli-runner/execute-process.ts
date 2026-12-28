@@ -589,6 +589,7 @@ export async function executeCliProcess(params: {
         throw createCliAbortError(runParams.abortSignal);
       }
       let processCancelled = false;
+      let stopRequested = false;
       const assertProcessCurrent = () => {
         if (processCancelled) {
           throw new Error("The CLI process was stopped. Start a new turn to retry.");
@@ -596,6 +597,7 @@ export async function executeCliProcess(params: {
       };
       const abortManagedRun = () => {
         processCancelled = true;
+        stopRequested = true;
         supervisor.cancel(runParams.runId, "manual-cancel");
       };
       runParams.abortSignal?.addEventListener("abort", abortManagedRun, { once: true });
@@ -691,6 +693,7 @@ export async function executeCliProcess(params: {
         }
         stopForParserRefusal = () => {
           processCancelled = true;
+          stopRequested = true;
           managedRun.cancel("manual-cancel");
         };
         if (streamingParser?.getErrorText()) {
@@ -699,8 +702,9 @@ export async function executeCliProcess(params: {
         const detachReplyBackend = attachCliReplyBackend(runParams, stopForParserRefusal);
         try {
           result = await managedRun.wait();
-          if (stoppedFinishedSession && !processCancelled && result.reason === "manual-cancel") {
+          if (stoppedFinishedSession && !stopRequested && result.reason === "manual-cancel") {
             result = { ...result, reason: "exit", exitCode: 0, exitSignal: null };
+            processCancelled = false;
           }
           processCancelled ||= result.reason !== "exit";
         } finally {

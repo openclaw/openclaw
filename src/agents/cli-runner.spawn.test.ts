@@ -279,17 +279,22 @@ describe("runCliAgent spawn path", () => {
             settle = resolve;
           }),
       ),
-      cancel: vi.fn(() =>
+      cancel: vi.fn(() => {
+        onCancel?.("manual-cancel");
         settle({
           ...createSuccessfulProcessExit(),
           reason: "manual-cancel",
           exitCode: null,
           exitSignal: "SIGKILL",
           stdout: `${JSON.stringify({ type: "system", subtype: "init" })}\n${CLAUDE_OK_JSONL}`,
-        }),
-      ),
+        });
+      }),
     };
-    supervisorSpawnMock.mockResolvedValueOnce(run);
+    let onCancel: ((reason: "manual-cancel") => void) | undefined;
+    supervisorSpawnMock.mockImplementationOnce(async (input) => {
+      onCancel = input.onCancel;
+      return run;
+    });
     const pending = executePreparedCliRun(context, undefined, {
       promptImages: [{ type: "image", data: "aW1hZ2U=", mimeType: "image/png" }],
     });
