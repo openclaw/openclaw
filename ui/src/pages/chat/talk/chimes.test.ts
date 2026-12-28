@@ -1,4 +1,5 @@
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
+import { createDeferred } from "../../../../../test/helpers/promise.js";
 import { prepareTalkChimes } from "./chimes-gesture.ts";
 import { TalkChimes } from "./chimes.ts";
 import { MockAudioBufferSource } from "./input.test-support.ts";
@@ -106,4 +107,63 @@ it("retries a failed cue download on the next Talk call", async () => {
   } finally {
     vi.unstubAllGlobals();
   }
+});
+
+async function startLoadingCue(cue: "wake" | "bye" | "follow") {
+  vi.resetModules();
+  const chimes = await import("./chimes.ts");
+  const source = new MockAudioBufferSource();
+  const download = createDeferred();
+  vi.stubGlobal("fetch", async () => {
+    await download.promise;
+    return { ok: true, arrayBuffer: async () => new ArrayBuffer(0) };
+  });
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  chimes.loadTalkChimes({
+    state: "running",
+    decodeAudioData: async () => ({}),
+    createBufferSource: () => source,
+  } as unknown as AudioContext);
+  const enabled = { wake: cue === "wake", bye: cue === "bye", follow: cue === "follow" };
+  const call = new chimes.TalkChimes(enabled, false);
+  call.status("listening", true);
+  if (cue === "follow") {
+    call.resumedSplitCapture(true);
+  }
+  const finishLoading = async () => {
+    download.resolve();
+    await new Promise<void>((resolve) => {
+      setTimeout(resolve, 0);
+    });
+  };
+  return { call, source, finishLoading };
+}
+
+it.each(["wake", "follow"] as const)("does not start a loading %s cue after mute", async (cue) => {
+  const { call, source, finishLoading } = await startLoadingCue(cue);
+  call.muted();
+  await finishLoading();
+  expect(source.start).not.toHaveBeenCalled();
+});
+
+it.each(["wake", "follow"] as const)("plays a %s cue until mute", async (cue) => {
+  const { call, source, finishLoading } = await startLoadingCue(cue);
+  await finishLoading();
+  expect(source.start).toHaveBeenCalledOnce();
+  expect(source.stop).not.toHaveBeenCalled();
+  call.muted();
+  expect(source.stop).toHaveBeenCalledOnce();
+});
+
+it("plays bye in full when a muted call ends", async () => {
+  const { call, source, finishLoading } = await startLoadingCue("bye");
+  call.muted();
+  call.end(true);
+  call.muted();
+  await finishLoading();
+  expect(source.start).toHaveBeenCalledOnce();
+  call.muted();
+  expect(source.stop).not.toHaveBeenCalled();
 });

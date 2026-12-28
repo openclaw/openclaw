@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { createDeferred } from "../../../../../test/helpers/promise.js";
+import { TalkChimes } from "./chimes.ts";
 import { GatewayRelayRealtimeTalkTransport } from "./gateway-relay.ts";
 import { GoogleLiveRealtimeTalkTransport } from "./google-live.ts";
 import { audioFixture, stubMedia, useRealtimeTalkMicrophoneFixture } from "./input.test-support.ts";
@@ -392,6 +393,24 @@ describe("RealtimeTalkSession", () => {
     expect(track).toHaveProperty("enabled", false);
     session.setMicrophoneMuted(false);
     expect(track).toHaveProperty("enabled", true);
+    void session.stop();
+  });
+
+  it("cancels chimes on mute but not on unmute", async () => {
+    const muted = vi.spyOn(TalkChimes.prototype, "muted");
+    onTestFinished(() => muted.mockRestore());
+    const session = new RealtimeTalkSession(
+      { request: videoRequest() } as never,
+      "main",
+      {},
+      {},
+      { talkChimes: { wake: true, bye: true, follow: true } },
+    );
+    await session.start();
+    session.setMicrophoneMuted(true);
+    expect(muted).toHaveBeenCalledOnce();
+    session.setMicrophoneMuted(false);
+    expect(muted).toHaveBeenCalledOnce();
     void session.stop();
   });
 

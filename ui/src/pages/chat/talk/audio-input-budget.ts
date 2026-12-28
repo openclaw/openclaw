@@ -6,12 +6,12 @@ export class RealtimeTalkAudioInputBudget {
 
   constructor(private readonly onNotice: (detail: string) => void) {}
 
-  reserve(frameMs: number, muted: boolean): boolean {
+  reserve(frameMs: number): boolean {
     if (this.pendingMs + frameMs <= MAX_PENDING_AUDIO_MS) {
       this.pendingMs += frameMs;
       return true;
     }
-    if (!this.lossReported && !muted) {
+    if (!this.lossReported) {
       this.lossReported = true;
       this.onNotice("Realtime Talk audio input fell behind; repeat the last part");
     }

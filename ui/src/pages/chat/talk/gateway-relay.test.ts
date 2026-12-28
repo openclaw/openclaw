@@ -29,7 +29,6 @@ import {
   requestCallsFor,
   installGatewayRelayTestFixture,
 } from "./gateway-relay.test-support.ts";
-import { audioFixture, prepareRealtimeTalkTestInput } from "./input.test-support.ts";
 import { createGatewayRelaySession } from "./session.test-support.ts";
 import {
   REALTIME_VOICE_AGENT_CONSULT_TOOL_NAME,
@@ -527,33 +526,6 @@ describe("GatewayRelayRealtimeTalkTransport", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     expect(onStatus).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("only asks for a repeat when audio is dropped while unmuted", async () => {
-    vi.useFakeTimers();
-    getUserMedia.mockResolvedValueOnce(audioFixture().stream);
-    const input = await prepareRealtimeTalkTestInput();
-    const onInputNotice = vi.fn();
-    const { client, respond } = createAudioAppendClient();
-    const transport = await createTransport({ client, input, callbacks: { onInputNotice } });
-    await startTransport(transport);
-    const samples = new Float32Array(4096);
-    input.setMuted(true);
-    for (let index = 0; index < 20; index += 1) {
-      pumpMicrophone(samples);
-    }
-    expect(requestCallsFor(client, "talk.session.appendAudio")).toHaveLength(17);
-    respond(0);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onInputNotice).not.toHaveBeenCalled();
-
-    input.setMuted(false);
-    pumpMicrophone(samples);
-    pumpMicrophone(samples);
-    expect(onInputNotice).toHaveBeenCalledExactlyOnceWith(
-      "Realtime Talk audio input fell behind; repeat the last part",
-    );
-    await transport.stop();
   });
 
   it("renews liveness on audio acknowledgments while an older append is still pending", async () => {

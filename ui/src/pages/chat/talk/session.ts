@@ -440,6 +440,9 @@ export class RealtimeTalkSession {
   setMicrophoneMuted(muted: boolean): void {
     this.microphoneMuted = muted;
     this.applyMicrophoneMuted?.(muted);
+    if (muted) {
+      this.chimes?.muted();
+    }
   }
 
   private attachMicrophone(applyMuted: (muted: boolean) => void): void {
