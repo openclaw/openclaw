@@ -79,6 +79,7 @@ import {
   assertHumanCronExecutionAccess,
   assertHumanCronTargetAccess,
   captureHumanCronAccess,
+  assertCronOwnerRecovery,
   cronViewerAccess,
   humanCronUpdatePatch,
   prepareCronOwnerChange,
@@ -206,6 +207,24 @@ export const cronHandlers: GatewayRequestHandlers = {
     ) {
       respondCronJobNotFound(respond, jobId);
       return;
+    }
+    const recoverAccount = candidate.executionAccount === "self";
+    if (recoverAccount) {
+      try {
+        if (
+          callerScope ||
+          !candidate.expectedConfigRevision ||
+          Object.keys(normalizedPatch).length
+        ) {
+          throw new TypeError(
+            "Review the current automation in Automations and change only its account.",
+          );
+        }
+        assertCronOwnerRecovery(human, currentJob);
+      } catch (err) {
+        respondUpdateError(err);
+        return;
+      }
     }
     const { patch, passiveHost } = humanCronUpdatePatch(human, currentJob, normalizedPatch);
     const singleField = Object.keys(normalizedPatch).length === 1;
@@ -438,7 +457,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         jobToUpdate,
         nextJob,
         context.cron.getDefaultAgentId(),
-        takingOwnership,
+        takingOwnership || recoverAccount,
       );
       if (
         !callerScope &&
@@ -638,6 +657,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         human.directWriter &&
         human.owns(currentJob);
       const captureSource =
+        recoverAccount ||
         ownerSaving ||
         renewSignIn ||
         ownerDeviceAction === "replace" ||
@@ -675,7 +695,10 @@ export const cronHandlers: GatewayRequestHandlers = {
             captureNativeStreamSource: captureNativeStreamSource ? true : undefined,
             retainExecutionSource: keepExecutionSource ? true : undefined,
             scriptExecutionUnchanged:
-              currentJob.operatorSource && !takingOwnership && !scriptExecutionChanged()
+              currentJob.operatorSource &&
+              !recoverAccount &&
+              !takingOwnership &&
+              !scriptExecutionChanged()
                 ? true
                 : undefined,
             executionParent: personalEdit ? (currentJob.owner ?? adoptPersonalOwner) : undefined,
@@ -691,7 +714,16 @@ export const cronHandlers: GatewayRequestHandlers = {
         );
         editorProfileId ??= operatorCapture.operatorSource?.snapshot.profileId;
         processSource = operatorCapture.streamOperatorSource;
-        if (takingOwnership) {
+        if (recoverAccount) {
+          const fresh = operatorCapture.operatorSource;
+          if (
+            fresh?.kind !== "gateway" ||
+            fresh.snapshot.profileId !== currentJob.ownerProfileId ||
+            !operatorScopeSatisfied("operator.write", fresh.snapshot.scopes)
+          ) {
+            throw new TypeError("Sign in directly as the automation owner to use your account.");
+          }
+        } else if (takingOwnership) {
           if (
             operatorCapture.operatorSource?.kind !== "gateway" ||
             operatorCapture.operatorSource.snapshot.profileId !== transferTo ||
@@ -712,6 +744,7 @@ export const cronHandlers: GatewayRequestHandlers = {
         }
         if (
           !ownerDeviceAction &&
+          !recoverAccount &&
           !renewSignIn &&
           (operatorCapture.operatorSource || creatorScope) &&
           operatorCapture.sourceConversation
@@ -851,6 +884,9 @@ export const cronHandlers: GatewayRequestHandlers = {
               if (expectedRevision !== undefined) {
                 checkRevision(lockedJob, expectedRevision);
               }
+              if (recoverAccount) {
+                assertCronOwnerRecovery(human, lockedJob);
+              }
               if (ownerDeviceAction === "replace" && lockedJob.pendingOwnerProfileId) {
                 throw new AutomationEditError("transfer");
               }
@@ -864,7 +900,7 @@ export const cronHandlers: GatewayRequestHandlers = {
               updateOptions.execPolicy = lockedRequiresStreamExec ? streamExecPolicy : undefined;
               updateOptions.toolsAllowProvenance = currentJob.requiresOperatorSource
                 ? undefined
-                : keepExecutionSource
+                : keepExecutionSource || recoverAccount
                   ? currentJob.toolsAllowProvenance
                   : resolveCronRequesterProvenanceForJob(lockedJob, callerScope);
               return {

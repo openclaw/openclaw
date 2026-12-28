@@ -225,6 +225,18 @@ export function reconcileCronOperatorSource(params: {
   }
   if (source?.kind === "gateway") {
     if (
+      captured &&
+      !previous &&
+      job.ownerProfileId &&
+      job.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID &&
+      source.snapshot.profileId === GATEWAY_OWNER_PROFILE_ID &&
+      (job.payload.kind === "agentTurn" || job.payload.kind === "script")
+    ) {
+      throw new TypeError(
+        "The personal owner must sign in to authorize this automation's first execution account.",
+      );
+    }
+    if (
       !captured &&
       previous?.executionRevision !== executionRevision &&
       (!previousJob?.requiresOperatorSource ||

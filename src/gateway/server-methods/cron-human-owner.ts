@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../../packages/gateway-protocol/src/schema/user-profile-constants.js";
+import { splitTrailingAuthProfile } from "../../agents/model-ref-profile.js";
 import { resolveAgentMainSessionKey } from "../../config/sessions/main-session.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { resolveCronJobEffectiveAgentId } from "../../cron/agent-id.js";
@@ -99,6 +100,17 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
       ownerId === readResidentUserProfileId(owner.profileId),
     );
   };
+  const canRecover = (job: CronStoredJob) =>
+    directWriter &&
+    owns(job) &&
+    job.ownerProfileId === profileId &&
+    client?.internal?.authenticatedOperator === true &&
+    client.internal.authenticatedControlUi === true &&
+    !client.internal.operatorRunAuthority &&
+    !client.internal.agentRuntimeIdentity &&
+    !client.internal.syntheticClient &&
+    !client.usesSharedGatewayAuth &&
+    profileId !== GATEWAY_OWNER_PROFILE_ID;
   const transferRecipient = (job: CronJob) =>
     directWriter &&
     owner &&
@@ -111,6 +123,8 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
     admin,
     directWriter,
     canManageAny,
+    canRecover,
+    showRecovery: client?.connect.caps?.includes("cron-owner-recovery") === true,
     owns,
     transferRecipient,
     canManage: (job: CronStoredJob, accepting?: string) =>
@@ -121,6 +135,68 @@ export function captureHumanCronAccess(client: GatewayClient | null | undefined)
 }
 
 export type HumanCronAccess = ReturnType<typeof captureHumanCronAccess>;
+
+export function cronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
+  const source = job.operatorSource?.source;
+  if (
+    !human.canRecover(job) ||
+    source?.kind !== "gateway" ||
+    source.snapshot.profileId !== GATEWAY_OWNER_PROFILE_ID ||
+    !source.snapshot.localOperator ||
+    source.snapshot.sourceIngress !== "internal" ||
+    source.snapshot.openclawIdPrincipal ||
+    source.snapshot.participationCeiling ||
+    !source.snapshot.scopes.includes("operator.admin")
+  ) {
+    return undefined;
+  }
+  if (job.cyberAccessProgram) {
+    return "access-program";
+  }
+  if (
+    (job.payload.kind !== "agentTurn" && job.payload.kind !== "script") ||
+    job.runtimeAuthority ||
+    job.runtimeAuthorityRecoveryRequired ||
+    job.inferenceBinding ||
+    job.openClawIdSuspension ||
+    job.pendingOwnerProfileId ||
+    job.ownerTransferPending ||
+    job.requiresOperatorSource ||
+    job.pluginCommand ||
+    job.toolsAllowExecTarget ||
+    job.toolsAllowExecTargetRequirement ||
+    job.streamOperatorSource ||
+    job.streamSandbox ||
+    job.schedule.kind === "stream" ||
+    job.schedule.kind === "on-exit" ||
+    job.toolsAllowProvenance?.channelRequester ||
+    job.scheduledToolPolicy?.mode !== "account" ||
+    (job.payload.kind === "agentTurn" &&
+      [job.payload.model, ...(job.payload.fallbacks ?? [])].some(
+        (ref) => ref && splitTrailingAuthProfile(ref).profile,
+      ))
+  ) {
+    return undefined;
+  }
+  return "available";
+}
+
+export function assertCronOwnerRecovery(human: HumanCronAccess, job: CronStoredJob) {
+  const eligibility = cronOwnerRecovery(human, job);
+  if (eligibility === "access-program") {
+    throw new TypeError(
+      "This automation has separate access-program permissions. Keep its current account until those permissions can be reviewed.",
+    );
+  }
+  if (!eligibility) {
+    throw new TypeError(
+      "Only the signed-in personal owner can recover an eligible automation from Automations.",
+    );
+  }
+  if (job.state.runningAtMs !== undefined || job.state.runningReceiptId !== undefined) {
+    throw new TypeError("Wait for this automation to finish before changing its account.");
+  }
+}
 
 export function cronViewerAccess(
   human: HumanCronAccess,
@@ -133,7 +209,8 @@ export function cronViewerAccess(
   const pending = view.pendingOwnerProfileId;
   const shared = pending === GATEWAY_OWNER_PROFILE_ID;
   if (!pending || (!shared && !current?.openClawIdSuspension)) {
-    return { canManage };
+    const recovery = human.showRecovery && current && cronOwnerRecovery(human, current);
+    return recovery ? { canManage, recoverExecutionAccount: recovery } : { canManage };
   }
   const offer =
     current &&
