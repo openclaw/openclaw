@@ -326,8 +326,8 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         useFullTranscriptFallback = true;
       }
     }
-    // A background command can record its exit after this view loaded. The stored suffix already
-    // carries that row, so plan with it; the view changes only once the trim commits.
+    // A background command can record its exit after this view loaded; the view changes only once
+    // the trim commits.
     let expectedMutationAt = this.transcriptMutationAt;
     let lateLeafId: string | undefined;
     const lateNoticeIds =
@@ -343,9 +343,8 @@ export class SessionManagerSuffixPersistence extends SessionManagerPersistence {
         worker ? () => worker.read({ operation: "version" }) : undefined,
       );
       const loaded = this.transcriptVersion;
-      // Read after the suffix, whose rows the commit compares again. Any other append or content
-      // rewrite fails this check and the commit refuses. A metadata-only edit to an older row
-      // keeps the generation, so it passes.
+      // Read after the suffix, whose rows the commit compares again. A metadata-only edit to an
+      // older row keeps the generation, so it passes.
       if (
         loaded &&
         facts?.version &&

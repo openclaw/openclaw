@@ -129,7 +129,6 @@ const exitNotice = {
 
 type YieldedExitRace = { bounded: boolean; retainedBytes: number };
 
-/** Seeds a yielded turn whose background command exit commits behind the live session view. */
 async function withYieldedExitRace(
   race: YieldedExitRace,
   run: (fixture: Awaited<ReturnType<typeof seedYieldedExitRace>>) => Promise<void>,
