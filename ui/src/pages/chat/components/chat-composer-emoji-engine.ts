@@ -134,7 +134,9 @@ export function createComposerEmojiEngine(
         next.start === dismissed.start &&
         (next.query.startsWith(dismissed.query) || dismissed.query.startsWith(next.query))
       ) {
-        draft.dismissed.token = next;
+        if (next.query) {
+          draft.dismissed.token = next;
+        }
         return;
       }
       if (dismissed && target.value[dismissed.start] !== "#") {

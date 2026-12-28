@@ -159,10 +159,11 @@ suite.define(() => {
       await menu.waitFor({ state: "visible" });
       await composer.press("Escape");
       await polledCount(menu).toBe(0);
-      await composer.fill("see #check");
+      await composer.fill("see #");
+      await composer.press("c");
       await menu.waitFor({ state: "visible" });
       await composer.press("Escape");
-      await composer.pressSequentially("l, then");
+      await composer.pressSequentially("h, then");
       await polledCount(menu).toBe(0);
       await composer.fill("compare and tell me why");
       await composer.evaluate((element: HTMLTextAreaElement) => element.setSelectionRange(8, 8));
