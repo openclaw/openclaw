@@ -536,7 +536,6 @@ async function resolveDeliveryTargetWithPolicyAndSessionRoute(
   return refinedDelivery;
 }
 
-/** Infers a target's conversation kind from its prefix or its channel plugin's grammar. */
 export function inferChatTypeFromTarget(params: {
   channel: string;
   to: string;

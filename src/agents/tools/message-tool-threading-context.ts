@@ -30,8 +30,7 @@ export function buildMessageToolThreadingContext(
   return {
     currentChannelId: current.currentChannelId,
     currentChatType: current.currentChatType,
-    // The kind read from a header-bound target describes that conversation alone; a session's own
-    // delivery route replaces the conversation for internal turns.
+    // The inferred kind describes the header-bound target alone, which internal turns can replace.
     ...(options?.inferredRoutingChatType && current.currentChannelId === options.currentChannelId
       ? { inferredRoutingChatType: options.inferredRoutingChatType }
       : {}),

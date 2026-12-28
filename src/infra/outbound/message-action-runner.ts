@@ -712,7 +712,6 @@ export async function runMessageAction(
             deferExternalTargetResolution: defersExternalTargetResolution,
             telegramPostingRestrictions: route.telegramPostingRestrictions,
             plugin: channelPlugin,
-            conversationReadOrigin: input.conversationReadOrigin,
           });
 
           if (stagesBuffer) {

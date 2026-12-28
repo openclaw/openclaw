@@ -32,8 +32,6 @@ afterEach(() => {
   clearRuntimeConfigSnapshot();
 });
 
-// `/tools/invoke` binds a call to a conversation through its headers; the bound
-// topic's kind must reach the message tool so confinement applies as in a turn.
 it.each([
   { name: "a sibling topic from a header-bound group call", hints: topicHints, topic: 99 },
   { name: "the bound topic itself", hints: topicHints, topic: 42, allowed: true },
@@ -79,9 +77,56 @@ it.each([
   }
 });
 
-// `/tools/invoke` reaches Telegram as a direct operator, whose message changes its topic binding
-// leaves unchecked, so a confined call bound to topic 42 must not change message 500 elsewhere in
-// the chat. Without confinement the operator keeps acting anywhere in the chat.
+// Some channels' parsers throw on a header they cannot read.
+it.each([{ confined: false }, { confined: true }])(
+  "resolves tools for a header its channel cannot parse (confined: $confined)",
+  async ({ confined }) => {
+    const { telegramPlugin } = await loadBundledPluginFacade<{ telegramPlugin: ChannelPlugin }>({
+      pluginId: "telegram",
+      artifactBasename: "api.ts",
+    });
+    const unreadable = "unreadable:header";
+    const inferTargetChatType = vi.fn(({ to }: { to: string }) => {
+      if (to === unreadable) {
+        throw new Error("Unsupported target");
+      }
+      return telegramPlugin.messaging?.inferTargetChatType?.({ to });
+    });
+    const plugin: ChannelPlugin = {
+      ...telegramPlugin,
+      messaging: { ...telegramPlugin.messaging, inferTargetChatType },
+    };
+    setActivePluginRegistry(createTestRegistry([{ pluginId: "telegram", plugin, source: "test" }]));
+    const headerCfg: OpenClawConfig = confined ? cfg : { ...cfg, tools: {} };
+    setRuntimeConfigSnapshot(headerCfg);
+    const resolving = resolveGatewayScopedTools({
+      cfg: headerCfg,
+      sessionKey: "agent:main:main",
+      surface: "http",
+      senderIsOwner: true,
+      messageProvider: "telegram",
+      agentTo: unreadable,
+    });
+    await expect(resolving).resolves.toHaveProperty("tools");
+    expect(inferTargetChatType.mock.calls.some(([{ to }]) => to === unreadable)).toBe(confined);
+    const message = (await resolving).tools.find((tool) => tool.name === "message");
+    expect(message).toBeDefined();
+    if (confined) {
+      await expect(
+        message?.execute("direct-1", {
+          action: "send",
+          channel: "telegram",
+          target: chat,
+          message: "probe",
+          dryRun: true,
+        }),
+      ).rejects.toThrow("could not be confirmed (its target reads as unknown)");
+    }
+  },
+);
+
+// `/tools/invoke` reaches Telegram as a direct operator, whose message changes the topic binding
+// leaves unchecked. Message 500 is outside topic 42.
 it.each([
   { action: "delete", confined: true },
   { action: "edit", confined: true },
@@ -128,9 +173,7 @@ it.each([
   },
 );
 
-// A header-bound call's kind is read from its target. Only a user target confirms it: a Slack
-// `D...` id is a DM that reads as a channel, and a Matrix DM room reads as a room. An unconfirmed
-// call is confined under any listed kind, and its refusal says why.
+// A Slack `D...` id is a DM that reads as a channel, and a Matrix DM room reads as a room.
 it.each([
   {
     name: "a Slack DM bound by its conversation id",
@@ -211,9 +254,6 @@ it.each([
   }
 });
 
-// The kind read from a header-bound target routes confinement and is not the call's source
-// identity: a tool that requires a direct chat, such as the delegate's shared MCP sign-in, sees no
-// source kind for an HTTP call bound to a user, as on a call bound to nothing.
 it("confines a header-bound call by its target's kind without giving other tools that kind", async () => {
   const { slackPlugin } = await loadBundledPluginFacade<{ slackPlugin: ChannelPlugin }>({
     pluginId: "slack",

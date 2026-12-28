@@ -4,8 +4,6 @@ import { normalizeFeishuTarget } from "./targets.js";
 import { normalizeFeishuNativeMessageId, resolveFeishuReplyTransport } from "./threading-reply.js";
 
 export const feishuThreading: NonNullable<ChannelPlugin["threading"]> = {
-  // A reply goes through im.message.reply with the anchor's id alone, into that message's chat.
-  replyFollowsAnchor: true,
   matchesToolContextTarget: ({ target, toolContext }) => {
     const normalizedTarget = normalizeFeishuTarget(target);
     if (!normalizedTarget) {

@@ -75,10 +75,12 @@ import {
 import type { SourceReplyDeliveryMode } from "../auto-reply/get-reply-options.types.js";
 import type { SessionEventSourcePolicy } from "../auto-reply/reply/session-event-contract.js";
 import type { ConversationReadInvocationOrigin } from "../channels/plugins/conversation-read-origin.js";
+import type { InferredRoutingChatType } from "../channels/threading-tool-context-internal.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveEventSessionRoutingPolicy } from "../infra/event-session-routing.js";
 import { loadExecApprovalsReadOnlyAsync } from "../infra/exec-approvals-store.js";
 import { resolveExactExecModeFromPolicy } from "../infra/exec-approvals.js";
+import { resolveEffectiveMessageToolsConfig } from "../infra/outbound/outbound-policy.js";
 import { inferChatTypeFromTarget } from "../infra/outbound/targets.js";
 import { logWarn } from "../logger.js";
 import { loadManifestContractSnapshot } from "../plugins/manifest-contract-eligibility.js";
@@ -97,6 +99,16 @@ import {
 } from "./tool-resolution-authority.js";
 
 type GatewayScopedToolSurface = "http" | "loopback";
+
+function inferRoutingChatType(channel: string, to: string): InferredRoutingChatType {
+  try {
+    const chatType = inferChatTypeFromTarget({ channel, to });
+    return { chatType, confirmed: chatType === "direct" };
+  } catch {
+    // Some channels' target parsers throw on a malformed header.
+    return { confirmed: false };
+  }
+}
 
 export async function resolveGatewayScopedTools(
   params: Omit<
@@ -385,14 +397,14 @@ export async function resolveGatewayScopedTools(
     agentAccountId: params.accountId,
   });
   const boundChannelId = params.currentChannelId ?? params.agentTo;
-  // A direct invocation is bound to a conversation only by its hints, so it has no source kind
-  // for other tools to trust. Outbound confinement still routes it by the kind its target reads
-  // as, which only a target naming a user confirms: a DM can be addressed by its conversation id.
-  const headerBoundTarget =
-    surface === "http" && messageProvider && boundChannelId
-      ? { channel: messageProvider, to: boundChannelId }
+  const confinedChatTypes = resolveEffectiveMessageToolsConfig({
+    cfg: params.cfg,
+    agentId: sessionAgentId,
+  })?.crossContext?.confineChatTypes;
+  const inferredRoutingChatType =
+    surface === "http" && messageProvider && boundChannelId && confinedChatTypes?.length
+      ? inferRoutingChatType(messageProvider, boundChannelId)
       : undefined;
-  const boundTargetChatType = headerBoundTarget && inferChatTypeFromTarget(headerBoundTarget);
   const delegatedExecPolicy = projectAgentToolsExecPolicy({
     options: { config: params.cfg, exec: params.execOverrides, sessionPermissionPolicy },
     execConfig: resolveExecToolConfig({ cfg: params.cfg, agentId: policyAgentId }),
@@ -478,14 +490,7 @@ export async function resolveGatewayScopedTools(
     agentThreadId: params.agentThreadId,
     loopbackDeliveryThreadId: surface === "loopback" ? params.currentThreadTs : undefined,
     currentChannelId: boundChannelId,
-    ...(headerBoundTarget
-      ? {
-          inferredRoutingChatType: {
-            chatType: boundTargetChatType,
-            confirmed: boundTargetChatType === "direct",
-          },
-        }
-      : {}),
+    ...(inferredRoutingChatType ? { inferredRoutingChatType } : {}),
     currentMessagingTarget: params.currentMessagingTarget,
     nativeChannelId: surface === "loopback" ? params.nativeChannelId : undefined,
     currentThreadTs: params.currentThreadTs ?? params.agentThreadId,
