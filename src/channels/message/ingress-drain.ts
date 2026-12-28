@@ -241,6 +241,9 @@ export function createChannelIngressDrainOwner<
   ) => {
     const { claim } = state;
     if (err instanceof GatewayDrainingError || err instanceof IngressDispatchStoppedError) {
+      // A stopped source can retire a batch while a peer's owner is still
+      // running. Its adoption deadline must not fire during cancellation.
+      clearStallTimer(state);
       await releaseClaim(claim, { recordAttempt: false });
       return;
     }

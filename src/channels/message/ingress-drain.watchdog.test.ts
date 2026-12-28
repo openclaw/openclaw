@@ -316,28 +316,36 @@ describe("channel ingress drain watchdog", () => {
     });
   });
 
-  it("releases every deferred claim when disposal blocks a batch before dispatch", async () => {
+  it("disarms a live peer's watchdog while a stopped batch releases its claims", async () => {
     await withTempState(async (stateDir) => {
       const queue = createTestIngressQueue(stateDir);
-      const claims: ChannelIngressDispatchLifecycle[] = [];
-      const drain = createChannelIngressDrain({
-        queue,
-        dispatchClaimedEvent: (_event, lifecycle) => {
-          claims.push(lifecycle);
-          return { kind: "deferred" };
-        },
-      });
+      await queue.enqueue("first", { text: "first" }, { laneKey: "first" });
+      const first = await deferNext(queue);
+      const resume = createDeferredCore();
       try {
-        for (const id of ["first", "second"]) {
-          await queue.enqueue(id, { text: id }, { laneKey: id });
+        await queue.enqueue("second", { text: "second" }, { laneKey: "second" });
+        const peer = await deferNext(queue);
+        const release = queue.release.bind(queue);
+        const pendingRelease = vi.spyOn(queue, "release").mockImplementation(async (...args) => {
+          await resume.promise;
+          return await release(...args);
+        });
+        let retiring: Promise<void> | undefined;
+        try {
+          const { lifecycle } = fanInChannelIngressLifecycles([first.lifecycle, peer.lifecycle]);
+          first.drain.dispose();
+          expect(() => lifecycle?.assertDispatchable?.()).toThrow("ingress dispatch stopped");
+          retiring = Promise.resolve(lifecycle?.onAbandoned());
+          await vi.advanceTimersByTimeAsync(1_100);
+          expect(pendingRelease).toHaveBeenCalledTimes(2);
+          expect(peer.lifecycle.abortSignal.aborted).toBe(false);
+        } finally {
+          resume.resolve();
+          pendingRelease.mockRestore();
+          await Promise.allSettled([retiring]);
+          peer.drain.dispose();
         }
-        await drain.drainOnce();
-        await drain.waitForIdle();
-        expect(claims).toHaveLength(2);
-        const { lifecycle } = fanInChannelIngressLifecycles(claims);
-        drain.dispose();
-        expect(() => lifecycle?.assertDispatchable?.()).toThrow("ingress dispatch stopped");
-        await lifecycle?.onAbandoned();
+        await retiring;
         expect(await queue.listClaims()).toEqual([]);
         const pending = await queue.listPending();
         expect(pending.map((row) => [row.attempts, row.lastError])).toEqual([
@@ -345,7 +353,7 @@ describe("channel ingress drain watchdog", () => {
           [0, undefined],
         ]);
       } finally {
-        drain.dispose();
+        first.drain.dispose();
       }
     });
   });
