@@ -466,9 +466,8 @@ export function createQwenThinkingWrapper(
           }
           const template = asPayloadRecord(payload.chat_template_kwargs);
           if (template && template.enable_thinking === undefined) {
-            const nested = { chat_template_kwargs: template };
-            setThinkingEnabled(nested, selection, selection.enabled);
-            payload.chat_template_kwargs = nested.chat_template_kwargs;
+            // A hook can still enable thinking. Only drop effort once the switch is final.
+            setQwenChatTemplateThinking(payload, selection.enabled);
           }
         },
       },

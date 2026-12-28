@@ -314,6 +314,7 @@ const selectedLanguageTemplate = (enabled: boolean) => ({
 const offAsLow = { ...lowAndHigh, reasoningEffortMap: { off: "low" } };
 const clearedOff = { ...disabledSwitch, ...clearEffort };
 const switchWithClear = { enable_thinking: false, ...clearEffort };
+const partialWithEffort = { ...clearEffort, chat_template_kwargs: { reasoning_effort: "high" } };
 const disabledWithEffort = {
   ...clearEffort,
   chat_template_kwargs: { enable_thinking: false, reasoning_effort: "high" },
@@ -327,6 +328,7 @@ it.each([
   ["high", clearEffort, true],
   ["off", templateWithClear, false],
   ["high", templateWithClear, true],
+  ["off", partialWithEffort, false],
   ["off", disabledWithEffort, false],
   ["high", disabledWithEffort, false],
   ["high", { ...templateOff, ...clearEffort }, false],
@@ -353,10 +355,13 @@ it.each([
     assert(wrapped);
     const stream = createOpenAICompletionsPayloadPolicyWrapper(wrapped, [extraParams]);
     const completion = captureCompletion(model, level);
-    if (body === disabledWithEffort) {
+    if (body === disabledWithEffort || body === partialWithEffort) {
       const payload = await completion.send(stream);
       expect(payload).toHaveProperty("reasoning_effort", null);
-      expect(payload).toHaveProperty("chat_template_kwargs", templateOff.chat_template_kwargs);
+      expect(payload).toHaveProperty("chat_template_kwargs", {
+        enable_thinking: false,
+        ...(body === partialWithEffort && { preserve_thinking: true }),
+      });
       await completion.checkCopiedClear(stream, payload);
       const enabled = await completion.send(stream, (input) => {
         assert(input && typeof input === "object" && "chat_template_kwargs" in input);
@@ -365,7 +370,10 @@ it.each([
         Object.assign(template, { enable_thinking: true });
         return input;
       });
-      expect(enabled).toHaveProperty("chat_template_kwargs.reasoning_effort", "high");
+      expect(enabled).toMatchObject({
+        reasoning_effort: null,
+        chat_template_kwargs: { enable_thinking: true, reasoning_effort: "high" },
+      });
     }
     const removed = await completion.send(stream, (input) => {
       assert(input && typeof input === "object" && "chat_template_kwargs" in input);
