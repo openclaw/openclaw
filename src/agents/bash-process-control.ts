@@ -16,6 +16,7 @@ import {
 import { getProcessSupervisor } from "../process/supervisor/index.js";
 import { forgetReleasedProcesses } from "../process/supervisor/released-processes.js";
 import type { ReleasedProcess } from "../process/supervisor/types.js";
+import { createDeferredCore } from "../shared/deferred.js";
 import {
   removeNotifyOnExit,
   getSession,
@@ -267,29 +268,33 @@ export async function stopSessionExecProcesses(
 }
 
 type RestoredRequester = (source: NonNullable<ProcessSession["operatorSource"]>) => boolean;
-/** Stops asked for while services were still being restored. Undefined once all of them are. */
-let stopsWhileRestoring: RestoredRequester[] | undefined = [];
+let restoration = createDeferredCore();
+/** Restored services whose record doesn't say who started them, with the name of their unit. */
+const servicesWithoutRequester = new Map<ProcessSession, string>();
 
-export function beginRestoringServices(): void {
-  stopsWhileRestoring ??= [];
+export function noteServiceWithoutRequester(session: ProcessSession, unitName: string): void {
+  servicesWithoutRequester.set(session, unitName);
 }
 
 export function finishRestoringServices(): void {
-  stopsWhileRestoring = undefined;
+  restoration.resolve();
 }
 
-/** Whether a service restored just now belongs to someone whose services were already stopped. */
-export function isStoppedWhileRestoring(session: ProcessSession): boolean {
-  const source = session.operatorSource;
-  return Boolean(source && stopsWhileRestoring?.some((startedBy) => startedBy(source)));
+/** The next Gateway in this process restores its services again. */
+export function resetRestoredServices(): void {
+  restoration = createDeferredCore();
+  servicesWithoutRequester.clear();
 }
 
 /**
- * Stops services restored after a restart, whose requester is known only from their saved record. One
- * that is restored later is stopped then.
+ * Stops services restored after a restart, whose requester is known only from their saved record.
+ * Waits until all of them are restored. Returns the units still running that name no requester.
  */
-export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<void> {
-  stopsWhileRestoring?.push(startedBy);
+export async function stopRestoredExecServices(startedBy: RestoredRequester): Promise<string[]> {
+  await restoration.promise;
+  const withoutRequester = [...servicesWithoutRequester]
+    .filter(([session]) => !session.exited && !session.finalizing)
+    .map(([, unitName]) => unitName);
   await drainExecSessions(
     listExecSessionsForCancellation().filter(
       (session) =>
@@ -302,6 +307,7 @@ export async function stopRestoredExecServices(startedBy: RestoredRequester): Pr
     () => {},
     "Service",
   );
+  return withoutRequester;
 }
 
 function collectExecRequestOwners(

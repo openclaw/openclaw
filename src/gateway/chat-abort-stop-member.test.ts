@@ -1,5 +1,10 @@
 import { afterEach, expect, vi } from "vitest";
 import { createTestOperatorAuthority } from "../agents/admitted-run-context.test-support.js";
+import {
+  finishRestoringServices,
+  noteServiceWithoutRequester,
+  resetRestoredServices,
+} from "../agents/bash-process-control.js";
 import { addSession, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
@@ -11,6 +16,7 @@ import type { GatewayRequestContext } from "./server-methods/types.js";
 
 afterEach(() => {
   resetProcessRegistryForTests();
+  resetRestoredServices();
 });
 
 const it = stateTest("stop-removed-member");
@@ -41,6 +47,9 @@ it("asks a removed person's restored commands to stop even while another command
   });
   const removed = restored("removed", "removed-person");
   const other = restored("other", "someone-else");
+  const unknown = service("secret-name", { command: "secret-command" });
+  noteServiceWithoutRequester(unknown.session, "openclaw-proc-unknown.service");
+  finishRestoringServices();
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
     resolveGatewayContext: () => undefined,
@@ -58,7 +67,50 @@ it("asks a removed person's restored commands to stop even while another command
   }
   await stopping;
   expect(other.cancel).not.toHaveBeenCalled();
+  // A command that names nobody keeps running, and the log says how to find it, not what it runs.
+  expect(unknown.cancel).not.toHaveBeenCalled();
+  const warnings = vi.mocked(context.logGateway.warn).mock.calls.map(([text]) => text);
+  expect(warnings).toEqual([expect.stringContaining("openclaw-proc-unknown.service")]);
+  expect(warnings[0]).toContain("1 background command(s)");
+  expect(warnings[0]).not.toContain("secret");
   // Lowering a role doesn't touch restored commands.
   await stopWorkStartedBy(context, { profileId: "someone-else", stopReason: "access-reduced" });
   expect(other.cancel).not.toHaveBeenCalled();
+});
+
+it("asks every computer to stop a removed person's commands even while one is slow", async () => {
+  finishRestoringServices();
+  const placement = (sessionId: string) => ({
+    state: "active",
+    executionMode: "worker-turn",
+    agentId: "main",
+    sessionKey: `agent:main:${sessionId}`,
+    sessionId,
+    environmentId: `computer-${sessionId}`,
+    activeOwnerEpoch: 1,
+    generation: 1,
+  });
+  const placements = [placement("slow"), placement("quick")];
+  const asked: string[] = [];
+  // SAFETY: a stop with no active reply reads only these members of the Gateway context.
+  const context = {
+    resolveGatewayContext: () => undefined,
+    logGateway: { warn: vi.fn(), info: vi.fn() },
+    workerSessionPlacementService: {
+      listAsync: async () => placements,
+      prepareRuntimeRefresh: async (sessionId: string) => ({
+        placement: placements.find((each) => each.sessionId === sessionId),
+        assertCurrent: () => {},
+        release: () => {},
+      }),
+    },
+    workerEnvironmentService: {
+      observeProcesses: ({ environmentId }: { environmentId: string }) => {
+        asked.push(environmentId);
+        return new Promise(() => {});
+      },
+    },
+  } as unknown as GatewayRequestContext;
+  void stopWorkStartedBy(context, { profileId: "removed-person", stopReason: "access-removed" });
+  await vi.waitFor(() => expect(asked).toEqual(["computer-slow", "computer-quick"]));
 });

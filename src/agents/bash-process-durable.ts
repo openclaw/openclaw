@@ -31,9 +31,9 @@ import {
   type DurableProcessRecord,
 } from "./bash-durable-process-store.js";
 import {
-  beginRestoringServices,
   finishRestoringServices,
-  isStoppedWhileRestoring,
+  noteServiceWithoutRequester,
+  resetRestoredServices,
 } from "./bash-process-control.js";
 import { prepareAdoptedDurableProcessNotification } from "./bash-process-durable-notify.js";
 import { launchdDurableSupervisor } from "./bash-process-launchd.js";
@@ -329,7 +329,6 @@ export async function initializeDurableProcesses(
     { observationSignal: options.observationSignal },
   );
   store = current;
-  beginRestoringServices();
   setExitWakeRecorder(ordinaryExitWakeRecorder);
   const records = await current.list();
   const taskCleanup = records.some(
@@ -452,8 +451,8 @@ export async function initializeDurableProcesses(
         restoredResult.resolve();
       });
     }
-    if (isStoppedWhileRestoring(session)) {
-      void session.durable!.cancel().catch(warn);
+    if (!record.operatorSource) {
+      noteServiceWithoutRequester(session, record.unitName);
     }
   }
   finishRestoringServices();
@@ -476,6 +475,7 @@ export async function disposeDurableProcesses() {
       .map(waitForExecSession),
   );
   store = undefined;
+  resetRestoredServices();
 }
 
 export async function canStartDurableExecProcess(
@@ -546,8 +546,12 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
-    operatorSource:
-      notification.operatorSource ?? captureExecRequesterSource(session.notifySessionTarget),
+    // A record without this field is from a version that didn't always save who asked.
+    operatorSource: notification.operatorSource ??
+      captureExecRequesterSource(session.notifySessionTarget) ?? {
+        kind: "unavailable",
+        reason: "no-source",
+      },
   };
   const assertCurrent = () => {
     persistence.assertCurrent();

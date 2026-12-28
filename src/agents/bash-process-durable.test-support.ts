@@ -53,7 +53,6 @@ import {
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { createDurableProcessStore } from "./bash-durable-process-store.js";
 import {
-  beginRestoringServices,
   captureExecRequestCancellation,
   stopSessionExecProcesses,
   stopRestoredExecServices,
@@ -578,6 +577,32 @@ void it("stops a service after a restart only for the person who started it", as
   });
 });
 
+void it("names a running service only when its record doesn't say who started it", async () => {
+  await scenario(async (state) => {
+    await initializeDurableProcesses();
+    await launch(state, false);
+    const store = createDurableProcessStore();
+    const restart = async () => {
+      await disposeDurableProcesses();
+      resetProcessRegistryForTests();
+    };
+    await restart();
+    await initializeDurableProcesses();
+    assert.deepEqual(await stopRestoredExecServices(() => false), []);
+    const [record] = await store.list();
+    assert.ok(record);
+    await restart();
+    // As saved before every launch recorded its requester.
+    await store.upsert({ ...record, operatorSource: undefined });
+    await initializeDurableProcesses();
+    assert.deepEqual(await stopRestoredExecServices(() => false), [record.unitName]);
+    assert.equal(getSession(record.id)?.exited, false);
+    await getSession(record.id)!.durable!.cancel();
+    await waitForExecSession(getSession(record.id) ?? getFinishedSession(record.id)!);
+    assert.deepEqual(await stopRestoredExecServices(() => false), []);
+  });
+});
+
 void it("knows who started a service that reports nothing when it ends", async () => {
   await scenario(async (state) => {
     await initializeDurableProcesses();
@@ -660,17 +685,11 @@ void it("stops a service that is restored after its person was removed", async (
       },
     });
     // The Gateway accepts changes to members before it has restored every service.
-    beginRestoringServices();
-    await stopRestoredExecServices(
+    const stopping = stopRestoredExecServices(
       (source) => source.kind === "gateway" && source.snapshot.profileId === "removed-person",
     );
     await initializeDurableProcesses();
-    const deadline = Date.now() + 10_000;
-    while (!getFinishedSession(id) && Date.now() < deadline) {
-      await new Promise((resolve) => {
-        setTimeout(resolve, 20);
-      });
-    }
+    await stopping;
     assert.equal(getFinishedSession(id)?.exitReason, "manual-cancel");
   });
 });
