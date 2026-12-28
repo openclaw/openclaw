@@ -125,10 +125,6 @@ export class ShellChromeOwner {
   private readonly palette: ShellCommandPaletteOwner;
   private pendingLazyAction: PendingLazyShellAction | null = readLazyShellAction();
   private readonly requestedComponents = new Set<ShellComponent>();
-  // WebKit advances its history cursor before canceling same-document Back.
-  // Remove after a WebKit HistoryController cursor-restore fix passes the
-  // unguarded canceled-Back/Forward/draft regression.
-  private readonly canCancelBrowserBack = navigator.vendor !== "Apple Computer, Inc.";
   private listeners: (() => void)[] | undefined;
   private readonly navDrawerSwipe: NavDrawerSwipeLoader;
   private contentWidth: number | undefined;
@@ -159,8 +155,37 @@ export class ShellChromeOwner {
       listen(window, "drop", this.handleUnhandledFileDrag),
       observeNavigationLayout(this.handleWindowResize),
     ];
-    if (window.navigation) {
-      this.listeners.push(listen(window.navigation, "navigate", this.handleBrowserNavigate));
+    const navigation = window.navigation;
+    if (navigation) {
+      // WebKit advances its history cursor before canceling same-document Back.
+      // Remove after a WebKit HistoryController cursor-restore fix passes the
+      // unguarded canceled-Back/Forward/draft regression.
+      const canCancelBack = navigator.vendor !== "Apple Computer, Inc.";
+      this.listeners.push(
+        listen(navigation, "navigate", (event) => {
+          this.cancelNavDrawerFocus();
+          const current = navigation.currentEntry;
+          if (
+            event.defaultPrevented ||
+            event.navigationType !== "traverse" ||
+            !event.destination.sameDocument ||
+            !current ||
+            event.destination.index === current.index ||
+            !host.navDrawerOpen ||
+            !usesBrowserDrawer(isMobileNavLayout()) ||
+            isNativeMobileHost()
+          ) {
+            return;
+          }
+          const restoreFocus =
+            event.destination.index < current.index && event.cancelable && canCancelBack;
+          // Cancel before history commits so return-position owners see no false departure.
+          if (restoreFocus) {
+            event.preventDefault();
+          }
+          host.closeNavDrawer({ restoreFocus });
+        }),
+      );
     }
     for (const type of [CHAT_HISTORY_RECOVERY_CHANGED_EVENT, CHAT_PANE_LIFECYCLE_CHANGED_EVENT]) {
       this.listeners.push(listen(host.element, type, () => host.invalidate()));
@@ -294,30 +319,6 @@ export class ShellChromeOwner {
       this.navDrawerFocusFrame = undefined;
     }
   }
-
-  private readonly handleBrowserNavigate = (event: NavigateEvent): void => {
-    this.cancelNavDrawerFocus();
-    const host = this.host;
-    const current = window.navigation?.currentEntry;
-    if (
-      event.defaultPrevented ||
-      event.navigationType !== "traverse" ||
-      !event.destination.sameDocument ||
-      !current ||
-      !host.navDrawerOpen ||
-      !usesBrowserDrawer(isMobileNavLayout()) ||
-      isNativeMobileHost()
-    ) {
-      return;
-    }
-    if (event.destination.index < current.index && event.cancelable && this.canCancelBrowserBack) {
-      // Cancel before history commits so return-position owners see no false departure.
-      event.preventDefault();
-      host.closeNavDrawer({ restoreFocus: true });
-    } else if (event.destination.index !== current.index) {
-      host.closeNavDrawer({ restoreFocus: false });
-    }
-  };
 
   readonly closeNavDrawer = (options: NavDrawerCloseOptions = {}): void => {
     this.cancelNavDrawerFocus();
