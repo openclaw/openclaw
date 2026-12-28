@@ -35,6 +35,8 @@ describe("argv-invocation", () => {
     }
     await check(["--profile", "--help", "agent", "exec", "review"], true);
     await check(["agent", "--message-file", "-h", "exec", "review"], true);
+    await check(["agent", "-m--help", "exec", "review"], true);
+    await check(["agent", "-t123", "exec", "--help"], false);
     await check(["agent", "exec", "--message-file=--help"], true);
     await check(["agent", "exec", "--", "--help"], true);
     await check(["agent", "exec", "--message-file", "--", "-h"], false);
