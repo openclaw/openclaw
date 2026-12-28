@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants } from "node:zlib";
-import { parse, serialize, type DefaultTreeAdapterMap } from "parse5";
+import { html as htmlNamespaces, parse, serialize, type DefaultTreeAdapterMap } from "parse5";
 import {
   runnerImport,
   type Plugin,
@@ -681,7 +681,7 @@ function compactControlUiDocument(html: string): string {
     if (
       "tagName" in node &&
       node.tagName === "path" &&
-      node.namespaceURI === "http://www.w3.org/2000/svg"
+      node.namespaceURI === htmlNamespaces.NS.SVG
     ) {
       const data = node.attrs.find((attr) => attr.name === "d");
       if (data) {
