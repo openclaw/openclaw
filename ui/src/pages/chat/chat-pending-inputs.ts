@@ -232,7 +232,7 @@ export function reconcilePendingInputPage(
   page: ChatPendingInputsPage | undefined,
   receipts?: ChatInputReceipts,
   queriedRunIds?: readonly string[],
-  inputs = state.chatQueue,
+  saved?: ChatState["chatQueue"][number],
 ): ChatPendingInputsPage {
   const { page: displayPage, acceptedRunIds } = reconcileChatInputCustody(state, page, receipts);
   const stopped = new Set<string>();
@@ -257,12 +257,12 @@ export function reconcilePendingInputPage(
       stopped.add(input.runId);
     }
   }
-  for (const item of inputs) {
+  for (const item of saved ? [saved] : state.chatQueue) {
     const runId = item.sendRunId;
     if (!runId || (item.sessionId && item.sessionId !== state.currentSessionId)) {
       continue;
     }
-    const accepted = acceptedRunIds.has(runId);
+    const accepted = saved !== undefined || acceptedRunIds.has(runId);
     const canonical = accepted ? null : findChatSubmissionMessage(state.chatMessages, runId, true);
     if (!accepted && (!canonical || (canonical.id === null && canonical.sequence === null))) {
       continue;

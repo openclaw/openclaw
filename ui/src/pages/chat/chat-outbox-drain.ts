@@ -450,16 +450,15 @@ async function drainStoredChatOutbox(
       blockRoute();
       continue;
     }
-    if (saved && saved.current?.() === false) {
-      holds.delete(item.id);
-    } else if (saved) {
-      reconcilePendingInputPage(host, undefined, undefined, undefined, [item]);
+    if (saved && saved.current?.() !== false) {
+      reconcilePendingInputPage(host, undefined, undefined, undefined, item);
       if (holds.has(item.id)) {
         surfaceChatDeliveryFailure(host, route, outbox.agentId, chatQueueCleanupError(), item);
         return stop();
       }
       continue;
     }
+    holds.delete(item.id);
     if (item.localCommandName) {
       // Commands execute against the current pane, including a legacy row's stored destination.
       const commandVisible = visibleSessionMatches(host, route, outbox.agentId);

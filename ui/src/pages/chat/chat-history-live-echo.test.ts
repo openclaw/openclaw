@@ -161,7 +161,6 @@ it.each(["committed", "idle", "add", "idless", "cleanup"])("early echo: %s", asy
   const sends = requestCalls(chat.host.request, "chat.send").map(([, params]) => params);
   expect(sends).toMatchObject([{ sessionId, expectedLeafEntryId: "reply-anchor" }]);
 });
-
 it("folds only the selected Matrix thread's echo when stored keys coincide", async () => {
   const selected = "agent:main:matrix:direct:@alice:example.org:thread:$Ab";
   const sibling = { sessionKey: selected.toLowerCase() };
