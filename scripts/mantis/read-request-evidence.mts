@@ -121,7 +121,7 @@ try {
   const expectedCount = entries.has(diagnostic) ? 1 : required.length;
   if (
     entries.size !== expectedCount ||
-    reader.warnings.some((warning) => warning.reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA)
+    reader.warnings?.some((warning) => warning.reason === WARNING_TRAILING_CENTRAL_DIRECTORY_DATA)
   ) {
     throw new Error("Incomplete Mantis evidence archive");
   }
