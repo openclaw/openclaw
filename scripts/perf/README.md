@@ -336,6 +336,22 @@ transient: `listSystemPresence()` creates fresh arrays, and the delivery cache's
 weak keys do not keep those arrays alive between publications. Artificially
 retaining every roster would manufacture a lifetime absent from this flow.
 
+## macOS Welcome heap
+
+Leave the animated Welcome window open for one hour. Set `pid` to the app's
+process ID and capture the same process at the start and end of that hour:
+
+```sh
+leaks --noContent --outputGraph=start.memgraph "$pid"
+# One hour later, with the window still open:
+leaks --noContent --outputGraph=end.memgraph "$pid"
+node scripts/perf/check-macos-welcome-heap.mts start.memgraph end.memgraph
+```
+
+The checker reads both graphs with Apple's `heap` tool and prints allocated
+heap in MiB. It exits with status 1 if the final byte count is at least twice
+the initial count, or if either graph cannot be read.
+
 ## Retained heap
 
 Use the [heap retention runbook](heap-retention-runbook.md) to capture a main-isolate
