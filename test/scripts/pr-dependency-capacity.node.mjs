@@ -531,14 +531,14 @@ pr_collect_dependencies "$2/scripts/pr-lib/cache-lifetime.mjs"
   },
 );
 
-function seedInstallations(cache, db) {
-  for (let index = 0; index < 5; index++) {
+function seedInstallations(cache, db, start = 0) {
+  for (let index = start; index < 5; index++) {
     const entry = join(cache, key(index));
     mkdirSync(entry, { mode: 0o700 });
     db.prepare("INSERT INTO installations VALUES (?, ?, ?, ?, ?, 1, ?)").run(
       key(index),
       ...identity(entry),
-      index,
+      index + 1,
     );
   }
 }
@@ -556,7 +556,7 @@ async function replayFixture(t) {
   const stdio = ["pipe", "pipe", "pipe", ...Array(4).fill("ignore")];
   const run = (role, body, lifetimePath, lifetimeFd) => {
     const path = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.${role}`);
-    mkdirSync(path, { mode: 0o700 });
+    mkdirSync(path, { mode: 0o700, recursive: true });
     const anchorFd = openSync(path, "r");
     try {
       return f.run(process.execPath, ["--input-type=module", "-", cache, requested, path], {
@@ -598,9 +598,18 @@ ${body}`,
     succeeded(result);
     const path = result.stdout;
     assert.ok(path.startsWith(cache + "/install-") && realpathSync(path) === path);
-    return { path, release };
+    const publish = () =>
+      succeeded(
+        run(
+          `publisher-${suffix}`,
+          `api.withDependencyCacheLock(cache, lock => api.publishDependencyCache(lock, ${JSON.stringify(path)}, entry, anchor));`,
+          lease,
+          fd,
+        ),
+      );
+    return { path, release, publish };
   };
-  const miss = (role) => {
+  const miss = (role, remaining = []) => {
     const result = run(
       role,
       'if (api.collectAndHoldDependencyCache(cache, entry, anchor)) throw new Error("unexpected hit");',
@@ -608,7 +617,7 @@ ${body}`,
     succeeded(result);
     assert.doesNotMatch(result.stderr, /Warning:/);
     assert.equal(existsSync(requested), false);
-    assert.deepEqual(kinds(), []);
+    assert.deepEqual(kinds(), remaining);
   };
   const collect = () => {
     const result = f.run(process.execPath, [lifetime, "collect"]);
@@ -654,6 +663,87 @@ test(
 
 for (const first of ["lookup", "standalone"]) {
   test(
+    `interrupted staging settles a private empty directory left after mkdir on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const [publisher, pending] = [stage("a"), stage("b")].toSorted((a, b) =>
+        a.path.localeCompare(b.path),
+      );
+      db.prepare(
+        "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL WHERE path = ?",
+      ).run(pending.path);
+      api.withDependencyCacheLock(cache, () => renameSync(publisher.path, requested));
+      publisher.release();
+      const before = [pending.path, requested].map(identity);
+      collect();
+      assert.deepEqual([pending.path, requested].map(identity), before);
+      pending.release();
+      if (first === "standalone") {
+        collect();
+      } else {
+        miss("caller");
+      }
+      assert.equal(existsSync(pending.path), false);
+      assert.equal(existsSync(requested), false);
+      assert.deepEqual(kinds(), []);
+      miss("again");
+    },
+  );
+
+  test(
+    `interrupted staging with a distinct failed install preserves detach ownership on ${first}`,
+    { skip: process.platform === "win32" },
+    async (t) => {
+      const { api, cache, db, requested, kinds, stage, miss, collect } = await replayFixture(t);
+      const original = stage("a");
+      const failed = stage("b");
+      original.publish();
+      original.release();
+      collect();
+      seedInstallations(cache, db, 1);
+      // Crash after recording eviction intent but before detaching the old
+      // installation. A failed competing installer also removes its stage.
+      api.withDependencyCacheLock(cache, () => {
+        db.exec("BEGIN IMMEDIATE");
+        db.prepare("DELETE FROM installations WHERE key = ? AND settled = 1").run(key(0));
+        db.prepare(
+          "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+        ).run(join(cache, "retired-a"), key(0), ...identity(requested));
+        db.exec("COMMIT");
+      });
+      rmSync(failed.path, { recursive: true });
+      assert.deepEqual(kinds(), ["install", "retire"]);
+      if (first === "standalone") {
+        failed.release();
+        const duplicate = join(cache, "retired-b");
+        const before = identity(requested);
+        db.prepare(
+          "INSERT INTO dependency_transitions VALUES (?, ?, 'retire', NULL, NULL, NULL, ?, ?, ?, ?)",
+        ).run(duplicate, key(0), ...before);
+        assert.throws(
+          () =>
+            api.withDependencyCacheLock(cache, (cacheLock) =>
+              api.collectUnusedDependencyCaches(cacheLock),
+            ),
+          /retirement identity is ambiguous/,
+        );
+        assert.deepEqual(identity(requested), before);
+        db.prepare("DELETE FROM dependency_transitions WHERE path = ?").run(duplicate);
+        collect();
+      } else {
+        miss("caller", ["install", "retire"]);
+        failed.release();
+      }
+      assert.equal(existsSync(requested), false);
+      assert.equal(existsSync(join(cache, "retired-a")), false);
+      assert.equal(db.prepare("SELECT count(*) AS n FROM installations").get().n, 4);
+      miss("again");
+      assert.equal(db.prepare("SELECT count(*) AS n FROM operation_lifetimes").get().n, 0);
+    },
+  );
+
+  test(
     `interrupted publication with a failed competing installer recovers on ${first}`,
     { skip: process.platform === "win32" },
     async (t) => {
@@ -685,6 +775,28 @@ for (const first of ["lookup", "standalone"]) {
     },
   );
 }
+
+test(
+  "interrupted staging cannot remove partially recorded or nonempty unrecorded stages",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const { api, cache, db, kinds, stage } = await replayFixture(t);
+    const pending = stage("a");
+    pending.release();
+    const collect = () =>
+      api.withDependencyCacheLock(cache, (cacheLock) =>
+        api.collectUnusedDependencyCaches(cacheLock),
+      );
+    db.exec("UPDATE dependency_transitions SET dev = NULL");
+    assert.throws(collect, /transition identity changed/);
+    db.exec("UPDATE dependency_transitions SET ino = NULL, uid = NULL, mode = NULL");
+    const marker = join(pending.path, "replacement");
+    writeFileSync(marker, "retain");
+    assert.throws(collect, /ENOTEMPTY|EEXIST/);
+    assert.equal(readFileSync(marker, "utf8"), "retain");
+    assert.deepEqual(kinds(), ["install"]);
+  },
+);
 
 test(
   "interrupted publication retains ambiguous or unverified competing records",
@@ -729,6 +841,13 @@ test(
       refusal(error);
       update.run(record[field], record.rowid);
     }
+    db.prepare(
+      "UPDATE dependency_transitions SET dev = NULL, ino = NULL, uid = NULL, mode = NULL WHERE rowid = ?",
+    ).run(record.rowid);
+    refusal(/ambiguous/);
+    db.prepare(
+      "UPDATE dependency_transitions SET dev = ?, ino = ?, uid = ?, mode = ? WHERE rowid = ?",
+    ).run(record.dev, record.ino, record.uid, record.mode, record.rowid);
     const replacement = identity(replacementPath);
     renameSync(replacementPath, failed.path);
     refusal(/stage identity changed|transition identity changed/);

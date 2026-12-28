@@ -234,11 +234,13 @@ If an interrupted rename leaves the requested directory without an installation
 record, the collector prioritizes its recorded transition, including any publisher
 lifetimes and competing stages for that key. Recovery can use all four slots.
 It retires eligible competing stages before resolving an interrupted publication,
-regardless of filename order. If a competing installer removed its failed stage,
-lookup and standalone collection both require exactly one missing stage to match
-the directory. They clear the other absent records only after verifying distinct
-identities and settled operation leases. Ambiguous records and live publishers
-still prevent reuse or removal.
+regardless of filename order. A private stage created before its identity was
+recorded can be removed only when empty and its operation lease has settled.
+Lookup and standalone collection require one missing stage to match a published
+directory. They clear other failed stage records only after verifying distinct
+identities and settled leases. If only an interrupted eviction matches, it can
+detach the old directory without claiming a different installer's stage.
+Ambiguous identities and live publishers still protect their directories.
 When more than four settled, unheld, noncurrent installations are eligible at
 the start and recovery leaves a slot, the collector reserves one for eviction.
 It reselects under the same lock after settlement to preserve the four newest
