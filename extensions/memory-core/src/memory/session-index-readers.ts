@@ -1,5 +1,6 @@
 import { tryResolveDefaultAgentId } from "openclaw/plugin-sdk/agent-scope-runtime";
 import {
+  normalizeActiveMemoryToolsAllow,
   resolveMemorySearchSourceConfig,
   type OpenClawConfig,
 } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
@@ -8,10 +9,7 @@ import {
   resolveEffectiveEnableState,
 } from "openclaw/plugin-sdk/plugin-config-runtime";
 import { normalizeAgentId } from "openclaw/plugin-sdk/routing";
-import {
-  asOptionalRecord,
-  normalizeStringEntriesLower,
-} from "openclaw/plugin-sdk/string-coerce-runtime";
+import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 
 export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
   const search = resolveMemorySearchSourceConfig(cfg, agentId);
@@ -26,16 +24,11 @@ export function shouldIndexSessions(cfg: OpenClawConfig, agentId: string) {
   const enabled = (id: string) =>
     resolveEffectiveEnableState({ id, origin: "bundled", config, rootConfig: cfg }).enabled;
   const recall = asOptionalRecord(config.entries["active-memory"]?.config);
-  const tools = Array.isArray(recall?.toolsAllow)
-    ? normalizeStringEntriesLower(recall.toolsAllow).filter(
-        (name) => name !== "*" && !name.startsWith("group:"),
-      )
-    : [];
   if (
     enabled("active-memory") &&
     recall?.enabled !== false &&
     recall?.mode !== "off" &&
-    (tools.length === 0 || tools.includes("memory_search"))
+    normalizeActiveMemoryToolsAllow(recall?.toolsAllow)?.includes("memory_search") !== false
   ) {
     return true;
   }

@@ -459,7 +459,9 @@ describe("memory index", () => {
     expect(countMemoryIndexFtsMatches(idle.status().dbPath!, "NEBULA")).toBe(0);
     const manager = await getFreshManager({
       ...cfg,
-      plugins: { entries: { "active-memory": { enabled: true } } },
+      plugins: {
+        entries: { "active-memory": { enabled: true, config: { toolsAllow: ["read"] } } },
+      },
     });
     await manager.sync({ reason: "test", force: true });
 

@@ -1,3 +1,8 @@
+import {
+  normalizeTrimmedStringList,
+  uniqueStrings,
+} from "@openclaw/normalization-core/string-normalization";
+
 export { SILENT_REPLY_TOKEN } from "../../packages/memory-host-sdk/src/runtime-core.js";
 export { resolveRememberAcrossConversations } from "../../packages/memory-host-sdk/src/host/config-utils.js";
 export { resolveEffectiveCompactionReserveTokens } from "../agents/agent-compaction-constants.js";
@@ -56,3 +61,46 @@ export {
 } from "../plugins/memory-state.js";
 
 export { parseAgentSessionKey } from "../routing/session-key.js";
+
+const MAX_ACTIVE_MEMORY_TOOLS_ALLOW = 32;
+const ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW = new Set([
+  "*",
+  "agents_list",
+  "apply_patch",
+  "browser",
+  "canvas",
+  "cron",
+  "edit",
+  "exec",
+  "gateway",
+  "heartbeat_respond",
+  "heartbeat_response",
+  "image",
+  "image_generate",
+  "message",
+  "music_generate",
+  "nodes",
+  "pdf",
+  "process",
+  "read",
+  "session_status",
+  "sessions_history",
+  "sessions_list",
+  "sessions_send",
+  "sessions_spawn",
+  "sessions_yield",
+  "subagents",
+  "tts",
+  "progress_card",
+  "video_generate",
+  "web_fetch",
+  "web_search",
+  "write",
+]);
+
+export function normalizeActiveMemoryToolsAllow(value: unknown): string[] | undefined {
+  const tools = uniqueStrings(normalizeTrimmedStringList(value).map((name) => name.toLowerCase()))
+    .filter((name) => !name.startsWith("group:") && !ACTIVE_MEMORY_RESERVED_TOOLS_ALLOW.has(name))
+    .slice(0, MAX_ACTIVE_MEMORY_TOOLS_ALLOW);
+  return tools.length > 0 ? tools : undefined;
+}
