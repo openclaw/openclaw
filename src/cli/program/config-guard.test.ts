@@ -652,19 +652,25 @@ describe("ensureConfigReady", () => {
     },
   );
 
-  it("keeps an explicit default profile in the invalid-config Fix and Inspect lines", async () => {
-    setInvalidSnapshot();
-    const commandRuntime = await withEnvAsync(
-      { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
-      () => runGuard("message"),
-    );
-    const output = errorOutput(commandRuntime);
-    expect(output).toContain("Fix: openclaw --profile default doctor --fix");
-    expect(output).toContain("Inspect: openclaw --profile default config validate");
-    expect(output).toContain(
-      'Run "openclaw --profile default doctor --fix" to repair the config, then retry.',
-    );
-  });
+  it.each([true, false])(
+    "keeps an explicit default profile in invalid-config hints (suppressDoctorStdout=%s)",
+    async (suppressDoctorStdout) => {
+      setInvalidSnapshot();
+      const commandRuntime = await withEnvAsync(
+        { OPENCLAW_PROFILE: "default", OPENCLAW_CONTAINER_HINT: undefined },
+        () => runGuard("message", suppressDoctorStdout),
+      );
+      const output = errorOutput(commandRuntime);
+      expect(output).toContain("Inspect: openclaw --profile default config validate");
+      if (suppressDoctorStdout) {
+        expect(output).toContain("Fix: openclaw --profile default doctor --fix");
+      } else {
+        expect(output).toContain(
+          'Run "openclaw --profile default doctor --fix" to repair the config, then retry.',
+        );
+      }
+    },
+  );
 
   it("replaces doctor fix advice for plugin packaging-only invalid config", async () => {
     setInvalidSnapshot(createPluginPackagingConfigIssues());
