@@ -38,6 +38,10 @@ it.skipIf(process.platform === "win32").each([
   ["Permission denied (publickey).", "SANDBOX_SSH_AUTH"],
   ["Host key verification failed.", "SANDBOX_SSH_HOST_KEY"],
   ["REMOTE HOST IDENTIFICATION HAS CHANGED!", "SANDBOX_SSH_HOST_KEY"],
+  [
+    "Could not resolve hostname private.example: Name or service not known",
+    "SANDBOX_SSH_CONNECTION",
+  ],
   ["Connection refused", "SANDBOX_SSH_CONNECTION"],
 ])(
   "classifies SSH exit 255 without changing command output: %s",
@@ -62,6 +66,14 @@ it.skipIf(process.platform === "win32").each([
       cause: expect.objectContaining({ code: 255, stderr: result.stderr }),
     });
     await expect(bootstrap).rejects.not.toThrow("private.example");
+    if (sshFailure === "SANDBOX_SSH_CONNECTION") {
+      await expect(bootstrap).rejects.toMatchObject({
+        message:
+          diagnostic === "Connection refused"
+            ? "Sandbox SSH connection refused. Check the SSH service and configured port."
+            : "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.",
+      });
+    }
     if (sshFailure === "SANDBOX_SSH_IDENTITY") {
       await expect(bootstrap).rejects.toMatchObject({
         message:

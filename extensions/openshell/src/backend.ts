@@ -75,6 +75,19 @@ type OpenShellWorkspaceLease = {
   release: () => void;
 };
 
+function providerFailure(
+  code: "SANDBOX_PROVIDER_LOOKUP" | "SANDBOX_PROVIDER_CREATE",
+  cause: unknown,
+): Error {
+  const fallback =
+    code === "SANDBOX_PROVIDER_LOOKUP"
+      ? "openshell sandbox get failed"
+      : "openshell sandbox create failed";
+  return Object.assign(new Error(cause instanceof Error ? cause.message : fallback, { cause }), {
+    code,
+  });
+}
+
 function isSshFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
@@ -769,7 +782,9 @@ class OpenShellSandboxBackendImpl {
       this.params.execContext.sandboxName,
       "--output",
       "json",
-    ]);
+    ]).catch((cause: unknown) => {
+      throw providerFailure("SANDBOX_PROVIDER_LOOKUP", cause);
+    });
     if (getResult.code === 0) {
       if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
         const name = shellEscape(this.params.execContext.sandboxName);
@@ -804,9 +819,16 @@ class OpenShellSandboxBackendImpl {
       throw this.buildLegacyRuntimeUnavailableError(getResult.stderr.trim());
     }
     if (!/\bsandbox not found\b/iu.test(getResult.stderr)) {
-      throw new Error(getResult.stderr.trim() || "openshell sandbox get failed");
+      throw providerFailure(
+        "SANDBOX_PROVIDER_LOOKUP",
+        new Error(getResult.stderr.trim() || "openshell sandbox get failed"),
+      );
     }
-    const detachedCreateSupported = await this.supportsDetachedSandboxCreation();
+    const detachedCreateSupported = await this.supportsDetachedSandboxCreation().catch(
+      (cause: unknown) => {
+        throw providerFailure("SANDBOX_PROVIDER_CREATE", cause);
+      },
+    );
     await withOpenShellCreationSource({
       config: this.params.config,
       pluginConfig: this.params.execContext.config,
@@ -838,9 +860,14 @@ class OpenShellSandboxBackendImpl {
           cwd: source.cwd,
           env: source.env,
           timeoutMs: Math.max(this.params.execContext.config.timeoutMs, 300_000),
+        }).catch((cause: unknown) => {
+          throw providerFailure("SANDBOX_PROVIDER_CREATE", cause);
         });
         if (created.code !== 0) {
-          throw new Error(created.stderr.trim() || "openshell sandbox create failed");
+          throw providerFailure(
+            "SANDBOX_PROVIDER_CREATE",
+            new Error(created.stderr.trim() || "openshell sandbox create failed"),
+          );
         }
       },
     });

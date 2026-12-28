@@ -193,6 +193,16 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Sandbox connection failed. Retry or ask the operator to check connectivity.",
           { cause: error },
         );
+      case "SANDBOX_PROVIDER_LOOKUP":
+        return new Error(
+          "OpenShell sandbox lookup failed. Ask the operator to check provider availability and access, then retry.",
+          { cause: error },
+        );
+      case "SANDBOX_PROVIDER_CREATE":
+        return new Error(
+          "OpenShell sandbox creation failed. Ask the operator to check the configured image and provider access, then retry.",
+          { cause: error },
+        );
       case "SANDBOX_ROOTFS_MISSING":
         return new Error(
           "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",

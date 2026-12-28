@@ -338,6 +338,14 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],
     [
+      "SANDBOX_PROVIDER_LOOKUP",
+      "OpenShell sandbox lookup failed. Ask the operator to check provider availability and access, then retry.",
+    ],
+    [
+      "SANDBOX_PROVIDER_CREATE",
+      "OpenShell sandbox creation failed. Ask the operator to check the configured image and provider access, then retry.",
+    ],
+    [
       "SANDBOX_ROOTFS_MISSING",
       "OpenShell rootfs archive not found. Ask the operator to restore the archive or correct its configured location.",
     ],
@@ -891,6 +899,11 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
   });
 
   it.each([
+    [
+      "Could not resolve hostname private.example: Name or service not known",
+      "SANDBOX_SSH_CONNECTION",
+      "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
     [
       "Connection refused",
       "SANDBOX_SSH_CONNECTION",

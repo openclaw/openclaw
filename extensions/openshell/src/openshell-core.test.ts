@@ -223,6 +223,43 @@ describe("openshell backend manager", () => {
     );
   });
 
+  it.each(["lookup", "create", "lookup-throw", "create-throw"])(
+    "classifies first-start provider %s failures before guest execution",
+    async (phase) => {
+      await using workspace = await createOpenShellTestWorkspace("workspace");
+      const lookup = phase.startsWith("lookup");
+      cliMocks.runOpenShellCli.mockImplementation(async ({ args }) => {
+        if (args.includes("--help")) {
+          return { code: 0, stdout: "  --detach", stderr: "" };
+        }
+        if (!lookup && args[1] === "get") {
+          return { code: 1, stdout: "", stderr: "sandbox not found" };
+        }
+        const diagnostic = "private.registry /secret/provider";
+        if (phase.endsWith("-throw")) {
+          throw new Error(diagnostic);
+        }
+        return { code: 1, stdout: "", stderr: diagnostic };
+      });
+      const backend = await createOpenShellBackendFixture({
+        workspaceDir: workspace.dir,
+        mode: "remote",
+      });
+      await expect(
+        backend.runRemoteShellScript!({ script: "true", allowFailure: true }),
+      ).rejects.toMatchObject({
+        code: lookup ? "SANDBOX_PROVIDER_LOOKUP" : "SANDBOX_PROVIDER_CREATE",
+        message: "private.registry /secret/provider",
+      });
+      expect(
+        cliMocks.runOpenShellCli.mock.calls.some(
+          ([call]) => call.args[1] === "create" && !call.args.includes("--help"),
+        ),
+      ).toBe(!lookup);
+      expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+    },
+  );
+
   it.each([
     ["gateway authentication expired", "gateway authentication expired"],
     ["", "openshell sandbox get failed"],

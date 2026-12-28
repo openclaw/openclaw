@@ -183,6 +183,21 @@ function classifySshFailure(
   return "SANDBOX_SSH_CONNECTION";
 }
 
+function sshConnectionGuidance(stderr: Buffer): string {
+  const diagnostic = stderr.toString("utf8");
+  if (
+    /could not resolve hostname|name or service not known|temporary failure in name resolution|getaddrinfo failed/i.test(
+      diagnostic,
+    )
+  ) {
+    return "Sandbox SSH could not resolve the hostname. Check the configured host and DNS.";
+  }
+  if (/connection refused/i.test(diagnostic)) {
+    return "Sandbox SSH connection refused. Check the SSH service and configured port.";
+  }
+  return "Sandbox connection failed. Retry or ask the operator to check connectivity.";
+}
+
 export async function runSshSandboxCommand(
   params: RunSshSandboxCommandParams,
 ): Promise<SandboxBackendCommandResult> {
@@ -203,8 +218,7 @@ export async function runSshSandboxCommand(
           SANDBOX_SSH_IDENTITY: SSH_IDENTITY_REMEDY,
           SANDBOX_SSH_AUTH:
             "Sandbox SSH authentication failed. Ask the operator to check the SSH user and authorized key.",
-          SANDBOX_SSH_CONNECTION:
-            "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+          SANDBOX_SSH_CONNECTION: sshConnectionGuidance(cause.stderr),
         };
         throw Object.assign(new Error(messages[code], { cause }), { code });
       }
