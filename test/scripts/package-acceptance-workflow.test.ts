@@ -20,6 +20,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { runInNewContext } from "node:vm";
+import iconv from "iconv-lite";
 import JSZip from "jszip";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
@@ -7867,14 +7868,24 @@ NODE
     const symlinkZip = `${tempDir}/symlink.zip`;
     const corruptZip = `${tempDir}/corrupt.zip`;
     const npmLocks = `${JSON.stringify({ packages: [{ lock: "x".repeat(3 * 1024 * 1024) }] })}\n`;
-    const evidenceNames = ["proof.json", "npm-package-locks.json", "npm-package-locks.md"].map(
-      (name) => `dependency-evidence/${name}`,
-    );
+    const evidenceNames = [
+      "proof.json",
+      "npm-package-locks.json",
+      "npm-package-locks.md",
+      "café.txt",
+      " notes",
+      "notes",
+      "notes ",
+      "empty.txt",
+    ].map((name) => `dependency-evidence/${name}`);
     for (const dir of [sourceDir, existingDir]) {
       mkdirSync(`${dir}/dependency-evidence`, { recursive: true });
       writeFileSync(`${dir}/dependency-evidence/proof.json`, '{"ok":true}\n');
       writeFileSync(`${dir}/dependency-evidence/npm-package-locks.json`, npmLocks);
       writeFileSync(`${dir}/dependency-evidence/npm-package-locks.md`, "# npm locks\n");
+      for (const name of evidenceNames.slice(3)) {
+        writeFileSync(`${dir}/${name}`, name.endsWith("empty.txt") ? "" : `${name}\n`);
+      }
     }
     execFileSync("touch", [
       "-t",
@@ -7886,12 +7897,18 @@ NODE
       "202001010000",
       ...evidenceNames.map((name) => `${existingDir}/${name}`),
     ]);
-    execFileSync("zip", ["-X", "-q", sourceZip, ...evidenceNames], {
+    execFileSync("zip", ["-X", "-0", "-q", sourceZip, ...evidenceNames], {
       cwd: sourceDir,
     });
-    execFileSync("zip", ["-X", "-q", existingZip, ...evidenceNames], {
+    chmodSync(`${existingDir}/dependency-evidence/proof.json`, 0o755);
+    execFileSync("zip", ["-X", "-q", existingZip, ...evidenceNames.toReversed()], {
       cwd: existingDir,
     });
+    mkdirSync(`${existingDir}/dependency-evidence/empty`);
+    execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/empty/"], {
+      cwd: existingDir,
+    });
+    execFileSync("zip", ["-q", "-z", existingZip], { input: "equivalent evidence\n" });
     symlinkSync("../../outside", `${existingDir}/dependency-evidence/link`);
     execFileSync("zip", ["-X", "-y", "-q", symlinkZip, "dependency-evidence/link"], {
       cwd: existingDir,
@@ -7900,8 +7917,9 @@ NODE
     writeFileSync(corruptZip, sourceArchive.subarray(0, -10));
 
     const compare = (left: string, right: string) =>
-      spawnSync("python3", ["scripts/compare-release-evidence-zip.py", left, right], {
+      spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs", left, right], {
         encoding: "utf8",
+        env: { ...process.env, PATH: tempDir },
       });
 
     const result = compare(sourceZip, existingZip);
@@ -7909,20 +7927,61 @@ NODE
     const corruptResult = compare(corruptZip, corruptZip);
 
     expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
     writeFileSync(`${existingDir}/dependency-evidence/npm-package-locks.json`, `${npmLocks} `);
     execFileSync("zip", ["-X", "-q", existingZip, "dependency-evidence/npm-package-locks.json"], {
       cwd: existingDir,
     });
-    expect(compare(sourceZip, existingZip).status).toBe(1);
+    const mismatch = compare(sourceZip, existingZip);
+    expect(mismatch.status).toBe(1);
+    expect(mismatch.stdout).toBe("");
+    expect(mismatch.stderr).toBe("");
     expect(symlinkResult.status).toBe(1);
     expect(symlinkResult.stderr).toContain("unsupported dependency evidence archive entry");
     expect(corruptResult.status).toBe(1);
     expect(corruptResult.stderr).toContain("dependency evidence ZIP comparison failed");
+    expect(symlinkResult.stdout).toBe("");
+    expect(corruptResult.stdout).toBe("");
+    const missing = compare(sourceZip, `${tempDir}/missing.zip`);
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe("");
+    expect(missing.stderr).toContain("dependency evidence ZIP comparison failed");
+    const usage = spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs"], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: tempDir },
+    });
+    expect(usage.status).toBe(2);
+    expect(usage.stdout).toBe("");
+    expect(usage.stderr).toBe("usage: compare-release-evidence-zip.mjs <source.zip> <existing.zip>\n");
     expectTextToIncludeAll(orchestration, [
       "find dependency-evidence -type f -exec touch -t 198001010000",
       'attach_or_verify_release_asset "${asset_path}" "${asset_name}" zip-tree',
-      '"${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.py"',
+      'node "${GITHUB_WORKSPACE}/.release-harness/scripts/compare-release-evidence-zip.mjs"',
     ]);
+  });
+
+  it("compares dependency evidence zip names using their stored encoding", async () => {
+    const tempDir = tempDirs.make("release-evidence-encoding-");
+    const paths = [join(tempDir, "utf8.zip"), join(tempDir, "cp437.zip")];
+    const zip = new JSZip();
+    zip.file("dependency-evidence/café.txt", "same evidence\n", { createFolders: false });
+    writeFileSync(paths[0], await zip.generateAsync({ type: "nodebuffer" }));
+    writeFileSync(
+      paths[1],
+      await zip.generateAsync({
+        type: "nodebuffer",
+        compression: "DEFLATE",
+        encodeFileName: (name) => iconv.encode(name, "cp437"),
+      }),
+    );
+    const result = spawnSync(testNodeExecPath, ["scripts/compare-release-evidence-zip.mjs", ...paths], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: tempDir },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("");
   });
 
   it.each([
