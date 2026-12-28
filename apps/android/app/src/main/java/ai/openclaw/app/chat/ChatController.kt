@@ -646,7 +646,7 @@ class ChatController internal constructor(
   val pendingToolCalls: StateFlow<List<ChatPendingToolCall>> = _pendingToolCalls.asStateFlow()
   internal val localPendingToolCalls =
     pendingToolCalls.map { calls ->
-      calls.filter { it.runId == null || pendingRunProjectionsByRunId.containsKey(it.runId) }
+      calls.filter { it.runId == null || it.inferredRunId || pendingRunProjectionsByRunId.containsKey(it.runId) }
     }
   private val _toolActivities = MutableStateFlow<List<ChatPendingToolCall>>(emptyList())
   val toolActivities: StateFlow<List<ChatPendingToolCall>> = _toolActivities.asStateFlow()
@@ -7733,7 +7733,15 @@ class ChatController internal constructor(
           if (staged?.finishedIn != null) return
           val existing = retired ?: if (awaiting != null) staged?.call else turnToolCallsById[key]
           if (existing == null && phase == "result" && (runId == null || owner == null)) return
-          val call = existing ?: ChatPendingToolCall(toolCallId, name, startedAtMs = ts, presentationId = "${owner?.runId.orEmpty()}:$toolCallId", originalScope = toolScope.takeUnless { awaitingToolHistory() })
+          val call =
+            existing ?: ChatPendingToolCall(
+              toolCallId,
+              name,
+              startedAtMs = ts,
+              presentationId = "${owner?.runId.orEmpty()}:$toolCallId",
+              originalScope = toolScope.takeUnless { awaitingToolHistory() },
+              inferredRunId = runId == null && owner != null,
+            )
           val args = data["args"].asObjectOrNull()
           val input = mergeToolArgs(call.args, args)
           val result = data["result"]

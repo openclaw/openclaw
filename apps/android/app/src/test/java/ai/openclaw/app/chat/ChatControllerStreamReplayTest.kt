@@ -1817,6 +1817,37 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun terminalHandoffKeepsCommandOnAPageWithoutTheInitialPrompt() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+      gateway.respondWith("chat.history", """{"sessionId":"session-1","messages":[{"role":"user","content":"Read the draft.","__openclaw":{"id":"prompt","runId":"remote"}}]}""")
+      controller.load("main")
+      runCurrent()
+      controller.handleGatewayEvent("sessions.changed", remoteActive)
+      controller.attachedFrame("tool", """{"phase":"start","name":"dispatch_action","toolCallId":"wrapper","args":{"id":"openclaw:core:exec","args":{"command":"check draft"}}}""")
+      assertEquals("check draft", completedCommandText(controller.attachedRows().single()))
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      assertTrue(controller.toolActivities.value.isEmpty())
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[{"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"inner","runId":"remote"},"content":[
+            {"type":"toolCall","id":"exec","name":"exec","parentToolCallId":"wrapper","arguments":"[Nested tool input omitted: exceeds display limit]"},
+            {"type":"toolResult","toolCallId":"exec","toolName":"exec","parentToolCallId":"wrapper","content":"saved draft"}
+          ]}]
+        }""",
+      )
+      controller.refresh()
+      runCurrent()
+      val row = controller.attachedRows().single()
+      assertEquals("saved draft", row.result)
+      assertEquals("check draft", completedCommandText(row))
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun savedNestedCommandFillsOmittedInputFromItsOwnDispatcher() =
     runTest {
       val gateway = ScriptedGateway(json)
@@ -2244,6 +2275,11 @@ class ChatControllerStreamReplayTest {
       controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check report"}}}""")
       assertEquals("check report", completedCommandText(controller.attachedRows().single()))
       assertTrue(controller.localPendingToolCalls.first().isEmpty())
+      controller.handleGatewayEvent("agent", """{"stream":"tool","data":{"phase":"start","name":"read","toolCallId":"legacy"}}""")
+      val inferred = controller.pendingToolCalls.value.single { it.toolCallId == "legacy" }
+      assertEquals("remote", inferred.runId)
+      val local = controller.localPendingToolCalls.first()
+      assertEquals(listOf("legacy"), local.map { it.toolCallId })
     }
 
   @Test

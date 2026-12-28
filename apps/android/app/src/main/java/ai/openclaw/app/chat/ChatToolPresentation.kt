@@ -61,6 +61,7 @@ internal class LiveToolActivityBridge(
     val prompts = mutableMapOf<String, String>()
     val visiblePrompts = mutableSetOf<String>()
     val saved = mutableMapOf<Pair<String, String>, ChatToolActivity>()
+    val missingInputs = mutableSetOf<Pair<String, String>>()
     val ownerless = mutableSetOf<Pair<String, String>>()
     val scopes by lazy(LazyThreadSafetyMode.NONE) { toolScopes(messages) }
     for (index in messages.indices.reversed()) {
@@ -75,6 +76,9 @@ internal class LiveToolActivityBridge(
       for (part in message.content) {
         val tool = part.toolActivity ?: continue
         val id = tool.toolCallId ?: continue
+        if (run != null && message.role == "custom" && tool.parentToolCallId != null && tool.arguments == null && tool.detail == null && part.type.equals("toolCall", ignoreCase = true)) {
+          missingInputs.add(run to tool.parentToolCallId)
+        }
         if (!part.type.equals("toolResult", ignoreCase = true)) continue
         if (message.activity?.any { it.toolCallId == id && it.unpairedCall } == true) continue
         if (run != null) {
@@ -94,12 +98,14 @@ internal class LiveToolActivityBridge(
     calls.entries.removeAll { entry ->
       val call = entry.value
       val run = call.runId ?: return@removeAll true
-      if (run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
+      val key = run to call.toolCallId
+      val suppliesInput = call.dispatcher && key in missingInputs
+      if (!suppliesInput && run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
       if (run == promptRunId) return@removeAll false
       val claim = if (prompts[run] == scope && claims[call.toolCallId] == 1) scope else call.ownerlessReceiptScope
       val matched = claim != null && (claim to call.toolCallId) in ownerless
-      val receipt = saved[run to call.toolCallId]
-      if (matched || receipt != null) {
+      val receipt = saved[key]
+      if (matched || receipt != null || suppliesInput) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)
         val outcome = call.activity?.takeIf { it.phase == "end" && it.status in setOf("failed", "blocked", "skipped") }
