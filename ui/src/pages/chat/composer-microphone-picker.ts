@@ -268,6 +268,9 @@ export class ComposerMicrophoneOwner extends EventTarget {
       Date.now() < this.#refreshAt &&
       (this.catalogRead !== null || this.realtimeStatus === "unavailable");
     if (managed && (this.#automaticRead || (automatic && (!this.#idle || fresh)))) {
+      if (automatic && !this.#idle && !this.#refreshAt && this.realtimeStatus === "unavailable") {
+        this.realtimeStatus = "unknown";
+      }
       return;
     }
     if (

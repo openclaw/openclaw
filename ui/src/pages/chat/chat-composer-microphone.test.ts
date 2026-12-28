@@ -51,7 +51,8 @@ async function mountPicker(
   const part = (name: string) =>
     root.querySelector<HTMLElement>(`.chat-talk-input-picker__${name}`);
   const items = () => all(".chat-talk-input-picker__item");
-  const draw = () => {
+  const draw = (changes?: Partial<typeof props>) => {
+    Object.assign(props, changes);
     beforeDraw?.(props);
     renderComposerInto(root, props);
   };
@@ -402,8 +403,7 @@ function scopedVoice() {
   async function reconnect(v: Awaited<ReturnType<typeof mountPicker>>) {
     for (const connected of [false, true]) {
       update({ phase: connected ? "connected" : "reconnecting" });
-      v.props.connected = gateway.snapshot.phase === "connected";
-      v.draw();
+      v.draw({ connected: gateway.snapshot.phase === "connected" });
       await expectEventually(() => v.props.connected, connected);
     }
   }
@@ -415,10 +415,8 @@ it.each(["submitting", "waiting-reconnect"] as const)("defers voice on %s", asyn
   const v = await mountPicker({ ...props, draft: "Ready to send" });
   const item = { id: "first", text: v.props.draft, createdAt: 1 };
   v.props.onSend = () => {
-    v.props.draft = "";
-    v.props.sessionKey = sendState === "submitting" ? props.sessionKey : "agent:next:queued";
-    v.props.queue = [{ ...item, sessionKey: v.props.sessionKey, sendState }];
-    v.draw();
+    const sessionKey = sendState === "submitting" ? props.sessionKey : "agent:next:queued";
+    v.draw({ draft: "", sessionKey, queue: [{ ...item, sessionKey, sendState }] });
   };
   change("main");
   await Promise.all([focus(), reconnect(v)]);
@@ -443,10 +441,9 @@ it("rechecks Talk with only paused follow-ups and leaves them paused", async () 
   const v = await mountPicker({ ...props, queue, pausedQueueIds: new Set([row.id]) });
   await focus();
   expect(request).not.toHaveBeenCalled();
-  v.props.pausedQueueIds = new Set([row.id, "second"]);
-  v.draw();
+  v.draw({ pausedQueueIds: new Set([row.id, "second"]) });
   await focus();
-  await expectEventually(() => v.all(".chat-send-btn--talk-idle").length, 1);
+  await expectEventually(() => v.waveform(), 1);
   expect(request).toHaveBeenCalledTimes(2);
   expect(v.props.pausedQueueIds.size).toBe(2);
 });
@@ -460,7 +457,7 @@ it.each(["settled", "pending", "unavailable", "menu"])("mixed metadata: %s", asy
     request.mockReturnValueOnce(read.promise);
   }
   const v = await mountPicker(props);
-  const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
+  const state = () => [v.waveform(), request.mock.calls.length];
   await expectEventually(state, [Number(!pending), 2]);
   if (reply === "menu") {
     request.mockReturnValueOnce(read.promise);
@@ -482,7 +479,7 @@ it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async 
   const start = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(start);
   const v = await mountPicker(props);
-  const state = () => [v.all(".chat-send-btn--talk-idle").length, request.mock.calls.length];
+  const state = () => [v.waveform(), request.mock.calls.length];
   await expectEventually(state, [1, 2]);
   request.mockImplementation(catalogClient(false, true).request);
   clock.mockReturnValue(start + 30_000);
@@ -495,13 +492,11 @@ it.each([false, true])("renews unavailable Talk on schedule (mixed: %s)", async 
   clock.mockReturnValue(start + 59_999);
   await Promise.all([focus(), focus()]);
   expect(state()).toEqual([0, 4]);
-  v.props.draft = "Notes";
-  v.draw();
+  v.draw({ draft: "Notes" });
   clock.mockReturnValue(start + 60_000);
   await focus();
   expect(state()).toEqual([0, 4]);
-  v.props.draft = "";
-  v.draw();
+  v.draw({ draft: "" });
   await Promise.all([focus(), focus()]);
   await expectEventually(state, [1, 6]);
   await focus();
@@ -538,8 +533,7 @@ it("lets the microphone menu replace invalidated speech discovery", async () => 
   const v = await mountPicker(props);
   await expectEventually(methods, ["talk.catalog", "talk.config", "tts.status"]);
   onTestFinished(() => speech.reject(new Error("Retired")));
-  v.props.draft = "Notes";
-  v.draw();
+  v.draw({ draft: "Notes" });
   await focus();
   emit("config.changed", {});
   await focus();
@@ -588,17 +582,15 @@ it("drops Talk on a connected profile change without rereading on first identifi
   request.mockImplementation(catalogClient(false, false).request);
   await identify("second");
   await expectEventually(status, [0, 4]);
-  v.props.draft = "Notes";
-  v.draw();
+  v.draw({ draft: "Notes" });
   request.mockImplementation(catalogClient(true, true).request);
   await identify(null);
   expect(request).toHaveBeenCalledTimes(4);
-  v.props.draft = "";
-  v.draw();
+  v.draw({ draft: "" });
   await expectEventually(status, [1, 6]);
 });
 
-it.each(["split", "realtime"])("renews aged %s Talk only on idle return", async (mode) => {
+it.each(["split", "realtime", "draft"])("renews aged Talk on idle return: %s", async (mode) => {
   const { props, request, methods, focus } = scopedVoice();
   const started = Date.now();
   const clock = vi.spyOn(Date, "now").mockReturnValue(started);
@@ -609,17 +601,14 @@ it.each(["split", "realtime"])("renews aged %s Talk only on idle return", async 
   await expectEventually(v.waveform, 1);
   clock.mockReturnValue(started + 29_999);
   if (!split) {
-    v.props.sessionKey = "agent:main:second";
-    v.draw();
+    v.draw({ sessionKey: "agent:main:second" });
   }
   await focus();
   expect(request).toHaveBeenCalledTimes(2);
-  v.props.draft = "Notes";
-  v.draw();
+  v.draw({ draft: "Notes" });
   clock.mockReturnValue(started + 30_000);
   await focus();
-  v.props.draft = "";
-  v.draw();
+  v.draw({ draft: "" });
   expect(request).toHaveBeenCalledTimes(2);
   const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
   request.mockReturnValueOnce(pending.promise);
@@ -631,7 +620,14 @@ it.each(["split", "realtime"])("renews aged %s Talk only on idle return", async 
     : { realtime: { ready: false, activeProvider: "voice", providers: [] } };
   pending.resolve(Object.assign(await ready("talk.catalog"), unavailable));
   await expectEventually(v.waveform, 0);
-  await focus();
+  if (mode === "draft") {
+    v.draw({ draft: "Follow up" });
+    await focus();
+    expect(request).toHaveBeenCalledTimes(4);
+    v.draw({ draft: "" });
+  } else {
+    await focus();
+  }
   await expectEventually(v.waveform, 1);
   await focus();
   expect(request).toHaveBeenCalledTimes(6);
@@ -644,8 +640,7 @@ it("does not offer expired Talk while checking another chat for the same agent",
   vi.spyOn(Date, "now").mockReturnValue(Date.now() + 30_001);
   const pending = createDeferred<Awaited<ReturnType<typeof request>>>();
   request.mockReturnValueOnce(pending.promise);
-  v.props.sessionKey = "agent:main:second";
-  v.draw();
+  v.draw({ sessionKey: "agent:main:second" });
   await expectEventually(() => [v.waveform(), request.mock.calls.length], [0, 4]);
   expect(request).toHaveBeenCalledWith("talk.catalog", { sessionKey: "agent:main:second" });
   await focus();
