@@ -40,8 +40,8 @@ export function readChatMessageRecovery(
   }
   const parts: unknown[] = [];
   const seen = new Set<string>();
-  const { id, seq, transcriptPosition } = meta;
-  const base = { role, timestamp, __openclaw: { id, seq, transcriptPosition } };
+  const { id, seq, transcriptPosition, runId } = meta;
+  const base = { role, timestamp, __openclaw: { id, seq, transcriptPosition, runId } };
   let start = 0;
   for (const value of segments) {
     const part = record(value);

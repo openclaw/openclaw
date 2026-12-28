@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { readSessionMessageIdentity as identity } from "@openclaw/gateway-client/browser";
 import { expectDefined } from "@openclaw/normalization-core";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
@@ -133,26 +134,25 @@ it("round trips whole progress blocks before text, tools and Canvas", async () =
       { itemId: "second", end: 3 },
     ];
     const last = [text("Last progress", "last")];
+    const metadata = { runId: "synthetic-run" };
     for (const { id, content, segments } of [
       { id: "last-only", content: last, segments: [{ itemId: "last", end: 1 }] },
       { id: "mixed", content: [...notes, final], segments: both },
       { id: "tool-canvas", content: mixed, segments: both },
     ]) {
-      await replaceMessages(scope, [{ id, role: "assistant", content }]);
+      await replaceMessages(scope, [{ id, role: "assistant", content, __openclaw: metadata }]);
       const message = saved(await read(id));
-      const legacy = saved(await read(id, undefined, false));
+      expect(identity(message)?.runId).toBe(metadata.runId);
       const blocks = message.content;
-      expect(blocks).toEqual(legacy.content);
+      expect(blocks).toEqual(saved(await read(id, undefined, false)).content);
       expect(proof(message)).toMatchObject({ current: true, segments });
       expect(JSON.stringify(proof(message))).not.toMatch(/Last progress|First|test[.]png/u);
       if (!Array.isArray(blocks)) {
         throw new Error("Expected saved content blocks");
       }
       const parts = expectDefined(readChatMessageRecovery(message)?.parts, "decoded parts");
-      const ranges = segments.map((s) => s.end);
-      if (ranges.at(-1) !== blocks.length) {
-        ranges.push(blocks.length);
-      }
+      const ranges = [...new Set([...segments.map((s) => s.end), blocks.length])];
+      expect(parts.every((part) => identity(part)?.runId === metadata.runId)).toBe(true);
       expect(parts.map((part) => asOptionalRecord(part)?.content)).toEqual(
         ranges.map((end, i) => blocks.slice(ranges[i - 1] ?? 0, end)),
       );
