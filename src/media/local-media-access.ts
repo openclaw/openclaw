@@ -35,14 +35,9 @@ export class LocalMediaAccessError extends Error {
   }
 }
 
-export type HostReadMediaTypeErrorReason = "unsupported" | "epub-invalid";
-
 export class HostReadMediaTypeError extends LocalMediaAccessError {
-  readonly reason: HostReadMediaTypeErrorReason;
-
-  constructor(message: string, reason: HostReadMediaTypeErrorReason = "unsupported") {
+  constructor(message: string) {
     super("path-not-allowed", message);
-    this.reason = reason;
   }
 }
 

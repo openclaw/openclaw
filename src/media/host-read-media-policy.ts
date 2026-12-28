@@ -205,7 +205,6 @@ export async function assertHostReadMediaAllowed(params: {
         `META-INF/container.xml entry, at most ${HOST_READ_EPUB_MAX_ENTRIES} entries, and at most ` +
         `${HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES / (1024 * 1024 * 1024)} GiB of declared uncompressed size. ` +
         "Re-export the book or attach another copy.",
-      "epub-invalid",
     );
   }
   if (

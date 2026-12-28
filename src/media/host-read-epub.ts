@@ -13,6 +13,8 @@ const ZIP64_EOCD_SIGNATURE = 0x06064b50;
 const ZIP64_EOCD_MIN_BYTES = 56;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const CENTRAL_DIRECTORY_HEADER_BYTES = 46;
+const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
+const LOCAL_FILE_HEADER_BYTES = 30;
 
 function declaredUncompressedSize(file: unknown): number | undefined {
   if (!file || typeof file !== "object") {
@@ -116,7 +118,21 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
       return false;
     }
     if (buffer.subarray(nameStart, nameStart + filenameLength).equals(expectedName)) {
-      return true;
+      const localHeaderOffset = buffer.readUInt32LE(cursor + 42);
+      if (
+        localHeaderOffset === 0xffffffff ||
+        localHeaderOffset + LOCAL_FILE_HEADER_BYTES > centralDirectoryOffset ||
+        buffer.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIGNATURE
+      ) {
+        return false;
+      }
+      const localFilenameLength = buffer.readUInt16LE(localHeaderOffset + 26);
+      const localExtraLength = buffer.readUInt16LE(localHeaderOffset + 28);
+      const localNameStart = localHeaderOffset + LOCAL_FILE_HEADER_BYTES;
+      return (
+        localNameStart + localFilenameLength + localExtraLength <= centralDirectoryOffset &&
+        buffer.subarray(localNameStart, localNameStart + localFilenameLength).equals(expectedName)
+      );
     }
     cursor = nextCursor;
   }
@@ -127,17 +143,8 @@ function isEpubContainerEntry(entry: unknown): boolean {
   if (!entry || typeof entry !== "object") {
     return false;
   }
-  const record = entry as {
-    dir?: unknown;
-    name?: unknown;
-    unixPermissions?: unknown;
-    unsafeOriginalName?: unknown;
-  };
+  const record = entry as { dir?: unknown; unixPermissions?: unknown };
   if (record.dir !== false) {
-    return false;
-  }
-  const originalName = record.unsafeOriginalName ?? record.name;
-  if (originalName !== EPUB_CONTAINER_PATH) {
     return false;
   }
   if (typeof record.unixPermissions !== "number") {
