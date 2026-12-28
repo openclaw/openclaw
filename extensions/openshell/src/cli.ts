@@ -68,7 +68,9 @@ export async function createOpenShellSshSession(params: {
     args: ["sandbox", "ssh-config", params.context.sandboxName],
   });
   if (result.code !== 0) {
-    throw new Error(result.stderr.trim() || "openshell sandbox ssh-config failed");
+    throw Object.assign(new Error(result.stderr.trim() || "openshell sandbox ssh-config failed"), {
+      code: "SANDBOX_SSH_CONFIG_PROVIDER",
+    });
   }
   return await createSshSandboxSessionFromConfigText({
     configText: applyGatewayEndpointToSshConfig({

@@ -154,6 +154,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "OpenShell SSH setup ran out of temporary space. Ask the operator to free space in the Gateway temporary directory and retry.",
           { cause: error },
         );
+      case "SANDBOX_SSH_CONFIG_PROVIDER":
+        return new Error(
+          "OpenShell SSH configuration lookup failed. Ask the operator to check provider access and availability, then retry.",
+          { cause: error },
+        );
       case "SANDBOX_SSH_CONFIG":
         return new Error(
           "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
@@ -805,6 +810,7 @@ export class CodexSandboxExecSession {
     const guestPath = resolved.containerPath.replace(/\/+$/u, "") || "/";
     const result = await this.execServer.backend
       .runShellCommand({
+        diagnoseTransport: true,
         script:
           pinnedPath === undefined
             ? SANDBOX_FIND_DIRECTORY_SCRIPT

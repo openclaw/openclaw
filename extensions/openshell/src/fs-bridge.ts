@@ -74,6 +74,7 @@ else
 fi`,
       args: [path.posix.resolve(target.containerPath)],
       signal: params.signal,
+      diagnoseTransport: true,
       allowFailure: true,
     });
     if (result.sshFailure) {

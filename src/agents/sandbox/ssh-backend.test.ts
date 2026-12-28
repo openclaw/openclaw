@@ -537,6 +537,21 @@ describe("ssh sandbox backend", () => {
     },
   );
 
+  it("only requests SSH diagnosis for managed probes, not caller scripts", async () => {
+    const backend = await createPreprovisionedBackend();
+    const raw = commandResult("", "nested@guest: Permission denied (publickey).", 255);
+    sshMocks.runSshSandboxCommand.mockResolvedValueOnce(raw);
+    await expect(
+      backend.runShellCommand({ script: "ssh nested", allowFailure: true }),
+    ).resolves.toEqual(raw);
+    expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).not.toMatchObject({
+      diagnoseTransport: true,
+    });
+    await backend.runShellCommand({ script: "pwd", diagnoseTransport: true });
+    expect(sshMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).toMatchObject({
+      diagnoseTransport: true,
+    });
+  });
   it("adopts a preprovisioned workdir without clearing or uploading placement files", async () => {
     const remoteWorkspaceDir = "/srv/openclaw/workspaces/session-1";
     const backend = await createPreprovisionedBackend({

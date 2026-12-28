@@ -126,6 +126,7 @@ export async function resolveRemoteDirectoryReadTarget(params: {
     ].join("\n"),
     args: [params.containerPath.replace(/\/+$/u, "") || "/", ...params.roots],
     signal: params.signal,
+    diagnoseTransport: true,
     allowFailure: true,
   });
   if (result.sshFailure) {

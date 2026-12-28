@@ -20,6 +20,8 @@ export type SandboxBackendWorkdirValidator = (workdir: string) => Promise<string
 export type SandboxBackendPreparedWorkdirDiscarder = (workdir: string) => void;
 
 export type SandboxBackendCommandParams = {
+  /** Only for managed probes, never for arbitrary guest scripts. */
+  diagnoseTransport?: boolean;
   script: string;
   args?: string[];
   stdin?: Buffer | string;

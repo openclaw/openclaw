@@ -315,6 +315,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
 
   it.each([
     [
+      "SANDBOX_SSH_CONFIG_PROVIDER",
+      "OpenShell SSH configuration lookup failed. Ask the operator to check provider access and availability, then retry.",
+    ],
+    [
       "SANDBOX_SSH_CONFIG",
       "Failed to parse SSH config output. Ask the operator to check the sandbox SSH Host entry.",
     ],

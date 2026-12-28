@@ -528,6 +528,52 @@ describe("openshell backend manager", () => {
     });
     expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
   });
+  it("does not tag nested SSH commands as OpenShell transport probes", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    await backend.runShellCommand({ script: "true", diagnoseTransport: true });
+    expect(sandboxMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).toMatchObject({
+      diagnoseTransport: true,
+    });
+    const raw = {
+      code: 255,
+      stdout: Buffer.alloc(0),
+      stderr: Buffer.from("nested@guest: Permission denied (publickey)."),
+    };
+    sandboxMocks.runSshSandboxCommand.mockResolvedValueOnce(raw);
+    await expect(
+      backend.runShellCommand({ script: "ssh nested", allowFailure: true }),
+    ).resolves.toEqual(raw);
+    expect(sandboxMocks.runSshSandboxCommand.mock.calls.at(-1)?.[0]).not.toMatchObject({
+      diagnoseTransport: true,
+    });
+  });
+  it("retains provider SSH config diagnostics for the operator", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    cliMocks.runOpenShellCli.mockResolvedValue({
+      code: 0,
+      stdout: trustedOpenShellRuntimeOutput(),
+      stderr: "",
+    });
+    const backend = await createOpenShellBackendFixture({
+      workspaceDir: workspace.dir,
+      mode: "remote",
+    });
+    const error = Object.assign(new Error("expired access private.example"), {
+      code: "SANDBOX_SSH_CONFIG_PROVIDER",
+    });
+    cliMocks.createOpenShellSshSession.mockRejectedValueOnce(error);
+    await expect(backend.runShellCommand({ script: "true" })).rejects.toBe(error);
+    expect(sandboxMocks.runSshSandboxCommand).not.toHaveBeenCalled();
+  });
   it("reports temporary storage exhaustion before SSH without disclosing its path", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     cliMocks.runOpenShellCli.mockResolvedValue({
@@ -1133,6 +1179,23 @@ async function makeExecutable(params: { name: string; script: string }): Promise
   return file;
 }
 
+it.runIf(process.platform !== "win32")(
+  "classifies the SSH config provider refusal at its source",
+  async () => {
+    const command = await makeExecutable({
+      name: "provider-failure",
+      script: "#!/bin/sh\necho 'expired access private.example' >&2\nexit 1\n",
+    });
+    await expect(
+      createOpenShellSshSession({
+        context: { sandboxName: "demo", config: resolveOpenShellPluginConfig({ command }) },
+      }),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_SSH_CONFIG_PROVIDER",
+      message: "expired access private.example",
+    });
+  },
+);
 async function readOpenShellSshConfig(params: {
   configText: string;
   gatewayEndpoint: string;

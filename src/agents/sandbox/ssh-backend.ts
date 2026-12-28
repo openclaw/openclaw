@@ -95,8 +95,7 @@ async function createSshSandboxBackendInternal(
       session.assertCurrent = params.assertRuntimeCurrent;
       session.prepareCurrent = guard?.prepareHost;
       return {
-        runCommand: (command) =>
-          runSshSandboxCommand({ diagnoseTransport: true, ...command, session }),
+        runCommand: (command) => runSshSandboxCommand({ ...command, session }),
         uploadDirectory: (upload) => uploadDirectoryToSshTarget({ ...upload, session }),
         prepareExec: async (exec) => ({
           ...(await prepareSshSandboxExec({ ...exec, session })),

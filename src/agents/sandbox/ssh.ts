@@ -25,8 +25,6 @@ export type SshSandboxSession = {
 
 export type RunSshSandboxCommandParams = Parameters<RemoteShellSandboxSession["runCommand"]>[0] & {
   session: SshSandboxSession;
-  /** Only opt in for managed probes: arbitrary commands can run their own SSH client. */
-  diagnoseTransport?: boolean;
 };
 
 function normalizeInlineSshMaterial(contents: string, filename: string): string {

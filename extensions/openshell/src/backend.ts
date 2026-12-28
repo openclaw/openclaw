@@ -102,7 +102,8 @@ function isSshFailure(error: unknown): boolean {
   return (
     error instanceof Error &&
     "code" in error &&
-    (error.code === "SANDBOX_BACKEND_SETUP" ||
+    (error.code === "SANDBOX_SSH_CONFIG_PROVIDER" ||
+      error.code === "SANDBOX_BACKEND_SETUP" ||
       error.code === "SANDBOX_SETUP_STORAGE" ||
       error.code === "SANDBOX_SSH_CONFIG" ||
       error.code === "SANDBOX_SSH_HOST_KEY" ||
@@ -613,6 +614,9 @@ class OpenShellSandboxBackendImpl {
       context: this.params.execContext,
     }).catch((cause: unknown) => {
       params.signal?.throwIfAborted();
+      if (isSshFailure(cause)) {
+        throw cause;
+      }
       if (
         cause instanceof Error &&
         "code" in cause &&
@@ -644,7 +648,7 @@ class OpenShellSandboxBackendImpl {
     });
     try {
       return await runSshSandboxCommand({
-        diagnoseTransport: true,
+        diagnoseTransport: params.diagnoseTransport,
         session,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
@@ -1046,6 +1050,7 @@ class OpenShellSandboxBackendImpl {
 
   private async resetRemoteUploadRoot(remote: string, containingRoot?: string): Promise<void> {
     await this.runRemoteShellScriptInternal({
+      diagnoseTransport: true,
       script: `${ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT}\nfind "$1" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +`,
       args: [remote, containingRoot ?? remote, containingRoot ? "1" : "0"],
     });
@@ -1065,6 +1070,7 @@ class OpenShellSandboxBackendImpl {
       this.params.remoteWorkspaceDir,
     );
     await this.runRemoteShellScriptInternal({
+      diagnoseTransport: true,
       script: ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT,
       args: [
         remoteSkillsWorkspaceDir,
@@ -1170,6 +1176,7 @@ class OpenShellSandboxBackendImpl {
 
   private async remoteManagedRootsEmpty(): Promise<boolean> {
     const result = await this.runRemoteShellScriptInternal({
+      diagnoseTransport: true,
       script: REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT,
       args: [this.params.remoteWorkspaceDir, this.params.remoteAgentWorkspaceDir],
     });

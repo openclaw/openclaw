@@ -202,6 +202,7 @@ class RemoteShellSandboxBackendImpl {
     try {
       this.params.createParams.assertRuntimeCurrent?.();
       const exists = await session.runCommand({
+        diagnoseTransport: true,
         remoteCommand: buildRemoteCommand([
           "python3",
           "-c",
@@ -215,6 +216,7 @@ class RemoteShellSandboxBackendImpl {
       const candidate = `${this.params.runtimePaths.runtimeRootDir}.bootstrap-${randomUUID()}`;
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
+        diagnoseTransport: true,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
@@ -244,6 +246,7 @@ class RemoteShellSandboxBackendImpl {
       }
       this.params.createParams.assertRuntimeCurrent?.();
       await session.runCommand({
+        diagnoseTransport: true,
         remoteCommand: buildRemoteCommand([
           "python3",
           "-c",
@@ -257,6 +260,7 @@ class RemoteShellSandboxBackendImpl {
       if (stagingRoot) {
         await session
           .runCommand({
+            diagnoseTransport: true,
             remoteCommand: buildRemoteCommand([
               "python3",
               "-c",
@@ -283,6 +287,7 @@ class RemoteShellSandboxBackendImpl {
       }
       this.params.createParams.assertRuntimeCurrent?.();
       const result = await session.runCommand({
+        diagnoseTransport: true,
         remoteCommand: buildRemoteWorkdirValidationCommand({
           workdir,
           root: this.resolveWorkdirValidationRoot(workdir),
@@ -395,6 +400,7 @@ class RemoteShellSandboxBackendImpl {
     signal?.throwIfAborted();
     this.params.createParams.assertRuntimeCurrent?.();
     await session.runCommand({
+      diagnoseTransport: true,
       remoteCommand: buildRemoteCommand([
         "/bin/sh",
         "-c",
@@ -428,6 +434,7 @@ class RemoteShellSandboxBackendImpl {
       params.signal?.throwIfAborted();
       this.params.createParams.assertRuntimeCurrent?.();
       return await session.runCommand({
+        diagnoseTransport: params.diagnoseTransport,
         remoteCommand: buildRemoteCommand([
           "/bin/sh",
           "-c",
