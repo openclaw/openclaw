@@ -539,7 +539,7 @@ function buildManagedMediaBlock(
   record: ManagedImageRecord,
   playback?: "native" | "transcode",
 ): ManagedMediaBlock {
-  const kind = resolveManagedMediaKind(record.original.contentType);
+  const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
   if (!kind) {
     throw new Error("Managed media record has an unsupported content type");
   }
@@ -737,7 +737,7 @@ async function resolveManagedOutgoingMediaArtifactDownloadForRecord(
     record,
     stateDir ?? resolveStateDir(),
     async (assertCurrent) => {
-      const kind = resolveManagedMediaKind(record.original.contentType);
+      const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
       if (!kind) {
         return null;
       }
@@ -965,7 +965,7 @@ async function readManagedOutgoingMediaArtifactRecord(
   if (requestedAgentId && recordAgentId !== requestedAgentId) {
     return null;
   }
-  const kind = resolveManagedMediaKind(record.original.contentType);
+  const kind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
   if (!kind || (parsed.family === "image") !== (kind === "image")) {
     return null;
   }
@@ -1093,11 +1093,13 @@ export async function createManagedOutgoingMediaBlocks(params: {
       const fallbackLabel = `Generated ${dataUrlKind ?? "media"} ${index + 1}`;
       const isDataUrl = trimmedMediaUrl.startsWith("data:");
       const localMediaPath = isDataUrl ? undefined : resolveLocalMediaPath(mediaUrl);
+      const allowLocalEpub = Boolean(localMediaPath) && item.trustedLocal;
       const label = isDataUrl
         ? fallbackLabel
         : item.filename?.trim() || deriveAltText(localMediaPath ?? mediaUrl, index);
       const inferredKind = resolveManagedMediaKind(
         item.mimeType ?? mimeTypeFromFilePath(localMediaPath ?? mediaUrl),
+        { allowEpub: allowLocalEpub },
       );
       const hintedKind =
         dataUrlKind === "image" || dataUrlKind === "audio" || dataUrlKind === "video"
@@ -1176,7 +1178,9 @@ export async function createManagedOutgoingMediaBlocks(params: {
         if (!savedOriginalContentType) {
           throw new Error("Managed media attachment has no detectable content type");
         }
-        const mediaKind = resolveManagedMediaKind(savedOriginalContentType);
+        const mediaKind = resolveManagedMediaKind(savedOriginalContentType, {
+          allowEpub: allowLocalEpub,
+        });
         if (!mediaKind) {
           failureCode = "unsupported-format";
           throw new Error("Managed media attachment has an unsupported content type");
@@ -1507,7 +1511,7 @@ export async function handleManagedOutgoingMediaHttpRequest(
       record,
       stateDir,
       async (assertCurrent) => {
-        const mediaKind = resolveManagedMediaKind(record.original.contentType);
+        const mediaKind = resolveManagedMediaKind(record.original.contentType, { allowEpub: true });
         if (!mediaKind) {
           return respondNotFound();
         }

@@ -15,26 +15,35 @@ const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const CENTRAL_DIRECTORY_HEADER_BYTES = 46;
 const LOCAL_FILE_HEADER_SIGNATURE = 0x04034b50;
 const LOCAL_FILE_HEADER_BYTES = 30;
-
-function declaredUncompressedSize(file: unknown): number | undefined {
-  if (!file || typeof file !== "object") {
-    return undefined;
-  }
-  const data = (file as Record<string, unknown>)["_data"];
-  if (!data || typeof data !== "object") {
-    return undefined;
-  }
-  const size = (data as { uncompressedSize?: unknown }).uncompressedSize;
-  return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
-}
+const ZIP64_EXTRA_FIELD_ID = 0x0001;
 
 function readSafeUInt64LE(buffer: Buffer, offset: number): number | undefined {
   const value = buffer.readBigUInt64LE(offset);
   return value > BigInt(Number.MAX_SAFE_INTEGER) ? undefined : Number(value);
 }
 
-function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
-  const expectedName = Buffer.from(name, "ascii");
+function readZip64ExtraField(
+  buffer: Buffer,
+  extraStart: number,
+  extraEnd: number,
+): Buffer | undefined {
+  for (let pos = extraStart; pos + 4 <= extraEnd;) {
+    const fieldId = buffer.readUInt16LE(pos);
+    const fieldLength = buffer.readUInt16LE(pos + 2);
+    pos += 4;
+    if (pos + fieldLength > extraEnd) {
+      return undefined;
+    }
+    if (fieldId === ZIP64_EXTRA_FIELD_ID) {
+      return buffer.subarray(pos, pos + fieldLength);
+    }
+    pos += fieldLength;
+  }
+  return undefined;
+}
+
+function hasAllowedEpubContainer(buffer: Buffer): boolean {
+  const expectedName = Buffer.from(EPUB_CONTAINER_PATH, "ascii");
   const minEocdOffset = Math.max(0, buffer.length - EOCD_MIN_BYTES - EOCD_MAX_COMMENT_BYTES);
   let eocdOffset = -1;
   for (let offset = buffer.length - EOCD_MIN_BYTES; offset >= minEocdOffset; offset -= 1) {
@@ -49,6 +58,7 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
   if (eocdOffset < 0) {
     return false;
   }
+
   let totalEntries = buffer.readUInt16LE(eocdOffset + 10);
   let centralDirectorySize = buffer.readUInt32LE(eocdOffset + 12);
   let centralDirectoryOffset = buffer.readUInt32LE(eocdOffset + 16);
@@ -69,11 +79,7 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
     if (
       zip64EocdOffset === undefined ||
       zip64EocdOffset + ZIP64_EOCD_MIN_BYTES > locatorOffset ||
-      buffer.readUInt32LE(zip64EocdOffset) !== ZIP64_EOCD_SIGNATURE
-    ) {
-      return false;
-    }
-    if (
+      buffer.readUInt32LE(zip64EocdOffset) !== ZIP64_EOCD_SIGNATURE ||
       buffer.readUInt32LE(zip64EocdOffset + 16) !== 0 ||
       buffer.readUInt32LE(zip64EocdOffset + 20) !== 0
     ) {
@@ -101,7 +107,10 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
   if (centralDirectoryEnd > directoryBound || centralDirectoryEnd > buffer.length) {
     return false;
   }
+
   let cursor = centralDirectoryOffset;
+  let totalUncompressedBytes = 0;
+  let hasContainer = false;
   for (let index = 0; index < totalEntries; index += 1) {
     if (
       cursor + CENTRAL_DIRECTORY_HEADER_BYTES > centralDirectoryEnd ||
@@ -117,40 +126,53 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
     if (nextCursor > centralDirectoryEnd) {
       return false;
     }
-    if (buffer.subarray(nameStart, nameStart + filenameLength).equals(expectedName)) {
-      let localHeaderOffset = buffer.readUInt32LE(cursor + 42);
-      if (localHeaderOffset === 0xffffffff) {
-        const extraStart = nameStart + filenameLength;
-        const extraEnd = extraStart + extraLength;
-        let zip64Extra: Buffer | undefined;
-        for (let pos = extraStart; pos + 4 <= extraEnd;) {
-          const fieldId = buffer.readUInt16LE(pos);
-          const fieldLength = buffer.readUInt16LE(pos + 2);
-          pos += 4;
-          if (pos + fieldLength > extraEnd) {
-            return false;
-          }
-          if (fieldId === 0x0001 && !zip64Extra) {
-            zip64Extra = buffer.subarray(pos, pos + fieldLength);
-          }
-          pos += fieldLength;
-        }
-        let fieldOffset = 0;
-        if (buffer.readUInt32LE(cursor + 24) === 0xffffffff) {
-          fieldOffset += 8;
-        }
-        if (buffer.readUInt32LE(cursor + 20) === 0xffffffff) {
-          fieldOffset += 8;
-        }
-        if (!zip64Extra || fieldOffset + 8 > zip64Extra.length) {
-          return false;
-        }
-        const resolved = readSafeUInt64LE(zip64Extra, fieldOffset);
-        if (resolved === undefined) {
-          return false;
-        }
-        localHeaderOffset = resolved;
+    const rawCompressedSize = buffer.readUInt32LE(cursor + 20);
+    const rawUncompressedSize = buffer.readUInt32LE(cursor + 24);
+    const rawLocalHeaderOffset = buffer.readUInt32LE(cursor + 42);
+    const zip64Extra =
+      rawCompressedSize === 0xffffffff ||
+      rawUncompressedSize === 0xffffffff ||
+      rawLocalHeaderOffset === 0xffffffff
+        ? readZip64ExtraField(
+            buffer,
+            nameStart + filenameLength,
+            nameStart + filenameLength + extraLength,
+          )
+        : undefined;
+    let zip64Offset = 0;
+    const readNextZip64 = (): number | undefined => {
+      if (!zip64Extra || zip64Offset + 8 > zip64Extra.length) {
+        return undefined;
       }
+      const value = readSafeUInt64LE(zip64Extra, zip64Offset);
+      zip64Offset += 8;
+      return value;
+    };
+    let uncompressedSize = rawUncompressedSize;
+    if (rawUncompressedSize === 0xffffffff) {
+      uncompressedSize = readNextZip64() ?? -1;
+      if (uncompressedSize < 0) {
+        return false;
+      }
+    }
+    if (rawCompressedSize === 0xffffffff && readNextZip64() === undefined) {
+      return false;
+    }
+    let localHeaderOffset = rawLocalHeaderOffset;
+    if (rawLocalHeaderOffset === 0xffffffff) {
+      const resolved = readNextZip64();
+      if (resolved === undefined) {
+        return false;
+      }
+      localHeaderOffset = resolved;
+    }
+    totalUncompressedBytes += uncompressedSize;
+    if (totalUncompressedBytes > HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES) {
+      return false;
+    }
+
+    const centralName = buffer.subarray(nameStart, nameStart + filenameLength);
+    if (centralName.equals(expectedName)) {
       if (
         localHeaderOffset + LOCAL_FILE_HEADER_BYTES > centralDirectoryOffset ||
         buffer.readUInt32LE(localHeaderOffset) !== LOCAL_FILE_HEADER_SIGNATURE
@@ -160,29 +182,30 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
       const localFilenameLength = buffer.readUInt16LE(localHeaderOffset + 26);
       const localExtraLength = buffer.readUInt16LE(localHeaderOffset + 28);
       const localNameStart = localHeaderOffset + LOCAL_FILE_HEADER_BYTES;
-      return (
-        localNameStart + localFilenameLength + localExtraLength <= centralDirectoryOffset &&
-        buffer.subarray(localNameStart, localNameStart + localFilenameLength).equals(expectedName)
-      );
+      if (
+        localNameStart + localFilenameLength + localExtraLength > centralDirectoryOffset ||
+        !buffer.subarray(localNameStart, localNameStart + localFilenameLength).equals(expectedName)
+      ) {
+        return false;
+      }
+      const externalAttributes = buffer.readUInt32LE(cursor + 38);
+      const unixType = (externalAttributes >>> 16) & 0o170000;
+      const isDirectoryPath =
+        centralName.length > 0 &&
+        (centralName[centralName.length - 1] === 0x2f ||
+          centralName[centralName.length - 1] === 0x5c);
+      if (
+        (externalAttributes & 0x10) !== 0 ||
+        isDirectoryPath ||
+        (unixType !== 0 && unixType !== 0o100000)
+      ) {
+        return false;
+      }
+      hasContainer = true;
     }
     cursor = nextCursor;
   }
-  return false;
-}
-
-function isEpubContainerEntry(entry: unknown): boolean {
-  if (!entry || typeof entry !== "object") {
-    return false;
-  }
-  const record = entry as { dir?: unknown; unixPermissions?: unknown };
-  if (record.dir !== false) {
-    return false;
-  }
-  if (typeof record.unixPermissions !== "number") {
-    return true;
-  }
-  const type = record.unixPermissions & 0o170000;
-  return type === 0 || type === 0o100000;
+  return hasContainer && cursor === centralDirectoryEnd;
 }
 
 export async function isAllowedHostReadEpub(buffer?: Buffer): Promise<boolean> {
@@ -190,29 +213,11 @@ export async function isAllowedHostReadEpub(buffer?: Buffer): Promise<boolean> {
     return false;
   }
   try {
-    const archive = await loadZipArchiveWithPreflight(buffer, {
+    await loadZipArchiveWithPreflight(buffer, {
       maxArchiveBytes: HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES,
       maxEntries: HOST_READ_EPUB_MAX_ENTRIES,
     });
-    if (!hasExactCentralDirectoryMember(buffer, EPUB_CONTAINER_PATH)) {
-      return false;
-    }
-    const entries = Object.values(archive.files);
-    if (entries.length === 0 || entries.length > HOST_READ_EPUB_MAX_ENTRIES) {
-      return false;
-    }
-    let totalUncompressedBytes = 0;
-    for (const entry of entries) {
-      const size = declaredUncompressedSize(entry);
-      if (size === undefined) {
-        return false;
-      }
-      totalUncompressedBytes += size;
-      if (totalUncompressedBytes > HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES) {
-        return false;
-      }
-    }
-    return isEpubContainerEntry(archive.files[EPUB_CONTAINER_PATH]);
+    return hasAllowedEpubContainer(buffer);
   } catch {
     return false;
   }

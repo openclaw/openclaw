@@ -11,6 +11,7 @@ type ZipEntry = {
   data?: Buffer | string;
   uncompressedSize?: number;
   unixMode?: number;
+  creatorSystem?: number;
 };
 
 function buildZip(
@@ -48,7 +49,7 @@ function buildZip(
     }
     const centralHeader = Buffer.alloc(46);
     centralHeader.writeUInt32LE(0x02014b50, 0);
-    centralHeader.writeUInt16LE(0x031e, 4);
+    centralHeader.writeUInt16LE(((entry.creatorSystem ?? 3) << 8) | 0x1e, 4);
     centralHeader.writeUInt16LE(20, 6);
     centralHeader.writeUInt16LE(0x800, 8);
     centralHeader.writeUInt32LE(compressedSize, 20);
@@ -153,6 +154,11 @@ describe("isAllowedHostReadEpub", () => {
 
   it("rejects a symbolic-link container entry", async () => {
     const epub = buildZip([{ ...CONTAINER_ENTRY, unixMode: 0o120777 }]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
+  });
+
+  it("rejects a non-Unix creator symbolic-link container entry", async () => {
+    const epub = buildZip([{ ...CONTAINER_ENTRY, unixMode: 0o120777, creatorSystem: 0 }]);
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(false);
   });
 
