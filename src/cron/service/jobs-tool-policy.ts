@@ -230,6 +230,11 @@ export function reconcileCronOperatorSource(params: {
       job.ownerProfileId &&
       job.ownerProfileId !== GATEWAY_OWNER_PROFILE_ID &&
       source.snapshot.profileId === GATEWAY_OWNER_PROFILE_ID &&
+      !(
+        source.snapshot.openclawIdPrincipal?.kind === "owner" &&
+        source.snapshot.openclawIdPrincipal.authority &&
+        !previousJob
+      ) &&
       (job.payload.kind === "agentTurn" || job.payload.kind === "script")
     ) {
       throw new TypeError(

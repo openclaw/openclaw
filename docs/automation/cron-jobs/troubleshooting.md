@@ -11,6 +11,12 @@ sidebarTitle: "Troubleshooting"
 
 A command ladder and the common failure shapes for scheduled jobs. Part of the [Automations](/automation/cron-jobs) guide.
 
+## My automation asks for the original requester
+
+If your automation runs under the shared Gateway account, sign in directly as its recorded owner. In **Automations**, review the saved instructions, tools and destination. Choose **Use my account** and confirm. Wait for any running job to finish first.
+
+Future runs use your account within the existing tool limits. This does not start the job, change its schedule, resume a paused job or clear its progress. Edit prompts separately. Script code remains read-only in the editor. Jobs with separate access grants need their own review.
+
 ## Troubleshooting
 
 ### Creating an automation for another agent

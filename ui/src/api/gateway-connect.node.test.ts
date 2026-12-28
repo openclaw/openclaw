@@ -509,6 +509,7 @@ describe("GatewayBrowserClient shared-auth handshake", () => {
     expect(connectFrame.params?.includeSessionMessageBodies).toBe(true);
     expect(connectFrame.params?.caps).toEqual([
       GATEWAY_CLIENT_CAPS.AGENT_KIND,
+      "cron-owner-recovery",
       GATEWAY_CLIENT_CAPS.APPROVALS,
       GATEWAY_CLIENT_CAPS.APPROVAL_REVIEW_EVIDENCE,
       GATEWAY_CLIENT_CAPS.TEMPLATE_GREETING_PENDING,
