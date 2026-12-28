@@ -377,6 +377,53 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     expect(readDirectory).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])(
+    "bounds a directly requested authorized file link with recursive=%s",
+    async (recursive) => {
+      const data = Buffer.from("allowed bytes");
+      const readFile = vi.fn(async () => data);
+      const writeFile = vi.fn(async () => undefined);
+      const copyFile = vi.fn(async () => undefined);
+      const target = "/workspace/public/target";
+      const statCopySource = vi.fn(async () => ({
+        type: "other" as const,
+        size: data.length,
+        mtimeMs: 1,
+      }));
+      const socket = await connect({
+        readFile,
+        writeFile,
+        copyFile,
+        statCopySource,
+        copySourceAdmission: {
+          resolvePolicyPaths: async () => [target],
+          readDirectory: async () => [],
+        },
+      });
+      await copy(socket, "public/alias", "public/output", {
+        recursive,
+        sandbox: makeWorkspacePolicy({
+          type: "path",
+          path: "file:///workspace/private",
+          access: "deny",
+        }),
+      });
+      expect(statCopySource).toHaveBeenCalledWith(
+        expect.objectContaining({
+          filePath: "/workspace/public/alias",
+          expectedPolicyPath: target,
+        }),
+      );
+      expect(readFile).toHaveBeenCalledWith(
+        expect.objectContaining({ expectedPolicyPath: target, maxBytes: 512 * 1024 * 1024 }),
+      );
+      expect(copyFile).not.toHaveBeenCalled();
+      expect(writeFile).toHaveBeenCalledWith(
+        expect.objectContaining({ filePath: "/workspace/public/output", data }),
+      );
+    },
+  );
+
   it("honors mounted source rejection before either copy data path", async () => {
     const readFile = vi.fn(async () => Buffer.from("permitted target"));
     const copyFile = vi.fn(async () => undefined);

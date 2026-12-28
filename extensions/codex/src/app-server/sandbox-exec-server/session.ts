@@ -623,6 +623,7 @@ export class CodexSandboxExecSession {
       destinationPath,
       recursive: record.recursive === true,
       copyScope: {},
+      directSource: true,
       fsSandboxPolicy,
       signal: this.closeController.signal,
     });
@@ -632,6 +633,7 @@ export class CodexSandboxExecSession {
     sourcePath: string;
     destinationPath: string;
     recursive: boolean;
+    directSource: boolean;
     copyScope: object;
     fsSandboxPolicy: ResolvedFsSandboxPolicy | undefined;
     signal: AbortSignal;
@@ -655,7 +657,7 @@ export class CodexSandboxExecSession {
         ? await fsBridge.statCopySource({
             filePath: params.sourcePath,
             signal: params.signal,
-            ...(!params.recursive ? { expectedPolicyPath } : {}),
+            ...(params.directSource ? { expectedPolicyPath } : {}),
           })
         : await fsBridge.stat({ filePath: params.sourcePath, signal: params.signal });
     if (!sourceStat) {
@@ -769,6 +771,7 @@ export class CodexSandboxExecSession {
           destinationPath: child.destinationPath,
           recursive: true,
           copyScope: params.copyScope,
+          directSource: false,
           fsSandboxPolicy: params.fsSandboxPolicy,
           signal: params.signal,
         });

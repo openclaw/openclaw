@@ -424,7 +424,6 @@ class SandboxFsBridgeImpl implements SandboxFsBridge {
       if (params.expectedPolicyPath !== undefined) {
         const canonical = await this.stat(params);
         if (canonical?.type === "file") {
-          // Keep the requested entry non-streamable; only the bounded read may follow this authorized file.
           return { ...canonical, type: "other" };
         }
       }

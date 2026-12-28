@@ -577,6 +577,31 @@ describe("remote sandbox fs bridge", () => {
   );
 
   it.runIf(process.platform === "linux")(
+    "preserves literal sibling paths in pinned mirror listings",
+    async () => {
+      const fixture = await createFixture();
+      const bridge = createRemoteShellSandboxFsBridge({
+        sandbox: createSandbox({
+          workspaceDir: fixture.workspaceDir,
+          agentWorkspaceDir: fixture.workspaceDir,
+        }),
+        runtime: fixture.runtime,
+        mirrorListing: true,
+      });
+      const siblings = ["reports", "reports ", " reports"];
+      for (const [index, dir] of siblings.entries()) {
+        await fixture.put(dir + "/" + index + ".txt", "published");
+      }
+      for (const [index, dir] of siblings.entries()) {
+        const filePath = fixture.at(dir);
+        await expect(
+          bridge.copySourceAdmission!.readDirectory({ filePath, expectedPolicyPath: filePath }),
+        ).resolves.toEqual([{ name: index + ".txt", isFile: true, isDirectory: false }]);
+      }
+    },
+  );
+
+  it.runIf(process.platform === "linux")(
     "uses publisher whitespace in pinned mirror listings",
     async () => {
       const fixture = await createFixture();
