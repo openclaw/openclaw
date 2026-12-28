@@ -2,6 +2,7 @@ import { fileURLToPath } from "node:url";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { resolveOpenClawPackageRootSync } from "../infra/openclaw-root.js";
 import { resolveExternalPackageRuntimeEntrypointUrl } from "../infra/runtime-process-url.js";
+import type { PluginToolRegistration } from "../plugins/registry-types.js";
 import { createPluginRequesterModels } from "../plugins/requester-models.js";
 import type { OpenClawPluginToolContext } from "../plugins/tool-types.js";
 import { runOutsideCommandProcessScope } from "../process/exec-spawn.js";
@@ -38,7 +39,11 @@ export function preparePluginToolExecutionCapabilities(params: {
   sessionKey?: string;
   sessionId?: string;
   modelContextWindowTokens?: number;
-}): (assertInvocationCurrent: () => void, signal?: AbortSignal) => PluginToolExecutionCapabilities {
+}): (
+  assertInvocationCurrent: () => void,
+  signal?: AbortSignal,
+  entry?: Pick<PluginToolRegistration, "contextVersion" | "workspaceAccess">,
+) => PluginToolExecutionCapabilities {
   const sandbox = params.sandbox;
   const backend = sandbox?.backend;
   const workspaceDir = sandbox?.workspaceCwd
@@ -76,6 +81,7 @@ export function preparePluginToolExecutionCapabilities(params: {
     pluginSignal: AbortSignal | undefined,
     roots: Readonly<Record<string, string>>,
     checks: ReadonlySet<SandboxInstalledSkillAttestation["assertCommand"]>,
+    executingWorkspaceTool: boolean,
   ): PluginToolExecutionCapabilities => ({
     runtimeContext: {
       models: authority
@@ -196,6 +202,34 @@ export function preparePluginToolExecutionCapabilities(params: {
           sandbox: {
             workspaceDir,
             installedSkillRoots: roots,
+            ...(executingWorkspaceTool &&
+            backend.capabilities?.installedSkillExchange &&
+            authority &&
+            installationChecks.size
+              ? ({
+                  runInstalledSkillExchange: async (options, action) => {
+                    const { bindInstalledSkillExchange } =
+                      await import("./sandbox/installed-skill-exchange.js");
+                    return bindInstalledSkillExchange(
+                      backend,
+                      workspaceDir,
+                      installedSkillRoots,
+                      installationChecks,
+                      checks,
+                      AbortSignal.any(
+                        [params.signal, pluginSignal, authority.signal].filter(
+                          (value): value is AbortSignal => Boolean(value),
+                        ),
+                      ),
+                      assertInvocationCurrent,
+                      params.sessionKey,
+                    )(options, action);
+                  },
+                } satisfies Pick<
+                  NonNullable<PluginToolExecutionCapabilities["sandbox"]>,
+                  "runInstalledSkillExchange"
+                >)
+              : {}),
             async run({ argv, input, signal, maxOutputBytes = 4_000_000 }) {
               const combined = AbortSignal.any(
                 [params.signal, pluginSignal, signal].filter((value): value is AbortSignal =>
@@ -333,7 +367,7 @@ export function preparePluginToolExecutionCapabilities(params: {
         }
       : {}),
   });
-  return (assertInvocationCurrent, pluginSignal) => {
+  return (assertInvocationCurrent, pluginSignal, entry) => {
     const checks = new Set<SandboxInstalledSkillAttestation["assertCommand"]>();
     let roots = installedSkillRoots;
     if (installationChecks.size) {
@@ -349,6 +383,12 @@ export function preparePluginToolExecutionCapabilities(params: {
       }
       Object.freeze(roots);
     }
-    return bind(assertInvocationCurrent, pluginSignal, roots, checks);
+    return bind(
+      assertInvocationCurrent,
+      pluginSignal,
+      roots,
+      checks,
+      entry?.contextVersion === 2 && entry.workspaceAccess === "execute",
+    );
   };
 }

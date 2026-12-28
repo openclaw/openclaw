@@ -71,6 +71,7 @@ export type SandboxBackendHandle = {
   capabilities?: {
     browser?: boolean;
     readOnlyResourceMounts?: boolean;
+    installedSkillExchange?: boolean;
   };
   attestInstalledSkill?: (installation: {
     sourceFile: string;

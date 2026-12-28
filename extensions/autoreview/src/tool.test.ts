@@ -20,7 +20,12 @@ const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const admitted = vi.fn<(selection: { model: string | null; explicit: boolean }) => void>();
 const params = { mode: "local" as const };
 const prompt = "Review the frozen shipping change.";
-const report = { findings: [{ title: "[P2] Finding" }], verdict: "request_changes" };
+const report = {
+  findings: [{ title: "[P2] Finding" }],
+  verdict: "request_changes",
+  overall_correctness: "patch is incorrect",
+  review_status: "findings",
+};
 const reportDetails = (model: string) => ({ report, status: { effective_models: [model] } });
 const toolPolicy = (provider: string, allow: string[] = [], alsoAllow: string[] = []) => {
   const grants = { allow, alsoAllow };
@@ -139,8 +144,18 @@ beforeEach(() => {
             (!done || response?.pass === request.passes) &&
             (!submissionFailure || helperFailure)
           ) {
-            const details = helperFailure ? {} : reportDetails(request.model);
-            helper.resolve(json({ code: 1, ...details }, done ? 1 : 2, helperFailure));
+            const details =
+              done && !helperFailure
+                ? reportDetails(request.model)
+                : {
+                    report: null,
+                    status: {
+                      status: "reviewer_unavailable",
+                      report_produced: false,
+                      exit_code: 1,
+                    },
+                  };
+            helper.resolve(json({ code: 1, ...details }, 1, helperFailure));
           }
           if (submissionFailure) {
             await setImmediate();
@@ -315,6 +330,23 @@ it("preserves helper diagnostics without a report", async () => {
   helperFailure = "source changed; rerun autoreview against the updated tree";
   await expect(execute()).rejects.toThrow(helperFailure);
 });
+it.each(["", " \r\n", "Authorization: Bearer unrelated-fake-secret-token"])(
+  "redacts and handles malformed helper output with stderr %j",
+  async (stderr) => {
+    posixTerminal({ code: 1, stdout: "private malformed fixture", stderr });
+    const failure = await execute().catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).not.toContain("private malformed fixture");
+    expect(failure.message).not.toContain("unrelated-fake-secret-token");
+    if (stderr.trim()) {
+      expect(failure.message).toContain("Authorization");
+    } else {
+      expect(failure.message).toBe(
+        "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.",
+      );
+    }
+  },
+);
 it.each(["exit", "throw"] as const)(
   "preserves the helper failure when late submission fails by %s",
   async (failure) => {
@@ -455,4 +487,570 @@ it("stays pending past its own pace without timeoutSeconds until the caller canc
   expect(settled).toBe(false);
   authority.abort(abortError);
   await expect(pending).rejects.toBe(abortError);
+});
+
+const windowsRoot = "C:\\protected\\autoreview";
+function windowsExchange(
+  records: unknown[],
+  code: number,
+  receipt = "autoreview-stdio-v1",
+  stderr = "",
+) {
+  const sandbox = context.sandbox!;
+  sandbox.installedSkillRoots = { autoreview: windowsRoot };
+  sandbox.run = vi.fn(async () => ({ code: 0, stdout: receipt, stderr: "" }));
+  const replies: string[] = [];
+  const selected = vi.fn();
+  sandbox.runInstalledSkillExchange = async (options, action) => {
+    if (options.verify?.expectedStdout !== receipt) {
+      throw new Error("Installed skill verification failed.");
+    }
+    selected(options);
+    return await action({
+      exited: new AbortController().signal,
+      readFrame: async () => (records.length ? JSON.stringify(records.shift()) : null),
+      writeFrame: async (reply) => {
+        replies.push(reply);
+      },
+      finish: async () => {
+        if (records.length) {
+          throw new Error("trailing output");
+        }
+        return { code, stderr };
+      },
+    });
+  };
+  return { selected, replies };
+}
+
+it("uses the verified Windows stream helper and returns findings when its process exits with 1", async () => {
+  const status = {
+    effective_models: ["fixture/preferred"],
+    report_produced: true,
+    exit_code: 1,
+    status: "findings",
+  };
+  const { selected, replies } = windowsExchange([request, { code: 1, report, status }], 1);
+  expect((await execute({ mode: "local" })).details).toEqual({ report, status });
+  expect(context.sandbox!.run).not.toHaveBeenCalled();
+  expect(selected).toHaveBeenCalledWith(
+    expect.objectContaining({
+      skillName: "autoreview",
+      executable: "scripts/autoreview.exe",
+      verify: {
+        args: ["guest", "verify-stream-v1", windowsRoot],
+        expectedStdout: "autoreview-stdio-v1",
+      },
+      args: ["guest", "stream-v1", "--mode", "local"],
+      maxReadBytes: 8 * 1024 * 1024,
+      maxWriteBytes: 2_000_000,
+    }),
+  );
+  expect(replies.map((raw) => JSON.parse(raw))).toEqual([
+    expect.objectContaining({
+      pass: 1,
+      model: "fixture/preferred",
+      status: "done",
+      prompt_sha256: request.prompt_sha256,
+    }),
+  ]);
+});
+
+const incompleteTerminal = {
+  code: 2,
+  report: { ...report, review_status: "incomplete" },
+  status: {
+    status: "incomplete",
+    report_produced: true,
+    exit_code: 2,
+    effective_models: ["fixture/preferred"],
+  },
+};
+
+const rejectedFinding =
+  "Rejected out-of-scope findings: private-fixture.js:3 needs an unrelated change.";
+const incompleteRecovery =
+  "Auto Review is incomplete. Retry with a smaller scope, such as a single commit.";
+const invalidRecovery =
+  "Auto Review returned an invalid final report. Verify or reinstall the matching skill and retry.";
+const startupRecovery =
+  "Auto Review stopped before preparing a review. Check the Git target, review options and sandbox defaults. If they are correct, verify the installed skill and retry.";
+
+function posixTerminal(terminal: { code: number; stdout: string; stderr: string }) {
+  const run = context.sandbox!.run;
+  context.sandbox!.run = async (options) => {
+    const reply = await run(options);
+    return options.argv[3] === "autoreview-capture" ? terminal : reply;
+  };
+}
+
+const gitPreflightDiagnostic =
+  "autoreview incomplete: Git preflight failed (executable or environment missing or untrusted); executable: /private/fixture/git\n" +
+  rejectedFinding;
+
+function exitBeforeFirstPosixPass(terminal: { code: number; stdout: string; stderr: string }) {
+  const run = context.sandbox!.run;
+  context.sandbox!.run = async (options) => {
+    if (options.argv[3] === "autoreview-capture") {
+      return terminal;
+    }
+    if (options.argv[0] !== "/bin/sh") {
+      options.signal?.throwIfAborted();
+      return rejectOnAbort(options.signal);
+    }
+    return run(options);
+  };
+}
+
+it.each(["python", "native"] as const)(
+  "reports the %s exit before the first pass without copying helper text",
+  async (guest) => {
+    guestKind = guest;
+    const terminal = json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic);
+    exitBeforeFirstPosixPass(terminal);
+    const failure = await execute({}).catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).toBe(
+      guest === "python"
+        ? "Auto Review could not start Git in the sandbox. Verify that Git runs there or set AUTOREVIEW_GIT to a working trusted Git executable and retry."
+        : startupRecovery,
+    );
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
+it.each([
+  [
+    "python",
+    "usage: autoreview [options]\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'",
+    "Supply maxPriority from P0 through P3, or correct AUTOREVIEW_MAX_PRIORITY in the sandbox, then retry.",
+  ],
+  [
+    "python",
+    "usage: autoreview [options]\nautoreview: error: invalid helper option",
+    startupRecovery,
+  ],
+  [
+    "native",
+    "usage: autoreview [options]\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'",
+    startupRecovery,
+  ],
+  ["windows", "", startupRecovery],
+] as const)("provides fixed %s guidance for a refused startup", async (guest, stderr, guidance) => {
+  const empty = { code: 2, report: null, status: null };
+  if (guest === "windows") {
+    windowsExchange([empty], 2);
+  } else {
+    guestKind = guest;
+    exitBeforeFirstPosixPass(json(empty, 2, `${stderr}\n${rejectedFinding}`));
+  }
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(guidance);
+  expect(admitted).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("keeps an incomplete startup envelope separate from a refused setting", async () => {
+  guestKind = "python";
+  const stderr =
+    "usage: autoreview\nautoreview: error: invalid --max-priority/AUTOREVIEW_MAX_PRIORITY: 'P4'";
+  exitBeforeFirstPosixPass(json({ code: 2, report: null }, 2, stderr));
+  await expect(execute({})).rejects.toThrow(invalidRecovery);
+  expect(admitted).not.toHaveBeenCalled();
+});
+
+const cleanTerminal = {
+  code: 0,
+  report: { findings: [], review_status: "scoped-clean", overall_correctness: "patch is correct" },
+  status: { report_produced: true, status: "scoped-clean", exit_code: 0 },
+};
+
+it.each(["python", "native", "windows"] as const)(
+  "passes option-shaped repository names as literal paths to %s",
+  async (guest) => {
+    guestKind = guest === "python" ? "python" : "native";
+    const terminal = {
+      ...cleanTerminal,
+      status: { ...cleanTerminal.status, effective_models: ["fixture/preferred"] },
+    };
+    const windows = guest === "windows" ? windowsExchange([request, terminal], 0) : undefined;
+    await execute({
+      mode: "commit",
+      commit: "HEAD",
+      promptFiles: ["--notes.md"],
+      datasets: ["-records.txt"],
+      sourceContext: ["--source.txt"],
+      sourceContextFiles: ["--policy.md"],
+    });
+    const args = windows ? windows.selected.mock.calls[0]![0].args : helperArgv;
+    expect(args?.slice(-8)).toEqual([
+      "--prompt-file",
+      "./--notes.md",
+      "--dataset",
+      "./-records.txt",
+      "--source-context",
+      "./--source.txt",
+      "--source-context-file",
+      "./--policy.md",
+    ]);
+  },
+);
+
+it("binds literal option-shaped instructions to the released Python flag", async () => {
+  guestKind = "python";
+  await execute({ prompt: "--prompt=literal word" });
+  expect(helperArgv).toContain("--prompt=--prompt=literal word");
+});
+
+it.each(["native", "windows"] as const)(
+  "explains an unrepresentable %s option before inference",
+  async (guest) => {
+    guestKind = "native";
+    const selected = guest === "windows" ? windowsExchange([], 2).selected : undefined;
+    await expect(execute({ prompt: "--notes.md" })).rejects.toThrow("supply promptFiles");
+    await expect(execute({ commit: "--notes.md" })).rejects.toThrow("fully qualified Git ref");
+    expect(helperArgv).toBeUndefined();
+    if (selected) {
+      expect(selected).not.toHaveBeenCalled();
+    }
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["python", "native", "windows"] as const)(
+  "requires completed reviewer work before returning a %s verdict",
+  async (guest) => {
+    if (guest === "windows") {
+      windowsExchange([cleanTerminal], 0);
+    } else {
+      guestKind = guest;
+      exitBeforeFirstPosixPass(json(cleanTerminal, 0));
+    }
+    await expect(execute({})).rejects.toThrow(/before all reviewer passes completed/u);
+    expect(command).not.toHaveBeenCalled();
+    expect(admitted).not.toHaveBeenCalled();
+  },
+);
+
+it("requires every planned reviewer pass before returning the Windows verdict", async () => {
+  windowsExchange([{ ...request, passes: 2 }, cleanTerminal], 0);
+  await expect(execute({})).rejects.toThrow(/before all reviewer passes completed/u);
+  expect(command).toHaveBeenCalledOnce();
+});
+
+it("withholds a Git preflight marker after the reviewer ran", async () => {
+  posixTerminal(json({ code: 2, report: null, status: null }, 2, gitPreflightDiagnostic));
+  await expect(execute({})).rejects.toThrow(invalidRecovery);
+  expect(command).toHaveBeenCalledTimes(1);
+});
+
+it("preserves only the reviewer timeout when the final exit-2 report is invalid", async () => {
+  request.engine_timeout_seconds = 4;
+  result.code = null;
+  result.termination = "timeout";
+  result.stderr = rejectedFinding;
+  posixTerminal(json({ code: 2, report: null, status: null }, 2, rejectedFinding));
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toContain("Reviewer process timed out after 4 seconds");
+  expect(failure.message).not.toContain(rejectedFinding);
+  expect(response).toMatchObject({ status: "failed", output: null, model: null });
+});
+
+it.each(["windows", "posix"])(
+  "rejects blank revisions before the %s helper starts",
+  async (guest) => {
+    const selected = guest === "windows" ? windowsExchange([], 2).selected : undefined;
+    const run = vi.spyOn(context.sandbox!, "run");
+    for (const field of ["commit", "base"]) {
+      await expect(execute({ [field]: " \t " })).rejects.toThrow(
+        `requires a nonblank value for --${field}`,
+      );
+    }
+    expect(run).not.toHaveBeenCalled();
+    if (selected) {
+      expect(selected).not.toHaveBeenCalled();
+    }
+    expect(admitted).not.toHaveBeenCalled();
+    expect(command).not.toHaveBeenCalled();
+  },
+);
+
+it.each(
+  (["windows", "native", "python"] as const).flatMap((guest) => [
+    { guest, diagnostic: "empty", stderr: "" },
+    { guest, diagnostic: "rendered", stderr: rejectedFinding },
+  ]),
+)("withholds an incomplete $guest report with $diagnostic stderr", async ({ guest, stderr }) => {
+  const terminal = {
+    ...incompleteTerminal,
+    report: {
+      ...incompleteTerminal.report,
+      scope_rejected_findings: [{ title: rejectedFinding }],
+    },
+  };
+  if (guest === "windows") {
+    windowsExchange([request, terminal], 2, undefined, stderr);
+  } else {
+    guestKind = guest;
+    posixTerminal(json(terminal, 2, stderr));
+  }
+  const publish = vi.spyOn(context, "assertCompleteResult");
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(incompleteRecovery);
+  expect(publish).not.toHaveBeenCalled();
+});
+
+it.each([
+  { exit_code: 1 },
+  { status: "findings" },
+  { report_produced: false },
+  { effective_models: ["fixture/other"] },
+])("withholds rendered findings with an inconsistent exit-2 status", async (fields) => {
+  const terminal = { ...incompleteTerminal, status: { ...incompleteTerminal.status, ...fields } };
+  windowsExchange([request, terminal], 2, undefined, rejectedFinding);
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(invalidRecovery);
+});
+
+it.each([
+  ["missing", ""],
+  ["malformed", "{"],
+  ["mismatched exit", JSON.stringify({ ...incompleteTerminal, code: 1 })],
+])("withholds rendered findings with a %s exit-2 envelope", async (_kind, stdout) => {
+  posixTerminal({ code: 2, stdout, stderr: rejectedFinding });
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toBe(invalidRecovery);
+});
+
+it.each([
+  { records: [], code: 0, message: "without a final report" },
+  {
+    records: [{ code: 0, report, status: { report_produced: true }, extra: true }],
+    code: 0,
+    message: "invalid final report",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: true } }],
+    prepared: true,
+    code: 0,
+    message: "did not produce",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: false } }],
+    prepared: true,
+    code: 1,
+    message: "did not produce",
+  },
+  {
+    records: [{ code: 1, report, status: { report_produced: true } }, {}],
+    code: 1,
+    message: "trailing output",
+  },
+])(
+  "rejects a failed Windows final delivery: $message",
+  async ({ records, code, message, prepared }) => {
+    windowsExchange(prepared ? [request, ...records] : [...records], code);
+    await expect(execute({})).rejects.toThrow(message);
+    expect(command).toHaveBeenCalledTimes(prepared ? 1 : 0);
+  },
+);
+
+it.each(["scoped-clean", "filtered", "incorrect"])(
+  "accepts the completed Rust verdict %s with its matching status",
+  async (verdict) => {
+    const finalReport = {
+      findings: [],
+      overall_correctness: verdict === "incorrect" ? "patch is incorrect" : "patch is correct",
+      review_status: verdict,
+      ...(verdict === "filtered" ? { priority_filtered_findings: report.findings } : {}),
+    };
+    const code = verdict === "incorrect" ? 1 : 0;
+    const status = {
+      report_produced: true,
+      exit_code: code,
+      status: verdict,
+      effective_models: ["fixture/preferred"],
+    };
+    windowsExchange([request, { code, report: finalReport, status }], code);
+    expect((await execute({})).details).toEqual({ report: finalReport, status });
+  },
+);
+
+it.each([
+  { finalReport: "findings", label: "findings" },
+  { finalReport: report, label: undefined },
+  { finalReport: report, label: "scoped-clean" },
+  {
+    finalReport: { ...report, findings: [], review_status: "scoped-clean" },
+    label: "scoped-clean",
+  },
+  {
+    finalReport: {
+      ...report,
+      findings: [],
+      overall_correctness: "patch is correct",
+      review_status: "incorrect",
+    },
+    label: "incorrect",
+  },
+  {
+    finalReport: { ...report, review_status: "reviewer_unavailable" },
+    label: "reviewer_unavailable",
+  },
+])("requires a completed Rust report and its matching status", async ({ finalReport, label }) => {
+  const code = label === "scoped-clean" ? 0 : 1;
+  windowsExchange(
+    [
+      request,
+      {
+        code,
+        report: finalReport,
+        status: {
+          report_produced: true,
+          exit_code: code,
+          status: label,
+          effective_models: ["fixture/preferred"],
+        },
+      },
+    ],
+    code,
+  );
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+});
+
+it("rejects a findings report carrying a clean process exit", async () => {
+  const status = {
+    report_produced: true,
+    exit_code: 0,
+    status: "findings",
+    effective_models: ["fixture/preferred"],
+  };
+  windowsExchange([request, { code: 0, report, status }], 0);
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+});
+
+it("returns the Windows timeout while command cleanup is still pending", async () => {
+  const release = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<AbortSignal>();
+  const left = Promise.withResolvers<void>();
+  windowsExchange([], 0);
+  context.sandbox!.runInstalledSkillExchange = async ({ signal }) => {
+    assert(signal);
+    entered.resolve(signal);
+    await release.promise;
+    left.resolve();
+    signal.throwIfAborted();
+    throw new Error("Cleanup finished before the fixture deadline.");
+  };
+  let forced = false;
+  const rescue = setTimeout(() => {
+    forced = true;
+    release.resolve();
+  }, 3000);
+  try {
+    const rejected = expect(execute({ timeoutSeconds: 1 })).rejects.toThrow(
+      /timeoutSeconds budget while verifying/,
+    );
+    const signal = await entered.promise;
+    await rejected;
+    expect(signal.aborted).toBe(true);
+    expect(forced).toBe(false);
+    expect(command).not.toHaveBeenCalled();
+  } finally {
+    clearTimeout(rescue);
+    release.resolve();
+    await left.promise;
+  }
+});
+
+it.each(["invalid fixture record", "null", "[]", "42", "false", '"fixture-string"'])(
+  "keeps malformed Windows guest output out of the recovery message: %s",
+  async (raw) => {
+    windowsExchange([], 1);
+    const finish = vi.fn();
+    context.sandbox!.runInstalledSkillExchange = async (_options, action) =>
+      action({
+        exited: new AbortController().signal,
+        readFrame: async () => raw,
+        writeFrame: vi.fn(),
+        finish,
+      });
+    const failure = await execute({}).catch((error: unknown) => error);
+    assert(failure instanceof Error);
+    expect(failure.message).toMatch(
+      /invalid JSON record. Verify or reinstall the matching Windows skill and retry/,
+    );
+    expect(failure.message).not.toContain(raw);
+    expect(command).not.toHaveBeenCalled();
+    expect(finish).not.toHaveBeenCalled();
+  },
+);
+
+it("provides a recovery message after Windows EOF with whitespace-only stderr", async () => {
+  windowsExchange([], 1, "autoreview-stdio-v1", " \r\n\t");
+  await expect(execute({})).rejects.toThrow(/without a final report. Rerun the review/);
+  expect(command).not.toHaveBeenCalled();
+});
+
+it("preserves bounded guest diagnostics and the reviewer failure after Windows EOF", async () => {
+  Object.assign(result, { code: 1, termination: "exit", stderr: "reviewer stopped" });
+  const detail = "source changed; rerun autoreview against the updated tree";
+  windowsExchange(
+    [request],
+    1,
+    "autoreview-stdio-v1",
+    `${"x".repeat(5000)}\nAuthorization: Bearer unrelated-fake-secret-token\n${detail}`,
+  );
+  const failure = await execute({}).catch((error: unknown) => error);
+  assert(failure instanceof Error);
+  expect(failure.message).toContain(detail);
+  expect(failure.message).toContain("reviewer stopped");
+  expect(failure.message).not.toContain("unrelated-fake-secret-token");
+  expect(failure.message.length).toBeLessThan(4350);
+});
+
+it("requires the stream receipt before model admission and launch", async () => {
+  const { selected } = windowsExchange([], 1, "autoreview-exec-v1");
+  await expect(execute({})).rejects.toThrow(/verification failed/);
+  expect(selected).not.toHaveBeenCalled();
+  expect(command).not.toHaveBeenCalled();
+});
+
+it.each(["C:relative", "C:\\outside\\file", "..\\outside.txt"])(
+  "rejects Windows paths outside the repository: %s",
+  async (file) => {
+    const { selected } = windowsExchange([], 0);
+    await expect(execute({ promptFiles: [file] })).rejects.toThrow(
+      /path inside the current repository/,
+    );
+    expect(selected).not.toHaveBeenCalled();
+  },
+);
+
+it("rejects a terminal Windows model identity that differs from the admitted reviewer", async () => {
+  windowsExchange(
+    [
+      request,
+      {
+        code: 1,
+        report,
+        status: {
+          report_produced: true,
+          exit_code: 1,
+          status: "findings",
+          effective_models: ["fixture/other"],
+        },
+      },
+    ],
+    1,
+  );
+  await expect(execute({})).rejects.toThrow(/complete validated report/);
+  expect(command).toHaveBeenCalledTimes(1);
 });

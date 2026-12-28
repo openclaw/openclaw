@@ -279,6 +279,37 @@ it("checks only the installations a live command consumes", async () => {
   expect(finalize).toHaveBeenLastCalledWith(expect.objectContaining({ status: "failed" }));
 });
 
+it("offers duplex only to an admitted executing tool on a supporting backend with a selected attestation", () => {
+  const { sandbox, snapshot } = sandboxFixture();
+  const authority = createTestOperatorAuthority({ profileId: "caller", scopes: [] });
+  const get = (admitted: boolean, executing: boolean, version2 = true) =>
+    preparePluginToolExecutionCapabilities({
+      sandbox,
+      skillsSnapshot: snapshot,
+      authority: admitted ? authority : undefined,
+    })(() => {}, undefined, {
+      contextVersion: version2 ? 2 : undefined,
+      workspaceAccess: executing ? "execute" : true,
+    }).sandbox?.runInstalledSkillExchange;
+  sandbox.backend!.capabilities = { installedSkillExchange: true };
+  expect(get(true, true)).toBeUndefined();
+  const skill = snapshot.resolvedSkills![0]!;
+  sandbox.attestedSkills = [
+    {
+      name: skill.name,
+      sourceFile: skill.filePath,
+      containerRoot: "C:\\protected\\autoreview",
+      assertCommand: vi.fn(),
+    },
+  ];
+  expect(get(false, true)).toBeUndefined();
+  expect(get(true, false)).toBeUndefined();
+  expect(get(true, true, false)).toBeUndefined();
+  expect(get(true, true)).toBeTypeOf("function");
+  sandbox.backend!.capabilities = {};
+  expect(get(true, true)).toBeUndefined();
+});
+
 it("withholds protected installations on the SSH backend's mutable upload view", async () => {
   const fixture = sandboxFixture();
   const cfg = resolveSandboxConfigForAgent();
