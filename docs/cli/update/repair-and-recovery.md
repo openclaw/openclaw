@@ -459,13 +459,13 @@ openclaw update cleanup --dry-run
 openclaw --profile work update cleanup --dry-run --json
 ```
 
-Cleanup uses the selected profile and `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`, not the managed service's. Confirm the state directory it prints.
+Cleanup uses the selected profile and `OPENCLAW_STATE_DIR` / `OPENCLAW_CONFIG_PATH`, not the managed service's. Confirm the printed state directory.
 
 <Warning>
 Cleanup permanently removes rollback originals. Doctor cannot recreate them. Keep a [verified backup](#before-updating-create-a-verified-backup) if you might go back.
 </Warning>
 
-Before applying, stop the Gateway for that state directory and any database readers, including watchers running `openclaw sessions --all-agents --json`.
+Before applying, stop the Gateway for that state directory and database readers, including watchers running `openclaw sessions --all-agents --json`.
 
 ```bash
 openclaw update cleanup
@@ -482,7 +482,7 @@ If it fails:
 
 - `Recovery destination database changed; preview cleanup again.`: stop database readers, then preview again.
 - `destination-replaced`, `destination-verification-failed`: the original is kept because its database no longer matches. Run `openclaw doctor --fix` and check it manually.
-- Removal failures, such as `database-snapshot-retirement-failed`, exit nonzero. Rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
+- Removal failures like `database-snapshot-retirement-failed` exit nonzero. Rerun cleanup. With `database.postgres.recoveryCaptures: "server"`, fix the PostgreSQL connection first.
 
 Sizes are logical bytes, not guaranteed reclaimed space.
 
@@ -490,12 +490,12 @@ Sizes are logical bytes, not guaranteed reclaimed space.
 
 ### Automatic cleanup
 
-`openclaw update` usually leaves recovery copies for `openclaw update cleanup`. Cleanup does not list `*.sqlite.pre-<version>-…` copies; a later update removes them. Deleting them manually can cost you the way back. The older package updater can remove unneeded copies, even from the same update.
+`openclaw update` usually leaves recovery copies for `openclaw update cleanup`. Cleanup does not list `*.sqlite.pre-<version>-…` copies. After a later update, the Gateway can remove any it no longer needs. Deleting them yourself can prevent rollback.
 
-Automatic removal covers only files that the updater recorded. It keeps:
+The older package updater can remove unneeded copies, even from the same update. It removes only files it recorded, and keeps:
 
 - Doctor cron repair backups (`openclaw.sqlite.doctor-cron-*.bak`)
-- anything that an unfinished update or recovery needs
+- anything an unfinished update or recovery needs
 - backups it cannot match to an update ([`Kept: not provably ours`](#explicitly-retire-an-unmanifested-original))
 - your own files, such as `openclaw.sqlite.bak`
 
