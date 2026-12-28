@@ -47,9 +47,10 @@ export function findSessionTarget(value: string, caret: number) {
     return null; // "#" typed in front of a number, as in "#123"
   }
   const start = caret - query.length - 1;
-  // Closing the last backtick run also finds the inline code that is still being typed.
-  const closed = before + (/`+(?=[^`]*$)/u.exec(before)?.[0] ?? "");
-  return findMarkdownCodeRegions(closed).some((code) => start >= code.start && start < code.end)
+  const unfinishedCodeEnd = /`+(?=[^`]*$)/u.exec(before)?.[0] ?? "";
+  return findMarkdownCodeRegions(before + unfinishedCodeEnd).some(
+    (code) => start >= code.start && start < code.end,
+  )
     ? null
     : { start, end: caret, query, session: true };
 }
@@ -114,11 +115,11 @@ export function createSessionReferences(
           found = result.sessions;
           const items = present(active, search);
           publish(items);
-          // The Gateway cuts by recency, so an older session with exactly this title can be missing.
-          // One or two letters match too much to load it all.
           const total = result.totalCount ?? 0;
+          const cutOff = limit === CANDIDATE_LIMIT && total > limit;
+          const narrowSearch = search.length > 2;
           const exact = items.some(({ name }) => normalizeSessionSearchText(name) === search);
-          if (search.length > 2 && limit === CANDIDATE_LIMIT && total > limit && !exact) {
+          if (cutOff && narrowSearch && !exact) {
             await load(total);
           }
         };
