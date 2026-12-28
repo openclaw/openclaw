@@ -1,7 +1,7 @@
 import { vi } from "vitest";
 import type { RuntimeEnv } from "../runtime.js";
 import type { AgentExecRunResult } from "./agent-exec-result.js";
-import { agentExecCommand } from "./agent-exec.js";
+import { agentExecCommand } from "./agent-exec.test-support.js";
 
 export type AgentExecRunnerFixture = (
   opts: Record<string, unknown>,

@@ -78,7 +78,10 @@ export async function captureFinalCodexCronCreatorToolAllowlist(
   return capture(
     target,
     captureRef,
-    tools.filter(isAgentToolExecutionAvailable),
+    tools.filter(
+      (tool) =>
+        isAgentToolExecutionAvailable(tool) && !getPluginToolMeta(tool)?.mcp?.oauthConnectBootstrap,
+    ),
     (tool) => getPluginToolMeta(tool),
     {
       canonicalToolNames: options.nativeToolSurfaceEnabled
