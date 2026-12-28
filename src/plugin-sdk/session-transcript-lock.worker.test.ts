@@ -284,7 +284,7 @@ it("commits a mirror batch and its replay in one worker transaction each", async
         messages: [{ message: message(large) }],
       });
       expect(await append([large], chatWithLargeMessage)).toMatchObject({
-        accepted: false,
+        accepted: true,
         receipts: [],
       });
       expect(await append(["other"], { ...scope, sessionId: "replaced-session" })).toMatchObject({
@@ -411,7 +411,7 @@ it("groups waiting mirror batches of separate chats and isolates a failing chat"
         },
       );
       expect(isolated).toMatchObject([
-        { status: "fulfilled", value: false },
+        { status: "fulfilled", value: true },
         { status: "fulfilled", value: true },
         { status: "rejected", reason: { message: "checkpoint retired" } },
       ]);

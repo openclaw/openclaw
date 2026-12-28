@@ -14,7 +14,6 @@ import {
 import { getSessionKysely, type ResolvedTranscriptScope } from "./session-accessor.sqlite-scope.js";
 import { readTranscriptAppendIdentities } from "./session-accessor.sqlite-transcript-metadata-read.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
-import { TranscriptTurnAdmissionConflictError } from "./session-mutation-conflict-error.js";
 import { transcriptEventReadBytesSql } from "./session-transcript-read-bytes.js";
 import { readMessageIdempotencyKey } from "./transcript-message-identity.js";
 import {
@@ -23,7 +22,7 @@ import {
   type TranscriptIdentityInsertRow,
 } from "./transcript-payload.js";
 
-const MAX_BOUNDED_REPLAY_BYTES = 1024 * 1024;
+const MAX_KEPT_MESSAGE_READ_BYTES = 1024 * 1024;
 
 export function createTranscriptIdentityInserter(
   database: OpenClawAgentDatabase,
@@ -131,7 +130,7 @@ function readTranscriptMessageByIdentity(
   database: Pick<OpenClawAgentDatabase, "db">,
   scope: ResolvedTranscriptScope,
   identity: { eventId: string; seq: number },
-  boundedKey?: string,
+  maxBytes?: number,
 ): { messageId: string; message: unknown; timestamp?: string } | undefined {
   const actor = readSessionActorTransactionState(database, scope);
   if (actor?.transcript.payloads.has(identity.seq)) {
@@ -143,7 +142,7 @@ function readTranscriptMessageByIdentity(
     };
   }
   const db = getSessionKysely(database.db);
-  if (boundedKey !== undefined) {
+  if (maxBytes !== undefined) {
     const stored = executeSqliteQueryTakeFirstSync(
       database.db,
       db
@@ -152,8 +151,8 @@ function readTranscriptMessageByIdentity(
         .where("session_id", "=", scope.sessionId)
         .where("seq", "=", identity.seq),
     );
-    if (stored && stored.bytes > MAX_BOUNDED_REPLAY_BYTES) {
-      throw new TranscriptTurnAdmissionConflictError(boundedKey);
+    if (stored && stored.bytes > maxBytes) {
+      return { messageId: identity.eventId, message: undefined };
     }
   }
   const eventRow = executeSqliteQueryTakeFirstSync(
@@ -215,7 +214,7 @@ export function readTranscriptMessageByScopedIdempotencyKey(
           database,
           scope,
           identity,
-          lookup === "scan-bounded" ? idempotencyKey : undefined,
+          lookup === "keep-existing" ? MAX_KEPT_MESSAGE_READ_BYTES : undefined,
         )
       : undefined;
   }

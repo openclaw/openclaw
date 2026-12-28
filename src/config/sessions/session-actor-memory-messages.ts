@@ -10,10 +10,7 @@ import type { createSessionActorMemoryEvents } from "./session-actor-memory-even
 import { createSessionActorMemoryPending } from "./session-actor-memory-pending.js";
 import type { SessionActorMemoryState } from "./session-actor-memory-state.js";
 import type { SessionActorPhaseBackend } from "./session-actor-phase.js";
-import {
-  SqliteTranscriptMutationConflictError,
-  TranscriptTurnAdmissionConflictError,
-} from "./session-mutation-conflict-error.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import { SessionPendingInputCustodyError } from "./session-pending-input-custody-error.js";
 import {
   parseSessionPendingInputMessage,
@@ -192,16 +189,19 @@ export function createSessionActorMemoryMessages(
     }
     if (replay && typeof replay.id === "string") {
       if (
-        ((!input.preparedMessage || usesCustody) &&
+        input.idempotencyLookup !== "keep-existing" &&
+        (((!input.preparedMessage || usesCustody) &&
           !messagesMatchForIdempotentReplay(
             replay.message,
             acceptedMessage
               ? pendingInputWithStoredProjection(acceptedMessage, replay.message)
               : input.message,
           )) ||
-        (usesCustody && (relocating ? input.eventId : facts?.transcriptInputId) !== replay.id)
+          (usesCustody && (relocating ? input.eventId : facts?.transcriptInputId) !== replay.id))
       ) {
-        throw new TranscriptTurnAdmissionConflictError(key ?? `event:${replay.id}`);
+        throw new Error(
+          `Transcript idempotency key "${key ?? input.eventId}" conflicts with the admitted message.`,
+        );
       }
       const anchor = state.hot.transcript.anchors.find((value) => value.entryId === replay.id);
       if (usesCustody && !anchor) {

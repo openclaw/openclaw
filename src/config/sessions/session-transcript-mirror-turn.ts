@@ -38,7 +38,7 @@ export async function appendSessionTranscriptMirrorTurn(
     expectedSessionId: scope.sessionId,
     expectedWriterRunId: scope.expectedWriterRunId,
     keyFormat: "agent-qualified",
-    messages: messages.map((message) => ({ message, idempotencyLookup: "scan-bounded" as const })),
+    messages: messages.map((message) => ({ message, idempotencyLookup: "keep-existing" as const })),
     onMessageCommitted: (receipt, acceptCompletion, committed) =>
       acceptCompletion(async () => {
         const update = onCommitted({
@@ -51,11 +51,6 @@ export async function appendSessionTranscriptMirrorTurn(
         }
       }),
     sessionFile: scope.sessionKey,
-  }).catch((error: unknown) => {
-    if (error instanceof Error && error.name === "TranscriptTurnAdmissionConflictError") {
-      return undefined;
-    }
-    throw error;
   });
-  return turn !== undefined && !turn.rejectedReason;
+  return !turn.rejectedReason;
 }

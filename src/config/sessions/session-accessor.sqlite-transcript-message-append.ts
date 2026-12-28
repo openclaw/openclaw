@@ -48,10 +48,7 @@ import {
 import type { SessionTranscriptTurnMessageAppend } from "./session-accessor.types.js";
 import { readSessionActorTransactionState } from "./session-actor-transaction.js";
 import { applySessionMentionInvitationsInTransaction } from "./session-mention-invitation.js";
-import {
-  SqliteTranscriptMutationConflictError,
-  TranscriptTurnAdmissionConflictError,
-} from "./session-mutation-conflict-error.js";
+import { SqliteTranscriptMutationConflictError } from "./session-mutation-conflict-error.js";
 import {
   pendingInputWithStoredProjection,
   resolvePendingInputRelocation,
@@ -93,6 +90,13 @@ type TranscriptMessageTurnContext = {
   headerEnsured: boolean;
   parentId?: string | null;
 };
+
+class TranscriptTurnAdmissionConflictError extends Error {
+  constructor(idempotencyKey: string) {
+    super(`Transcript idempotency key "${idempotencyKey}" conflicts with the admitted message.`);
+    this.name = "TranscriptTurnAdmissionConflictError";
+  }
+}
 
 type TranscriptMessageEnvelope = {
   type: "message";
@@ -411,6 +415,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     }
     consumeSessionPendingInput(database, input);
   };
+  const keepExisting = options.idempotencyLookup === "keep-existing";
   const storagePreparation = pending ? undefined : preparedMessage;
   if (
     pending &&
@@ -441,7 +446,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
       readAnchor(found),
       found,
     );
-    if (pending) {
+    if (pending && !keepExisting) {
       if (
         found.messageId !== pending.inputId ||
         !messagesMatchForIdempotentReplay(
@@ -484,6 +489,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
     if (existing) {
       if (
         !pending &&
+        !keepExisting &&
         !options.prepareMessageAfterIdempotencyCheck &&
         !messagesMatchForIdempotentReplay(existing.message, serializeForStorage(options.message))
       ) {
@@ -614,6 +620,7 @@ export function appendTranscriptMessageInTransaction<TMessage>(
         : undefined) ?? readTranscriptMessageByEventId(database, resolved, messageId);
     if (existing) {
       if (
+        !keepExisting &&
         !options.prepareMessageAfterIdempotencyCheck &&
         !messagesMatchForIdempotentReplay(existing.message, finalMessage)
       ) {
