@@ -1680,7 +1680,7 @@
   "ui/src/pages/chat/chat-thread-stream-projection.ts",
   "ui/src/pages/chat/chat-thread.ts",
   "ui/src/pages/chat/chat-tool-activity-coalesce.ts",
-  "ui/src/pages/chat/chat-tool-icon-controller.ts",
+  "ui/src/pages/chat/chat-tool-icon-demand.ts",
   "ui/src/pages/chat/chat-turn-boundary.ts",
   "ui/src/pages/chat/chat-turn-presentation.ts",
   "ui/src/pages/chat/chat-typing-presence.ts",

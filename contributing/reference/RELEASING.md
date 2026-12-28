@@ -123,10 +123,11 @@ reviewer. Unreadable approval status is **unknown**, not none, and monitoring
 continues. Anonymous rate-limit fallback applies only to public evidence, not
 caller-specific approval reads.
 
-The npm, Docker, ClawHub, signed APK, and desktop signing environments require a
-release manager other than the deployment initiator. Administrator bypass is
-disabled. Store staging continues from `main` on its existing schedule, with
-public promotion in the store consoles.
+The npm, Docker, and ClawHub approval environments require a release manager,
+who may approve a deployment they initiate. The signed APK and desktop signing
+environments allow jobs based on the deployment ref alone. Administrator bypass
+is disabled for these environments. Store staging continues from `main` on its
+existing schedule, with public promotion in the store consoles.
 
 ### Resume activation while ClawHub recovery is independent
 

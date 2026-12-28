@@ -157,6 +157,7 @@ function createSessionWorkspaceFileContent(
   if (file.previewKind === "unsupported") {
     const source: FilePreviewSource = {
       path: filePath,
+      sizeBytes: file.size,
       absolutePath: workspaceBrowserFilePath(result.root, filePath),
       root: result.root,
       download,

@@ -440,7 +440,7 @@ it.each([
 ])(
   "sends recovered fork screenshots and the new attachment as Gemini file references when the saved file is $savedFile",
   async ({ savedFile, attached }) => {
-    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw-gemini-fork-"));
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), "openclaw gemini-fork-"));
     onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
     vi.stubEnv("OPENCLAW_STATE_DIR", dir);
     const png = createSolidPngBuffer(1, 1, { r: 15, g: 125, b: 255 });
@@ -461,6 +461,7 @@ it.each([
       workspaceDir: dir,
     });
     const context = buildPreparedCliRunContext({ output: "text", provider: "google-gemini-cli" });
+    context.backendResolved.pluginId = "google";
     context.workspaceDir = dir;
     context.preparedBackend.backend.imageArg = "@";
     context.preparedBackend.backend.imagePathScope = "workspace";
@@ -479,8 +480,8 @@ it.each([
     const prompt = spawnInput.input ?? "";
     expect(prompt).toContain("[Screenshot 1]");
     expect(prompt).toContain(`Attached screenshots in order: ${attached}.`);
-    const references = [...prompt.matchAll(/(?<!\\)@(\S+\.png)/gu)].flatMap(([, file]) =>
-      file ? [file] : [],
+    const references = [...prompt.matchAll(/(?<!\\)@((?:\\.|\S)+\.png)/gu)].flatMap(([, file]) =>
+      file ? [file.replace(/\\(.)/gu, "$1")] : [],
     );
     expect(await Promise.all(references.map((file) => fs.readFile(file)))).toEqual(
       savedFile === "available" ? [png, current] : [current],

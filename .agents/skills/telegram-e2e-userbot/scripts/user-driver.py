@@ -37,9 +37,10 @@ STATE_DIR = Path(
 ).expanduser()
 CONFIG_PATH = STATE_DIR / "config.local.json"
 BOT_CREDENTIALS_PATH = STATE_ROOT / "credentials.local.json"
+TDLIB_CACHE_SUBDIR = Path(".cache/openclaw/telegram-e2e-userbot/tdlib")
 TDLIB_CACHE_ROOT = Path(
     os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_CACHE_DIR")
-    or (Path.home() / ".cache/openclaw/telegram-e2e-userbot/tdlib")
+    or (Path.home() / TDLIB_CACHE_SUBDIR)
 ).expanduser()
 
 # Propagated across the subprocess boundary so the doctor can distinguish a
@@ -170,32 +171,31 @@ def valid_base64(value):
         return False
 
 
-# TDLib 1.8.71: rich-message quotes need inputTextQuote.rich_texts. Older TDLib
-# (e.g. 1.8.0) reports messageUnsupported for some
-# current OpenClaw message types; keep the pin and hashes in one move.
-TDLIB_PACKAGE_VERSION = "0.1008071.0"
-TDLIB_PREBUILT = {
-    ("darwin", "arm64"): (
-        "darwin-arm64",
-        "libtdjson.dylib",
-        "bc11120e254e7827b9e1cd65fed41e1d826d9d7a5e1435798dcf0399f904737abd7123a9cd9aecb2dee94fe575ff17cfd3940e8b66269d28cb0cee556bf213e8",
-    ),
-    ("darwin", "x86_64"): (
-        "darwin-x64",
-        "libtdjson.dylib",
-        "30a0f021826fb9713e0676a1eee84dc792dfe69f1dd419a2b0c865d3106ec26f3b0537ed47d0268659450aec1c68c3dc7548e3f3a5abc2f707fc57d217efb9d8",
-    ),
-    ("linux", "x86_64"): (
-        "linux-x64-glibc",
-        "libtdjson.so",
-        "4aaa15aecab3c1c76e2b5f9d9833fa079d707e9e60cc774e5f2f04870d9e024b299bf2a28a6557c428b851cf6e1ea5e9d8171218f018baca05d3bbee21838e25",
-    ),
-    ("linux", "aarch64"): (
-        "linux-arm64-glibc",
-        "libtdjson.so",
-        "b7d231c49b3098d787c857c34cac021175c0902be8b0869e7034f55a9c7468f00ea8890f549e7a3c850418700b804686b915141b256446aa43118a470dedc195",
-    ),
+# Keep the existing cache layout and supported platforms. The skill lock owns the
+# release and archive digests for the Python driver and the Node pre-lease probe.
+TDLIB_LOCK_PATH = Path(__file__).resolve().parents[1] / "runtime/package-lock.json"
+TDLIB_PLATFORMS = {
+    ("darwin", "arm64"): ("darwin-arm64", "libtdjson.dylib"),
+    ("darwin", "x86_64"): ("darwin-x64", "libtdjson.dylib"),
+    ("linux", "x86_64"): ("linux-x64-glibc", "libtdjson.so"),
+    ("linux", "aarch64"): ("linux-arm64-glibc", "libtdjson.so"),
 }
+
+
+def pinned_tdlib_archive():
+    entry = TDLIB_PLATFORMS.get((platform.system().lower(), platform.machine().lower()))
+    if not entry:
+        return None
+    package, libname = entry
+    packages = json.loads(TDLIB_LOCK_PATH.read_text())["packages"]
+    locked = packages[f"node_modules/@prebuilt-tdlib/{package}"]
+    algorithm, encoded = locked["integrity"].split("-", 1)
+    if algorithm != "sha512":
+        raise DriverError(f"Expected a SHA-512 integrity pin for {package}")
+    digest = base64.b64decode(encoded, validate=True).hex()
+    version = locked["version"]
+    url = f"https://registry.npmjs.org/@prebuilt-tdlib/{package}/-/{package}-{version}.tgz"
+    return url, libname, digest
 
 
 def extract_prebuilt_archive(tar, destination):
@@ -208,23 +208,20 @@ def extract_prebuilt_archive(tar, destination):
     tar.extractall(destination)
 
 
-def ensure_prebuilt_tdjson(*, download=True):
-    entry = TDLIB_PREBUILT.get((platform.system().lower(), platform.machine().lower()))
+def ensure_prebuilt_tdjson(*, download=True, read_only_cache=None):
+    entry = pinned_tdlib_archive()
     if not entry:
         return None
-    package, libname, sha512 = entry
+    url, libname, sha512 = entry
     # Cache key matches the old bootstrap layout so bootstrapped machines reuse
     # their existing extraction.
-    cache_dir = TDLIB_CACHE_ROOT / sha512[:16]
+    root = TDLIB_CACHE_ROOT if read_only_cache is None else read_only_cache
+    cache_dir = root / sha512[:16]
     lib = cache_dir / "package" / libname
     if lib.exists():
         return lib
-    if not download:
+    if read_only_cache is not None or not download:
         return None
-    url = (
-        f"https://registry.npmjs.org/@prebuilt-tdlib/{package}"
-        f"/-/{package}-{TDLIB_PACKAGE_VERSION}.tgz"
-    )
     cache_dir.mkdir(parents=True, exist_ok=True)
     lock_path = cache_dir / ".install.lock"
     with lock_path.open("a+b") as lock:
@@ -241,7 +238,7 @@ def ensure_prebuilt_tdjson(*, download=True):
             digest = hashlib.sha512(archive.read_bytes()).hexdigest()
             if digest != sha512:
                 raise DriverError(
-                    f"libtdjson download checksum mismatch for {package}: got {digest}"
+                    f"libtdjson download checksum mismatch for {libname}: got {digest}"
                 )
             with tempfile.TemporaryDirectory(dir=cache_dir, prefix=".extract-") as temp:
                 with tarfile.open(archive) as tar:
@@ -250,11 +247,22 @@ def ensure_prebuilt_tdjson(*, download=True):
         finally:
             archive.unlink(missing_ok=True)
     if not lib.exists():
-        raise DriverError(f"libtdjson missing from extracted {package} archive")
+        raise DriverError(f"libtdjson missing from extracted {libname} archive")
     return lib
 
 
 def find_tdjson(config):
+    host_cache = os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR")
+    if not host_cache and (host_home := os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_READ_HOME")):
+        host_cache = Path(host_home) / TDLIB_CACHE_SUBDIR
+    if host_cache and not os.environ.get("TELEGRAM_USER_DRIVER_TDLIB_PATH"):
+        try:
+            cached = ensure_prebuilt_tdjson(read_only_cache=Path(host_cache).expanduser())
+        except PermissionError:
+            # Confinement can hide the host cache while allowing the configured or private library.
+            cached = None
+        if cached:
+            return cached
     explicit = env_or_config("TELEGRAM_USER_DRIVER_TDLIB_PATH", config, "tdlibPath")
     if explicit:
         path = Path(explicit).expanduser()
