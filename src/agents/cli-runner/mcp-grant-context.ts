@@ -19,6 +19,7 @@ import {
   buildHarnessHostRequester,
   readCurrentUserInputProvenance,
 } from "../harness/host-requester.js";
+import { hasSingleImageRequester } from "../image-completion-steering.js";
 import { resolveLocalModelLeanPreserveToolNames } from "../local-model-lean.js";
 import { captureRequesterOrigin } from "../requester-origin.js";
 import { SESSION_PERMISSION_BY_EXEC_MODE } from "../session-permission-exec-mode.js";
@@ -49,6 +50,7 @@ export function finalizeCliMcpGrant(
   }
   const cronRequesterGrantIssuer = captureCronRequesterGrantIssuer(context.runId);
   const withCronManagementToolConstruction = bindCronManagementToolConstruction(context.runId);
+  const { replyOperation } = source;
   const personalToolParticipants = source.toolAuthorityFingerprint
     ? source.replyOperation?.personalToolParticipants
     : undefined;
@@ -66,6 +68,12 @@ export function finalizeCliMcpGrant(
     abortSignal: source.abortSignal,
     assertCurrent: source.assertCurrent,
     ...(personalToolParticipants ? { personalToolParticipants } : {}),
+    ...(replyOperation
+      ? {
+          imageRequesterMatches: () =>
+            hasSingleImageRequester(context.requesterOrigin, replyOperation),
+        }
+      : {}),
   };
 }
 

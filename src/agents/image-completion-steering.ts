@@ -58,7 +58,10 @@ export function matchesImageSender(
   );
 }
 
-export function hasSingleImageRequester(origin: RequesterOrigin, operation: object | undefined) {
+export function hasSingleImageRequester(
+  origin: RequesterOrigin | undefined,
+  operation: object | undefined,
+) {
   for (const incoming of acceptedSteerOrigins(operation)) {
     const principal = resolveRequesterPrincipalKey({ requesterOrigin: incoming });
     if (

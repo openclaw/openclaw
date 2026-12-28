@@ -74,8 +74,14 @@ export function readUnsentTurnRecordings(
 export function recordAcceptedSteeredInput(
   operation: object,
   recorder: UserTurnTranscriptRecorder,
-): void {
-  (readState(operation).accepted ??= new Set()).add(recorder);
+) {
+  const accepted = (readState(operation).accepted ??= new Set());
+  accepted.add(recorder);
+  return () => {
+    if (!recorder.getPersistedMessage?.()) {
+      accepted.delete(recorder);
+    }
+  };
 }
 
 export function* acceptedSteerOrigins(operation: object | undefined) {

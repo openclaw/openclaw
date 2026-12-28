@@ -1,6 +1,7 @@
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createSteeredCliMessageInjection } from "../agents/cli-runner/execute-plugin.steered-transcript.js";
+import { finalizeCliMcpGrant } from "../agents/cli-runner/mcp-grant-context.js";
 import {
   attachActiveEmbeddedRun,
   detachActiveEmbeddedRun,
@@ -1084,13 +1085,39 @@ describe("steerSessionControllerOperation", () => {
 
 it("returns a proven withdrawn accepted steer to runnable followup custody", async () => {
   using warning = vi.spyOn(diagnosticLogger, "warn").mockImplementation(() => {});
+  let matchedWhilePending: boolean | undefined;
+  const toolAuthorityFingerprint = "human-reply-contract-tools";
   const { operation, input } = startTurn({
+    replyContract: { toolAuthorityFingerprint, terminalReplyExpectation: "required" },
     queueMessage: async ({ onQueueAccepted }) => {
       onQueueAccepted?.(true);
+      matchedWhilePending = grant?.imageRequesterMatches?.();
       throw new MessageInjectionWithdrawnError("exact queued input removed at delivery deadline");
     },
   });
-  await expect(steer(input, { waitForTranscriptCommit: true })).resolves.toMatchObject({
+  const origin = { sessionKey: key, operatorProfileId: "alice", messageProvider: "webchat" };
+  const grant = finalizeCliMcpGrant(
+    { sessionKey: key, agentId: "main", requesterOrigin: origin },
+    undefined,
+    false,
+    { replyOperation: operation },
+  );
+  const recorder = createUserTurnTranscriptRecorder({
+    input: {
+      text: "follow up",
+      idempotencyKey: "bob",
+      requesterOrigin: { ...origin, operatorProfileId: "bob" },
+    },
+    target: () => undefined,
+  });
+  await expect(
+    steer(input, {
+      toolAuthorityFingerprint,
+      waitForTranscriptCommit: true,
+      isInboundUserMessage: true,
+      userTurnTranscriptRecorder: recorder,
+    }),
+  ).resolves.toMatchObject({
     status: "rejected",
     reason: "injection_unavailable",
   });
@@ -1100,8 +1127,11 @@ it("returns a proven withdrawn accepted steer to runnable followup custody", asy
     reason: "injection_unavailable",
     error: "exact queued input removed at delivery deadline",
   });
+  const singleAfterReturn = grant?.imageRequesterMatches?.();
   operation.complete();
   const claim = expectDefined(tryClaimSessionControllerTask(input), "withdrawn followup claim");
   releaseSessionControllerClaim(claim);
   await claim.settlement.promise;
+  expect(matchedWhilePending).toBe(false);
+  expect(singleAfterReturn).toBe(true);
 });

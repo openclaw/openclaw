@@ -169,6 +169,7 @@ type StoredMcpLoopbackClientGrant = McpLoopbackClientGrant & {
   sessionEventSourcePolicy?: SessionEventSourcePolicy;
   sessionEventSteerEligible?: true;
   sessionEventSteerNarrowed?: true;
+  imageRequesterMatches?: () => boolean;
   admittedRunContext?: AdmittedRunContext;
   personalToolParticipants?: ReplyTurnParticipants;
   withExecRequestTurn?: <T>(run: () => Promise<T>) => Promise<T>;
@@ -320,6 +321,7 @@ export function mintMcpLoopbackClientGrant(
     sessionEventSourcePolicy: params.sessionEventSourcePolicy,
     sessionEventSteerEligible: params.sessionEventSteerEligible,
     sessionEventSteerNarrowed: params.sessionEventSteerNarrowed,
+    imageRequesterMatches: params.imageRequesterMatches,
     preparedSandbox: params.preparedSandbox,
     admittedRunContext: params.admittedRunContext,
     personalToolParticipants: params.personalToolParticipants,
@@ -552,6 +554,7 @@ export function resolveMcpLoopbackClientGrant(params: {
       sessionEventSourcePolicy?: SessionEventSourcePolicy;
       sessionEventSteerEligible?: true;
       sessionEventSteerNarrowed?: true;
+      imageRequesterMatches?: () => boolean;
       admittedRunContext: AdmittedRunContext;
       personalToolParticipants?: ReplyTurnParticipants;
       requestScope?: PluginRuntimeGatewayRequestScope;
@@ -617,6 +620,7 @@ export function resolveMcpLoopbackClientGrant(params: {
     sessionEventSourcePolicy: grant.sessionEventSourcePolicy,
     sessionEventSteerEligible: grant.sessionEventSteerEligible,
     sessionEventSteerNarrowed: grant.sessionEventSteerNarrowed,
+    imageRequesterMatches: grant.imageRequesterMatches,
     preparedSandbox: grant.preparedSandbox,
     admittedRunContext,
     personalToolParticipants: grant.personalToolParticipants,

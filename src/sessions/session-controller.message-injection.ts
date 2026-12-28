@@ -614,6 +614,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     return { targetRunId: existing.targetRunId, acceptance, outcome };
   }
   const acceptance = createDeferredCore<boolean>();
+  let releaseUnreadInput: (() => void) | undefined;
   let acceptanceSettled = false;
   let queueAccepted = false;
   let participantRecorded = false;
@@ -643,7 +644,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     }
     acceptanceSettled = true;
     if (accepted && queueOptions?.isInboundUserMessage && queueOptions.userTurnTranscriptRecorder) {
-      owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
+      releaseUnreadInput = owner.recordUserInput(queueOptions.userTurnTranscriptRecorder);
     }
     if (
       accepted &&
@@ -688,6 +689,7 @@ async function beginPreparedReplyMessageInjectionTarget(
     let outcome: ReplyMessageInjectionOutcome = resolveReplyMessageInjectionFailure(error, {
       assertCurrent: assertFailureSourceCurrent,
       accepted: queueAccepted,
+      onWithdrawn: releaseUnreadInput,
     }) ?? { status: "rejected", reason: "runtime_rejected", errorMessage: String(error) };
     if (
       options?.steeringTiming === "after-tool" &&

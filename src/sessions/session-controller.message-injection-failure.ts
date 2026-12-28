@@ -109,7 +109,7 @@ export function resolveReplyBackendQueueMessageMismatch(
 
 export function resolveReplyMessageInjectionFailure(
   error: unknown,
-  params: { assertCurrent?: () => void; accepted: boolean },
+  params: { assertCurrent?: () => void; accepted: boolean; onWithdrawn?: () => void },
 ): ReplyMessageInjectionOutcome | undefined {
   const { assertCurrent, accepted } = params;
   const candidates = collectErrorGraphCandidates(error, readErrorCauses);
@@ -126,8 +126,10 @@ export function resolveReplyMessageInjectionFailure(
   }
   if (
     accepted &&
-    !candidates.some((candidate) => candidate instanceof MessageInjectionWithdrawnError)
+    candidates.some((candidate) => candidate instanceof MessageInjectionWithdrawnError)
   ) {
+    params.onWithdrawn?.();
+  } else if (accepted) {
     const sourceRefusal = candidates.findLast(
       (candidate) => candidate instanceof MessageInjectionAuthorityError,
     );

@@ -623,6 +623,7 @@ async function startMcpLoopbackServer(work: GatewayConnectionWork): Promise<() =
                 calledTool?.trim() === "image_generate" &&
                 boundClientGrant &&
                 !boundClientGrant.sessionEventSteerNarrowed &&
+                boundClientGrant.imageRequesterMatches?.() !== false &&
                 !hasMixedImageRequesters(boundClientGrant.admittedRunContext.operationalRunInstance)
                   ? boundClientGrant
                   : undefined;
