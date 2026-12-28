@@ -13,7 +13,10 @@ import { requireGit } from "../../agents/worktrees/git.js";
 import { stagedInputDirectory, STAGED_INPUT_GITIGNORE } from "../../media/staged-inputs.js";
 import { executeExistingOpenClawStateRead } from "../../state/openclaw-state-db-readonly.js";
 import { closeOpenClawStateDatabaseAsync } from "../../state/openclaw-state-db.js";
-import { withLocalWorkspaceProjection } from "./local-workspace-projection.js";
+import {
+  readSettledLocalWorkspaceProjection,
+  withLocalWorkspaceProjection,
+} from "./local-workspace-projection.js";
 import * as workspaceStore from "./local-workspace-store.js";
 import { withLocalWorkspaceStore } from "./local-workspace-store.js";
 import {
@@ -212,6 +215,7 @@ export async function prepareSandboxCheckpointFixture(
   owner: LocalWorkspaceOwner & Partial<Disposable>,
   assertCurrent?: () => void,
   signal?: AbortSignal,
+  checkReuseInBackground?: boolean,
 ) {
   const projectionOwner = await import("./local-workspace-projection.js");
   const { prepareLocalSandboxWorkspace } = await import("../../agents/sandbox/local-workspace.js");
@@ -228,9 +232,70 @@ export async function prepareSandboxCheckpointFixture(
     sandbox: resolveSandboxConfigForAgent({}, owner.agentId),
     assertCurrent,
     signal,
+    checkReuseInBackground,
   });
   assert(projection, "Expected managed projection");
   return projection;
+}
+
+export async function proveBackgroundReuseCheck(owner: LocalWorkspaceOwner) {
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    await expectText(first.workspaceDir, "source.txt", "original\n");
+  }
+  await fs.writeFile(path.join(owner.worktree.path, "source.txt"), "host edit\n");
+  const lease = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const holder = workspaceStore.withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id },
+    async () => {
+      held.resolve();
+      await lease.promise;
+    },
+  );
+  await held.promise;
+  using sandbox = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  await expectText(sandbox.workspaceDir, "source.txt", "original\n");
+  const command = sandbox.provision(() =>
+    fs.readFile(path.join(sandbox.workspaceDir, "source.txt"), "utf8"),
+  );
+  lease.resolve();
+  await holder;
+  expect(await command).toBe("host edit\n");
+}
+
+export async function proveReuseCheckSurvivesEndedTurn(owner: LocalWorkspaceOwner) {
+  {
+    using first = await prepareSandboxCheckpointFixture(owner);
+    await expectText(first.workspaceDir, "source.txt", "original\n");
+  }
+  const lease = Promise.withResolvers<void>();
+  const held = Promise.withResolvers<void>();
+  const holder = workspaceStore.withLocalWorkspaceStore(
+    { ...owner, worktreeId: owner.worktree.id },
+    async () => {
+      held.resolve();
+      await lease.promise;
+    },
+  );
+  await held.promise;
+  let ended = false;
+  const assertFirstTurn = () => {
+    if (ended) {
+      throw new Error("first turn ended");
+    }
+  };
+  using firstTurn = await prepareSandboxCheckpointFixture(owner, assertFirstTurn, undefined, true);
+  using secondTurn = await prepareSandboxCheckpointFixture(owner, undefined, undefined, true);
+  const firstCommand = expect(firstTurn.provision(async () => "ran")).rejects.toThrow(
+    "first turn ended",
+  );
+  const secondCommand = secondTurn.provision(async () => "ran");
+  ended = true;
+  lease.resolve();
+  await holder;
+  await firstCommand;
+  expect(await secondCommand).toBe("ran");
 }
 
 export async function proveSharedSandboxCheckpoints(
@@ -553,4 +618,78 @@ export async function proveLosslessRemovalKeepsPendingIntegration(owner: LocalWo
   await fs.unlink(mergePath);
   expect(await service.removeIfLossless(owner.worktree.id)).toBe(true);
   await expectMissing(owner.worktree.path, "");
+}
+
+export async function proveSetupInputsAreCheckedFirst(owner: LocalWorkspaceOwner) {
+  using sandbox = await prepareSandboxCheckpointFixture(owner);
+  const source = (...parts: string[]) => path.join(owner.worktree.path, ...parts);
+  const copy = (...parts: string[]) => path.join(sandbox.workspaceDir, ...parts);
+  const expectEarly = async (early: boolean, cwd?: string) =>
+    expect(await readSettledLocalWorkspaceProjection(owner, cwd)).toBe(
+      early ? sandbox.workspaceDir : undefined,
+    );
+  await expectEarly(true);
+
+  const parent = path.dirname(sandbox.workspaceDir);
+  await fs.rename(parent, `${parent}-moved`);
+  await fs.symlink(`${parent}-moved`, parent);
+  await expectEarly(false);
+  await fs.rm(parent);
+  await fs.rename(`${parent}-moved`, parent);
+  await expectEarly(true);
+
+  await fs.writeFile(source("pnpm-lock.yaml"), "lockfileVersion: '9.0'\n");
+  await expectEarly(false);
+  await fs.symlink(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
+  await expectEarly(false);
+  await fs.rm(copy("pnpm-lock.yaml"));
+  await fs.copyFile(source("pnpm-lock.yaml"), copy("pnpm-lock.yaml"));
+  await expectEarly(true);
+
+  for (const root of [source, copy]) {
+    await fs.writeFile(root("pnpm-lock.yaml"), "");
+  }
+  await expectEarly(true);
+  for (const [removed, kept] of [
+    [source, copy],
+    [copy, source],
+  ] as const) {
+    await fs.rm(removed("pnpm-lock.yaml"));
+    await expectEarly(false);
+    await fs.copyFile(kept("pnpm-lock.yaml"), removed("pnpm-lock.yaml"));
+  }
+
+  for (const root of [source, copy]) {
+    await fs.mkdir(root("docs"), { recursive: true });
+    await fs.symlink("config.json", root("docs", "docs.json"));
+  }
+  await expectEarly(false);
+  for (const root of [source, copy]) {
+    await fs.rm(root("docs", "docs.json"));
+    await fs.writeFile(root("docs", "docs.json"), "{}\n");
+  }
+  await expectEarly(true);
+  await fs.rename(source("docs"), source("manual"));
+  await fs.symlink("manual", source("docs"));
+  await expectEarly(false);
+  await fs.rm(source("docs"));
+  await fs.rename(source("manual"), source("docs"));
+  await expectEarly(true);
+
+  await fs.rm(copy("skills"), { recursive: true, force: true });
+  await fs.writeFile(copy("skills"), "tracked file\n");
+  await expectEarly(false);
+  await fs.rm(copy("skills"));
+  await fs.mkdir(copy("skills"));
+  await expectEarly(true);
+
+  const app = path.join("packages", "app");
+  await expectEarly(true, app);
+  for (const root of [source, copy]) {
+    await fs.mkdir(root(app, "docs"), { recursive: true });
+  }
+  await expectEarly(true, app);
+  await fs.writeFile(copy(app, "docs", "docs.json"), "{}\n");
+  await expectEarly(false, app);
+  await expectEarly(true);
 }
