@@ -341,8 +341,14 @@ test("settles early and out-of-order album updates without consuming the recorde
   assert.deepEqual(targets, [undefined, baseId + 2]);
   assert.deepEqual(result.sentMessageIds, [baseId, baseId + 1, baseId + 2, baseId + 3]);
   assert.deepEqual(
-    result.timeline.map((e) => e.kind),
-    ["action", "action", "message", "message", "action"],
+    result.timeline.map((e) => [e.kind, e.messageId]),
+    [
+      ["action", baseId],
+      ["message", baseId + 10],
+      ["action", baseId + 3],
+      ["message", baseId + 4],
+      ["action", baseId + 4],
+    ],
   );
   assert.deepEqual(result.sutRevisionTexts, ["between", "answer"]);
   const receipt = json(join(options.root, "1"));
@@ -387,6 +393,165 @@ test("a failed or incomplete album has no completed IDs and stops later actions"
     assert.equal(json(join(options.root, "action-failure.json")).status, "failed");
     assert.equal(existsSync(join(options.root, "0")), false);
     assert.equal(options.client.listenerCount("update"), 0);
+  }
+});
+
+test("an overdue send can only bind a reply first received after its dispatch", async (t) => {
+  for (const fresh of [false, true]) {
+    const options = fixture(t);
+    const getChat = options.client.invoke;
+    const first = Promise.withResolvers();
+    const calls = [];
+    let now = startedAt;
+    const receive = (id) =>
+      options.client.emit("update", {
+        _: "updateNewMessage",
+        message: message(id, "answer"),
+      });
+    options.client.invoke = async (request) => {
+      if (request._ === "getChat") return getChat(request);
+      calls.push(request.input_message_content.text.text);
+      if (calls.length === 1) {
+        first.resolve();
+        return pending(15);
+      }
+      options.client.emit("update", {
+        _: "updateMessageContent",
+        chat_id: chatId,
+        message_id: baseId + 3,
+        new_content: message(0, "answer").content,
+      });
+      if (fresh) receive(baseId + 4);
+      return message(baseId + 2, "");
+    };
+    const run = recordSelectedChat({
+      ...options,
+      clock: () => now,
+      actions: [
+        { type: "send", text: "first", atMs: 0 },
+        { type: "send", text: "second", atMs: 2, awaitReply: { text: "answer" } },
+      ],
+    });
+    await first.promise;
+    now += 10;
+    receive(baseId + 3);
+    options.client.emit("update", success(15, baseId + 1));
+    const result = await run;
+    assert.deepEqual(calls, ["first", "second"]);
+    assert.deepEqual(result.sentMessageIds, [baseId + 1, baseId + 2]);
+    assert.ok(result.timeline.some((e) => e.kind === "message" && e.messageId === baseId + 3));
+    assert.ok(result.timeline.some((e) => e.kind === "edit" && e.messageId === baseId + 3));
+    if (fresh) {
+      assert.equal(json(join(options.root, "1")).messageId, baseId + 4);
+      assert.equal(result.actionError, undefined);
+    } else {
+      assert.equal(result.actionError, "No matching visible reply before the recording deadline");
+      assert.equal(json(join(options.root, "action-failure.json")).actionIndex, 1);
+      assert.equal(existsSync(join(options.root, "1")), false);
+    }
+  }
+});
+
+test("rejected final receipts preserve the first barrier, failure diagnostics and remaining updates", async (t) => {
+  for (const invalid of ["topic", "nonpositive", "prior", "duplicate"]) {
+    const options = fixture(t);
+    const album = invalid === "duplicate";
+    let calls = 0;
+    const result = await recordSelectedChat({
+      ...options,
+      actions: [
+        { type: "send", atMs: 0, text: "first", awaitReply: { text: "ok" } },
+        {
+          type: "send",
+          atMs: 0,
+          text: "second",
+          forumTopicId: 7,
+          ...(album ? { photos: ["a", "b"] } : {}),
+        },
+        { type: "send", atMs: 0, text: "third" },
+      ],
+      async send() {
+        calls++;
+        if (calls === 1) {
+          options.client.emit("update", {
+            _: "updateNewMessage",
+            message: message(baseId + 1, "ok"),
+          });
+          return message(baseId, "");
+        }
+        const id = invalid === "nonpositive" ? 0 : invalid === "prior" ? baseId : baseId + 2;
+        const final = message(id, "", {
+          topic_id: { _: "messageTopicForum", forum_topic_id: invalid === "topic" ? 8 : 7 },
+        });
+        for (const oldId of album ? [16, 15] : [15]) {
+          options.client.emit("update", {
+            _: "updateMessageSendSucceeded",
+            old_message_id: oldId,
+            message: final,
+          });
+        }
+        setImmediate().then(() =>
+          options.client.emit("update", {
+            _: "updateNewMessage",
+            message: message(baseId + 3, "still observed"),
+          }),
+        );
+        return album ? { _: "messages", messages: [pending(15), pending(16)] } : pending(15);
+      },
+    });
+    assert.equal(calls, 2);
+    assert.equal(json(join(options.root, "0")).messageId, baseId + 1);
+    const failure = json(join(options.root, "action-failure.json"));
+    assert.equal(failure.actionType, "send");
+    assert.equal(failure.actionIndex, 1);
+    assert.equal(failure.status, "failed");
+    assert.equal(failure.sendOutcome, "unknown");
+    assert.equal(failure.error, "Cannot bind visible reply to an invalid native send receipt");
+    assert.equal(existsSync(join(options.root, "1")), false);
+    assert.deepEqual(result.sentMessageIds, [baseId]);
+    assert.equal(result.actionError, failure.error);
+    assert.equal(result.recordingComplete, true);
+    assert.deepEqual(json(options.outputPath), result);
+    const rows = readFileSync(options.recordPath, "utf8").trim().split("\n").map(JSON.parse);
+    assert.deepEqual(
+      rows.filter((e) => e.status === "failed"),
+      [{ ...failure, raw: null }],
+    );
+    assert.equal(rows.at(-1).text, "still observed");
+    assert.equal(options.client.listenerCount("update"), 0);
+  }
+});
+
+test("an action due after the recording window has no send and reports any unfulfilled reply barrier", async (t) => {
+  for (const awaitReply of [undefined, { text: "later" }]) {
+    const options = fixture(t);
+    const getChat = options.client.invoke;
+    const requests = [];
+    options.client.invoke = (request) => {
+      requests.push(request._);
+      return getChat(request);
+    };
+    const result = await recordSelectedChat({
+      ...options,
+      seconds: 0.01,
+      clock: Date.now,
+      actions: [{ type: "send", text: "outside window", atMs: 20, awaitReply }],
+    });
+    assert.deepEqual(requests, ["getChat"]);
+    assert.deepEqual(result.sentMessageIds, []);
+    assert.deepEqual(json(options.outputPath), result);
+    const failurePath = join(options.root, "action-failure.json");
+    if (awaitReply) {
+      const failure = json(failurePath);
+      assert.equal(failure.actionType, "awaitReply");
+      assert.equal(failure.sentMessageId, null);
+      assert.equal(failure.error, "Scenario ended before the next send and visible reply");
+      assert.equal(result.actionError, failure.error);
+    } else {
+      assert.equal(result.actionError, undefined);
+      assert.equal(existsSync(failurePath), false);
+    }
+    assert.equal(existsSync(join(options.root, "0")), false);
   }
 });
 

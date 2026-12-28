@@ -176,7 +176,17 @@ function sendText(client, chatId, username, action, replyTo) {
 
 class ScenarioError extends Error {}
 
-async function confirmedMessages({ client, chatId, count, send, clock, deadline, signal }) {
+async function confirmedMessages({
+  client,
+  chatId,
+  count,
+  forumTopicId,
+  knownIds,
+  send,
+  clock,
+  deadline,
+  signal,
+}) {
   // tdl gives each iterator its own queue. Subscribe before dispatch so an
   // early confirmation cannot be missed or consume a normal recorder update.
   const updates = client.iterUpdates();
@@ -243,6 +253,19 @@ async function confirmedMessages({ client, chatId, count, send, clock, deadline,
         if (update._ === "updateMessageSendFailed") throw new Error(sendFailure(update.error));
         final = update.message;
       }
+      if (
+        final?._ !== "message" ||
+        final.chat_id !== chatId ||
+        !Number.isSafeInteger(final.id) ||
+        final.id <= 0 ||
+        final.sending_state ||
+        knownIds.has(final.id) ||
+        (forumTopicId != null &&
+          (final.topic_id?._ !== "messageTopicForum" ||
+            final.topic_id.forum_topic_id !== forumTopicId))
+      )
+        throw new Error("Cannot bind visible reply to an invalid native send receipt");
+      knownIds.add(final.id);
       confirmed.push(final);
     }
     stop.throwIfAborted();
@@ -308,15 +331,18 @@ class TelegramRecorder {
     this.#changed?.resolve();
   };
 
+  #drainReceived(deadline) {
+    for (const { at, update } of this.#updates) {
+      if (at < deadline) this.#ingest(toTdJson(update));
+    }
+    this.#updates.length = 0;
+  }
+
   close(drainBefore) {
     this.#client.off("update", this.#capture);
     this.#client.off("close", this.#finish);
     try {
-      if (drainBefore !== undefined) {
-        for (const { at, update } of this.#updates) {
-          if (at < drainBefore) this.#ingest(toTdJson(update));
-        }
-      }
+      if (drainBefore !== undefined) this.#drainReceived(drainBefore);
     } finally {
       closeSync(this.#fd);
     }
@@ -450,16 +476,30 @@ class TelegramRecorder {
     }
   }
 
-  // Action and barrier artifacts bind to confirmed messages. TDLib can replace
-  // the temporary ID from a request before its submission promise resolves.
+  actionFailure(index, barrierDir, fields, error) {
+    const failure = this.#append(
+      "action",
+      null,
+      { actionIndex: index, ...fields, status: "failed", error: sendFailure(error) },
+      null,
+    );
+    if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
+    return new ScenarioError(failure.error, { cause: error });
+  }
+
   async observeSend({ index, action, send, replyTo, barrierDir, deadline, signal, previousIds }) {
-    const prior = new Set([...this.#known.keys(), ...previousIds]);
+    // A previous send can settle after this action's scheduled time. Consume
+    // everything already received before dispatch, including same-tick updates.
+    this.#drainReceived(deadline);
+    const knownIds = new Set([...this.#known.keys(), ...previousIds]);
     let messages;
     try {
       messages = await confirmedMessages({
         client: this.#client,
         chatId: this.#chatId,
         count: action.photos?.length || 1,
+        forumTopicId: action.forumTopicId,
+        knownIds,
         send,
         clock: this.#clock,
         deadline,
@@ -467,46 +507,17 @@ class TelegramRecorder {
       });
     } catch (error) {
       signal?.throwIfAborted();
-      const failure = this.#append(
-        "action",
-        null,
-        {
-          actionType: "send",
-          actionIndex: index,
-          status: "failed",
-          sendOutcome: "unknown",
-          error: sendFailure(error),
-        },
-        null,
+      throw this.actionFailure(
+        index,
+        barrierDir,
+        { actionType: "send", sendOutcome: "unknown" },
+        error,
       );
-      if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
-      throw new ScenarioError(failure.error, { cause: error });
     }
     signal?.throwIfAborted();
-    const sent = messages.map(toTdJson);
-    const ids = sent.map((message) => message.id);
-    if (
-      !sent.length ||
-      sent.some(
-        (message) =>
-          !Number.isSafeInteger(message.id) ||
-          message.id <= 0 ||
-          message.chat_id !== this.#chatId ||
-          message.sending_state ||
-          prior.has(message.id),
-      ) ||
-      new Set(ids).size !== ids.length
-    ) {
-      throw new Error("Cannot bind visible reply to an invalid native send receipt");
-    }
-    const first = sent[0];
-    const context = replyFields(first);
-    if (
-      action.forumTopicId != null &&
-      (context.topicType !== "messageTopicForum" || context.topicId !== action.forumTopicId)
-    ) {
-      throw new Error("Cannot bind visible reply to an invalid native send receipt");
-    }
+    const ids = messages.map((message) => message.id);
+    const first = messages[0];
+    const context = replyFields(toTdJson(first));
     this.#append(
       "action",
       first.id,
@@ -532,8 +543,7 @@ class TelegramRecorder {
         !event.isOutgoing &&
         Number.isSafeInteger(event.messageId) &&
         event.messageId > 0 &&
-        !prior.has(event.messageId) &&
-        !ids.includes(event.messageId) &&
+        !knownIds.has(event.messageId) &&
         event.text === action.awaitReply.text &&
         event.richMessageIsFull !== false &&
         event.topicType === context.topicType &&
@@ -543,21 +553,12 @@ class TelegramRecorder {
         (!event.replyToChatId || event.replyToChatId === this.#chatId),
     );
     if (!reply) {
-      const error = "No matching visible reply before the recording deadline";
-      const failure = this.#append(
-        "action",
-        null,
-        {
-          actionType: "awaitReply",
-          actionIndex: index,
-          sentMessageId: first.id,
-          status: "failed",
-          error,
-        },
-        null,
+      throw this.actionFailure(
+        index,
+        barrierDir,
+        { actionType: "awaitReply", sentMessageId: first.id },
+        new Error("No matching visible reply before the recording deadline"),
       );
-      if (barrierDir) publishState(join(barrierDir, "action-failure.json"), failure);
-      throw new ScenarioError(error);
     }
     const receipt = this.#append(
       "action",
@@ -621,8 +622,6 @@ function publishState(path, data) {
   }
 }
 
-// The driver owns the TDLib client, its authorization and its shutdown. This
-// recorder owns the observation window and closes only its listener and files.
 export async function recordSelectedChat({
   client,
   chatId,
@@ -692,8 +691,17 @@ export async function recordSelectedChat({
       const due = Math.min(deadline, recorder.startedAt + scheduledAction.atMs);
       await recorder.observeUntil(due, signal);
       signal?.throwIfAborted();
-      if (clock() >= deadline)
-        throw new Error("Scenario ended before the next send and visible reply");
+      if (due === deadline || clock() >= deadline) {
+        if (actions.some((a) => a.awaitReply)) {
+          actionError = recorder.actionFailure(
+            index,
+            barrierDir,
+            { actionType: "awaitReply", sentMessageId: null },
+            new Error("Scenario ended before the next send and visible reply"),
+          ).message;
+        }
+        break;
+      }
       const text = scheduledAction.text
         ?.replaceAll("{run}", "USER-E2E-" + Math.trunc(clock() / 1000))
         .replaceAll("{sut}", () => username);
