@@ -264,6 +264,10 @@ function hasIndependentTransientMessage(
   );
 }
 
+function isServerFailure(reason: FailoverReason | null) {
+  return reason === "server_error" || reason === "timeout";
+}
+
 function classifySelectedProxyFailure(
   input: FailoverSignal,
   signal: FailoverSignal,
@@ -279,6 +283,7 @@ function classifySelectedProxyFailure(
   }
   // A proxy's generic error type can hide an outage. Check the cleaned wrapper
   // message separately so neither that type nor a superseded attempt decides it.
+  let wrapperReason: FailoverReason | null = null;
   if (signal.message) {
     const text = stripRetryTiming(
       extractErrorHttpStatus(signal.message, "rejection")?.rest ?? signal.message,
@@ -288,21 +293,23 @@ function classifySelectedProxyFailure(
       ? (readStringField(asOptionalRecord(wrapper.error), "message") ??
         readStringField(wrapper, "message"))
       : text;
-    if (
-      prose &&
-      failoverReasonFromClassification(
-        classifyFailoverClassificationFromMessage(prose, signal.provider),
-      ) === "format"
-    ) {
+    wrapperReason = prose
+      ? failoverReasonFromClassification(
+          classifyFailoverClassificationFromMessage(prose, signal.provider),
+        )
+      : null;
+    if (wrapperReason === "format") {
       return toReasonClassification("format");
     }
   }
   if (selected.message) {
     const text = withoutRejectedInput(selected.message);
     const classification = classifyFailoverClassificationFromMessage(text, signal.provider);
+    // Removing a quoted value only implies validation in the absence of
+    // independent outage evidence. Explicit format messages and codes still win.
     const validation = classification
       ? failoverReasonFromClassification(classification) === "format"
-      : text !== selected.message;
+      : text !== selected.message && !isServerFailure(wrapperReason);
     if (validation) {
       return toReasonClassification("format");
     }
@@ -468,7 +475,7 @@ export function classifyFailoverSignalCore(
     inferredStatus !== undefined &&
     inferredStatus >= 500 &&
     inferredStatus < 600 &&
-    (!reason || reason === "format" || reason === "server_error" || reason === "timeout")
+    (!reason || reason === "format" || isServerFailure(reason))
   ) {
     const selected = classifySelectedProxyFailure(input, signal);
     if (selected) {

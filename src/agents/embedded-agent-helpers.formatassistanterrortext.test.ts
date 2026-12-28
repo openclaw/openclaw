@@ -826,6 +826,17 @@ describe("formatAssistantErrorText", () => {
       "format",
     ],
     ['Invalid value for other_mode: "invalid request format"', "Request rejected", "server_error"],
+    [
+      'Bad gateway. Invalid value for mode: "ordinary"',
+      'Invalid value for mode: "unsupported"',
+      "server_error",
+    ],
+    ['Invalid value for mode: "Bad gateway"', 'Invalid value for mode: "unsupported"', "format"],
+    [
+      'Upstream connect error. Invalid value for mode: "ordinary"',
+      "Invalid request format",
+      "format",
+    ],
   ] as const)(
     "distinguishes wrapper validation from an echoed value in %s with final message %s",
     (message, final, reason) => {
