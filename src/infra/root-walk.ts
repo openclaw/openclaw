@@ -1,19 +1,22 @@
-import {
-  root,
-  type RootWalkEntry,
-  type RootWalkOptions,
-  type RootWalkSymlinkPolicy,
-} from "@openclaw/fs-safe/root";
+import { root, type RootWalkEntry, type RootWalkOptions } from "@openclaw/fs-safe/root";
 
 export type { RootWalkEntry, RootWalkOptions } from "@openclaw/fs-safe/root";
 
-export async function* walkRootDirectory<
-  Policy extends RootWalkSymlinkPolicy = "skip" | "follow-within-root",
->(
+export function walkRootDirectory(
   rootDir: string,
   relativePath: string,
-  options: RootWalkOptions<Policy>,
-): AsyncGenerator<RootWalkEntry<Policy>> {
+  options: RootWalkOptions<"include">,
+): AsyncGenerator<RootWalkEntry<"include">>;
+export function walkRootDirectory(
+  rootDir: string,
+  relativePath: string,
+  options: RootWalkOptions,
+): AsyncGenerator<RootWalkEntry>;
+export async function* walkRootDirectory(
+  rootDir: string,
+  relativePath: string,
+  options: RootWalkOptions | RootWalkOptions<"include">,
+): AsyncGenerator<RootWalkEntry<"include">> {
   const capability = await root(rootDir);
-  yield* capability.walk(relativePath, options);
+  yield* capability.walk(relativePath, options as RootWalkOptions<"include">);
 }
