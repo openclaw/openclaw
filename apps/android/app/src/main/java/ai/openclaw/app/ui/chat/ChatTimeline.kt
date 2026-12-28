@@ -152,7 +152,13 @@ internal fun prepareChatHistory(
         tool.dispatcher,
         parent.takeIf { message.activity == null || prepared?.isVisible == true },
         savedDispatcher = tool.takeIf { it.dispatcher && !unpairedResult },
-        retain = if (!unpairedResult && (result || prepared != null)) prepared.retainsDispatcher(tool.isError) else null,
+        retain =
+          when {
+            prepared?.unpairedCall == true -> null
+            result && tool.dispatchedCommandFailure && prepared?.status == "failed" -> false
+            result || prepared?.phase == "end" -> prepared.retainsDispatcher(tool.isError)
+            else -> null
+          },
       )
     }
   }
@@ -748,7 +754,8 @@ private fun projectTranscriptToolActivity(
           lookup[message.runId] = owner
         }
         val preview = if (tool.isOmittedChildResult) toolLinks.omittedResultPreview(toolIdentity(message.runId, tool.toolCallId)) else null
-        owner.activity = mergeToolActivity(owner.activity, if (preview == null) tool else tool.copy(result = preview, resultOmitted = false))
+        val display = if (preview == null) tool else tool.copy(result = preview.takeIf(String::isNotEmpty) ?: tool.result, resultOmitted = false)
+        owner.activity = mergeToolActivity(owner.activity, display)
         // A received result settles the call even when its display text is empty.
         owner.savedResult = tool
         if (tool.activityPrepared) {

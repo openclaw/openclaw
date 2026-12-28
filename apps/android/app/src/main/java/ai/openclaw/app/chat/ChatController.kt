@@ -10096,7 +10096,10 @@ private fun parseToolActivityContent(
   // Transcript envelopes carry their own identity and arguments, not tool block fields.
   val args = if (topLevel) null else (obj["arguments"] ?: obj["input"] ?: obj["args"]).asObjectOrNull()
   val displayCall = unwrapToolCallForDisplay(name, args)
-  val result = if (resultBlock) boundedToolText(toolResultText(obj["content"] ?: obj["result"] ?: obj["text"]), CHAT_TOOL_RESULT_MAX_CHARS) else null
+  val dispatcher = isToolDispatcher(name)
+  val content = if (resultBlock) obj["content"] ?: obj["result"] ?: obj["text"] else null
+  val cleared = dispatcher && (content == JsonPrimitive("") || (content is JsonArray && content.isEmpty()))
+  val result = if (cleared) "" else boundedToolText(toolResultText(content), CHAT_TOOL_RESULT_MAX_CHARS)
   return ChatMessageContent(
     type = if (resultBlock) "toolResult" else "toolCall",
     toolActivity =
@@ -10107,7 +10110,8 @@ private fun parseToolActivityContent(
         result = result,
         isError = isChatToolError(obj),
         arguments = toolPresentationArguments(displayCall.args),
-        dispatcher = isToolDispatcher(name),
+        dispatcher = dispatcher,
+        dispatchedCommandFailure = dispatcher && resultBlock && !isChatToolError(obj) && obj["details"].asObjectOrNull()?.get("dispatchedCommandFailure") == JsonPrimitive(true),
         parentToolCallId = obj.nonBlankString("parentToolCallId"),
         resultOmitted = resultBlock && obj["resultOmitted"] == JsonPrimitive(true),
         browserTab = if (resultBlock && name == "browser" && !isChatToolError(obj)) parseChatBrowserTab(obj["details"]) else null,

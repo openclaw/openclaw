@@ -22,6 +22,13 @@ internal fun ChatAgentActivity?.dispatcherTargetName(): String? {
 
 private fun JsonObject.nestedDispatchInput(): JsonElement? = this["args"]?.takeUnless { it == JsonNull } ?: this["input"]
 
+private fun JsonObject.preparedDispatch(): JsonObject {
+  if ("id" in this || "toolId" in this || "name" in this) return this
+  val inner = nestedDispatchInput() as? JsonObject ?: return this
+  if (inner.dispatcherId() == null) return this
+  return JsonObject((this - "args" - "input") + inner)
+}
+
 internal fun JsonObject?.dispatcherId(): String? {
   if (this == null) return null
   val selector = this["id"]?.takeUnless { it == JsonNull } ?: this["toolId"]?.takeUnless { it == JsonNull } ?: this["name"]
@@ -58,10 +65,11 @@ internal fun unwrapToolCallForDisplay(
   preparedName: String? = null,
 ): ToolDisplayCall {
   if (!isToolDispatcher(name)) return ToolDisplayCall(name, args)
-  val id = args.dispatcherId()
-  if (args == null || id == null) return ToolDisplayCall(preparedName?.trim()?.takeIf(String::isNotEmpty) ?: name, args)
+  val request = args?.preparedDispatch()
+  val id = request.dispatcherId()
+  if (request == null || id == null) return ToolDisplayCall(preparedName?.trim()?.takeIf(String::isNotEmpty) ?: name, request)
   return ToolDisplayCall(
     name = catalogToolId.matchEntire(id)?.groupValues?.get(1) ?: id,
-    args = args.dispatcherInput(),
+    args = request.dispatcherInput(),
   )
 }

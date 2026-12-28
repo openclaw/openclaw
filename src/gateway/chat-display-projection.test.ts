@@ -624,6 +624,32 @@ it.each([
   );
 });
 
+it("marks only a copied target exit when projecting a dispatcher on a separate page", () => {
+  const target = { id: "openclaw:core:exec", name: "exec", source: "openclaw" };
+  const result = { details: { status: "completed", exitCode: 2 } };
+  const receipt = {
+    role: "toolResult",
+    toolCallId: "check",
+    toolName: "dispatch_action",
+    isError: false,
+    content: [text("Missing report")],
+    details: { tool: target, result },
+    __openclaw: { id: "receipt", runId: "run" },
+  };
+  const projected = projectChatDisplayMessagesWithState([receipt]);
+  expect(projected.activity[0]?.items).toMatchObject([{ name: "exec", status: "failed" }]);
+  expect(projected.messages[0]?.details).toEqual({ dispatchedCommandFailure: true });
+  for (const independent of [
+    { ...receipt, isError: true },
+    { ...receipt, details: { ...receipt.details, status: "failed" } },
+    { ...receipt, details: { ...receipt.details, tool: { ...target, id: "mcp:docs:exec" } } },
+  ]) {
+    expect(projectChatDisplayMessages([independent])[0]).not.toHaveProperty(
+      "details.dispatchedCommandFailure",
+    );
+  }
+});
+
 it("keeps the local exec destination through history projection but not for pending approval", () => {
   const row = (status: string) => ({
     role: "toolResult",

@@ -53,6 +53,7 @@ import ai.openclaw.app.chat.questionsForSession
 import ai.openclaw.app.chat.queuedRenameTitle
 import ai.openclaw.app.chat.resolveChatComposerOwner
 import ai.openclaw.app.chat.resolveGatewayDefaultAgentId
+import ai.openclaw.app.chat.unwrapToolCallForDisplay
 import ai.openclaw.app.currentAppLanguage
 import ai.openclaw.app.gateway.GatewayLoadedImage
 import ai.openclaw.app.gateway.GatewayLoadedMedia
@@ -2884,7 +2885,12 @@ private fun ToolActivityDisclosure(
   val hasError = tools.any { it.hasFailedOutcome }
   val hasBlocked = tools.any { it.activity?.status == "blocked" }
 
-  fun ChatPendingToolCall.isRunning() = !isComplete && showsProgress && !(waitingForApproval && completedToolKind(name) == CompletedToolKind.Command)
+  fun ChatPendingToolCall.isRunning(): Boolean {
+    if (isComplete || !showsProgress) return false
+    if (!waitingForApproval) return true
+    val display = unwrapToolCallForDisplay(name, args, activity?.name)
+    return completedToolKind(display.name) != CompletedToolKind.Command
+  }
   val running = item.liveTools.values.any { it.isRunning() }
   val state = if (expanded) nativeString("Expanded") else nativeString("Collapsed")
   // Remeasure disclosures immediately: nested size springs leave blank space

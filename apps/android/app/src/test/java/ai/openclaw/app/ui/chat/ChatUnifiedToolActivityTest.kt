@@ -266,6 +266,36 @@ class ChatUnifiedToolActivityTest {
     assertFalse(reconciled.liveTools.values.any { !it.isComplete })
   }
 
+  @Test fun dispatcherReplayProvisionalInvocationCannotSettleTheLiveParent() {
+    val parent = second.copy(toolCallId = "outer", name = "dispatch_action", dispatcher = true)
+    val tool = ChatToolActivity("outer", "exec", null, null, false, dispatcher = true)
+    val step = ChatToolActivity("step", "exec", null, "ready", false, parentToolCallId = "outer")
+    val child = ChatMessage("child", "custom", listOf(ChatMessageContent(type = "toolResult", toolActivity = step)), 2, runId = "run")
+    val item = ChatAgentActivity("tool:outer", "tool", "end", "Exec", "outer", unpairedCall = true)
+    for (provisional in listOf(item, item.copy(phase = "start", status = "running", unpairedCall = false))) {
+      val call = ChatMessage("call", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = tool)), 1, runId = "run", activity = listOf(provisional))
+      val frame = timeline(listOf(user, call, child), listOf(parent))
+      val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+      assertEquals(listOf("run:step"), group.tools.map { it.key })
+      assertEquals(parent, group.liveTools[parent.presentationKey()])
+    }
+  }
+
+  @Test fun dispatcherReplayExplicitlyClearedTextDoesNotRestoreALivePreview() {
+    val marker = "[Nested tool output omitted: exceeds display limit]"
+    val step = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "outer")
+    val call = ChatMessageContent(type = "toolCall", toolActivity = step)
+    val result = ChatMessageContent(type = "toolResult", toolActivity = step.copy(result = marker, resultOmitted = true))
+    val child = ChatMessage("inner", "custom", listOf(call, result), 2, runId = "run")
+    val cleared = checkNotNull(parseChatMessageContent(Json.parseToJsonElement("""{"type":"toolResult","toolCallId":"outer","toolName":"dispatch_action","content":[]}""")))
+    val saved = ChatMessage("saved", "toolresult", listOf(cleared), 3, runId = "run")
+    val live = second.copy(isComplete = true, parentToolCallId = "outer", result = "temporary output")
+    val frame = timeline(listOf(user, child, saved), listOf(live))
+    val group = frame.items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    val row = group.tools.single()
+    assertEquals(marker, row.activity.result)
+  }
+
   @Test fun linkedDispatcherRetainsItsOwnPreparedOutcomeBesideTheChild() {
     val wrapper = ChatToolActivity("dispatch", "exec", null, null, false, dispatcher = true)
     val child = ChatToolActivity("exec", "exec", null, "3 lines", false, parentToolCallId = "dispatch")

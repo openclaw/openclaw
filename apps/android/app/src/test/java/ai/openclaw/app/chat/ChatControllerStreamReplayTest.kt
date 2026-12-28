@@ -1847,6 +1847,66 @@ class ChatControllerStreamReplayTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun dispatcherReplayRecoversOnlyOneExtraRequestWrapper() =
+    runTest {
+      val gateway = ScriptedGateway(json)
+      gateway.respondWith(
+        "chat.history",
+        """{
+          "sessionId":"session-1",
+          "messages":[{"role":"assistant","__openclaw":{"id":"call","runId":"run"},"content":[
+            {"type":"toolCall","name":"dispatch_action","id":"check","arguments":{"input":{"id":"openclaw:core:exec","args":{"command":"check draft"}}}},
+            {"type":"toolCall","name":"tool_call","id":"outer","arguments":{"id":"read","args":{"id":"exec","args":{"command":"not a command"}}}}
+          ]}],
+          "activity":[{"messageId":"call","items":[{"kind":"tool","itemId":"tool:check","toolCallId":"check","phase":"end","name":"exec","title":"Exec","status":"failed"}]}]
+        }""",
+      )
+      val controller = newController(gateway)
+      controller.load("main")
+      runCurrent()
+      val rows = controller.attachedRows()
+      val command = completedToolResultPresentation(rows.single { it.toolCallId == "check" })
+      assertEquals("Requested: check draft", command.commandCaption)
+      assertNull(command.shellCommand)
+      assertEquals("read", rows.single { it.toolCallId == "outer" }.name)
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun dispatcherReplayRetiresOnlyTheCopiedFailureWhenPagesJoin() =
+    runTest {
+      for (copied in listOf(true, false)) {
+        val gateway = ScriptedGateway(json)
+        val marker = if (copied) """"details":{"dispatchedCommandFailure":true},""" else ""
+        gateway.respondWith(
+          "chat.history",
+          """{
+            "sessionId":"session-1",
+            "messages":[
+              {"role":"custom","customType":"openclaw.nested-tool.v1","__openclaw":{"id":"inner","runId":"run"},"content":[
+                {"type":"toolCall","id":"step","name":"exec","parentToolCallId":"outer","arguments":{"command":"check report"}},
+                {"type":"toolResult","toolCallId":"step","toolName":"exec","parentToolCallId":"outer","content":"Missing report"}
+              ]},
+              {"role":"toolResult","__openclaw":{"id":"receipt","runId":"run"},"toolCallId":"outer","toolName":"dispatch_action",$marker"isError":false,"content":"Missing report"}
+            ],
+            "activity":[
+              {"messageId":"inner","items":[{"kind":"tool","itemId":"tool:step","toolCallId":"step","phase":"end","name":"exec","title":"Exec","status":"failed"}]},
+              {"messageId":"receipt","items":[{"kind":"tool","itemId":"tool:outer","toolCallId":"outer","phase":"end","name":"exec","title":"Exec","status":"failed"}]}
+            ]
+          }""",
+        )
+        val controller = newController(gateway)
+        controller.load("main")
+        runCurrent()
+        val rows = controller.attachedRows()
+        assertEquals(if (copied) 1 else 2, rows.size)
+        assertEquals("Missing report", rows.single { it.toolCallId == "step" }.result)
+        assertTrue(rows.all { it.hasFailedOutcome })
+      }
+    }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun unresolvedDispatchDoesNotPromoteTheRecordIdToATool() =
     runTest {
       val gateway = ScriptedGateway(json)
