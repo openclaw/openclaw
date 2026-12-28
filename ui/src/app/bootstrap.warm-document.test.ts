@@ -4,6 +4,12 @@ import { createDeferred } from "../../../test/helpers/promise.js";
 import * as browserGateway from "../api/gateway.ts";
 import type { GatewayBrowserClientOptions } from "../api/gateway.ts";
 import { createStorageMock } from "../test-helpers/storage.ts";
+import {
+  adoptBootComposer,
+  bootComposerElement,
+  retireBootComposer,
+  takeBootComposer,
+} from "./boot-composer.ts";
 import { clearBootRecords } from "./boot-record.ts";
 import { makeBootRecord } from "./bootstrap.test-support.ts";
 import { bootstrapApplication, type ApplicationRuntime } from "./bootstrap.ts";
@@ -51,6 +57,8 @@ beforeEach(() => {
 });
 afterEach(async () => {
   runtimes.splice(0).forEach((runtime) => runtime.stop());
+  retireBootComposer();
+  document.documentElement.removeAttribute("data-openclaw-boot-chat");
   clearBootRecords();
   await vi.dynamicImportSettled();
   window.history.replaceState({}, "", originalUrl);
@@ -96,6 +104,52 @@ function reject(opts: GatewayBrowserClientOptions, message: string) {
   });
 }
 
+function selectExternalAccount() {
+  persistSessionToken(loadSettings().gatewayUrl, "");
+  bytes = JSON.stringify({ ...mainRecord(), authMethod: "trusted-proxy", credential: "" });
+  localStorage.setItem(key, bytes);
+}
+
+it.each(["same account", "changed account", "rejected", "stopped"])(
+  "holds a queued draft through an automatic sign-in retry: %s",
+  (outcome) => {
+    selectExternalAccount();
+    const { runtime, opts } = open("/chat/main");
+    const box = document.createElement("textarea");
+    box.id = "openclaw-boot-composer";
+    document.body.append(box);
+    document.documentElement.setAttribute("data-openclaw-boot-chat", "");
+    adoptBootComposer(true);
+    box.value = "Review the outline";
+    box.setAttribute("data-submit-queued", "");
+    opts.onClose?.({
+      code: 1013,
+      reason: "Retry sign-in",
+      willRetry: true,
+      error: {
+        code: "UNAVAILABLE",
+        message: "Retry sign-in",
+        retryable: true,
+        details: { code: "OPERATOR_ACCESS_UNAVAILABLE" },
+      },
+    });
+    expect(bootComposerElement()).toBe(box);
+    expect(runtime.context.gateway.snapshot.lastError).toBeNull();
+    expect(runtime.context.sessions.state.groupSettings).toEqual([]);
+    if (outcome === "stopped") {
+      runtime.context.gateway.stop();
+    } else if (outcome === "rejected") {
+      reject(opts, "Sign-in rejected");
+    } else {
+      admit(opts, outcome === "same account" ? "main-device" : "other-device");
+    }
+    if (outcome === "same account") {
+      expect(takeBootComposer()).toMatchObject({ text: "Review the outline", submit: true });
+    }
+    expect(takeBootComposer()).toBeNull();
+  },
+);
+
 it.each([false, true])("handles peer boot retirement with Loader transport=%s", (loader) => {
   const root = document.documentElement;
   const attributes = ["data-openclaw-id-enabled", "data-openclaw-control-ui-base-path"] as const;
@@ -106,9 +160,7 @@ it.each([false, true])("handles peer boot retirement with Loader transport=%s", 
     vi.stubGlobal("__openclawTransport", { createWebSocket: () => undefined });
   }
   try {
-    persistSessionToken(loadSettings().gatewayUrl, "");
-    bytes = JSON.stringify({ ...mainRecord(), authMethod: "trusted-proxy", credential: "" });
-    localStorage.setItem(key, bytes);
+    selectExternalAccount();
     const { runtime, opts } = open("/chat/main");
     expect(root.getAttribute("data-openclaw-remote-ingress")).toBeNull();
     expect(runtime.warmBoot).toBe(!loader);

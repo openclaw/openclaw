@@ -322,25 +322,35 @@ describe("Control UI boot record", () => {
       expect(readBootRecord(scope, credential)).toEqual(token);
     },
   );
-  it("checks the viewer by endpoint but keeps each saved query scope separate", () => {
-    const { scope, key } = createConnection();
-    const selected = "?view=compact";
-    const other = "?view=full";
-    const saved = (suffix: string) =>
-      record({ scope: scope + suffix, authMethod: "device-token", recoveryScope: "account-a" });
-    for (const suffix of [selected, other, "/different" + selected]) {
-      localStorage.setItem(key + suffix, JSON.stringify(saved(suffix)));
+  it.each([
+    ["http", "ws"],
+    ["https", "wss"],
+  ])("confirms the %s viewer without merging scheme or query keys", (page, socket) => {
+    const origin = page + "://viewer.example.test";
+    vi.stubGlobal("location", new URL(origin));
+    const key = "openclaw.control.bootRecord.v1:";
+    const selected = origin + "/ui?view=compact";
+    const alias = socket + "://viewer.example.test/ui?view=compact";
+    const other = origin + "/ui?view=full";
+    const separate = origin + "/different?view=compact";
+    const saved = (scope: string) =>
+      record({ scope, authMethod: "device-token", recoveryScope: "account-a" });
+    for (const scope of [selected, alias, other, separate]) {
+      localStorage.setItem(key + scope, JSON.stringify(saved(scope)));
     }
     vi.spyOn(document.documentElement, "dataset", "get").mockReturnValue({
-      openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":""}',
+      openclawBootstrapConfig: '{"preferences":{"profileId":"viewer"},"basePath":"/ui"}',
     });
     const marked = { ...saved(selected), proxy: true };
-    expect(readBootRecord(scope + selected, credential)).toEqual(marked);
+    expect(readBootRecord(gatewayCredentialScope(selected), credential)).toEqual(marked);
     expect(localStorage.getItem(key + selected)).toBe(JSON.stringify(marked));
+    expect(localStorage.getItem(key + alias)).toBe(JSON.stringify(saved(alias)));
     expect(localStorage.getItem(key + other)).toBe(JSON.stringify(saved(other)));
-    expect(readBootRecord(scope + "/different" + selected, credential)).toEqual(
-      saved("/different" + selected),
-    );
+    expect(readBootRecord(gatewayCredentialScope(alias), credential)).toEqual({
+      ...saved(alias),
+      proxy: true,
+    });
+    expect(readBootRecord(separate, credential)).toEqual(saved(separate));
   });
   it("keeps a different owner's device record after a failed confirmation write", async () => {
     const { scope, key } = createConnection();

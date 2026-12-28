@@ -160,6 +160,8 @@ function parseBootRecord(raw: string | null, scope: string | undefined): BootRec
   }
 }
 
+const viewerEndpoint = (url: string) => gatewayOriginScope(url).replace(/^http/u, "ws");
+
 function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string): void | false {
   const device = rec.authMethod === "device-token";
   const old = device && json ? parseBootRecord(kv.getItem(key), rec.scope) : null;
@@ -169,11 +171,11 @@ function saveBootRecord(kv: Storage, key: string, rec: BootRecord, json?: string
       : saved?.authMethod === rec.authMethod && saved.credential === rec.credential;
   const raw = globalThis.document?.documentElement.dataset.openclawBootstrapConfig;
   const page: ControlUiBootstrapConfig | undefined = device && raw ? JSON.parse(raw) : undefined;
-  const origin = globalThis.location?.origin.replace(/^http/u, "ws");
+  const origin = globalThis.location?.origin;
   const external =
     page?.preferences?.profileId &&
     origin &&
-    gatewayOriginScope(rec.scope) === gatewayOriginScope(origin + page.basePath);
+    viewerEndpoint(rec.scope) === viewerEndpoint(origin + page.basePath);
   if (!external && !(needsConfirmation(old) && matches(old))) {
     return json ? kv.setItem(key, json) : undefined;
   }

@@ -572,7 +572,11 @@ export function createApplicationGateway(
           !buildMismatch &&
           !everConnected &&
           willRetry &&
-          isRetryableGatewayStartupUnavailableError(error);
+          (isRetryableGatewayStartupUnavailableError(error) ||
+            (nextClient.offlineRecoveryPending &&
+              error?.code === "UNAVAILABLE" &&
+              error.retryable === true &&
+              lastErrorCode === "OPERATOR_ACCESS_UNAVAILABLE"));
         if (startupPending && snapshot.phase === "starting") {
           return;
         }
