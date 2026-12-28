@@ -106,14 +106,14 @@ const modelCatalogMocks = getSharedMocks("openclaw.trigger-handling.model-catalo
   readPreparedModelCatalog: vi.fn().mockResolvedValue(DEFAULT_MODEL_CATALOG),
 }));
 
-const installModelCatalogMock = () =>
-  vi.doMock("../../../src/agents/model-catalog.js", () => modelCatalogMocks);
+vi.doMock("../../../src/agents/model-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/agents/model-catalog.js")>()),
+  loadManifestModelCatalog: () => modelCatalogMocks.loadManifestModelCatalog(),
+}));
 
-installModelCatalogMock();
-
-vi.doMock("../../../src/agents/prepared-model-catalog.js", () => ({
+vi.doMock("../../../src/agents/prepared-model-catalog.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../../src/agents/prepared-model-catalog.js")>()),
   getPreparedModelCatalogOwnerSnapshot: () => undefined,
-  materializePreparedModelCatalogOwner: (owner: object) => owner,
   readPreparedModelCatalog: (...args: unknown[]) =>
     modelCatalogMocks.readPreparedModelCatalog(...args),
   loadPreparedModelCatalogSnapshot: async (...args: unknown[]) => {
