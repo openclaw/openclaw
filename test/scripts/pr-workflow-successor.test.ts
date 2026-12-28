@@ -413,19 +413,27 @@ describePosix("incoming READY workflow succession", () => {
     f.git(f.repo, "add", "scripts/pr-lib/cache-lifetime.mjs");
     f.git(f.repo, "commit", "-qm", "fix: later canonical workflow fixture");
     f.git(f.repo, "fetch", "-q", "origin", "main");
+    const bootstrapRevision = f.git(f.repo, "rev-parse", "refs/remotes/origin/main");
+    expect(bootstrapRevision).not.toBe(f.current);
+    const bootstrapCache = f.git(
+      f.repo,
+      "rev-parse",
+      `${bootstrapRevision}:scripts/pr-lib/cache-lifetime.mjs`,
+    );
     const observed = join(f.root, "materializer-observations");
     writeFileSync(
       join(f.root, "bin/node"),
       `#!/bin/sh
-if [ "$#" -eq 7 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
+if [ "$#" -eq 8 ] && [ "$1" = --input-type=module ] && [ "$2" = - ]; then
   case "$3" in
     */materialize-dependencies.mjs)
+    bootstrap_cache=$("$OPENCLAW_PR_GIT" hash-object --no-filters "$7") || exit
     '${process.execPath}' -e '
       const fs=require("node:fs"),path=require("node:path"),crypto=require("node:crypto");
-      const materializer=process.argv[1], revision=process.argv[2];
+      const [materializer, revision, bootstrapCache, bootstrapRevision]=process.argv.slice(1);
       const cache=path.join(path.dirname(materializer),"cache-lifetime.mjs");
-      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
-    ' -- "$3" "$6" || exit ;;
+      fs.appendFileSync(${JSON.stringify(observed)},JSON.stringify({materializer,revision,bootstrapCache,bootstrapRevision,cacheHash:crypto.createHash("sha256").update(fs.readFileSync(cache)).digest("hex")})+"\\n");
+    ' -- "$3" "$6" "$bootstrap_cache" "$8" || exit ;;
   esac
 fi
 exec '${process.execPath}' "$@"
@@ -437,12 +445,16 @@ exec '${process.execPath}' "$@"
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
+    expect(new Set(materializers.map((entry) => entry.bootstrapCache))).toEqual(
+      new Set([bootstrapCache]),
+    );
     expect(
       materializers.some(
         (entry) =>
           entry.materializer.includes("openclaw-pr-anchor-v3.") &&
           entry.cacheHash === f.cacheHash &&
-          entry.revision === f.current,
+          entry.revision === f.current &&
+          entry.bootstrapRevision === bootstrapRevision,
       ),
     ).toBe(true);
     f.expectSnapshot(f.files);

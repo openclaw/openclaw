@@ -18,11 +18,12 @@ import {
 } from "vitest";
 import { acknowledgeInternalToolResult } from "../../packages/agent-core/src/internal-hooks.js";
 import { withinTest } from "../../test/helpers/promise.js";
-import { getReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
+import { getReplyPayloadMetadata, setReplyPayloadMetadata } from "../auto-reply/reply-payload.js";
 import * as replyRoutes from "../auto-reply/reply/route-reply.js";
 import * as sessionEvents from "../auto-reply/reply/session-event-handoff.js";
 import { drainFormattedSystemEvents } from "../auto-reply/reply/session-system-events.js";
 import { attachWaitingStatusProgressContinuation } from "../auto-reply/reply/waiting-status.js";
+import * as loadedChannels from "../channels/plugins/registry-loaded.js";
 import type { ProgressContinuationDraft } from "../channels/progress-continuation.js";
 import { setRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
 import { resolveSessionStorePathCore } from "../config/sessions/paths.js";
@@ -67,11 +68,16 @@ import { resolveOpenClawAgentSqlitePath } from "../state/openclaw-agent-db.paths
 import { openOpenClawStateDatabase } from "../state/openclaw-state-db.js";
 import { ensureProfileForEmail } from "../state/user-profiles.js";
 import { loadBundledPluginFacade } from "../test-utils/bundled-plugin-public-surface.js";
+import { createChannelTestPluginBase } from "../test-utils/channel-plugins.js";
 import {
   createOpenClawTestState,
   type OpenClawTestState,
 } from "../test-utils/openclaw-test-state.js";
-import { readAdmittedRunOperatorAuthority } from "./admitted-run-context.js";
+import { normalizeSessionDeliveryState } from "../utils/delivery-context.shared.js";
+import {
+  createOperationalRunInstanceRef,
+  readAdmittedRunOperatorAuthority,
+} from "./admitted-run-context.js";
 import { createTestOperatorAuthority } from "./admitted-run-context.test-support.js";
 import { captureExecRequestCancellation } from "./bash-process-control.js";
 import {
@@ -832,6 +838,161 @@ function waitForRelease(release: string) {
   onTestFinished(() => fs.writeFile(release, "release").catch(() => {}));
   return `const fs = require("node:fs"); const release = ${JSON.stringify(release)}; const done = () => { if (fs.existsSync(release)) { clearInterval(poll); process.stdout.write("WAITER_DONE"); } }; const poll = setInterval(done, 50); done();`;
 }
+
+test("reports only the marked command after a private parent turn closes", async ({ signal }) => {
+  const sessionKey = "agent:main:telegram:group:-100001:topic:42";
+  const runId = "parent-followup";
+  const streaming = {
+    ...config,
+    agents: {
+      ...config.agents,
+      defaults: {
+        ...config.agents?.defaults,
+        blockStreamingDefault: "on" as const,
+        blockStreamingChunk: { minChars: 1, maxChars: 160 },
+        blockStreamingCoalesce: { minChars: 1, maxChars: 160, idleMs: 0 },
+      },
+    },
+  };
+  setRuntimeConfigSnapshot(streaming);
+  vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue(
+    createChannelTestPluginBase({
+      id: "telegram",
+    }),
+  );
+  const scope = { agentId: "main", sessionKey };
+  const route = { channel: "telegram", to: "-100001", threadId: "42", accountId: "default" };
+  const entry = {
+    sessionId: "parent-followup",
+    lifecycleRevision: "original",
+    permissionMode: "full" as const,
+    chatType: "group" as const,
+    delivery: normalizeSessionDeliveryState({ context: route }),
+    updatedAt: Date.now(),
+  };
+  await replaceSessionEntry(scope, entry);
+  const exec = createExecTool({
+    config: streaming,
+    ...fullGatewayExec,
+    ...scope,
+    runId,
+    scopeKey: sessionKey,
+    notifyOnExit: true,
+    allowBackground: true,
+    messageProvider: route.channel,
+    currentChannelId: route.to,
+    currentThreadTs: route.threadId,
+    accountId: route.accountId,
+  });
+  const claim = claimAgentRunContext(
+    runId,
+    {
+      ...scope,
+      sessionEventDelivery: false,
+      privateParentCompletion: true,
+    },
+    { trackOwner: true },
+  );
+  const release = (name: string) => path.join(state.workspaceDir, "report-" + name);
+  try {
+    await withGatewayToolCallerIdentity(
+      {
+        ...scope,
+        operationalRunInstance: createOperationalRunInstanceRef(runId),
+        receiptAuthority: () => true,
+      },
+      async () => {
+        for (const [name, replyOnExit] of [
+          ["requested", true],
+          ["internal", false],
+          ["earlier", true],
+          ["sent", true],
+          ["progress", true],
+          ["changed", true],
+        ] as const) {
+          const result = await exec.execute(name, {
+            command: nodeCommand(waitForRelease(release(name))),
+            background: true,
+            replyOnExit,
+            awaitResults: false,
+            pty: false,
+            elevated: false,
+          });
+          runningSession(result.details);
+        }
+      },
+    );
+  } finally {
+    releaseAgentRunContext(runId, claim);
+  }
+  const routeFinal = vi
+    .spyOn(replyRoutes, "routePreparedReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const routeProgress = vi
+    .spyOn(replyRoutes, "routeReply")
+    .mockResolvedValue({ ok: true, delivered: true });
+  const post = {
+    tool: "message",
+    provider: route.channel,
+    to: route.to,
+    accountId: route.accountId,
+    threadId: route.threadId,
+  };
+  for (const name of ["requested", "internal", "earlier", "sent", "progress", "changed"]) {
+    if (name === "changed") {
+      await replaceSessionEntry(scope, {
+        ...entry,
+        delivery: normalizeSessionDeliveryState({ context: { ...route, threadId: "43" } }),
+      });
+    }
+    model.mockImplementationOnce(async (params) => {
+      await admitModelTurn(params);
+      expect(params.finalAnswerOnly, name).toBe(name === "internal" ? undefined : true);
+      const text = name + " answer";
+      await params.onBlockReply?.({ text });
+      await params.onBlockReplyFlush?.({ reason: "terminal" });
+      const said = name === "sent" ? "All checks passed." : "Still checking.";
+      return {
+        payloads: [
+          { text: "interim", isCommentary: true },
+          ...(name === "earlier"
+            ? [setReplyPayloadMetadata({ text: "other input" }, { precedingInputAnswer: true })]
+            : []),
+          { text },
+        ],
+        ...(name === "sent" || name === "progress"
+          ? {
+              didSendViaMessagingTool: true,
+              didDeliverSourceReplyViaMessageTool: name === "sent",
+              messagingToolSentTexts: [said],
+              messagingToolSentTargets: [
+                { ...post, text: said, sourceReplyFinal: name === "sent" },
+              ],
+            }
+          : {}),
+        meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
+      };
+    });
+    await fs.writeFile(release(name), "release");
+    const outcome = await completion(signal);
+    expect(outcome.delivered, name).toBe(["requested", "earlier", "progress"].includes(name));
+    if (name === "changed") {
+      expect(outcome.deliveryError).toContain("original conversation");
+    } else {
+      expect(outcome.deliveryError, name).toBeUndefined();
+    }
+  }
+  expect(routeProgress).not.toHaveBeenCalled();
+  expect(routeFinal.mock.calls.map(([{ plan }]) => plan.payload.text)).toEqual([
+    "requested answer",
+    "earlier answer",
+    "progress answer",
+  ]);
+  const [call] = expectDefined(routeFinal.mock.calls[0], "requested reply");
+  expect(call).toMatchObject(route);
+  expect(JSON.stringify(call.plan)).toContain("requested answer");
+  expect(JSON.stringify(call.plan)).not.toMatch(/interim|WAITER_DONE|internal answer/);
+});
 
 test.for(["launch", "later wait"])(
   "Stop leaves a background service running without waking its %s request",

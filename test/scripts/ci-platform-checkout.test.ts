@@ -463,6 +463,8 @@ it.concurrent.for([
     const platformScripts = {
       "scripts/lib/swift-toolchain.sh": "workflow Swift toolchain helper\n",
       "scripts/ci-xcodebuild.mjs": "workflow Xcode diagnostics helper\n",
+      "scripts/swift-build-cache-metadata.mjs": "workflow input timestamp helper\n",
+      "scripts/lib/swift-build-cache-posix.c": "workflow descriptor operations\n",
     };
     const preflightScripts = readFiles([
       "scripts/ci-build-manifest.mjs",

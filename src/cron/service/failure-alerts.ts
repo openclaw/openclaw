@@ -1253,6 +1253,21 @@ export function finalizeCronFailureNotifications(
   if (params.replay) {
     return;
   }
+  if (
+    params.result.status === "error" &&
+    params.previousAlert?.status === "unknown" &&
+    params.alertConfig &&
+    params.job.state.failureAlertIncident?.signature?.split("~")[0] ===
+      failureIncident({
+        status: "error",
+        error: params.result.error,
+        errorReason: params.job.state.lastErrorReason,
+        failureNotificationDetail: params.result.failureNotificationDetail,
+        route: params.alertConfig,
+      }).signature
+  ) {
+    params.job.state.lastFailureNotificationDeliveryStatus = "unknown";
+  }
   const previousAlertNotDelivered = params.previousAlert?.status === "not-delivered";
   if (
     (params.result.status === "error" || params.result.status === "skipped") &&
