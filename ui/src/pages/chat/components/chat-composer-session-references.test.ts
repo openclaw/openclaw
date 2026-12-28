@@ -163,20 +163,6 @@ describe("createSessionReferences", () => {
     expect(publish.mock.lastCall?.[0]).toMatchObject([{ name: "Release new" }]);
   });
 
-  it("asks for the rest when a cut-off answer lacks the exact title", async () => {
-    const all = Array.from({ length: 25 }, (_, i) => row(`${i}`, `Release ${i}`, { updatedAt: 9 }));
-    all.push(row("old", "Release"));
-    const list = vi.fn<SessionList>(async ({ limit }) => ({
-      sessions: all.slice(0, limit),
-      totalCount: all.length,
-    }));
-    const { references, publish } = setup([], list);
-    references.suggest("release");
-    await vi.runAllTimersAsync();
-    expect(list.mock.calls.map(([options]) => options.limit)).toEqual([25, 26]);
-    expect(publish.mock.lastCall?.[0][0]).toMatchObject({ name: "Release" });
-  });
-
   it("drops an answer that arrives after the list closed", async () => {
     const answer = Promise.withResolvers<{ sessions: GatewaySessionRow[] }>();
     const list = vi.fn(() => answer.promise);

@@ -6,13 +6,15 @@ import { formatComposerSessionLink } from "../../../lib/chat/composer-session-li
 import { resolveSessionDisplayName } from "../../../lib/session-display.ts";
 import { filterVisibleSessionRows } from "../../../lib/sessions/navigation.ts";
 import { areUiSessionKeysEquivalent } from "../../../lib/sessions/session-key.ts";
-import { SESSION_SEARCH_SCOPE } from "../../../lib/sessions/session-requests.ts";
+import {
+  DEFAULT_SESSION_LIST_QUERY,
+  SESSION_SEARCH_SCOPE,
+} from "../../../lib/sessions/session-requests.ts";
 import type { SessionListOptions } from "../../../lib/sessions/session-types.ts";
 
 const SESSION_TOKEN =
   /(?:^|[\s([{])#(?!\d+(?![\p{L}\p{N}_-]))([^\s#\].,;:!?)}](?:(?![.,;:!?)}]+(?:\s|$))[^\n#\]]){0,63})?(?<!\s)$/u;
 const RESULT_LIMIT = 12;
-const CANDIDATE_LIMIT = 25;
 const SEARCH_DELAY_MS = 150;
 
 export type ComposerSuggestion = {
@@ -26,9 +28,7 @@ export type SessionReferenceSource = {
   application: Pick<ApplicationContext, "basePath"> & {
     sessions: {
       state: { result: Pick<SessionsListResult, "sessions"> | null };
-      list: (
-        options: SessionListOptions,
-      ) => Promise<Pick<SessionsListResult, "sessions" | "totalCount"> | null>;
+      list: (options: SessionListOptions) => Promise<Pick<SessionsListResult, "sessions"> | null>;
     };
   };
   currentKey?: () => string;
@@ -108,31 +108,19 @@ export function createSessionReferences(
       }
       if (search) {
         const requested = revision;
-        const load = async (limit: number): Promise<void> => {
+        const load = async () => {
           const result = await active.application.sessions.list({
             ...SESSION_SEARCH_SCOPE,
+            ...DEFAULT_SESSION_LIST_QUERY,
             search,
             searchTitlesOnly: true,
-            limit,
           });
-          if (!result || revision !== requested) {
-            return;
-          }
-          found = result.sessions;
-          const items = present(active, search);
-          publish(items);
-          const total = result.totalCount ?? 0;
-          const cutOff = limit === CANDIDATE_LIMIT && total > limit;
-          const narrowSearch = search.length > 2;
-          const exact = items.some(({ name }) => normalizeSessionSearchText(name) === search);
-          if (cutOff && narrowSearch && !exact) {
-            await load(total);
+          if (result && revision === requested) {
+            found = result.sessions;
+            publish(present(active, search));
           }
         };
-        timer = setTimeout(
-          () => void load(CANDIDATE_LIMIT).catch(() => undefined),
-          SEARCH_DELAY_MS,
-        );
+        timer = setTimeout(() => void load().catch(() => undefined), SEARCH_DELAY_MS);
       }
       return present(active, search);
     },
