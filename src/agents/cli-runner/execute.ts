@@ -307,7 +307,8 @@ export async function executePreparedCliRun(
         imagePayload = await prepareCliPromptImagePayload({
           ...imagePayloadInput,
           prompt: composeCliPromptContext(promptWithoutImages, { appendContext: notice }),
-          preparedImages: [...inherited, ...current],
+          preparedImages:
+            options?.promptImages || inherited.length ? [...inherited, ...current] : undefined,
         });
         prompt = imagePayload.prompt;
       }
