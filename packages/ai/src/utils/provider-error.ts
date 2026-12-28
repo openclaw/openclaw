@@ -128,18 +128,23 @@ function stringifyField(value: unknown, maxLength?: number): string | undefined 
   return maxLength === undefined ? text : truncateField(text, maxLength);
 }
 
-function buildProjection(snapshot: unknown, signal?: AbortSignal) {
+function projectionSource(snapshot: unknown) {
   const error = asOptionalRecord(snapshot);
   const response = asOptionalRecord(error?.response);
   const nestedError =
     asOptionalRecord(error?.error) ??
     asOptionalRecord(response?.error) ??
     asOptionalRecord(asOptionalRecord(error?.payload)?.error);
+  const bodyValue =
+    error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
+  return { error, response, nestedError, bodyValue };
+}
+
+function buildProjection(snapshot: unknown, signal?: AbortSignal) {
+  const { error, response, nestedError, bodyValue } = projectionSource(snapshot);
   const status = [error?.status, error?.statusCode, response?.status, response?.statusCode].find(
     (value): value is number => typeof value === "number" && Number.isFinite(value),
   );
-  const bodyValue =
-    error?.errorBody ?? error?.body ?? response?.body ?? response?.data ?? nestedError;
   const body = stringifyField(bodyValue);
   const originalMessage =
     (typeof snapshot === "string" ? snapshot : undefined) ??
@@ -260,7 +265,7 @@ export function projectProviderError(
       error,
       Date.now(),
       withoutRejectedInput,
-      localSnapshot,
+      [localSnapshot, projectionSource(localSnapshot).bodyValue],
     );
     const ownedErrorCodes = new Set([
       LOCAL_SERVICE_ERROR_CODE,

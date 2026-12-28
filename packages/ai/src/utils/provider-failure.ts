@@ -10,7 +10,7 @@ export const REJECTED_LABEL =
   /\b(?:(?:invalid (?:choice|value)|unsupported value)(?:[ \t]+for[ \t]+["'`]?[\w.[\]-]+["'`]?)?|invalid request|param(?:eter)? incorrect)[ \t]*(?::[ \t]*)?/iu;
 const REJECTED_INPUT = new RegExp("(?:" + REJECTED_LABEL.source + ")$", "iu");
 const QUOTED_VALUE = /(?<quote>["'`])(?:\\.|(?!\\|\k<quote>).)*\k<quote>(?=$|[\s.,;:!?)\]}])/u;
-const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "giu");
+const QUOTED_INPUT = new RegExp("(" + REJECTED_LABEL.source + ")" + QUOTED_VALUE.source, "gisu");
 const OFFER = /^\s*[.,;]?\s*supported values(?: are)?:/iu;
 
 export function namesRejectedField(label: string) {

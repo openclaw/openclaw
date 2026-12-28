@@ -1011,6 +1011,22 @@ describe("formatAssistantErrorText", () => {
       "server_error",
     ],
     [{}, { detail: 'HTTP 503: Provider: Invalid value for mode: "Bad gateway"' }, {}, "format"],
+    [
+      {},
+      { details: ['Invalid value for mode: "line one\nService temporarily unavailable"'] },
+      {},
+      "format",
+    ],
+    [
+      {},
+      {
+        details: [
+          'Invalid value for mode: "line one\r\nordinary".\nService temporarily unavailable',
+        ],
+      },
+      {},
+      "overloaded",
+    ],
     [{}, { detail: { status: 503, message: "Dependency incident." } }, {}, "server_error"],
     [
       {},
@@ -1257,20 +1273,33 @@ describe("formatAssistantErrorText", () => {
     }
   });
 
-  it("carries the provider wait from a detail list through a clipped preview", () => {
-    const info = { "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" };
-    const projected = projectProviderError({
-      status: 429,
-      message: "Too many requests",
-      headers: { "retry-after": "2" },
-      body: { details: [{ error: { details: [info] } }], padding: "x".repeat(800) },
-    });
-    expect(projected.errorBody).toContain("[truncated]");
-    expect(projected.retryAfterMs).toBe(75000);
-    for (const copy of [projected, structuredClone(projected)]) {
-      const assistant = makeAssistantMessageFixture(copy);
-      expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(75000);
+  it("uses the selected SDK error for provider waits before clipping", () => {
+    const error = {
+      details: [{ "@type": "type.googleapis.com/google.rpc.RetryInfo", retryDelay: "75s" }],
+      padding: "x".repeat(800),
+    };
+    const body = { details: [{ error }], padding: error.padding };
+    for (const source of [{ body }, { payload: { error } }, { response: { error } }]) {
+      const projected = projectProviderError({
+        status: 429,
+        message: "Too many requests",
+        headers: { "retry-after": "2" },
+        ...source,
+      });
+      expect(projected.errorBody).toContain("[truncated]");
+      expect(projected.retryAfterMs).toBe(75000);
+      for (const copy of [projected, structuredClone(projected)]) {
+        const assistant = makeAssistantMessageFixture(copy);
+        expect(buildAssistantFailoverSignal(assistant).retryAfterMs).toBe(75000);
+      }
     }
+    const shadowed = projectProviderError({
+      status: 429,
+      headers: { "retry-after": "2" },
+      body: { message: "Too many requests" },
+      payload: { error },
+    });
+    expect(shadowed.retryAfterMs).toBe(2000);
   });
 
   it("projects a nested RetryInfo before clipping the body preview", () => {

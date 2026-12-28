@@ -162,7 +162,7 @@ describe("provider error retry authority", () => {
         { body, headers: { "retry-after": "2" } },
         EXAMPLE_TIMESTAMP,
         withoutRejectedInput,
-        projectDiagnosticValue({ body }),
+        [projectDiagnosticValue({ body })],
       );
     const get = vi.fn(() => ({ details }));
     const cycle: Record<string, unknown> = { received: { details } };

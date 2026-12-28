@@ -315,7 +315,7 @@ function googleStatusRetryDelaySeconds(status: unknown): number | undefined {
 // Only traverse the bounded SDK snapshot. Revisiting the raw provider
 // object here would spend its descriptor budget twice. Match the snapshot's
 // 64-node limit so a list of details cannot crowd out its nested diagnostic.
-function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
+function nestedRetryInfoSeconds(snapshots: readonly unknown[]): number | undefined {
   const seen = new Set<object>();
   let floor: number | undefined;
   function visit(value: unknown) {
@@ -345,10 +345,9 @@ function nestedRetryInfoSeconds(snapshot: unknown): number | undefined {
       }
     }
   }
-  visit(snapshot);
-  const response = ownDataValue(snapshot, "response");
-  visit(ownDataValue(response, "body"));
-  visit(ownDataValue(response, "data"));
+  for (const snapshot of snapshots) {
+    visit(snapshot);
+  }
   return floor;
 }
 
@@ -393,14 +392,14 @@ export function resolveProviderErrorRetrySeconds(
   error: unknown,
   nowMs = Date.now(),
   filterText?: FilterRetryText,
-  diagnosticSnapshot?: unknown,
+  diagnosticSnapshots: readonly unknown[] = [],
 ): number | undefined {
   try {
     const timing = parseRetryAfterErrorTiming(error, nowMs);
     const explicitSeconds = maxDefined(
       timing?.explicitSeconds,
       parseGoogleRetryDelaySeconds(error, filterText),
-      nestedRetryInfoSeconds(diagnosticSnapshot),
+      nestedRetryInfoSeconds(diagnosticSnapshots),
     );
     if (explicitSeconds !== undefined || timing?.resetSeconds === undefined) {
       return explicitSeconds;
