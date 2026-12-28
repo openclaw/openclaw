@@ -5,6 +5,7 @@ import {
 } from "openclaw/plugin-sdk/lazy-runtime";
 import type {
   OpenClawPluginApi,
+  PluginServiceSchedulerV1,
   ProviderAuthContext,
   ProviderResolveDynamicModelContext,
   ProviderNormalizeResolvedModelContext,
@@ -587,13 +588,22 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     warn: (message) => api.logger.warn?.(message),
   });
   api.registerCliBackend(buildAnthropicCliBackend(version));
-  let serviceSignal: AbortSignal | undefined;
+  let scheduler: PluginServiceSchedulerV1 | undefined;
   const fastModeUnsupported = createFastModeUnsupportedModels({
     answers: fastModeUnsupportedAnswers,
     openStore: () =>
       api.runtime.state.openKeyedStoreV2({ namespace: "fast-mode-unsupported", maxEntries: 256 }),
     warn: (message) => api.logger.warn?.(message),
-    stopped: () => serviceSignal?.aborted === true,
+    stopped: () => scheduler?.signal.aborted === true,
+    onRefusal: () => {
+      if (scheduler && !scheduler.signal.aborted) {
+        scheduler.schedule({
+          id: "refusal",
+          delayMs: 0,
+          run: () => fastModeUnsupported.saveUnsaved(),
+        });
+      }
+    },
   });
   setLearnedFastModeUnsupported(fastModeUnsupported);
   const waitForAnswers = async () => {
@@ -609,14 +619,8 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
     apiVersion: 2,
     id: "anthropic-fast-mode-answers",
     start: (ctx) => {
-      serviceSignal = ctx.scheduler.signal;
+      scheduler = ctx.scheduler;
       startLearnedFastModeUnsupported(fastModeUnsupported);
-      if (ctx.notifyFastModeSupportChanged) {
-        fastModeUnsupportedAnswers.changed.add(ctx.notifyFastModeSupportChanged);
-        if (fastModeUnsupported.settled()) {
-          ctx.notifyFastModeSupportChanged();
-        }
-      }
       const loading = ctx.scheduler.schedule({
         id: "load",
         delayMs: 0,
@@ -628,12 +632,7 @@ export function registerAnthropicPlugin(api: OpenClawPluginApi): void {
           ),
       });
     },
-    stop: (ctx) => {
-      stopLearnedFastModeUnsupported(fastModeUnsupported);
-      if (ctx.notifyFastModeSupportChanged) {
-        fastModeUnsupportedAnswers.changed.delete(ctx.notifyFastModeSupportChanged);
-      }
-    },
+    stop: () => stopLearnedFastModeUnsupported(fastModeUnsupported),
   });
   api.registerProvider({
     ...buildAnthropicProvider(),

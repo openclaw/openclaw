@@ -9,10 +9,10 @@ import { resolveProviderPolicySurface } from "../plugins/provider-public-artifac
 import { matchesProviderPluginRef } from "../plugins/provider-registry-shared.js";
 import type { PluginRegistry } from "../plugins/registry.js";
 import type { UltrafastFallback } from "../shared/fast-mode.js";
+import { answerFastModeSupport, getFastModeSupportRevision } from "./fast-mode-support.js";
 import type { ModelAuthAvailabilityEvaluation } from "./model-auth-availability.js";
 import type { ModelCatalogEntry } from "./model-catalog.types.js";
 import { resolveModelExtraParamSources } from "./model-extra-params.js";
-import { getFastModeSupportRevision } from "./prepared-model-runtime.publication-events.js";
 import {
   resolveProviderFastModeRequestCapabilities,
   resolveProviderRequestCapabilities,
@@ -118,12 +118,20 @@ export function createModelSpeedPolicyResolver(params: {
           baseUrl: route.baseUrl,
         }),
     };
+    let current: ModelSpeedPolicy = { supportsFastMode: undefined, ...stable };
+    const { pluginIds, resolveFastModeSupport: resolve } = policy;
+    if (!resolve) {
+      return () => current;
+    }
+    const key = JSON.stringify([params.agentId, context]);
     let revision: number | undefined;
-    let current: ModelSpeedPolicy = stable;
     return () => {
-      const latest = getFastModeSupportRevision(policy.pluginIds);
+      const latest = getFastModeSupportRevision(pluginIds);
       if (revision !== latest) {
-        current = { supportsFastMode: policy.resolveFastModeSupport?.(context), ...stable };
+        current = {
+          supportsFastMode: answerFastModeSupport({ key, pluginIds, resolve, context }),
+          ...stable,
+        };
         revision = latest;
       }
       return current;

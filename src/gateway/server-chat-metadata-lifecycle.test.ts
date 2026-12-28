@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vite
 import { createDeferred } from "../../test/helpers/promise.js";
 import { createPreparedAccountCatalogAccess } from "../agents/prepared-model-runtime.catalog-auth.js";
 import {
-  notifyFastModeSupportChanged,
   notifyPreparedModelRuntimePublication,
   registerPreparedModelRuntimePublicationListener,
 } from "../agents/prepared-model-runtime.publication-events.js";
@@ -159,7 +158,7 @@ it("broadcasts a catalog change that names no agent to every agent", async () =>
   mocks.registerModelListener.mockImplementation(registerPreparedModelRuntimePublicationListener);
   const broadcast = vi.fn();
   await attachLifecycle({ broadcast });
-  notifyFastModeSupportChanged("anthropic");
+  notifyPreparedModelRuntimePublication({ phase: "catalog-observation", modelFactsChanged: false });
   expectMetadataBroadcast(broadcast, {
     modelCatalogChanged: true,
     authChanged: false,

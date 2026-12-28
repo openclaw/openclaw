@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { PluginOrigin } from "./plugin-origin.types.js";
+import type { OpenClawPluginServiceContextV2 } from "./plugin-registration.types.js";
 import { createEmptyPluginRegistry, type PluginRegistry } from "./registry.js";
 import type { OpenClawPluginServiceContext } from "./types.js";
 
@@ -15,6 +16,7 @@ vi.mock("../logging/subsystem.js", () => ({
   createSubsystemLogger: () => mockedLogger,
 }));
 
+import { answerFastModeSupport } from "../agents/fast-mode-support.js";
 import { registerPreparedModelRuntimePublicationListener } from "../agents/prepared-model-runtime.publication-events.js";
 import {
   emitTrustedDiagnosticEvent,
@@ -257,42 +259,64 @@ describe("startPluginServices", () => {
     expect(rollback).toHaveBeenCalledOnce();
   });
 
-  it("lets only the owner of a Fast answer publish its change, until the service stops", async () => {
+  it("publishes a changed Fast answer when a job of its plugin's service ends", async () => {
     const published = vi.fn();
     onTestFinished(registerPreparedModelRuntimePublicationListener(published));
-    const contexts: OpenClawPluginServiceContext[] = [];
-    const service = {
-      id: "fast",
-      start: (ctx: OpenClawPluginServiceContext) => void contexts.push(ctx),
+    let supported: boolean | undefined;
+    const provider = {
+      id: "fixture",
+      label: "Fixture",
+      auth: [],
+      resolveFastModeSupport: () => supported,
     };
-    const registry = createRegistry([service]);
-    const provider = { id: "fixture", label: "Fixture", auth: [] };
-    registry.providers.push(
-      { pluginId: "plugin:test", source: "test", provider },
+    const answer = () =>
+      answerFastModeSupport({
+        key: "fixture",
+        pluginIds: ["plugin:test"],
+        resolve: provider.resolveFastModeSupport,
+        context: {} as never,
+      });
+    let runJob: (job?: () => void) => Promise<void> = async () => {};
+    const registry = createRegistry([
       {
-        pluginId: "plugin:other",
-        source: "test",
-        provider: { ...provider, resolveFastModeSupport: () => true },
+        id: "fast",
+        apiVersion: 2,
+        start: (ctx: OpenClawPluginServiceContextV2) => {
+          runJob = (job = () => {}) =>
+            new Promise((resolve) => {
+              ctx.scheduler.schedule({
+                id: "job",
+                delayMs: 0,
+                run: async () => {
+                  job();
+                  setTimeout(resolve, 0);
+                },
+              });
+            });
+        },
       },
-    );
-    await (await start(registry)).stop();
-    expect(contexts[0]?.notifyFastModeSupportChanged).toBeUndefined();
+    ]);
+    registry.providers.push({ pluginId: "plugin:test", source: "test", provider });
+    const handle = await start(registry);
+    answer();
+    await runJob();
+    expect(published).not.toHaveBeenCalled();
 
-    const owning = createRegistry([service]);
-    owning.providers.push({
-      pluginId: "plugin:test",
-      source: "test",
-      provider: { ...provider, resolveFastModeSupport: () => true },
+    await runJob(() => {
+      supported = true;
     });
-    const handle = await start(owning);
-    contexts[1]?.notifyFastModeSupportChanged?.();
     expect(published).toHaveBeenCalledExactlyOnceWith({
       phase: "catalog-observation",
       modelFactsChanged: false,
     });
-    await handle.stop();
-    contexts[1]?.notifyFastModeSupportChanged?.();
+    await runJob();
     expect(published).toHaveBeenCalledOnce();
+
+    supported = false;
+    answer();
+    await runJob();
+    expect(published).toHaveBeenCalledTimes(2);
+    await handle.stop();
   });
 
   it("logs throwing and rejecting sessions.changed handlers without blocking siblings", async () => {

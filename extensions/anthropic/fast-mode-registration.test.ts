@@ -72,12 +72,17 @@ function register(
   });
   const clock = createTestGatewayScheduler("fake-timers");
   const scheduler = createTestPluginServiceScheduler(clock);
-  const runServices = async (step: "start" | "stop", notifyFastModeSupportChanged?: () => void) => {
+  const runServices = async (step: "start" | "stop", jobSettled?: () => void) => {
     if (step === "stop") {
       await scheduler.stop();
     }
+    const schedule: typeof scheduler.schedule = (job) =>
+      scheduler.schedule({
+        ...job,
+        run: () => Promise.resolve(job.run()).finally(jobSettled),
+      });
     for (const [service] of registerService.mock.calls) {
-      await service[step]?.({ notifyFastModeSupportChanged, scheduler } as never);
+      await service[step]?.({ scheduler: { ...scheduler, schedule } } as never);
     }
   };
   (options.registerPlugin ?? registerAnthropicPlugin)(
@@ -93,8 +98,8 @@ function register(
   );
   return {
     provider: provider!,
-    startServices: (notify?: () => void) => runServices("start", notify),
-    stopServices: (notify?: () => void) => runServices("stop", notify),
+    startServices: (jobSettled?: () => void) => runServices("start", jobSettled),
+    stopServices: () => runServices("stop"),
     openStore: openKeyedStoreV2,
     readStore,
     nextWakeAtMs: () => clock.nextWakeAtMs,
@@ -245,7 +250,7 @@ const modelList = (provider: ProviderPlugin, modelIds: string[]) =>
     }),
   );
 
-it("tells clients to read the model list again when stored answers settle or a refusal is learned", async () => {
+it("ends a service job once stored answers settle or a refusal is learned", async () => {
   vi.resetModules();
   const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
   const live = register(["claude-opus-5-2"], { registerPlugin });
@@ -262,19 +267,21 @@ it("tells clients to read the model list again when stored answers settle or a r
   expect(modelList(later.provider, models)).toEqual([false, true]);
 
   await send(live.provider, "claude-opus-5-5", true);
-  expect(lists).toEqual([
-    [false, true],
-    [false, false],
-  ]);
+  await vi.waitFor(() =>
+    expect(lists).toEqual([
+      [false, true],
+      [false, false],
+    ]),
+  );
   await send(live.provider, "claude-opus-5-5");
   expect(notify).toHaveBeenCalledTimes(2);
-  await live.stopServices(notify);
+  await live.stopServices();
   await send(live.provider, "claude-opus-5-1", true);
   expect(notify).toHaveBeenCalledTimes(2);
   expect([live.warn.mock.calls, prepared.warn.mock.calls]).toEqual([[], []]);
 });
 
-it("tells clients at the service start about answers that settled before it", async () => {
+it("ends a service job after the start when the answers settled before it", async () => {
   vi.resetModules();
   const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
   const { provider, startServices } = register(["claude-opus-5-2"], { registerPlugin });
@@ -282,7 +289,7 @@ it("tells clients at the service start about answers that settled before it", as
   const notify = vi.fn();
 
   await startServices(notify);
-  expect(notify).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
   expect(modelList(provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, false]);
 });
 
@@ -307,18 +314,17 @@ it("settles through the live store after a registration retired during its read"
   const stored = ["claude-opus-5-2"];
   const retiring = register(stored, { registerPlugin, retireOnRead: true });
   const live = register(stored, { registerPlugin });
-  const notify = vi.fn();
-  await retiring.startServices(notify);
+  await retiring.startServices();
   await vi.waitFor(() => expect(retiring.warn).toHaveBeenCalledOnce());
   expect(modelList(live.provider, ["claude-opus-5-5"])).toEqual([undefined]);
-  expect(notify).not.toHaveBeenCalled();
 
+  const notify = vi.fn();
   await live.startServices(notify);
   await vi.waitFor(() => expect(notify).toHaveBeenCalledOnce());
   expect(modelList(live.provider, ["claude-opus-5-2", "claude-opus-5-5"])).toEqual([false, true]);
 });
 
-it("starts the service while the store read is pending and tells clients once it settles", async () => {
+it("starts the service while the store read is pending and ends its job once it settles", async () => {
   vi.resetModules();
   const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
   const { promise: holdRead, resolve: release } = Promise.withResolvers<void>();
@@ -335,7 +341,7 @@ it("starts the service while the store read is pending and tells clients once it
   expect(modelList(provider, models)).toEqual([false, true]);
 });
 
-it("keeps the running service's store and clients when a replacement stops again", async () => {
+it("keeps the running service's store and scheduler when a replacement stops again", async () => {
   vi.resetModules();
   const { registerAnthropicPlugin: registerPlugin } = await import("./register.runtime.js");
   const stored: string[] = [];
@@ -344,7 +350,8 @@ it("keeps the running service's store and clients when a replacement stops again
   const [notifyLive, notifyCandidate] = [vi.fn(), vi.fn()];
   await live.startServices(notifyLive);
   await candidate.startServices(notifyCandidate);
-  await candidate.stopServices(notifyCandidate);
+  await vi.waitFor(() => expect(notifyLive).toHaveBeenCalledOnce());
+  await candidate.stopServices();
   candidate.retire();
   const prepared = register([], { registerPlugin });
   prepared.retire();
@@ -354,7 +361,7 @@ it("keeps the running service's store and clients when a replacement stops again
 
   await send(prepared.provider, "claude-opus-5-5", true);
   await vi.waitFor(() => expect(stored).toEqual(["claude-opus-5-5"]));
-  expect(notifyLive).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(notifyLive).toHaveBeenCalledOnce());
   expect(notifyCandidate).not.toHaveBeenCalled();
 });
 
@@ -408,25 +415,23 @@ it.each(["a request", "the service"])(
     const options = { registerPlugin, failReads: true };
     const live = register(["claude-opus-5-5"], options);
     const models = ["claude-opus-5-5", "claude-opus-5"];
-    const notify = vi.fn();
-    await live.startServices(notify);
+    let atLastJob: unknown;
+    await live.startServices(() => {
+      atLastJob = modelList(live.provider, models);
+    });
     await vi.advanceTimersByTimeAsync(60_000);
     expect(live.warn).toHaveBeenCalledOnce();
-    expect(notify).not.toHaveBeenCalled();
-    expect(modelList(live.provider, models)).toEqual([undefined, undefined]);
+    expect(atLastJob).toEqual([undefined, undefined]);
 
     options.failReads = false;
     if (reader === "a request") {
       expect(await send(live.provider, "claude-opus-5-5")).not.toHaveProperty("speed");
-    } else {
-      await vi.advanceTimersByTimeAsync(30_000);
+      expect(modelList(live.provider, models)).toEqual([false, true]);
     }
-    expect(notify).toHaveBeenCalledOnce();
-    expect(modelList(live.provider, models)).toEqual([false, true]);
-
     await vi.advanceTimersByTimeAsync(30_000);
+    expect(atLastJob).toEqual([false, true]);
     expect(live.nextWakeAtMs()).toBeNull();
-    await live.stopServices(notify);
+    await live.stopServices();
   },
 );
 

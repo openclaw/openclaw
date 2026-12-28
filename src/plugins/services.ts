@@ -1,4 +1,4 @@
-import { notifyFastModeSupportChanged } from "../agents/prepared-model-runtime.publication-events.js";
+import { publishChangedFastModeSupport } from "../agents/fast-mode-support.js";
 import { STATE_DIR } from "../config/paths.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { runOutsideOperatorToolGatewayAuthority } from "../gateway/operator-tool-gateway-authority.js";
@@ -487,10 +487,19 @@ async function startPreparedPluginServices({
         instance,
         lease,
       });
+      const answersFastModeSupport = registry.providers.some(
+        ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
+      );
       return createPluginServiceScheduler(scheduler, (work) =>
-        runScheduled(() => {
+        runScheduled(async () => {
           instance?.markServiceSchedulerCall();
-          return work();
+          try {
+            return await work();
+          } finally {
+            if (answersFastModeSupport && lease.isActive()) {
+              publishChangedFastModeSupport(entry.pluginId);
+            }
+          }
         }),
       );
     });
@@ -557,15 +566,6 @@ async function startPreparedPluginServices({
         ? { invokeNode: nodeInvoker.invoke, openNodeDuplex: nodeInvoker.openDuplex }
         : {}),
       ...(gatewayEvents ? { gatewayEvents } : {}),
-      ...(registry.providers.some(
-        ({ pluginId, provider }) => pluginId === entry.pluginId && provider.resolveFastModeSupport,
-      ) && {
-        notifyFastModeSupportChanged: () => {
-          if (lease.isActive()) {
-            notifyFastModeSupportChanged(entry.pluginId);
-          }
-        },
-      }),
       ...(controlUiIngress ? { controlUiIngress: controlUiIngress.factory } : {}),
       ...(startupTrace && {
         startupTrace: {
