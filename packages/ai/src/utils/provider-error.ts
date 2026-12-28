@@ -244,6 +244,7 @@ function buildProjection(snapshot: unknown, signal?: AbortSignal) {
 export function projectProviderError(
   error: unknown,
   signal?: AbortSignal,
+  retryAfterMsOverride?: number,
 ): ProviderErrorProjection {
   try {
     const replay = replayedProviderFailure(error);
@@ -252,15 +253,26 @@ export function projectProviderError(
     }
     const retryAfterSeconds = resolveProviderErrorRetrySeconds(error);
     let localSnapshot = projectDiagnosticValue(error);
-    let localServiceFailure = false;
+    const ownedErrorCodes = new Set([
+      LOCAL_SERVICE_ERROR_CODE,
+      "openclaw.provider_headers_timeout",
+    ]);
+    let ownedErrorCode: string | undefined;
     for (
       let cause = asOptionalRecord(localSnapshot);
       cause;
       cause = asOptionalRecord(cause.cause)
     ) {
-      if (cause.code === Symbol.for(LOCAL_SERVICE_ERROR_CODE)) {
+      const code = typeof cause.code === "symbol" ? Symbol.keyFor(cause.code) : undefined;
+      if (code && ownedErrorCodes.has(code)) {
         localSnapshot = cause.message;
-        localServiceFailure = true;
+        ownedErrorCode = code;
+        break;
+      }
+      // The SDK wraps this error as "Connection error." although the server answered.
+      // Drop the web page, because its text would be read as a provider error.
+      if (cause.code === "invalid_provider_content_type") {
+        localSnapshot = { message: cause.message, code: cause.code, status: cause.status };
         break;
       }
     }
@@ -269,9 +281,9 @@ export function projectProviderError(
       snapshot = providerErrorRedactor?.(localSnapshot) ?? localSnapshot;
     } catch {}
     const { projection, failure } = buildProjection(snapshot, signal);
-    if (localServiceFailure) {
-      projection.errorCode = LOCAL_SERVICE_ERROR_CODE;
-    } else if (projection.errorCode === LOCAL_SERVICE_ERROR_CODE) {
+    if (ownedErrorCode) {
+      projection.errorCode = ownedErrorCode;
+    } else if (ownedErrorCodes.has(projection.errorCode ?? "")) {
       projection.errorCode = "provider_error";
     }
     if (retryAfterSeconds !== undefined) {
@@ -283,6 +295,11 @@ export function projectProviderError(
       }
       const suffix = `; Retry-After: ${retryAfterSeconds} seconds`;
       projection.errorMessage = `${truncateUtf16Safe(projection.errorMessage, 4096 - suffix.length)}${suffix}`;
+    }
+    if (projection.stopReason === "error" && retryAfterMsOverride !== undefined) {
+      projection.retryAfterMs = Number.isSafeInteger(retryAfterMsOverride)
+        ? retryAfterMsOverride
+        : null;
     }
     return rememberProviderFailure(projection, failure);
   } catch {

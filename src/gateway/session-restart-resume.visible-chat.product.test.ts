@@ -235,7 +235,7 @@ it(
             ["re-enabled", true, [true, false]],
           ] as const) {
             if (enabled !== undefined) {
-              await fixture.restart({ [channelId]: { enabled } });
+              await fixture.restart({ channels: { [channelId]: { enabled } } });
               await vi.waitFor(checkHistory, { timeout: 10_000 });
             }
             const { client } = fixture;

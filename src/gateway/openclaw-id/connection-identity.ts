@@ -46,6 +46,22 @@ export function createOpenClawIdConnectionAccess(params: {
 
   return {
     prepareOwnerClientCheck,
+    /**
+     * Whether a connection hears that People changed. Includes v2 owner devices, which
+     * prepareOwnerClientCheck excludes because it also opens the v1 owner methods.
+     */
+    async preparePeopleWatcherCheck(
+      channel: Exclude<Channel, "mailbox"> | undefined,
+      peerKey: string | undefined,
+    ): Promise<() => boolean> {
+      const isOwner = await prepareOwnerClientCheck(channel, peerKey);
+      if (channel !== "tunnel" || !peerKey || !params.enabled()) {
+        return isOwner;
+      }
+      const authority = await params.getAuthority();
+      return () =>
+        isOwner() || (params.enabled() && authority.currentV2Peer(peerKey)?.kind === "owner");
+    },
     async ownerDeviceCount(): Promise<number> {
       const owner = await params.getAuthority();
       const { isOwnerDeviceActive } =

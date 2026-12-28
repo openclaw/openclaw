@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { __setFsSafeTestHooksForTest } from "@openclaw/fs-safe/test-hooks";
 import { expectDefined } from "@openclaw/normalization-core";
+import JSZip from "jszip";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createSolidPngBuffer, createTinyJpegBuffer } from "../../test/helpers/image-fixtures.js";
 import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
@@ -26,6 +27,12 @@ type MediaOptions = Exclude<Parameters<typeof media.loadWebMedia>[1], number | u
 const suiteDirs = useAutoCleanupTempDirTracker(afterAll);
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const TINY_PNG = createSolidPngBuffer(1, 1, { r: 255, g: 255, b: 255 });
+const GIT_DIFF =
+  "diff --git a/src/app.ts b/src/app.ts\nindex 1111111..2222222 100644\n" +
+  "--- a/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-const port = 80;\n+const port = 8080;\n";
+const FORMAT_PATCH_HEADER =
+  "From 0123456789abcdef0123456789abcdef01234567 Mon Sep 17 00:00:00 2001\n" +
+  "From: Example Dev <dev@example.com>\nSubject: [PATCH] Use port 8080\n\n---\n";
 const IMAGE_MODELS = [
   { maxSidePx: 32, preferredSidePx: 32 },
   { maxSidePx: 64, preferredSidePx: 64 },
@@ -421,14 +428,29 @@ describe("loadWebMedia", () => {
     ["notes.txt", ",,,,,,,,,,\n", "text/plain"],
     ["legacy.csv", Buffer.from("caf\xe9,ni\xf1o\n", "latin1"), "text/csv"],
     ["report.html", "<!doctype html><title>Report</title><h1>Report</h1>\n", "text/html"],
+    ["fix.diff", GIT_DIFF, "text/x-diff"],
+    ["0001-fix.patch", `${FORMAT_PATCH_HEADER}${GIT_DIFF}`, "text/x-diff"],
+    ["color.diff", "\u001b[32m+a\u001b[m\n\u001b[31m-b\u001b[m\n".repeat(40), "text/x-diff"],
+    ["feed.diff", `${GIT_DIFF}${"+\f\n-\f\n".repeat(40)}`, "text/x-diff"],
+    ["crlf.PATCH", `\ufeff${GIT_DIFF.replaceAll("\n", "\r\n")}`, "text/x-diff"],
   ] as const)("allows validated host-read %s", async (name, body, contentType) => {
     const result = await loadWithHostRead(await writeFile(name, body));
     expect(result).toMatchObject({ kind: "document", contentType });
   });
 
+  it("keeps byte-verified ZIP data named .patch on the ZIP path", async () => {
+    const zip = new JSZip();
+    zip.file("update.bin", "payload");
+    const body = await zip.generateAsync({ type: "nodebuffer" });
+    const result = await loadWithHostRead(await writeFile("update.patch", body));
+    expect(result).toMatchObject({ kind: "document", contentType: "application/zip" });
+  });
+
   it.each([
     ["debug.log", "plain text\n"],
     ["secret.pdf", "secret"],
+    ["binary.patch", Buffer.concat([Buffer.from(GIT_DIFF), Buffer.from([0x00, 0xff, 0x10, 0x80])])],
+    ["latin1.diff", Buffer.from(`${GIT_DIFF}+caf\u00e9\n`, "latin1")],
     ["report.html", "status,value\nok,1\n"],
     [
       "prefix-tail.csv",

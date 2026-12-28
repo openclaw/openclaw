@@ -348,12 +348,24 @@ it.each([
 });
 
 it("emits legacy, full and compact feature catalogs through the hello response", async () => {
-  const sendHello = async (helloFeatureCatalogRevision?: string, caps?: string[]) => {
+  const sendHello = async (
+    helloFeatureCatalogRevision?: string,
+    caps?: string[],
+    browser = false,
+    controlUi?: { enabled?: boolean; root?: string },
+  ) => {
     const base = createFailedHelloContext(async () => {});
     const context = {
       ...base,
       helloFeatureCatalogRevision,
-      connectParams: { ...base.connectParams, caps },
+      configSnapshot: { gateway: { controlUi } },
+      connectParams: {
+        ...base.connectParams,
+        caps,
+        ...(browser
+          ? { client: { ...base.connectParams.client, id: "openclaw-control-ui", mode: "webchat" } }
+          : {}),
+      },
       handler: { ...base.handler, gatewayMethods: ["chat.history"], events: ["chat"] },
     };
     const state = {
@@ -381,11 +393,20 @@ it("emits legacy, full and compact feature catalogs through the hello response",
     return payload;
   };
   const legacy = await sendHello();
+  const parts = "session-reply-parts-v1";
+  expect((await sendHello("", [parts])).features.capabilities).not.toContain(parts);
+  expect((await sendHello("", [parts], true)).features.capabilities).toContain(parts);
   const full = await sendHello("");
   const { catalogRevision, ...legacyFeatures } = full.features;
   expect(catalogRevision).toMatch(/^[A-Za-z0-9_-]{43}$/);
   expect(legacy.features).toEqual(legacyFeatures);
   expect(legacy.features).toMatchObject({ methods: ["chat.history"], events: ["chat"] });
+
+  expect(full.features.capabilities).toContain("control-ui-dashboard-panels");
+  for (const controlUi of [{ enabled: false }, { root: "/custom-ui" }]) {
+    const other = await sendHello(catalogRevision, undefined, false, controlUi);
+    expect(other.features.capabilities).not.toContain("control-ui-dashboard-panels");
+  }
 
   const compact = await sendHello(catalogRevision);
   expect(compact.features).toEqual({
