@@ -4,7 +4,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { createDeferred } from "openclaw/plugin-sdk/extension-shared";
 import type { MemoryEmbeddingProvider } from "openclaw/plugin-sdk/memory-core-host-engine-embeddings";
 import { DatabaseSearchCapabilityUnavailableError } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
+import { resolveSessionTranscriptsDirForAgent } from "openclaw/plugin-sdk/memory-core-host-runtime-core";
 import { resolveRuntimeWorkerUrl, WorkerTaskPool } from "openclaw/plugin-sdk/process-runtime";
+import { cleanupSessionLifecycleArtifacts } from "openclaw/plugin-sdk/session-store-runtime";
 import { describe, expect, it, vi } from "vitest";
 import { forgetMemoryEntries } from "../memory-forget.js";
 import { seedMemoryEntryOriginsForTest } from "../test-helpers.js";
@@ -476,6 +478,42 @@ describe("memory index", () => {
     const paused = await getFreshManager(cfg);
     const saved = await paused.search(query, { minScore: 0, sources: ["sessions"] });
     expect(saved[0]?.source).toBe("sessions");
+  });
+
+  it("refreshes the calling agent once and prunes only deleted chats afterward", async () => {
+    const manager = await getFreshManager({
+      ...createCfg({ provider: "local", rememberAcrossConversations: true }),
+      plugins: {
+        entries: {
+          "voice-call": {
+            enabled: true,
+            config: {
+              agentId: "work",
+              inboundPolicy: "allowlist",
+              realtime: { enabled: true, fastContext: { enabled: true } },
+            },
+          },
+        },
+      },
+    });
+    const seed = (sessionId: string) =>
+      seedMemoryIndexSessionTranscript({
+        sessionId,
+        messages: [{ role: "assistant", timestamp: Date.now(), content: `Trip to ${sessionId}.` }],
+      });
+    await seed("paris");
+    await seed("rome");
+    const matches = (city: string) => countMemoryIndexFtsMatches(manager.status().dbPath!, city);
+    await manager.sync({ reason: "voice-fast-context" });
+    expect(matches("paris")).toBe(1);
+    await cleanupSessionLifecycleArtifacts({
+      agentId: "main",
+      sessionKey: "agent:main:memory:paris",
+      storePath: path.join(resolveSessionTranscriptsDirForAgent("main"), "sessions.json"),
+    });
+    await seed("dublin");
+    await manager.sync({ reason: "reconcile" });
+    expect([matches("paris"), matches("rome"), matches("dublin")]).toEqual([0, 1, 0]);
   });
 
   it.each([false, true])(

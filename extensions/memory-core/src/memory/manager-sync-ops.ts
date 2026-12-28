@@ -205,6 +205,9 @@ export abstract class MemoryManagerSyncOps extends MemoryManagerReindexOps {
         if (rows.length > 0) {
           const entries = await this.listSessionCorpusEntries();
           const retained = new Set(entries.map((entry) => this.sessionPathForCorpusEntry(entry)));
+          if (this.database.facts.hasVectorTable) {
+            await this.ensureVectorReady();
+          }
           await this.deleteStaleSourceFiles("sessions", rows, retained);
         }
       }
