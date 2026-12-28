@@ -8,7 +8,11 @@ import {
 import { addSession, markExited } from "../agents/bash-process-registry.js";
 import { createProcessSessionFixture } from "../agents/bash-process-registry.test-helpers.js";
 import { resetProcessRegistryForTests } from "../agents/bash-process-registry.test-support.js";
-import { createExecRequestOwner } from "../infra/exec-request-context.js";
+import {
+  createExecRequestOwner,
+  holdExecRequestOwners,
+  retainExecRequestProcess,
+} from "../infra/exec-request-context.js";
 import { stateTest } from "../plugin-state/plugin-state-fixtures.test-support.js";
 import {
   ensureCanonicalUserProfileForEmail,
@@ -377,6 +381,10 @@ it("reports a running command that couldn't be stopped, and stops it on the next
     durable: { cancel, observe: async () => {} },
   });
   addSession(session);
+  const exit = Promise.withResolvers<void>();
+  retainExecRequestProcess([owner], exit.promise);
+  const withhold = vi.fn(async () => {});
+  const releaseResult = holdExecRequestOwners([owner], withhold);
   // SAFETY: a stop with no active reply reads only these members of the Gateway context.
   const context = {
     resolveGatewayContext: () => undefined,
@@ -390,8 +398,11 @@ it("reports a running command that couldn't be stopped, and stops it on the next
   finishRestoringServices();
   const stop = () => effects.stopPredecessorWork!({ v: 2, clawId: "claw", generation: "g1" });
   expect((await stop()).status).toBe("unconfirmed");
+  expect(withhold).toHaveBeenCalledOnce();
   refuse = false;
+  exit.resolve();
   expect((await stop()).status).toBe("stopped");
+  releaseResult();
 });
 
 it("doesn't hold up a reset for commands on workers", async () => {

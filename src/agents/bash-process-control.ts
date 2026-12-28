@@ -471,9 +471,7 @@ export function captureExecRequestCancellation(
       const sessions = [
         ...new Set([...capturedSessions, ...listExecSessionsForCancellation()]),
       ].filter(belongsToStop);
-      const unconfirmed = new Error(
-        "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",
-      );
+      let refused = false;
       await Promise.all(
         sessions.map(async (session) => {
           if (session.adopted) {
@@ -481,9 +479,9 @@ export function captureExecRequestCancellation(
           }
           if (session.durable && !session.exited && !session.finalizing) {
             await session.durable.cancel();
-            // It may never exit, so don't wait for it.
             if (session.cleanupUncertain) {
-              throw unconfirmed;
+              refused = true;
+              return;
             }
           }
           return waitForExecSession(session);
@@ -495,7 +493,10 @@ export function captureExecRequestCancellation(
           pending.push(settlement);
         }
       }
-      await Promise.all(pending);
+      // A command that refused to stop may never exit, so don't wait for it.
+      if (!refused) {
+        await Promise.all(pending);
+      }
       // Last, because a command that is still finishing can add its result until here.
       throwIfSettledRejected(
         await Promise.allSettled(withholdWaitingResults(stoppedOwners)),
@@ -511,7 +512,9 @@ export function captureExecRequestCancellation(
           (session) => session.adopted && session.cleanupUncertain && belongsToStop(session),
         )
       ) {
-        throw unconfirmed;
+        throw new Error(
+          "Request stopped, but command cleanup could not be confirmed. Inspect its retained process output before retrying.",
+        );
       }
     },
   };
