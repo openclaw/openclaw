@@ -367,6 +367,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],
     [
+      "SANDBOX_OPENSHELL_CLI_MISSING",
+      "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
+    ],
+    [
       "SANDBOX_PROVIDER_LOOKUP",
       "OpenShell sandbox lookup failed. Ask the operator to check provider availability and access, then retry.",
     ],
@@ -428,10 +432,29 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
     }
   });
 
+  it.each(["docker", "podman"])(
+    "names missing %s without disclosing the executable path",
+    async (engineId) => {
+      const socket = await connect({
+        runShellCommand: async () => {
+          throw Object.assign(new Error("/private/engine"), { code: "INVALID_CONFIG", engineId });
+        },
+      });
+      await expect(fileRpc(socket, "readDirectory", "reports", {})).rejects.toMatchObject({
+        code: -32603,
+        message: `Sandbox container engine not found. Ask the operator to install ${engineId} and make it available on the Gateway PATH.`,
+      });
+      socket.close();
+    },
+  );
   it.each([
     [
       "Sandbox connection failed",
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
+    ],
+    [
+      "Input/output error",
+      "Input/output error while resolving the directory. Retry or ask the operator to check sandbox storage.",
     ],
     ["File name too long", "File name too long. Shorten the requested directory path."],
   ])("gives safe guidance for %s", async (reason, message) => {

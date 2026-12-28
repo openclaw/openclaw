@@ -103,6 +103,11 @@ function directoryFailure(message: string, filePath: string): Error {
   if (message === "Sandbox connection failed") {
     return new Error("Sandbox connection failed. Retry or ask the operator to check connectivity.");
   }
+  if (message === "Input/output error") {
+    return new Error(
+      "Input/output error while resolving the directory. Retry or ask the operator to check sandbox storage.",
+    );
+  }
   if (message === "File name too long") {
     return new Error("File name too long. Shorten the requested directory path.");
   }
@@ -135,6 +140,15 @@ function directoryFailure(message: string, filePath: string): Error {
 
 function directoryCommandFailure(error: unknown, filePath: string): Error {
   if (error instanceof Error && "code" in error) {
+    if (
+      error.code === "INVALID_CONFIG" &&
+      "engineId" in error &&
+      (error.engineId === "docker" || error.engineId === "podman")
+    ) {
+      return new Error(
+        `Sandbox container engine not found. Ask the operator to install ${error.engineId} and make it available on the Gateway PATH.`,
+      );
+    }
     if ("sandboxSetupFailure" in error && error.sandboxSetupFailure === "SANDBOX_TEMP_ACCESS") {
       return new Error(
         "OpenShell SSH setup cannot write temporary files. Ask the operator to check the Gateway service account’s write access to its temporary directory.",
@@ -233,6 +247,10 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
         return new Error(
           "Sandbox connection failed. Retry or ask the operator to check connectivity.",
           { cause: error },
+        );
+      case "SANDBOX_OPENSHELL_CLI_MISSING":
+        return new Error(
+          "OpenShell CLI not found. Ask the operator to install it or correct the Gateway command path.",
         );
       case "SANDBOX_PROVIDER_LOOKUP":
         return new Error(

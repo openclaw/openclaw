@@ -5,6 +5,7 @@ export type PluginCommandRunResult = {
   code: number;
   stdout: string;
   stderr: string;
+  launchErrorCode?: string;
 };
 
 export type PluginCommandRunOptions = {
@@ -41,6 +42,9 @@ export async function runPluginCommandWithTimeout(
       code: 1,
       stdout: "",
       stderr: formatErrorMessage(error),
+      ...(error instanceof Error && "code" in error && typeof error.code === "string"
+        ? { launchErrorCode: error.code }
+        : {}),
     };
   }
 }

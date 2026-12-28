@@ -44,6 +44,20 @@ describe("openshell cli helpers", () => {
     Object.assign(process.env, originalEnv);
   });
 
+  it("distinguishes local launch failure from provider stderr", async () => {
+    await using workspace = await createOpenShellTestWorkspace("workspace");
+    await expect(
+      runOpenShellCli({
+        context: {
+          sandboxName: "demo",
+          config: resolveOpenShellPluginConfig({
+            command: path.join(workspace.dir, "missing-openshell"),
+          }),
+        },
+        args: ["sandbox", "get", "demo"],
+      }),
+    ).resolves.toMatchObject({ launchErrorCode: "ENOENT" });
+  });
   it("passes direct gateway endpoints to openshell commands without registration", async () => {
     const calls: string[][] = [];
     const openshellCommand = await makeExecutable({

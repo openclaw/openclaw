@@ -51,7 +51,7 @@ export async function runOpenShellCli(params: {
   cwd?: string;
   timeoutMs?: number;
   env?: NodeJS.ProcessEnv;
-}): Promise<{ code: number; stdout: string; stderr: string }> {
+}): Promise<{ code: number; stdout: string; stderr: string; launchErrorCode?: string }> {
   return await runPluginCommandWithTimeout({
     argv: [...buildOpenShellBaseArgv(params.context.config), ...params.args],
     cwd: params.cwd,

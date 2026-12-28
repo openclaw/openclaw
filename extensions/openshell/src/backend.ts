@@ -872,6 +872,11 @@ class OpenShellSandboxBackendImpl {
     ]).catch((cause: unknown) => {
       throw providerFailure("SANDBOX_PROVIDER_LOOKUP", cause);
     });
+    if (getResult.launchErrorCode === "ENOENT") {
+      throw Object.assign(new Error(getResult.stderr || "OpenShell CLI not found"), {
+        code: "SANDBOX_OPENSHELL_CLI_MISSING",
+      });
+    }
     if (getResult.code === 0) {
       if (!hasTrustedOpenShellCreationSource(getResult.stdout)) {
         const name = shellEscape(this.params.execContext.sandboxName);
