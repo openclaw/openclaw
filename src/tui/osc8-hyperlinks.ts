@@ -60,6 +60,41 @@ export function extractUrls(markdown: string): ReadonlySet<string> {
   return urls;
 }
 
+const CODE_URL_RE = /https?:\/\/(?:\[[0-9a-f:.]+\])?[^\s[\]<>"`\\]*/gi;
+const QUOTED_CODE_OR_URL_RE = new RegExp(
+  String.raw`'(?:(?<!\w')|(?=https?:))((?:[^'\n]|'(?=\w))*)'|${CODE_URL_RE.source}`,
+  "gi",
+);
+const CONTINUED_CODE_URL_RE = /^([^"`]*[^"'`])`[`*_~\\]*(?:[/#](?!`)|[-.:?&=%]?\w)/;
+const CODE_LINK_RE = new RegExp(String.raw`\x1b\]8;;[^\x07]+\x07([^\x1b]*)\x1b\]8;;\x07`, "g");
+const CODE_LINK_SPACES_RE = new RegExp(String.raw`(\x1b\]8;;\x07)( +)`, "g");
+const SPACES_CODE_LINK_RE = new RegExp(String.raw`( +)(\x1b\]8;;\x07)`, "g");
+
+export function linkCodeUrls(code: string, urls: ReadonlySet<string>): string {
+  const link = (match: string) => {
+    const url = trimUrlTrailingPunctuation(match, urls);
+    return hasUrlContent(url)
+      ? `\x1b]8;;${url}\x07${url}\x1b]8;;\x07${match.slice(url.length)}`
+      : match;
+  };
+  return code
+    .replace(QUOTED_CODE_OR_URL_RE, (match, quoted?: string) =>
+      quoted === undefined ? link(match) : `'${quoted.replace(CODE_URL_RE, link)}'`,
+    )
+    .replace(CODE_LINK_SPACES_RE, "$2$1");
+}
+
+export function unlinkCode(text: string): string {
+  return text.replace(CODE_LINK_RE, "$1");
+}
+
+export function continuesAfterCode(code: string, urls: ReadonlySet<string>): boolean {
+  return Array.from(urls).some((known) => {
+    const url = CONTINUED_CODE_URL_RE.exec(known)?.[1];
+    return url !== undefined && code.endsWith(url);
+  });
+}
+
 interface UrlRange {
   start: number;
   end: number;
@@ -72,9 +107,12 @@ export function addOsc8Hyperlinks(lines: string[], urls: ReadonlySet<string>): s
   }
 
   let pending: { url: string; consumed: number } | null = null;
-  const visibleLines = lines.map(stripAnsi);
+  const rows = lines.map((line) => line.replace(SPACES_CODE_LINK_RE, "$2$1"));
+  const visibleLines = rows.map((line) =>
+    stripAnsi(line.replace(CODE_LINK_RE, (_link, text: string) => ">".repeat(text.length))),
+  );
 
-  return lines.map((line, index) => {
+  return rows.map((line, index) => {
     const visibleText = expectDefined(visibleLines[index], "visible lines entry at index");
     const nextVisibleText = visibleLines[index + 1];
     const ranges: UrlRange[] = [];

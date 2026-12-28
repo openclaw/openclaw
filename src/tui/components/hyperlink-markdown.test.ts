@@ -1,4 +1,4 @@
-import { visibleWidth } from "@earendil-works/pi-tui";
+import { getCapabilities, Markdown, setCapabilities, visibleWidth } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import { iterateAnsiSegments } from "../../../packages/terminal-core/src/ansi-sequences.js";
 import { stripAnsi } from "../../../packages/terminal-core/src/ansi.js";
@@ -6,15 +6,24 @@ import { normalizeTestText } from "../../../test/helpers/normalize-text.js";
 import { markdownTheme } from "../theme/theme.js";
 import { HyperlinkMarkdown } from "./hyperlink-markdown.js";
 
-function osc8Targets(raw: string) {
-  return [...iterateAnsiSegments(raw)].flatMap((segment) => {
-    if (segment.kind !== "ansi" || !segment.value.startsWith("\x1b]8;;")) {
-      return [];
+const link = (target: string, text = target) => `[${text}](${target})`;
+
+function osc8Links(lines: string[]) {
+  const links: string[] = [];
+  let target = "";
+  let text = "";
+  for (const segment of iterateAnsiSegments(lines.join("\n"))) {
+    if (segment.kind !== "ansi") {
+      text += segment.value;
+    } else if (segment.value.startsWith("\x1b]8;;")) {
+      if (target && text) {
+        links.push(link(target, text));
+      }
+      target = segment.value.slice("\x1b]8;;".length, segment.value.endsWith("\x1b\\") ? -2 : -1);
+      text = "";
     }
-    const terminatorLength = segment.value.endsWith("\x1b\\") ? 2 : 1;
-    const target = segment.value.slice("\x1b]8;;".length, -terminatorLength);
-    return target ? [target] : [];
-  });
+  }
+  return links;
 }
 
 describe("HyperlinkMarkdown", () => {
@@ -42,6 +51,101 @@ describe("HyperlinkMarkdown", () => {
     expect(rendered).toContain(`\x1b]8;;${url}`);
     expect(normalizeTestText(rendered)).toContain("Wikipedia");
   });
+
+  const list = "https://example.test/a";
+  const item = "https://example.test/a/b";
+  const path = "https://example.test/path";
+  const cube = "https://en.wikipedia.org/wiki/Rubik's_Cube";
+  const filter = "https://example.test/users?$filter=startswith(name,'A')";
+  const inc = "https://en.wikipedia.org/wiki/Inc.";
+  const fence = (code: string) => `\`\`\`\n${code}\n\`\`\``;
+
+  it.each([
+    [
+      "inline code",
+      120,
+      `Run \`curl ${item}\` or \`curl ${path} -o out\`.`,
+      [link(item), link(path)],
+    ],
+    ["double quotes", 120, `Run \`curl "${item}" -o out\`.`, [link(item)]],
+    ["single quotes", 120, fence(`sh -c 'curl ${item}'`), [link(item)]],
+    ["escaped quotes", 120, fence(`"{\\"url\\":\\"${item}\\"}"`), [link(item)]],
+    ["an apostrophe in quotes", 120, `Run \`open '${cube}'\`.`, [link(cube)]],
+    ["quotes in the address", 120, fence(`# Don't open "${filter}"`), [link(filter)]],
+    ["Markdown source", 120, `Write \`[Inc.](${inc})\`.`, [link(inc)]],
+    ["quoted neighbors", 120, `\`['${list}',f'${item}']\``, [link(list), link(item)]],
+    ["one that extends another", 120, `\`${list}\` or \`${item}\``, [link(list), link(item)]],
+    [
+      "one that continues elsewhere",
+      120,
+      `\`"${list}"\` or \`${list}\`/b`,
+      [link(list), link(item)],
+    ],
+    ["alternatives", 120, `\`${item}\`/\`${list}\``, [link(item), link(list)]],
+    ["a port outside the quotes", 120, `\`"${list}"\`:3000`, [link(list)]],
+    ["separate lines", 120, `\`${path}\`\n${fence('https://\nexample.test/path"x')}`, [link(path)]],
+    [
+      "a wrap where a shorter one ends",
+      22,
+      `\`${list}\`\n${fence(item)}`,
+      [link(list), link(item, list), link(item, "/b")],
+    ],
+    [
+      "a wrap after the scheme",
+      29,
+      `\`--documentation-url="${path}"\``,
+      [link(path, "https://"), link(path, "example.test/path")],
+    ],
+    ["a wrap before the next word", 29, fence(`curl ${list} -o out`), [link(list)]],
+    [
+      "a wrap in a table",
+      24,
+      `| Address | Use |\n|---|---|\n| \`"${item}"\` | yes |`,
+      [link(item, "https://exampl"), link(item, "e.test/a/b")],
+    ],
+    [
+      "a wrap in a quote",
+      20,
+      `> Use \`"${item}"\`.`,
+      [link(item, "https://example.t"), link(item, "est/a/b")],
+    ],
+  ])("links the exact address in code: %s", (_name, width, text, links) => {
+    const lines = new HyperlinkMarkdown(text, 0, 0, markdownTheme).render(width);
+    const unlinked = new Markdown(text, 0, 0, markdownTheme).render(width);
+
+    expect(osc8Links(lines)).toEqual(links);
+    expect(lines.map(stripAnsi)).toEqual(unlinked.map(stripAnsi));
+  });
+
+  it.each([
+    ["`http://localhost`:3000", "http://localhost:3000"],
+    ["``http://localhost``:3000", "http://localhost:3000"],
+    ["**`http://[::1]`**:3000/docs", "http://[::1]:3000/docs"],
+    ["`https://example.test/`docs", "https://example.test/docs"],
+    ["`https://example.test/a`?page=2", "https://example.test/a?page=2"],
+  ])("links the whole address that continues after inline code: %s", (text, url) => {
+    const markdown = new HyperlinkMarkdown(`Open ${text} now.`, 0, 0, markdownTheme);
+
+    expect(osc8Links(markdown.render(120))).toEqual([link(url)]);
+  });
+
+  it.each([
+    [true, [link(item, `See ${list}`)]],
+    [false, [link(item, list), link(item)]],
+  ])(
+    "keeps the authored target of code in a label with native hyperlinks=%s",
+    (hyperlinks, links) => {
+      const capabilities = getCapabilities();
+      setCapabilities({ ...capabilities, hyperlinks });
+      try {
+        const markdown = new HyperlinkMarkdown(`[See \`${list}\`](${item})`, 0, 0, markdownTheme);
+
+        expect(osc8Links(markdown.render(120))).toEqual(links);
+      } finally {
+        setCapabilities(capabilities);
+      }
+    },
+  );
 
   it("sanitizes constructor and updated markdown before rendering", () => {
     const attack = "\x1b]52;c;Y2xpcGJvYXJk\x07";
@@ -73,14 +177,14 @@ describe("HyperlinkMarkdown", () => {
     const url = "https://example.test/rtl-proof/with/a/long/path";
     const lines = new HyperlinkMarkdown(`مرحبا ${url}`, 2, 0, markdownTheme).render(24);
     const rtlLine = lines.find((line) => line.includes("مرحبا"));
-    const targets = osc8Targets(lines.join("\n"));
+    const links = osc8Links(lines);
 
     expect(lines.length).toBeGreaterThan(1);
     expect(lines.every((line) => visibleWidth(line) === 24)).toBe(true);
     expect(rtlLine?.startsWith("  \u2067")).toBe(true);
     expect(rtlLine?.trimEnd().endsWith("\u2069")).toBe(true);
     expect(rtlLine?.endsWith("  ")).toBe(true);
-    expect(targets.length).toBeGreaterThan(1);
-    expect(targets.every((target) => target === url)).toBe(true);
+    expect(links.length).toBeGreaterThan(1);
+    expect(links.every((wrapped) => wrapped.endsWith(`](${url})`))).toBe(true);
   });
 });
