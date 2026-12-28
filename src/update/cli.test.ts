@@ -10,6 +10,7 @@ import * as prompts from "../commands/configure.shared.js";
 import type * as ConfigMutate from "../config/mutate.js";
 import { REDACTED_SENTINEL } from "../config/redact-snapshot.js";
 import { clearRuntimeConfigSnapshot } from "../config/runtime-snapshot.js";
+import { readGatewayServiceState } from "../daemon/service.js";
 import { GatewayCredentialsRequiredError } from "../gateway/call-device-auth.js";
 import type { CallGatewayOptions } from "../gateway/call-options.js";
 import * as gatewayCall from "../gateway/call.js";
@@ -140,13 +141,13 @@ const serviceInstalled = vi.hoisted(() => ({ value: true }));
 // mock-isolation: the native service manager is external I/O; cases choose whether one is installed.
 vi.mock("../daemon/service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../daemon/service.js")>()),
-  readGatewayServiceState: async () => ({
+  readGatewayServiceState: vi.fn(async () => ({
     installed: serviceInstalled.value,
     loadState: { status: serviceInstalled.value ? "loaded" : "not-loaded" },
     running: false,
     env: {},
     command: null,
-  }),
+  })),
 }));
 const runsGet = vi.hoisted(() => [] as Array<() => { run: Partial<UpdateRunRecord> | null }>);
 const restartReply = vi.hoisted(() =>
@@ -664,12 +665,14 @@ const nextStartScenarios = [
   "expired-before-restart",
   "restart-unconfirmed",
   "no-restart",
+  "expired-no-restart",
   "no-service",
 ] as const;
 it.each(nextStartScenarios)(
   "reserves next-start guidance for --no-restart (%s)",
   async (scenario) => {
-    const restart = scenario !== "no-restart";
+    vi.mocked(readGatewayServiceState).mockClear();
+    const restart = scenario !== "no-restart" && scenario !== "expired-no-restart";
     serviceInstalled.value = scenario !== "no-service";
     install.kind = "package";
     const log = vi.spyOn(defaultRuntime, "log").mockImplementation(() => {});
@@ -681,8 +684,10 @@ it.each(nextStartScenarios)(
       createUpdateRunRecordFixture("run-cli", { ...localRun, after: { version: VERSION } }),
     );
     prepareReply.mockImplementationOnce(async () => {
-      if (scenario === "expired-before-restart") {
+      if (scenario === "expired-before-restart" || scenario === "expired-no-restart") {
         vi.setSystemTime(deadline);
+      } else if (!restart) {
+        vi.setSystemTime(deadline - 250);
       }
       return { status: "pending" };
     });
@@ -708,6 +713,14 @@ it.each(nextStartScenarios)(
       tag: VERSION,
       timeoutMs: 5_000,
     });
+    if (scenario === "no-restart") {
+      expect(readGatewayServiceState).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.objectContaining({ timeoutMs: 250 }),
+      );
+    } else if (scenario === "expired-no-restart") {
+      expect(readGatewayServiceState).not.toHaveBeenCalled();
+    }
     expect(
       log.mock.calls.flat().join("\n").includes("starts the next time the Gateway starts."),
     ).toBe(!restart);
