@@ -3,6 +3,7 @@ import path from "node:path";
 import type { DatabaseSync, SQLOutputValue } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 import { expect, it, vi } from "vitest";
+import { awaitGateBeforeSettlement, createDeferred } from "../../test/helpers/promise.js";
 import { readSessionArchiveText } from "../../test/helpers/session-archive.js";
 import { observeHostDataSql } from "../../test/helpers/sqlite-statement-execution-counter.js";
 import { SESSION_ARCHIVE_ZSTD_SUFFIX } from "../config/sessions/archive-compression.js";
@@ -152,6 +153,10 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
   expect(await quarantinePlan()).toBe("none");
   expect(await quarantinePlan("quick")).toBe("work");
 
+  await cancelPendingIntegrity(env, databasePath);
+  expect(readPersistedQuarantineRow(databasePath, { env })).toEqual(before);
+  expect(readPersistedQuarantineRow(sibling, { env })).toEqual(other);
+
   const controller = new AbortController();
   const interruption = new Error("Doctor interrupted by SIGTERM");
   const verify = integrityWorker.assertSqliteIntegrityInWorker;
@@ -167,7 +172,6 @@ it("clears a stale-generation quarantine only after a full integrity check", asy
         throw new Error("failed full check");
       }
       await verify(...args);
-      // Deliver interruption after the worker succeeded, before Doctor can accept its result.
       if (fullChecks === 2) {
         controller.abort(interruption);
       }
@@ -407,34 +411,45 @@ it("retains a completed FULL schema crossing's integrity proof on reopen", async
   ).toEqual([]);
 });
 
-it("cancels pending integrity before migrating the agent schema", async () => {
-  const { env, databasePath: pathname } = fixture({}, 21);
+async function cancelPendingIntegrity(env: NodeJS.ProcessEnv, fullCheckFor?: string) {
   const controller = new AbortController();
   const interruption = new Error("Doctor interrupted by SIGTERM");
-  let entered!: () => void;
-  const checking = new Promise<boolean>((resolve) => {
-    entered = () => resolve(true);
-  });
+  const entered = createDeferred<AbortSignal>();
+  const resume = createDeferred();
+  const verify = integrityWorker.assertSqliteIntegrityInWorker;
   using _ = vi
     .spyOn(integrityWorker, "assertSqliteIntegrityInWorker")
-    .mockImplementation(async () => {
-      entered();
-      await new Promise<void>((_resolve, reject) => {
-        controller.signal.addEventListener("abort", () => reject(interruption), {
-          once: true,
-        });
-      });
+    .mockImplementation(async (...args) => {
+      if (fullCheckFor && (args[0] !== fullCheckFor || args[5]?.check !== "full")) {
+        return verify(...args);
+      }
+      entered.resolve(args[2]);
+      await resume.promise;
+      args[2].throwIfAborted();
     });
   const migration = withSqliteReadOnlyWorkerScope(() => migrate({ env, integrityCheck: "quick" }), {
     signal: controller.signal,
     deadlineOwnedByCaller: false,
   });
   try {
-    expect(await Promise.race([checking, migration.then(() => false)])).toBe(true);
+    const workerSignal = await awaitGateBeforeSettlement(
+      entered.promise,
+      migration,
+      "Migration finished before integrity inspection",
+    );
+    expect(workerSignal.aborted).toBe(false);
+    controller.abort(interruption);
+    expect(workerSignal.reason).toBe(interruption);
   } finally {
     controller.abort(interruption);
+    resume.resolve();
     await expect(migration).rejects.toBe(interruption);
   }
+}
+
+it("cancels pending integrity before migrating the agent schema", async () => {
+  const { env, databasePath: pathname } = fixture({}, 21);
+  await cancelPendingIntegrity(env);
   expect(readRows(pathname, "PRAGMA user_version")).toEqual([{ user_version: 21 }]);
 });
 

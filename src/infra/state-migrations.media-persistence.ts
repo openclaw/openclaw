@@ -265,7 +265,6 @@ async function migrateAgentDatabase(params: {
           hasOpenClawDatabaseQuarantineRecord(pathname, params.env)))
     ) {
       if (integrityChanges.length === 0) {
-        // The lease excludes writers while the cancellable scan runs outside the transaction.
         await runSchema(
           sqliteIntegrityCheckSteps(database, pathname, undefined, { check: "full" }),
         );

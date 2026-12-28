@@ -55,7 +55,6 @@ export type SqliteFileGeneration = {
   wal?: SqliteFileFingerprint;
 };
 
-// A checkpoint can leave an empty WAL or remove it. A rollback journal has no such equivalence.
 function nonEmptyWal<T extends { size: bigint }>(wal: T | undefined): T | undefined {
   return wal?.size === 0n ? undefined : wal;
 }
@@ -64,8 +63,6 @@ export function hasDefiniteSqliteFileGenerationMismatch(
   pathname: string,
   expected: SqliteFileGeneration,
 ): boolean {
-  // Metadata can only rule a generation out. Uncertain reads and possible matches
-  // still need the stable descriptor and content checks.
   function differs(suffix: "" | "-journal" | "-wal", recorded: SqliteFileFingerprint | undefined) {
     let current: BigIntStats | undefined;
     try {
