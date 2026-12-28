@@ -446,7 +446,8 @@ describe("attached app process lifetime", () => {
       if (launch?.type !== "return") {
         throw new Error("Missing supervised launch for the foreground fixture");
       }
-      await withinTest(launch.value, signal);
+      const run = await withinTest(launch.value, signal);
+      expect(run.activity.resultSettled).toBe(false);
       const first = Promise.race([
         foreground.then(() => "foreground"),
         drainReached.promise.then(() => "drain"),
@@ -456,7 +457,7 @@ describe("attached app process lifetime", () => {
         expect(withinTest(first, signal)).resolves.toBe("foreground"),
         withinTest(stopping, signal),
       ]);
-      expect(await foreground).toMatchObject({ killed: true });
+      expect(await foreground).toMatchObject({ killed: true, termination: "signal" });
     } finally {
       try {
         await workspace.processes.close();
