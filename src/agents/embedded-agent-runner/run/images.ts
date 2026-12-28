@@ -5,7 +5,7 @@ import {
   MAX_VIDEO_BYTES,
   isNativeAudioMime,
 } from "@openclaw/media-core/constants";
-import { normalizeMimeType } from "@openclaw/media-core/mime";
+import { detectMime, normalizeMimeType } from "@openclaw/media-core/mime";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeLowercaseStringOrEmpty } from "@openclaw/normalization-core/string-coerce";
 import {
@@ -589,7 +589,7 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
-  supportsOgg?: boolean;
+  sendOggVoiceNotes?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
@@ -652,7 +652,7 @@ async function materializeAudioFact(
   if (
     loaded?.kind !== "audio" ||
     loaded.buffer.length > budget.remaining ||
-    !(isNativeAudioMime(mimeType) || (options.supportsOgg && mimeType === "audio/ogg"))
+    !isNativeAudioMime(mimeType)
   ) {
     if (current) {
       throw new Error(
@@ -665,6 +665,30 @@ async function materializeAudioFact(
   }
   budget.remaining -= loaded.buffer.length;
   return { type: "audio", data: loaded.buffer.toString("base64"), mimeType };
+}
+
+async function loadOggVoiceNote(
+  fact: MediaFact,
+  options: PromptMediaOptions,
+  budget: { remaining: number },
+): Promise<ModelInputContent[]> {
+  const uri = [fact.url, fact.path].find((value) => value?.startsWith("media://inbound/"));
+  if (!uri || fact.source || normalizeMimeType(fact.contentType) !== "audio/ogg") {
+    return [];
+  }
+  const loaded = await loadMediaFromRef(
+    { raw: uri, type: "media-uri", resolved: uri },
+    { ...options, maxBytes: budget.remaining },
+    "Voice note",
+    true,
+  );
+  options.signal?.throwIfAborted();
+  const sniffed = normalizeMimeType(await detectMime({ buffer: loaded?.buffer }));
+  if (!loaded || loaded.buffer.length > budget.remaining || sniffed !== "audio/ogg") {
+    return [];
+  }
+  budget.remaining -= loaded.buffer.length;
+  return [{ type: "audio", data: loaded.buffer.toString("base64"), mimeType: "audio/ogg" }];
 }
 
 export async function materializeCurrentInputAudio(
@@ -794,6 +818,11 @@ async function materializePromptMediaMessages(
         resolvedMedia.some(isRecordedAudioFact)
       ) {
         projected.push(unsupportedAudio);
+      }
+      if (options.sendOggVoiceNotes && index === activeUserIndex) {
+        for (const fact of resolvedMedia) {
+          projected.push(...(await loadOggVoiceNote(fact, options, audioBudget)));
+        }
       }
       if (!nativeAudio && !resolvedMedia.some(isVideoMediaFact)) {
         return [...projected, ...images];

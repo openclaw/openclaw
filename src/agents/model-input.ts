@@ -111,12 +111,9 @@ export function hasAuthoredInputWithoutAudio(params: {
   );
 }
 
-export function configuredOggMode(params: ConfiguredModelRef) {
+export function configuredModelAcceptsOgg(params: ConfiguredModelRef): boolean {
   const configured = configuredInput(params);
-  return (params.api ?? configured.api) === "openai-responses" &&
-    configured.modalities?.includes("audio")
-    ? configured.ogg
-    : undefined;
+  return (params.api ?? configured.api) === "openai-responses" && configured.ogg === true;
 }
 
 export function configuredModelSupportsNativeVideo(params: ConfiguredModelRef): boolean {

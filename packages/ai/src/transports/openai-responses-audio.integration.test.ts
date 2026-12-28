@@ -58,7 +58,7 @@ it("sends Ogg unchanged only when the Responses route opts in", async () => {
   };
   const result = await (
     await transport(
-      { ...model, mediaInput: { audio: { ogg: "original" } } },
+      { ...model, mediaInput: { audio: { ogg: true } } },
       { messages: [userMessage("canonical")] },
       requestOptions,
     )

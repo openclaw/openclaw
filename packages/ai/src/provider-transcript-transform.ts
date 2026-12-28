@@ -79,7 +79,7 @@ export function projectProviderMessages(
       if (supportsAudio && block.type === "audio") {
         const reason = invalidAudioReason(
           block,
-          model.api === "openai-responses" && model.mediaInput?.audio?.ogg !== undefined,
+          model.api === "openai-responses" && model.mediaInput?.audio?.ogg === true,
         );
         result.push(reason ? { type: "text", text: reason } : block);
         continue;

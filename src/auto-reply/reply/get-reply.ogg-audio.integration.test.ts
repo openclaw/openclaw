@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { installPrivateUpdateHandoffStore } from "../../../test/helpers/private-update-handoff-store.js";
 import { disposeAllSessionMcpRuntimes } from "../../agents/agent-bundle-mcp-manager-api.js";
 import { bindSessionMcpRuntimeTestScheduler } from "../../agents/agent-bundle-mcp-manager.test-support.js";
@@ -23,23 +23,25 @@ const page = Buffer.alloc(27);
 page.write("OggS");
 page[5] = 2;
 page[26] = 1;
-const ogg = Buffer.concat([
+const voiceNote = Buffer.concat([
   page,
   Buffer.from([19]),
   Buffer.from("OpusHead"),
   Buffer.from([1, 1, 0, 0, 0x80, 0xbb, 0, 0, 0, 0, 0]),
   Buffer.from("synthetic note ".repeat(200)),
 ]);
-const recording = `data:audio/ogg;base64,${ogg.toString("base64")}`;
+const recording = `data:audio/ogg;base64,${voiceNote.toString("base64")}`;
 
-type Mode = "original" | "with-transcript";
 type Options = {
-  mode?: Mode;
+  ogg?: boolean;
+  /** The chat's default model; a different one is then chosen with /model. */
+  start?: "other";
+  turns?: string[];
   /** The first model rejects the request, so the turn falls back to this input. */
   fallbackInput?: ("text" | "audio")[];
-  /** Sends a second, text-only turn to the model without the setting. */
-  followUp?: boolean;
   bytes?: Buffer;
+  source?: "quote";
+  audio?: { enabled?: boolean; scope?: { default: "deny" } };
 };
 
 async function requestsFor(options: Options): Promise<string[]> {
@@ -82,7 +84,7 @@ async function requestsFor(options: Options): Promise<string[]> {
         if (!address || typeof address === "string") {
           throw new Error("Expected a TCP listener");
         }
-        const provider = (id: string, input: ("text" | "audio")[], mode?: Mode) => ({
+        const provider = (id: string, input: ("text" | "audio")[], ogg?: boolean) => ({
           baseUrl: `http://${address.address}:${address.port}/${id}/v1`,
           apiKey: "synthetic-key",
           agentRuntime: { id: "openclaw" },
@@ -97,7 +99,7 @@ async function requestsFor(options: Options): Promise<string[]> {
               contextWindow: 128_000,
               maxTokens: 1024,
               cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              ...(mode ? { mediaInput: { audio: { ogg: mode } } } : {}),
+              ...(ogg ? { mediaInput: { audio: { ogg } } } : {}),
             },
           ],
         });
@@ -107,7 +109,7 @@ async function requestsFor(options: Options): Promise<string[]> {
             defaults: {
               skipBootstrap: true,
               model: {
-                primary: "hears/voice",
+                primary: `${options.start ?? "hears"}/voice`,
                 ...(options.fallbackInput ? { fallbacks: ["other/voice"] } : {}),
               },
               models: { "hears/voice": {}, "other/voice": {} },
@@ -115,7 +117,7 @@ async function requestsFor(options: Options): Promise<string[]> {
           },
           models: {
             providers: {
-              hears: provider("hears", ["text", "audio"], options.mode),
+              hears: provider("hears", ["text", "audio"], options.ogg),
               other: provider("other", options.fallbackInput ?? ["text", "audio"]),
             },
           },
@@ -124,6 +126,7 @@ async function requestsFor(options: Options): Promise<string[]> {
           tools: {
             deny: ["*"],
             media: {
+              ...(options.audio ? { audio: options.audio } : {}),
               models: [
                 {
                   type: "cli",
@@ -140,7 +143,7 @@ async function requestsFor(options: Options): Promise<string[]> {
         const inbound = path.join(state.stateDir, "media", "inbound");
         await fs.mkdir(inbound, { recursive: true });
         const file = path.join(inbound, "note.ogg");
-        await fs.writeFile(file, options.bytes ?? ogg);
+        await fs.writeFile(file, options.bytes ?? voiceNote);
         const send = async (text: string, id: string, media: object[] = []) =>
           await getReplyFromConfig(
             {
@@ -163,12 +166,18 @@ async function requestsFor(options: Options): Promise<string[]> {
             {},
             cfg,
           );
-        await send("listen to this", "1", [
-          { path: file, contentType: "audio/ogg", kind: "audio" },
-        ]);
-        if (options.followUp) {
-          await send("/model other/voice", "2");
-          await send("thanks", "3");
+        if (options.start) {
+          await send("/model hears/voice", "model");
+        }
+        const note = {
+          path: file,
+          contentType: "audio/ogg",
+          kind: "audio",
+          source: options.source,
+        };
+        for (const [index, text] of (options.turns ?? ["listen to this"]).entries()) {
+          await send(text, String(index), index === 0 ? [note] : []);
+          await vi.waitFor(() => expect(requests.length).toBeGreaterThan(index), 30_000);
         }
         return requests;
       } finally {
@@ -180,42 +189,48 @@ async function requestsFor(options: Options): Promise<string[]> {
   );
 }
 
+const heard = (request: string) => request.split(recording).length - 1;
+const read = (request: string) => request.split("spoken words").length - 1;
+
+it("sends a voice note as text until the model is allowed to hear it", async () => {
+  const [request] = await requestsFor({});
+  expect([heard(request!), read(request!)]).toEqual([0, 1]);
+});
+
+it("sends the recording and its words, then only the words", async () => {
+  const requests = await requestsFor({ ogg: true, turns: ["listen to this", "thanks"] });
+  expect(requests.map((request) => [heard(request), read(request)])).toEqual([
+    [1, 1],
+    [0, 1],
+  ]);
+});
+
+it("sends only the recording when transcription is off", async () => {
+  const [request] = await requestsFor({ ogg: true, audio: { enabled: false } });
+  expect([heard(request!), read(request!)]).toEqual([1, 0]);
+});
+
+it("uses the model chosen for the chat", async () => {
+  const requests = await requestsFor({ ogg: true, start: "other", turns: ["listen to this"] });
+  expect(requests.at(-1)!.startsWith("/hears/")).toBe(true);
+  expect(heard(requests.at(-1)!)).toBe(1);
+});
+
+it.each([["text"], ["text", "audio"]] as const)(
+  "sends only the words when the turn falls back to a model without the setting (%s)",
+  async (...input) => {
+    const requests = await requestsFor({ ogg: true, fallbackInput: [...input] });
+    const fallback = requests.findLast((request) => request.startsWith("/other/"))!;
+    expect(fallback).not.toContain("audio/ogg;base64");
+    expect(read(fallback)).toBe(1);
+  },
+);
+
 it.each([
-  { mode: undefined, heard: false, read: true },
-  { mode: "original", heard: true, read: false },
-  { mode: "with-transcript", heard: true, read: true },
-] as const)("sends what $mode asks for", async ({ mode, heard, read }) => {
-  const [request] = await requestsFor({ mode });
-  expect(request!.split(recording)).toHaveLength(heard ? 2 : 1);
-  expect(request!.split("spoken words")).toHaveLength(read ? 2 : 1);
+  { reason: "the file is not Ogg", bytes: Buffer.alloc(4096, 0x7f) },
+  { reason: "the note was quoted", source: "quote" as const },
+  { reason: "audio is denied for the chat", audio: { scope: { default: "deny" as const } } },
+])("does not send the recording when $reason", async ({ reason: _reason, ...options }) => {
+  const [request] = await requestsFor({ ogg: true, ...options });
+  expect(request).not.toContain("audio/ogg;base64");
 });
-
-it.each(["original", "with-transcript"] as const)(
-  "sends only the words when %s falls back to a model without the setting",
-  async (mode) => {
-    for (const fallbackInput of [["text"], ["text", "audio"]] as const) {
-      const requests = await requestsFor({ mode, fallbackInput: [...fallbackInput] });
-      const fallback = requests.findLast((request) => request.startsWith("/other/"));
-      expect(fallback).not.toContain("audio/ogg;base64");
-      expect(fallback!.split("spoken words")).toHaveLength(2);
-    }
-  },
-);
-
-it("keeps an earlier recording from a model without the setting", async () => {
-  const requests = await requestsFor({ mode: "original", followUp: true });
-  const last = requests.at(-1)!;
-  expect(last.startsWith("/other/")).toBe(true);
-  expect(last).toContain("thanks");
-  expect(last).not.toContain("audio/ogg;base64");
-});
-
-it.each(["original", "with-transcript"] as const)(
-  "transcribes a file that is only labelled Ogg (%s)",
-  async (mode) => {
-    const bytes = Buffer.alloc(4096, 0x7f);
-    const [request] = await requestsFor({ mode, bytes });
-    expect(request).not.toContain(bytes.toString("base64").slice(0, 200));
-    expect(request!.split("spoken words")).toHaveLength(2);
-  },
-);

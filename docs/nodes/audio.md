@@ -15,9 +15,9 @@ When audio understanding is on, OpenClaw transcribes the first audio attachment.
 
 For plugin callers, file transcription returns `decision.attachmentProcessing`, keyed by attachment index. The value is `"completed"`, even when the transcript is empty, or `"omitted"`.
 
-## Send the original Ogg voice note
+## Let the reply model hear voice notes
 
-A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, let the reply model hear voice notes. Include `audio` in that model's `input` and set `mediaInput.audio.ogg`:
+A transcript loses tone and background sound. If your `openai-responses` endpoint accepts Ogg data URLs, set `mediaInput.audio.ogg` on a model that has `audio` in its `input`:
 
 ```json5
 {
@@ -31,7 +31,7 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
             id: "my-model",
             name: "My model",
             input: ["text", "audio"],
-            mediaInput: { audio: { ogg: "original" } },
+            mediaInput: { audio: { ogg: true } },
           },
         ],
       },
@@ -40,15 +40,12 @@ A transcript loses tone and background sound. If your `openai-responses` endpoin
 }
 ```
 
-| `mediaInput.audio.ogg` | The reply model gets                |
-| ---------------------- | ----------------------------------- |
-| not set (default)      | The transcript                      |
-| `"original"`           | The recording, without a transcript |
-| `"with-transcript"`    | The recording and the transcript    |
+That model then gets the original Ogg voice note along with the transcript.
 
-- With `"original"`, spoken commands and transcript echo do not work, because nothing is transcribed first. If the turn falls back to a model without this setting, OpenClaw transcribes the note then.
-- Recordings stay in the conversation. Later requests to a model with this setting can include them again. Models without it never receive them, so after a later switch they do not know what an `"original"` note said.
-- Quoted voice notes are not sent. A `tools.media.audio.scope` that denies the chat also applies here.
+- The recording goes only with the message it arrived in. Later messages send the transcript.
+- Models without the setting get the transcript only.
+- To send the recording without a transcript, also set `tools.media.audio.enabled: false`. Models that cannot hear it then get neither.
+- Quoted voice notes and files that are not really Ogg are not sent. A `tools.media.audio.scope` that denies the chat applies here too.
 
 ## Auto-detection (default)
 

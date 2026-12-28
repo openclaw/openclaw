@@ -149,7 +149,7 @@ Manifests do not author recommendations: `recommendedModels` is ignored. See the
 | `inference`                 | `object`                                                       | [Task-specific inference metadata](#task-specific-inference-metadata).      |
 | `upstreamModel`             | `string`                                                       | `provider/model` ref of the same upstream model in another bundled catalog. |
 | `family`                    | `string`                                                       | [Model family](#model-family); overrides the provider `family`.             |
-| `mediaInput`                | `object`                                                       | Per-modality input config. `image` and `audio`.                             |
+| `mediaInput`                | `object`                                                       | Per-modality input config. `image` is the only modality.                    |
 | `status`                    | `"available"` \| `"preview"` \| `"deprecated"` \| `"disabled"` | Listing status. Suppress only when the row must not appear at all.          |
 | `statusReason`              | `string`                                                       | Reason shown with a non-available status.                                   |
 | `replaces`                  | `string[]`                                                     | Older model ids this model supersedes.                                      |
