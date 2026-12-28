@@ -570,15 +570,10 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     deadline === undefined
       ? undefined
       : { waitMs: Math.max(0, Math.ceil(remainingMonotonicMs(deadline))) };
-  const finish = async (
-    entry: SessionEntry,
-    title: string | null,
-    fallbackReady: boolean,
-    signal?: AbortSignal,
-  ) => {
+  const persistTitle = async (entry: SessionEntry, title: string | null, signal?: AbortSignal) => {
     const displayName =
       title ?? (autoTitleSessionKind(sessionKey) === "native" ? createCrustaceanSlug() : null);
-    if (!displayName && fallbackReady) {
+    if (!displayName && entry.titleFallbackReady) {
       return false;
     }
     const titleExpired = () => deadline !== undefined && remainingMonotonicMs(deadline) <= 0;
@@ -639,34 +634,51 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     }
     const deferred = Boolean(params.openingReply);
     const dashboard = autoTitleSessionKind(sessionKey) === "dashboard";
-    let fallbackReady = entry.titleFallbackReady === true;
-    const publishFallback = async () => {
-      if (!fallbackReady) {
-        try {
-          await finish(entry, null, false);
-        } catch (error) {
-          if (deferred || memory || params.commitGuard || params.withSource) {
-            throw error;
-          }
-          return;
-        }
-        fallbackReady = true;
-      }
-      markStarted(false);
+    const warnFallback = (error: unknown) => {
+      sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
     };
-    const expirePreparation = () => {
-      if (dashboard && !fallbackReady) {
-        void trackAsyncWork(() =>
-          runWithRetainedGatewayRootWork(async () => {
-            if ((await finish(entry, null, false, getAsyncWorkSignal())) === "fallback") {
-              params.onTitleStateChanged?.();
-            }
-          }),
-        ).catch((error: unknown) => {
-          sessionLog.warn(`Dashboard title fallback failed: ${formatErrorMessage(error)}`);
-        });
+    const startFallback = async () => {
+      if (entry.titleFallbackReady) {
+        markStarted(false);
+        return;
       }
-      return false;
+      const owner = sessionTitleRequests.get(requestTarget);
+      const write = trackAsyncWork(() =>
+        runWithRetainedGatewayRootWork(async () => {
+          const stored = await persistTitle(entry, null, getAsyncWorkSignal());
+          if (
+            sessionTitleRequests.get(requestTarget) === owner &&
+            sessionTitleRequests.isPending(requestTarget)
+          ) {
+            markStarted(false);
+          } else if (stored === "fallback") {
+            params.onTitleStateChanged?.();
+          }
+        }),
+      );
+      if (
+        (await awaitWithinDeadline(() => write, deadline, monotonicNow)) ===
+        ABSOLUTE_DEADLINE_EXPIRED
+      ) {
+        void write.catch(warnFallback);
+      }
+    };
+    let fallback: Promise<void> | undefined;
+    const publishFallback = (beforeRetry = false) => {
+      const work = (fallback ??= startFallback());
+      return beforeRetry && !memory && !params.commitGuard
+        ? work.catch((error: unknown) => {
+            getAsyncWorkSignal()?.throwIfAborted();
+            warnFallback(error);
+          })
+        : work;
+    };
+    const finish = async (title: string | null) => {
+      if (dashboard && !title) {
+        await publishFallback();
+        return false;
+      }
+      return (await persistTitle(entry, title)) === "title";
     };
     if (deferred && dashboard) {
       await publishFallback();
@@ -686,7 +698,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
       monotonicNow,
     );
     if (skillCommands === ABSOLUTE_DEADLINE_EXPIRED) {
-      return expirePreparation();
+      return dashboard ? await finish(null) : false;
     }
     const transcriptScope = {
       agentId: params.agentId,
@@ -704,7 +716,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           monotonicNow,
         );
     if (transcript === ABSOLUTE_DEADLINE_EXPIRED) {
-      return expirePreparation();
+      return dashboard ? await finish(null) : false;
     }
     assertMemoryCurrent();
     const transcriptText = transcript?.firstUserMessage ?? "";
@@ -784,7 +796,8 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
         ...(!deferred && params.retryAfter
           ? {
               retryAfter: params.retryAfter,
-              onBeforeRetry: dashboard && !params.withSource ? publishFallback : undefined,
+              onBeforeRetry:
+                dashboard && !params.withSource ? () => publishFallback(true) : undefined,
             }
           : {}),
         onFallback: params.onFallback,
@@ -793,7 +806,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
     const withSource = params.withSource;
     if (!withSource) {
       params.commitGuard?.();
-      return (await finish(entry, await generate(), fallbackReady)) === "title";
+      return await finish(await generate());
     }
     return await runWithAsyncWorkResources(
       async () => {
@@ -811,7 +824,7 @@ export async function maybeGenerateSessionTitle(params: SessionTitleParams): Pro
           void completion.catch(() => undefined);
           return { completion };
         }, acquisition);
-        return (await finish(entry, await pending.completion, fallbackReady)) === "title";
+        return await finish(await pending.completion);
       },
       { cancelOnError: true },
     );

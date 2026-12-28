@@ -480,17 +480,33 @@ describe("maybeGenerateDashboardSessionTitle", () => {
   );
 
   it.each([
+    ["opening reply", "excerpt"],
+    ["before retry", "excerpt"],
     ["skill commands", "excerpt"],
     ["transcript", "saved title"],
     ["skill commands", "new occurrence"],
     ["transcript", "lost custody"],
+    ["null result", "cancelled"],
+    ["model failure", "write rejected"],
   ] as const)(
-    "releases expired %s naming before its queued fallback write (%s)",
+    "releases %s naming at its deadline with one owned fallback write (%s)",
     async (stage, outcome) => {
       vi.useFakeTimers();
-      const late = createDeferredCore<null>();
-      const prep = stage === "skill commands" ? mocks.prepareSkills : mocks.readTranscript;
-      prep.mockReturnValueOnce(late.promise);
+      const prep = createDeferredCore<null>();
+      const reply = createDeferredCore<string>();
+      if (stage === "skill commands" || stage === "transcript") {
+        (stage === "skill commands"
+          ? mocks.prepareSkills
+          : mocks.readTranscript
+        ).mockReturnValueOnce(prep.promise);
+      }
+      const failedModel =
+        stage === "null result" || stage === "model failure" || stage === "before retry";
+      if (stage === "model failure") {
+        mocks.generate.mockRejectedValueOnce(new Error("No available title model"));
+      } else if (failedModel) {
+        mocks.generate.mockResolvedValueOnce(null);
+      }
       const write = createDeferredCore();
       const titleAck = createDeferredCore();
       const label = pendingLabel();
@@ -511,9 +527,13 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       const notify = vi.fn(() => sessionTitleRequests.isPending(params));
       const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
       let current = true;
+      const deferred = stage === "opening reply";
+      const release = deferred ? sessionTitleRequests.holdCreation(params) : undefined;
       const expired = owner.run(() =>
         maybeGenerateDashboardSessionTitle({
           ...params,
+          openingReply: deferred ? reply.promise : undefined,
+          retryAfter: stage === "before retry" ? reply.promise : undefined,
           commitGuard: () => {
             if (!current) {
               throw new Error("title custody lost");
@@ -522,15 +542,23 @@ describe("maybeGenerateDashboardSessionTitle", () => {
           onTitleStateChanged: notify,
         }),
       );
+      release?.();
+      const settled = vi.fn();
+      void expired.then(settled, settled);
       let next: Promise<boolean> | undefined;
       try {
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(prep).toHaveBeenCalledOnce();
+        await vi.advanceTimersByTimeAsync(999);
+        const preparationExpired = stage === "skill commands" || stage === "transcript";
+        expect(mocks.patch).toHaveBeenCalledTimes(preparationExpired ? 0 : 1);
+        expect(sessionTitleRequests.isPending(params)).toBe(true);
+        expect(settled).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
         expect(mocks.patch).toHaveBeenCalledOnce();
         expect(mocks.load()).toEqual(baseEntry);
-        await expect(Promise.race([expired, Promise.resolve("pending")])).resolves.toBe(false);
+        expect(settled).toHaveBeenCalledExactlyOnceWith(false);
         expect(sessionTitleRequests.get(params)).toBeUndefined();
-        expect(notify.mock.results.map(({ value }) => value)).toEqual([true, false]);
+        const initialStates = deferred ? [false] : [true, false];
+        expect(notify.mock.results.map(({ value }) => value)).toEqual(initialStates);
         expect(owner.hasPendingWork).toBe(true);
 
         if (outcome === "new occurrence") {
@@ -546,20 +574,31 @@ describe("maybeGenerateDashboardSessionTitle", () => {
           expect(mocks.load().displayName).toBe("Release Planning");
         }
         current = outcome !== "lost custody";
-        late.resolve(null);
-        write.resolve();
+        if (outcome === "cancelled") {
+          owner.beginClose(new Error("title owner closed"));
+        }
+        prep.resolve(null);
+        reply.resolve("Late reply");
+        if (outcome === "write rejected") {
+          write.reject(new Error("fallback write refused"));
+        } else {
+          write.resolve();
+        }
         await vi.advanceTimersByTimeAsync(0);
         expect(owner.hasPendingWork).toBe(false);
         expect(sessionTitleRequests.get(params)).toBe(newOwner);
         expect(sessionTitleRequests.isPending(params)).toBe(true);
         expect(notify.mock.results.map(({ value }) => value)).toEqual(
-          outcome === "excerpt" ? [true, false, true] : [true, false],
+          outcome === "excerpt" ? [...initialStates, true] : initialStates,
         );
         expect(mocks.load().titleFallbackReady).toBe(outcome === "excerpt" ? true : undefined);
-        if (outcome === "lost custody") {
-          expect(warn).toHaveBeenCalledExactlyOnceWith(
-            expect.stringContaining("title custody lost"),
-          );
+        if (outcome === "lost custody" || outcome === "cancelled" || outcome === "write rejected") {
+          const reason = {
+            "lost custody": "title custody lost",
+            cancelled: "title owner closed",
+            "write rejected": "fallback write refused",
+          }[outcome];
+          expect(warn).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(reason));
         } else {
           expect(warn).not.toHaveBeenCalled();
         }
@@ -567,10 +606,11 @@ describe("maybeGenerateDashboardSessionTitle", () => {
         titleAck.resolve();
         await expect(next).resolves.toBe(true);
         expect(mocks.load().displayName).toBe("Release Planning");
-        expectCalls(1, mocks.generate);
+        expectCalls(failedModel ? 2 : 1, mocks.generate);
         expectCalls(2, mocks.patch);
       } finally {
-        late.resolve(null);
+        prep.resolve(null);
+        reply.resolve("Late reply");
         write.resolve();
         label.resolve("Release Planning");
         titleAck.resolve();
@@ -656,6 +696,24 @@ describe("maybeGenerateDashboardSessionTitle", () => {
       expect(mocks.generate).toHaveBeenCalledTimes(2);
     },
   );
+
+  it("reports a rejected interim fallback without blocking a successful model retry", async () => {
+    const warn = vi.spyOn(sessionLog, "warn").mockImplementation(() => {});
+    mocks.patch.mockRejectedValueOnce(new Error("interim write refused"));
+    mocks.generate.mockResolvedValueOnce(null);
+    try {
+      await expect(
+        maybeGenerateDashboardSessionTitle({ ...titleParams(), retryAfter: Promise.resolve() }),
+      ).resolves.toBe(true);
+      expect(mocks.load().displayName).toBe("Release Planning");
+      expectCalls(2, mocks.generate, mocks.patch);
+      expect(warn).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining("interim write refused"),
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
 
   it("retries after a long opening turn when no title deadline was configured", async () => {
     vi.useFakeTimers();
