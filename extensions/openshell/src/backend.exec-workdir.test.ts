@@ -13,6 +13,7 @@ import { createSandboxTestContext } from "openclaw/plugin-sdk/test-fixtures";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import type { OpenShellSkillsWorkspacePublication } from "./backend.types.js";
 import { resolveOpenShellPluginConfig } from "./config.js";
+import { LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON } from "./legacy-skills-probe.js";
 import {
   cliMocks,
   sandboxMocks as sdkMocks,
@@ -2172,6 +2173,79 @@ it("keeps a mismatched legacy guest skills view unresolved instead of presenting
   expect(sshCalls("rm -rf")).toHaveLength(clearsBefore);
   expect([...publicationStore.values.values()]).toEqual(["incomplete"]);
 });
+
+it.runIf(process.platform === "linux")(
+  "scopes invalid legacy guest names to their containing skills subtree using the real probe",
+  async () => {
+    const workspaceDir = await createWorkspace();
+    const skillsWorkspaceDir = await createWorkspace("legacy-host");
+    const guest = await createWorkspace("legacy-guest");
+    for (const dir of [guest, skillsWorkspaceDir]) {
+      await writeFiles(dir, { "demo/SKILL.md": "published", "other/NOTE.md": "other" });
+    }
+    const addInvalid = async (dir: string) =>
+      fs.writeFile(
+        Buffer.concat([Buffer.from(path.join(guest, dir, "bad-")), Buffer.from([0xff])]),
+        "invalid",
+      );
+    await addInvalid("other");
+    const scope = "agent:legacy-invalid-guest";
+    const original = await createBackend(scope, workspaceDir, {
+      skillsWorkspaceDir,
+      gateway: "before",
+    });
+    sdkMocks.runSshSandboxCommand.mockImplementation(async ({ remoteCommand }) => {
+      const command = String(remoteCommand);
+      return sshResult(
+        command.includes("python3 -c")
+          ? execFileSync("python3", ["-c", LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON, guest], {
+              encoding: "utf8",
+            })
+          : command.includes("openclaw-validate-workdir")
+            ? "/sandbox\n"
+            : "",
+      );
+    });
+    const publicationStore = createMemoryPublicationStore();
+    const backend = await createBackend(scope, workspaceDir, {
+      skillsWorkspaceDir,
+      workspaceAccess: "rw",
+      gateway: "after",
+      publicationStore,
+      registeredRuntimeIds: [original.runtimeId],
+    });
+    const sandbox = createSandboxTestContext({
+      overrides: {
+        backendId: "openshell",
+        workspaceDir,
+        agentWorkspaceDir: workspaceDir,
+        containerWorkdir: backend.workdir,
+        backend,
+        skillsWorkspaceDir,
+        workspaceAccess: "rw",
+      },
+    });
+    const bridge = expectDefined(backend.createFsBridge?.({ sandbox }), "legacy bridge");
+    const admission = expectDefined(bridge.copySourceAdmission, "legacy admission");
+    const root = "/sandbox/.openclaw/sandbox-skills";
+    const authorize = async (filePath: string) => {
+      const paths = await admission.resolvePolicyPaths({ filePath, recursive: true });
+      return { filePath, expectedPolicyPath: paths[0], expectedPolicyPaths: paths };
+    };
+    await expect(authorize(root)).rejects.toThrow("publication is incomplete");
+    await expect(authorize(root + "/other")).rejects.toThrow("publication is incomplete");
+    const dir = await authorize(root + "/demo");
+    await expect(admission.readDirectory(dir)).resolves.toEqual([
+      { name: "SKILL.md", isDirectory: false, isFile: true },
+    ]);
+    await expect(bridge.readFile(await authorize(root + "/demo/SKILL.md"))).resolves.toEqual(
+      Buffer.from("published"),
+    );
+    await addInvalid("demo");
+    await expect(admission.readDirectory(dir)).rejects.toThrow("changed after authorization");
+    await expect(authorize(root + "/demo")).rejects.toThrow("publication is incomplete");
+  },
+);
 
 it.runIf(process.platform === "linux")(
   "reattaches legacy skills with a non-UTF-8 host-only sibling",

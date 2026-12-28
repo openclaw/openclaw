@@ -12,6 +12,7 @@ export type OpenShellSandboxBackend = SandboxBackendHandle &
 export type OpenShellSkillsWorkspacePublication = "uploaded" | "empty" | "absent" | "incomplete";
 
 export type OpenShellMirrorBackend = {
+  publicationPlan?: ReturnType<typeof import("./workspace-roots.js").openShellPublicationPlan>;
   remoteAgentWorkspaceDir: string;
   /**
    * Reports the settled view of the materialized skills guest root:

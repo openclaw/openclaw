@@ -46,6 +46,7 @@ import {
   withOpenShellCreationSource,
 } from "./creation-source.js";
 import { OpenShellFsBridge } from "./fs-bridge.js";
+import { LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON } from "./legacy-skills-probe.js";
 import {
   captureMirrorBaseline,
   createMirrorShadowMatcher,
@@ -59,11 +60,10 @@ import {
 } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
-  orderOpenShellWorkspaceRoots,
+  openShellPublicationPlan,
   resolveOpenShellWorkspaceRoot,
   resolveRemoteMaterializedSkillsWorkspaceDir,
   workspaceShadowPaths,
-  type OpenShellWorkspaceRoot,
 } from "./workspace-roots.js";
 
 type OpenShellSkillsPublicationStore = Pick<
@@ -169,71 +169,6 @@ function openShellRuntimeIdentityKey(execContext: OpenShellExecContext): string 
 let openShellDetachedCreateSupport: { key: string; promise: Promise<boolean> } | undefined;
 const REMOTE_MANAGED_ROOTS_EMPTY_SCRIPT =
   'for root in "$@"; do if [ -d "$root" ] && [ -n "$(ls -A "$root")" ]; then printf "1\\n"; exit 0; fi; done; printf "0\\n"';
-const LEGACY_SKILLS_PUBLICATION_PROBE_PYTHON = `
-import json, os, stat, sys
-root = sys.argv[1]
-try:
-    root_stat = os.lstat(root)
-except FileNotFoundError:
-    print(json.dumps({"status": "absent"}))
-    sys.exit(0)
-except OSError:
-    sys.exit(1)
-if stat.S_ISLNK(root_stat.st_mode) or not stat.S_ISDIR(root_stat.st_mode):
-    sys.exit(1)
-exclude_top = {"hooks", "git-hooks", ".git"}
-entries = []
-def walk(directory, relative, top):
-    try:
-        names = sorted(os.listdir(directory), key=lambda n: n.encode("utf-8"))
-    except OSError:
-        sys.exit(1)
-    for name in names:
-        lower = name.strip().lower() if top else name.lower()
-        if (top and lower in exclude_top) or (not top and lower == ".git"):
-            continue
-        full = os.path.join(directory, name)
-        rel = name if not relative else relative + "/" + name
-        try:
-            entry_stat = os.lstat(full)
-        except OSError:
-            sys.exit(1)
-        if stat.S_ISLNK(entry_stat.st_mode):
-            continue
-        if stat.S_ISDIR(entry_stat.st_mode):
-            owner = os.path.join(full, ".openclaw-mirror-owner")
-            marker = os.path.join(owner, ".git")
-            owner_is_dir = False
-            marker_stat = None
-            try:
-                owner_stat = os.lstat(owner)
-                owner_is_dir = stat.S_ISDIR(owner_stat.st_mode)
-            except FileNotFoundError:
-                owner_is_dir = False
-            except OSError:
-                sys.exit(1)
-            if owner_is_dir:
-                try:
-                    marker_stat = os.lstat(marker)
-                except FileNotFoundError:
-                    marker_stat = None
-                except OSError:
-                    sys.exit(1)
-            if (
-                owner_is_dir
-                and marker_stat is not None
-                and stat.S_ISREG(marker_stat.st_mode)
-                and marker_stat.st_size == 0
-            ):
-                continue
-            entries.append({"type": "d", "path": rel})
-            walk(full, rel, False)
-        elif stat.S_ISREG(entry_stat.st_mode):
-            entries.append({"type": "f", "path": rel})
-walk(root, "", True)
-entries.sort(key=lambda entry: entry["path"].encode("utf-8"))
-print(json.dumps({"status": "entries", "entries": entries}, separators=(",", ":")))
-`;
 async function hostSkillsPublicationEntries(
   root: string,
   guestKeys: ReadonlySet<string>,
@@ -714,13 +649,17 @@ class OpenShellSandboxBackendImpl {
         !entry ||
         typeof entry !== "object" ||
         !("type" in entry) ||
-        (entry.type !== "d" && entry.type !== "f") ||
+        (entry.type !== "d" && entry.type !== "f" && entry.type !== "unrepresentable") ||
         !("path" in entry) ||
         typeof entry.path !== "string"
       ) {
         throw new Error("legacy skills publication probe returned an invalid result");
       }
-      guestKeys.add(`${entry.type}:${entry.path}`);
+      if (entry.type === "unrepresentable") {
+        guestKeys.add(`u:${entry.path}/`);
+      } else {
+        guestKeys.add(`${entry.type}:${entry.path}`);
+      }
     }
     const skillsWorkspaceDir = this.params.createParams.skillsWorkspaceDir;
     if (!skillsWorkspaceDir) {
@@ -734,8 +673,6 @@ class OpenShellSandboxBackendImpl {
     if (!hasUnpublished && availableEntries.size === guestKeys.size) {
       return { state: "uploaded" };
     }
-    // Only ancestors of an unmatched guest entry lose subtree completeness.
-    // Keep verified files and complete sibling directories independently usable.
     availableEntries.add("d:");
     for (const key of guestKeys) {
       if (availableEntries.has(key)) {
@@ -816,6 +753,7 @@ class OpenShellSandboxBackendImpl {
 
   private createMirrorFsBridge(sandbox: OpenShellFsBridgeContext): SandboxFsBridge {
     const bridge = new OpenShellFsBridge(sandbox, {
+      publicationPlan: this.publicationPlan(),
       remoteAgentWorkspaceDir: this.params.remoteAgentWorkspaceDir,
       skillsWorkspacePublication: () => this.getSkillsWorkspacePublication(),
       skillsWorkspacePublicationAvailableEntries: () =>
@@ -1387,30 +1325,20 @@ class OpenShellSandboxBackendImpl {
     );
   }
 
-  private workspaceUploadRoots(): Array<{
-    remote: string;
-    local: string;
-    owner: "workspace" | "agent";
-  }> {
+  private publicationPlan() {
     const { createParams, remoteWorkspaceDir, remoteAgentWorkspaceDir } = this.params;
-    const roots: OpenShellWorkspaceRoot<string>[] = [
-      { remote: remoteWorkspaceDir, owner: "workspace", value: createParams.workspaceDir },
-    ];
-    if (
-      createParams.cfg.workspaceAccess !== "none" &&
-      path.resolve(createParams.agentWorkspaceDir) !== path.resolve(createParams.workspaceDir)
-    ) {
-      roots.push({
-        remote: remoteAgentWorkspaceDir,
-        owner: "agent",
-        value: createParams.agentWorkspaceDir,
-      });
-    }
-    return orderOpenShellWorkspaceRoots(roots).map(({ remote, owner, value: local }) => ({
-      remote,
-      local,
-      owner,
-    }));
+    return openShellPublicationPlan({
+      workspaceDir: createParams.workspaceDir,
+      agentWorkspaceDir: createParams.agentWorkspaceDir,
+      skillsWorkspaceDir: createParams.skillsWorkspaceDir,
+      workspaceAccess: createParams.cfg.workspaceAccess,
+      remoteWorkspaceDir,
+      remoteAgentWorkspaceDir,
+    });
+  }
+
+  private workspaceUploadRoots() {
+    return this.publicationPlan().workspaces;
   }
 
   private async syncWorkspaceToRemote(
@@ -1491,15 +1419,11 @@ class OpenShellSandboxBackendImpl {
     run: (plan: StagedWorkspaceUpload | undefined) => Promise<void>,
     resetRoots: readonly string[] = [],
   ): Promise<void> {
-    if (
-      this.params.createParams.cfg.workspaceAccess !== "rw" ||
-      !this.params.createParams.skillsWorkspaceDir
-    ) {
+    const skills = this.publicationPlan().skills;
+    if (!skills) {
       return await run(undefined);
     }
-    const remoteSkillsWorkspaceDir = resolveRemoteMaterializedSkillsWorkspaceDir(
-      this.params.remoteWorkspaceDir,
-    );
+    const remoteSkillsWorkspaceDir = skills.remote;
     await this.runRemoteShellScriptInternal({
       script: ENSURE_OPEN_SHELL_REMOTE_REAL_DIRECTORY_SCRIPT,
       args: [
@@ -1509,7 +1433,7 @@ class OpenShellSandboxBackendImpl {
         "1",
       ],
     });
-    const stats = await lstatIfExists(this.params.createParams.skillsWorkspaceDir, "ENOENT");
+    const stats = await lstatIfExists(skills.local, "ENOENT");
     const clear = () =>
       this.resetRemoteUploadRoot(remoteSkillsWorkspaceDir, this.params.remoteWorkspaceDir);
     if (!stats?.isDirectory() || stats.isSymbolicLink()) {
@@ -1521,19 +1445,15 @@ class OpenShellSandboxBackendImpl {
       });
       return;
     }
-    await this.withStagedUpload(
-      this.params.createParams.skillsWorkspaceDir,
-      remoteSkillsWorkspaceDir,
-      undefined,
-      (plan) =>
-        run({
-          publish: async () => {
-            await clear();
-            await this.setSkillsWorkspacePublication("incomplete");
-            await plan.publish();
-            await this.setSkillsWorkspacePublication("uploaded");
-          },
-        }),
+    await this.withStagedUpload(skills.local, remoteSkillsWorkspaceDir, undefined, (plan) =>
+      run({
+        publish: async () => {
+          await clear();
+          await this.setSkillsWorkspacePublication("incomplete");
+          await plan.publish();
+          await this.setSkillsWorkspacePublication("uploaded");
+        },
+      }),
     );
   }
 

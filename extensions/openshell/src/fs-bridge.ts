@@ -26,7 +26,7 @@ import type {
 import { isMirrorPublishedPath, listMirrorAdmittedDirectory } from "./mirror.js";
 import {
   isOpenShellRemotePathInside,
-  orderOpenShellWorkspaceRoots,
+  openShellPublicationPlan,
   resolveOpenShellWorkspaceRoot,
   resolveRemoteMaterializedSkillsWorkspaceDir,
   workspaceShadowPaths,
@@ -573,38 +573,32 @@ export class OpenShellFsBridge implements SandboxFsBridge {
   }
 
   private mirrorPublishRoots(): MirrorPublicationRoot[] {
-    const workspaceRoot = path.resolve(this.sandbox.workspaceDir);
-    const agentRoot = path.resolve(this.sandbox.agentWorkspaceDir);
-    const remoteWorkspaceDir = this.sandbox.containerWorkdir.replace(/\\/g, "/");
-    const roots: MirrorPublicationRoot[] = [
-      {
-        remote: normalizeMirrorContainerPath(remoteWorkspaceDir),
-        owner: "workspace",
-        value: workspaceRoot,
-        hostBacked: true,
-      },
-    ];
-    if (this.sandbox.workspaceAccess !== "none" && workspaceRoot !== agentRoot) {
-      roots.push({
-        remote: normalizeMirrorContainerPath(
-          (this.backend.remoteAgentWorkspaceDir || "/agent").replace(/\\/g, "/"),
+    const plan =
+      this.backend.publicationPlan ??
+      openShellPublicationPlan({
+        workspaceDir: this.sandbox.workspaceDir,
+        agentWorkspaceDir: this.sandbox.agentWorkspaceDir,
+        workspaceAccess: this.sandbox.workspaceAccess,
+        skillsWorkspaceDir: this.sandbox.skillsWorkspaceDir,
+        remoteWorkspaceDir: this.sandbox.containerWorkdir.replace(/\\/g, "/"),
+        remoteAgentWorkspaceDir: (this.backend.remoteAgentWorkspaceDir || "/agent").replace(
+          /\\/g,
+          "/",
         ),
-        owner: "agent",
-        value: agentRoot,
-        hostBacked: true,
       });
-    }
-    // SAFETY: the sorter returns the same root objects; this cast restores the opaque host-backing field.
-    const orderedRoots = orderOpenShellWorkspaceRoots(roots) as MirrorPublicationRoot[];
-    if (this.sandbox.workspaceAccess === "rw" && this.sandbox.skillsWorkspaceDir) {
+    const orderedRoots: MirrorPublicationRoot[] = plan.workspaces.map((root) => ({
+      remote: normalizeMirrorContainerPath(root.remote),
+      owner: root.owner,
+      value: path.resolve(root.local),
+      hostBacked: true,
+    }));
+    if (plan.skills) {
       const skillsPublication = this.mirrorSkillsWorkspacePublicationState();
       if (skillsPublication !== "absent") {
         orderedRoots.push({
-          remote: normalizeMirrorContainerPath(
-            resolveRemoteMaterializedSkillsWorkspaceDir(remoteWorkspaceDir),
-          ),
-          owner: "workspace",
-          value: path.resolve(this.sandbox.skillsWorkspaceDir),
+          remote: normalizeMirrorContainerPath(plan.skills.remote),
+          owner: plan.skills.owner,
+          value: path.resolve(plan.skills.local),
           hostBacked:
             skillsPublication === "uploaded" ||
             (skillsPublication === "incomplete" &&
