@@ -517,7 +517,21 @@ export async function finishGatewayStartup(params: {
   let appliedCustomPluginUiEnabled = isCustomPluginUiEnabled(gatewayPluginConfigAtStart);
   const configReloaderParams: Parameters<typeof startManagedGatewayConfigReloader>[0] = {
     scheduler: runtime.scheduler,
-    onReloadEnabledChange: tlsRenewal?.setEnabled,
+    onReloadEnabledChange: (enabled) => {
+      tlsRenewal?.setEnabled(enabled);
+      if (!enabled) {
+        let changed = false;
+        for (const update of kernel.pluginRuntimeGeneration.updates.values()) {
+          if (update.status === "waiting") {
+            update.status = "manual";
+            changed = true;
+          }
+        }
+        if (changed) {
+          broadcast("plugins.changed", {}, { dropIfSlow: true });
+        }
+      }
+    },
     configRevisionProjector: gatewayRequestContext.configRevisionProjector,
     resolveGatewayContext: resolvePluginGatewayContext,
     minimalTestGateway,

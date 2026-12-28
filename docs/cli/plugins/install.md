@@ -20,6 +20,8 @@ When you install a new version on a running Gateway, a busy plugin keeps serving
 finishes. **Waiting** means the update is saved. Check the installed and running versions on the
 Plugins page or with `openclaw plugins inspect <id> --runtime`. The newest saved update applies
 automatically. Disabling the plugin cancels activation. A Gateway restart loads the saved version.
+With automatic reload off, **Manual** means the update is saved but will not activate on its own.
+After active work finishes, run `openclaw plugins reload <id> --wait` or restart the Gateway.
 
 If activation fails, the Gateway tries to restart the previous version. It can be briefly unavailable
 and repeat startup actions. Check its status before retrying with `openclaw plugins reload <id>`.

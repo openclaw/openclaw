@@ -208,9 +208,8 @@ function lifecycleHandler<T>(
           });
           const plugin = catalog.plugins.find(
             (p) =>
-              p.id === id ||
-              (pending.runtime?.pluginIds.includes(p.id) &&
-                context.getPluginUpdate?.(p.id)?.status === "waiting"),
+              context.getPluginUpdate?.(p.id)?.owner === id &&
+              pending.runtime?.pluginIds.includes(p.id),
           );
           if (plugin) {
             respond(true, {

@@ -264,8 +264,8 @@ export async function runPluginsInspectCommand(
       lines.push(
         `${theme.muted(runtimeInspect ? "CLI status:" : "Status:")} ${formatPluginStatus(inspect.plugin, runtimeInspect)}`,
       );
+      const update = gatewayPlugins.find((p) => p.id === inspect.plugin.id)?.update;
       if (runtimeInspect) {
-        const update = gatewayPlugins.find((p) => p.id === inspect.plugin.id)?.update;
         if (update) {
           lines.push(terminalText`${update.message}`);
         }
@@ -305,7 +305,7 @@ export async function runPluginsInspectCommand(
       }
       if (gatewayVersion && gatewayVersion !== version) {
         lines.push(`${theme.muted("Gateway version:")} ${terminalText`${gatewayVersion}`}`);
-        if (version) {
+        if (version && !update) {
           const nextStep =
             inspect.plugin.origin === "bundled"
               ? "Restart the Gateway to load the bundled update."

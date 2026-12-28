@@ -410,7 +410,11 @@ export async function reloadGatewayPlugins(
             old &&
             (getPluginInstance(old)?.owner?.loadedPackageVersion ??
               resolvePluginRuntimeVersion(old));
-          if (installedVersion && runningVersion && installedVersion !== runningVersion) {
+          if (
+            installedVersion &&
+            runningVersion &&
+            (installedVersion !== runningVersion || pluginRuntimeGeneration.updates.has(id))
+          ) {
             saved.set(id, { owner, installedVersion, runningVersion });
           }
         }
@@ -901,13 +905,16 @@ export async function reloadGatewayPlugins(
         }
         if (!(error instanceof GatewayConfigReloadSupersededError)) {
           for (const [id, versions] of saved) {
+            const serving = pluginRuntime.registry.plugins.find((record) => record.id === id);
+            const instance = serving && getPluginInstance(serving);
             pluginRuntimeGeneration.updates.set(id, {
               ...versions,
-              runningVersion: facts.committed
-                ? versions.installedVersion
-                : previousStopStarted && !facts.restored
-                  ? "unavailable"
-                  : versions.runningVersion,
+              runningVersion:
+                serving && instance?.acceptingCalls
+                  ? (instance.owner?.loadedPackageVersion ??
+                    resolvePluginRuntimeVersion(serving) ??
+                    "unknown")
+                  : "unavailable",
               status: waiting
                 ? params.sourceConfig.gateway?.reload?.mode === "off"
                   ? "manual"
