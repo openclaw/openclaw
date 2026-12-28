@@ -305,7 +305,7 @@ export async function submitEmbeddedAttemptPrompt(input: {
               const key = persistedUserTurnKey(recorder);
               return (
                 key &&
-                context.messages.some(
+                requestContext.messages.some(
                   (message) =>
                     message.role === "user" &&
                     "idempotencyKey" in message &&

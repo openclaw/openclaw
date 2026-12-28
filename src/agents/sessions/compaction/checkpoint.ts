@@ -476,7 +476,7 @@ function renderCheckpointSummary(params: {
   return sections.join("\n\n");
 }
 
-const EARLIER_OMITTED = "[Earlier messages omitted.]";
+export const EARLIER_OMITTED = "[Earlier messages omitted.]";
 
 const SHORTENED_TOOL_RESULT_CHARS = 2_000;
 const SHORTENED_REPLY_CHARS = 1_200;

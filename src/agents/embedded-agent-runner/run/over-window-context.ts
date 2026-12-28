@@ -1,6 +1,6 @@
 import { hasRuntimeContextMarker, type Context, type Message } from "@openclaw/llm-core";
 import type { AgentMessage } from "../../runtime/index.js";
-import { fitColdHistory } from "../../sessions/compaction/checkpoint.js";
+import { EARLIER_OMITTED, fitColdHistory } from "../../sessions/compaction/checkpoint.js";
 import {
   estimateMessageTokenPressure,
   SAFETY_MARGIN,
@@ -19,9 +19,6 @@ export function fitOverWindowContext(params: {
   fixedTokens: number;
 }): Context | undefined {
   const { context, promptTokens, inputTokenLimit, fixedTokens } = params;
-  const answered = context.messages.findLastIndex(
-    (message) => message.role === "assistant" && message.stopReason === "stop",
-  );
   const latest = context.messages.findLast(isUserInput);
   if (!latest) {
     return undefined;
@@ -32,14 +29,20 @@ export function fitOverWindowContext(params: {
   const scale = Math.max(1, promptTokens / estimated);
   const budget = Math.floor((inputTokenLimit / scale - fixedTokens) / SAFETY_MARGIN);
   const history = context.messages.map((message) => ({ message }));
-  const waiting = context.messages.slice(answered + 1).filter(isUserInput);
-  for (const keepWhole of [
-    new Set<AgentMessage>([...waiting, latest]),
-    new Set<AgentMessage>([latest]),
-  ]) {
-    const messages = fitColdHistory(history, budget, keepWhole).messages.filter(isRequestMessage);
+  const inputsAfter = (index: number) => context.messages.slice(index + 1).filter(isUserInput);
+  const lastReply = context.messages.findLastIndex(({ role }) => role === "assistant");
+  const answered = context.messages.findLastIndex(
+    (message) => message.role === "assistant" && message.stopReason === "stop",
+  );
+  const accepted = inputsAfter(lastReply);
+  for (const keepWhole of [inputsAfter(answered), accepted, []]) {
+    const whole = new Set<AgentMessage>([...keepWhole, latest]);
+    const messages = fitColdHistory(history, budget, whole).messages.filter(isRequestMessage);
     const sent = new Set<AgentMessage>(messages);
-    if ([...keepWhole].every((message) => sent.has(message))) {
+    const inputs = messages.filter(
+      (message) => isUserInput(message) && message.content !== EARLIER_OMITTED,
+    );
+    if ([...whole].every((message) => sent.has(message)) && inputs.length >= accepted.length) {
       return { ...context, messages };
     }
   }

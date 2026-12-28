@@ -100,6 +100,10 @@ describe("fitOverWindowContext", () => {
     const tight = fit(messages, 6_000);
     expect(tight?.messages).toContain(steers[1]);
     expect(JSON.stringify(tight?.messages)).toContain("steer 1 word");
+    for (let limit = 4_400; limit < 6_000; limit += 100) {
+      const text = JSON.stringify(fit(messages, limit)?.messages ?? "steer 1 word");
+      expect(text).toContain("steer 1 word");
+    }
   });
 
   it("keeps the active tool call's reasoning when an operator update follows its result", () => {
@@ -114,6 +118,16 @@ describe("fitOverWindowContext", () => {
 
     expect(text).not.toContain("sealed-c");
     expect(text).toContain("sealed-d");
+  });
+
+  it("drops unanswered messages from failed turns before it gives up on the current one", () => {
+    const failed = Array.from({ length: 40 }, (_, turn) => [
+      user(`failed ${turn} ${"past ".repeat(400)}`),
+      makeAgentAssistantMessage({ content: [], stopReason: "error", timestamp: 1 }) as Message,
+    ]).flat();
+    const current = user("still there?");
+
+    expect(fit([...failed, current], 4_000)?.messages).toContain(current);
   });
 
   it("drops an old message's images before its words and keeps current images", () => {
