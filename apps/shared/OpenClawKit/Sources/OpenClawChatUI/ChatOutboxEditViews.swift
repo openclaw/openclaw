@@ -1,8 +1,10 @@
 import SwiftUI
 
+public typealias OpenClawChatRetryPolicy = @MainActor (OpenClawChatViewModel) -> OpenClawChatRetryAuthorization?
+
 extension EnvironmentValues {
     @Entry public var openClawChatAllowsSubmission: Bool = true
-    @Entry public var openClawChatAllowsRetry: (@MainActor (OpenClawChatViewModel) -> Bool)?
+    @Entry public var openClawChatAllowsRetry: OpenClawChatRetryPolicy?
 }
 
 extension OpenClawChatViewModel {
@@ -19,12 +21,13 @@ struct ChatOutboxMessageActions: View {
     let state: OpenClawChatOutboxMessageState
     let onEdit: () -> Void
 
-    func retryAction(allowing allowsRetry: (@MainActor (OpenClawChatViewModel) -> Bool)?) -> (@MainActor () -> Void)? {
-        guard self.state.isFailed, allowsRetry?(self.viewModel) != false else { return nil }
+    func retryAction(allowing allowsRetry: OpenClawChatRetryPolicy?) -> (@MainActor () -> Void)? {
+        let policy = allowsRetry ?? { _ in .standard }
+        guard self.state.isFailed, let authorization = policy(self.viewModel) else { return nil }
         let session = self.viewModel.currentSessionSnapshot()
         return { [viewModel, messageID] in
-            guard viewModel.isCurrentSession(session), allowsRetry?(viewModel) != false else { return }
-            viewModel.retryOutboxMessage(messageID, allowing: allowsRetry)
+            guard viewModel.isCurrentSession(session) else { return }
+            viewModel.retryOutboxMessage(messageID, authorization: authorization, allowing: allowsRetry)
         }
     }
 

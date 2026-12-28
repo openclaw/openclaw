@@ -2157,6 +2157,7 @@ struct ChatViewModelOutboxTests {
     enum RetryRace: CaseIterable {
         case retirementFirst, replacementProfile, changedBinding, removedAgent, changedLocalHome
         case retryFirst, localHome, legacy, otherSession
+        case liveSecondHome, replacedLiveList, retiredLiveList, wrongLiveAgent, wrongLiveGateway, offlineSecondHome
     }
 
     @Test(arguments: RetryRace.allCases)
@@ -2169,7 +2170,8 @@ struct ChatViewModelOutboxTests {
         let route = try #require(OpenClawChatSessionRoutingIdentity(contract: "per-sender|port|main"))
         let key = switch race {
         case .otherSession: "agent:main:work"
-        case .removedAgent: "agent:main:main"
+        case .removedAgent, .liveSecondHome, .replacedLiveList, .retiredLiveList, .wrongLiveAgent, .wrongLiveGateway,
+             .offlineSecondHome: "agent:main:main"
         case .changedLocalHome: "agent:main:port"
         default: "main"
         }
@@ -2177,7 +2179,19 @@ struct ChatViewModelOutboxTests {
         func save(_ roster: OpenClawSelectableAgentRoster) throws {
             try databases.saveSessionRoutingState(gatewayID: store.gatewayID, identity: route, roster: roster)
         }
-        if race == .legacy {
+        var liveRoster: OpenClawChatLiveHomeRoster?
+        if [
+            .liveSecondHome, .replacedLiveList, .retiredLiveList, .wrongLiveAgent, .wrongLiveGateway,
+            .offlineSecondHome,
+        ].contains(race) {
+            let roster = OpenClawSelectableAgentRoster.connectionLocal(
+                profileID: nil, credentialBinding: "binding", homeAgentID: "other")
+            try save(roster)
+            if race != .offlineSecondHome {
+                liveRoster = OpenClawChatLiveHomeRoster(
+                    gatewayID: race == .wrongLiveGateway ? "different" : store.gatewayID, route: route, roster: roster)
+            }
+        } else if race == .legacy {
             await store.storeSessionRoutingIdentity(route)
         } else if race == .changedLocalHome || race == .localHome {
             try save(.connectionLocal(profileID: nil, credentialBinding: nil, homeAgentID: "main"))
@@ -2215,10 +2229,17 @@ struct ChatViewModelOutboxTests {
         let vm = await restored(outbox)
         defer { vm.detachTransport() }
         let id = try #require(vm.messages.first?.id)
-        vm.retryOutboxMessage(id, allowing: { _ in true })
+        let authorization = liveRoster.map {
+            OpenClawChatRetryAuthorization(liveRoster: $0, agentID: race == .wrongLiveAgent ? "other" : "main")
+        } ?? .standard
+        vm.retryOutboxMessage(id, authorization: authorization, allowing: { _ in authorization })
         await gate.waitUntilStarted()
         switch race {
-        case .retirementFirst, .otherSession: try save(.retired)
+        case .retirementFirst, .otherSession, .retiredLiveList: try save(.retired)
+        case .replacedLiveList:
+            liveRoster?.invalidateRetries()
+            try save(.connectionLocal(profileID: nil, credentialBinding: "binding", homeAgentID: "other"))
+        case .liveSecondHome, .wrongLiveAgent, .wrongLiveGateway, .offlineSecondHome: break
         case .retryFirst, .localHome, .legacy: break
         case .changedBinding: try save(.confirmed(profileID: "one", credentialBinding: "new", ids: ["main"]))
         case .replacementProfile: try save(.confirmed(profileID: "two", credentialBinding: "binding", ids: ["main"]))
@@ -2227,7 +2248,7 @@ struct ChatViewModelOutboxTests {
         }
         await gate.release()
         try await waitForOutboxState { vm.errorText != nil || vm.outboxState(for: id) != .failed(reason: "Refused") }
-        if [.retryFirst, .localHome, .legacy, .otherSession].contains(race) {
+        if [.retryFirst, .localHome, .legacy, .otherSession, .liveSecondHome].contains(race) {
             if race == .retryFirst { try save(.retired) }
             let queued = try #require(await store.loadCommands().first)
             #expect(queued.status == .queued)

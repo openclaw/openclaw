@@ -730,6 +730,57 @@ struct ChatSessionRoutingRestoreTests {
         #expect(retired.roster == .retired)
     }
 
+    @Test(arguments: [true, false])
+    @MainActor func `cold Home keeps its draft until the reconnect roster succeeds`(tokenless: Bool) async throws {
+        let fixture = try RoutingRestoreFixture()
+        let app = fixture.model
+        defer { fixture.closeConnectionLocalRoster() }
+        let info = fixture.connectionLocalPairing(tokenless: tokenless)
+        try await fixture.connectRoster()
+        app.apply(.connected(info), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        try #require(app.gatewayDefaultAgentId == "alpha")
+        try #require(app.selectedAgentId == nil)
+        try #require(app.chatSessionKey == "agent:bravo:main")
+        app.apply(.dropped, to: .operator, route: nil)
+        await app.operatorSession.disconnect()
+
+        let cold = NodeAppModel()
+        defer {
+            cold.chatPresentation.viewModel?.detachTransport()
+            cold.voiceWake.stop()
+        }
+        cold.connectedGatewayID = fixture.gatewayID
+        await cold.restoreChatSessionRoutingIdentityIfNeeded()
+        cold.chatPresentation.sync(appModel: cold)
+        let chat = try #require(cold.chatPresentation.viewModel)
+        await chat.bootstrapTask?.value
+        chat.input = "Reply for Bravo"
+        func checkHome(canReply: Bool) {
+            cold.chatPresentation.sync(appModel: cold)
+            #expect(cold.chatDeliveryAgentId == "bravo")
+            #expect(cold.chatSessionKey == "agent:bravo:main")
+            #expect(cold.chatPresentation.viewModel?.sessionKey == "agent:bravo:main")
+            #expect(cold.chatPresentation.viewModel?.input == "Reply for Bravo")
+            #expect(cold.allowsChatSubmission(in: chat) == canReply)
+            #expect(!cold.canStartNewChat)
+        }
+        checkHome(canReply: true)
+        let gate = RoutingRestoreGate()
+        try await fixture.connectRoster(model: cold, gate: gate, failList: true)
+        cold.apply(.connected(info), to: .operator, route: nil)
+        let refresh = Task { await cold.refreshGatewayOverviewIfConnected() }
+        await gate.waitUntilRead()
+        checkHome(canReply: false)
+        gate.release()
+        await refresh.value
+        #expect(cold.showsGatewayAgentRosterRetry)
+        checkHome(canReply: false)
+        cold.apply(.dropped, to: .operator, route: nil)
+        await cold.operatorSession.disconnect()
+        checkHome(canReply: true)
+    }
+
     @Test(arguments: [true, false], [true, false])
     @MainActor func `sidebar choice on reconnect waits for connection local roster validation`(
         tokenless: Bool,
@@ -1599,6 +1650,7 @@ private final class RoutingRestoreFixture {
         recoveredProfile: String? = nil,
         includeDefault: Bool = false,
         gate: RoutingRestoreGate? = nil,
+        failList: Bool = false,
         allowed: @escaping @Sendable () -> String? = { "bravo" }) async throws
     {
         self.seededGatewayIDs.insert(self.gatewayID)
@@ -1613,6 +1665,14 @@ private final class RoutingRestoreFixture {
             }
             if method == "agents.list" {
                 await gate?.didLoad()
+                if failList {
+                    let failure: [String: Any] = [
+                        "type": "res", "id": id, "ok": false,
+                        "error": ["code": "UNAVAILABLE", "message": "Fixture roster unavailable"],
+                    ]
+                    try socket.emitReceiveSuccess(.data(JSONSerialization.data(withJSONObject: failure)))
+                    return
+                }
                 let ids = (includeDefault ? ["alpha"] : []) + [allowed()].compactMap(\.self)
                 let agents = ids.map { ["id": $0, "name": $0] }
                 response["payload"] = [

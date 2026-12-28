@@ -89,6 +89,7 @@ public struct OpenClawChatOutboxRetryExpectation: Equatable, Sendable {
     public let retryCount: Int
     public let lastError: String?
     var homeRoster: OpenClawSelectableAgentRoster?
+    var authorization: OpenClawChatRetryAuthorization = .standard
 
     public init(attemptVersion: Int, retryCount: Int, lastError: String?) {
         self.attemptVersion = attemptVersion

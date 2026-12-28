@@ -819,14 +819,16 @@ extension OpenClawChatSQLiteTranscriptCache {
                    route.isHomeDelivery(normalizedDeliverySessionKey)
                 {
                     let state = try OpenClawClientDatabases.readSessionRoutingState(gatewayID: gatewayID, in: db)
-                    if let roster = state.roster {
-                        let owner = OpenClawChatSessionKey.agentID(from: normalizedDeliverySessionKey)?.lowercased()
-                        guard state.identity == route, owner == nil || owner == normalizedAgentID,
-                              roster.permitsHomeRetry(agentID: normalizedAgentID, after: expectation.homeRoster)
-                        else { return .unavailable }
-                    } else if expectation.homeRoster != nil {
-                        return .unavailable
-                    }
+                    let owner = OpenClawChatSessionKey.agentID(from: normalizedDeliverySessionKey)?.lowercased()
+                    let matchesOwner = owner == nil || owner == normalizedAgentID
+                    guard state.roster == nil || (state.identity == route && matchesOwner),
+                          expectation.authorization.permitsHomeRetry(
+                              gatewayID: gatewayID,
+                              route: route,
+                              agentID: normalizedAgentID,
+                              roster: state.roster,
+                              after: expectation.homeRoster)
+                    else { return .unavailable }
                 }
                 let previousSessionKey: String = row["session_key"]
                 let retryScope = OpenClawChatOutboxScope(

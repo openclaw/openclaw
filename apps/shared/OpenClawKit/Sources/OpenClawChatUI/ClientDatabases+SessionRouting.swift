@@ -1,5 +1,63 @@
 import Foundation
 import GRDB
+import os
+
+public final class OpenClawChatLiveHomeRoster: Sendable, Equatable {
+    fileprivate let gatewayID: String
+    fileprivate let route: OpenClawChatSessionRoutingIdentity
+    fileprivate let roster: OpenClawSelectableAgentRoster
+    fileprivate let generation = OSAllocatedUnfairLock(initialState: 0)
+
+    public init(gatewayID: String, route: OpenClawChatSessionRoutingIdentity, roster: OpenClawSelectableAgentRoster) {
+        self.gatewayID = gatewayID
+        self.route = route
+        self.roster = roster
+    }
+
+    public func invalidateRetries() {
+        self.generation.withLock { $0 &+= 1 }
+    }
+
+    public static func == (lhs: OpenClawChatLiveHomeRoster, rhs: OpenClawChatLiveHomeRoster) -> Bool {
+        lhs === rhs
+    }
+}
+
+public struct OpenClawChatRetryAuthorization: Equatable, Sendable {
+    public static let standard = Self()
+    private let liveRoster: OpenClawChatLiveHomeRoster?
+    private let agentID: String?
+    private let generation: Int
+
+    private init() {
+        self.liveRoster = nil
+        self.agentID = nil
+        self.generation = 0
+    }
+
+    public init(liveRoster: OpenClawChatLiveHomeRoster, agentID: String) {
+        self.liveRoster = liveRoster
+        self.agentID = agentID
+        self.generation = liveRoster.generation.withLock { $0 }
+    }
+
+    func permitsHomeRetry(
+        gatewayID: String,
+        route: OpenClawChatSessionRoutingIdentity,
+        agentID: String,
+        roster: OpenClawSelectableAgentRoster?,
+        after previous: OpenClawSelectableAgentRoster?) -> Bool
+    {
+        if let liveRoster {
+            guard self.agentID == agentID, liveRoster.gatewayID.utf8.elementsEqual(gatewayID.utf8),
+                  liveRoster.route == route, case .connectionLocal(_, _, .some) = liveRoster.roster,
+                  liveRoster.roster == roster, roster == previous else { return false }
+            return liveRoster.generation.withLock { $0 == self.generation }
+        }
+        guard let roster else { return previous == nil }
+        return roster.permitsHomeRetry(agentID: agentID, after: previous)
+    }
+}
 
 public enum OpenClawSelectableAgentRoster: Equatable, Sendable, Codable {
     case confirmed(profileID: String, credentialBinding: String, ids: [String])

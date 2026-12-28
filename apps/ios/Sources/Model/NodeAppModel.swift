@@ -619,7 +619,14 @@ final class NodeAppModel {
     })
     var gatewayDefaultAgentId: String?
     private var reconnectRoster: [AgentSummary]?
-    private var gatewayAgentRoster: [AgentSummary]?
+    @ObservationIgnored private var liveHomeRetryRoster: OpenClawChatLiveHomeRoster? {
+        willSet { self.liveHomeRetryRoster?.invalidateRetries() }
+    }
+
+    private var gatewayAgentRoster: [AgentSummary]? {
+        willSet { self.liveHomeRetryRoster = nil }
+    }
+
     private enum OfflineAgentAccess {
         case legacy
         case existingHome(agentID: String?, binding: String?)
@@ -2589,6 +2596,7 @@ final class NodeAppModel {
         guard !self.rosterRequiresReconnection else { return }
         self.rosterRefreshGeneration &+= 1
         let refresh = self.rosterRefreshGeneration
+        self.liveHomeRetryRoster?.invalidateRetries()
         self.isRefreshingAgentRoster = true
         defer {
             if self.rosterRefreshGeneration == refresh { self.isRefreshingAgentRoster = false }
@@ -2687,6 +2695,8 @@ final class NodeAppModel {
             if !self.isBackgrounded { self.isAgentListStale = false }
             self.applyGatewayAgentRoster(decoded.agents)
             if case let .connectionLocal(_, binding, home) = roster {
+                self.liveHomeRetryRoster = OpenClawChatLiveHomeRoster(
+                    gatewayID: sourceGatewayID, route: routingIdentity, roster: roster)
                 self.offlineAgentAccess = .existingHome(agentID: home, binding: binding)
             }
         } catch {
@@ -2786,10 +2796,10 @@ final class NodeAppModel {
             }
             guard let agents = self.selectableGatewayAgents else { return self.reconnectRoster != nil }
             let home = Self.homeAgentID(ids: agents.map(\.id), selected: selected, defaultID: identity.defaultAgentID)
-            try clientDatabases.saveSessionRoutingState(
-                gatewayID: gatewayID,
-                identity: nil,
-                roster: .connectionLocal(profileID: profile, credentialBinding: binding, homeAgentID: home))
+            let roster = OpenClawSelectableAgentRoster.connectionLocal(
+                profileID: profile, credentialBinding: binding, homeAgentID: home)
+            try clientDatabases.saveSessionRoutingState(gatewayID: gatewayID, identity: nil, roster: roster)
+            self.liveHomeRetryRoster = OpenClawChatLiveHomeRoster(gatewayID: gatewayID, route: identity, roster: roster)
             self.offlineAgentAccess = .existingHome(agentID: home, binding: binding)
             return true
         } catch {
@@ -4406,11 +4416,11 @@ extension NodeAppModel {
         return !self.isOperatorGatewayConnected && agentID == self.activeAgentID
     }
 
-    /// The saved Home route can outlive a connection-local list. It is neither a
-    /// restored picker selection nor permission to send to a different agent.
-    private var offlineHomeAgentID: String? {
+    /// Keep the established Home visible while reconnecting. Only offline replies
+    /// may use this route without the new connection's selectable list.
+    private var establishedHomeAgentID: String? {
         guard case let .existingHome(agentID, binding) = self.offlineAgentAccess,
-              !self.isOperatorGatewayConnected, self.chatSessionRoutingContract != nil,
+              self.chatSessionRoutingContract != nil,
               self.chatSessionRoutingGatewayKey == GatewayStableIdentifier.key(self.chatTranscriptCacheGatewayID),
               self.sidebarCredentialBinding == binding
         else { return nil }
@@ -4429,7 +4439,7 @@ extension NodeAppModel {
     var awaitingHomeRoster: Bool {
         guard self.isHomeChat else { return false }
         let owner = self.chatDeliveryAgentId
-        if let home = self.offlineHomeAgentID, owner == home { return false }
+        if !self.isOperatorGatewayConnected, let home = self.establishedHomeAgentID, owner == home { return false }
         return !self.isSelectableChatAgent(owner)
     }
 
@@ -4440,6 +4450,15 @@ extension NodeAppModel {
         let target = chat.currentSessionTarget
         let owner = OpenClawChatSessionKey.agentID(from: target.sessionKey) ?? target.agentID
         return owner?.lowercased() == self.chatDeliveryAgentId && !self.awaitingHomeRoster
+    }
+
+    func chatRetryAuthorization(in chat: OpenClawChatViewModel) -> OpenClawChatRetryAuthorization? {
+        guard self.allowsChatSubmission(in: chat) else { return nil }
+        guard self.operatorConnected, self.isHomeChat, !chat.ownsNewChatDraft,
+              case let .existingHome(_, binding) = self.offlineAgentAccess else { return .standard }
+        guard let liveHomeRetryRoster, let owner = self.chatDeliveryAgentId,
+              binding == self.admittedRosterBinding, binding == self.sidebarCredentialBinding else { return nil }
+        return OpenClawChatRetryAuthorization(liveRoster: liveHomeRetryRoster, agentID: owner)
     }
 
     var canStartNewChat: Bool {
@@ -4634,7 +4653,7 @@ extension NodeAppModel {
         let selected = Self.trimmedOrNil(self.selectedAgentId)
         let canonicalDefault = Self.trimmedOrNil(self.gatewayDefaultAgentId)
         guard let agents = self.lastKnownSelectableAgents else {
-            return self.offlineHomeAgentID ?? selected ?? canonicalDefault
+            return self.establishedHomeAgentID ?? selected ?? canonicalDefault
         }
         return Self.homeAgentID(ids: agents.map(\.id), selected: selected, defaultID: canonicalDefault)
     }

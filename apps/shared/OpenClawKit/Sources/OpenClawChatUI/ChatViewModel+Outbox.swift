@@ -434,7 +434,12 @@ extension OpenClawChatViewModel {
         self.retryOutboxMessage(messageID, allowing: nil)
     }
 
-    func retryOutboxMessage(_ messageID: UUID, allowing allowsRetry: (@MainActor (OpenClawChatViewModel) -> Bool)?) {
+    func retryOutboxMessage(
+        _ messageID: UUID,
+        authorization: OpenClawChatRetryAuthorization = .standard,
+        allowing allowsRetry: OpenClawChatRetryPolicy?)
+    {
+        if let allowsRetry, allowsRetry(self) != authorization { return }
         guard !self.isSwitchingSessionBranch,
               let outbox,
               let commandID = self.outboxCommandIDsByMessageID[messageID],
@@ -483,7 +488,8 @@ extension OpenClawChatViewModel {
                 failure.homeRoster = await outbox.loadHomeRetryRoster()
             }
             if let allowsRetry {
-                guard self.isCurrentSession(session), allowsRetry(self) else { return }
+                guard self.isCurrentSession(session), allowsRetry(self) == authorization else { return }
+                failure.authorization = authorization
             }
             let result = await outbox.markCommandRetriedIfPresent(
                 id: commandID,

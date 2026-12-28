@@ -28,6 +28,12 @@ private actor ChatSendHydrationGateway {
     private var omitsConfig = false
     private var agentsStarted: XCTestExpectation?
     private var heldAgents: (GatewayTestWebSocketTask, String)?
+    private var agentIDs: [String] = []
+
+    func setAgentIDs(_ ids: [String]) {
+        self.agentIDs = ids
+    }
+
     private var holdNextHealth = false
     private var healthReleased = false
     private var heldHealth: (GatewayTestWebSocketTask, String)?
@@ -226,7 +232,10 @@ private actor ChatSendHydrationGateway {
             self.agentsStarted = nil
             return
         case "agents.list":
-            payload = ["scope": "per-sender", "mainKey": "main", "defaultId": "main", "agents": []]
+            payload = [
+                "scope": "per-sender", "mainKey": "main", "defaultId": self.agentIDs.first ?? "main",
+                "agents": self.agentIDs.map { ["id": $0, "name": $0] },
+            ]
         case "question.list":
             payload = ["questions": []]
         default:
@@ -469,6 +478,85 @@ final class ChatSendHydrationTests: XCTestCase {
         }
     }
 
+    func testFocusedSecondHomeRetryNeedsTheCurrentConnectionLocalList() async throws {
+        let app = NodeAppModel()
+        let gatewayID = "retry-home-" + UUID().uuidString
+        app.connectedGatewayID = gatewayID
+        let prepared = await app.prepareClientDatabases()
+        let databases = try XCTUnwrap(prepared)
+        defer {
+            app.voiceWake.stop()
+            GatewaySettingsStore.clearGatewayChatSelection(stableID: gatewayID)
+            try? databases.removeGatewayData(gatewayID: gatewayID)
+        }
+        let fixture = ChatSendHydrationGateway()
+        await fixture.setAgentIDs(["alpha", "bravo"])
+        let gateway = try await self.connectOpeningChat(
+            fixture, approvals: false, outboxID: gatewayID, gateway: app.operatorSession)
+        app.apply(.connected(.init()), to: .operator, route: nil)
+        await app.refreshGatewayOverviewIfConnected()
+        let key = "agent:bravo:main"
+        app.openChat(sessionKey: key)
+        XCTAssertEqual(app.activeAgentID, "alpha")
+        XCTAssertEqual(app.chatDeliveryAgentId, "bravo")
+        let store = try XCTUnwrap(app.makeChatOfflineStore())
+        let route = "per-sender|main|alpha"
+        let command = OpenClawChatOutboxCommand(
+            id: "refused", sessionKey: key, deliverySessionKey: key, routingContract: route, agentID: "bravo",
+            text: "Keep this", thinking: "off", createdAt: Date().timeIntervalSince1970,
+            status: .failed, retryCount: 3, lastError: "Refused")
+        let enqueued = await store.enqueueCommand(command)
+        XCTAssertTrue(enqueued)
+        let model = OpenClawChatViewModel(
+            sessionKey: key, transport: IOSGatewayChatTransport(gateway: gateway), activeAgentId: "bravo",
+            sessionRoutingContract: route, transcriptCache: store, outbox: store)
+        defer { model.detachTransport() }
+        model.syncComposerDraftKey()
+        await model.composerDraftSync.load?.value
+        await model.restoreOutboxMessages(session: model.currentSessionSnapshot())?.value
+        let message = try XCTUnwrap(model.messages.first)
+        let actions = try XCTUnwrap(ChatUserSendPresentation(message: message, viewModel: model)?.actions)
+        let staleAction = try XCTUnwrap(actions.retryAction(allowing: app.chatRetryAuthorization))
+        var stale = OpenClawChatOutboxRetryExpectation(
+            attemptVersion: command.attemptVersion, retryCount: 3, lastError: "Refused")
+        stale.homeRoster = await store.loadHomeRetryRoster()
+        stale.authorization = try XCTUnwrap(app.chatRetryAuthorization(in: model))
+        XCTAssertEqual(stale.homeRoster, .connectionLocal(profileID: nil, credentialBinding: nil, homeAgentID: "alpha"))
+        await fixture.setAgentIDs(["alpha"])
+        await app.refreshSidebarAgentRoster()
+        XCTAssertEqual(app.newChatAgents?.map(\.id), ["alpha"])
+        XCTAssertEqual(try databases.loadSessionRoutingState(gatewayID: gatewayID).roster, stale.homeRoster)
+        XCTAssertNil(actions.retryAction(allowing: app.chatRetryAuthorization))
+        staleAction()
+        let result = await store.markCommandRetriedIfPresent(
+            id: command.id, expectation: stale, agentID: "bravo", deliverySessionKey: key, routingContract: route,
+            expectedSessionSettings: .init(permissionMode: nil, toolOverrides: nil), replacementID: nil)
+        XCTAssertEqual(result, .unavailable)
+        let parked = await store.loadCommands()
+        XCTAssertEqual(parked.map(\.status), [.failed])
+        await fixture.setAgentIDs(["alpha", "bravo"])
+        await app.refreshSidebarAgentRoster()
+        let retry = try XCTUnwrap(actions.retryAction(allowing: app.chatRetryAuthorization))
+        retry()
+        await ChatSendHydrationObservation.wait {
+            model.outboxState(for: message.id) != .failed(reason: "Refused") || model.errorText != nil
+        }
+        let queued = await store.loadCommands()
+        XCTAssertEqual(queued.map(\.status), [.queued])
+        XCTAssertEqual(queued.map(\.deliverySessionKey), [key])
+        XCTAssertEqual(queued.map(\.retryCount), [0])
+        XCTAssertEqual(try databases.loadSessionRoutingState(gatewayID: gatewayID).roster, stale.homeRoster)
+        await gateway.disconnect()
+        app.apply(.dropped, to: .operator, route: nil)
+        let cold = NodeAppModel()
+        defer { cold.voiceWake.stop() }
+        cold.connectedGatewayID = gatewayID
+        await cold.restoreChatSessionRoutingIdentityIfNeeded()
+        cold.openChat(sessionKey: key)
+        XCTAssertEqual(cold.chatDeliveryAgentId, "bravo")
+        XCTAssertNil(cold.chatRetryAuthorization(in: model))
+    }
+
     func testRemovedDraftAgentBlocksRetryButKeepsEdit() async throws {
         try await self.checkFailedRetry(.draft)
     }
@@ -564,9 +652,9 @@ final class ChatSendHydrationTests: XCTestCase {
         let rechecked = retireAfterTap ? self.expectation(description: "Retry checked after retirement") : nil
         let retry = try XCTUnwrap(actions.retryAction { chat in
             checkedKey = chat.sessionKey
-            let allowed = app.allowsChatSubmission(in: chat)
-            if !allowed { rechecked?.fulfill() }
-            return allowed
+            let authorization = app.chatRetryAuthorization(in: chat)
+            if authorization == nil { rechecked?.fulfill() }
+            return authorization
         })
         // On the main actor, retire after the tap but before its asynchronous queue update.
         if retireAfterTap { retry() }
@@ -582,7 +670,7 @@ final class ChatSendHydrationTests: XCTestCase {
             app.apply(.connected(.init(profileID: "replacement")), to: .operator, route: nil)
             XCTAssertTrue(app.awaitingHomeRoster)
         }
-        XCTAssertNil(actions.retryAction(allowing: app.allowsChatSubmission))
+        XCTAssertNil(actions.retryAction(allowing: app.chatRetryAuthorization))
         checkedKey = nil
         if let rechecked {
             await self.fulfillment(of: [rechecked], timeout: 3)
@@ -652,7 +740,8 @@ final class ChatSendHydrationTests: XCTestCase {
     private func connectOpeningChat(
         _ fixture: ChatSendHydrationGateway,
         approvals: Bool,
-        outboxID: String? = nil) async throws -> GatewayNodeSession
+        outboxID: String? = nil,
+        gateway: GatewayNodeSession = GatewayNodeSession()) async throws -> GatewayNodeSession
     {
         let scopes = approvals ? ["operator.approvals"] : []
         let socket = GatewayTestWebSocketTask(sendHook: { socket, message, _ in
@@ -665,7 +754,6 @@ final class ChatSendHydrationTests: XCTestCase {
                 capabilities: outboxID == nil ? [] : ["chat-send-routing-contract", "session-settings-cas-v1"],
                 scopes: outboxID == nil ? scopes : ["operator.read", "operator.write"]))
         })
-        let gateway = GatewayNodeSession()
         var options = GatewayWebSocketTestSupport.identityFreeOperatorConnectOptions
         options.allowStoredDeviceAuth = false
         if let outboxID { options.deviceAuthGatewayID = outboxID }
