@@ -1815,6 +1815,50 @@ class ChatControllerStreamReplayTest {
       }
     }
 
+  @Test
+  fun terminalCommandRemainsVisibleWhenHistoryStartsAtItsDirectResult() = assertDirectReceiptPage(terminal = true)
+
+  @Test
+  fun activeCommandRemainsVisibleWhenHistoryStartsAtItsDirectResult() = assertDirectReceiptPage(terminal = false)
+
+  @Test
+  fun resultFromAnotherRunCannotBorrowAnOlderCommand() = assertDirectReceiptPage(terminal = true, savedRun = "other")
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun assertDirectReceiptPage(
+    terminal: Boolean,
+    savedRun: String = "remote",
+  ) = runTest {
+    val gateway = ScriptedGateway(json)
+    val controller = backgroundScope.createChatController(requestGateway = gateway::request)
+    gateway.respondWith("chat.history", """{"sessionId":"session-1","messages":[{"role":"user","content":"Read the draft.","__openclaw":{"id":"prompt","runId":"remote"}}]}""")
+    controller.load("main")
+    runCurrent()
+    controller.handleGatewayEvent("sessions.changed", remoteActive)
+    controller.handleGatewayEvent("session.tool", """{"sessionKey":"main","runId":"remote","stream":"tool","data":{"phase":"start","name":"exec","toolCallId":"check","args":{"command":"check draft"}}}""")
+    assertEquals("check draft", completedCommandText(controller.attachedRows().single()))
+    if (terminal) {
+      controller.handleGatewayEvent("agent", """{"sessionKey":"main","runId":"remote","stream":"lifecycle","data":{"phase":"end"}}""")
+      assertTrue(controller.toolActivities.value.isEmpty())
+    }
+    val activeRunIds = if (terminal) "[]" else """["remote"]"""
+    gateway.respondWith(
+      "chat.history",
+      """{
+        "sessionId":"session-1",
+        "sessionInfo":{"key":"main","agentId":"main","hasActiveRun":${!terminal},"activeRunIds":$activeRunIds},
+        "messages":[{"role":"toolResult","toolCallId":"check","toolName":"exec","isError":true,"content":"draft missing","__openclaw":{"id":"receipt","runId":"$savedRun"}}],
+        "activity":[{"messageId":"receipt","items":[{"kind":"tool","itemId":"tool:check","toolCallId":"check","phase":"end","name":"exec","title":"Exec","status":"failed"}]}]
+      }""",
+    )
+    controller.refresh()
+    runCurrent()
+    val row = controller.attachedRows().single()
+    assertEquals("draft missing", row.result)
+    assertEquals("Failed", completedToolResultPresentation(row).outcome)
+    assertEquals(if (savedRun == "remote") "check draft" else null, completedCommandText(row))
+  }
+
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
   fun terminalHandoffKeepsCommandOnAPageWithoutTheInitialPrompt() =

@@ -99,12 +99,12 @@ internal class LiveToolActivityBridge(
       val call = entry.value
       val run = call.runId ?: return@removeAll true
       val key = run to call.toolCallId
+      val receipt = saved[key]
       val suppliesInput = call.dispatcher && key in missingInputs
-      if (!suppliesInput && run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
+      if (receipt == null && !suppliesInput && run !in prompts && call.originalScope !in visiblePrompts) return@removeAll true
       if (run == promptRunId) return@removeAll false
       val claim = if (prompts[run] == scope && claims[call.toolCallId] == 1) scope else call.ownerlessReceiptScope
       val matched = claim != null && (claim to call.toolCallId) in ownerless
-      val receipt = saved[key]
       if (matched || receipt != null || suppliesInput) {
         val display = unwrapToolCallForDisplay(call.name, call.args, call.activity?.name)
         val args = toolPresentationArguments(display.args)

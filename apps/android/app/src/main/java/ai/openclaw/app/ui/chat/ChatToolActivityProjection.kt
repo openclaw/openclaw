@@ -125,13 +125,10 @@ internal fun PreparedChatHistory.projectToolActivity(
   val claimCounts = if (live.size > 1) live.groupingBy { it.historyScope() to it.toolCallId }.eachCount() else null
   live.sortedBy { it.startedAtMs }.forEach { call ->
     if (call.dispatcher && links.hasChild(toolIdentity(call.runId, call.toolCallId))) return@forEach
-    val scope = call.historyScope()
-    if (scope != toolScope && scope !in anchors && durable.none { it.toolScope == scope }) {
-      if (scope != "root" || rootAnchor == null || call.runId == null) return@forEach
-    }
-    val recorded = call.runId?.let(toolScopesByRun::get) ?: scope
-    val canClaim = if (scope == toolScope) !parallelToolRuns else call.ownerlessReceiptScope == scope
-    val uniqueClaim = recorded == scope && canClaim && (claimCounts == null || claimCounts[scope to call.toolCallId] == 1)
+    val original = call.historyScope()
+    val recorded = call.runId?.let(toolScopesByRun::get) ?: original
+    val canClaim = if (original == toolScope) !parallelToolRuns else call.ownerlessReceiptScope == original
+    val uniqueClaim = recorded == original && canClaim && (claimCounts == null || claimCounts[original to call.toolCallId] == 1)
     val qualifiedKey = call.runId?.let { "$it:${call.toolCallId}" }
 
     fun matchesCall(entry: ChatTimelineTool): Boolean =
@@ -139,7 +136,15 @@ internal fun PreparedChatHistory.projectToolActivity(
         (entry.key == qualifiedKey || (uniqueClaim && (call.runId == null || entry.key == ":${call.toolCallId}")))
 
     val matches = durable.filter { it.toolScope == recorded }.flatMap { it.tools.filter(::matchesCall) }
-    val key = matches.singleOrNull()?.identity ?: call.presentationKey()
+    val single = matches.singleOrNull()
+    val scope =
+      when {
+        original == toolScope || original in anchors || durable.any { it.toolScope == original } -> original
+        original == "root" && rootAnchor != null && qualifiedKey != null -> original
+        recorded == "root" && qualifiedKey != null && single?.savedResult != null && single.key == qualifiedKey -> recorded
+        else -> return@forEach
+      }
+    val key = single?.identity ?: call.presentationKey()
     val saved =
       if (matches.isEmpty()) {
         emptyResults[recorded]?.singleOrNull(::matchesCall)?.activity
@@ -169,7 +174,7 @@ internal fun PreparedChatHistory.projectToolActivity(
     val tools = group.tools.toMutableList()
     if (index < 0) {
       val activity = saved ?: ChatToolActivity(call.toolCallId, displayCall.name, null, null, call.isError == true, displayCall.args, call.activity, activityPrepared = call.activity != null)
-      tools.add(matches.singleOrNull() ?: ChatTimelineTool(key.first, activity, saved))
+      tools.add(single ?: ChatTimelineTool(key.first, activity, saved))
       index = tools.lastIndex
     }
     val entry = tools[index]
