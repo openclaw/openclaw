@@ -45,6 +45,25 @@ const clips = ["one", "two"].map((name) => {
   ]);
 });
 
+// A short PCM WAV recording; tests store it under an .ogg name with an audio/ogg label.
+const wav = (() => {
+  const samples = Buffer.from("synthetic wav samples ".repeat(200));
+  const header = Buffer.alloc(44);
+  header.write("RIFF");
+  header.writeUInt32LE(36 + samples.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(8_000, 24);
+  header.writeUInt32LE(16_000, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([header, samples]);
+})();
+
 type Turn = {
   text: string;
   notes?: number;
@@ -64,6 +83,12 @@ type Options = {
   envKey?: boolean;
   /** The reply provider also has a usable OAuth sign-in. */
   oauth?: boolean;
+  /** The reply provider has no key of its own; the model reference names this `work` account. */
+  account?: "api_key" | "oauth";
+  /** The account is named by a model override for the turn instead of the configured model. */
+  turnModel?: boolean;
+  /** The uploads carry these bytes under their Ogg name and label. */
+  bytes?: Buffer;
   /** Collects the answers to command turns. */
   replies?: unknown[];
   channelModel?: boolean;
@@ -180,7 +205,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             defaults: {
               skipBootstrap: true,
               model: {
-                primary: "optin/voice",
+                primary: options.account && !options.turnModel ? "optin/voice@work" : "optin/voice",
                 ...(options.fallback ? { fallbacks: ["other/voice"] } : {}),
               },
               models: {
@@ -198,6 +223,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
                       apiKey: { source: "env" as const, provider: "default", id: "TURN_AUDIO_KEY" },
                     }
                   : {}),
+                ...(options.account ? { apiKey: undefined } : {}),
               },
               other: options.textOnly
                 ? {
@@ -293,6 +319,20 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             },
           });
         }
+        if (options.account) {
+          await state.writeAuthProfiles({
+            version: 1,
+            profiles: {
+              work:
+                options.account === "api_key"
+                  ? { type: "api_key", provider: "optin", key: "synthetic-work-key" }
+                  : createOAuthRefreshCredential({
+                      provider: "optin",
+                      expires: Date.now() + 3_600_000,
+                    }),
+            },
+          });
+        }
         await state.writeConfig(cfg);
         setRuntimeConfigSnapshot(cfg);
         const inbound = path.join(state.stateDir, "media", "inbound");
@@ -314,7 +354,8 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           const media = await Promise.all(
             clips.slice(0, turn.notes ?? 0).map(async (clip, clipIndex) => {
               const file = path.join(inbound, `note-${index}-${clipIndex}.ogg`);
-              await fs.writeFile(file, Buffer.concat([clip, Buffer.alloc(turn.padding ?? 0)]));
+              const bytes = options.bytes ?? clip;
+              await fs.writeFile(file, Buffer.concat([bytes, Buffer.alloc(turn.padding ?? 0)]));
               return { path: file, contentType: "audio/ogg", kind: "audio" as const };
             }),
           );
@@ -394,7 +435,11 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
             sent.push((await received()).find((body) => body.includes(text)) ?? "");
             continue;
           }
-          const reply = await getReplyFromConfig(context, {}, cfg);
+          const reply = await getReplyFromConfig(
+            context,
+            options.turnModel ? { modelOverride: "optin/voice@work" } : {},
+            cfg,
+          );
           if (turn.command) {
             options.replies?.push(reply);
             sent.push(bodies.at(-1) ?? "");
@@ -464,6 +509,49 @@ describe("channel voice notes from the reply entry to the provider request", () 
     expect(voice).not.toContain("synthetic note");
     expect(runs).toHaveLength(stt);
     expect(originals(followUp!)).toEqual([]);
+  });
+
+  it.each([null, "original", "with-transcript"] as const)(
+    "keeps WAV bytes labelled Ogg off the Ogg permission and keeps the words (%s)",
+    async (mode) => {
+      const runs: string[] = [];
+      const [voice] = await converse(note.slice(0, 1), { mode, bytes: wav, runs });
+      expect(voice).not.toContain(wav.toString("base64"));
+      expect(voice).not.toContain("input_audio");
+      expect(voice!.split("spoken words")).toHaveLength(2);
+      expect(runs).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    { named: "the configured model", turnModel: false, mode: "original" as const, stt: 0 },
+    { named: "the configured model", turnModel: false, mode: "with-transcript" as const, stt: 1 },
+    { named: "a turn model override", turnModel: true, mode: "original" as const, stt: 0 },
+  ])(
+    "uses the API-key account named by $named on the first turn ($mode)",
+    async ({ turnModel, mode, stt }) => {
+      const runs: string[] = [];
+      const authorizations: string[] = [];
+      const [voice] = await converse(note.slice(0, 1), {
+        mode,
+        account: "api_key",
+        turnModel,
+        runs,
+        authorizations,
+      });
+      expect(authorizations).toContain("Bearer synthetic-work-key");
+      expect(originals(voice!)).toEqual([original(0)]);
+      expect(voice!.includes("spoken words")).toBe(mode === "with-transcript");
+      expect(runs).toHaveLength(stt);
+    },
+  );
+
+  it("keeps the transcript when the named account signs in with OAuth", async () => {
+    const runs: string[] = [];
+    const [voice] = await converse(note.slice(0, 1), { account: "oauth", runs });
+    expect(voice).toContain("spoken words");
+    expect(originals(voice!)).toEqual([]);
+    expect(runs).toHaveLength(1);
   });
 
   it.each(["original", "with-transcript"] as const)(

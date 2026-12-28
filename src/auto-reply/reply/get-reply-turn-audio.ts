@@ -1,10 +1,12 @@
 import fs from "node:fs/promises";
 import { MAX_AUDIO_BYTES } from "@openclaw/media-core/constants";
+import { resolveSessionAuthProfilePreference } from "../../agents/auth-profiles/selection-preference.js";
 import { isEmbeddedAgentRunHandleActive } from "../../agents/embedded-agent-runner/runs.js";
 import { resolveAgentHarnessPolicy } from "../../agents/harness/policy.js";
 import { captureConfiguredRecordingDestination } from "../../agents/model-input.js";
 import { resolveModelRefFromString, type ModelAliasIndex } from "../../agents/model-selection.js";
 import { resolveAgentModelFallbackValues } from "../../config/model-input.js";
+import { resolveSessionAuthProfileOverrideSource } from "../../config/sessions/auth-profile-override-provenance.js";
 import type { SessionEntry } from "../../config/sessions/types.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { deferTurnTranscription, selectTurnAudio } from "../../media-understanding/turn-audio.js";
@@ -27,6 +29,8 @@ export async function deferTranscriptionForOriginalAudio(params: {
   sessionEntry: SessionEntry | undefined;
   provider: string;
   model: string | undefined;
+  /** The account a turn model override names. */
+  turnProfileId?: string;
   defaultProvider: string;
   aliasIndex: ModelAliasIndex;
   opts: InternalGetReplyOptions | undefined;
@@ -105,13 +109,23 @@ export async function deferTranscriptionForOriginalAudio(params: {
     return false;
   }
   // Skip only for a recipient the grant can bind; otherwise the words are needed before commands.
+  // This only names the account run admission will pick; nothing is rotated, stored, or refreshed.
+  const account = resolveSessionAuthProfilePreference({
+    cfg,
+    agentId,
+    provider,
+    modelId: model,
+    configuredProfileId: params.turnProfileId,
+    sessionProfileId: sessionEntry?.authProfileOverride,
+    sessionProfileSource: resolveSessionAuthProfileOverrideSource(sessionEntry),
+  });
   const destination = await captureConfiguredRecordingDestination({
     config: cfg,
     agentId,
     agentDir: params.agentDir,
     provider,
     model,
-    profileId: sessionEntry?.authProfileOverride,
+    profileId: account?.profileId,
   }).catch(() => undefined);
   if (!destination) {
     return false;

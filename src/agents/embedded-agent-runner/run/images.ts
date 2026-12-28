@@ -592,7 +592,8 @@ type PromptMediaOptions = {
   sandbox?: { root: string; bridge: SandboxFsBridge };
   provider?: boolean;
   supportsNativeAudio?: boolean;
-  supportsOgg?: boolean;
+  /** The operator's Ogg grant covers Ogg bytes only, whatever the upload is labelled. */
+  oggOnly?: boolean;
   preserveAudioHistory?: boolean;
   supportsNativeVideo?: boolean;
   signal?: AbortSignal;
@@ -655,7 +656,7 @@ async function materializeAudioFact(
   if (
     loaded?.kind !== "audio" ||
     loaded.buffer.length > budget.remaining ||
-    !(isNativeAudioMime(mimeType) || (options.supportsOgg && mimeType === "audio/ogg"))
+    !(mimeType && (options.oggOnly ? mimeType === "audio/ogg" : isNativeAudioMime(mimeType)))
   ) {
     if (current) {
       throw new Error(
@@ -1004,7 +1005,7 @@ export async function materializeProviderContext(
         // Optional: an unreadable or oversized original leaves the request without it.
         const block = await materializeAudioFact(
           fact,
-          { ...params, model: {}, supportsNativeAudio: true, supportsOgg: true },
+          { ...params, model: {}, supportsNativeAudio: true, oggOnly: true },
           budget,
           false,
         );

@@ -57,6 +57,7 @@ In both modes:
 
 - A note carrying original audio waits for its own turn instead of joining an active turn as text.
 - Only your model config grants it. Catalog or plugin model metadata does not.
+- The permission covers Ogg files only. OpenClaw checks the file bytes, so a file labelled Ogg that holds another format, such as WAV, is transcribed and its original is not sent.
 - Only the turn that carried the voice note sends it. Later turns do not send it again.
 - Only the reply model and account that started the turn receive it. A fallback model or account gets a transcript instead when `"original"` skipped one.
 - The audio [attachment policy](/nodes/media-understanding#attachment-policy) chooses which clips are sent.

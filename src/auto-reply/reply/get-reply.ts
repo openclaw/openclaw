@@ -427,6 +427,7 @@ async function resolveReplyFromConfig(
         sessionEntry: preprocessingState?.sessionEntry,
         provider,
         model,
+        turnProfileId: turnAuthProfile?.profileId,
         defaultProvider,
         aliasIndex,
         opts: optsWithSkillFilter,
