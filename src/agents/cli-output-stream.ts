@@ -492,15 +492,16 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const taskNotification =
         isRecord(parsed.origin) && parsed.origin.kind === "task-notification";
       const finalMessageText = result.text || finalStreamedMessageText();
-      const taskEcho =
-        taskNotification &&
-        params.isDeliveredTaskEcho?.(
-          prepareAgentRunTerminalReply({ rawText: interim ? nextText : finalMessageText }).text,
-        );
-      const taskEchoNativeIds =
+      const taskText = taskNotification
+        ? prepareAgentRunTerminalReply({
+            rawText: interim ? nextText : finalMessageText,
+          }).text.trim()
+        : "";
+      const taskEcho = taskText && params.isDeliveredTaskEcho?.(taskText);
+      const taskEchoes =
         taskEcho && resultNativeIds.size
-          ? [...(output?.taskEchoNativeIds ?? []), ...resultNativeIds]
-          : output?.taskEchoNativeIds;
+          ? [...(output?.taskEchoes ?? []), { text: taskText, nativeIds: [...resultNativeIds] }]
+          : output?.taskEchoes;
       const { text, textParts, completedText, streamedTextParts } = appendCliResultText(
         output,
         interim && taskEcho ? "" : nextText,
@@ -538,7 +539,7 @@ export function createCliJsonlStreamingParser(params: CliJsonlStreamingParserOpt
       const diagnosticUsage = usageObserver.diagnosticUsage();
       const settled: CliOutput = {
         ...result,
-        ...(taskEchoNativeIds && { taskEchoNativeIds }),
+        ...(taskEchoes && { taskEchoes }),
         ...(output?.taskNotificationParts && {
           taskNotificationParts: output.taskNotificationParts,
         }),

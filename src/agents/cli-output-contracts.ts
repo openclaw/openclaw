@@ -59,7 +59,7 @@ export type CliOutput = {
   textParts?: string[];
   streamedTextParts?: string[];
   taskNotificationClose?: true;
-  taskEchoNativeIds?: string[];
+  taskEchoes?: { text: string; nativeIds: string[] }[];
   taskNotificationParts?: number[];
   answerNativeIds?: Partial<Record<number, string[]>>;
   pendingNativeText?: string;

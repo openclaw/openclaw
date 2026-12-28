@@ -93,6 +93,12 @@ async function transcriptMessages(target: Parameters<typeof loadTranscriptEvents
 const titledLink = '[Details](https://example.com "Release notes")';
 it.each([
   { link: "[Details](https://example.com)", tail: [] },
+  { link: "[**Details**](https://example.com)", tail: [] },
+  { link: "[De**tai**ls](https://example.com)", tail: [] },
+  {
+    link: '[*Details*](https://example.com "Release notes")',
+    tail: ["[Follow-up](https://example.org)"],
+  },
   { link: titledLink, tail: [] },
   { link: titledLink, tail: ["[Follow-up](https://example.org)"] },
   {

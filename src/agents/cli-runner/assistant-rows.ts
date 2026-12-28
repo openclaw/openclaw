@@ -81,7 +81,23 @@ function mergeInterimAnswers(
     if (!text) {
       continue;
     }
-    const matches: { position: number; reply: CliNativeReply; start: number; end: number }[] = [];
+    const matches: {
+      position: number;
+      reply: CliNativeReply;
+      start: number;
+      end: number;
+      linked: boolean;
+    }[] = [];
+    const links =
+      text.includes("](") && idsByPart[index]?.length
+        ? findMarkdownLinkSourceSpans(text).flatMap(([start, end]) => {
+            if (text[start] !== "[") {
+              return [];
+            }
+            const label = markdownToIR(text.slice(start, end), { tableMode: "block" });
+            return label.links.length ? [{ start, end, text: label.text }] : [];
+          })
+        : [];
     let offset = 0;
     let interimIndex = index;
     const addGap = (gap: string) => {
@@ -100,12 +116,19 @@ function mergeInterimAnswers(
       if (!reply || !fragment || reply.phase === "commentary") {
         continue;
       }
-      const start = text.indexOf(fragment, offset);
+      const rawStart = text.indexOf(fragment, offset);
+      const link = links.find((span) => span.start >= offset && span.text === fragment);
+      const useLink =
+        link !== undefined &&
+        (rawStart < 0 ||
+          link.start <= rawStart ||
+          links.some((span) => span.start < rawStart && span.end > rawStart));
+      const start = useLink ? link.start : rawStart;
       if (start < 0) {
         continue;
       }
-      offset = start + fragment.length;
-      matches.push({ position, reply, start, end: offset });
+      offset = useLink ? link.end : start + fragment.length;
+      matches.push({ position, reply, start, end: offset, linked: useLink });
     }
     const last = matches.at(-1);
     const split = last && (matches.length > 1 || last.start > 0 || last.end < text.length);
@@ -127,9 +150,8 @@ function mergeInterimAnswers(
           reply.messageId !== last?.reply.messageId ||
           reply.cliSessionId !== last?.reply.cliSessionId,
       );
-    const ir = keepWhole && separate ? markdownToIR(text, { tableMode: "block" }) : undefined;
-    const rendered = ir?.text;
-    const linkSpans = ir?.links.length ? findMarkdownLinkSourceSpans(text) : undefined;
+    const rendered =
+      keepWhole && separate ? markdownToIR(text, { tableMode: "block" }).text : undefined;
     let visibleOffset = 0;
     const addUncovered = (end: number, fragment?: string) => {
       if (rendered === undefined || visibleOffset < 0) {
@@ -144,19 +166,14 @@ function mergeInterimAnswers(
       }
       const visibleGap = rendered.slice(visibleOffset, start);
       visibleOffset = start + (fragment?.length ?? 0);
-      const link =
-        fragment && ir?.links.some((span) => span.start === start && span.end === visibleOffset)
-          ? linkSpans?.find(([from]) => from >= offset && text.startsWith(`[${fragment}](`, from))
-          : undefined;
       if (visibleGap.trim()) {
-        const rawGap = text.slice(offset, link?.[0] ?? end);
+        const rawGap = text.slice(offset, end);
         addGap(
           markdownToIR(rawGap.trim(), { tableMode: "block" }).text.trim() === visibleGap.trim()
             ? rawGap
             : visibleGap,
         );
       }
-      return link;
     };
     offset = 0;
     for (const match of matches) {
@@ -176,19 +193,56 @@ function mergeInterimAnswers(
         continue;
       }
       const fragment = match.reply.text.trim();
-      const link = addUncovered(match.start, fragment);
-      if (link) {
-        const [linkStart, linkEnd] = link;
-        rows.push({ ...match.reply, text: text.slice(linkStart, linkEnd) });
-        offset = linkEnd;
-      } else {
-        rows.push(match.reply);
-        offset = match.end;
-      }
+      addUncovered(match.start, fragment);
+      rows.push(
+        match.linked ? { ...match.reply, text: text.slice(match.start, match.end) } : match.reply,
+      );
+      offset = match.end;
     }
     addUncovered(text.length);
   }
   return { rows, remaining: replies.slice(next) };
+}
+
+function confirmedTaskEchoIds(
+  replies: CliNativeReply[],
+  echoes: CliOutput["taskEchoes"],
+  mirrored: ReadonlySet<string | undefined>,
+) {
+  const confirmed = new Set<string>();
+  if (!echoes?.length) {
+    return confirmed;
+  }
+  const byId = new Map(replies.map((reply) => [reply.externalId, reply]));
+  for (const { text, nativeIds } of echoes) {
+    if (!mirrored.has(text)) {
+      continue;
+    }
+    let remaining = text;
+    const matched: string[] = [];
+    for (const id of nativeIds.toReversed()) {
+      const reply = byId.get(id);
+      if (!reply || reply.phase === "commentary") {
+        continue;
+      }
+      const part = prepareAgentRunTerminalReply({ rawText: reply.text }).text.trim();
+      if (!part) {
+        continue;
+      }
+      if (!remaining.endsWith(part)) {
+        break;
+      }
+      matched.push(id);
+      remaining = remaining.slice(0, -part.length).trimEnd();
+      if (!remaining) {
+        for (const covered of matched) {
+          confirmed.add(covered);
+        }
+        break;
+      }
+    }
+  }
+  return confirmed;
 }
 
 function nativeIdentity(reply: CliNativeReply) {
@@ -222,15 +276,12 @@ export function resolveCliAssistantRows(params: {
     if (params.finalMessageText && !params.sourceReplyWasDelivered && output.resumeCheckpointId) {
       independent.add(output.resumeCheckpointId);
     }
-    const echoes = new Set(output.taskEchoNativeIds);
+    const echoes = confirmedTaskEchoIds(replies, output.taskEchoes, mirrored);
     replies = replies.flatMap((reply) => {
       if (output.pendingUserReply && independent.has(reply.externalId)) {
         return [reply];
       }
-      if (
-        echoes.has(reply.externalId) &&
-        mirrored.has(prepareAgentRunTerminalReply({ rawText: reply.text }).text.trim())
-      ) {
+      if (echoes.has(reply.externalId)) {
         return [{ ...reply, text: SILENT_REPLY_TOKEN }];
       }
       return mirrored.has(reply.text.trim()) ? [] : [reply];
