@@ -29,6 +29,7 @@ const { connect, sendToolResponse } = vi.hoisted(() => {
     }),
   };
 });
+// mock-isolation: The bridge must talk to a scripted Live session, never a real Google client.
 vi.mock("./google-genai-runtime.js", () => ({
   createGoogleGenAI: () => ({ live: { connect } }),
 }));
@@ -716,6 +717,21 @@ describe("Google Live consult call repeated after its answer", () => {
       answered,
     );
     expect(send.mock.lastCall?.[0].response).toEqual(last);
+  });
+
+  it("runs a consult of its own when two identical ones still work after a third was answered", () => {
+    const connection = {};
+    const calls = new GoogleLivePendingCalls(() => true);
+    const ids = ["first", "second", "third"];
+    for (const id of ids) {
+      calls.receive(id, CONSULT, { question: ASKED }, connection, TURN);
+    }
+    for (const id of ids) {
+      calls.submit(id, { name: CONSULT, response: { status: "working" } }, false);
+    }
+    calls.submit("first", { name: CONSULT, response: { text: ANSWER } }, true);
+
+    expect(calls.receive("fourth", CONSULT, { question: ASKED }, connection, TURN)).toBe(false);
   });
 
   it("does not answer a repeat when the answer went out after a reconnect", () => {

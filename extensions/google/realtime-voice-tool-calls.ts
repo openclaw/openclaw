@@ -100,7 +100,7 @@ export class GoogleLivePendingCalls {
         return true;
       } catch {}
     }
-    if (this.repeatAnswer(callId, name, args, connection, nowMs)) {
+    if (joinable.length < 2 && this.repeatAnswer(callId, name, args, connection, nowMs)) {
       return true;
     }
     this.calls.set(callId, { name, args, ids: [callId], connection, turn });
