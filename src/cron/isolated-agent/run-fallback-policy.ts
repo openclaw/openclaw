@@ -284,12 +284,22 @@ export function resolveCronFallbackPolicy(
       if (selected && failed && (!automatic || selected !== saved)) {
         throw unavailable(selected);
       }
-      const original = auth?.store.profiles[recorded];
+      if (!auth) {
+        return pin;
+      }
+      const original = auth.store.profiles[recorded];
+      const eligibility = resolveAuthProfileEligibility({
+        ...auth,
+        provider: saved ? candidate.provider : current.provider,
+        profileId: recorded,
+        includePendingOAuthRefresh: true,
+      });
+      const expired = eligibility.reasonCode === "expired";
       const replacing =
         job.inferenceBinding?.source === "auto" &&
         current.authProfileId === recorded &&
         !current.configuredProfileId &&
-        (!original || original.type === "api_key");
+        (!original || original.type === "api_key" || expired);
       if (
         replacing &&
         candidate.configuredFallbackProfileId &&
@@ -298,7 +308,7 @@ export function resolveCronFallbackPolicy(
         return null;
       }
       const needsSubscription = saved ? selected === saved : replacing && !selected;
-      if (!auth || !needsSubscription) {
+      if (!needsSubscription) {
         return pin;
       }
       if (automatic) {
@@ -324,24 +334,21 @@ export function resolveCronFallbackPolicy(
               )
             : isAuthModeAllowedForModel(account);
         };
-        const selection = {
-          ...auth,
-          provider: candidate.provider,
-          includePendingOAuthRefresh: true,
-        };
         nextSubscription = () =>
-          resolveAuthProfileOrder({ ...selection, forModel: candidate.model }).find(canServe);
-        if (saved && canServe(saved)) {
-          if (resolveAuthProfileEligibility({ ...selection, profileId: saved }).eligible) {
-            return saved;
-          }
-          recovering = true;
+          resolveAuthProfileOrder({
+            ...auth,
+            provider: candidate.provider,
+            forModel: candidate.model,
+            includePendingOAuthRefresh: true,
+          }).find(canServe);
+        if (saved && eligibility.eligible && canServe(saved)) {
+          return saved;
         }
         substitute = nextSubscription();
         if (substitute) {
           return substitute;
         }
-        if (recovering) {
+        if (recovering || (expired && !nextCandidate)) {
           throw unavailable(recorded);
         }
         if (nextCandidate || (credential && credential.type !== "api_key")) {

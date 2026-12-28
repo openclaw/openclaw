@@ -460,9 +460,13 @@ describe("runCronIsolatedAgentTurn auth profile propagation (#20624, #90991)", (
     ["chat-latest", "gpt-5.5", subscriptionId],
     ["gpt-5.3-codex-spark", "chat-latest", backupId],
     ["gpt-5.3-codex-spark", claudeModel, claudeProfile],
+    ["gpt-4.1", claudeModel, claudeProfile],
   ])("skips an incompatible primary %s to run %s on %s", async (primary, backup, account) => {
     const cfg = config();
     const provider = account === claudeProfile ? "anthropic" : "openai";
+    if (primary === "gpt-4.1") {
+      await saveProfiles({ [subscriptionId]: { ...oauth(), expires: 1, refreshExpiresAt: 1 } });
+    }
     await saveProfiles({
       [platformId]: apiKey(),
       [account]:
