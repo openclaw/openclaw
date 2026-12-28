@@ -79,7 +79,12 @@ it("binds both release callers to the admitted GitHub-hosted watcher", () => {
       ["release/2026.12.21", "beta", "2026.12.24-beta.2", "a", false],
       ["release/2026.12.24", "stable", "2026.12.24-beta.2", "a", false],
       ["release/2026.12.24", "beta", "2026.12.24-beta.1", "a", false],
-      ["release/2026.12.24", "beta", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.3", "a", true],
+      ["refs/heads/release/2026.12.24", "beta", "2026.12.24-beta.3", "a", true],
+      ["release/2026.12.21", "beta", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.24", "stable", "2026.12.24-beta.3", "a", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.3", "b", false],
+      ["release/2026.12.24", "beta", "2026.12.24-beta.4", "a", false],
       ["release/2026.12.24", "beta", "2026.12.24-beta.2", "b", false],
     ] as const) {
       const selected = runInNewContext(selector.slice(3, -2), {
