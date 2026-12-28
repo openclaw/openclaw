@@ -168,8 +168,9 @@ capture() {
         set -euo pipefail
         trap "adb kill-server >/dev/null 2>&1 || true" EXIT
         bash "$1" --skip-build --snooze-proof "$2"
-        test -z "$(adb devices | awk "NR > 1 && NF {print}")"
-      ' sh "$capture_root/scripts/android-screenshots.sh" "$phase" 2>&1 | tee "$evidence/$phase.log"; then
+        node "$3" "$4/process-status.txt"
+      ' sh "$capture_root/scripts/android-screenshots.sh" "$phase" \
+        "$driver/apps/android/scripts/verify-snooze-emulator-exit.mjs" "$source" 2>&1 | tee "$evidence/$phase.log"; then
       :
     else
       failed=$?

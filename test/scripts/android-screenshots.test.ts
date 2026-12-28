@@ -19,6 +19,43 @@ const IMAGEMAGICK_IDENTIFY = "/usr/bin/identify";
 const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 const command = (file: string, args: string[]) => spawnSync(file, args, { encoding: "utf8" });
 
+it.skipIf(process.platform === "win32")(
+  "waits for the snooze emulator and its offline ADB transport to settle",
+  () => {
+    const root = tempDirs.make("openclaw-snooze-teardown-");
+    const receipt = path.join(root, "process-status.txt");
+    writeFileSync(
+      receipt,
+      "serial=emulator-5554\n 42 5 Sl 01:59 /sdk/qemu-system-x86_64-headless -avd fixture\n",
+    );
+    writeFileSync(
+      path.join(root, "adb"),
+      '#!/bin/sh\necho "List of devices attached"\n[ -f first ] || printf "emulator-5554\\toffline\\n"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      path.join(root, "ps"),
+      "#!/bin/sh\nif [ ! -f first ]; then : > first; elif [ ! -f second ]; then : > second; else exit 1; fi\necho S\n",
+      { mode: 0o755 },
+    );
+    const result = spawnSync(
+      process.execPath,
+      [path.resolve("apps/android/scripts/verify-snooze-emulator-exit.mjs"), receipt],
+      {
+        cwd: root,
+        encoding: "utf8",
+        env: { PATH: root },
+      },
+    );
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      'Teardown: pid=42 state=S ADB=["emulator-5554\\toffline"]',
+      "Teardown: pid=42 state=S ADB=[]",
+      "Teardown: pid=42 state=gone ADB=[]",
+    ]);
+  },
+);
+
 const runAndroidScreenshots = (args: string[], env: NodeJS.ProcessEnv = {}, script = SCRIPT) =>
   spawnSync("bash", [script, ...args], {
     encoding: "utf8",
