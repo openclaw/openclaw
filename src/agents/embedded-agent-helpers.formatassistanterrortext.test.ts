@@ -946,6 +946,40 @@ describe("formatAssistantErrorText", () => {
     },
   );
 
+  it.each([
+    [{ detail: "Upstream connect error." }, {}, "server_error"],
+    [{}, { body: JSON.stringify({ error: "Service temporarily unavailable." }) }, "overloaded"],
+    [{}, { body: { error: { detail: "Upstream connect error." } } }, "server_error"],
+    [
+      {},
+      { body: JSON.stringify({ error: 'Invalid value for mode: "Upstream connect error."' }) },
+      "format",
+    ],
+  ] as const)(
+    "reads independent proxy diagnostics before clipping (%j, %j)",
+    (outer, inner, reason) => {
+      for (const length of [0, 800, 5200]) {
+        const error = {
+          message: "Request rejected",
+          attempts: [
+            { status: 503, details: { message: "Bad gateway", padding: "x".repeat(length) } },
+            { status: 503, details: { error: { message: 'Invalid value for mode: "ordinary"' } } },
+          ],
+          ...inner,
+        };
+        const projected = projectProviderError({ status: 502, body: { error, ...outer } });
+        expect(projected.errorBody?.endsWith("[truncated]")).toBe(length > 0);
+        expect(projected.errorMessage.endsWith("[truncated]")).toBe(length > 4096);
+        const assistant = makeAssistantMessageFixture(projected);
+        const signal = buildAssistantFailoverSignal(assistant);
+        const classification = classifyFailoverSignalCore(signal);
+        expect(classification).toMatchObject({ reason });
+        expect(shouldRetryFailoverSignal({ signal, classification })).toBe(reason !== "format");
+        expect(isRetryableAssistantError(assistant)).toBe(reason !== "format");
+      }
+    },
+  );
+
   it.each([false, true])(
     "retains independent RetryInfo (%s) beside a rejected delay",
     (withInfo) => {

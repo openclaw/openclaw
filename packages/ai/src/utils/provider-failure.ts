@@ -240,25 +240,70 @@ export function parseApiErrorInfo(raw?: string, purpose: ErrorDetailPurpose = "d
   return payload ? apiErrorInfo(payload, httpPrefix?.code, purpose) : null;
 }
 
+const MAX_DETAIL_CANDIDATES = 12;
+const MAX_DETAIL_CHARS = 1_000;
+
+function boundedDetail(text: string, filter: boolean) {
+  return truncateUtf16Safe(filter ? withoutRejectedInput(text) : text, MAX_DETAIL_CHARS);
+}
+
+// Follow the same diagnostic fields before and after projection. A proxy
+// contributes only prose outside its attempt list. The selected attempt
+// supplies its own labels and status separately.
+export function extractProviderFailureDetails(values: unknown[], scope: "signal" | "proxy") {
+  const proxy = scope === "proxy";
+  const fields = proxy
+    ? ["message", "error", "detail", "body"]
+    : ["message", "param", "code", "type", "error", "detail", "body"];
+  const candidates = new Set<string>();
+  const seen = new Set<object>();
+  function collect(value: unknown): void {
+    if (candidates.size >= MAX_DETAIL_CANDIDATES) {
+      return;
+    }
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+      const text = String(value).trim();
+      const nested = proxy ? readDiagnostic(text) : safeParseJsonRecord(text);
+      // A display preview can include the JSON. Do not save an envelope
+      // containing earlier attempts as independent evidence for a retry.
+      if (!proxy || !nested) {
+        const detail = boundedDetail(text, proxy || text.length > MAX_DETAIL_CHARS);
+        if (detail) {
+          candidates.add(detail);
+        }
+      }
+      if (nested) {
+        collect(nested);
+      }
+      return;
+    }
+    const record = asOptionalRecord(value);
+    if (!record || seen.has(record) || (proxy && seen.size >= MAX_DETAIL_CANDIDATES)) {
+      return;
+    }
+    seen.add(record);
+    for (const field of fields) {
+      collect(record[field]);
+      if (candidates.size >= MAX_DETAIL_CANDIDATES) {
+        break;
+      }
+    }
+  }
+  for (const value of values) {
+    collect(value);
+  }
+  return candidates.size ? [...candidates] : undefined;
+}
+
 function proxyFailure(payload: ErrorPayload, status: number) {
   const wrapper = asOptionalRecord(payload.error) ?? payload;
-  // Keep bounded wrapper diagnostics before the preview can cut them off.
-  // Attempts are deliberately excluded. Only the selected attempt is current.
-  const diagnostic = (value: unknown) => {
-    const text =
-      typeof value === "string" ? value : readStringField(asOptionalRecord(value), "message");
-    return text ? truncateUtf16Safe(withoutRejectedInput(text), 1_000) : undefined;
-  };
-  const message = status >= 500 && diagnostic(wrapper.message);
-  const details =
-    status >= 500
-      ? [wrapper.detail, wrapper.body].map(diagnostic).filter((v) => v !== undefined)
-      : [];
+  const message = status >= 500 && readStringField(wrapper, "message");
+  const details = status >= 500 && extractProviderFailureDetails([payload], "proxy");
   return {
     status,
     code: readStringField(wrapper, "code") ?? readStringField(payload, "code"),
-    ...(message && { message }),
-    ...(details.length > 0 && { details: Object.freeze(details) }),
+    ...(message && { message: boundedDetail(message, true) }),
+    ...(details && { details: Object.freeze(details) }),
   };
 }
 
