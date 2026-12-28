@@ -162,6 +162,46 @@ it("preserves source paths across core-only and prepared plugin reads with a Win
 const legacyAgents = { list: [{ id: "primary", default: true }, { id: "secondary" }] };
 it.each([
   {
+    profile: undefined,
+    config: { env: { vars: { OPENCLAW_PROFILE: "work" } } },
+    command: "openclaw --profile default doctor --fix",
+  },
+  { profile: "dev", config: { gateway: { port: 19442 } }, command: "openclaw doctor --fix" },
+])(
+  "uses one recovery target for primary and legacy roster errors ($profile)",
+  async ({ profile, config, command }) => {
+    const context = fixture({ agents: legacyAgents, ...config }, { pluginValidation: "full" });
+    if (profile) {
+      context.deps.env.OPENCLAW_PROFILE = profile;
+    }
+    const snapshot = await withEnvAsync(
+      { OPENCLAW_PROFILE: "other", OPENCLAW_CONTAINER_HINT: undefined },
+      () => readSnapshot(context),
+    );
+    for (const issues of [snapshot.issues, snapshot.legacyIssues]) {
+      expect(issues.find((issue) => issue.path === "agents.list")?.message).toContain(command);
+    }
+  },
+);
+
+it.each(["OPENCLAW_CONFIG_READONLY", "OPENCLAW_NIX_MODE"])(
+  "preserves legacy migration guidance without write advice under %s",
+  async (key) => {
+    await withEnvAsync({ [key]: "1", OPENCLAW_PROFILE: "work" }, async () => {
+      const context = fixture({ agents: legacyAgents }, { pluginValidation: "full" });
+      context.deps.env[key] = "1";
+      const snapshot = await readSnapshot(context);
+      for (const issues of [snapshot.issues, snapshot.legacyIssues]) {
+        const message = issues.find((issue) => issue.path === "agents.list")?.message;
+        expect(message).toContain("agents.entries");
+        expect(message).not.toContain("doctor --fix");
+      }
+    });
+  },
+);
+
+it.each([
+  {
     mode: "full",
     config: { agents: legacyAgents, channels: { discord: { enabled: false } } },
     issue: { path: "agents.list", message: expect.stringContaining("doctor --fix") },

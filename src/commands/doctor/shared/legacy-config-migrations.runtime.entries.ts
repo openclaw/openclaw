@@ -11,6 +11,7 @@ import {
   type LegacyConfigMigrationContext,
   type LegacyConfigRule,
 } from "../../../config/legacy.shared.js";
+import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { formatConfigRecoveryCommand } from "../../../config/recovery-command.js";
 import { copyConfigResolutionFacts } from "../../../config/resolution-facts.js";
 import type { OpenClawConfig } from "../../../config/types.openclaw.js";
@@ -88,13 +89,19 @@ export function retireLegacyAgentDefaultMarkers<T extends object>(raw: T) {
   };
 }
 
+function rosterMigrationMessage(reason: string): string {
+  return resolveIsConfigReadOnly()
+    ? reason
+    : `${reason} Run "${formatConfigRecoveryCommand("openclaw doctor --fix")}".`;
+}
+
 export const LEGACY_AGENT_ROSTER_RULES: LegacyConfigRule[] = [
   {
     path: ["agents", "list"],
     match: (_value, root) =>
       Object.prototype.propertyIsEnumerable.call(getRecord(root.agents), "list"),
     get message() {
-      return `agents.list moved to keyed agents.entries. Run "${formatConfigRecoveryCommand("openclaw doctor --fix")}".`;
+      return rosterMigrationMessage("agents.list moved to keyed agents.entries.");
     },
   },
   {
@@ -105,7 +112,9 @@ export const LEGACY_AGENT_ROSTER_RULES: LegacyConfigRule[] = [
         return record !== null && typeof record.default === "boolean";
       }),
     get message() {
-      return `Legacy agents.entries default markers need explicit surface owners. Run "${formatConfigRecoveryCommand("openclaw doctor --fix")}".`;
+      return rosterMigrationMessage(
+        "Legacy agents.entries default markers need explicit surface owners.",
+      );
     },
   },
 ];

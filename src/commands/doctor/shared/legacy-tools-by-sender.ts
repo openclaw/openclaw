@@ -1,12 +1,16 @@
 import { asNullableRecord } from "@openclaw/normalization-core/record-coerce";
 import { GENERATED_BUNDLED_CHANNEL_CONFIG_METADATA } from "../../../config/bundled-channel-config-metadata.generated.js";
 import type { LegacyConfigMigrationSpec } from "../../../config/legacy.shared.js";
+import { resolveIsConfigReadOnly } from "../../../config/paths.js";
 import { formatConfigRecoveryCommand } from "../../../config/recovery-command.js";
 import type { ConfigValidationIssue } from "../../../config/types.openclaw.js";
 import { parseToolsBySenderTypedKey } from "../../../config/types.tools.js";
 import { visitAgentConfigScopes } from "./legacy-config-record-shared.js";
 
 function migrationMessage() {
+  if (resolveIsConfigReadOnly()) {
+    return "Untyped toolsBySender keys are retired. Migrate them to id: entries.";
+  }
   return `Untyped toolsBySender keys are retired. Run "${formatConfigRecoveryCommand("openclaw doctor --fix")}" to migrate them to id: entries.`;
 }
 

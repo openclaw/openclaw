@@ -274,12 +274,11 @@ async function readConfigSnapshot(
       raw: effectiveConfigRaw,
       sourceRaw: effectiveParsed,
     };
+    const withValidationTarget = <T>(run: () => T) =>
+      withReadTarget(fallbackSourceConfig.gateway?.port, run);
     const { deferredPluginMigrations, validated } = await deps.measure(
       "config.snapshot.read.validate",
-      () =>
-        withReadTarget(fallbackSourceConfig.gateway?.port, () =>
-          prepareConfigSnapshotValidation(validationRequest),
-        ),
+      () => withValidationTarget(() => prepareConfigSnapshotValidation(validationRequest)),
     );
     const snapshotSource = () => ({
       path: configPath,
@@ -311,10 +310,12 @@ async function readConfigSnapshot(
       const collect = async () => {
         const { collectInvalidConfigLegacyIssues } = await (legacyIssuesModule ??=
           import("./io.legacy-issues.runtime.js"));
-        return collectInvalidConfigLegacyIssues(effectiveConfigRaw, effectiveParsed, {
-          coreOnly: context.options.pluginValidation === "core-only",
-          preparePluginDiagnostics,
-        });
+        return withValidationTarget(() =>
+          collectInvalidConfigLegacyIssues(effectiveConfigRaw, effectiveParsed, {
+            coreOnly: context.options.pluginValidation === "core-only",
+            preparePluginDiagnostics,
+          }),
+        );
       };
       const legacyIssues = await deps.measure("config.snapshot.read.legacy-issues", () =>
         availableSnapshot

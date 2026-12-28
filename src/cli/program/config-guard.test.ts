@@ -597,6 +597,13 @@ describe("ensureConfigReady", () => {
     }
   });
 
+  it("keeps the validation target in guard advice after a file profile is restored", async () => {
+    setInvalidSnapshot({ sourceConfig: { env: { vars: { OPENCLAW_PROFILE: "work" } } } });
+    const output = errorOutput(await runGuard("logs"));
+    expect(output).toContain("Fix: openclaw --profile default doctor --fix");
+    expect(output).toContain("Inspect: openclaw --profile default config validate");
+  });
+
   it.each([false, true])(
     "keeps every issue but offers local commands only for writable config (readOnly=%s)",
     async (readOnly) => {
