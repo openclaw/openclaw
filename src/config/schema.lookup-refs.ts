@@ -2,6 +2,7 @@ import {
   mapJsonSchema,
   parseLocalSchemaRefPointer,
 } from "@openclaw/normalization-core/json-schema";
+import { asOptionalObjectRecord } from "@openclaw/normalization-core/record-coerce";
 import { schemaAnnotationsOnly } from "../shared/json-schema-literals.js";
 import {
   asSchemaObject,
@@ -72,10 +73,11 @@ function resolveRefTarget(root: JsonSchemaObject, ref: string): JsonSchemaObject
   }
   let current: unknown = root;
   for (const token of tokens) {
-    if (!current || typeof current !== "object" || !Object.hasOwn(current, token)) {
+    const parent = asOptionalObjectRecord(current);
+    if (!parent || !Object.hasOwn(parent, token)) {
       return null;
     }
-    current = (current as Record<string, unknown>)[token];
+    current = parent[token];
   }
   return asSchemaObject(current);
 }
