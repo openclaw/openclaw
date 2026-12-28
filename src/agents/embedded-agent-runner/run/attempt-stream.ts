@@ -537,7 +537,7 @@ export function installEmbeddedAttemptStreamGuards(
         const changes = request.changes?.map(({ code }) => code).join("+") || "none";
         const check =
           request.requestGapMs === undefined
-            ? "no earlier request in this process"
+            ? "no previous observation"
             : `prefixUnchanged=${request.prefixUnchanged} minimumAnchorIndex=${request.minimumAnchorIndex} changes=${changes}`;
         log.info(
           `[context-pressure] provider count not reused: runId=${attempt.runId} ` +
