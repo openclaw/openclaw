@@ -127,27 +127,24 @@ type ToolErrorSource = {
   toolName: string;
   toolCallId?: string;
   sessionKey?: string;
-  /** Session-owned place for the full error. Without an owner or sandbox no reader could open it. */
+
   spill?: PrivateTempFileOptions | false;
-  /** The same failure after the general limit, whose saved file is reused. */
+
   bounded?: object;
 };
 
-/** The shared log gets the size and location only: its readers may not have access to the chat. */
 async function saveFullError(source: ToolErrorSource, text: string): Promise<string | undefined> {
   const label = `[tools] ${source.toolName} failed${source.toolCallId ? ` (call ${source.toolCallId})` : ""}`;
-  const { spill } = source;
-  let path = source.bounded && getToolResultSpillDetails(source.bounded)?.path;
-  if (
-    !path &&
-    spill &&
-    (spill.owner || spill.sandbox) &&
-    !isIncognitoSessionKey(source.sessionKey)
-  ) {
-    try {
-      path = await writePrivateTempFile("openclaw-tool-result", text, spill);
-    } catch (error) {
-      logError(`${label}: could not save the full error: ${formatErrorMessage(error)}`);
+  const { bounded, spill } = source;
+  let path: string | undefined;
+  if (!isIncognitoSessionKey(source.sessionKey)) {
+    path = bounded && getToolResultSpillDetails(bounded)?.path;
+    if (!path && spill && (spill.owner || spill.sandbox)) {
+      try {
+        path = await writePrivateTempFile("openclaw-tool-result", text, spill);
+      } catch (error) {
+        logError(`${label}: could not save the full error: ${formatErrorMessage(error)}`);
+      }
     }
   }
   logError(`${label}: ${text.length} character error shortened${path ? `, saved to ${path}` : ""}`);
@@ -215,7 +212,7 @@ const isTextBlock = (block: unknown): block is { type: "text"; text: string } =>
 function resolveErrorShape(
   result: DeliverableToolResult,
   toolName: string,
-): "text" | "payload" | undefined {
+): "text" | "payload" | "payload-or-text" | undefined {
   if (isExecLikeToolName(toolName)) {
     return undefined;
   }
@@ -223,11 +220,10 @@ function resolveErrorShape(
   if (Object.keys(outer).length === 0) {
     return result.isError === true ? "text" : undefined;
   }
-  // Tool Search wraps the called tool's result, and its details decide what the content is.
   const called = isRecord(outer.result) ? outer.result.details : undefined;
   const details = isRecord(called) ? called : outer;
   if (details.status === "error") {
-    return "text";
+    return typeof details.mcpServer === "string" ? "text" : "payload-or-text";
   }
   const kind = resolveToolResultFailureKind({ details });
   return kind !== undefined && kind !== "blocked" && typeof details.exitCode !== "number"
@@ -235,10 +231,6 @@ function resolveErrorShape(
     : undefined;
 }
 
-/**
- * Shortens the error in a failed tool result on its way to the model. Command output, refusals
- * and fields other than the error keep the general result limit.
- */
 export async function presentToolErrorResult<T extends DeliverableToolResult>(
   result: T,
   source: ToolErrorSource,
@@ -250,7 +242,7 @@ export async function presentToolErrorResult<T extends DeliverableToolResult>(
   if (!shape || !isOversizedToolErrorText(text)) {
     return result;
   }
-  const payload = parseJsonRecord(text);
+  const payload = shape === "text" ? undefined : parseJsonRecord(text);
   if (!payload && shape === "payload") {
     return result;
   }

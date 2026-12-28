@@ -195,6 +195,15 @@ describe("presentToolErrorResult", () => {
     expect(JSON.stringify(shown.error).length).toBeLessThanOrEqual(2_000);
   });
 
+  it("shortens MCP error text that is itself JSON", async () => {
+    const result = projectMcpCallToolResult(
+      { content: [{ type: "text", text: JSON.stringify({ stderr: long }) }], isError: true },
+      { mcpServer: "docs" },
+    );
+
+    expect(textOf(await presentToolErrorResult(result, source)).length).toBeLessThanOrEqual(2_000);
+  });
+
   it("shortens the error of a tool called through Tool Search", async () => {
     const called = projectMcpCallToolResult({
       content: [{ type: "text", text: long }],
@@ -219,16 +228,17 @@ describe("presentToolErrorResult", () => {
 });
 
 describe("embedded session delivery", () => {
-  const deliver = async (toolName: string) => {
+  const deliver = async (toolName: string, sessionKey?: string, text = long) => {
     const manager = guardSessionManager(SessionManager.inMemory(), {
       contextWindowTokens: 1_000_000,
+      sessionKey,
     });
     setSessionToolResultSpill(manager, spill);
     const live = await boundSessionToolResult(manager, {
       role: "toolResult" as const,
       toolCallId: "call-7",
       toolName,
-      content: [{ type: "text" as const, text: long }],
+      content: [{ type: "text" as const, text }],
       details: {},
       isError: true,
       timestamp: 1,
@@ -243,6 +253,14 @@ describe("embedded session delivery", () => {
     expect(live).toContain("Full output: /saved/error.log");
     expect(stored).toBe(live);
     expect(logError).toHaveBeenCalledExactlyOnceWith(logLine(long.length));
+  });
+
+  it.each([long, long.repeat(4)])("never saves an Incognito error", async (text) => {
+    const { live } = await deliver("read", "agent:main:dashboard:incognito-test", text);
+
+    expect(live).toMatch(/LAST\n\[Shortened from \d+ characters\.\]$/u);
+    expect(save).not.toHaveBeenCalled();
+    expect(JSON.stringify(logError.mock.calls)).not.toContain("detail");
   });
 
   it("leaves thrown command output alone", async () => {

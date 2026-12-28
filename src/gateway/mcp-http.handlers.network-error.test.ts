@@ -4,14 +4,7 @@ import type { AnyAgentTool } from "../agents/tools/common.js";
 import { handleMcpJsonRpc } from "./mcp-http.handlers.js";
 import { buildMcpToolSchema } from "./mcp-http.schema.js";
 
-const { logError, save } = vi.hoisted(() => ({
-  logError: vi.fn(),
-  save: vi.fn(async () => "/saved/error.log"),
-}));
-vi.mock("../agents/sessions/tools/private-temp-file.js", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../agents/sessions/tools/private-temp-file.js")>()),
-  writePrivateTempFile: save,
-}));
+const logError = vi.hoisted(() => vi.fn());
 vi.mock("../logger.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../logger.js")>()),
   logError,
@@ -48,7 +41,6 @@ async function callLoopbackTool(tool: AnyAgentTool, options: LoopbackOptions = {
     },
     tools: [tool],
     toolSchema: buildMcpToolSchema([tool]),
-    hookContext: { agentId: "main", sessionId: "session" },
     ...options,
   });
   return response as {
@@ -80,15 +72,10 @@ describe("Gateway MCP network execution error boundary", () => {
     const text = response.result.content[0]?.text ?? "";
 
     expect(text.length).toBeLessThanOrEqual(2_000);
-    expect(text).toMatch(
-      /^FIRST[\s\S]* LAST\n\[Shortened [^\n]*Full output: \/saved\/error\.log\]$/u,
-    );
+    expect(text).toMatch(/^FIRST[\s\S]* LAST\n\[Shortened from \d+ characters\.\]$/u);
     expect(logError).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^\[tools\] network_probe failed \(call mcp-[\w-]+\): \d+ character/u),
     );
-    expect(save).toHaveBeenCalledWith("openclaw-tool-result", error.message, {
-      owner: { agentId: "main", sessionId: "session" },
-    });
     expect(onToolCallResult).toHaveBeenCalledWith(expect.objectContaining({ result: error }));
   });
 

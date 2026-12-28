@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
 import path from "node:path";
 import { ProtocolError } from "@modelcontextprotocol/client";
 import { expectDefined } from "@openclaw/normalization-core/expect";
@@ -46,7 +46,6 @@ import {
   createAgentRunDirectAbortError,
   createAgentRunRestartAbortError,
 } from "./run-termination.js";
-import { spillFolderName } from "./sessions/tools/private-temp-file.js";
 import { createSubagentRunRecord } from "./subagent-test-fixtures.test-helpers.js";
 import { subagentRuns } from "./subagents/registry/subagent-registry-memory.js";
 
@@ -182,49 +181,6 @@ it.each(["finishes", "floods", "stopped", "unconfirmed", "restarting", "shutting
     });
   },
 );
-
-it.each(["returned", "thrown"])("shortens the %s error of a background job", async (end) => {
-  await withOpenClawTestState({ label: "mcp-task-error" }, async () => {
-    const sessionKey = "agent:main:mcp-job";
-    const spillOwner = { agentId: "main", sessionId: "mcp-job" };
-    const long = `FIRST ${"detail ".repeat(8_000)}LAST`;
-    const result = createDeferredCore<Awaited<ReturnType<McpFollowedTask["settle"]>>>();
-    await followMcpTask(
-      {
-        agentId: "main",
-        scopeKey: sessionKey,
-        sessionKey,
-        backgroundMs: 1,
-        spillOwner,
-      },
-      {
-        cancel: vi.fn(),
-        settle: () => result.promise,
-      },
-      {
-        serverName: "research",
-        toolName: "report",
-        label: "report",
-        waits: false,
-        acquireLease: () => () => {},
-      },
-    );
-    const job = expectDefined(listRunningSessions()[0], "background job");
-    if (end === "thrown") {
-      result.reject(new Error(long));
-    } else {
-      result.resolve({ isError: true, content: [{ type: "text", text: long }] });
-    }
-    await waitForExecSession(job);
-
-    expect(getFinishedSession(job.id)?.aggregated.length).toBeLessThanOrEqual(2_100);
-    expect(getFinishedSession(job.id)?.aggregated).toMatch(/FIRST[\s\S]*LAST\n\[Shortened/u);
-    const saved = /Full output: (.+)\]/u.exec(getFinishedSession(job.id)?.aggregated ?? "")?.[1];
-    expect(path.basename(path.dirname(saved ?? ""))).toBe(spillFolderName(spillOwner));
-    expect(readFileSync(saved ?? "", "utf8")).toContain(long);
-    rmSync(saved ?? "");
-  });
-});
 
 it("tells a child chat whose parent awaits its report to yield", async () => {
   await withOpenClawTestState({ label: "mcp-task-child" }, async () => {
