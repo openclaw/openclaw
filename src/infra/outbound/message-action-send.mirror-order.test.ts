@@ -172,41 +172,49 @@ describe("confirmed outbound route and transcript ownership", () => {
   );
 
   describe("a scheduled job's send", () => {
-    const CHAT = "agent:main:testchat:direct:12345";
-    const THREAD = "agent:main:testchat:channel:12345:thread:11";
-    const LINKED = "agent:main:testchat:default:direct:alice";
-    const identityLinks = { alice: ["testchat:default", "testchat:67890"] };
+    const CHAT = "agent:main:testchat:channel:12345";
+    const THREAD = `${CHAT}:thread:11`;
+    const DM = "agent:main:testchat:direct:12345";
+    const TOPIC = `${MAIN_SESSION_KEY}:thread:12345:11`;
+    const topic = { to: "user:12345", threadId: "11", session: { dmScope: "main" } } as const;
     type Job = {
       to?: string;
       threadId?: string;
       session?: OpenClawConfig["session"];
       boundTo?: string;
+      owner?: string;
       exact?: boolean;
       requesterAccountId?: string;
     };
 
     it.each<[number, string, string, Job]>([
       [1, "its own chat", CHAT, {}],
-      [1, "its own thread", THREAD, { to: "channel:12345", threadId: "11" }],
-      [1, "its own chat bound to the same agent", CHAT, { boundTo: "main" }],
+      [1, "its own thread", THREAD, { threadId: "11" }],
+      [1, "its own direct-chat topic", TOPIC, topic],
       [0, "its own chat now bound to another agent", CHAT, { boundTo: "other" }],
-      [0, "another chat", CHAT, { to: "user:67890" }],
-      [0, "the chat around its thread", THREAD, { to: "channel:12345" }],
-      [0, "a chat in the shared main session", MAIN_SESSION_KEY, { session: { dmScope: "main" } }],
-      [0, "a cross-channel chat", "agent:main:direct:12345", { session: { dmScope: "per-peer" } }],
-      [
-        0,
-        "a linked chat whose id is the bot account's",
-        LINKED,
-        { to: "user:default", session: { dmScope: "per-account-channel-peer", identityLinks } },
-      ],
+      [0, "its own topic now of another agent", TOPIC, { ...topic, owner: "other" }],
+      [0, "its own chat with a failing owner lookup", CHAT, { owner: "error" }],
+      [0, "another chat", CHAT, { to: "channel:67890" }],
+      [0, "another direct-chat topic", TOPIC, { ...topic, threadId: "12" }],
+      [0, "the chat around its thread", THREAD, {}],
+      [0, "its own plain direct chat", DM, { to: "user:12345" }],
+      [0, "the shared main session", MAIN_SESSION_KEY, { ...topic, threadId: undefined }],
       [0, "an unconfirmed chat", CHAT, { exact: false }],
-      [0, "its own chat from another account", CHAT, { requesterAccountId: "second" }],
+      [0, "its own chat with an unknown job account", CHAT, { requesterAccountId: undefined }],
+      [0, "its own topic through a second bot", TOPIC, { ...topic, requesterAccountId: "second" }],
     ])("is saved %i times for %s", async (saved, _name, sessionKey, job) => {
-      const { to = "user:12345", threadId, boundTo, exact = true } = job;
-      const peer = { kind: "direct", id: "12345" } as const;
+      const { to = "channel:12345", threadId, boundTo, owner, exact = true } = job;
+      const peer = { kind: "channel", id: "12345" } as const;
       const messaging: ChannelPlugin["messaging"] = {
         targetResolver: { looksLikeId: () => true },
+        ...(owner && {
+          prepareConversationRouteOwnersAsync: async (inputs) => {
+            if (owner === "error") {
+              throw new Error("owner lookup failed");
+            }
+            return inputs.map(() => () => ({ kind: "agent", agentId: owner }));
+          },
+        }),
         resolveOutboundSessionRoute: ({ target, currentSessionKey, ...route }) => {
           const [kind, id] = target.startsWith("channel:")
             ? (["channel", target.slice(8)] as const)
@@ -214,8 +222,9 @@ describe("confirmed outbound route and transcript ownership", () => {
           const key = { ...route, channel: "testchat", peer: { kind, id } };
           const baseSessionKey = buildOutboundBaseSessionKey(key);
           const thread = route.threadId ?? currentSessionKey?.split(":thread:")[1];
+          const suffix = kind === "direct" ? `${id}:${thread}` : thread;
           return {
-            sessionKey: thread ? `${baseSessionKey}:thread:${thread}` : baseSessionKey,
+            sessionKey: thread ? `${baseSessionKey}:thread:${suffix}` : baseSessionKey,
             baseSessionKey,
             recipientSessionExact: exact,
             peer: { kind, id },
@@ -237,7 +246,7 @@ describe("confirmed outbound route and transcript ownership", () => {
         cfg: {
           ...cfg,
           session: { ...cfg.session, dmScope: "per-channel-peer", ...job.session },
-          agents: { entries: { main: {}, other: {} } },
+          agents: { entries: boundTo ? { main: {}, other: {} } : { main: {} } },
           bindings: boundTo
             ? [{ type: "route", agentId: boundTo, match: { channel: "testchat", peer } }]
             : [],
@@ -249,7 +258,7 @@ describe("confirmed outbound route and transcript ownership", () => {
         sessionId: target.sessionId,
         sourceReplySessionKey: sessionKey,
         messageActionAuthorization: {
-          requesterAccountId: job.requesterAccountId,
+          requesterAccountId: "requesterAccountId" in job ? job.requesterAccountId : "default",
           scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
         },
         dryRun: false,

@@ -982,6 +982,7 @@ describe("gateway send conversation ownership", () => {
       runId: "message-action-test-run",
       sessionKey,
       sourceReplySessionKey: sessionKey,
+      requesterAccountId: "default",
       scheduled: { policy: { version: 1, mode: "trusted" }, assertCurrent: () => {} },
     });
     onTestFinished(() => {
