@@ -873,6 +873,51 @@ class OwnedGroupTest(unittest.TestCase):
             self.assertEqual(instance.client.members, {123, 42})
 
 
+class TdlibCacheTest(unittest.TestCase):
+    def test_explicit_then_pinned_host_cache_then_config(self):
+        host, configured, explicit = Path("/fixture/cache"), Path("/fixture/config"), Path("/fixture/explicit")
+        config = {"tdlibPath": str(configured)}
+        files = {configured, explicit}
+        with patch.dict(driver.os.environ, {
+            "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": str(host),
+            "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+        }), patch.object(Path, "exists", lambda path: path in files), \
+                patch.object(Path, "mkdir", side_effect=AssertionError("unexpected install")):
+            for (system, machine), (_, library, digest) in driver.TDLIB_PREBUILT.items():
+                with self.subTest(system=system, machine=machine), \
+                        patch.object(driver.platform, "system", return_value=system), \
+                        patch.object(driver.platform, "machine", return_value=machine):
+                    cached = host / digest[:16] / "package" / library
+                    files.discard(cached)
+                    self.assertEqual(driver.find_tdjson(config), configured)
+                    files.add(cached)
+                    self.assertEqual(driver.find_tdjson(config), cached)
+                    with patch.dict(driver.os.environ, {"TELEGRAM_USER_DRIVER_TDLIB_PATH": str(explicit)}):
+                        self.assertEqual(driver.find_tdjson(config), explicit)
+
+    def test_inaccessible_cache_still_allows_configured_library(self):
+        with patch.dict(driver.os.environ, {
+            "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": "/fixture/cache",
+            "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+        }), patch.object(driver, "ensure_prebuilt_tdjson", side_effect=PermissionError) as probe, \
+                patch.object(Path, "exists", return_value=True):
+            self.assertEqual(driver.find_tdjson({"tdlibPath": "/fixture/config"}), Path("/fixture/config"))
+            probe.assert_called_once_with(read_only_cache=Path("/fixture/cache"))
+
+    def test_host_miss_falls_back_to_private_cache(self):
+        private = Path("/fixture/private/lib")
+        with patch.dict(driver.os.environ, {
+            "TELEGRAM_USER_DRIVER_TDLIB_READ_HOME": "/fixture/home",
+            "TELEGRAM_USER_DRIVER_TDLIB_READ_CACHE_DIR": "",
+            "TELEGRAM_USER_DRIVER_TDLIB_PATH": "",
+        }), patch.object(driver, "ensure_prebuilt_tdjson", side_effect=[None, private]) as probe:
+            self.assertEqual(driver.find_tdjson({}), private)
+            self.assertEqual(probe.call_args_list[0].kwargs, {
+                "read_only_cache": Path("/fixture/home") / driver.TDLIB_CACHE_SUBDIR,
+            })
+            self.assertEqual(probe.call_args_list[1].kwargs, {})
+
+
 class PrivateStateTest(unittest.TestCase):
     def test_load_config_keeps_later_tdlib_files_private(self):
         previous = driver.os.umask(0o022)
