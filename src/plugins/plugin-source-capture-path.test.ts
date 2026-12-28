@@ -60,12 +60,12 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     ...suffix,
   );
   expect(temporaryQualification).toHaveLength(260);
-  const preparation = path.win32.join(state, "tmp", "pg", id, "captures", "pgHi789");
+  const preparation = path.win32.join(state, "tmp", "plugin-captures", id, "c", "pgHi789");
   const compact = path.win32.join(
     preparation,
     pluginSourceBuildDirectoryPrefix(preparation, "module-preparation", "win32") + "jKl012",
   );
-  expect(path.win32.join(compact, "0", ...suffix)).toHaveLength(247);
+  expect(path.win32.join(compact, "0", ...suffix)).toHaveLength(253);
   expect(pluginSourceBuildDirectoryPrefix(preparation, undefined, "win32")).toBe(
     PLUGIN_SOURCE_CAPTURE_PREFIX,
   );
@@ -81,13 +81,22 @@ it("preserves the logical UUID and fits the installed SDK beneath the state owne
     const jsx = compact.replaceAll("\\", sep) + sep + "entry.tsx";
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(jsx)).toBe(true);
     expect(isCompactPluginSourceBuildPath(jsx)).toBe(true);
-    const mixedCase = jsx.replace(["tmp", "pg"].join(sep), ["TMP", "Pg"].join(sep));
+    const mixedCase = jsx.replace(
+      ["tmp", "plugin-captures"].join(sep),
+      ["TMP", "Plugin-Captures"].join(sep),
+    );
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(mixedCase)).toBe(true);
     expect(isCompactPluginSourceBuildPath(mixedCase)).toBe(true);
     const unrelated = ["other", "captures", "pgHi789", "bjKl012", "entry.tsx"].join(sep);
     expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test(unrelated)).toBe(false);
     expect(isCompactPluginSourceBuildPath(unrelated)).toBe(false);
   }
+  expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test("/shared/OPENCLAW-PLUGIN-BUILD-input/entry.jsx")).toBe(
+    false,
+  );
+  expect(PLUGIN_SOURCE_BUILD_JSX_PATH.test("/shared/openclaw-plugin-build-input/entry.JSX")).toBe(
+    false,
+  );
   expect(
     PLUGIN_SOURCE_BUILD_JSX_PATH.test(
       path.win32.join(state, PLUGIN_SOURCE_CAPTURE_PREFIX + "old", "entry.jsx"),

@@ -88,6 +88,26 @@ it("renders one machine failure when a real child closes before accepting the co
       error: { message: expect.stringContaining("before accepting") },
     });
     stdout.mockClear();
+    expect(await runStandaloneAgentExec([...argv, "--message-file", "--", "--json"])).toBe(1);
+    expect(stdout).toHaveBeenCalledTimes(1);
+    stdout.mockClear();
+    expect(
+      await runStandaloneAgentExec([process.execPath, entry, "agent", "--json", "exec", "review"]),
+    ).toBe(1);
+    expect(stdout).toHaveBeenCalledTimes(1);
+    stdout.mockClear();
+    expect(
+      await runStandaloneAgentExec([
+        process.execPath,
+        entry,
+        "agent",
+        "-m",
+        "--json",
+        "exec",
+        "review",
+      ]),
+    ).toBe(1);
+    expect(await runStandaloneAgentExec([...argv, "--message-file", "--json"])).toBe(1);
     expect(await runStandaloneAgentExec(argv)).toBe(1);
     expect(stdout).not.toHaveBeenCalled();
     expect(stderr.mock.calls.some(([line]) => String(line).includes("before accepting"))).toBe(
@@ -103,6 +123,34 @@ it("settles a naturally exited command's unref'd child and preserves ordinary ex
   const root = dirs.make("agent-exec-process-");
   const script = path.join(root, "command.mjs");
   const receipt = path.join(root, "child.pid");
+  const cleanupEntry = path.join(root, "handle-free.mjs");
+  const agentExec = JSON.stringify(new URL("./agent-exec-process.ts", import.meta.url).href);
+  const cleanup = JSON.stringify(new URL("../agents/run-cleanup-timeout.ts", import.meta.url).href);
+  await fs.writeFile(
+    cleanupEntry,
+    `
+      import { admitAgentExecWorker, runSupervisedAgentExec } from ${agentExec};
+      import { createAgentCleanupScope, runAgentCleanupStep } from ${cleanup};
+      if (process.argv[2] === ${JSON.stringify(AGENT_EXEC_WORKER_ARG)}) {
+        const owner = await admitAgentExecWorker(process.argv);
+        const scope = createAgentCleanupScope(owner.cleanupDeadline);
+        await scope.run(() => runAgentCleanupStep({
+          runId: "fixture", sessionId: "fixture", step: "dispose", timeoutMs: 100,
+          cleanup: () => new Promise(() => {}),
+          log: { warn: () => process.stdout.write("cleanup deadline reached\\n") },
+        }));
+        await owner.terminal(0, true);
+      } else {
+        process.exitCode = await runSupervisedAgentExec(process.argv);
+      }
+    `,
+  );
+  const settled = await promisify(execFile)(
+    resolveTestNodeExecPath(),
+    ["--import", import.meta.resolve("tsx"), cleanupEntry, "agent", "exec"],
+    { timeout: 12_000 },
+  );
+  expect(settled.stdout.trim()).toBe("cleanup deadline reached");
   await fs.writeFile(
     script,
     `

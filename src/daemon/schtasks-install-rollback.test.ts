@@ -945,6 +945,7 @@ it("keeps the durable copy and its backup when task recovery cannot settle the r
     installDurableServiceCli({
       env: args.env,
       replacement: {
+        service: "gateway",
         version: "2.0.0",
         globalRoot: durable.globalRoot,
         packageRoot,

@@ -13,7 +13,7 @@ import {
 } from "./cli-parent-lifetime.mjs";
 import {
   consumeRootOptionToken as consumeLauncherRootOptionToken,
-  isAgentExecCommandArgv,
+  isLocalAgentExecCommandArgv,
   isUpdateCommandArgv,
 } from "./cli-root-options.mjs";
 import { isForegroundGatewayRunArgv } from "./gateway-run-argv.mjs";
@@ -83,7 +83,7 @@ export const runRespawnedChild = ({ command, args, env }) => {
   // supervisor's exit margin, after that owner has had its full shutdown budget.
   // An already-running older macOS launcher can still enforce its shorter timer;
   // the serving Gateway retains that cap until it can identify the parent version.
-  const agentExec = isAgentExecCommandArgv(process.argv);
+  const agentExec = isLocalAgentExecCommandArgv(process.argv);
   const launcherStopTimeoutMs = resolveLauncherStopTimeoutMs({
     platform: process.platform,
     agentExec,

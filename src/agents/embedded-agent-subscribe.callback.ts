@@ -4,12 +4,15 @@ import type { EmbeddedAgentEvent } from "./embedded-agent-subscribe.shared-types
 export function serializeAgentEventCallback(
   callback: ((event: EmbeddedAgentEvent) => void | Promise<void>) | undefined,
 ) {
-  if (!callback) {
-    return undefined;
-  }
+  return callback && serializeAgentCallback(callback);
+}
+
+export function serializeAgentCallback<Args extends unknown[]>(
+  callback: (...args: Args) => void | Promise<void>,
+) {
   let pending: Promise<void> | undefined;
-  return (event: EmbeddedAgentEvent) => {
-    const result = pending ? pending.then(() => callback(event)) : callback(event);
+  return (...args: Args) => {
+    const result = pending ? pending.then(() => callback(...args)) : callback(...args);
     if (!isPromiseLike(result)) {
       return undefined;
     }

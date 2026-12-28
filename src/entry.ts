@@ -128,7 +128,7 @@ const isEntryMain = isMainModule({
 // Only our executable child may resume the admitted command on its private IPC channel.
 if (isEntryMain && !(await forwardToReleaseLauncher(new URL("../", import.meta.url)))) {
   try {
-    const worker =
+    using worker =
       process.argv[2] === AGENT_EXEC_WORKER_ARG
         ? await (await import("./cli/agent-exec-process.js")).admitAgentExecWorker(process.argv)
         : undefined;

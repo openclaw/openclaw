@@ -36,8 +36,7 @@ import {
 } from "./plugin-source-capture-native-loads.js";
 import {
   compactPluginGenerationId,
-  managedPluginCaptureRoots,
-  createPluginGenerationParent,
+  resolvePluginCaptureContentsDirectory,
   isLegacyPluginSourceCaptureName,
   mkdtempPluginCaptureSync,
   PLUGIN_SOURCE_CAPTURE_PREFIX,
@@ -154,7 +153,7 @@ function removeInstanceSync(root: string, pendingNative: Iterable<string> = []):
   if (retainLoadedPluginSourceCapture(root)) {
     return;
   }
-  fs.rmSync(path.join(root, "captures"), { recursive: true, force: true });
+  fs.rmSync(resolvePluginCaptureContentsDirectory(root), { recursive: true, force: true });
   for (const directory of pendingNative) {
     fs.rmSync(directory, { recursive: true, force: true });
   }
@@ -258,7 +257,7 @@ export async function hasPluginNativeCaptureCleanupCandidates(stateDir: string):
   const fallback = resolvePluginSourceCaptureFallbackPrefix(stateDir);
   let failure: unknown;
   for (const { directory: root, admits } of [
-    ...(await managedPluginCaptureRoots(stateDir)),
+    { directory: resolvePluginSourceCapturesDirectory(stateDir), admits: undefined },
     { directory: tmpdir(), admits: (name: string) => name.startsWith(fallback) },
   ]) {
     let entries: fs.Dirent[];
@@ -305,15 +304,14 @@ export async function hasPluginNativeCaptureReclaimCandidates(stateDir: string):
   const collect = () => {
     found = true;
   };
-  for (const { directory, admits } of await managedPluginCaptureRoots(
-    stateDir,
-    process.platform,
+  await reclaimInstances(
+    resolvePluginSourceCapturesDirectory(stateDir),
     recordFailure,
-  )) {
-    await reclaimInstances(directory, recordFailure, false, undefined, admits, collect).catch(
-      recordFailure,
-    );
-  }
+    false,
+    undefined,
+    undefined,
+    collect,
+  ).catch(recordFailure);
   const fallback = resolvePluginSourceCaptureFallbackPrefix(stateDir);
   await reclaimInstances(
     tmpdir(),
@@ -340,17 +338,9 @@ export async function prunePluginNativeCaptureDirectories(
   await assertCurrent();
   const recordFailure = (error: unknown) => warnings.push(formatErrorMessage(error));
   const maintenance = { retainedPaths, assertCurrent, removed, ...options };
-  for (const { directory, admits } of await managedPluginCaptureRoots(
-    stateDir,
-    process.platform,
-    recordFailure,
-  )) {
-    if (options.stateRoots && !options.stateRoots.includes(directory)) {
-      continue;
-    }
-    await reclaimInstances(directory, recordFailure, false, maintenance, admits).catch(
-      recordFailure,
-    );
+  const directory = resolvePluginSourceCapturesDirectory(stateDir);
+  if (!options.stateRoots || options.stateRoots.includes(directory)) {
+    await reclaimInstances(directory, recordFailure, false, maintenance).catch(recordFailure);
   }
   const fallback = resolvePluginSourceCaptureFallbackPrefix(stateDir);
   await reclaimInstances(tmpdir(), recordFailure, false, maintenance, (name) =>
@@ -375,18 +365,6 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
     sweep = reclaimInstances(root, recordFailure, false, undefined, undefined, collect)
       .catch(recordFailure)
       .then(async () => {
-        for (const { directory, admits } of await managedPluginCaptureRoots(
-          stateDir,
-          process.platform,
-          recordFailure,
-        )) {
-          if (!admits) {
-            continue;
-          }
-          await reclaimInstances(directory, recordFailure, false, undefined, admits, collect).catch(
-            recordFailure,
-          );
-        }
         const prefix = await resolvePluginSourceCaptureFallbackPrefixAsync(stateDir);
         await reclaimInstances(
           tmpdir(),
@@ -438,7 +416,10 @@ function sweepPluginSourceCaptureDirectories(stateDir: string): Promise<void> {
 function createCaptureDirectory(instance: Instance, prefix: string, kind = "captures"): string {
   const { stateDir, placement } = instance.storage;
   if (instance.root) {
-    const captures = path.join(instance.root, kind);
+    const captures =
+      kind === "captures"
+        ? resolvePluginCaptureContentsDirectory(instance.root)
+        : path.join(instance.root, kind);
     try {
       return mkdtempPluginCaptureSync(path.join(captures, prefix));
     } catch (error) {
@@ -447,39 +428,43 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
       return mkdtempPluginCaptureSync(path.join(captures, prefix));
     }
   }
-  const prepare = (target: "compact" | "ordinary" | "temporary"): string => {
+  const prepare = (target: "state" | "temporary"): string => {
     let directory: string | undefined;
     let token: SqliteStagingToken | undefined;
+    let managedRoot: string | undefined;
     try {
       if (target === "temporary") {
         directory = mkdtempPluginCaptureSync(
           path.join(tmpdir(), resolvePluginSourceCaptureFallbackPrefix(stateDir)),
         );
       } else {
-        if (target === "compact") {
-          instance.managedRoot = createPluginGenerationParent(stateDir);
-        } else {
-          const parent = resolvePluginSourceCapturesDirectory(stateDir);
-          fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-          instance.managedRoot = fs.realpathSync.native(parent);
-        }
-        const uuid = randomUUID();
-        const candidate = path.join(
-          instance.managedRoot,
-          target === "compact" ? compactPluginGenerationId(uuid) : uuid,
+        const parent = resolvePluginSourceCapturesDirectory(stateDir);
+        fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
+        const physical = fs.realpathSync.native(parent);
+        // Redirected state remains valid, but neighboring files at its physical
+        // destination are package inputs. Only this allocation may be excluded.
+        const canonicalStateParent = resolvePluginSourceCapturesDirectory(
+          fs.realpathSync.native(stateDir),
         );
+        const insideState = path.relative(physical, canonicalStateParent) === "";
+        const uuid = randomUUID();
+        const id =
+          instance.compactGeneration && insideState ? compactPluginGenerationId(uuid) : uuid;
+        const candidate = path.join(physical, id);
+        managedRoot = insideState ? physical : candidate;
         fs.mkdirSync(candidate, { mode: 0o700 });
         directory = candidate;
       }
       const canonical = fs.realpathSync.native(directory);
       // This private root has one token owner. Keep its lock through retirement.
       token = acquireSqliteStagingToken(canonical, "create", { exclusiveCreate: true });
-      const captures = path.join(canonical, kind);
+      const captures =
+        kind === "captures"
+          ? resolvePluginCaptureContentsDirectory(canonical)
+          : path.join(canonical, kind);
       fs.mkdirSync(captures, { mode: 0o700 });
       const capture = mkdtempPluginCaptureSync(path.join(captures, prefix));
-      if (instance.compactGeneration && target === "temporary") {
-        instance.managedRoot = canonical;
-      }
+      instance.managedRoot = managedRoot ?? (instance.compactGeneration ? canonical : undefined);
       instance.root = canonical;
       instance.token = token;
       ownedRoots.add(canonical);
@@ -513,20 +498,13 @@ function createCaptureDirectory(instance: Instance, prefix: string, kind = "capt
   if (placement === "temporary") {
     return prepare("temporary");
   }
-  // A compact generation must stay under physical state. Existing installations can
-  // still allocate the ordinary canonical capture on a redirected state volume.
-  const stateTargets = instance.compactGeneration
-    ? (["compact", "ordinary"] as const)
-    : (["ordinary"] as const);
-  for (const target of stateTargets) {
-    try {
-      return prepare(target);
-    } catch (error) {
-      if (instance.closing) {
-        throw error;
-      }
-      warn(error);
+  try {
+    return prepare("state");
+  } catch (error) {
+    if (instance.closing) {
+      throw error;
     }
+    warn(error);
   }
   try {
     return prepare("temporary");
@@ -693,7 +671,10 @@ export function retainPluginSourceCaptureInstance(
       }
       if (root) {
         try {
-          await fsPromises.rm(path.join(root, "captures"), { recursive: true, force: true });
+          await fsPromises.rm(resolvePluginCaptureContentsDirectory(root), {
+            recursive: true,
+            force: true,
+          });
           for (const directory of retained.pendingNative) {
             await fsPromises.rm(directory, { recursive: true, force: true });
           }

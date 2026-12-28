@@ -12,10 +12,7 @@ import {
 } from "./plugin-native-namespace.js";
 import type { PluginNativeNamespaceFact } from "./plugin-source-admission.types.js";
 import { createPluginNativeCaptureRoot } from "./plugin-source-capture-directory.js";
-import {
-  createPluginGenerationParent,
-  createPluginPreparationOutputSelector,
-} from "./plugin-source-capture-path.js";
+import { retainPluginSourceCaptureInstance } from "./plugin-source-capture-directory.js";
 
 const dirs = useAutoCleanupTempDirTracker(afterEach);
 afterEach(() => vi.restoreAllMocks());
@@ -24,51 +21,25 @@ const originalBytes = Buffer.from("unchanged native companion\n");
 const changedBytes = Buffer.from("different native companion\n");
 const modifiedAt = new Date("2020-01-01T00:00:00Z");
 
-it("avoids an inaccessible ordinary sibling until a package walk can reach it", () => {
-  const root = fs.realpathSync(dirs.make("plugin-preparation-sibling-"));
-  const stateDir = path.join(root, "state");
-  const compact = createPluginGenerationParent(stateDir);
-  const external = path.join(root, "external");
-  fs.mkdirSync(external);
-  fs.writeFileSync(path.join(external, "index.js"), "export default {};");
-  const select = createPluginPreparationOutputSelector(
-    compact,
-    { stateDir, placement: "state" },
-    "win32",
-  );
-  const denied = Object.assign(new Error("fixture metadata access denied"), { code: "EACCES" });
-  const metadata = vi.spyOn(fs, "lstatSync").mockImplementation(() => {
-    throw denied;
-  });
-  expect([...select(external)]).toEqual([compact]);
-  expect(metadata).not.toHaveBeenCalled();
-  expect(fs.readFileSync(path.join(external, "index.js"), "utf8")).toBe("export default {};");
-  expect(() => select(stateDir)).toThrow(denied);
-  expect(metadata).toHaveBeenCalledWith(path.join(stateDir, "tmp", "plugin-captures"), {
-    throwIfNoEntry: false,
-  });
-});
-
 it.each(["nested", "package root"] as const)(
   "keeps native admission usable with compact preparation and state at the %s",
   async (placement) => {
     const source = fs.realpathSync(dirs.make("plugin-native-coexistence-"));
     const stateDir = placement === "nested" ? path.join(source, ".state") : source;
-    const compact = createPluginGenerationParent(stateDir);
-    const storage = { stateDir, placement: "state" } as const;
+    await using lifecycle = new AsyncDisposableStack();
+    const generation = retainPluginSourceCaptureInstance(stateDir, "state", "compact-generation");
+    lifecycle.defer(() => generation.releaseAsync());
+    generation.createDirectory("p");
     const companion = path.join(source, "addon.node");
-    const adjacent = path.join(stateDir, "tmp", "package-data.txt");
+    const adjacent = path.join(stateDir, "tmp", "pg", "vendor-data", "companion.txt");
+    fs.mkdirSync(path.dirname(adjacent), { recursive: true });
     fs.writeFileSync(companion, originalBytes);
     fs.writeFileSync(adjacent, "package data");
     const existing = createPluginNativeCaptureRoot(stateDir, "state");
     try {
       const root = createPluginNativeCaptureRoot(stateDir, "state");
       try {
-        const outputRoots = createPluginPreparationOutputSelector(
-          compact,
-          storage,
-          "win32",
-        )(source);
+        const outputRoots = new Set([generation.managedRoot!, root.generationRoot]);
         const { fact } = capturePluginNativeNamespace({
           sourceDirectory: source,
           boundary: source,
@@ -87,7 +58,7 @@ it.each(["nested", "package root"] as const)(
           expect(fs.existsSync(path.join(captured, path.relative(source, output)))).toBe(false);
         }
         expect(pluginNativeNamespaceIsCurrent(fact, source, outputRoots)).toBe(true);
-        fs.writeFileSync(companion, changedBytes);
+        fs.writeFileSync(adjacent, changedBytes);
         expect(pluginNativeNamespaceIsCurrent(fact, source, outputRoots)).toBe(false);
       } finally {
         await root.disposeAsync();
