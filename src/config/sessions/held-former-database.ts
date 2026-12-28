@@ -50,8 +50,12 @@ export function createHeldFormerDatabaseMatcher(
     held.some((row) => isSameOpenClawAgentDatabasePath(row.path, databasePath));
 }
 
-export function createUpdateHeldFormerDatabaseMatcher(cfg: OpenClawConfig, env: NodeJS.ProcessEnv) {
+export function createUpdateHeldFormerDatabaseMatcher(
+  cfg: OpenClawConfig,
+  env: NodeJS.ProcessEnv,
+  registered?: SessionStoreRegistryRead,
+) {
   return isTruthyEnvValue(env.OPENCLAW_UPDATE_IN_PROGRESS)
-    ? createHeldFormerDatabaseMatcher(cfg, env)
+    ? createHeldFormerDatabaseMatcher(cfg, env, registered)
     : () => false;
 }

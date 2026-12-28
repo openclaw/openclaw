@@ -12,6 +12,10 @@ import { createAgentDatabaseDeletionClassifier } from "../../state/agent-deletio
 import { readAgentDatabaseDeletionSnapshot } from "../../state/agent-deletion-journal.read.js";
 import type { OpenClawConfig } from "../types.openclaw.js";
 import {
+  createHeldFormerDatabaseMatcher,
+  createUpdateHeldFormerDatabaseMatcher,
+} from "./held-former-database.js";
+import {
   isLegacySessionRecordOwnedByTarget,
   listLegacySessionTranscriptFiles,
   readLegacySessionStoreEntries,
@@ -19,6 +23,7 @@ import {
 } from "./legacy-store-inspection.js";
 import { isExistingLegacySessionStore } from "./legacy-store-source.js";
 import { SessionStoreMigrationRequiredError } from "./migration-required.js";
+import { resolveUnsuffixedSqliteTargetFromSessionStorePath } from "./session-sqlite-target-paths.js";
 import {
   resolveSqliteTargetFromSessionStorePath,
   type SessionStoreRegistryRead,
@@ -45,8 +50,15 @@ export function assertSessionStoreMigrationComplete(params: {
       ...readOptions,
       onLegacyOnlyTarget: (target) => legacyOnly.push(target),
     });
+  const isHeldFormer = (
+    params.operation === "doctor"
+      ? createUpdateHeldFormerDatabaseMatcher
+      : createHeldFormerDatabaseMatcher
+  )(params.cfg, env, params.registeredDatabases);
   const targets = [...selected, ...legacyOnly].filter(
-    (target) => !target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env }),
+    (target) =>
+      !isHeldFormer(resolveUnsuffixedSqliteTargetFromSessionStorePath(target.storePath).path) &&
+      (!target.agentId || !readAgentDatabaseAdmissionRefusal(target.agentId, { env })),
   );
   const sourcesByPath = new Map<string, typeof targets>();
   for (const target of targets) {
