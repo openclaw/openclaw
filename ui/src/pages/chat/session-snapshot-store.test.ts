@@ -122,7 +122,7 @@ async function putRawRecord(
     sessionKey: cacheKey,
     snapshot: value,
     projectionVersion,
-    savedAt: Date.now(),
+    savedAt: 1,
     sessionId: "session-1",
   });
   transaction
@@ -364,26 +364,6 @@ describe("persistent chat session snapshots", () => {
     reader.forget(sessionKey);
     expect(await reading).toBeNull();
   });
-
-  it.each(["mount", "hydration"] as const)(
-    "refuses a warmed snapshot that expires before the pane's %s",
-    async (consumer) => {
-      let now = Date.now();
-      vi.spyOn(Date, "now").mockImplementation(() => now);
-      await seed(snapshot("expiring"));
-      const reader = new SessionSnapshotStore();
-      now += 30 * 24 * 60 * 60 * 1000;
-      expect(await reader.warm(sessionKey)).toEqual(snapshot("expiring"));
-      now += 1;
-      if (consumer === "mount") {
-        expect(reader.readReady(sessionKey)).toBeUndefined();
-      }
-      expect(await reader.read(sessionKey)).toBeNull();
-      expect(await reader.read(sessionKey)).toBeNull();
-      expect(await readRawRecord(sessionKey)).toBeUndefined();
-      expect(await readRawRecord(sessionKey, METADATA)).toBeUndefined();
-    },
-  );
 
   it("warms a record another tab saved and shares one read with a slow open's hydration", async () => {
     const reader = new SessionSnapshotStore();
@@ -633,21 +613,20 @@ describe("persistent chat session snapshots", () => {
     expect(await readSnapshot(key(`agent:main:${count - 1}`))).not.toBeNull();
   });
 
-  it("drops snapshots saved more than 30 days ago on read and on the next write", async () => {
+  it("evicts snapshots not saved for 30 days on the next write", async () => {
     const day = 24 * 60 * 60 * 1000;
     let now = day;
     vi.spyOn(Date, "now").mockImplementation(() => now);
-    await seed(snapshot("opened"), key("agent:main:opened"));
     await seed(snapshot("expired"), key("agent:main:expired"));
+    await seed(snapshot("refreshed"), key("agent:main:refreshed"));
     now = 2 * day;
     await seed(snapshot("kept"), key("agent:main:kept"));
     now = 32 * day;
-    expect(await readSnapshot(key("agent:main:opened"))).toBeNull();
-    await seed(snapshot("new"), key("agent:main:new"));
-    now = 2 * day;
-    expect(await readSnapshot(key("agent:main:opened"))).toBeNull();
+    await seed(snapshot("refreshed"), key("agent:main:refreshed"));
+    expect(writer.readSavedAt(key("agent:main:expired"))).toBeNull();
     expect(await readSnapshot(key("agent:main:expired"))).toBeNull();
     expect(await readSnapshot(key("agent:main:kept"))).toEqual(snapshot("kept"));
+    expect(await readSnapshot(key("agent:main:refreshed"))).toEqual(snapshot("refreshed"));
   });
 
   it.each([

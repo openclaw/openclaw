@@ -321,7 +321,7 @@ describe("snapshot write serialization and scheduling", () => {
       const completed = transactionComplete(transaction);
       transaction.objectStore(CHAT_SNAPSHOT_STORE_NAME).put({
         projectionVersion: CHAT_SNAPSHOT_PROJECTION_VERSION,
-        savedAt: Date.now(),
+        savedAt: 1,
         sessionId: "session-1",
         sessionKey,
         snapshot: snapshot(),
