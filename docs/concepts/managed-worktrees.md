@@ -14,7 +14,7 @@ Projects that OpenClaw cloned always use managed worktrees for new sessions. For
 
 ## Temporary files
 
-Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save anything you need elsewhere.
+Agent shell commands use the checkout's `.openclaw/tmp/` for temporary files (`TMPDIR`, `TMP`, and `TEMP`). OpenClaw deletes entries there after 24 hours unchanged, so save needed files elsewhere.
 
 If a command fails with `AF_UNIX path too long`, use a shorter workspace path or temp directory.
 
@@ -22,7 +22,7 @@ If a command fails with `AF_UNIX path too long`, use a shorter workspace path or
 
 In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. Name it and enter any branch or commit. Suggestions come from local refs, without fetching.
 
-The chat can start before the checkout is ready. Tools that need the files wait for it. If preparation fails, the turn ends with an error that you can retry. With an existing sandbox copy, only those tools fail.
+The chat can start before the checkout is ready; tools that need the files wait for it. If preparation fails, the turn ends with a retryable error. If the model started from an existing sandbox copy, only those tools fail.
 
 ## Existing folders on devices
 
