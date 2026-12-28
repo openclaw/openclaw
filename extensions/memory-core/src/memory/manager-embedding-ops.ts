@@ -18,6 +18,7 @@ import {
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { resolveTimerTimeoutMs } from "openclaw/plugin-sdk/number-runtime";
 import { sleepWithAbort } from "openclaw/plugin-sdk/runtime-env";
+import { terminalText } from "openclaw/plugin-sdk/terminal-safe-text";
 import {
   withMemoryWorkspaceLock,
   withMemoryWorkspacePreparation,
@@ -30,7 +31,10 @@ import {
   type MemoryEmbeddingCacheCandidate,
   type MemoryCachedEmbeddings,
 } from "./manager-embedding-cache-ops.js";
-import { createMemoryEmbeddingOperationError } from "./manager-embedding-errors.js";
+import {
+  createMemoryEmbeddingOperationError,
+  isEmbeddingInputTooLargeError,
+} from "./manager-embedding-errors.js";
 import {
   embedMemoryDocuments,
   embedMemoryQuery,
@@ -328,6 +332,10 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           provider: provider.id,
           error: formatErrorMessage(err),
         });
+      }
+      if (isEmbeddingInputTooLargeError(err)) {
+        // Retiring the provider or activating fallback would also disable existing note search.
+        throw err;
       }
       this.markEmbeddingProviderFailure(err);
       throw createMemoryEmbeddingOperationError({
@@ -867,6 +875,9 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       embeddings = await this.embedChunksWithBatch(candidates, source, generation);
     } catch (err) {
       const message = formatErrorMessage(err);
+      if (entry.kind === "multimodal" && isEmbeddingInputTooLargeError(err)) {
+        throw new Error(terminalText`${entry.path}: ${message}`, { cause: err });
+      }
       if (
         entry.kind === "multimodal" &&
         /(413|payload too large|request too large|input too large|too many tokens|input limit|request size)/i.test(

@@ -552,6 +552,36 @@ describe("llama.cpp provider plugin", () => {
     );
   });
 
+  it("distinguishes a media input limit from a failed llama.cpp worker", async () => {
+    const failures = [
+      "input (3262 tokens) is too large to process. increase the physical batch size (current batch size: 2048)",
+      "failed to initialize projector",
+    ];
+    await withServer(
+      (req, res) => {
+        req.resume();
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: failures.shift(), type: "server_error" } }));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["audio"],
+        });
+        const local = expectDefined(provider, "local adapter");
+        const send = () =>
+          local.embed({
+            text: "media",
+            parts: [{ type: "inline-data", mimeType: "audio/wav", data: "AA==" }],
+          });
+        await expect(send()).rejects.toMatchObject({ code: "EMBEDDING_INPUT_TOO_LARGE" });
+        await expect(send()).rejects.not.toMatchObject({ code: "EMBEDDING_INPUT_TOO_LARGE" });
+      },
+    );
+  });
+
   it("identifies duplicate response indices through the shared embedding validator", async () => {
     await withServer(
       (req, res) => {

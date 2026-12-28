@@ -153,16 +153,21 @@ export function embeddingMedia(
           if (
             /input \(\d+ tokens\) is too large to process\. increase the physical batch size \(current batch size: \d+\)/iu.test(
               error.message,
-            ) &&
-            inputs.some(
-              (input) =>
-                typeof input !== "string" &&
-                input.parts?.some(
-                  (part) => part.type === "inline-data" && audioFormats.has(part.mimeType),
-                ),
             )
           ) {
-            error.message += " Shorten or split the audio clip and retry indexing.";
+            // llama.cpp returns HTTP 500 for an input that cannot fit even on a healthy worker.
+            if (
+              inputs.some(
+                (input) =>
+                  typeof input !== "string" &&
+                  input.parts?.some(
+                    (part) => part.type === "inline-data" && audioFormats.has(part.mimeType),
+                  ),
+              )
+            ) {
+              error.message += " Shorten or split the audio clip and retry indexing.";
+            }
+            throw Object.assign(error, { code: "EMBEDDING_INPUT_TOO_LARGE" });
           }
           throw error;
         }

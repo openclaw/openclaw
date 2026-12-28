@@ -102,6 +102,94 @@ it("skips an explicitly selected unsupported dotfile without reading it", async 
   ]);
 });
 
+it.each([
+  { preflight: undefined, label: "runtime-only" },
+  { preflight: ["image/jpeg", "image/webp"], label: "narrower runtime" },
+  { preflight: ["image/webp"], label: "replacement runtime" },
+])(
+  "distinguishes unverified media from offline source drift with $label formats",
+  async ({ preflight }) => {
+    const { workspaceDir } = await fixture();
+    const media = path.join(workspaceDir, "media");
+    await fs.mkdir(media);
+    const photo = path.join(media, "photo.jpg");
+    await fs.writeFile(photo, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+    await fs.writeFile(
+      path.join(media, "other.webp"),
+      Buffer.from("524946460c000000574542505650382000000000", "hex"),
+    );
+    const scan = {
+      workspaceDir,
+      settings: {
+        extraPaths: [{ path: media }],
+        mediaMimeTypes: preflight,
+        multimodal: { enabled: true, modalities: ["image" as const], maxFileBytes: 1024 },
+      },
+      concurrency: 1,
+    };
+    const runtime = ["image/jpeg"];
+    const { entries } = await resolveMemorySourceFileEntries({ ...scan, mediaMimeTypes: runtime });
+    expect(entries.map((entry) => entry.path).toSorted()).toEqual([
+      "media/photo.jpg",
+      "memory/notes.md",
+    ]);
+    const status = (mediaMimeTypes?: string[]) =>
+      inspectMemorySourceState({ ...scan, mediaMimeTypes, readIndexedRows: async () => entries });
+
+    await expect(status()).resolves.toMatchObject({
+      dirty: false,
+      eligible: null,
+      issues: [expect.stringContaining("--deep")],
+    });
+    await expect(status(runtime)).resolves.toMatchObject({
+      dirty: false,
+      eligible: 2,
+      issues: ["Skipped media/other.webp (unsupported media format: image/webp)."],
+    });
+    await expect(status(["image/jpeg", "image/webp"])).resolves.toMatchObject({
+      dirty: true,
+      eligible: 3,
+    });
+    await expect(status([])).resolves.toMatchObject({ dirty: true, eligible: 1 });
+
+    const added = path.join(media, "added.jpeg");
+    await fs.copyFile(photo, added);
+    await expect(status()).resolves.toMatchObject({ dirty: true });
+    await fs.unlink(added);
+    await fs.appendFile(photo, "changed");
+    await expect(status()).resolves.toMatchObject({ dirty: true });
+    await fs.unlink(photo);
+    await expect(status()).resolves.toMatchObject({ dirty: true });
+  },
+);
+
+it("keeps the managed preflight count without opening an unsupported file in cold status", async () => {
+  const { workspaceDir } = await fixture(false);
+  const photo = path.join(workspaceDir, "photo.jpg");
+  const blocked = path.join(workspaceDir, "blocked.webp");
+  await fs.writeFile(photo, Buffer.from("ffd8ffe000104a4649460001", "hex"));
+  await fs.writeFile(blocked, "webp", { mode: 0 });
+  const imageTypes = ["image/jpeg", "image/png", "image/gif"];
+  const scan = {
+    workspaceDir,
+    settings: {
+      extraPaths: [{ path: photo }, { path: blocked }],
+      mediaMimeTypes: imageTypes,
+      multimodal: { enabled: true, modalities: ["image" as const], maxFileBytes: 1024 },
+    },
+    concurrency: 1,
+  };
+  const { entries } = await resolveMemorySourceFileEntries({ ...scan, mediaMimeTypes: imageTypes });
+  const status = () => inspectMemorySourceState({ ...scan, readIndexedRows: async () => entries });
+  await expect(status()).resolves.toMatchObject({
+    dirty: false,
+    eligible: 1,
+    issues: ["Skipped blocked.webp (unsupported media format: image/webp)."],
+  });
+  await fs.writeFile(path.join(workspaceDir, "memory", "added.md"), "New note");
+  await expect(status()).resolves.toMatchObject({ dirty: true, eligible: 2 });
+});
+
 it("stops dispatching file inspections after discovery is cancelled", async () => {
   const controller = new AbortController();
   const cancelled = new Error("Discovery cancelled");

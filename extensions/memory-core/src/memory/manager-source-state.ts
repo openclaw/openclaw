@@ -44,6 +44,10 @@ type MemorySourceInspection = {
   issues: string[];
 };
 
+function mediaMimeHint(file: string) {
+  return mimeTypeFromFilePath(`media-${path.basename(file).trimEnd()}`);
+}
+
 export async function resolveMemorySourceFileEntries(params: {
   workspaceDir: string;
   settings: Pick<ResolvedMemorySearchConfig, "extraPaths" | "multimodal" | "mediaMimeTypes"> & {
@@ -52,6 +56,7 @@ export async function resolveMemorySourceFileEntries(params: {
   concurrency: number;
   signal?: AbortSignal;
   mediaMimeTypes?: readonly string[];
+  indexedPaths?: ReadonlyMap<string, MemorySourceFileStateRow>;
   onSkippedSymlinkRoot?: (root: string) => void;
   files?: Pick<MemoryWorkspaceFiles, "listFiles" | "inspectFile">;
 }): Promise<{ entries: MemoryFileEntry[]; skippedMedia: string[] }> {
@@ -73,7 +78,7 @@ export async function resolveMemorySourceFileEntries(params: {
         if (!classifyMemoryMultimodalPath(file, params.settings.multimodal)) {
           return true;
         }
-        const mimeType = mimeTypeFromFilePath(`media-${path.basename(file).trimEnd()}`);
+        const mimeType = mediaMimeHint(file);
         if (!mimeType || mediaMimeTypes.includes(mimeType)) {
           return true;
         }
@@ -97,6 +102,7 @@ export async function resolveMemorySourceFileEntries(params: {
     if (
       entry?.kind === "multimodal" &&
       mediaMimeTypes &&
+      !params.indexedPaths?.has(entry.path) &&
       (!entry.mimeType || !mediaMimeTypes.includes(entry.mimeType))
     ) {
       skipFormat(entry.path, entry.mimeType);
@@ -118,23 +124,59 @@ export async function inspectMemorySourceState(params: {
   concurrency: number;
   files?: MemoryWorkspaceFiles;
 }): Promise<MemorySourceInspection> {
-  const skippedRoots = new Set<string>();
-  const { entries, skippedMedia } = await resolveMemorySourceFileEntries({
-    ...params,
-    onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
-  });
   params.signal?.throwIfAborted();
   const indexedRows = await params.readIndexedRows();
   params.signal?.throwIfAborted();
   const indexedByPath = new Map(indexedRows.map((row) => [row.path, row]));
+  const coldMedia = !params.mediaMimeTypes && params.settings.multimodal.enabled;
+  const indexedFormats = new Set<string>();
+  if (coldMedia) {
+    for (const row of indexedRows) {
+      if (classifyMemoryMultimodalPath(row.path, params.settings.multimodal)) {
+        const mime = mediaMimeHint(row.path);
+        if (mime) {
+          indexedFormats.add(mime);
+        }
+      }
+    }
+  }
+  const skippedRoots = new Set<string>();
+  const { entries, skippedMedia } = await resolveMemorySourceFileEntries({
+    ...params,
+    indexedPaths: coldMedia ? indexedByPath : undefined,
+    mediaMimeTypes:
+      coldMedia && params.settings.mediaMimeTypes
+        ? [...params.settings.mediaMimeTypes, ...indexedFormats]
+        : params.mediaMimeTypes,
+    onSkippedSymlinkRoot: (root) => skippedRoots.add(root),
+  });
+  let dirty = false;
+  let unverifiedMedia = false;
+  for (const entry of entries) {
+    const row = indexedByPath.get(entry.path);
+    if (!row && coldMedia && entry.kind === "multimodal") {
+      const hint = mediaMimeHint(entry.path);
+      if (
+        !entry.mimeType ||
+        !indexedFormats.has(entry.mimeType) ||
+        (hint && !indexedFormats.has(hint))
+      ) {
+        unverifiedMedia = true;
+        continue;
+      }
+    }
+    dirty ||= row?.hash !== entry.hash;
+    indexedByPath.delete(entry.path);
+  }
   return {
     source: "memory",
-    dirty:
-      indexedByPath.size !== entries.length ||
-      entries.some((entry) => indexedByPath.get(entry.path)?.hash !== entry.hash),
-    eligible: entries.length,
+    dirty: dirty || indexedByPath.size > 0,
+    eligible: unverifiedMedia ? null : entries.length,
     issues: [
       ...skippedMedia,
+      ...(unverifiedMedia
+        ? ["Run memory status --deep to verify which media formats the provider accepts."]
+        : []),
       ...(entries.length === 0 && !skippedMedia.length ? ["no eligible memory files found"] : []),
       ...Array.from(
         skippedRoots,

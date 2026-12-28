@@ -1092,6 +1092,57 @@ it.each(["chunking upgrade", "content change", "orphan cache"] as const)(
   },
 );
 
+it("keeps local semantic recall after rejecting an oversized audio file during strict sync", async () => {
+  registerEmbeddingProvider({
+    id: "local",
+    transport: "local",
+    mediaModalities: () => ["audio"],
+    create: async () => ({ provider: null }),
+  });
+  const media = path.join(fixture.paths.workspace, "media");
+  await fs.mkdir(media);
+  const cfg = fixture.createConfig({
+    provider: "local",
+    model: "local-embed",
+    fallback: "none",
+    cacheEnabled: false,
+    extraPaths: [media],
+    multimodal: { enabled: true, modalities: ["audio"], allowPartial: false },
+  });
+  const manager = await fixture.getFreshManager(cfg, "default");
+  await manager.sync({ reason: "cli" });
+  const closes = provider.providerCloseCalls;
+  // Windows forbids C0 controls in file names. Both cases exercise bidi sanitization.
+  const clip = process.platform === "win32" ? "clip\u202elong.wav" : "clip\n\x1b[31mlong\u202e.wav";
+  await fs.writeFile(path.join(media, clip), "wav");
+  const reject = vi.fn(async () => {
+    throw Object.assign(
+      new Error(
+        "HTTP 500: input (3262 tokens) is too large to process. current batch size: 2048. Shorten or split the audio clip.",
+      ),
+      { code: "EMBEDDING_INPUT_TOO_LARGE", status: 500 },
+    );
+  });
+  provider.beforeEmbedBatch = reject;
+  try {
+    await expect(manager.sync({ reason: "cli" })).rejects.toThrow(
+      process.platform === "win32"
+        ? /media\/cliplong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/
+        : /media\/clip\\nlong\.wav: HTTP 500.*3262 tokens.*2048.*Shorten or split/,
+    );
+  } finally {
+    provider.beforeEmbedBatch = null;
+  }
+  expect(reject).toHaveBeenCalledTimes(1);
+  expect(provider.providerCloseCalls).toBe(closes);
+  const queries = provider.embedQueryCalls;
+  const hits = await manager.search("alpha");
+  expect(hits).toEqual(alphaResult);
+  expect(hits.find((hit) => hit.path === "memory/2026-01-12.md")?.vectorScore).toBeGreaterThan(0);
+  expect(provider.embedQueryCalls).toBeGreaterThan(queries);
+  expect((await manager.statusAsync()).provider).toBe("local");
+});
+
 it("publishes keyword-only notes when media settings remain enabled with provider none", async () => {
   provider.forceNoProvider = true;
   const cfg = fixture.createConfig({
