@@ -537,10 +537,7 @@ void it("re-adopts persisted work with scoped list/log/poll/kill and restart adm
     const store = createDurableProcessStore();
     const [record] = await store.list();
     assert.equal(record?.id, id);
-    assert.equal(
-      record.execDelivery?.reportRoute,
-      JSON.stringify([JSON.stringify(["telegram", "123", "work", "42"]), null]),
-    );
+    assert.deepEqual(record.execDelivery, { visibility: "automatic" });
     assert.equal(record?.unitName, systemdDurableSupervisor.unitName(id));
     assert.doesNotMatch(JSON.stringify(record), /synthetic-/);
     assert.equal(getActiveBackgroundExecSessionCount(), 0);

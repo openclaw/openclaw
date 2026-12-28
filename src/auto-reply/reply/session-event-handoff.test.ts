@@ -904,16 +904,52 @@ describe("session event target custody", () => {
     },
   );
 
+  const capturePrivateParent = async (env: NodeJS.ProcessEnv) => ({
+    ...(await captureTarget("main", sessionKey, { env, replyOnExit: true })),
+    deliver: false,
+    privateParentCompletion: true as const,
+  });
+
+  it.for(["automatic", "message_tool"] as const)(
+    "leaves a visible chat with %s replies on its ordinary route when marked",
+    async (visibleReplies, { state: { env } }) => {
+      setRuntimeConfigSnapshot({
+        agents: { entries: { main: {} } },
+        messages: { visibleReplies },
+      });
+      const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
+      const execDelivery = captureExecExitDelivery(target, route, true, false);
+      expect(execDelivery).toEqual(
+        visibleReplies === "automatic" ? { visibility: "automatic" } : undefined,
+      );
+      expect(
+        resolveExecExitDelivery(
+          { ...eventScope, source: "exec", execResultStored: true, execDelivery },
+          target,
+          route,
+        ),
+      ).toMatchObject({
+        restricted: false,
+        marked: false,
+        requested: visibleReplies === "automatic",
+      });
+    },
+  );
+
   it("withholds a marked result when the default account changes", async ({ state: { env } }) => {
     const plugin = createChannelTestPluginBase({ id: "telegram" });
     let account = "first";
     using loaded = vi.spyOn(loadedChannels, "getLoadedChannelPluginForRead").mockReturnValue({
       ...plugin,
-      config: { ...plugin.config, defaultAccountId: () => account },
+      config: {
+        ...plugin.config,
+        defaultAccountId: () => account,
+        resolveOutboundSenderId: () => "poster",
+      },
     });
     const implicit = { ...route, accountId: undefined };
     const target = {
-      ...(await captureTarget("main", sessionKey, { env, replyOnExit: true })),
+      ...(await capturePrivateParent(env)),
       deliveryContext: implicit,
     };
     const execDelivery = captureExecExitDelivery(target, implicit, true, false);
@@ -942,12 +978,12 @@ describe("session event target custody", () => {
     });
     const plugin = createChannelTestPluginBase({
       id: "telegram",
-      config: { listAccountIds: () => [named] },
+      config: { listAccountIds: () => [named], resolveOutboundSenderId: () => "poster" },
     });
     using loaded = vi
       .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
       .mockReturnValue(plugin);
-    const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
+    const target = await capturePrivateParent(env);
     const key = captureExecExitDelivery(target, route, true, false)?.reportRoute;
     expect(key).toBeTruthy();
     const allowed = () => checkExecReportRoute(target, key!, () => {});
@@ -970,7 +1006,7 @@ describe("session event target custody", () => {
     using loaded = vi
       .spyOn(loadedChannels, "getLoadedChannelPluginForRead")
       .mockReturnValue(plugin);
-    const target = await captureTarget("main", sessionKey, { env, replyOnExit: true });
+    const target = await capturePrivateParent(env);
     const saved = captureExecExitDelivery(target, route, true, false);
     expect(saved?.reportRoute).toBeTruthy();
     const allowed = () => checkExecReportRoute(target, saved!.reportRoute!, () => {});

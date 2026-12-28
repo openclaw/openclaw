@@ -92,12 +92,9 @@ export function createSessionEventReplyDelivery(params: {
     get channelRoute() {
       const target = params.target();
       const route = params.route() ?? target?.deliveryContext;
-      if (params.options.execDelivery) {
-        return target && params.options.execDelivery.visibility === "automatic"
-          ? resolveExecExitDelivery(params.options, target, route).destination
-          : undefined;
-      }
+      const visibility = params.options.execDelivery?.visibility;
       return params.options.deliver === false ||
+        (visibility !== undefined && visibility !== "automatic") ||
         target?.deliver === false ||
         !route?.channel ||
         route.channel === INTERNAL_MESSAGE_CHANNEL
@@ -128,7 +125,7 @@ export function createSessionEventReplyDelivery(params: {
           !terminalAnswer ||
           isHostNoticePayload(payload) ||
           !target ||
-          (saved.visibility === "parent" && metadata?.precedingInputAnswer)
+          metadata?.precedingInputAnswer
         ) {
           return;
         }
@@ -168,7 +165,7 @@ export function createSessionEventReplyDelivery(params: {
       if (!route) {
         if (
           terminalAnswer &&
-          !saved &&
+          (!saved || saved.visibility === "automatic") &&
           params.options.deliver !== false &&
           params.target()?.deliver !== false &&
           metadata?.localTranscriptDeliveryConfirmed === true &&

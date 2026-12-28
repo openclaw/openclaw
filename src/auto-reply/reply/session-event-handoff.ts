@@ -70,7 +70,7 @@ import type { DeliveryContext } from "../../utils/delivery-context.types.js";
 import { normalizeMessageChannel } from "../../utils/message-channel.js";
 import { getReplyPayloadMetadata } from "../reply-payload.js";
 import { normalizeEffectiveReplyTarget } from "./effective-reply-route.js";
-import { resolveExecExitDelivery } from "./exec-exit-delivery.js";
+import { requestsExecReply, resolveExecExitDelivery } from "./exec-exit-delivery.js";
 import type { NormalizeReplySkipReason } from "./normalize-reply-skip-reason.js";
 import {
   prepareCronRunContinuationCleanup,
@@ -576,7 +576,7 @@ export function enqueueSessionEventForHost(
           sourceDeliveryOutcome?.satisfiesSourceDelivery === true);
       if (
         (reportFinished || delivery.deliveryError !== undefined) &&
-        options.execDelivery?.reportRoute !== undefined &&
+        requestsExecReply(options.execDelivery) &&
         status === "completed" &&
         !answered &&
         sourceReplyDelivery !== "pending"
@@ -948,7 +948,7 @@ export function enqueueSessionEventForHost(
           requiredQueuedStartScope: target.requiredQueuedStartScope,
           scheduledOrigin: readSessionEventTargetScheduledOrigin(target),
           privateParentCompletion: exec.parent ? true : undefined,
-          replyOnExit: exec.report ? true : undefined,
+          replyOnExit: exec.requested ? true : undefined,
           producingRunModel: readSessionEventTargetProducingRunModel(target),
           ...(requesterOrigin
             ? {
@@ -1062,7 +1062,7 @@ export function enqueueSessionEventForHost(
               !deliveryEvidence.meta?.continuationPending
             ) {
               sourceReplyDelivery = resolveSourceReplyDelivery(deliveryEvidence);
-              reportFinished = options.execDelivery?.reportRoute !== undefined;
+              reportFinished = requestsExecReply(options.execDelivery);
             }
             terminalOutcome = mergeAgentRunTerminalOutcome(
               terminalOutcome,

@@ -42,6 +42,10 @@ export function readExecExitDelivery(value: unknown): ExecExitDelivery | undefin
   return { visibility, reportRoute };
 }
 
+export function requestsExecReply(delivery: ExecExitDelivery | undefined): boolean {
+  return delivery?.visibility === "automatic" || delivery?.reportRoute !== undefined;
+}
+
 function bindReportAccount(
   route: DeliveryContext | undefined,
   cfg?: OpenClawConfig,
@@ -67,26 +71,26 @@ export function captureExecExitDelivery(
 ): ExecExitDelivery | undefined {
   const visibility =
     target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  if (!replyOnExit || readSessionEventTargetScheduledOrigin(target) || target.visibleWorker) {
-    return visibility === "automatic" ? undefined : { visibility };
+  const ignored =
+    !replyOnExit || readSessionEventTargetScheduledOrigin(target) || target.visibleWorker;
+  if (visibility === "automatic") {
+    const channel = route?.channel ?? target.deliveryContext?.channel;
+    return ignored ||
+      internal ||
+      target.execReportDisabled ||
+      isInternalMessageChannel(channel) ||
+      (!channel && isDashboardSessionKey(target.sessionKey))
+      ? undefined
+      : { visibility };
   }
-  const channel = route?.channel ?? target.deliveryContext?.channel;
-  if (
-    visibility === "automatic" &&
-    !internal &&
-    (isInternalMessageChannel(channel) || (!channel && isDashboardSessionKey(target.sessionKey)))
-  ) {
-    return undefined;
+  if (ignored) {
+    return { visibility };
   }
   if (internal || target.execReportDisabled || visibility === "private") {
     return { visibility: "private" };
   }
   const original = bindReportAccount(target.deliveryContext);
-  const routeKey = outboundRouteBinding(
-    getSessionEventRuntimeConfig(),
-    original,
-    visibility === "parent" ? "private-parent" : undefined,
-  );
+  const routeKey = outboundRouteBinding(getSessionEventRuntimeConfig(), original, "private-parent");
   const reportRoute =
     original &&
     (!route || channelRouteDedupeKey(bindReportAccount(route)) === channelRouteDedupeKey(original))
@@ -121,16 +125,27 @@ export function resolveExecExitDelivery(
   const destination = marked ? bindReportAccount(route) : undefined;
   const report =
     marked &&
-    exit &&
-    !target.execReportDisabled &&
-    options.deliver !== false &&
-    (!restricted || parent) &&
+    parent &&
     Boolean(saved.reportRoute) &&
     destination !== undefined &&
     outboundRouteBinding(getSessionEventRuntimeConfig(), destination) === saved.reportRoute &&
     channelRouteDedupeKey(bindReportAccount(target.deliveryContext)) ===
       channelRouteDedupeKey(destination);
-  return { parent, restricted, marked, report, destination: report ? destination : undefined };
+  const requested =
+    report ||
+    (exit &&
+      saved?.visibility === "automatic" &&
+      !restricted &&
+      !target.execReportDisabled &&
+      options.deliver !== false);
+  return {
+    parent,
+    restricted,
+    marked,
+    report,
+    requested,
+    destination: report ? destination : undefined,
+  };
 }
 
 export async function checkExecReportRoute(

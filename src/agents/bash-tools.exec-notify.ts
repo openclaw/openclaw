@@ -1,5 +1,8 @@
 import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
-import { captureExecExitDelivery } from "../auto-reply/reply/exec-exit-delivery.js";
+import {
+  captureExecExitDelivery,
+  requestsExecReply,
+} from "../auto-reply/reply/exec-exit-delivery.js";
 import type {
   SessionEventOutcome,
   SessionEventTarget,
@@ -277,7 +280,7 @@ function notifyExecStall(session: ProcessSession, sessionKey: string, quietMs: n
           session.stallNotice = null;
           if (
             answerOwed &&
-            (session.resumesYieldedRun || session.execDelivery?.reportRoute !== undefined)
+            (session.resumesYieldedRun || requestsExecReply(session.execDelivery))
           ) {
             setExecRequestOwnersUnansweredUserReply(owners, true);
           }
