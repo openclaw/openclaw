@@ -102,6 +102,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "./tools/gateway-caller-context.js";
 import { USAGE_COST_COMPONENTS } from "./usage.js";
+import { captureAgentWorkspaceReadiness } from "./workspace-readiness.js";
 
 const log = createSubsystemLogger("agents/cli-runner");
 
@@ -202,6 +203,10 @@ async function runCliAgentInternal(
             assertCurrent,
           }
         : { ...params, assertCurrent };
+    if (!params.isolatedCompletion) {
+      await captureAgentWorkspaceReadiness(params.sessionKey)?.waitUntilReady();
+      assertCurrent();
+    }
     const { prepareCliRunContext } = await import("./cli-runner/prepare.runtime.js");
     let context: PreparedCliRunContext;
     try {
