@@ -484,8 +484,17 @@ async function scanGatewayServices(
     if (!opts.deep) {
       return inventory;
     }
-    const [{ readScheduledTaskCommand, resolveTaskName }, { listScheduledTasks }] =
-      await Promise.all([import("./schtasks-layout.js"), import("./schtasks-state-probe.js")]);
+    const [
+      { readScheduledTaskCommand, resolveTaskName },
+      { listScheduledTasks },
+      { observeScheduledTaskInventory },
+      { openScheduledTaskDefinitionSession },
+    ] = await Promise.all([
+      import("./schtasks-layout.js"),
+      import("./schtasks-state-probe.js"),
+      import("./schtasks-inventory.js"),
+      import("./schtasks-definition-session.js"),
+    ]);
     const deadline = performance.now() + WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS;
     const expired = () => deadline - performance.now() < 1;
     const deadlineError = {
@@ -498,16 +507,27 @@ async function scanGatewayServices(
       }
     };
     let tasks: ReturnType<typeof listScheduledTasks>;
+    let opened: Awaited<ReturnType<typeof openScheduledTaskDefinitionSession>> | undefined;
     try {
-      tasks = listScheduledTasks(deadline - performance.now());
-    } catch {
+      opened = requireComplete ? await openScheduledTaskDefinitionSession(deadline) : undefined;
+      tasks = opened?.tasks ?? listScheduledTasks(deadline - performance.now(), { deadline });
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
       errors.push({ source: "schtasks", message: "Scheduled tasks could not be queried." });
       tasks = [];
     }
+    await using session = opened;
     if (expired()) {
       recordDeadline();
       return inventory;
     }
+    // A complete inventory checks all observed registrations together. Doctor's
+    // best-effort scan can report each completed named look-up on a partial read.
+    const registrations = session
+      ? observeScheduledTaskInventory(tasks, session.readClosing, deadline)
+      : undefined;
     for (const task of tasks) {
       if (expired()) {
         recordDeadline();
@@ -537,7 +557,7 @@ async function scanGatewayServices(
         argv.some((arg) => /\.(?:bat|cmd|vbs)$/i.test(arg) && detectLauncherGatewayMarker(arg)),
       );
       if (!task.actions?.length) {
-        if (knownTask) {
+        if (knownTask || (requireComplete && !task.actions)) {
           errors.push({ source: name, message: "Scheduled Task action could not be inspected." });
         }
         continue;
@@ -571,18 +591,19 @@ async function scanGatewayServices(
       let recognizableLauncher = launcherReference;
       if (launcherReference || hasLauncherAction) {
         try {
-          const command = await readScheduledTaskCommand(
-            { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined },
-            {
-              requireEffective: true,
-              requireLoaded: true,
-              profileScope: "registered",
-              deadline,
-              onLauncherContent: (content) => {
-                recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
-              },
-            },
-          );
+          const taskEnv = { ...env, OPENCLAW_WINDOWS_TASK_NAME: name, OPENCLAW_PROFILE: undefined };
+          const onLauncherContent = (content: string) => {
+            recognizableLauncher ||= Boolean(detectLauncherGatewayMarker(content));
+          };
+          const command = registrations
+            ? await registrations.readCommand(taskEnv, onLauncherContent)
+            : await readScheduledTaskCommand(taskEnv, {
+                requireEffective: true,
+                requireLoaded: true,
+                profileScope: "registered",
+                deadline,
+                onLauncherContent,
+              });
           if (!command && (knownTask || recognizableLauncher)) {
             throw new Error("Registered launcher disappeared during inspection.");
           }
@@ -669,6 +690,27 @@ async function scanGatewayServices(
       recordDeadline();
       return inventory;
     }
+    try {
+      await registrations?.verify();
+    } catch (error) {
+      if (hasCommandProcessCleanupError(error)) {
+        throw error;
+      }
+      if (expired()) {
+        recordDeadline();
+      } else {
+        errors.push({
+          source: "schtasks",
+          message: "Scheduled Task inventory could not be revalidated.",
+        });
+      }
+    }
+    if (expired()) {
+      recordDeadline();
+      return inventory;
+    }
+    // Startup entries are independent of Task Scheduler and may appear during
+    // its closing COM enumeration. Keep their directory scan after that read.
     for (const service of await scanWindowsStartupEntries(env, errors, deadline)) {
       push(service);
     }

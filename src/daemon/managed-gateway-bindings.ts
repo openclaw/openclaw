@@ -3,7 +3,9 @@ import { hasCommandProcessCleanupError } from "../process/exec-result.js";
 import { resolveGatewayProfileSuffix } from "./constants.js";
 import { listManagedOpenClawGatewayServices } from "./inspect.js";
 import type { LoadedLaunchAgentState } from "./launchd-runtime.js";
-import { resolveTaskName } from "./schtasks-layout.js";
+import { assertTaskInspectionDeadline } from "./schtasks-inspection-deadline.js";
+import { resolveLiteralScheduledTaskDefinitionPaths, resolveTaskName } from "./schtasks-layout.js";
+import { isScheduledTaskDefinitionAbsent } from "./schtasks-state-probe.js";
 import type { GatewayServiceEnv, SystemdServiceReadTarget } from "./service-types.js";
 import { resolveSystemdTemplateInstanceName } from "./systemd-scope.js";
 import { resolveSystemdServiceName } from "./systemd-service-files.js";
@@ -18,7 +20,7 @@ export type ManagedGatewayBinding = {
 
 export async function readManagedGatewayBindingState(
   binding: ManagedGatewayBinding,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; verifyWindowsInvokingAbsence?: boolean } = {},
 ): Promise<LoadedLaunchAgentState> {
   if (process.platform === "darwin") {
     const { readLoadedLaunchAgentState } = await import("./launchd-runtime.js");
@@ -29,7 +31,12 @@ export async function readManagedGatewayBindingState(
   }
   const { readGatewayServiceState, resolveGatewayService } = await import("./service.js");
   let timeoutMs = options.timeoutMs;
-  if (binding.windowsStartupEntry) {
+  const verifyInvoking =
+    options.verifyWindowsInvokingAbsence &&
+    process.platform === "win32" &&
+    !binding.scope &&
+    !binding.windowsStartupEntry;
+  if (binding.windowsStartupEntry || verifyInvoking) {
     const { WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS } =
       await import("../infra/windows-powershell-spawn.js");
     timeoutMs = Math.min(
@@ -37,7 +44,44 @@ export async function readManagedGatewayBindingState(
       WINDOWS_POWERSHELL_COLD_SPAWN_TIMEOUT_MS,
     );
   }
-  return readGatewayServiceState(resolveGatewayService(), {
+  if (verifyInvoking && timeoutMs !== undefined) {
+    const deadline = performance.now() + timeoutMs;
+    const { env } = binding;
+    // Two missing named task reads bracket the file checks. A removed definition
+    // can still leave its owner running against the checkout's artifacts.
+    const absent = await isScheduledTaskDefinitionAbsent({
+      taskName: resolveTaskName(env),
+      resolveDefinitionPaths: () => resolveLiteralScheduledTaskDefinitionPaths(env),
+      deadline,
+    });
+    assertTaskInspectionDeadline(deadline);
+    if (absent) {
+      const { readActiveGatewayLockIdentity } = await import("../infra/gateway-lock.js");
+      assertTaskInspectionDeadline(deadline);
+      const remaining = Math.ceil(deadline - performance.now());
+      const owner = await readActiveGatewayLockIdentity({
+        env,
+        includeEmbedded: true,
+        requireInspection: true,
+        timeoutMs: remaining,
+        signal: AbortSignal.timeout(remaining),
+      });
+      assertTaskInspectionDeadline(deadline);
+      if (owner) {
+        throw new Error("Windows Gateway owner is active without a service definition.");
+      }
+      return {
+        installed: false,
+        running: false,
+        env,
+        command: null,
+        loadState: { status: "not-loaded" },
+        runtime: { status: "stopped", missingUnit: true },
+      };
+    }
+    timeoutMs = deadline - performance.now();
+  }
+  const state = await readGatewayServiceState(resolveGatewayService(), {
     env: binding.env,
     requireEffective: true,
     requireLoadedCommand: true,
@@ -45,6 +89,12 @@ export async function readManagedGatewayBindingState(
     ...(binding.windowsStartupEntry ? { windowsStartupEntry: binding.windowsStartupEntry } : {}),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
+  if (verifyInvoking && !state.command) {
+    throw new Error(
+      "Windows Gateway definition was observed but its command could not be verified.",
+    );
+  }
+  return state;
 }
 
 function bindingSelectorKey(binding: ManagedGatewayBinding): string {

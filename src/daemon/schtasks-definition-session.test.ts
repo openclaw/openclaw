@@ -1,0 +1,125 @@
+import { spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
+import * as installRoots from "../infra/windows-install-roots.js";
+import { openScheduledTaskDefinitionSession } from "./schtasks-definition-session.js";
+
+vi.mock("node:child_process", async (original) => ({
+  ...(await original<typeof import("node:child_process")>()),
+  spawn: vi.fn(),
+}));
+const actual = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
+
+beforeEach(() => {
+  vi.spyOn(installRoots, "getWindowsPowerShellExePath").mockReturnValue("powershell.exe");
+  vi.mocked(spawn).mockReset();
+});
+afterEach(() => vi.restoreAllMocks());
+
+function fixture(source: string, ...argv: string[]) {
+  let child: ChildProcess;
+  vi.mocked(spawn).mockImplementationOnce((_exe, args) => {
+    const script = Buffer.from(String(args.at(-1)), "base64").toString("utf16le");
+    expect(script.match(/\$service\.Connect\(\)/gu)).toHaveLength(1);
+    expect(script).toContain("$folder.GetTasks(1)");
+    expect(script).toContain("$folder.GetFolders(0)");
+    expect(script.indexOf("Write-Snapshot 'OPEN'")).toBeLessThan(
+      script.indexOf("[Console]::In.ReadLine()"),
+    );
+    expect(script.indexOf("[Console]::In.ReadLine()")).toBeLessThan(
+      script.indexOf("Write-Snapshot $ack"),
+    );
+    expect(script).not.toContain("$task.LastRunTime");
+    const processHandle = actual.spawn(process.execPath, ["-e", source, ...argv], {
+      stdio: "pipe",
+    });
+    child = processHandle;
+    return processHandle;
+  });
+  return () => {
+    expect(child.exitCode !== null || child.signalCode !== null).toBe(true);
+    expect(spawn).toHaveBeenCalledTimes(1);
+  };
+}
+
+it("rechecks registrations through one acknowledged child after the local reads", async () => {
+  const file = path.join(tempDirs.make("scheduler-session-"), "registrations.json");
+  await fs.writeFile(file, JSON.stringify([{ taskPath: "\\opening", actions: [], state: null }]));
+  const settled = fixture(
+    [
+      "const file = process.argv[1];",
+      "const snapshot = tag => process.stdout.write(tag + ' ' + require('node:fs').readFileSync(file) + '\\r\\n');",
+      "snapshot('OPEN');",
+      "require('node:readline').createInterface({input:process.stdin}).once('line', ack => snapshot(ack));",
+    ].join("\n"),
+    file,
+  );
+  await using session = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
+  expect(session.tasks.map((row) => row.taskPath)).toEqual(["\\opening"]);
+  await fs.writeFile(file, JSON.stringify([{ taskPath: "\\closing", actions: [], state: null }]));
+  expect((await session.readClosing()).map((row) => row.taskPath)).toEqual(["\\closing"]);
+  settled();
+});
+
+it.each([
+  ["opening EOF", "process.stdout.write('OPEN []')", "invalid-response"],
+  ["early second frame", "process.stdout.write('OPEN []\\nCLOSE []\\n')", "invalid-response"],
+  [
+    "invalid UTF-8",
+    "process.stdout.write(Buffer.from([79,80,69,78,32,255,10]))",
+    "invalid-response",
+  ],
+  ["oversize frame", "process.stdout.write(Buffer.alloc(1024 * 1024 + 1, 65))", "spawn"],
+  ["native denial", "process.stdout.write('ERROR -2147024891\\n'); process.exitCode=2", "native"],
+] as const)("rejects %s and settles the opening child", async (name, source, kind) => {
+  const settled = fixture(source);
+  await expect(openScheduledTaskDefinitionSession(performance.now() + 5_000)).rejects.toMatchObject(
+    {
+      cause: name === "native denial" ? { kind, exitCode: 2, hresult: -2147024891 } : { kind },
+    },
+  );
+  settled();
+});
+
+it.each([
+  ["wrong acknowledgement", "process.stdout.write('CLOSE other []\\n')", "invalid-response"],
+  ["partial closing output", "process.stdout.write(ack + ' []')", "invalid-response"],
+  ["trailing partial", "process.stdout.write(ack + ' []\\ntrailing')", "invalid-response"],
+  ["invalid row", "process.stdout.write(ack + ' [null]\\n')", "invalid-response"],
+  ["nonzero exit", "process.stdout.write(ack + ' []\\n'); process.exitCode=1", "native"],
+  ["stalled after ack", "setInterval(() => {}, 100)", "timeout"],
+  [
+    "frame without process settlement",
+    "process.stdout.write(ack + ' []\\n');setInterval(() => {}, 100)",
+    "timeout",
+  ],
+] as const)("rejects %s and settles the closing child", async (_name, reply, kind) => {
+  const settled = fixture(
+    "process.stdout.write('OPEN []\\n');require('node:readline').createInterface({input:process.stdin}).once('line',ack=>{" +
+      reply +
+      "});",
+  );
+  {
+    await using session = await openScheduledTaskDefinitionSession(
+      performance.now() + (kind === "timeout" ? 1_500 : 5_000),
+    );
+    await expect(session.readClosing()).rejects.toMatchObject({ cause: { kind } });
+  }
+  settled();
+});
+
+it("disposes an awaiting child on a launcher owner exception without requesting a closing snapshot", async () => {
+  const settled = fixture(
+    "process.stdout.write('OPEN []\\n'); process.stdin.resume(); setInterval(() => {},100);",
+  );
+  const inspect = async () => {
+    await using session = await openScheduledTaskDefinitionSession(performance.now() + 5_000);
+    expect(session.tasks).toEqual([]);
+    throw new Error("launcher owner stopped");
+  };
+  await expect(inspect()).rejects.toThrow("launcher owner stopped");
+  settled();
+});
