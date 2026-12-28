@@ -55,7 +55,7 @@ export async function maybeSendJoinedReaction(
   const { chatId, messageId, reactionOptions } = target;
   try {
     await sendReactionWhatsApp(chatId, messageId, "👍", reactionOptions);
-  } catch (err) {
-    logVerbose(`whatsapp: joined reaction failed for ${chatId}/${messageId}: ${formatError(err)}`);
+  } catch {
+    logVerbose("whatsapp: failed to send joined reaction");
   }
 }
