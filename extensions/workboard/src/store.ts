@@ -323,9 +323,18 @@ export class WorkboardStore extends WorkboardNotificationStore {
           });
           return undefined;
         }
+        const reviewedTurn =
+          input.turnEnded &&
+          card.status === "review" &&
+          card.execution?.status === "running" &&
+          association?.sessionKey === card.execution.sessionKey &&
+          !association?.runId &&
+          input.sourceUpdatedAt !== undefined &&
+          input.sourceUpdatedAt >= card.execution.startedAt;
         const associationIsCurrent =
           !input.association ||
-          ((input.sourceUpdatedAt === undefined ||
+          ((reviewedTurn ||
+            input.sourceUpdatedAt === undefined ||
             !shouldSkipPersistedLifecycleStatusUpdate(card, input.sourceUpdatedAt)) &&
             (launch?.phase !== "prepared" ||
               (input.association.acceptedAt !== undefined &&

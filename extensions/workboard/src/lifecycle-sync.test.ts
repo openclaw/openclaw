@@ -403,6 +403,21 @@ describe("Workboard gateway lifecycle sync", () => {
     });
   });
 
+  it("frees the owner after a worker releases a finished turn to review", async () => {
+    const sessionKey = "agent:worker:handoff";
+    const { card, read, sweep } = await runningCard(sessionKey);
+    const { card: claimed } = await store.claim(card.id, { ownerId: "worker" });
+    const sessions = [lifecycleSession(sessionKey, "done", claimed.updatedAt)];
+    await sweep(sessions);
+    await store.releaseClaim(card.id, { ownerId: "worker", status: "review" });
+    await sweep(sessions);
+    expect(await read()).toMatchObject({
+      status: "review",
+      metadata: { attempts: [{ status: "succeeded" }] },
+    });
+    expect((await store.countActiveByOwner(Date.now())).size).toBe(0);
+  });
+
   it("settles a running execution without reopening a manually completed card", async () => {
     const sessionKey = "agent:main:done";
     const { card, read, sweep } = await linked({
