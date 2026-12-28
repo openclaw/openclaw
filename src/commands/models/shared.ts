@@ -7,6 +7,7 @@ import {
 } from "../../../packages/terminal-core/src/safe-text.js";
 import {
   resolveAgentNativeModelPrimary,
+  resolveAgentWorkspaceDir,
   resolveAmbientOwnerAgentId,
   tryResolveAmbientOwnerAgentId,
 } from "../../agents/agent-scope-config.js";
@@ -41,6 +42,8 @@ import {
 import { resolveIncludeRoots } from "../../config/paths.js";
 import { copyRuntimeConfigWriteApplication } from "../../config/runtime-write-application.js";
 import type { AgentModelEntryConfig } from "../../config/types.agent-defaults.js";
+import { loadManifestMetadataSnapshot } from "../../plugins/manifest-contract-eligibility.js";
+import type { PluginMetadataSnapshot } from "../../plugins/plugin-metadata-snapshot.types.js";
 import { normalizeAgentIdSelectorStrict } from "../../routing/session-key.js";
 import { inspectModelReference } from "./model-reference-validation.js";
 import { createModelCatalogProviderAliasCanonicalizer } from "./provider-aliases.js";
@@ -272,14 +275,30 @@ export function resolveModelsTargetAgent(
 
 export function formatAgentModelOverride(
   cfg: OpenClawConfig,
-  agentId = tryResolveAmbientOwnerAgentId(cfg),
+  scope?: { agentId: string; metadataSnapshot: PluginMetadataSnapshot },
 ): string | undefined {
-  const primary = agentId && resolveAgentNativeModelPrimary(cfg, agentId);
+  const agentId = scope?.agentId ?? tryResolveAmbientOwnerAgentId(cfg);
+  if (!agentId) {
+    return undefined;
+  }
+  const primary = resolveAgentNativeModelPrimary(cfg, agentId);
   if (!primary) {
     return undefined;
   }
+  const manifestPlugins =
+    scope?.metadataSnapshot ??
+    loadManifestMetadataSnapshot({
+      config: cfg,
+      workspaceDir: resolveAgentWorkspaceDir(cfg, agentId),
+    });
   const resolved = resolveConfiguredPrimaryModelRef(
-    { cfg, agentId, defaultProvider: DEFAULT_PROVIDER, allowPluginNormalization: false },
+    {
+      cfg,
+      agentId,
+      defaultProvider: DEFAULT_PROVIDER,
+      allowPluginNormalization: false,
+      manifestPlugins,
+    },
     primary,
   );
   const detail = resolved

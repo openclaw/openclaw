@@ -113,6 +113,26 @@ it("rejects unknown alias providers without changing config", async () => {
   expect(fs.readFileSync(configPath, "utf8")).toBe(before);
 });
 
+it("reports the system agent's model using its workspace aliases after a global set", async () => {
+  const workspace = path.join(root, "probe");
+  const dir = path.join(workspace, ".openclaw", "extensions", "workspace-alias");
+  fs.mkdirSync(dir, { recursive: true });
+  writeJson(path.join(dir, "openclaw.plugin.json"), {
+    id: "workspace-alias",
+    providers: ["demo"],
+    modelIdNormalization: { providers: { demo: { aliases: { short: "long" } } } },
+    configSchema: { type: "object", properties: {} },
+  });
+  fs.writeFileSync(path.join(dir, "index.js"), "");
+  config.agents!.entries = { probe: { workspace, model: "demo/short" }, other: {} };
+  writeConfig();
+
+  await setModel("fixture/current");
+  expect(runtime.log).toHaveBeenCalledWith(
+    "Agent override: probe uses demo/long (agents.entries.probe.model)",
+  );
+});
+
 it("saves an installed Ollama namespace independently of the plain model", async () => {
   const id = "ollama/team-vision:latest";
   const ref = `ollama/${id}`;
