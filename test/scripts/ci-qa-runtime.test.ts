@@ -396,7 +396,9 @@ it("shares the planner's build only after the selected revision admits it", () =
     const restore = requiredWorkflowStep(steps, "Admit shared private QA runtime");
     const build = requiredWorkflowStep(steps, "Build private QA runtime");
     expect(restore["working-directory"]).toBe("selected");
-    for (const step of [pack, upload, download, restore]) {
+    expect(restore).toMatchObject({ "continue-on-error": true });
+    expect(restore).not.toHaveProperty("timeout-minutes");
+    for (const step of [pack, upload, download]) {
       expect(step).toMatchObject({ "continue-on-error": true, "timeout-minutes": 2 });
     }
     expect(steps.indexOf(restore)).toBeLessThan(steps.indexOf(build));

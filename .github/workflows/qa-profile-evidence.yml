@@ -579,7 +579,7 @@ jobs:
       - &restore_profile_runtime
         name: Admit shared private QA runtime
         id: runtime-restore
-        timeout-minutes: 2
+        # Let local admission finish or roll back. A step timeout could interrupt output renames.
         if: steps.runtime-download.outcome == 'success'
         continue-on-error: true
         working-directory: selected
