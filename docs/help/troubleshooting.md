@@ -352,9 +352,17 @@ Each branch has a section below.
     For a node, use `openclaw approvals get --node <id>`. Check session overrides
     with `/exec` in chat.
 
-    Use `ask` to request approval for commands outside the allowlist, or
-    `allowlist` to block them. Restore `full` only if you trust the agent to
-    run commands on the host without routine approval.
+    Use `ask` to request approval for commands the policy doesn't already
+    allow, or `allowlist` to block them.
+
+    If `mode` is unset, check `openclaw config get tools.exec` for legacy
+    `security` or `ask` fields. If present, run `openclaw doctor --fix` to
+    migrate supported pairs. If either remains, you can keep the old policy.
+    To switch modes, replace the legacy fields with `mode` in the same
+    `exec` block in one edit. Leave the other settings unchanged.
+
+    Once the legacy fields are gone, restore `full` only if you trust the
+    agent to run commands on the host without routine approval.
 
     ```bash
     openclaw config set tools.exec.mode full
