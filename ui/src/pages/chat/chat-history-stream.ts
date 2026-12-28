@@ -84,7 +84,7 @@ export function readRunProjections(state: ChatState, sessionKey: string, agentId
 }
 
 export const receivedTails = new WeakMap<object, unknown>();
-type PromptReceipt = { item: ChatQueueItem; leaf: string | null; prompt: unknown };
+type PromptReceipt = { item: ChatQueueItem; current: () => boolean };
 export const projectedPrompts = new WeakMap<object, PromptReceipt>();
 
 export function applyHistoryRun(

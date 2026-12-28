@@ -93,7 +93,7 @@ async function live(selectedKey = sessionKey, activeLeafEntryId = "start") {
 
 it.each([
   ["keeps one terminal read", false],
-  ["avoids a spurious Retry on timeout", true],
+  ["keeps an unconfirmed queue retryable on timeout", true],
 ] as const)("%s when the saved prompt beats its acknowledgment", async (_, timeout) => {
   const { host, deliver, change, settle, reads } = await live(sessionKey, "prior");
   const send = { id: "pending", text: user.content, createdAt: 1, sessionId, sendRunId: runId };
@@ -133,7 +133,7 @@ it.each([
   await settle();
   expect.soft(reads()).toHaveLength(1);
   if (timeout) {
-    expect(getChatHistoryLoadState(host).phase).toBe("idle");
+    expect(getChatHistoryLoadState(host)).toMatchObject({ phase: "failed", retryable: true });
     expect(host.chatMessages.at(-1)).toMatchObject(message);
     return;
   }
@@ -147,9 +147,8 @@ it.each([
   expect(host.chatMessages.at(-1)).toEqual(correction);
   host.request.mockResolvedValue({ status: "started", runId: "next" });
   await handleSendChat(host, "From which platform?");
-  const sends = requestCalls(host.request, "chat.send");
-  expect(sends).toHaveLength(1);
-  expect(sends[0]?.[1]).toMatchObject({ sessionId, expectedLeafEntryId: "reply-anchor" });
+  const sends = requestCalls(host.request, "chat.send").map(([, params]) => params);
+  expect(sends).toMatchObject([{ sessionId, expectedLeafEntryId: "reply-anchor" }]);
 });
 
 it("folds only the selected Matrix thread's echo when stored keys coincide", async () => {

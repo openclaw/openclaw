@@ -323,13 +323,14 @@ function handleSessionMessageEvent(
   }
   if (matchesChat) {
     const item = state.chatQueue[0];
-    if (
-      load &&
-      item &&
-      message?.role === "user" &&
-      reconcileProjectedInput(state, event, message, previous)
-    ) {
-      projectedPrompts.set(load, { item, leaf: message.id, prompt: state.chatMessages.at(-1) });
+    const queuedPrompt = load && item && message?.role === "user";
+    if (queuedPrompt && reconcileProjectedInput(state, event, message, previous)) {
+      const prompt = state.chatMessages.at(-1);
+      const current = () =>
+        state.chatMessages.at(-1) === prompt &&
+        state.chatDisplayedLeafEntryId === message.id &&
+        getAcceptedChatHistorySession(state)?.sessionId === item.sessionId;
+      projectedPrompts.set(load, { item, current });
       state.pendingSessionMessageReloadSessionKey = event.key;
       return true;
     }

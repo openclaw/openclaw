@@ -44,6 +44,8 @@ import type {
   ProviderPolicyNotice,
 } from "./tool-stream-contract.ts";
 
+export const pendingHistoryReads = new WeakMap<object, () => Promise<unknown> | undefined>();
+
 const chatSessionProjections = new WeakMap<
   object,
   {
@@ -481,12 +483,11 @@ export function advanceProjectedInputLeaf(
   }
   const leaf = owner.chatDisplayedLeafEntryId;
   const previous = readSessionMessageIdentity(owner.chatMessages[inputIndex - 1]);
-  const anchored =
-    previous?.id && (previous.id === leaf || (!previous.isImported && previous.id === priorId));
+  const base = previous?.isImported ? leaf : (priorId ?? leaf);
   const followsLeaf =
     leaf === null
       ? input.identity.sequence === 1
-      : leaf && anchored && previous.sequence === input.identity.sequence - 1;
+      : leaf && previous?.id === base && previous?.sequence === input.identity.sequence - 1;
   if (!followsLeaf) {
     return false;
   }
@@ -510,6 +511,7 @@ export function setActiveChatRun(owner: ChatSessionProjectionOwner, runId: strin
   if (owner.chatRunId === runId) {
     return;
   }
+  void pendingHistoryReads.get(owner)?.();
   owner.chatRunId = runId;
   const current = chatSessionProjections.get(owner)?.projection;
   if (!current || !owner.chatSubmissions) {

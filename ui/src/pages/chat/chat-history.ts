@@ -23,6 +23,7 @@ import { readChatInputRunIds } from "./chat-pending-inputs.ts";
 import { pendingReconnectPaint } from "./chat-reconnect-reply.ts";
 import type { ChatRunStartupPhase } from "./chat-run-startup.ts";
 import type { ChatHistoryHost, ChatState } from "./chat-state-contract.ts";
+import { pendingHistoryReads } from "./history-merge.ts";
 import { readChatHistoryCursor, readChatHistoryState } from "./session-message-cache.ts";
 
 type LoadChatHistoryOptions = {
@@ -121,12 +122,14 @@ export async function loadChatHistory(
       history?.stateRevision,
     ]);
   const requestKey = historyKey(deltaCursor, readChatHistoryState(state, deltaCursor));
-  const terminal = opts.supersedeInFlight && !requests.historyRead && opts.completedRun?.();
-  const defer = terminal && projectedPrompts.get(previous)?.item.sendRunId === terminal;
+  const savedRun = opts.supersedeInFlight && projectedPrompts.get(previous)?.item.sendRunId;
+  const defer = savedRun && !requests.historyRead && opts.completedRun?.() === savedRun;
   if (defer) {
     requests.historyRead = new AbortController();
+    const { signal } = requests.historyRead;
+    signal.addEventListener("abort", () => pendingHistoryReads.delete(state), { once: true });
     const done = () => undefined;
-    const request = sleepWithAbort(64, requests.historyRead.signal).then(done, done);
+    const request = sleepWithAbort(64, signal).then(done, done);
     const key = requestKey;
     previous = { ...connection, phase: "in-flight", key, startup, request, promise: request };
   }
@@ -172,7 +175,7 @@ export async function loadChatHistory(
       version: requests.historyVersion,
       promise: Promise.resolve<ObservedChatHistoryResult | undefined>(undefined),
     };
-    refresh.promise = inFlight.request.then(() => {
+    const admit = () => {
       if (
         !acceptsHistoryResult(state, {
           ...connection,
@@ -183,11 +186,9 @@ export async function loadChatHistory(
         return undefined;
       }
       if (defer) {
-        refresh.completedRun =
-          refresh.fresh || requests.recallInvalidated
-            ? undefined
-            : (refresh.completedRun ?? opts.completedRun);
-        delete requests.historyRead;
+        if (refresh.fresh || requests.recallInvalidated) {
+          refresh.completedRun = undefined;
+        }
         setChatHistoryLoad(state, { phase: "idle" });
       }
       const pending = loadChatHistory(state, refresh);
@@ -200,9 +201,13 @@ export async function loadChatHistory(
         next.idleAppendSequence = inFlight.idleAppendSequence;
       }
       return pending;
-    });
+    };
+    let started: ReturnType<typeof admit>;
+    const fire = () => (started ??= admit());
+    refresh.promise = inFlight.request.then(fire);
     inFlight.refresh = refresh;
     if (defer) {
+      pendingHistoryReads.set(state, fire);
       state.chatLoading = true;
       inFlight.promise = refresh.promise;
       setChatHistoryLoad(state, inFlight);
