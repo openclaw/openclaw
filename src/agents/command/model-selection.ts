@@ -333,6 +333,7 @@ export async function resolveEmbeddedModelSelection(params: {
     provider = producingRunModel.provider;
     model = producingRunModel.model;
   }
+  let resolvedStoredSelection: { provider: string; model: string } | undefined;
   if (storedModelOverride) {
     const candidateProvider = storedProviderOverride || defaultProvider;
     const storedRouteCataloged = modelCatalog.some(
@@ -362,6 +363,7 @@ export async function resolveEmbeddedModelSelection(params: {
     ) {
       provider = normalizedStored.provider;
       model = normalizedStored.model;
+      resolvedStoredSelection = normalizedStored;
     }
   }
   const autoFallbackPrimaryProbe =
@@ -695,6 +697,7 @@ export async function resolveEmbeddedModelSelection(params: {
     storedProviderOverride,
     storedModelOverride,
     storedModelOverrideSource,
+    ...(resolvedStoredSelection ? { resolvedStoredSelection } : {}),
     hasStoredAutoFallbackProvenance:
       hasStoredOverride &&
       effectiveStoredOverride?.source !== "parent" &&

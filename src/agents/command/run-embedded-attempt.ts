@@ -142,6 +142,7 @@ async function runCommandAttempts(
     configuredDefaultAuthProfileId,
     hasExplicitRunOverride,
     storedProviderOverride,
+    resolvedStoredSelection,
     autoFallbackPrimaryProbe,
     immutableThinkLevel,
     sessionFile,
@@ -235,7 +236,7 @@ async function runCommandAttempts(
   let fallbackProvider = provider;
   let fallbackModel = model;
   let fallbackExhausted = false;
-  let preserveFallbackModel = false;
+  let quietFinal = false;
   let terminal: EmbeddedAgentRunEntryTerminal;
   let liveSwitchRetries = 0;
   let autoFallbackPrimaryProbeInterruptedByLiveSwitch = false;
@@ -518,11 +519,7 @@ async function runCommandAttempts(
         },
         sessionOverride: {
           kind: "reconcile-completed",
-          reconcile: async (
-            { provider: winnerProvider, model: winnerModel },
-            restoreFallback,
-            quietFinal,
-          ) => {
+          reconcile: async ({ provider: winnerProvider, model: winnerModel }, restoreFallback) => {
             if (
               hasExplicitRunOverride ||
               liveSwitchRetries > 0 ||
@@ -553,13 +550,12 @@ async function runCommandAttempts(
                     entry.providerOverride === initialEntry.providerOverride &&
                     entry.modelOverrideSource === initialEntry.modelOverrideSource &&
                     ((!entry.modelOverride && !entry.providerOverride) ||
-                      (entry.modelOverride === winnerModel &&
-                        (entry.providerOverride ?? defaultProvider) === winnerProvider))),
+                      (resolvedStoredSelection?.model === winnerModel &&
+                        resolvedStoredSelection.provider === winnerProvider))),
               );
             if (!matchesSelection(sessionEntry) || !matchesSelection(sessionStore[sessionKey])) {
               return;
             }
-            preserveFallbackModel = quietFinal && Boolean(notice);
             const nextSessionEntry = { ...initialEntry };
             if (autoFallbackPrimaryProbe) {
               clearAutoFallbackPrimaryProbeOverrides(nextSessionEntry);
@@ -715,6 +711,7 @@ async function runCommandAttempts(
       fallbackProvider = fallbackResult.provider;
       fallbackModel = fallbackResult.model;
       fallbackExhausted = fallbackResult.outcome === "exhausted";
+      quietFinal = fallbackResult.quietFinal === true;
       await fallbackResult.settleSessionOverride();
       if (fallbackResult.attempts.length > 0 && result.meta.agentMeta) {
         result.meta.agentMeta.fallbackAttempts = fallbackResult.attempts;
@@ -840,7 +837,7 @@ async function runCommandAttempts(
     fallbackProvider,
     fallbackModel,
     fallbackExhausted,
-    preserveFallbackModel,
+    quietFinal,
     provider,
     model,
     sessionEntry,

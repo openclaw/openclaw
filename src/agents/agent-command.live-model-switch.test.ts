@@ -3222,6 +3222,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
     { selection: "probe", written: true },
     { selection: "probe", written: false },
     { selection: "saved", written: true },
+    { selection: "alias", written: true },
   ])(
     "settles $selection recovery on the first visible primary command (written=$written)",
     async ({ selection, written }) => {
@@ -3233,14 +3234,14 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       const key = "agent:main:main";
       const saved = {
         providerOverride: "anthropic",
-        modelOverride: "claude",
+        modelOverride: selection === "alias" ? "work" : "claude",
         modelOverrideSource: "user" as const,
       };
       const { store } = setupStoredSession({
         modelProvider: "openai",
         model: "claude",
         fallbackNotice: notice,
-        ...(selection === "saved"
+        ...(selection !== "probe"
           ? saved
           : {
               providerOverride: "openai",
@@ -3250,7 +3251,23 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
               modelOverrideFallbackOriginModel: "claude",
             }),
       });
-      state.runtimeConfigMock = { agents: { defaults: { model: "anthropic/claude" } } };
+      state.runtimeConfigMock = { agents: { defaults: { model: notice.selectedModel } } };
+      if (selection === "alias") {
+        const policy = await import("./model-visibility-policy.js");
+        const { createModelVisibilityPolicyWithFallbacks } =
+          await import("./model-selection-shared.js");
+        vi.spyOn(policy, "createModelVisibilityPolicy").mockImplementation((params) =>
+          createModelVisibilityPolicyWithFallbacks({ ...params, fallbackModels: [] }),
+        );
+        state.runtimeConfigMock = {
+          agents: {
+            defaults: {
+              model: "anthropic/other",
+              models: { "anthropic/*": {}, "anthropic/claude": { alias: "work" } },
+            },
+          },
+        };
+      }
       if (selection === "probe") {
         state.resolveAutoFallbackPrimaryProbeMock.mockReturnValueOnce({
           provider: "anthropic",
@@ -3281,6 +3298,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         })
         .mockResolvedValue(reply);
       await runBasicAgentCommand();
+      expectFallbackModel("anthropic", "claude");
       if (selection === "probe") {
         expect(store[key]?.modelOverride).toBeUndefined();
       } else {
@@ -3300,7 +3318,7 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
         expect.any(Function),
       );
       expect(store[key]?.fallbackNotice).toEqual(written ? undefined : notice);
-      if (selection === "saved") {
+      if (selection !== "probe") {
         expect(store[key]).toMatchObject(saved);
       }
       expect(state.updateSessionStoreAfterAgentRunMock).toHaveBeenNthCalledWith(
@@ -3320,6 +3338,56 @@ describe("agentCommand – LiveSessionModelSwitchError retry", () => {
       expect(store[key]?.fallbackNotice).toBeUndefined();
     },
   );
+
+  it("preserves the displayed backup through a quiet Access retry", async () => {
+    const notice = {
+      kind: "active" as const,
+      selectedModel: "openai/gpt-4.1-mini",
+      activeModel: "anthropic/claude",
+    };
+    const { store } = setupStoredSession({
+      modelProvider: "anthropic",
+      model: "claude",
+      fallbackNotice: notice,
+    });
+    state.runtimeConfigMock = {
+      agents: {
+        defaults: {
+          model: notice.selectedModel,
+          embeddedAgent: { cyberFailover: { mode: "auto" } },
+        },
+      },
+    };
+    const { runWithModelFallback } = await vi.importActual<
+      typeof import("./model-fallback-runner.js")
+    >("./model-fallback-runner.js");
+    state.runWithModelFallbackMock.mockImplementation(runWithModelFallback);
+    const reply = makeSuccessResult("openai", "gpt-4.1-mini");
+    state.runAgentAttemptMock
+      .mockResolvedValueOnce({
+        payloads: [{ text: "policy refusal", isError: true }],
+        meta: {
+          ...reply.meta,
+          agentMeta: {
+            ...reply.meta.agentMeta,
+            agentHarnessId: "openclaw",
+            providerRefusal: { provider: "openai", category: "cyber" },
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        payloads: [],
+        meta: { ...reply.meta, terminalReply: { disposition: "silent" } },
+      });
+    await runBasicAgentCommand();
+    expect(state.runAgentAttemptMock).toHaveBeenCalledTimes(2);
+    expect(store["agent:main:main"]?.fallbackNotice).toEqual(notice);
+    expect(mockCallArg(state.updateSessionStoreAfterAgentRunMock)).toMatchObject({
+      result: { meta: { executionTrace: { providerPolicyRetry: { category: "cyber" } } } },
+      preserveRuntimeModel: true,
+      preserveUserFacingSessionModelState: false,
+    });
+  });
 
   it("does not persist a user live switch as an auto fallback probe result", async () => {
     setupStoredSession(

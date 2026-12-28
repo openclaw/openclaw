@@ -25,6 +25,7 @@ import { prepareSystemAgentRunAdmission } from "../admitted-run-context.js";
 import { FailoverError } from "../failover-error.js";
 import type { ModelFallbackStepFields } from "../model-fallback-observation.js";
 import { resetStickySessionFallbacksForTest } from "../model-fallback-sticky.test-support.js";
+import { observeReplyDelivery } from "../reply-completion.js";
 import { runEmbeddedAgentEntry } from "./run-entry.js";
 import { createDirectHarness, makeResult } from "./run-entry.test-support.js";
 
@@ -66,7 +67,14 @@ describe("run entry durable fallback notices", () => {
       accessFallback?: boolean;
       cyberReturn?: boolean;
       thirdCandidate?: boolean;
-      final?: "silent" | "message" | "pending" | "no_change" | "block" | "background";
+      final?:
+        | "silent"
+        | "message"
+        | "pending"
+        | "no_change"
+        | "block"
+        | "background"
+        | "observer-error";
       pipeline?: BlockReplyPipeline;
       elevatedAccess?: "daybreak_blue" | "daybreak_red";
       ultrafastFallback?: { current?: "fast" | "standard" };
@@ -200,6 +208,15 @@ describe("run entry durable fallback notices", () => {
               }
               if (options.final === "pending") {
                 result.meta.continuationPending = true;
+              }
+              if (options.final === "observer-error") {
+                result.sourceReplyDeliveryState = await observeReplyDelivery(
+                  async () => {
+                    throw new Error("unconfirmed send");
+                  },
+                  0,
+                  vi.fn(),
+                );
               }
               if (options.final === "background") {
                 result.acceptedSessionSpawns = [
@@ -393,11 +410,15 @@ describe("run entry durable fallback notices", () => {
     { final: "silent", cyberReturn: true, expected: [primary, backup, primary] },
     { final: "no_change", expected: [primary, backup] },
     { final: "background", expected: [primary, backup] },
+    { final: "observer-error", expected: [primary, backup] },
   ] as const)("writes no fallback history for $final after $expected", async (options) => {
     using f = await fixture(options);
     const result = await f.run();
     expect(f.candidates).toEqual(options.expected);
     expect(result.outcome).toBe("completed");
+    if (options.final === "observer-error") {
+      expect(result.result.sourceReplyDeliveryState).toBe("pending");
+    }
     expect(result.result.meta.modelFallbackTranscriptToModel).toBeUndefined();
     expect(await fallbackNotices(f.scope)).toEqual([]);
   });

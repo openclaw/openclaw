@@ -74,6 +74,7 @@ export type EmbeddedAgentRunEntryResult<T extends EmbeddedAgentRunResult> = RunE
   model: string;
   attempts: FallbackAttempt[];
   terminal: EmbeddedAgentRunEntryTerminal;
+  quietFinal?: boolean;
   settleSessionOverride: () => Promise<void>;
 };
 
@@ -131,7 +132,6 @@ export type EmbeddedAgentRunEntryParams<T extends EmbeddedAgentRunResult> = {
           restoreFallback: (
             notice: NonNullable<SessionEntry["fallbackNotice"]>,
           ) => Promise<boolean>,
-          quietFinal: boolean,
         ) => Promise<void>;
       };
   abortSignal?: AbortSignal;

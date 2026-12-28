@@ -61,7 +61,7 @@ it.each(["ordinary", "followup"] as const)(
   },
 );
 
-it.each(["silent", "no_change", "background"] as const)(
+it.each(["silent", "no_change", "background", "pending delivery"] as const)(
   "defers restoration through a %s turn",
   async (final) => {
     const f = await fixture();
@@ -71,6 +71,9 @@ it.each(["silent", "no_change", "background"] as const)(
     if (final !== "no_change") {
       execution.result.payloads = [];
       execution.result.meta.terminalReply = { disposition: "silent" };
+      if (final === "pending delivery") {
+        execution.result.sourceReplyDeliveryState = "pending";
+      }
       if (final === "background") {
         execution.result.acceptedSessionSpawns = [
           {

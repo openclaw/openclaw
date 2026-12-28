@@ -75,7 +75,7 @@ export function isUndeliveredQuietFinal(
     !hasPendingAutomationContinuation(meta) &&
     !result.didSendDeterministicApprovalPrompt &&
     !hasCommittedSourceReplyDeliveryEvidence(result) &&
-    resolveSourceReplyDelivery(result) === "missing" &&
+    resolveSourceReplyDelivery(result) !== "delivered" &&
     !hasOwedSessionSpawn(result.acceptedSessionSpawns) &&
     !hasVisibleMessagingToolDelivery(result) &&
     selectAutomationReplyPayloads(payloads, automationNoChange, true).length === 0

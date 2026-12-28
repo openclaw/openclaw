@@ -204,7 +204,7 @@ export async function finalizeEmbeddedAgentCommand(params: {
           params.opts.bootstrapContextRunKind !== "cron" && !params.opts.internalEvents?.length,
         preserveRuntimeModel:
           result.meta.providerStarted === false ||
-          params.attempt.preserveFallbackModel ||
+          (params.attempt.quietFinal && Boolean(sessionEntry?.fallbackNotice)) ||
           fallbackExhausted ||
           fallbackProvider !== provider ||
           fallbackModel !== model ||

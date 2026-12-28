@@ -1129,11 +1129,10 @@ async function runEmbeddedAgentEntryInternal<T extends EmbeddedAgentRunResult>(
             }
             return recorded;
           },
-          quietFinal,
         );
       }
     };
-    return { ...fallbackResult, ...goalUsage, result, terminal, settleSessionOverride };
+    return { ...fallbackResult, ...goalUsage, result, terminal, quietFinal, settleSessionOverride };
   } catch (error) {
     await persistFallbackNotices();
     throw error;
