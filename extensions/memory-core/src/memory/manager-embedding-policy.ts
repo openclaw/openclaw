@@ -16,7 +16,7 @@ import {
   normalizeOptionalString,
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import {
-  isEmbeddingInputTooLargeError,
+  isEmbeddingInputRejection,
   isMemoryEmbeddingBillingInactiveError,
 } from "./manager-embedding-errors.js";
 import type { MemoryEmbeddingBatchConfig } from "./manager-sync-base.js";
@@ -220,7 +220,7 @@ function resolveMemoryEmbeddingRetryBudget(
   profile: (typeof MEMORY_EMBEDDING_RETRY_PROFILES)[MemoryEmbeddingRetryProfileName],
   error: unknown,
 ): MemoryEmbeddingRetryBudget | undefined {
-  if (isInvalidEmbeddingResponse(error) || isEmbeddingInputTooLargeError(error)) {
+  if (isInvalidEmbeddingResponse(error) || isEmbeddingInputRejection(error)) {
     return undefined;
   }
   const fields = asOptionalRecord(error);

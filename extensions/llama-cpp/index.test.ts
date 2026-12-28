@@ -582,6 +582,38 @@ describe("llama.cpp provider plugin", () => {
     );
   });
 
+  it("distinguishes a decoder rejection from a failed llama.cpp worker", async () => {
+    const failures = ["Failed to load image or audio file", "failed to initialize projector"];
+    await withServer(
+      (req, res) => {
+        req.resume();
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: failures.shift(), type: "server_error" } }));
+      },
+      async (origin) => {
+        fixture.providerConfig.baseUrl = origin + "/v1";
+        mocks.hashFile.mockResolvedValueOnce(DEFAULT_SHA256);
+        const { provider } = await createEmbedding({
+          ...fixture.options,
+          mediaModalities: ["image"],
+        });
+        const local = expectDefined(provider, "local adapter");
+        const send = () =>
+          local.embed({
+            text: "media",
+            parts: [{ type: "inline-data", mimeType: "image/jpeg", data: "AA==" }],
+          });
+        await expect(send()).rejects.toMatchObject({
+          code: "EMBEDDING_INPUT_UNDECODABLE",
+          message: expect.stringMatching(
+            /HTTP 500.*Failed to load image or audio file.*Replace or remove/i,
+          ),
+        });
+        await expect(send()).rejects.not.toMatchObject({ code: "EMBEDDING_INPUT_UNDECODABLE" });
+      },
+    );
+  });
+
   it("identifies duplicate response indices through the shared embedding validator", async () => {
     await withServer(
       (req, res) => {

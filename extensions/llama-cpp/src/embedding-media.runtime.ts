@@ -23,7 +23,11 @@ import { normalizeResolvedSecretInputString } from "openclaw/plugin-sdk/secret-i
 import { fetchWithSsrFGuard } from "openclaw/plugin-sdk/ssrf-runtime";
 import { asOptionalRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { sanitizeTerminalText } from "openclaw/plugin-sdk/terminal-safe-text";
-import { LLAMA_CPP_EMBEDDING_MEDIA_ID, LLAMA_CPP_PROVIDER_ID } from "./defaults.js";
+import {
+  LLAMA_CPP_EMBEDDING_MEDIA_ID,
+  LLAMA_CPP_LOCAL_AUTH_MARKER,
+  LLAMA_CPP_PROVIDER_ID,
+} from "./defaults.js";
 import { audioFormats, embeddingMediaMimeTypes } from "./embedding-media.js";
 import { isManagedLlamaCppMediaProvider } from "./media-config.js";
 
@@ -34,7 +38,13 @@ export function hasInlineMedia(input: EmbeddingInput) {
 export function embeddingMedia(
   modalities: readonly EmbeddingMediaModality[],
   provider: ModelProviderConfig,
-  { inputType, queryInputType, documentInputType }: EmbeddingProviderCreateOptions,
+  {
+    config,
+    agentDir,
+    inputType,
+    queryInputType,
+    documentInputType,
+  }: EmbeddingProviderCreateOptions,
 ) {
   const baseUrl = provider.baseUrl;
   const url = resolveEmbeddingEndpointUrl(baseUrl, "embeddings");
@@ -75,7 +85,7 @@ export function embeddingMedia(
       }),
     };
   };
-  const headers: Record<string, string> = {
+  const providerHeaders: Record<string, string> = {
     accept: "application/json",
     "content-type": "application/json",
   };
@@ -85,18 +95,39 @@ export function embeddingMedia(
       path: `models.providers.llama-cpp.headers.${name}`,
     });
     if (resolved) {
-      headers[name.trim().toLowerCase()] = resolved;
+      providerHeaders[name.trim().toLowerCase()] = resolved;
     }
   }
-  if (!headers.authorization) {
-    const key = normalizeResolvedSecretInputString({
-      value: provider.apiKey,
-      path: "models.providers.llama-cpp.apiKey",
-    });
-    if (key) {
-      headers.authorization = `Bearer ${key}`;
+  const configuredKey = providerHeaders.authorization
+    ? undefined
+    : normalizeResolvedSecretInputString({
+        value: provider.apiKey,
+        path: "models.providers.llama-cpp.apiKey",
+      });
+  const resolveHeaders = async (signal?: AbortSignal) => {
+    if (!configuredKey) {
+      return providerHeaders;
     }
-  }
+    let key = configuredKey;
+    if (key !== LLAMA_CPP_LOCAL_AUTH_MARKER) {
+      const { resolveApiKeyForProvider, requireApiKey } =
+        await import("openclaw/plugin-sdk/provider-auth-runtime");
+      const auth = await resolveApiKeyForProvider({
+        cfg: config,
+        agentDir,
+        provider: LLAMA_CPP_PROVIDER_ID,
+        modelApi: provider.api,
+        modelBaseUrl: baseUrl,
+        allowAuthProfileFallback: false,
+        skipSetupProviderFallback: true,
+        signal,
+      });
+      if (auth.profileId) {
+        key = requireApiKey(auth, LLAMA_CPP_PROVIDER_ID);
+      }
+    }
+    return { ...providerHeaders, authorization: `Bearer ${key}` };
+  };
   const policy = resolveEmbeddingProviderSsrFPolicy({
     provider: LLAMA_CPP_PROVIDER_ID,
     api: provider.api ?? "openai-completions",
@@ -119,6 +150,9 @@ export function embeddingMedia(
       input: inputs.map(serialize),
       input_type: task?.trim() || inputType?.trim() || undefined,
     });
+    const headers = await resolveHeaders(signal);
+    signal?.throwIfAborted();
+    assertDirectLoopback();
     const deadline = options?.[EMBEDDING_DEADLINE_CONTROL];
     const lease = await acquire?.(
       {
@@ -150,6 +184,13 @@ export function embeddingMedia(
             statusPrefix: "HTTP ",
           });
           error.message = truncateErrorDetail(sanitizeTerminalText(error.message), 480);
+          if (
+            response.status === 500 &&
+            /: Failed to load image or audio file(?: \[type=server_error\])?$/u.test(error.message)
+          ) {
+            error.message += " Replace or remove the unreadable file and retry indexing.";
+            throw Object.assign(error, { code: "EMBEDDING_INPUT_UNDECODABLE" });
+          }
           if (
             /input \(\d+ tokens\) is too large to process\. increase the physical batch size \(current batch size: \d+\)/iu.test(
               error.message,

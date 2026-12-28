@@ -8,7 +8,7 @@ import {
   listMemoryFiles,
 } from "openclaw/plugin-sdk/memory-core-host-engine-storage";
 import { useAutoCleanupTempDirTracker } from "openclaw/plugin-sdk/test-env";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   inspectMemorySourceState,
   loadMemorySourceFileState,
@@ -163,7 +163,7 @@ it.each([
   },
 );
 
-it("keeps the managed preflight count without opening an unsupported file in cold status", async () => {
+it("defers the managed count without opening a preflight-excluded file until runtime verification", async () => {
   const { workspaceDir } = await fixture(false);
   const photo = path.join(workspaceDir, "photo.jpg");
   const blocked = path.join(workspaceDir, "blocked.webp");
@@ -180,14 +180,69 @@ it("keeps the managed preflight count without opening an unsupported file in col
     concurrency: 1,
   };
   const { entries } = await resolveMemorySourceFileEntries({ ...scan, mediaMimeTypes: imageTypes });
-  const status = () => inspectMemorySourceState({ ...scan, readIndexedRows: async () => entries });
-  await expect(status()).resolves.toMatchObject({
+  const status = (mediaMimeTypes?: string[]) =>
+    inspectMemorySourceState({ ...scan, mediaMimeTypes, readIndexedRows: async () => entries });
+  const provisional = { eligible: null, issues: [expect.stringContaining("--deep")] };
+  await expect(status()).resolves.toMatchObject({ ...provisional, dirty: false });
+  await expect(status(imageTypes)).resolves.toMatchObject({
     dirty: false,
     eligible: 1,
     issues: ["Skipped blocked.webp (unsupported media format: image/webp)."],
   });
   await fs.writeFile(path.join(workspaceDir, "memory", "added.md"), "New note");
-  await expect(status()).resolves.toMatchObject({ dirty: true, eligible: 2 });
+  await expect(status()).resolves.toMatchObject({ ...provisional, dirty: true });
+  await expect(status(imageTypes)).resolves.toMatchObject({ dirty: true, eligible: 2 });
+});
+
+it.each([
+  { label: "without an indexed WebP", indexed: false },
+  { label: "with an indexed WebP sibling", indexed: true },
+])("keeps cold preflight exclusions provisional $label", async ({ indexed }) => {
+  const workspaceDir = tempDirs.make("openclaw-memory-preflight-");
+  const photo = path.join(workspaceDir, "photo.webp");
+  const saved = path.join(workspaceDir, "saved.webp");
+  const webp = Buffer.from("524946460c000000574542505650382000000000", "hex");
+  const runtime = ["image/jpeg", "image/webp"];
+  const scan = {
+    workspaceDir,
+    settings: {
+      extraPaths: [{ path: photo }, { path: saved }],
+      mediaMimeTypes: ["image/jpeg"],
+      multimodal: { enabled: true, modalities: ["image" as const], maxFileBytes: 1024 },
+    },
+    concurrency: 1,
+  };
+  if (indexed) {
+    await fs.writeFile(saved, webp);
+  }
+  const { entries } = await resolveMemorySourceFileEntries({ ...scan, mediaMimeTypes: runtime });
+  await fs.writeFile(photo, webp);
+  const inspectFile = vi.fn(buildFileEntry);
+  const status = (mediaMimeTypes?: string[]) =>
+    inspectMemorySourceState({
+      ...scan,
+      mediaMimeTypes,
+      readIndexedRows: async () => entries,
+      files: { listFiles: listMemoryFiles, inspectFile },
+    });
+  await expect(status()).resolves.toMatchObject({
+    dirty: indexed,
+    eligible: null,
+    issues: [expect.stringContaining("--deep")],
+  });
+  expect(inspectFile.mock.calls.map(([file]) => file)).toEqual(indexed ? [saved] : []);
+  await expect(status(runtime)).resolves.toMatchObject({
+    dirty: true,
+    eligible: indexed ? 2 : 1,
+    issues: [],
+  });
+  inspectFile.mockClear();
+  await expect(status([])).resolves.toMatchObject({
+    dirty: indexed,
+    eligible: 0,
+    issues: expect.arrayContaining(["Skipped photo.webp (unsupported media format: image/webp)."]),
+  });
+  expect(inspectFile).not.toHaveBeenCalled();
 });
 
 it("stops dispatching file inspections after discovery is cancelled", async () => {

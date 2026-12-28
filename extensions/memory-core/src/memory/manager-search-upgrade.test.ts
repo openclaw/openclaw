@@ -569,8 +569,10 @@ it.each(mediaUpgradeCases)(
             expect.objectContaining({
               status: expect.objectContaining({ files: 3, dirty: false }),
               scan: expect.objectContaining({
-                totalFiles: 3,
-                issues: ["Skipped media/unsupported.webp (unsupported media format: image/webp)."],
+                totalFiles: deep ? 3 : null,
+                issues: deep
+                  ? ["Skipped media/unsupported.webp (unsupported media format: image/webp)."]
+                  : [expect.stringContaining("--deep")],
               }),
             }),
           ]);

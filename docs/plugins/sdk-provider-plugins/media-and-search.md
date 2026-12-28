@@ -65,12 +65,13 @@ merge a nested value such as voice settings.
     configured model, not a local file path. Local adapters can use the optional
     second argument, `{ config, local, allowPartial }`, to check the selected
     file and the effective partial-mode setting before starting a service.
-    Declare `mediaMimeTypes(modalities)` for preflight scans and read-only
-    status without starting the provider. Once available,
-    `runtime.inlineMedia.mimeTypes` replaces that list for the active scan;
-    it is not combined with it. An empty list accepts no formats. Without
-    either list, the scanner applies its usual modality and file checks.
-    Providers should keep both lists consistent and validate actual inputs.
+    Declare `mediaMimeTypes(modalities)` for preflight scans. Without starting
+    the provider, `memory status` checks indexed files for changes but may
+    report an unknown count for new formats. Run `memory status --deep` to
+    verify eligibility. When available, `runtime.inlineMedia.mimeTypes`
+    replaces the preflight list rather than extending it. An empty list
+    accepts no formats. Without either list, the scanner applies its usual
+    modality and file checks. Providers must validate actual inputs.
 
     Set `runtime.inlineMedia.preservesTextEmbeddings` to `true` only if
     enabling media leaves the text model, preprocessing, dimensions and

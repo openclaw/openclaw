@@ -33,7 +33,7 @@ import {
 } from "./manager-embedding-cache-ops.js";
 import {
   createMemoryEmbeddingOperationError,
-  isEmbeddingInputTooLargeError,
+  isEmbeddingInputRejection,
 } from "./manager-embedding-errors.js";
 import {
   embedMemoryDocuments,
@@ -333,7 +333,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
           error: formatErrorMessage(err),
         });
       }
-      if (isEmbeddingInputTooLargeError(err)) {
+      if (isEmbeddingInputRejection(err)) {
         // Retiring the provider or activating fallback would also disable existing note search.
         throw err;
       }
@@ -875,7 +875,7 @@ export abstract class MemoryManagerEmbeddingOps extends MemoryManagerEmbeddingCa
       embeddings = await this.embedChunksWithBatch(candidates, source, generation);
     } catch (err) {
       const message = formatErrorMessage(err);
-      if (entry.kind === "multimodal" && isEmbeddingInputTooLargeError(err)) {
+      if (entry.kind === "multimodal" && isEmbeddingInputRejection(err)) {
         throw new Error(terminalText`${entry.path}: ${message}`, { cause: err });
       }
       if (

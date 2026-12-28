@@ -29,8 +29,9 @@ function hasBillingInactiveClassification(value: unknown): boolean {
   );
 }
 
-export function isEmbeddingInputTooLargeError(error: unknown): boolean {
-  return asOptionalRecord(error)?.code === "EMBEDDING_INPUT_TOO_LARGE";
+export function isEmbeddingInputRejection(error: unknown): boolean {
+  const code = asOptionalRecord(error)?.code;
+  return code === "EMBEDDING_INPUT_TOO_LARGE" || code === "EMBEDDING_INPUT_UNDECODABLE";
 }
 
 export function isMemoryEmbeddingBillingInactiveError(err: unknown): boolean {

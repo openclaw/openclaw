@@ -1055,6 +1055,36 @@ it.each(["index", "status --index"])(
   },
 );
 
+it.each(["index", "status --index"])(
+  "reports nothing indexed when %s skips all selected media",
+  async (command) => {
+    const skipped = [
+      "Skipped photo.webp (unsupported media format: image/webp).",
+      "Skipped clip.ogg (unsupported media format: audio/ogg).",
+    ];
+    mockStatus(
+      {
+        files: 0,
+        custom: { skippedMediaFiles: skipped },
+        sourceCounts: [{ source: "memory", eligible: 0, files: 0, chunks: 0, issues: skipped }],
+      },
+      {
+        sync: async () => {},
+        probeVectorAvailability: async () => true,
+        probeEmbeddingAvailability: async () => ({ ok: true }),
+      },
+    );
+    const log = spyRuntimeLogs(defaultRuntime);
+    await run(command);
+    expectLogged(log, "No memory files found in /tmp/openclaw; nothing indexed (main).");
+    expectNotLogged(log, "Memory index updated");
+    for (const warning of skipped) {
+      expect(loggedOutput(log).split(warning)).toHaveLength(2);
+    }
+    expect(process.exitCode).toBe(0);
+  },
+);
+
 it("reports each skipped file once when status inspects the same index", async () => {
   const warning = "Skipped photo.webp (unsupported media format: image/webp).";
   mockStatus(
