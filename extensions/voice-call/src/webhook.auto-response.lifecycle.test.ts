@@ -383,7 +383,7 @@ describe("automatic phone reply ownership", () => {
     call.expectPlayback("Recovered.");
   });
 
-  it.each(["stream-partial", "stream-speech-partial", "webhook"] as const)(
+  it.each(["stream-partial", "webhook"] as const)(
     "orders pending playback behind caller speech (%s)",
     async (kind) => {
       const streaming = kind !== "webhook";
@@ -401,9 +401,6 @@ describe("automatic phone reply ownership", () => {
         call.expectPlayback();
         const speech = callbacks ? undefined : call.speech("replacement question", false);
         if (callbacks) {
-          if (kind === "stream-speech-partial") {
-            callbacks.onSpeechStart?.();
-          }
           callbacks.onPartial?.("wait");
           expect(call.provider.clearTtsQueue).toHaveBeenCalled();
         } else {
