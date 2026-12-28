@@ -210,6 +210,7 @@ const ordinaryExitWakeRecorder = {
       maxOutputChars: session.maxOutputChars,
       notifyOnExit: true,
       notifyOnExitEmptySuccess: session.notifyOnExitEmptySuccess,
+      execDelivery: session.execDelivery,
       operatorSource: captureExecRequesterSource(session.notifySessionTarget),
     };
     ordinaryRecords.set(session, record);
@@ -558,6 +559,7 @@ export async function startDurableExecProcess(
     notifyOnExit: notification.notifyOnExit ?? session.notifyOnExit,
     notifyOnExitEmptySuccess:
       notification.notifyOnExitEmptySuccess ?? session.notifyOnExitEmptySuccess,
+    execDelivery: session.execDelivery,
     // A record without this field is from a version that didn't always save who asked.
     operatorSource: notification.operatorSource ??
       captureExecRequesterSource(session.notifySessionTarget) ?? {
