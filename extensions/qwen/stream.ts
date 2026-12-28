@@ -403,6 +403,16 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
           (originalPayload, value) => {
             const payload = asPayloadRecord(value) ?? asPayloadRecord(originalPayload);
             if (payload) {
+              // Only the host can distinguish a copied configured clear from a new body.
+              const copies = Symbol.for("openclaw.copiedEffortClears");
+              const original = asPayloadRecord(originalPayload);
+              const preserveClear =
+                payload.reasoning_effort === null &&
+                original &&
+                (payload === original ||
+                  (options as typeof options & { [copies]?: WeakMap<object, object> })?.[
+                    copies
+                  ]?.get(original) === payload);
               const hasPayloadThinking = typeof payload.enable_thinking === "boolean";
               let enableThinking =
                 forceThinking ||
@@ -473,6 +483,12 @@ export function wrapQwenProviderStream(ctx: ProviderWrapStreamFnContext): Stream
               } else {
                 delete payload.thinking;
                 delete payload.reasoning_effort;
+              }
+              if (
+                preserveClear &&
+                !(tokenPlanContract?.family === "qwen" && payload.thinking_budget !== undefined)
+              ) {
+                payload.reasoning_effort = null;
               }
               delete payload.reasoningEffort;
               delete payload.reasoning;

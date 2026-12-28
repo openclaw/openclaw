@@ -1,4 +1,7 @@
-import { markModelPayloadObserver } from "@openclaw/ai/internal/model-request-body";
+import {
+  hasMutableModelPayloadHook,
+  markModelPayloadObserver,
+} from "@openclaw/ai/internal/model-request-body";
 import type { StreamFn } from "@openclaw/llm-core";
 import { isPromiseLike } from "@openclaw/normalization-core/promise-like";
 
@@ -30,9 +33,33 @@ export function streamWithPayloadPatch(
   options: Parameters<StreamFn>[2],
   patchPayload: (payload: Record<string, unknown>) => void,
 ): ReturnType<StreamFn> {
+  return streamWithPayloadPolicy(underlying, model, context, options, patchPayload);
+}
+
+// Request-local handoff across bundled wrappers, including separately loaded providers.
+const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
+type CopyObserver = {
+  copies: WeakMap<object, object>;
+  issued(input: Record<string, unknown>): void;
+  replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
+};
+
+export function streamWithPayloadPolicy(
+  underlying: StreamFn,
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  patchPayload: (payload: Record<string, unknown>) => void,
+  observe?: () => CopyObserver,
+): ReturnType<StreamFn> {
   const originalOnPayload = options?.onPayload;
+  const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
+  const incoming = (
+    options as typeof options & { [copiedEffortClears]?: WeakMap<object, object> }
+  )?.[copiedEffortClears];
   return underlying(model, context, {
     ...options,
+    ...(observer && { [copiedEffortClears]: observer.copies }),
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
@@ -40,14 +67,38 @@ export function streamWithPayloadPatch(
           // Replacement bodies need the patch too; in-place caller overrides retain precedence.
           if (result && typeof result === "object" && result !== payload) {
             // SAFETY: the replacement is an object; patches access named request fields.
-            patchPayload(result as Record<string, unknown>);
+            const replacement = result as Record<string, unknown>;
+            const input =
+              payload && typeof payload === "object"
+                ? (payload as Record<string, unknown>)
+                : undefined;
+            if (input) {
+              observer?.replaced(input, replacement);
+            }
+            const copied =
+              input &&
+              incoming?.get(input) === replacement &&
+              replacement.reasoning_effort === null;
+            const configured = copied
+              ? Object.fromEntries(
+                  ["thinking", "enable_thinking", "chat_template_kwargs"]
+                    .filter((key) => Object.hasOwn(replacement, key))
+                    .map((key) => [key, replacement[key]]),
+                )
+              : undefined;
+            patchPayload(replacement);
+            if (copied) {
+              Object.assign(replacement, configured, { reasoning_effort: null });
+            }
           }
           return result;
         },
         (payload) => {
           // Payload hooks receive mutable request objects before the sender uses them.
           if (payload && typeof payload === "object") {
-            patchPayload(payload as Record<string, unknown>);
+            const input = payload as Record<string, unknown>;
+            patchPayload(input);
+            observer?.issued(input);
           }
         },
       ),
