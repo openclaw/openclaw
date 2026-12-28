@@ -1,4 +1,5 @@
 import { omitNullRequestHeaders } from "@openclaw/llm-core";
+import { recordAssistantEventSnapshot } from "@openclaw/llm-core/event-stream";
 import { asNonNegativeInteger } from "@openclaw/normalization-core/number-coercion";
 import {
   asOptionalRecord,
@@ -491,6 +492,7 @@ export const streamGoogleInteractions: StreamFunction<
       throwIfModelStreamAborted(options?.signal);
       stream.push({ type: "start", partial: output });
       let currentBlock: TextContent | ThinkingContent | ToolCall | null = null;
+      let toolTiming: { confirmed?: boolean } | undefined;
       let currentBlockIndex = -1;
       let latestThoughtSignature: string | undefined;
       const usage: Record<string, number | undefined> = {};
@@ -524,6 +526,9 @@ export const streamGoogleInteractions: StreamFunction<
           return;
         }
         if (currentBlock.type === "toolCall") {
+          if (toolTiming) {
+            toolTiming.confirmed = false;
+          }
           if (currentBlock.partialJson?.trim()) {
             currentBlock.arguments = parseTerminalToolCallArguments(currentBlock.partialJson);
           }
@@ -534,6 +539,10 @@ export const streamGoogleInteractions: StreamFunction<
             "decode",
           );
           delete currentBlock.partialJson;
+          if (toolTiming) {
+            toolTiming.confirmed = true;
+            toolTiming = undefined;
+          }
           stream.push({
             type: "toolcall_end",
             contentIndex: currentBlockIndex,
@@ -620,12 +629,17 @@ export const streamGoogleInteractions: StreamFunction<
           partialJson: Object.keys(args).length > 0 ? JSON.stringify(args) : "",
         };
         output.content.push(toolCall);
-        stream.push({
-          type: "toolcall_start",
+        toolTiming = {};
+        const start = {
+          type: "toolcall_start" as const,
           contentIndex: currentBlockIndex,
-          ...(toolCall.partialJson ? { buffered: true } : {}),
+          ...(toolCall.partialJson ? { buffered: true as const } : {}),
           partial: output,
-        });
+        };
+        if (start.buffered) {
+          recordAssistantEventSnapshot(start, undefined, true, toolTiming);
+        }
+        stream.push(start);
         return toolCall;
       };
 
@@ -726,12 +740,14 @@ export const streamGoogleInteractions: StreamFunction<
               currentBlock.id = streamedToolCallId;
             }
             currentBlock.partialJson = (currentBlock.partialJson ?? "") + argText;
-            stream.push({
-              type: "toolcall_delta",
+            const preview = {
+              type: "toolcall_delta" as const,
               contentIndex: currentBlockIndex,
               delta: argText,
               partial: output,
-            });
+            };
+            recordAssistantEventSnapshot(preview, undefined, true, toolTiming);
+            stream.push(preview);
           }
         } else if (eventType === "step.start") {
           const step = asOptionalRecord(event.step);
