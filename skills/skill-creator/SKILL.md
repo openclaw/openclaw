@@ -31,9 +31,10 @@ For review or validation only, inspect the existing contract and resources, run 
    - Repository-owned skill source: use the repository's normal edit and review workflow.
    - **Done when:** the proposal or source diff implements every branch from step 1 and contains every resource from step 3.
 
-5. Validate with Node or Bun.
+5. Validate with an available runtime.
    - Run `node "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>` and execute every touched helper's focused test.
    - For a Bun-only installation, run `bun "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>`; use `bun` for packaging too.
+   - With the normal compiled OpenClaw executable on Linux or macOS, run `BUN_BE_BUN=1 openclaw --no-install "{baseDir}/scripts/skill-creator.mjs" validate <skill-directory>`; replace `validate` with `package` for packaging. A trimmed AOT build requires a separate full Node or Bun runtime.
    - **Done when:** frontmatter passes, resource pointers resolve, and every touched helper passes its focused test.
 
 For a requested distributable archive, run `node "{baseDir}/scripts/skill-creator.mjs" package <skill-directory> [output-directory]` and check the resulting `.skill` file.
