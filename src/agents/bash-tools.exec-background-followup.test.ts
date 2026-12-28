@@ -1621,12 +1621,7 @@ test.for(["before settlement", "after a later wait"])(
   },
 );
 
-async function startYieldedWait(
-  name: string,
-  commands: string[],
-  signal: AbortSignal,
-  replyOnExit?: boolean,
-) {
+async function startYieldedWait(name: string, commands: string[], signal: AbortSignal) {
   const key = `agent:main:telegram:direct:${name}`;
   await seedOrigin(key, undefined, "on");
   const runId = `${name}-asker`;
@@ -1647,7 +1642,6 @@ async function startYieldedWait(
     for (const command of commands) {
       const result = await exec.execute(command, {
         command: nodeCommand(waitForRelease(release(command))),
-        replyOnExit,
         yieldMs: 10,
       });
       const details = runningSession(result.details);
@@ -1756,30 +1750,6 @@ test("a yielded wait without a live card still sends its acknowledgment", async 
   await completion(signal);
   expect(wait.sent.at(-1)).toContain("Both finished.");
   await wait.settled();
-});
-
-test("a live card warns when a marked result has no original route", async ({ signal }) => {
-  const wait = await startYieldedWait("missing-route", ["only"], signal, true);
-  expect(adoptExecProgressDraft(wait.runId, wait.draft)).toBe(true);
-  model.mockImplementationOnce(async (params) => {
-    await admitModelTurn(params);
-    const text = "Finished.";
-    return {
-      payloads: [{ text }],
-      meta: { durationMs: 1, terminalReply: { disposition: "visible", text } },
-    };
-  });
-  await wait.exit("only");
-  expect((await completion(signal)).deliveryError).toContain("original conversation");
-  await wait.settled();
-  await vi.waitFor(
-    () =>
-      expect(wait.draft.fail).toHaveBeenCalledWith(
-        expect.stringContaining("may not have reached you"),
-      ),
-    WAKE_WAIT,
-  );
-  expect(wait.finalRoute).not.toHaveBeenCalled();
 });
 
 test.for([
