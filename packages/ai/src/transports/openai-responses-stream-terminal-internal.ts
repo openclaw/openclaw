@@ -142,7 +142,6 @@ export function createResponsesTerminalController(params: {
     | "applyServiceTierPricing"
     | "reasoningReplayMetadata"
     | "resolveResponseModel"
-    | "requestObservation"
   >;
   outputs: ResponsesOutputTracker;
   pendingTextItem: (
@@ -438,9 +437,6 @@ export function createResponsesTerminalController(params: {
       hasToolCall: blocks.some((block) => block.type === "toolCall"),
     });
     output.stopReason = terminal.stopReason;
-    if (terminal.stopReason === "length" && options?.requestObservation) {
-      options.requestObservation.outputLimited = true;
-    }
     if (terminal.errorMessage !== undefined) {
       output.errorMessage = terminal.errorMessage;
     }

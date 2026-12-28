@@ -52,7 +52,7 @@ type ToolAdmission = (contentIndex: number, pendingId?: string) => boolean;
 export type ProviderRequestObservation = {
   onEndpoint?: (endpoint: string) => void;
   allowsToolTiming?: ToolAdmission;
-  outputLimited?: true;
+  requireToolAdmission?: boolean;
   retainedTextEndAt?: number;
   toolSnapshots?: { contentIndex: number; ordinal: number; timestamp: number }[];
   snapshotOrdinal?: number;

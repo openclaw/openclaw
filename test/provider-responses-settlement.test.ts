@@ -2528,18 +2528,26 @@ it.each(
         ...(asyncTool
           ? ["error undelivered", "error delivery failed", "error duplicate", "duplicate"]
           : []),
-      ].map((order) => ({ asyncTool, seeded, order })),
+      ]
+        .map((order) => ({ asyncTool, seeded, order, ending: "limit" }))
+        .concat(
+          ["failed", "filtered", "deadline", "eof", "malformed sibling"].flatMap((ending) =>
+            ["none", "after", "mixed"].map((order) => ({ asyncTool, seeded, order, ending })),
+          ),
+        ),
     ),
   ),
 )(
-  "Responses output limit / async=$asyncTool / seed=$seeded / text=$order",
-  async ({ asyncTool, seeded, order }) => {
+  "Responses tool settlement / $ending / async=$asyncTool / seed=$seeded / text=$order",
+  async ({ asyncTool, seeded, order, ending }) => {
     const mixed = order.endsWith("mixed");
     const undelivered = order === "error undelivered";
     const failedDelivery = order === "error delivery failed";
     const duplicate = order.endsWith("duplicate");
     const text = ["before", "after", "snapshot", "error text", "error snapshot"].includes(order);
     const incomplete = order.startsWith("error");
+    const failed = incomplete || ending !== "limit";
+    const eof = ending === "eof";
     const textSeed = order.endsWith("snapshot");
     const start = 1_800_000_000_000;
     let now = start;
@@ -2659,12 +2667,41 @@ it.each(
         };
       }
       now = start + 100;
+      if (eof) {
+        return;
+      }
+      if (ending === "failed") {
+        yield {
+          type: "response.failed",
+          response: {
+            id: "response",
+            status: "failed",
+            error: { code: "server_error", message: "rejected response" },
+          },
+        };
+        return;
+      }
+      if (ending === "malformed sibling") {
+        yield {
+          type: "response.output_item.done",
+          output_index: text || mixed ? 2 : 1,
+          item: { ...tool, id: "invalid", call_id: "invalid", arguments: '{"q":' },
+        };
+        return;
+      }
       yield {
         type: "response.incomplete",
         response: {
           id: "response",
           status: "incomplete",
-          incomplete_details: { reason: "max_output_tokens" },
+          incomplete_details: {
+            reason:
+              ending === "filtered"
+                ? "content_filter"
+                : ending === "deadline"
+                  ? "reasoning_deadline_exceeded"
+                  : "max_output_tokens",
+          },
           output: text ? [tool, answer] : mixed ? [tool, sibling] : [tool],
         },
       };
@@ -2736,7 +2773,14 @@ it.each(
       await run;
     }
     const result = await source.result();
-    expect(result.stopReason).toBe(incomplete ? "error" : "length");
+    expect(result.stopReason).toBe(failed ? "error" : "length");
+    if (eof) {
+      expect(result.errorMessage).toContain("before a terminal response event");
+    } else if (ending === "failed") {
+      expect(result.errorMessage).toContain("rejected response");
+    } else if (ending === "malformed sibling") {
+      expect(result.errorCode).toBe("malformed_tool_call_arguments");
+    }
     if (incomplete) {
       expect(result.errorCode).toBe("incomplete_tool_call");
     }
@@ -2771,7 +2815,7 @@ it.each(
       committed.flatMap((fragment) =>
         fragment.content.filter((block) => block.type === "toolCall").map((block) => block.id),
       ),
-    ).toEqual(asyncTool ? ["call|t"] : mixed && !incomplete ? ["sibling|sibling"] : []);
+    ).toEqual(asyncTool ? ["call|t"] : mixed && !failed ? ["sibling|sibling"] : []);
     expect(delivered).toMatchObject([
       { type: "toolCall", arguments: { q: "ready" } },
       ...(mixed ? [{ type: "toolCall", id: "sibling|sibling", arguments: { q: "ready" } }] : []),
@@ -2782,16 +2826,24 @@ it.each(
       ...(text ? [{ type: "text", text: "visible" }] : []),
       ...(incomplete ? [{ type: "toolCall", id: "cut|cut" }] : []),
     ]);
+    if (eof) {
+      expect(await exportedTiming()).toEqual({
+        first: undefined,
+        generation: undefined,
+        bound: seeded ? 30 : 60,
+      });
+      return;
+    }
     if (mixed && !asyncTool) {
       expect(await exportedTiming()).toEqual({
         first: undefined,
         generation: undefined,
-        bound: incomplete ? undefined : 75,
+        bound: failed ? undefined : 75,
       });
       return;
     }
     const first = asyncTool
-      ? seeded || incomplete
+      ? seeded || failed
         ? undefined
         : 60
       : text && !textSeed
@@ -2799,8 +2851,8 @@ it.each(
         : undefined;
     expect(await exportedTiming()).toEqual({
       first,
-      generation: first === undefined || incomplete ? undefined : 100 - first,
-      bound: asyncTool ? (seeded ? 30 : incomplete ? 60 : undefined) : textSeed ? 80 : undefined,
+      generation: first === undefined || failed ? undefined : 100 - first,
+      bound: asyncTool ? (seeded ? 30 : failed ? 60 : undefined) : textSeed ? 80 : undefined,
     });
   },
 );

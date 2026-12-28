@@ -157,11 +157,13 @@ export async function processResponsesStream<TApi extends Api>(
       tool.bufferedTiming.confirmed = false;
     }
   };
-  const rejectActiveArguments = () => {
-    if (options?.requestObservation && streamingToolCalls.hasActive()) {
-      for (const tool of streamingToolCalls.values()) {
-        settleArguments(tool);
-      }
+  const settleToolTiming = () => {
+    if (!options?.requestObservation) {
+      return;
+    }
+    options.requestObservation.requireToolAdmission = true;
+    for (const tool of streamingToolCalls.values()) {
+      settleArguments(tool);
     }
   };
   const outputSlots = createResponsesOutputSlotTracker<ResponsesOutputSlot>();
@@ -418,7 +420,7 @@ export async function processResponsesStream<TApi extends Api>(
           resolveCompletedResponsesToolCall(event.item);
         } catch (error) {
           terminal.recordIncompleteToolCall(event, event.item);
-          rejectActiveArguments();
+          settleToolTiming();
           rejectedToolCall = { error };
         }
       }
@@ -827,7 +829,7 @@ export async function processResponsesStream<TApi extends Api>(
               rawArguments: parsedStreamedArguments ? streamedArguments : undefined,
             });
           } catch (error) {
-            rejectActiveArguments();
+            settleToolTiming();
             rejectedToolCall = { error };
             continue;
           }
@@ -836,7 +838,7 @@ export async function processResponsesStream<TApi extends Api>(
         }
       } else if (event.type === "response.completed" || event.type === "response.incomplete") {
         const terminalAt = Date.now();
-        rejectActiveArguments();
+        settleToolTiming();
         if (refused || (event.response.output ?? []).some(isRefusalMessageItem)) {
           appendAssistantMessageDiagnostic(output, {
             type: "provider_refusal",
@@ -873,7 +875,7 @@ export async function processResponsesStream<TApi extends Api>(
           { code: details.code, error: details },
         );
       } else if (event.type === "response.failed") {
-        rejectActiveArguments();
+        settleToolTiming();
         const failure = normalizeResponsesFailedEvent(isRecord(event) ? event : {}, model);
         terminal.finalizeFailedResponse(event.response, failure.responseId);
         throw new ResponsesStreamFailure(failure, event.response, options?.getResponseHeaders?.());
@@ -892,6 +894,9 @@ export async function processResponsesStream<TApi extends Api>(
       throw new Error("OpenAI Responses stream ended before a terminal response event");
     }
     outputs.settleSnapshots();
+    if (options?.requestObservation && output.stopReason === "toolUse") {
+      options.requestObservation.requireToolAdmission = false;
+    }
     return terminalResult;
   } finally {
     for (const block of output.content) {

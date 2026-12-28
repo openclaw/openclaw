@@ -601,7 +601,7 @@ export function createModelObserver(params: {
         if (index === undefined) {
           return true;
         }
-        if (!settled && request.outputLimited) {
+        if (!settled && request.requireToolAdmission) {
           return request.allowsToolTiming?.(index) === true;
         }
         if (!state.retainedTools) {
