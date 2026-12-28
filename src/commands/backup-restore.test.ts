@@ -638,6 +638,17 @@ describe("backupRestoreCommand", () => {
     });
   });
 
+  it("suggests retrying the restore, not a verify, when the archive is missing", async () => {
+    await withState(async (state) => {
+      const targetPath = state.path("restore-target");
+      await expect(restore(state.path("missing-backup.tar.gz"), targetPath)).rejects.toMatchObject({
+        message: expect.stringContaining(
+          "run `openclaw backup restore <archive> --target <dir>` again",
+        ),
+      });
+    });
+  });
+
   it("verifies a corrupt archive before touching an empty target", async () => {
     await withState(async (state) => {
       const archivePath = state.path("corrupt.tar.gz");

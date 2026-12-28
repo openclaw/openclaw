@@ -467,6 +467,7 @@ async function verifyResolvedBackupArchive(
   requiredSnapshots: readonly BackupSqliteSnapshotFact[],
   onProgress?: ReportBackupProgress,
   trustedContents?: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
+  intent: "verify" | "restore" = "verify",
 ) {
   let archiveStat;
   try {
@@ -474,7 +475,9 @@ async function verifyResolvedBackupArchive(
   } catch (error) {
     if (hasErrnoCode(error, "ENOENT")) {
       throw new Error(
-        "Archive does not exist. Check the path and run `openclaw backup verify <archive>` again.",
+        intent === "restore"
+          ? "Archive does not exist. Check the path and run `openclaw backup restore <archive> --target <dir>` again."
+          : "Archive does not exist. Check the path and run `openclaw backup verify <archive>` again.",
         { cause: error },
       );
     }
@@ -698,8 +701,15 @@ export async function prepareBackupArchive(
   archive: string,
   requiredSnapshots: readonly BackupSqliteSnapshotFact[] = [],
   onProgress?: ReportBackupProgress,
+  intent: "verify" | "restore" = "verify",
 ) {
-  return prepareBackupArchiveWithContents(archive, requiredSnapshots, onProgress);
+  return prepareBackupArchiveWithContents(
+    archive,
+    requiredSnapshots,
+    onProgress,
+    undefined,
+    intent,
+  );
 }
 
 async function prepareBackupArchiveWithContents(
@@ -707,6 +717,7 @@ async function prepareBackupArchiveWithContents(
   requiredSnapshots: readonly BackupSqliteSnapshotFact[],
   onProgress?: ReportBackupProgress,
   trustedContents?: ReadonlyMap<string, BackupCreatedSqliteIntegrityReceipt>,
+  intent: "verify" | "restore" = "verify",
 ) {
   const archivePath = resolveBackupArchivePath(archive, "<archive>");
   return await verifyResolvedBackupArchive(
@@ -714,6 +725,7 @@ async function prepareBackupArchiveWithContents(
     requiredSnapshots,
     onProgress,
     trustedContents,
+    intent,
   ).catch((error: unknown) => {
     const detail = error instanceof Error ? error.message : formatErrorMessage(error);
     throw new Error(`Backup archive verification failed: ${archivePath}. ${detail}`);

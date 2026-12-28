@@ -310,7 +310,7 @@ export async function backupRestoreCommand(
     recoveryConfigPath,
     recoveryConfigContextPath,
     manifest,
-  } = await prepareBackupArchive(options.archive);
+  } = await prepareBackupArchive(options.archive, [], undefined, "restore");
   if (
     options.sourceEngine === "sqlite" &&
     (databaseRestoreCandidates.length > 0 || (manifest.postgresAnchors?.length ?? 0) > 0)
