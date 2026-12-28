@@ -255,14 +255,17 @@ describe("writeCliImages", () => {
     const tempDir = path.join(imageWorkspace(), "Design Review\u2028v2");
     const explicitImage = pngImage("c29tZS1leHBsaWNpdC1pbWFnZQ==");
 
-    const prepared = await prepareCliPromptImagePayload({
-      backend: { ...geminiImages, input: "arg" },
+    const params = {
+      backend: { ...geminiImages, input: "arg" as const },
       prompt: "What is in this image?",
       workspaceDir: tempDir,
       images: [explicitImage],
-    });
+    };
+    const prepared = await prepareCliPromptImagePayload({ ...params, geminiImageReferences: true });
+    const otherAtBackend = await prepareCliPromptImagePayload(params);
 
     const imagePath = expectDefined(prepared.imagePaths?.[0], "workspace image path");
+    expect(otherAtBackend.prompt).toBe(`What is in this image?\n\n@${imagePath}`);
     expect(imagePath.startsWith(path.join(tempDir, ".openclaw-cli-images"))).toBe(true);
     const imageName = path.basename(imagePath);
     if (process.platform === "win32") {

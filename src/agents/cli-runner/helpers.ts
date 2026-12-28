@@ -61,6 +61,13 @@ export function isBundledClaudeCliBackend(backend: { id: string; pluginId?: stri
   return backend.pluginId === "anthropic" && isClaudeCliBackendId(backend.id);
 }
 
+export function isBundledGeminiCliBackend(backend: { id: string; pluginId?: string }): boolean {
+  return (
+    backend.pluginId === "google" &&
+    normalizeOptionalLowercaseString(backend.id) === "google-gemini-cli"
+  );
+}
+
 export function resolveCliRunQueueKey(params: {
   backendId: string;
   liveSession?: CliBackendConfig["liveSession"];
@@ -277,20 +284,30 @@ async function sweepCliImageRoot(imageRoot: string): Promise<void> {
   }
 }
 
-function formatAtPathReference(filePath: string): string {
+function formatGeminiAtPathReference(filePath: string): string {
   if (process.platform === "win32") {
     return /[\s&()[\]{}^=;!'+,`~%$@#]/.test(filePath) ? `@"${filePath}"` : `@${filePath}`;
   }
   return `@${filePath.replace(/([ \t,()[\]{};|*?$`'"#&<>!~\\])/g, "\\$1")}`;
 }
 
-function appendImagePathsToPrompt(prompt: string, paths: string[], atReferences: boolean): string {
+function appendImagePathsToPrompt(
+  prompt: string,
+  paths: string[],
+  reference: "plain" | "at" | "gemini-at",
+): string {
   if (!paths.length) {
     return prompt;
   }
   const trimmed = prompt.trimEnd();
   const separator = trimmed ? "\n\n" : "";
-  const lines = atReferences ? paths.map((entry) => formatAtPathReference(entry)) : paths;
+  const lines = paths.map((entry) =>
+    reference === "gemini-at"
+      ? formatGeminiAtPathReference(entry)
+      : reference === "at"
+        ? `@${entry}`
+        : entry,
+  );
   return `${trimmed}${separator}${lines.join("\n")}`;
 }
 
@@ -435,6 +452,7 @@ export async function prepareCliPromptImagePayload(
     preparedImages?: ImageContent[];
     structuredImages?: boolean;
     escapeFileReferences?: boolean;
+    geminiImageReferences?: boolean;
   },
 ): Promise<{
   prompt: string;
@@ -470,7 +488,11 @@ ${buildPromptImageFailureNotice(hydrated.failedMediaCount)}`;
     images: resolvedImages,
   });
   if (inlinePaths) {
-    prompt = appendImagePathsToPrompt(prompt, imagePaths, params.backend.imageArg === "@");
+    prompt = appendImagePathsToPrompt(
+      prompt,
+      imagePaths,
+      params.backend.imageArg !== "@" ? "plain" : params.geminiImageReferences ? "gemini-at" : "at",
+    );
   }
   return {
     prompt,
