@@ -72,8 +72,6 @@ const REASONING_FIELDS = [
   "chat_template_kwargs",
 ];
 
-// Template annotations and reasoning display options do not select a new effort.
-// Only the generation controls can turn a copied clear into a reasoning edit.
 const NESTED_GENERATION_KEYS = {
   reasoning: REASONING_GENERATION_KEYS,
   chat_template_kwargs: ["enable_thinking", "reasoning_effort"],

@@ -27,17 +27,18 @@ export function wrapProviderPayloadHook(
 export const REASONING_GENERATION_KEYS = ["enabled", "effort", "max_tokens"] as const;
 
 const copiedEffortClears = Symbol.for("openclaw.copiedEffortClears");
+type CopyObserver = {
+  copies: WeakMap<object, object>;
+  issued(input: Record<string, unknown>): void;
+  replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
+};
 type CopyPolicy = {
   reconcileCopy?: (payload: Record<string, unknown>, restore: () => void) => void;
-  observe?: () => {
-    copies: WeakMap<object, object>;
-    issued(input: Record<string, unknown>): void;
-    replaced(input: Record<string, unknown>, replacement: Record<string, unknown>): void;
-  };
+  observe?: () => CopyObserver;
 };
 
 type PatchOptions = NonNullable<Parameters<StreamFn>[2]> & {
-  [copiedEffortClears]?: WeakMap<object, object>;
+  [copiedEffortClears]?: () => WeakMap<object, object>;
 };
 
 export function streamWithPayloadPatch(
@@ -62,12 +63,15 @@ export function streamWithPayloadPolicy(
 ): ReturnType<StreamFn> {
   const patchOptions: PatchOptions | undefined = options;
   const originalOnPayload = options?.onPayload;
-  const observe = copyPolicy?.observe;
-  const observer = observe && hasMutableModelPayloadHook(originalOnPayload) ? observe() : undefined;
-  const incoming = patchOptions?.[copiedEffortClears];
+  const observe =
+    copyPolicy?.observe && hasMutableModelPayloadHook(originalOnPayload)
+      ? copyPolicy.observe
+      : undefined;
+  let observer: CopyObserver | undefined;
+  const incoming = copyPolicy?.reconcileCopy && patchOptions?.[copiedEffortClears]?.();
   return underlying(model, context, {
     ...options,
-    ...(observer && { [copiedEffortClears]: observer.copies }),
+    ...(observe && { [copiedEffortClears]: () => (observer ??= observe()).copies }),
     onPayload: markModelPayloadObserver(
       wrapProviderPayloadHook(
         (payload) => originalOnPayload?.(payload, model),
