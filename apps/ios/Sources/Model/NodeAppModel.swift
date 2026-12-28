@@ -3944,13 +3944,6 @@ extension NodeAppModel {
             ChatSessionPreview(gatewayID: self.chatTranscriptCacheGatewayID, entry: $0)
         }
         let focusChanged = self.focusChatSession(sessionKey)
-        // Main chat clears saved focus, but a roster fallback isn't a picker choice. Keep its
-        // concrete key in memory so losing the operator socket can't redirect an offline reply.
-        if sessionKey == nil, self.operatorConnected, self.selectedAgentId == nil,
-           self.hasCurrentAgentRoster, OpenClawChatSessionKey.agentID(from: self.mainSessionKey) != nil
-        {
-            self.focusedChatSessionKey = self.mainSessionKey
-        }
         if let current = self.chatPresentation.viewModel,
            focusChanged || current.sessionKey != self.chatSessionKey,
            self.chatSessionRoutingContract != nil
@@ -5870,6 +5863,17 @@ extension NodeAppModel {
     private func operatorConnectionDidChange(from previous: GatewaySessionInfo?) {
         let current = self.connection.operator.connectedInfo
         guard previous != current else { return }
+        // Home may have opened automatically or from the drawer. Keep its displayed fallback
+        // in memory on a warm drop, without saving an agent choice or changing launch routing.
+        if current == nil, self.focusedChatSessionKey == nil, self.selectedAgentId == nil,
+           self.hasCurrentAgentRoster, self.chatPresentation.isCurrent(appModel: self),
+           let chat = self.chatPresentation.viewModel, !chat.isNewChatDraft, !chat.isQuestionAuthorityRetired,
+           let agent = OpenClawChatSessionKey.agentID(from: chat.sessionKey),
+           chat.sessionKey == Self.mainSessionKey(
+               baseKey: self.mainSessionBaseKey, selectedAgentID: agent, defaultAgentID: self.gatewayDefaultAgentId)
+        {
+            self.focusedChatSessionKey = chat.sessionKey
+        }
         self.operatorAuthorityGeneration &+= 1
         self.agentRosterState = .pending
         self.pendingDesktopCommand = nil

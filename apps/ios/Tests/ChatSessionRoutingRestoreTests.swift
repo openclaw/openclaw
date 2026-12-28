@@ -256,9 +256,10 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.selectedAgentId == "charlie")
     }
 
-    @Test(arguments: [false, true])
+    @Test(arguments: [false, true], [false, true])
     @MainActor func `session only roster retry respects the route rather than drawer visibility`(
-        dismissDrawer: Bool) async throws
+        dismissDrawer: Bool,
+        tapMain: Bool) async throws
     {
         let fixture = try RoutingRestoreFixture()
         let app = fixture.model
@@ -312,7 +313,7 @@ struct ChatSessionRoutingRestoreTests {
         #expect(app.mainSessionKey == "agent:bravo:main")
         #expect(app.chatSessionRoutingContract == "per-sender|main|alpha")
         #expect(app.canStartNewChat)
-        app.openChat(sessionKey: nil)
+        if tapMain { app.openChat(sessionKey: nil) }
         let owner = app.chatPresentation
         owner.sync(appModel: app, restoring: [])
         let home = try #require(owner.viewModel)
