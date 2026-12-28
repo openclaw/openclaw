@@ -1,5 +1,4 @@
-import { createReadStream } from "node:fs";
-import { readdir, realpath, stat } from "node:fs/promises";
+import { open, readdir, realpath, stat } from "node:fs/promises";
 import { createServer } from "node:http";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -84,8 +83,9 @@ export async function createDocsPreviewServer(directory) {
     let entry = await previewEntry(root, path.join(root, pathname));
     if (entry?.info.isDirectory()) {
       if (!url.pathname.endsWith("/")) {
-        // Relative links resolve against the browser's encoded URL.
-        response.writeHead(301, { Location: `${url.pathname}/${url.search}` }).end();
+        // Keep the encoded directory and query on this origin after URL normalization.
+        const location = `${url.pathname.replace(/^\/+/, "/")}/${url.search}`;
+        response.writeHead(301, { Location: location }).end();
         return;
       }
       const indexDirectory = entry.file;
@@ -110,27 +110,37 @@ export async function createDocsPreviewServer(directory) {
       response.writeHead(404).end();
       return;
     }
-    const { file, extension, info } = entry;
-    // HTTP dates have whole-second precision. If-None-Match takes precedence.
-    const modified = info.mtime.toUTCString();
-    const since = request.headers["if-modified-since"];
-    if (
-      since &&
-      !("if-none-match" in request.headers) &&
-      Date.parse(modified) <= Date.parse(since)
-    ) {
-      response.writeHead(304, { "Last-Modified": modified }).end();
-      return;
-    }
-    response.writeHead(200, {
-      "Content-Type": contentTypes[extension] ?? "application/octet-stream",
-      "Content-Length": info.size,
-      "Last-Modified": modified,
-    });
-    if (request.method === "HEAD") {
-      response.end();
-    } else {
-      await pipeline(createReadStream(file), response);
+    const handle = await open(entry.file, "r");
+    try {
+      // A publisher rebuild can replace the path. Read headers and bytes from the same file.
+      const info = await handle.stat();
+      if (!info.isFile()) {
+        response.writeHead(404).end();
+        return;
+      }
+      // HTTP dates have whole-second precision. If-None-Match takes precedence.
+      const modified = info.mtime.toUTCString();
+      const since = request.headers["if-modified-since"];
+      if (
+        since &&
+        !("if-none-match" in request.headers) &&
+        Date.parse(modified) <= Date.parse(since)
+      ) {
+        response.writeHead(304, { "Last-Modified": modified }).end();
+        return;
+      }
+      response.writeHead(200, {
+        "Content-Type": contentTypes[entry.extension] ?? "application/octet-stream",
+        "Content-Length": info.size,
+        "Last-Modified": modified,
+      });
+      if (request.method === "HEAD") {
+        response.end();
+      } else {
+        await pipeline(handle.createReadStream(), response);
+      }
+    } finally {
+      await handle.close();
     }
   }
   return createServer((request, response) => {

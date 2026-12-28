@@ -84,7 +84,8 @@ it("serves the publisher's routes and assets over loopback", async () => {
     const route = await fetch(`${base}/a%20page?view=local`, { redirect: "manual" });
     expect(route.status).toBe(301);
     expect(route.headers.get("Location")).toBe("/a%20page/?view=local");
-    const rendered = await fetch(`${base}/a%20page/`);
+    const rendered = await fetch(`${base}/a%20page?view=local`);
+    expect(rendered.url).toBe(`${base}/a%20page/?view=local`);
     expect(rendered.headers.get("content-type")).toMatch(/^text\/html/);
     expect(await rendered.text()).toBe("<p>Published page</p>");
     const encoded = await fetch(`${base}/a%20page%2F?view=local`, { redirect: "manual" });
@@ -124,6 +125,20 @@ it("serves the publisher's routes and assets over loopback", async () => {
       const linked = await fetch(`${base}/linked/`);
       expect(linked.headers.get("content-type")).toMatch(/^text\/html/);
       expect(await linked.text()).toBe("<p>Linked page</p>");
+    }
+    if (process.platform !== "win32" && process.getuid?.() !== 0) {
+      write("unreadable.txt", "private fixture");
+      const unreadable = path.join(site, "unreadable.txt");
+      fs.chmodSync(unreadable, 0);
+      try {
+        for (const method of ["GET", "HEAD"]) {
+          const unavailable = await fetch(`${base}/unreadable.txt`, { method, headers });
+          expect(unavailable.status).toBe(404);
+          expect(await unavailable.text()).toBe("");
+        }
+      } finally {
+        fs.chmodSync(unreadable, 0o600);
+      }
     }
     expect((await fetch(`${base}/missing`)).status).toBe(404);
     expect((await fetch(`${base}/%FF`)).status).toBe(400);
