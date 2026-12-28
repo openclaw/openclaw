@@ -261,16 +261,14 @@ it.each(["pane", "document", "panel"])("retires artwork on reconnect: %s", async
 });
 
 it("refreshes retained tool artwork when Worked reopens after reconnect", async () => {
-  const messages = [
+  const { view, gate, fixture, counts, icon } = mountHistory([
     { role: "user", content: "Check the report", timestamp: 1_000 },
     toolResult("report", "example_tool", "Report ready", 2_000),
     openAIMessage("Done", 3_000),
-  ];
-  const { view, gate, fixture, counts, icon } = mountHistory(messages);
+  ]);
   gate.resolve();
-  const button = (selector: string) => view.container.querySelector<HTMLButtonElement>(selector);
-  const work = () => button(".chat-work-group > button");
-  const row = () => button("button.chat-tool-msg-summary[aria-expanded]");
+  const work = () => view.container.querySelector<HTMLButtonElement>(".chat-work-group > button");
+  const row = () => view.container.querySelector<HTMLButtonElement>("button.chat-tool-msg-summary");
   await waitForSolid(() => expect(work()?.getAttribute("aria-expanded")).toBe("false"));
   counts(0);
   work()!.click();

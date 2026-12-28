@@ -23,13 +23,13 @@ import {
 } from "./chat-message.test-support.ts";
 import { settleToolBridges } from "./chat-tool-render.test-support.ts";
 
-const opened = vi.fn<(name: string) => void>();
-const pluginToolIcons = disclosureIcons(vi.fn<() => undefined>(), () => opened);
+const opened: string[] = [];
+const pluginToolIcons = disclosureIcons(vi.fn<() => undefined>(), () => (id) => opened.push(id));
 let summaryContainer: HTMLDivElement;
 let activityRoot: ReturnType<typeof createActivityGroupHarness>;
 let messageRoot: ReturnType<typeof createMessageGroupHarness>;
 beforeEach(() => {
-  opened.mockClear();
+  opened.length = 0;
   summaryContainer = document.body.appendChild(document.createElement("div"));
   activityRoot = createActivityGroupHarness(summaryContainer);
   messageRoot = createMessageGroupHarness(summaryContainer);
@@ -267,10 +267,9 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   };
   await draw();
   async function click(selector: string) {
-    opened.mockClear();
     summaryContainer.querySelector<HTMLButtonElement>(`button${selector}`)!.click();
     await draw();
-    return opened.mock.calls.map(([name]) => name).toSorted();
+    return opened.splice(0).toSorted();
   }
   const group = ".chat-activity-group__summary";
   const details = ".chat-tool-msg-summary:not(.chat-tool-row)";
@@ -284,10 +283,9 @@ it("admits artwork only for rows revealed by each activity disclosure", async ()
   expect(await click(".chat-tool-row:has([aria-label=parent])")).toEqual(["child", "parent"]);
   expect(await click(".chat-tool-row:has([aria-label=child])")).toEqual(["child", "leaf"]);
   const next = createMessageEntry("late", createAssistantMessage([call("late")], { runId }));
-  opened.mockClear();
   await draw([...groups, createToolGroup("later", [next])]);
   expect(summaryContainer.querySelector(".chat-tool-row [aria-label=late]")).not.toBeNull();
-  expect(opened).not.toHaveBeenCalled();
+  expect(opened).toEqual([]);
 });
 
 it.each([
@@ -601,7 +599,7 @@ it("keeps expanded historical launches readable when a new launch refreshes acti
   const toggle = alfaRow()?.querySelector("button");
   expect(toggle?.getAttribute("aria-expanded")).toBe("false");
   toggle!.click();
-  expect(opened).not.toHaveBeenCalled();
+  expect(opened).toEqual([]);
   await draw();
   const historicalRow = alfaRow();
   expect(historicalRow).toBeDefined();
