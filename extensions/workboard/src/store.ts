@@ -157,6 +157,8 @@ function executionAssociationPatch(
 }
 
 export class WorkboardStore extends WorkboardNotificationStore {
+  readCompletedTurnAt?: (sessionKey: string, now: number) => Promise<number | undefined>;
+
   async prepareExecutionLaunch(
     id: string,
     input: {
@@ -466,7 +468,24 @@ export class WorkboardStore extends WorkboardNotificationStore {
             now - runtimeStartedAt! > secondsToDurationMs(maxRuntimeSeconds!);
           const claimExpired = isWorkboardClaimReclaimable(claim, now);
           const retriesExhausted = retryBudgetExhausted(latest);
-          if (latest.status === "running" && (timedOut || claimExpired)) {
+          const execution = latest.execution;
+          const completedAt =
+            latest.status === "running" && claimExpired && !timedOut && execution?.sessionKey
+              ? await this.readCompletedTurnAt?.(execution.sessionKey, now)
+              : undefined;
+          if (
+            execution &&
+            completedAt !== undefined &&
+            completedAt >= execution.startedAt &&
+            !shouldSkipPersistedLifecycleStatusUpdate(latest, completedAt)
+          ) {
+            latest = await this.updateCard(latest, {
+              status: "review",
+              execution: { ...execution, status: "review", updatedAt: now },
+              metadata: { claim: null, stale: null, lifecycleStatusSourceUpdatedAt: completedAt },
+            });
+            reclaimed.push(latest);
+          } else if (latest.status === "running" && (timedOut || claimExpired)) {
             const reason = timedOut
               ? "Run exceeded the card max runtime."
               : "Claim expired without a recent heartbeat.";

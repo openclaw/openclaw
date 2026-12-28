@@ -425,6 +425,7 @@ export function createWorkboardLifecycleService(params: {
   let removeDrainListener: (() => void) | undefined;
   let cleanupCursor = 0;
   let handleRunSettled: WorkboardRunSettledHandler | undefined;
+  let readCompletedTurnAt: WorkboardStore["readCompletedTurnAt"];
   const cleanupWorktrees = async (
     cards: readonly WorkboardCard[],
     warn: (message: string) => void,
@@ -450,6 +451,9 @@ export function createWorkboardLifecycleService(params: {
     }
   };
   const stop = () => {
+    if (params.store.readCompletedTurnAt === readCompletedTurnAt) {
+      params.store.readCompletedTurnAt = undefined;
+    }
     if (workboardLifecycleGatewayState.onRunSettled === handleRunSettled) {
       workboardLifecycleGatewayState.onRunSettled = undefined;
     }
@@ -490,6 +494,16 @@ export function createWorkboardLifecycleService(params: {
     start(ctx) {
       const owner = ++generation;
       const readSessions = AsyncResource.bind(params.readSessions);
+      readCompletedTurnAt = async (sessionKey, now) => {
+        const snapshot = await readSessions({ sessionKey });
+        const session = snapshot.sessions.find((entry) => entry.key === sessionKey);
+        return snapshot.complete &&
+          session &&
+          lifecycleFromSession(session, now).state === "turnEnded"
+          ? session.updatedAt
+          : undefined;
+      };
+      params.store.readCompletedTurnAt = readCompletedTurnAt;
       let begun = false;
       const onMatched: WorkboardLifecycleMatchHandler = async (input) => {
         if (generation === owner) {
