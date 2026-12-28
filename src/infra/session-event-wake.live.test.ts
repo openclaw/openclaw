@@ -120,13 +120,17 @@ describeLive("session event wake through a live Gateway", () => {
       const sessionKey = `agent:main:dashboard:${randomUUID()}`;
       const siblingSessionKey = `agent:main:dashboard:${randomUUID()}`;
       const mainSessionKey = "agent:main:main";
-      const nonce = randomBytes(8).toString("hex").toUpperCase();
+      // Long unbroken hex strings can lose a digit during a verbatim reply.
+      // Keep all 64 random bits and the exact comparison for every turn.
+      const nonce = Array.from({ length: 4 }, () => randomBytes(2).toString("hex"))
+        .join("-")
+        .toUpperCase();
       const startedReply = `STARTED-${nonce}`;
       const completionReply = `${exitCode === 0 ? "COMPLETION" : "WATCHER-FAILED"}-${nonce}`;
       const followupReply = busySibling ? `${completionReply} | code ${exitCode}` : completionReply;
       const siblingReply = `SIBLING-FINISHED-${nonce}`;
       const monitorReply = `MAIN-MONITOR-${nonce}`;
-      const monitorPrompt = `Do no other work. Copy the entire following marker verbatim as your only reply, preserving every character and case: ${monitorReply}`;
+      const monitorPrompt = `Do no other work. Copy the last line verbatim as your only reply, preserving every character and case.\n${monitorReply}`;
       const workspace = instance.state.workspaceDir;
       const gatePath = path.join(workspace, "release-completion");
       const siblingGatePath = path.join(workspace, "release-sibling");
