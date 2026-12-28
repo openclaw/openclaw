@@ -1,8 +1,8 @@
 import { extractSqliteTableSchema } from "../infra/sqlite-schema-sql.js";
 import { OPENCLAW_AGENT_SCHEMA_SQL } from "./openclaw-agent-schema.js";
 
-export const TRANSCRIPT_REPORT_RUNS_TABLE = "transcript_report_runs";
-export const TRANSCRIPT_REPORT_RUN_COVERAGE_TABLE = "transcript_report_run_coverage";
+const TRANSCRIPT_REPORT_RUNS_TABLE = "transcript_report_runs";
+const TRANSCRIPT_REPORT_RUN_COVERAGE_TABLE = "transcript_report_run_coverage";
 export const TRANSCRIPT_REPORT_RUN_TABLES = [
   TRANSCRIPT_REPORT_RUNS_TABLE,
   TRANSCRIPT_REPORT_RUN_COVERAGE_TABLE,
