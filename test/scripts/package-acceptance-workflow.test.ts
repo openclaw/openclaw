@@ -7939,7 +7939,7 @@ import { ZipReader, WARNING_TRAILING_CENTRAL_DIRECTORY_DATA } from "@zip.js/zip.
 const enumerate = ZipReader.prototype.getEntriesGenerator;
 ZipReader.prototype.getEntriesGenerator = async function* (...args) {
   yield* enumerate.apply(this, args);
-  this.warnings.push(WARNING_TRAILING_CENTRAL_DIRECTORY_DATA);
+  this.warnings.push({ reason: WARNING_TRAILING_CENTRAL_DIRECTORY_DATA });
 };
 process.argv = [process.execPath, "scripts/compare-release-evidence-zip.mjs", ...process.argv.slice(1)];
 await import("./scripts/compare-release-evidence-zip.mjs");
