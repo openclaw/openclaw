@@ -386,6 +386,23 @@ it.each([undefined, true, false, null])(
   },
 );
 
+it.each([
+  ["high", false],
+  ["off", false],
+  ["off", null],
+  ["off", true],
+] as const)("keeps a copied nested effort clear at %s with switch=%s", async (level, enabled) => {
+  const body = {
+    ...clearEffort,
+    chat_template_kwargs: { enable_thinking: enabled, preserve_thinking: false, ...clearEffort },
+  };
+  const { completion, stream, extraParams } = captureQwenTemplate(level, body);
+  const direct = await completion.send(stream);
+  expect(direct).toMatchObject(body);
+  expect(await completion.sendCopies(stream)).toEqual(direct);
+  expect(extraParams.extra_body).toEqual(body);
+});
+
 it.each(["off", "high"] as const)(
   "preserves a null template switch and filters copied effort at %s",
   async (level) => {

@@ -349,6 +349,7 @@ function setThinkingEnabled(
   payload: Record<string, unknown>,
   selection: ReturnType<typeof resolveQwenThinking>,
   enabled: boolean | null,
+  source: "selection" | "copy" = "selection",
 ) {
   if (selection.format === "qwen-chat-template") {
     delete payload.enable_thinking;
@@ -357,6 +358,9 @@ function setThinkingEnabled(
       return;
     }
     const template = setQwenChatTemplateThinking(payload, enabled);
+    if (source === "copy" && template.reasoning_effort === null) {
+      return;
+    }
     if (
       !(enabled ?? selection.enabled) ||
       isExcludedEffort(selection, template.reasoning_effort) ||
@@ -471,6 +475,7 @@ export function createQwenThinkingWrapper(
               payload,
               selection,
               enabled === null || typeof enabled === "boolean" ? enabled : selection.enabled,
+              "copy",
             );
           }
           delete payload.reasoningEffort;
