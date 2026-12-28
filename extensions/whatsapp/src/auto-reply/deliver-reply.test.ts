@@ -18,12 +18,35 @@ import { whatsappOutboundLog } from "./loggers.js";
 const hoisted = vi.hoisted(() => ({
   recordChannelActivity: vi.fn(),
   transcodeAudioBufferToOpus: vi.fn(),
+  transcodeWhatsAppGifToMp4: vi.fn(),
   resolveFfmpegBin: vi.fn(() => "/usr/bin/ffmpeg"),
 }));
 
 vi.mock("openclaw/plugin-sdk/channel-activity-runtime", async (importOriginal) => ({
   ...(await importOriginal<typeof import("openclaw/plugin-sdk/channel-activity-runtime")>()),
   recordChannelActivity: (...args: unknown[]) => hoisted.recordChannelActivity(...args),
+}));
+
+vi.mock("../gif-transcode.js", () => ({
+  transcodeWhatsAppGifToMp4: hoisted.transcodeWhatsAppGifToMp4,
+  WhatsAppGifConversionError: class WhatsAppGifConversionError extends Error {
+    constructor(message: string, options?: { cause?: unknown }) {
+      super(message, options);
+      this.name = "WhatsAppGifConversionError";
+    }
+  },
+  WhatsAppGifTooLargeError: class WhatsAppGifTooLargeError extends Error {
+    outputBytes: number;
+    maxBytes: number;
+    constructor(outputBytes: number, maxBytes: number) {
+      super(
+        `Converting this GIF to MP4 for WhatsApp produced ${outputBytes} bytes, which exceeds the configured WhatsApp media cap of ${maxBytes} bytes.`,
+      );
+      this.name = "WhatsAppGifTooLargeError";
+      this.outputBytes = outputBytes;
+      this.maxBytes = maxBytes;
+    }
+  },
 }));
 
 vi.mock("openclaw/plugin-sdk/media-runtime", async (importOriginal) => ({
@@ -169,6 +192,61 @@ describe("deliverWebReply", () => {
     ({ createWhatsAppReplyTransportContext, deliverWebReply } = await import("./deliver-reply.js"));
   });
   beforeEach(() => vi.clearAllMocks());
+
+  it("converts an auto-reply GIF to MP4 video with gifPlayback", async () => {
+    hoisted.transcodeWhatsAppGifToMp4.mockReset().mockResolvedValue(Buffer.from("mp4-output"));
+    const { msg, params } = createDelivery({
+      text: "look",
+      mediaUrl: "http://example.com/anim.gif",
+    });
+    mockLoadedMedia("GIF89a-source", "image/gif", "image", "anim.gif");
+    await deliverWebReply(params);
+    expect(hoisted.transcodeWhatsAppGifToMp4).toHaveBeenCalledWith({
+      gifBuffer: Buffer.from("GIF89a-source"),
+      maxOutputBytes: 1024 * 1024,
+    });
+    expectMedia(msg, {
+      video: Buffer.from("mp4-output"),
+      caption: "look",
+      mimetype: "video/mp4",
+      gifPlayback: true,
+    });
+    const [actual] = vi.mocked(msg.platform.sendMedia).mock.calls[0]!;
+    expect(actual).not.toHaveProperty("image");
+  });
+
+  it("explains an oversized converted GIF in the auto-reply fallback", async () => {
+    const { WhatsAppGifTooLargeError } = await import("../gif-transcode.js");
+    hoisted.transcodeWhatsAppGifToMp4
+      .mockReset()
+      .mockRejectedValue(new WhatsAppGifTooLargeError(2048, 1024));
+    const { msg, params } = createDelivery({
+      text: "look",
+      mediaUrl: "http://example.com/anim.gif",
+    });
+    mockLoadedMedia("GIF89a-source", "image/gif", "image", "anim.gif");
+    await deliverWebReply(params);
+    expect(msg.platform.sendMedia).not.toHaveBeenCalled();
+    expect(replyText(msg)).toContain("larger than the WhatsApp media size limit");
+    expect(replyText(msg)).toContain("smaller or shorter GIF");
+  });
+
+  it("explains a GIF conversion failure in the auto-reply fallback", async () => {
+    const { WhatsAppGifConversionError } = await import("../gif-transcode.js");
+    hoisted.transcodeWhatsAppGifToMp4
+      .mockReset()
+      .mockRejectedValue(new WhatsAppGifConversionError("ffmpeg missing"));
+    const { msg, params } = createDelivery({
+      text: "look",
+      mediaUrl: "http://example.com/anim.gif",
+    });
+    mockLoadedMedia("GIF89a-source", "image/gif", "image", "anim.gif");
+    await deliverWebReply(params);
+    expect(msg.platform.sendMedia).not.toHaveBeenCalled();
+    expect(replyText(msg)).toContain("could not be converted for WhatsApp");
+    expect(replyText(msg)).toContain("Send it as an MP4, or as a document.");
+    expect(replyText(msg)).not.toContain("ffmpeg missing");
+  });
 
   it.each(imageMarkdownDeliveryCases)(
     "delivers $name with an accepted receipt",

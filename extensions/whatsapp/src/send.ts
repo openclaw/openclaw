@@ -191,6 +191,7 @@ export async function sendMessageWhatsApp(
       if (mediaPayload) {
         media = await prepareWhatsAppOutboundMedia(mediaPayload, primaryMediaUrl, {
           forceDocument: options.forceDocument,
+          maxBytes: resolveWhatsAppMediaMaxBytes(account),
         });
       } else if (primaryMediaUrl) {
         const loadedMedia = await loadOutboundMediaFromUrl(primaryMediaUrl, {
@@ -208,7 +209,10 @@ export async function sendMessageWhatsApp(
             ? { ...mediaWithRequestedType, fileName: options.fileName }
             : mediaWithRequestedType,
           primaryMediaUrl,
-          { forceDocument: options.forceDocument },
+          {
+            forceDocument: options.forceDocument,
+            maxBytes: resolveWhatsAppMediaMaxBytes(account),
+          },
         );
       }
       if (media) {
@@ -239,10 +243,11 @@ export async function sendMessageWhatsApp(
         (chunk): chunk is string => Boolean(chunk),
       );
       const reportProgress = trailingTextChunks.length > 0 ? options.onDeliveryResult : undefined;
+      const gifPlayback = options.gifPlayback || media?.gifPlayback;
       const sendOptions: ActiveWebSendOptions | undefined =
-        options.gifPlayback || forceDocumentDelivery || accountId || documentFileName
+        gifPlayback || forceDocumentDelivery || accountId || documentFileName
           ? {
-              ...(options.gifPlayback ? { gifPlayback: true } : {}),
+              ...(gifPlayback ? { gifPlayback: true } : {}),
               ...(forceDocumentDelivery ? { asDocument: true } : {}),
               ...(documentFileName ? { fileName: documentFileName } : {}),
               accountId,

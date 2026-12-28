@@ -11,6 +11,7 @@ const hoisted = vi.hoisted(() => ({
   reconnectingAccounts: new Set<string>(),
   getPNForLID: vi.fn<() => Promise<string | null>>(async () => null),
   transcodeAudioBufferToOpus: vi.fn(),
+  transcodeWhatsAppGifToMp4: vi.fn(),
 }));
 const loadWebMediaMock = vi.fn();
 let sendMessageWhatsApp: typeof import("./send.js").sendMessageWhatsApp;
@@ -50,6 +51,28 @@ vi.mock("openclaw/plugin-sdk/outbound-media", async () => {
     loadOutboundMediaFromUrl: hoisted.loadOutboundMediaFromUrl,
   };
 });
+
+vi.mock("./gif-transcode.js", () => ({
+  transcodeWhatsAppGifToMp4: hoisted.transcodeWhatsAppGifToMp4,
+  WhatsAppGifConversionError: class WhatsAppGifConversionError extends Error {
+    constructor(message: string, options?: { cause?: unknown }) {
+      super(message, options);
+      this.name = "WhatsAppGifConversionError";
+    }
+  },
+  WhatsAppGifTooLargeError: class WhatsAppGifTooLargeError extends Error {
+    outputBytes: number;
+    maxBytes: number;
+    constructor(outputBytes: number, maxBytes: number) {
+      super(
+        `Converting this GIF to MP4 for WhatsApp produced ${outputBytes} bytes, which exceeds the configured WhatsApp media cap of ${maxBytes} bytes.`,
+      );
+      this.name = "WhatsAppGifTooLargeError";
+      this.outputBytes = outputBytes;
+      this.maxBytes = maxBytes;
+    }
+  },
+}));
 
 vi.mock("openclaw/plugin-sdk/media-runtime", async () => {
   const actual = await vi.importActual<typeof import("openclaw/plugin-sdk/media-runtime")>(
@@ -106,6 +129,7 @@ describe("web outbound", () => {
     hoisted.reconnectingAccounts.clear();
     hoisted.getPNForLID.mockReset().mockResolvedValue(null);
     hoisted.transcodeAudioBufferToOpus.mockReset().mockResolvedValue(Buffer.from("opus-output"));
+    hoisted.transcodeWhatsAppGifToMp4.mockReset().mockResolvedValue(Buffer.from("mp4-output"));
     hoisted.loadOutboundMediaFromUrl.mockReset().mockImplementation(
       async (
         mediaUrl: string,
@@ -349,6 +373,33 @@ describe("web outbound", () => {
     expect(sendMessage).toHaveBeenLastCalledWith("+1555", "gif", buf, "video/mp4", {
       gifPlayback: true,
     });
+  });
+
+  it("converts an outbound GIF to MP4 with gif playback", async () => {
+    const buf = Buffer.from("GIF89a-source");
+    media(buf, "image/gif", "image", "anim.gif");
+    await sendText("look", { mediaUrl: "/tmp/anim.gif" });
+    expect(hoisted.transcodeWhatsAppGifToMp4).toHaveBeenCalledWith({
+      gifBuffer: buf,
+      maxOutputBytes: 50 * 1024 * 1024,
+    });
+    expect(sendMessage).toHaveBeenLastCalledWith(
+      "+1555",
+      "look",
+      Buffer.from("mp4-output"),
+      "video/mp4",
+      { gifPlayback: true },
+    );
+  });
+
+  it("fails instead of sending a raw GIF when conversion fails", async () => {
+    const buf = Buffer.from("GIF89a-source");
+    media(buf, "image/gif", "image", "anim.gif");
+    hoisted.transcodeWhatsAppGifToMp4.mockRejectedValueOnce(new Error("ffmpeg missing"));
+    await expect(sendText("look", { mediaUrl: "/tmp/anim.gif" })).rejects.toThrow(
+      /GIF.*MP4.*ffmpeg missing/s,
+    );
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it("infers opaque image uploads from the requested filename", async () => {
