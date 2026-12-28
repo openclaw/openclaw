@@ -588,6 +588,7 @@ export async function syncWorkspaceSkills(params: {
             contextKey: params.sandboxRuntime.contextKey,
             identity: plan.identity,
             destination: previousDestination,
+            replacement: destination,
             skillName: plan.entry.skill.name,
           });
           preservedRuntime.add(previousDestination);

@@ -24,10 +24,10 @@ export type SyncedSkillRuntime = {
   generations: SyncedSkillGeneration[];
   // Ordinary copies predate runtime admission. These paths protect existing users
   // through first cutover; they never authorize a new selection or invocation.
-  legacyRetirements?: Pick<
+  legacyRetirements?: (Pick<
     SyncedSkillGeneration,
     "contextKey" | "identity" | "destination" | "skillName"
-  >[];
+  > & { replacement: string })[];
 };
 
 export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | undefined {
@@ -44,6 +44,8 @@ export function parseSyncedSkillRuntime(value: unknown): SyncedSkillRuntime | un
             typeof retirement.identity !== "string" ||
             typeof retirement.destination !== "string" ||
             !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(retirement.destination) ||
+            typeof retirement.replacement !== "string" ||
+            !/^[A-Za-z0-9][A-Za-z0-9._-]*$/u.test(retirement.replacement) ||
             typeof retirement.skillName !== "string" ||
             !retirement.skillName,
         ))) ||
@@ -91,7 +93,8 @@ export function replacedLegacySkillDestinations(runtime: SyncedSkillRuntime): Se
         runtime.generations.some(
           (generation) =>
             generation.contextKey === retirement.contextKey &&
-            generation.identity === retirement.identity,
+            generation.identity === retirement.identity &&
+            generation.destination === retirement.replacement,
         ),
       )
       .map((retirement) => retirement.destination),

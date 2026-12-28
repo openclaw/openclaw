@@ -53,6 +53,7 @@ it.each(
                     identity: '["demo","demo"]',
                     skillName: "demo",
                     destination: "old",
+                    replacement: "current",
                   },
                 ],
               }
