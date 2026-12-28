@@ -174,8 +174,7 @@ export function startSessionCostUsageProjectionLifetime(params: {
           return;
         }
         const config = params.getConfig();
-        const storePath = resolveSessionStorePathForScope({ agentId: target.agentId }, config);
-        if (storePath !== target.storePath) {
+        if (config.session?.store !== target.config?.session?.store) {
           return;
         }
         work.run(() => requestCostUsageCacheRefresh({ ...target, config }));

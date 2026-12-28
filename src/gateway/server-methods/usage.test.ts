@@ -25,6 +25,7 @@ import {
   loadCostUsageSummaryFromCache,
 } from "../../infra/session-cost-usage.js";
 import { includesUsageDay } from "../../shared/usage-calendar.js";
+import type { RespondFn } from "./types.js";
 import { resolveDateRange } from "./usage-date-range.js";
 import { invokeUsage, usageReply, usageTotals } from "./usage.test-support.js";
 
@@ -274,7 +275,16 @@ it.each(["main", "all"])(
       };
     });
 
-    expectUsage(await read(), { cacheStatus: { status: "refreshing" } });
+    const reply = await read();
+    expect(reply.slice(0, 3)).toMatchObject([
+      true,
+      { cacheStatus: { status: "refreshing" } },
+      undefined,
+    ]);
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+    const observe: Parameters<RespondFn>[4] = reply[4];
+    expect(observe).toBeDefined();
+    observe?.(128)();
     expect(context.requestUsageBackfill).toHaveBeenCalledExactlyOnceWith(target);
     expectUsage(await read(), {
       cacheStatus: { status: "fresh" },
@@ -426,6 +436,27 @@ it.each(["topology retry", "cached fallback"])(
     });
     expectUsage(await read(), { totals: { totalTokens: scenario === "cached fallback" ? 4 : 10 } });
     expect(discarded).toBe(true);
+    expect(context.requestUsageBackfill).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["closed", "failed"])(
+  "does not retain usage work when the reply is %s",
+  async (outcome) => {
+    const config = agents("main");
+    const context = { getRuntimeConfig: () => config, requestUsageBackfill: vi.fn() };
+    loadCost.mockImplementationOnce(async ({ onPendingRefresh }) => {
+      onPendingRefresh?.({ agentId: "main", storePath: "/main", sessionFiles: ["stale"] });
+      return {
+        ...costSummary(0, 0),
+        cacheStatus: { status: "refreshing", pendingFiles: 1, staleFiles: 1, cachedFiles: 0 },
+      };
+    });
+    const reply = usageReply(await invokeUsage("usage.cost", dates, config, { context }));
+    const observe: Parameters<RespondFn>[4] = reply[4];
+    if (outcome === "failed") {
+      observe?.(128)(new Error("write failed"));
+    }
     expect(context.requestUsageBackfill).not.toHaveBeenCalled();
   },
 );

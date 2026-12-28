@@ -140,10 +140,17 @@ export const usageCostHandler = withUsageRequestBudget(
       respondError(respond, ErrorCodes.UNAVAILABLE, budget.hint);
       return;
     }
-    for (const target of pending) {
-      context.requestUsageBackfill?.(target);
+    if (!pending.length) {
+      respond(true, summary, undefined);
+      return;
     }
-    respond(true, summary, undefined);
+    respond(true, summary, undefined, undefined, () => (error) => {
+      if (!error) {
+        for (const target of pending) {
+          context.requestUsageBackfill?.(target);
+        }
+      }
+    });
   },
   { cancelOnReply: true },
 );

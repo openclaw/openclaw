@@ -468,8 +468,8 @@ export async function runUsageReportAfterRefresh<
   }
   const second = await read();
   const pending = refreshTarget(second);
-  if (pending) {
-    (params.onPendingRefresh ?? requestCostUsageCacheRefresh)(pending);
+  if (pending && enqueueUsageCostCacheRefresh(pending)) {
+    params.onPendingRefresh?.(pending);
   }
   return second;
 }
