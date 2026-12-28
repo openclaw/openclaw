@@ -403,12 +403,10 @@ export async function captureSessionEventTargetForHost(
     const { isSubagentEnvelopeSession, isVisibleSpawnedSession } =
       await import("../../agents/subagents/spawn/subagent-capabilities.js");
     const subagent = isSubagentEnvelopeSession(sessionKey, { cfg, entry });
-    const visibleSpawnedSession =
-      deliver === undefined && subagent && isVisibleSpawnedSession(sessionKey, { cfg, entry });
     const hiddenSubagent =
       deliver === undefined &&
       subagent &&
-      !visibleSpawnedSession &&
+      !isVisibleSpawnedSession(sessionKey, { cfg, entry }) &&
       !(await listSessionBindingsBySessionAsync(sessionKey)).some(
         (binding) => binding.status === "active",
       );
@@ -446,7 +444,7 @@ export async function captureSessionEventTargetForHost(
       storePath,
       toolsAllow,
       deliver: hiddenSubagent ? false : deliver,
-      visibleSpawnedSession: visibleSpawnedSession ? true : undefined,
+      visibleWorker: subagent && !hiddenSubagent && deliver !== false ? true : undefined,
       execReportDisabled:
         options.replyOnExit &&
         (!reportAllowed ||

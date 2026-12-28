@@ -756,9 +756,12 @@ describe("session event target custody", () => {
         delivery: normalizeSessionDeliveryState({ context: route }),
         ...spawn,
       });
-      const target = await captureTarget("main", childKey, { env });
+      const target = await captureTarget("main", childKey, { env, replyOnExit: true });
       expect(target.deliveryContext).toEqual(route);
       expect(target.deliver).toBe(deliver);
+      expect(captureExecExitDelivery(target, route, true, true)).toEqual(
+        deliver === false ? { visibility: "private" } : undefined,
+      );
     },
   );
 

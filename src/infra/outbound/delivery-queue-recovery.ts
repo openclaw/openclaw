@@ -671,11 +671,11 @@ async function drainQueuedEntry(
         const [
           { captureOwedRequesterTarget },
           { getInProcessGatewayRequestContext },
-          { isOperatorAuthorityUnavailable },
+          { resolvePendingInputEndCause },
         ] = await Promise.all([
           import("../../agents/bash-tools.exec-notify.js"),
           import("../../plugins/runtime/gateway-request-scope.js"),
-          import("../operator-authority-error.js"),
+          import("../../sessions/user-turn-transcript-processing.js"),
         ]);
         try {
           requester = await captureOwedRequesterTarget(
@@ -685,7 +685,8 @@ async function drainQueuedEntry(
             () => stateContext.workerContext.admission.assertCurrent(),
           );
         } catch (error) {
-          if (isOperatorAuthorityUnavailable(error)) {
+          const cause = resolvePendingInputEndCause(undefined, error, "failed", true);
+          if (!cause || cause === "failed") {
             throw error;
           }
           allowed = false;

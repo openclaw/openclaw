@@ -62,11 +62,7 @@ export function captureExecExitDelivery(
 ): ExecExitDelivery | undefined {
   const visibility =
     target.deliver !== false ? "automatic" : target.privateParentCompletion ? "parent" : "private";
-  if (
-    !replyOnExit ||
-    readSessionEventTargetScheduledOrigin(target) ||
-    target.visibleSpawnedSession
-  ) {
+  if (!replyOnExit || readSessionEventTargetScheduledOrigin(target) || target.visibleWorker) {
     return visibility === "automatic" ? undefined : { visibility };
   }
   if (internal || target.execReportDisabled || visibility === "private") {

@@ -24,6 +24,7 @@ import { createChannelTestPluginBase } from "../../test-utils/channel-plugins.js
 import { closeStateDatabaseForTest } from "../../test-utils/database-cleanup.js";
 import { normalizeSessionDeliveryState } from "../../utils/delivery-context.shared.js";
 import { resolveDeliveryQueueStateEnv } from "../delivery-queue-state-context.js";
+import { SessionAccessRefusedError } from "../operator-authority-error.js";
 import {
   OutboundDeliveryError,
   PlatformMessageNotDispatchedError,
@@ -567,6 +568,7 @@ describe("delivery-queue recovery", () => {
     "confirmed-replaced",
     "reset",
     "participant",
+    "interrupted",
     "revoked",
     "confirmed-revoked",
     "harness",
@@ -608,15 +610,22 @@ describe("delivery-queue recovery", () => {
         },
       );
     await save("42");
-    const participant = ["revoked", "confirmed-revoked", "participant"].includes(scenario);
+    const participant = ["revoked", "confirmed-revoked", "participant", "interrupted"].includes(
+      scenario,
+    );
     const notify = await import("../../agents/bash-tools.exec-notify.js");
     const release = vi.fn();
     const assertion = vi.fn();
+    let interrupted = scenario === "interrupted";
     using reauthorize = vi
       .spyOn(notify, "captureOwedRequesterTarget")
       .mockImplementation(async () => {
-        if (scenario !== "participant") {
-          throw new Error("participant revoked");
+        if (interrupted) {
+          interrupted = false;
+          throw new Error("session worker offline");
+        }
+        if (scenario !== "participant" && scenario !== "interrupted") {
+          throw new SessionAccessRefusedError("participant revoked");
         }
         return {
           target: { ...chat, sessionId: "group", generation: "fresh", assertCurrent: assertion },
@@ -678,21 +687,35 @@ describe("delivery-queue recovery", () => {
     if (scenario === "unavailable") {
       reads.mockRejectedValueOnce(new Error("temporary read outage"));
     }
-    const result = await recoverPendingDeliveries({
-      cfg: {
-        plugins: { enabled: false },
-        agents: { entries: { main: {} } },
-        messages: {
-          groupChat: {
-            visibleReplies:
-              scenario === "manual" || scenario === "confirmed" ? "message_tool" : "automatic",
+    const recoverReport = () =>
+      recoverPendingDeliveries({
+        cfg: {
+          plugins: { enabled: false },
+          agents: { entries: { main: {} } },
+          messages: {
+            groupChat: {
+              visibleReplies:
+                scenario === "manual" || scenario === "confirmed" ? "message_tool" : "automatic",
+            },
           },
         },
-      },
-      deliver: asDeliverFn(deliver),
-      log: createRecoveryLog(),
-      stateDir: tmpDir(),
-    });
+        deliver: asDeliverFn(deliver),
+        log: createRecoveryLog(),
+        stateDir: tmpDir(),
+      });
+    const result = await recoverReport();
+    if (scenario === "interrupted") {
+      expect(deliver).not.toHaveBeenCalled();
+      expect(result.deferredBackoff).toBe(1);
+      expect(
+        (await deliveryQueueStorage.loadUnfinishedDeliveries(tmpDir())).map((row) => row.id),
+      ).toEqual([id]);
+      expect((await recoverReport()).recovered).toBe(1);
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(reauthorize).toHaveBeenCalledTimes(2);
+      expect(release).toHaveBeenCalledOnce();
+      return;
+    }
     if (participant) {
       expect(reauthorize).toHaveBeenCalledTimes(confirmed ? 0 : 1);
       if (!confirmed) {
