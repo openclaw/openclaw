@@ -3598,3 +3598,73 @@ it("tracks timeout listeners across synchronous native Promise executors", async
   expect.soft(findings.toSorted()).toEqual(expected(true));
   expect(warnings.toSorted()).toEqual(expected(false));
 });
+
+it("distinguishes terminating request listeners from skipped installs and unbound calls", async () => {
+  const { root, write, git } = timeoutFixture();
+  git("commit", "--allow-empty", "-m", "base");
+  const once = (handler: string) => `r.once("timeout", ${handler});`;
+  const stop = once("() => r.destroy()");
+  const cases = [
+    ...(
+      [
+        ["", "r.destroy", true],
+        ["", "r.abort", true],
+        ["const alias = r; const stop = alias.destroy;", "stop", true],
+        ["const other = http.get(url);", "other.destroy", false],
+        ["r.abort = notify;", "r.abort", false],
+        ["const alias = r; alias.destroy = notify;", "r.destroy", false],
+        ["", "r.end", false],
+        ["const detached = r.destroy;", "() => detached()", false],
+        ["function inner() { this.destroy(); }", "function () { inner(); }", false],
+        ["", "function () { this.destroy(); }", true],
+      ] as const
+    ).map(
+      ([setup, handler, blocks]) =>
+        [setup + once(handler), setup + `r.setTimeout(5000, ${handler});`, blocks] as const,
+    ),
+    ...(
+      [
+        [`if (observeOnly) return r; ${stop}`, false],
+        [`if (debug) { if (closed) throw error; } ${stop}`, false],
+        [`if (waiting) await ready(); ${stop}`, false],
+        ['r.setHeader("x", await ready()).once("timeout", r.destroy);', false],
+        ['await r.once("timeout", r.destroy);', true],
+
+        [`if (enabled) { ${stop} }`, false],
+        [`queueMicrotask(() => { ${stop} });`, false],
+        [`if (debug) notify(); ${stop}`, true],
+        [`notify(() => { return; }); ${stop}`, true],
+        [`return new Promise(() => { ${once("r.abort")} });`, true],
+        [`return new Promise(() => { if (done) return; ${once("r.abort")} });`, false],
+        ['r.once("timeout", r.destroy).off("timeout", r.destroy);', false],
+        ['r.once("timeout", r.abort).off("timeout", r.destroy);', true],
+        [
+          'r.once("timeout", r.destroy).once("timeout", r.destroy).off("timeout", r.destroy);',
+          true,
+        ],
+      ] as const
+    ).map(([body, blocks]) => [body, "r.setTimeout(5000); " + body, blocks] as const),
+  ];
+  const rows = cases.flatMap(([option, setter, blocks]) => [
+    [`const r = http.get(url, { timeout: 5000 }); ${option}`, "timeout", blocks] as const,
+    [`const r = http.get(url); ${setter}`, "r.setTimeout", blocks] as const,
+  ]);
+  const file = "src/listeners.ts";
+  write(
+    file,
+    [
+      'import http from "node:http";',
+      ...rows.map(([body], i) => `async function run${i}() { ${body} }`),
+    ].join("\n"),
+  );
+  const warnings: string[] = [];
+  const findings = await findNewFixedTimeouts(root, ["--base", "HEAD"], (message) =>
+    warnings.push(message),
+  );
+  const expected = (blocking: boolean) =>
+    rows.flatMap(([, key, blocks], i) =>
+      blocks === blocking ? [`${file}:${i + 2} fixed ${key}: 5000`] : [],
+    );
+  expect.soft(findings).toEqual(expected(true));
+  expect(warnings).toEqual(expected(false));
+});

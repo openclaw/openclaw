@@ -2358,6 +2358,19 @@ function fixedTimeouts(
     }
     return ts.isExpressionStatement(statement) || ts.isVariableStatement(statement);
   }
+  function terminatesRequest(
+    member: ts.PropertyAccessExpression,
+    receiver: ts.Expression,
+    emitterThis = false,
+  ) {
+    const name = member.name.text;
+    return (
+      (name === "abort" || name === "destroy") &&
+      !changedMember(receiver, name) &&
+      ((emitterThis && unwrapExpression(member.expression).kind === ts.SyntaxKind.ThisKeyword) ||
+        deadlineReceiver(member.expression) === receiver)
+    );
+  }
   function timerIntent(
     handler: ReturnType<typeof callbackIdentity>,
     idle?: {
@@ -2441,16 +2454,14 @@ function fixedTimeouts(
           possible = true;
           const name = target.name.text;
           const owner = unwrapExpression(target.expression);
-          if (idle?.request && (name === "abort" || name === "destroy")) {
+          if (idle?.request) {
             if (
-              (!changedMember(idle.receiver, name) &&
-                ((emitterThis && owner.kind === ts.SyntaxKind.ThisKeyword) ||
-                  deadlineReceiver(owner) === idle.receiver)) ||
+              terminatesRequest(target, idle.receiver, emitterThis) ||
               (name === "abort" && idle.controller && abortController(owner) === idle.controller)
             ) {
               return true;
             }
-          } else if (ts.isIdentifier(owner) && !idle?.request) {
+          } else if (ts.isIdentifier(owner)) {
             const value = resolveObjectInitializer(owner);
             if (name === "abort" && abortController(owner)) {
               return true;
@@ -2495,18 +2506,21 @@ function fixedTimeouts(
     }
     return ts.isVariableDeclaration(parent) ? parent.parent.parent : parent;
   }
-  function inSequence(call: ts.Expression, body: ts.Node, after: number) {
+  function uninterrupted(call: ts.Expression, after: number) {
+    return !controlPoints
+      .get(functionOwner(call))
+      ?.some((point) => point.end >= after && point.end < call.end);
+  }
+  function inSequence(call: ts.Expression, body: ts.Node, after: number, allowResult = true) {
     const statement = directStatement(call);
     return (
       ((ts.isArrowFunction(statement) && statement.body === body) ||
         ((ts.isBlock(body) || ts.isSourceFile(body)) &&
           statement.parent === body &&
           (ts.isExpressionStatement(statement) ||
-            ts.isReturnStatement(statement) ||
-            ts.isVariableStatement(statement)))) &&
-      !controlPoints
-        .get(functionOwner(call))
-        ?.some((point) => point.end >= after && point.end <= call.pos)
+            (allowResult &&
+              (ts.isReturnStatement(statement) || ts.isVariableStatement(statement)))))) &&
+      uninterrupted(call, after)
     );
   }
   function enforcesDeadline(
@@ -2528,7 +2542,10 @@ function fixedTimeouts(
     const request = isNodeRequest(receiver, api);
     const server = /^https?\.createServer$/u.test(api);
     const stream = /^(?:net|tls|http2)\./u.test(api);
-    const callbacks: NonNullable<ReturnType<typeof callbackIdentity>>[] = [];
+    const callbacks: {
+      handler: NonNullable<ReturnType<typeof callbackIdentity>>;
+      method?: string;
+    }[] = [];
     let uncertain = false;
     const block = blockOf(node);
     const owner = functionOwner(node);
@@ -2547,7 +2564,15 @@ function fixedTimeouts(
       if (!ts.isPropertyAccessExpression(method)) {
         continue;
       }
-      const key = callbackIdentity(callback);
+      const handler = callbackIdentity(callback);
+      const terminalMethod =
+        request &&
+        handler &&
+        typeof handler !== "string" &&
+        ts.isPropertyAccessExpression(handler) &&
+        terminatesRequest(handler, receiver)
+          ? handler.name.text
+          : undefined;
       const replacesDuration =
         request && method.name.text === "setTimeout" && registration.end > node.end;
       const duration = registration.arguments[0];
@@ -2568,18 +2593,18 @@ function fixedTimeouts(
             container &&
             ts.isCallExpression(container) &&
             inlinePromise(functionOwner(container))));
-      const statement = directStatement(registration);
+      const scope = blockOf(registration);
       const direct = promise
         ? inSequence(promise.call, block, node.end) &&
           inSequence(registration, promise.executor.body, promise.executor.body.pos)
         : registration === node ||
-          (request && registration.pos <= node.pos && registration.end >= node.end) ||
-          ((ts.isExpressionStatement(statement) ||
-            (request && (ts.isVariableStatement(statement) || ts.isReturnStatement(statement)))) &&
-            (ts.isSourceFile(statement.parent) || ts.isBlock(statement.parent)) &&
-            statement.parent.pos <= block.pos &&
-            statement.parent.end >= block.end);
-      const scope = blockOf(registration);
+          (request &&
+            registration.pos <= node.pos &&
+            registration.end >= node.end &&
+            uninterrupted(registration, node.end)) ||
+          (scope.pos <= block.pos &&
+            scope.end >= block.end &&
+            inSequence(registration, scope, node.end, request));
       const cleanup =
         removal &&
         ts.isBlock(scope) &&
@@ -2606,23 +2631,29 @@ function fixedTimeouts(
         }
       }
       if (removal) {
-        if (!key) {
+        if (!handler) {
           callbacks.length = 0;
         } else {
-          const index = callbacks.lastIndexOf(key);
+          const index = callbacks.findLastIndex(
+            (entry) =>
+              entry.handler === handler ||
+              (terminalMethod !== undefined && entry.method === terminalMethod),
+          );
           if (index >= 0) {
             callbacks.splice(index, 1);
           }
         }
-      } else if (key) {
-        callbacks.push(key);
+      } else if (handler) {
+        callbacks.push({ handler, method: terminalMethod });
       }
     }
     if (!callbacks.length) {
       return server && !uncertain;
     }
     const idle = { receiver, server, request, controller: requestControllers.get(receiver) };
-    return callbacks.some((handler) => timerIntent(handler, idle) === "deadline");
+    return callbacks.some(
+      ({ handler, method }) => method || timerIntent(handler, idle) === "deadline",
+    );
   }
   function playwrightMethod(call: ts.CallExpression, callee: ts.PropertyAccessExpression) {
     if (!playwright || !call.arguments.length) {
