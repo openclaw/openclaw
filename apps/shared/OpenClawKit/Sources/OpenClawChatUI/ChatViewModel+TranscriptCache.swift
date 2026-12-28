@@ -248,11 +248,16 @@ extension OpenClawChatViewModel {
 
     static func transcriptLeafEntryID(in messages: [OpenClawChatMessage]) -> String? {
         for message in messages.reversed() {
+            if self.isDisplayOnlyImportedRow(message) { continue }
             if let entryID = ChatPayloadDecoding.trimmedNonEmptyString(message.transcriptMessageID) {
                 return entryID
             }
         }
         return nil
+    }
+
+    static func isDisplayOnlyImportedRow(_ message: OpenClawChatMessage) -> Bool {
+        message.sourceMetadata?.importedFrom != nil && message.sourceMetadata?.transcriptPosition == nil
     }
 
     func persistSessionsToCache(_ sessions: [OpenClawChatSessionEntry], agentID: String?) {

@@ -266,6 +266,7 @@ extension OpenClawChatViewModel {
 
     func observeOutboxTranscriptTip(_ message: OpenClawChatMessage, session: SessionSnapshot) {
         guard let outbox, let scope = self.outboxBranchScope(for: session),
+              !Self.isDisplayOnlyImportedRow(message),
               let tip = message.transcriptMessageID?.trimmingCharacters(in: .whitespacesAndNewlines), !tip.isEmpty
         else { return }
         self.outboxRestoreEvidence.confirmedEntryIDs.insert(tip)

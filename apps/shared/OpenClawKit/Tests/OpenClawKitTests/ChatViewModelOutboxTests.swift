@@ -1628,6 +1628,52 @@ struct ChatViewModelOutboxTests {
         if !isSent { #expect(await store.branchState(for: scope)?.lastActiveLeafEntryID == "new-tip") }
     }
 
+    @Test @MainActor func `a follow-up queued after a CLI progress note still sends against the saved leaf`() async throws {
+        let (store, databases, directory) = try makeOutboxStore()
+        defer {
+            try? databases.close()
+            try? FileManager.default.removeItem(at: directory)
+        }
+        let saved = AnyCodable([
+            "role": "user",
+            "content": [["type": "text", "text": "Hi"]],
+            "timestamp": 1.0,
+            "__openclaw": ["id": "saved", "transcriptPosition": ["source": "snapshot", "rawSeq": 1]],
+        ] as [String: Any])
+        let imported = AnyCodable([
+            "role": "assistant",
+            "content": [["type": "text", "text": "Working"]],
+            "timestamp": 2.0,
+            "__openclaw": ["id": "cli-only", "importedFrom": "claude-cli"],
+        ] as [String: Any])
+        let transport = OutboxTestTransport(healthy: true)
+        await transport.state.update {
+            $0.supportsInputCustody = true
+            $0.activePathEntryIDs = ["saved"]
+        }
+        let model = await makeOutboxViewModel(transport: transport, outbox: store, transcriptCache: store)
+        defer { model.detachTransport() }
+        let rows = [saved, imported]
+        #expect(await model.applyHistoryPayload(
+            .init(sessionKey: "main", sessionId: nil, messages: rows, thinkingLevel: nil),
+            for: model.beginHistoryRequest(),
+            preservingOptimisticLocalMessages: false,
+            decodedMessages: await OpenClawChatViewModel.decodeMessages(rows)))
+        await model.pendingCacheWriteTask?.value
+        try #require(await store.enqueueCommand(outboxTestCommand(
+            id: "follow-up",
+            text: "Also check the photos folder",
+            createdAt: Date().timeIntervalSince1970)))
+        model.applyTransportHealth(true)
+        while await store.loadCommands().contains(where: { $0.status == .queued || $0.status == .sending }) {
+            try Task.checkCancellation()
+            await Task.yield()
+        }
+        await model.outboxFlushTask?.value
+        #expect(await transport.state.sentMessages == ["Also check the photos folder"])
+        #expect(await store.loadCommands().isEmpty)
+    }
+
     @Test @MainActor func `a chat saved without its last entry by an earlier version is still checked`() async throws {
         let (store, databases, directory) = try makeOutboxStore()
         defer {
