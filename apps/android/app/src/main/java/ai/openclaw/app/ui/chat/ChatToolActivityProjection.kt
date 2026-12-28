@@ -219,7 +219,19 @@ internal fun PreparedChatHistory.projectToolActivity(
         val owner = links.expansionOwner(if (call == null) row.identity else toolIdentity(call.runId, call.toolCallId))
         if (owner == null) row else row.copy(expansionOwner = owner, activity = links.withVisibleCommand(row, live))
       }
-    group.copy(tools = ordered)
+    val priorDisclosure =
+      if (group.disclosureKey == "root" && live.isNotEmpty()) {
+        ordered
+          .mapNotNull { row ->
+            val call = group.liveTools[row.identity] ?: row.expansionOwner?.let { owner -> live.singleOrNull { it.presentationKey() == owner } }
+            call?.originalScope?.takeIf { call.runId != null }
+          }.distinct()
+          .singleOrNull()
+          ?.takeUnless { it in groups || it in anchors }
+      } else {
+        null
+      }
+    group.copy(tools = ordered, disclosureKey = priorDisclosure ?: group.disclosureKey)
   }
   val emitted = mutableSetOf<String>()
   val hiddenGroupsByScope = groups.values.filter { it.disclosureKey !in visibleScopes }.groupBy { it.toolScope }

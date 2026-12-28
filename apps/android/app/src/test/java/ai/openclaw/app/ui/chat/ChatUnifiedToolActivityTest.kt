@@ -68,6 +68,11 @@ class ChatUnifiedToolActivityTest {
     val recorded = saved("inner", "custom", ChatToolActivity("command", "exec", null, "draft", false, parentToolCallId = "dispatch"))
     val history = group(emptyList(), listOf(dispatch, recorded))
     assertEquals(expanded, history.rowKey(history.tools.single()))
+    val retained = wrapper.copy(originalScope = start.toolScope, isComplete = true)
+    val page = timeline(listOf(recorded), listOf(retained), runs = 0).items.filterIsInstance<ChatTimelineItem.ToolActivity>().single()
+    assertEquals("root", page.toolScope)
+    assertEquals(chatTimelineItemKey(start), chatTimelineItemKey(page))
+    assertEquals(expanded, page.rowKey(page.tools.single()))
     val ordinary = group(listOf(wrapper.copy(name = "exec", dispatcher = false), child))
     assertEquals(
       2,
