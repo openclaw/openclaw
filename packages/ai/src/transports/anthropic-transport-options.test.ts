@@ -22,12 +22,8 @@ it.each([
   ["claude-sonnet-4-6", 32_000],
 ])("uses the catalog output cap for %s", (id, expected) => {
   expect(resolveAnthropicTransportOptions(model(id), {}).maxTokens).toBe(expected);
-});
-
-it("keeps undeclared compatible output budgets conservative", () => {
-  const selected = { ...model("custom-model"), provider: "custom", maxTokens: 65_536 };
-  expect(resolveAnthropicTransportOptions(selected, { reasoning: "off" }).maxTokens).toBe(32_000);
-  expect(resolveAnthropicTransportOptions(selected, { reasoning: "max" }).maxTokens).toBe(48_384);
+  const declared = { ...model(id), maxTokensSource: "configured" };
+  expect(resolveAnthropicTransportOptions(declared, {}).maxTokens).toBe(expected);
 });
 
 it("preserves an explicit override and its legacy thinking expansion", () => {

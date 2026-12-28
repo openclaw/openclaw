@@ -7,7 +7,9 @@ import { setImmediate as nextTurn } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { MessageChannel, threadId, Worker } from "node:worker_threads";
 import { expectDefined } from "@openclaw/normalization-core";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, assert, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { buildAnthropicRequest } from "../../packages/ai/src/transports/anthropic-messages.js";
+import { resolveAnthropicTransportOptions } from "../../packages/ai/src/transports/anthropic-transport-options.js";
 import {
   openFixtureReceiptChannel,
   type FixtureReceiptChannel,
@@ -17,6 +19,7 @@ import {
   createDeferred,
   withinTest,
 } from "../../test/helpers/promise.js";
+import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
 import { createGatewayChatMetadataLifecycle } from "../gateway/server-chat-metadata-lifecycle.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
@@ -30,6 +33,7 @@ import {
 import { createGatewayRequestContext } from "../gateway/server-request-context.js";
 import { makeContextParams } from "../gateway/server-request-context.test-support.js";
 import { createGatewaySidecarStopOwner } from "../gateway/server-sidecar-owners.js";
+import type { Model } from "../llm/types.js";
 import { drainGlobalSingletonLifecycleState } from "../shared/global-singleton.js";
 import { withEnvAsync } from "../test-utils/env.js";
 import { unregisterResolvedAgentDir } from "./agent-dir-registry.js";
@@ -40,6 +44,8 @@ import {
   saveAuthProfileStore,
 } from "./auth-profiles/store-runtime.js";
 import type { AuthProfileStore } from "./auth-profiles/types.js";
+import { resolveModelAsync } from "./embedded-agent-runner/model.js";
+import { loadPersistedPluginModelCatalogsReadOnly } from "./plugin-model-catalog.js";
 import { createPreparedModelCatalogWorker } from "./prepared-model-catalog-worker.js";
 import { stubCatalogEnv } from "./prepared-model-catalog-worker.shared.test-support.js";
 import {
@@ -180,6 +186,72 @@ describe("prepared model catalog worker boundary", () => {
 
     const catalog = await loadCompletedFullCatalog(fixture.snapshot);
     expect(catalog.entries).toContainEqual(catalogEntry("plugin-generation-v1"));
+  });
+
+  it("keeps an undeclared Messages default conservative after a read-only worker refresh", async () => {
+    const fixture = await createCatalogFixture(makeTempDir, 0);
+    stubCatalogEnv(fixture.env);
+    const provider = "custom-default";
+    const modelId = "default-budget";
+    const config = materializeRuntimeConfig(
+      {
+        ...fixture.config,
+        agents: {
+          ...fixture.config.agents,
+          defaults: {
+            ...fixture.config.agents.defaults,
+            model: `${provider}/${modelId}`,
+            models: { ...fixture.config.agents.defaults.models, [`${provider}/${modelId}`]: {} },
+          },
+        },
+        models: {
+          providers: {
+            [provider]: {
+              api: "anthropic-messages",
+              baseUrl: "https://models.example.test/v1",
+              models: [{ id: modelId, name: "Default budget", reasoning: true }],
+            },
+          },
+        },
+      },
+      { env: fixture.env },
+    );
+    const rootPath = path.join(fixture.agentDir, "models.json");
+    const rootBefore = fs.existsSync(rootPath) ? fs.readFileSync(rootPath, "utf8") : null;
+    const savedBefore = loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir);
+    expect(rootBefore).toBeNull();
+    expect(savedBefore.every(({ contents }) => !JSON.parse(contents).providers?.[provider])).toBe(
+      true,
+    );
+    const snapshot = await publishPreparedModelRuntimeSnapshot(
+      catalogInput(fixture, { config, readOnly: true }),
+      { catalogMode: "static" },
+    );
+    await loadCompletedFullCatalog(snapshot, { refresh: true });
+    expect(
+      readCatalogDiscoveryCaptures(fixture.root).some((capture) => capture.threadId !== threadId),
+    ).toBe(true);
+    const resolved = await resolveModelAsync(provider, modelId, fixture.agentDir, config, {
+      preparedModelRuntime: snapshot,
+      skipProviderRuntimeHooks: true,
+    });
+    assert(resolved.model?.api === "anthropic-messages", resolved.error);
+    const selected = resolved.model as Model<"anthropic-messages">;
+    const budgets = [];
+    for (const reasoning of ["off", "max"] as const) {
+      const { params } = await buildAnthropicRequest(
+        selected,
+        { messages: [] },
+        resolveAnthropicTransportOptions(selected, { reasoning }),
+        "transport",
+        false,
+        false,
+      );
+      budgets.push(params.max_tokens);
+    }
+    expect(budgets).toEqual([32_000, 32_768]);
+    expect(fs.existsSync(rootPath)).toBe(false);
+    expect(loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir)).toEqual(savedBefore);
   });
 
   it("preserves prepared catalog ownership across ambient environment changes", async () => {
