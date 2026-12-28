@@ -47,7 +47,7 @@ function registryPath(graph, markers) {
         });
         node = from;
       }
-      return path.reverse();
+      return path.toReversed();
     }
     for (let edge = graph.starts[node]; edge < graph.starts[node + 1]; edge++) {
       if (graph.edgeKind(edge) === "weak") {
