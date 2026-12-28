@@ -137,60 +137,85 @@ it.each(["channel-lookup", "webhook-create", "child-create"] as const)(
   },
 );
 
-it("publishes an acknowledged child across provider replacement without a retired intro", async () => {
-  const options = {
-    cfg: EMPTY_DISCORD_TEST_CONFIG,
-    token: "synthetic-token",
-    persist: false,
-    enableSweeper: false,
-  };
-  const provider = await createThreadBindingManager(options, {});
-  assert(provider);
-  const entered = createDeferred<void>();
-  const created = createDeferred<void>();
-  fixture.get.mockResolvedValueOnce({ id: PARENT, type: ChannelType.GuildText });
-  fixture.post.mockImplementationOnce(async () => {
-    entered.resolve();
-    await created.promise;
-    return { id: CHILD };
-  });
-  const service = getSessionBindingService();
-  const binding = service.bind({
-    targetSessionKey: sessionKey,
-    targetKind: "session",
-    conversation: {
-      channel: "discord",
-      accountId: "default",
-      conversationId: `channel:${PARENT}`,
-      parentConversationId: `channel:${PARENT}`,
-    },
-    placement: "child",
-    metadata: { introText: "Binding ready" },
-  });
-  try {
-    await Promise.race([entered.promise, binding]);
-    expect(fixture.post.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}/threads`);
-    await provider.stop();
-    const replacement = await createThreadBindingManager(options, {});
-    assert(replacement);
-    created.resolve();
-    await expect(binding).resolves.toMatchObject({ targetSessionKey: sessionKey });
-    expect(replacement.getByThreadId(CHILD)).toMatchObject({ targetSessionKey: sessionKey });
-    await expect(
-      service.resolveByConversationAsync({
+it.each(["parent lookup", "child creation"] as const)(
+  "settles child binds at the POST boundary when the provider is replaced during %s",
+  async (phase) => {
+    const options = {
+      cfg: EMPTY_DISCORD_TEST_CONFIG,
+      token: "synthetic-token",
+      persist: false,
+      enableSweeper: false,
+    };
+    const provider = await createThreadBindingManager(options, {});
+    assert(provider);
+    const entered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const lookup = phase === "parent lookup";
+    const pause = async () => {
+      entered.resolve();
+      await resume.promise;
+    };
+    fixture.get.mockImplementationOnce(async () => {
+      if (lookup) {
+        await pause();
+      }
+      return { id: PARENT, type: ChannelType.GuildText };
+    });
+    fixture.post.mockImplementationOnce(async () => {
+      if (!lookup) {
+        await pause();
+      }
+      return { id: CHILD };
+    });
+    const service = getSessionBindingService();
+    const binding = service.bind({
+      targetSessionKey: sessionKey,
+      targetKind: "session",
+      conversation: {
         channel: "discord",
         accountId: "default",
-        conversationId: CHILD,
-      }),
-    ).resolves.toMatchObject({ targetSessionKey: sessionKey });
-    expect(fixture.post).toHaveBeenCalledOnce();
-    expect([fixture.bot.mock.calls, fixture.webhook.mock.calls]).toEqual([[], []]);
-    await replacement.stop();
-  } finally {
-    created.resolve();
-    await Promise.allSettled([binding]);
-  }
-});
+        conversationId: `channel:${PARENT}`,
+        parentConversationId: `channel:${PARENT}`,
+      },
+      placement: "child",
+      metadata: { introText: "Binding ready" },
+    });
+    try {
+      await Promise.race([entered.promise, binding]);
+      expect(fixture.get.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}`);
+      expect(fixture.post).toHaveBeenCalledTimes(lookup ? 0 : 1);
+      await provider.stop();
+      const replacement = await createThreadBindingManager(options, {});
+      assert(replacement);
+      resume.resolve();
+      if (lookup) {
+        await expect(binding).rejects.toMatchObject({ code: "BINDING_CREATE_FAILED" });
+        expect(fixture.post).not.toHaveBeenCalled();
+        expect(replacement.getByThreadId(CHILD)).toBeUndefined();
+      } else {
+        await expect(binding).resolves.toMatchObject({ targetSessionKey: sessionKey });
+        expect(replacement.getByThreadId(CHILD)).toMatchObject({ targetSessionKey: sessionKey });
+        await expect(
+          service.resolveByConversationAsync({
+            channel: "discord",
+            accountId: "default",
+            conversationId: CHILD,
+          }),
+        ).resolves.toMatchObject({ targetSessionKey: sessionKey });
+        expect(fixture.post.mock.calls[0]?.[0]).toBe(`/channels/${PARENT}/threads`);
+        expect(fixture.post).toHaveBeenCalledOnce();
+      }
+      expect([fixture.bot.mock.calls, fixture.webhook.mock.calls]).toEqual([[], []]);
+      await replacement.stop();
+      expect(
+        service.getCapabilities({ channel: "discord", accountId: "default" }).bindSupported,
+      ).toBe(true);
+    } finally {
+      resume.resolve();
+      await Promise.allSettled([binding]);
+    }
+  },
+);
 
 it("drains native create without blocking another account's mutations or shutdown", async () => {
   const independent = await createManager({ accountId: "independent", token: undefined });
