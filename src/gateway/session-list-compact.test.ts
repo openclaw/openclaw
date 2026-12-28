@@ -42,6 +42,7 @@ import {
   holdForeground,
   watchRowFacts,
 } from "./session-row-projection.read-fixture.test-support.js";
+import * as runtimeScope from "./session-runtime-scope.js";
 import { roleClient, rolePolicyConfig } from "./session-sharing.test-utils.js";
 import { listProjectedSessions } from "./session-utils-list.js";
 import type { SessionsListResult } from "./session-utils.types.js";
@@ -810,8 +811,11 @@ it("reuses free-text search partitions until a row or live-fact term changes", a
     const running = { ...request, search: "running" };
     await listSessions({ context, client, request: running });
     filter.mockClear();
-    await listSessions({ context, client, request: running });
+    const capture = vi.spyOn(runtimeScope, "captureRuntimeSessionTarget");
+    const result = await listSessions({ context, client, request: running });
+    expect(result.totalCount).toBe(0);
     expect(filter).toHaveBeenCalled();
+    expect(capture).not.toHaveBeenCalled();
   });
 });
 
