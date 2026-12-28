@@ -28,7 +28,8 @@ export type BoundedMessageRangeOptions = {
   fallback?: { maxMessages: number; maxBytes: number };
 };
 
-function exceedsByteBudget(sizes: Iterable<number>, remaining: number) {
+function exceedsByteBudget(sizes: Iterable<number>, maxBytes: number) {
+  let remaining = maxBytes;
   for (const size of sizes) {
     remaining -= size;
     if (remaining < 0) {

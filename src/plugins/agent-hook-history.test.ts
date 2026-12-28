@@ -51,7 +51,9 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
       {
         hookName: "before_reset",
         pluginId: "ungranted",
-        handler: (event) => expect(event).not.toHaveProperty("messages"),
+        handler: (event) => {
+          expect(event).not.toHaveProperty("messages");
+        },
       },
       {
         hookName: "before_prompt_build",
@@ -64,7 +66,9 @@ it("scopes the reader and warns only array consumers", async ({ onTestFinished }
       {
         hookName: "before_prompt_build",
         pluginId: "array-reader",
-        handler: (event) => expect(event).toMatchObject({ messages }),
+        handler: (event) => {
+          expect(event).toMatchObject({ messages });
+        },
       },
       {
         hookName: "llm_output",
