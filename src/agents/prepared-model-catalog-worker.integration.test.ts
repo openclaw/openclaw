@@ -21,6 +21,7 @@ import {
 } from "../../test/helpers/promise.js";
 import { materializeRuntimeConfig } from "../config/materialize.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { validateConfigObjectRaw } from "../config/validation-core.js";
 import { createGatewayChatMetadataLifecycle } from "../gateway/server-chat-metadata-lifecycle.js";
 import { buildModelsListResult } from "../gateway/server-methods/models-list-result.js";
 import { requestModelsList } from "../gateway/server-methods/models-list-result.openai-routes.test-support.js";
@@ -193,29 +194,28 @@ describe("prepared model catalog worker boundary", () => {
     stubCatalogEnv(fixture.env);
     const provider = "custom-default";
     const modelId = "default-budget";
-    const config = materializeRuntimeConfig(
-      {
-        ...fixture.config,
-        agents: {
-          ...fixture.config.agents,
-          defaults: {
-            ...fixture.config.agents.defaults,
-            model: `${provider}/${modelId}`,
-            models: { ...fixture.config.agents.defaults.models, [`${provider}/${modelId}`]: {} },
-          },
+    const parsed = validateConfigObjectRaw({
+      ...fixture.config,
+      agents: {
+        ...fixture.config.agents,
+        defaults: {
+          ...fixture.config.agents.defaults,
+          model: `${provider}/${modelId}`,
+          models: { ...fixture.config.agents.defaults.models, [`${provider}/${modelId}`]: {} },
         },
-        models: {
-          providers: {
-            [provider]: {
-              api: "anthropic-messages",
-              baseUrl: "https://models.example.test/v1",
-              models: [{ id: modelId, name: "Default budget", reasoning: true }],
-            },
+      },
+      models: {
+        providers: {
+          [provider]: {
+            api: "anthropic-messages",
+            baseUrl: "https://models.example.test/v1",
+            models: [{ id: modelId, name: "Default budget", reasoning: true }],
           },
         },
       },
-      { env: fixture.env },
-    );
+    });
+    assert(parsed.ok, parsed.ok ? undefined : JSON.stringify(parsed.issues));
+    const config = materializeRuntimeConfig(parsed.config, { env: fixture.env });
     const rootPath = path.join(fixture.agentDir, "models.json");
     const rootBefore = fs.existsSync(rootPath) ? fs.readFileSync(rootPath, "utf8") : null;
     const savedBefore = loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir);
