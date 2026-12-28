@@ -382,6 +382,14 @@ async function buildResponsesPayload(
   const currentPrompt = splitMockConversationContext(prompt).current;
   const hasCompletedToolOutput = hasToolOutput(input);
   const allInputText = extractAllRequestTexts(input, body);
+  // A continuation may send only the result. Resolve its call ID in this session
+  // so the scenario doesn't issue another wait for an already completed tool.
+  const completion = readScenarioToolCompletion(
+    toolDeclarationBody,
+    input,
+    allInputText,
+    options.findPlan,
+  );
   const {
     hasCodeModeControlOutput,
     codeModeControlJson,
@@ -390,7 +398,7 @@ async function buildResponsesPayload(
     scenarioToolOutput,
     toolJson,
     hasCompletedStructuredWrite,
-  } = readScenarioToolCompletion(toolDeclarationBody, input, allInputText);
+  } = completion;
   const buildToolCallEventsWithArgs = (name: string, args: Record<string, unknown>) =>
     buildScenarioToolCallEvents(toolDeclarationBody, name, args);
   if (options.requestKind === "compaction-summary") {
@@ -495,12 +503,7 @@ async function buildResponsesPayload(
     return pendingWait;
   }
   if (scenarioState.compactionRetryActive) {
-    if (
-      isCanonicalCompactionRetryWriteResult(
-        toolOutput,
-        readScenarioToolCompletion(toolDeclarationBody, input, allInputText, options.findPlan),
-      )
-    ) {
+    if (isCanonicalCompactionRetryWriteResult(toolOutput, completion)) {
       scenarioState.compactionRetryActive = false;
       return buildAssistantEvents(QA_COMPACTION_RETRY_FINAL_MARKER);
     }

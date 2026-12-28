@@ -11,9 +11,12 @@ import {
 
 const { startMockServer } = createMockServerTestHarness();
 
-it.each(["kickoff", "resumed"])(
-  "preserves fanout synthesis in the %s native session when history quotes its kickoff",
-  async (sessionId) => {
+it.each([
+  { sessionId: "kickoff", replayCall: true },
+  { sessionId: "resumed", replayCall: false },
+])(
+  "preserves fanout synthesis in the $sessionId session with replayCall=$replayCall",
+  async ({ sessionId, replayCall }) => {
     const server = await startMockServer();
     const prompt =
       "Subagent fanout synthesis check: delegate two bounded subagents sequentially; each should reply exactly `ok`.";
@@ -48,17 +51,20 @@ it.each(["kickoff", "resumed"])(
       await respond(server, pending, yieldOptions),
       "sessions_yield",
     );
+    const yieldResult = {
+      type: "function_call_output",
+      call_id: outputToolCallId(yieldCall, "fanout-yield"),
+      output: '{"status":"nothing_pending"}',
+    };
+    const unrelated = await respond(
+      server,
+      [...pending, { ...yieldResult, call_id: "unrelated" }],
+      yieldOptions,
+    );
+    outputToolCall(unrelated, "sessions_yield");
     const afterYield = await respond(
       server,
-      [
-        ...pending,
-        yieldCall,
-        {
-          type: "function_call_output",
-          call_id: outputToolCallId(yieldCall, "fanout-yield"),
-          output: '{"status":"nothing_pending"}',
-        },
-      ],
+      [...pending, ...(replayCall ? [yieldCall] : []), yieldResult],
       yieldOptions,
     );
     expect(outputItems(afterYield)).not.toContainEqual(
