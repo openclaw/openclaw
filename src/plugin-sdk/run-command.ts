@@ -6,6 +6,7 @@ export type PluginCommandRunResult = {
   stdout: string;
   stderr: string;
   launchErrorCode?: string;
+  timedOut?: boolean;
 };
 
 export type PluginCommandRunOptions = {
@@ -32,6 +33,7 @@ export async function runPluginCommandWithTimeout(
     const timedOut = result.termination === "timeout" || result.termination === "no-output-timeout";
     return {
       code: result.code ?? 1,
+      ...(timedOut ? { timedOut: true } : {}),
       stdout: result.stdout,
       stderr: timedOut
         ? result.stderr || `command timed out after ${options.timeoutMs}ms`

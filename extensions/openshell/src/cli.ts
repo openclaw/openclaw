@@ -58,6 +58,7 @@ export async function runOpenShellCli(params: {
   stderr: string;
   launchErrorCode?: string;
   launchFailure?:
+    | "SANDBOX_OPENSHELL_TIMEOUT"
     | "SANDBOX_OPENSHELL_WORKDIR"
     | "SANDBOX_OPENSHELL_CLI_MISSING"
     | "SANDBOX_OPENSHELL_LAUNCH";
@@ -68,6 +69,9 @@ export async function runOpenShellCli(params: {
     timeoutMs: params.timeoutMs ?? params.context.timeoutMs ?? params.context.config.timeoutMs,
     env: params.env ?? process.env,
   });
+  if (result.timedOut) {
+    return { ...result, code: result.code || 1, launchFailure: "SANDBOX_OPENSHELL_TIMEOUT" };
+  }
   if (!result.launchErrorCode) {
     return result;
   }

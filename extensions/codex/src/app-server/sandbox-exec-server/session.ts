@@ -258,6 +258,11 @@ function directoryCommandFailure(error: unknown, filePath: string): Error {
           "Registered legacy OpenShell sandbox is unavailable. Ask the operator to preserve remote work and run openclaw sandbox recreate --session <scope> to migrate this session.",
           { cause: error },
         );
+      case "SANDBOX_OPENSHELL_TIMEOUT":
+        return new Error(
+          "OpenShell command timed out. Retry or ask the operator to check provider availability and the configured timeout.",
+          { cause: error },
+        );
       case "SANDBOX_OPENSHELL_WORKDIR":
         return new Error(
           "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",

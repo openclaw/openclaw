@@ -338,6 +338,22 @@ describe.runIf(process.platform !== "win32")("remote directory read targets", ()
     expect(readSandboxPublicGuidance(failure)).toBe("Restore the sandbox connection.");
     expect(failure).toMatchObject({ cause: result, message: "Sandbox directory probe failed" });
   });
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves guest permission denial behind a searchable alias",
+    async () => {
+      const { bridge, at } = await createFixture(true);
+      await fs.mkdir(at("locked/inner/reports"), { recursive: true });
+      await fs.symlink("locked/inner", at("alias"));
+      await fs.chmod(at("locked"), 0);
+      try {
+        await expect(
+          bridge.resolveDirectoryReadPolicyPath!({ filePath: "alias/reports" }),
+        ).rejects.toThrow("Permission denied");
+      } finally {
+        await fs.chmod(at("locked"), 0o700);
+      }
+    },
+  );
   it("distinguishes SSH failure without forwarding diagnostics", async () => {
     const { runtime, bridge } = await createFixture(true);
     runtime.runRemoteShellScript = async () => ({

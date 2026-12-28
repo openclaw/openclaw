@@ -65,6 +65,18 @@ describe("openshell cli helpers", () => {
       }
     },
   );
+  it("distinguishes silent CLI timeouts from provider failures", async () => {
+    const context = {
+      sandboxName: "demo",
+      config: resolveOpenShellPluginConfig({ command: process.execPath }),
+    };
+    await expect(
+      runOpenShellCli({ context, args: ["-e", "setInterval(()=>{},1000)"], timeoutMs: 200 }),
+    ).resolves.toMatchObject({
+      launchFailure: "SANDBOX_OPENSHELL_TIMEOUT",
+      stderr: "command timed out after 200ms",
+    });
+  });
   it("distinguishes a missing cwd from a missing executable during startup", async () => {
     await using workspace = await createOpenShellTestWorkspace("workspace");
     const context = {

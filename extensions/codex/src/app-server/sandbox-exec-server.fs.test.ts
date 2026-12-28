@@ -587,6 +587,10 @@ describe("OpenClaw Codex sandbox exec-server filesystem", () => {
       "Sandbox connection failed. Retry or ask the operator to check connectivity.",
     ],
     [
+      "SANDBOX_OPENSHELL_TIMEOUT",
+      "OpenShell command timed out. Retry or ask the operator to check provider availability and the configured timeout.",
+    ],
+    [
       "SANDBOX_OPENSHELL_WORKDIR",
       "OpenShell working directory unavailable. Ask the operator to restore the Gateway workspace and check directory access.",
     ],
