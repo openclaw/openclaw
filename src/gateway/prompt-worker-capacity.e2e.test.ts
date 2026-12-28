@@ -670,7 +670,14 @@ describe("gateway prompt worker capacity behavior", () => {
             // remaining turn deadline.
             expect(historySubmission.timeoutMs).toBeUndefined();
             expect(performance.now() - refusedAt).toBeLessThan(1_800);
-            expect(promptSubmissions.filter((entry) => entry.kind === "provider")).toHaveLength(0);
+            // The provider prompt also attempts its ordinary first admission
+            // without an execution timeout; with the short-turn wait budget
+            // spent it must fall back inline instead of waiting again.
+            const providerSubmissions = promptSubmissions.filter(
+              (entry) => entry.kind === "provider",
+            );
+            expect(providerSubmissions).toHaveLength(1);
+            expect(providerSubmissions[0]!.timeoutMs).toBeUndefined();
           } finally {
             blocker.release();
           }

@@ -370,12 +370,16 @@ async function recordProviderPrompt(params: {
     return Math.min(SESSION_READ_CAPACITY_WAIT_MS, firstEventBudget, turnBudget);
   };
   let payload;
-  if (inputBytes === undefined || !(preparationBudgetMs() > 0)) {
-    // The preparation budget is already spent; do not admit a worker task
-    // that can only time out and retire a worker before falling back.
+  if (inputBytes === undefined) {
+    // Non-transferable payloads were never eligible for worker admission.
     params.signal?.throwIfAborted();
     payload = prepareProviderPrompt(task);
   } else {
+    // One deadline covers both capacity waiting and a recovered task's queued
+    // execution, so overload recovery cannot extend preparation by another
+    // full window. Ordinary first admission is still attempted regardless of
+    // the remaining optional wait budget.
+    const preparationDeadline = performance.now() + Math.max(0, preparationBudgetMs());
     let submission = 0;
     payload = await runSessionReadWithCapacityWait(
       () => {
@@ -388,7 +392,7 @@ async function recordProviderPrompt(params: {
             signal: params.signal,
           });
         }
-        const timeoutMs = preparationBudgetMs();
+        const timeoutMs = preparationDeadline - performance.now();
         if (!(timeoutMs > 0)) {
           return Promise.reject(
             new WorkerTaskError(
@@ -405,7 +409,7 @@ async function recordProviderPrompt(params: {
           timeoutMs,
         });
       },
-      preparationBudgetMs(),
+      preparationDeadline - performance.now(),
       params.signal,
     )
       .then((result) => {
@@ -786,6 +790,10 @@ export async function preparePromptCacheHistory(
           SESSION_READ_CAPACITY_WAIT_MS,
           Math.max(0, turnDeadlineAtMs - Date.now() - PROVIDER_DISPATCH_RESERVE_MS),
         );
+  // Preserve the sealed-history contract from #173913: ordinary admission
+  // still prepares off-thread, cancellation aborts without local fallback,
+  // and non-capacity worker failures warn and keep requests available. Only
+  // recoverable capacity refusals wait, bounded by the shared deadline below.
   for (let start = 0; start < batchCount; start += 128) {
     signal?.throwIfAborted();
     const batch = missing.slice(start, start + 128);
@@ -796,79 +804,80 @@ export async function preparePromptCacheHistory(
       }
     }
     let fingerprints: PromptHistoryFingerprint[];
-    const waitBudget = capacityWaitDeadline - performance.now();
-    if (!(waitBudget > 0)) {
-      // The preparation budget is spent; keep the remaining batches inline
-      // instead of admitting a worker task with no usable timeout budget.
-      log.warn("[prompt-cache] history preparation budget expired; preparing locally");
-      fingerprints = batch.map((message) => fingerprintMessage(message));
-    } else {
-      try {
-        const textSources = texts.map(({ source }) => source);
-        const input = {
-          history: batch,
-          ...(textSources.length > 0 ? { textSources } : {}),
-        };
-        const inputBytes =
-          promptHistoryInputBytes(batch) +
-          (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
-        let submission = 0;
-        const result = await runSessionReadWithCapacityWait(
-          () => {
-            const attempt = submission++;
-            if (attempt === 0) {
-              return promptHashPool.run(input, {
-                signal,
-                inputBytes,
-              });
-            }
-            const timeoutMs = capacityWaitDeadline - performance.now();
-            if (!(timeoutMs > 0)) {
-              return Promise.reject(
-                new WorkerTaskError(
-                  "history preparation budget exhausted before worker submission",
-                  "timeout",
-                ),
-              );
-            }
+    let waitBudget = capacityWaitDeadline - performance.now();
+    try {
+      const textSources = texts.map(({ source }) => source);
+      const input = {
+        history: batch,
+        ...(textSources.length > 0 ? { textSources } : {}),
+      };
+      const inputBytes =
+        promptHistoryInputBytes(batch) +
+        (textSources.length > 0 ? promptHistoryInputBytes(textSources) : 0);
+      // Sample the remaining allowance after sizing the batch so input
+      // measurement time cannot extend the shared wait deadline.
+      waitBudget = capacityWaitDeadline - performance.now();
+      let submission = 0;
+      const result = await runSessionReadWithCapacityWait(
+        () => {
+          const attempt = submission++;
+          if (attempt === 0) {
+            // Ordinary admission keeps the caller's deadline; every batch gets
+            // one normal worker attempt even after the wait budget expires.
             return promptHashPool.run(input, {
               signal,
               inputBytes,
-              // Carry the remaining preparation budget into recovered retries
-              // that pass admission while compute permits are still occupied.
-              timeoutMs,
             });
-          },
-          waitBudget,
-          signal,
-        );
-        if (result.kind !== "history") {
-          throw new Error("Unexpected history preparation result");
-        }
-        fingerprints = result.fingerprints;
-        if (result.textTokens) {
-          for (const [index, { owner, text }] of texts.entries()) {
-            const tokens = result.textTokens[index];
-            if (tokens !== undefined) {
-              prepareTextPressure(owner, text, tokens);
-            }
+          }
+          const timeoutMs = capacityWaitDeadline - performance.now();
+          if (!(timeoutMs > 0)) {
+            return Promise.reject(
+              new WorkerTaskError(
+                "history preparation budget exhausted before worker submission",
+                "timeout",
+              ),
+            );
+          }
+          return promptHashPool.run(input, {
+            signal,
+            inputBytes,
+            // Carry the remaining preparation budget into recovered retries
+            // that pass admission while compute permits are still occupied.
+            timeoutMs,
+          });
+        },
+        waitBudget,
+        signal,
+      );
+      if (result.kind !== "history") {
+        throw new Error("Unexpected history preparation result");
+      }
+      fingerprints = result.fingerprints;
+      if (result.textTokens) {
+        for (const [index, { owner, text }] of texts.entries()) {
+          const tokens = result.textTokens[index];
+          if (tokens !== undefined) {
+            prepareTextPressure(owner, text, tokens);
           }
         }
-      } catch (error) {
-        if (signal?.aborted) {
-          throw error;
-        }
-        log.warn(
-          isWorkerTaskError(error, "overloaded")
-            ? !error.capacityAvailable
-              ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
-              : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
-            : isWorkerTaskError(error, "timeout")
-              ? "[prompt-cache] history preparation worker timed out; preparing locally"
-              : "[prompt-cache] history preparation worker unavailable; preparing locally",
-        );
-        fingerprints = batch.map((message) => fingerprintMessage(message));
       }
+    } catch (error) {
+      if (signal?.aborted) {
+        throw error;
+      }
+      const budgetExpired = !(waitBudget > 0);
+      log.warn(
+        isWorkerTaskError(error, "overloaded")
+          ? !error.capacityAvailable
+            ? "[prompt-cache] history preparation input exceeds worker capacity; preparing locally"
+            : budgetExpired
+              ? "[prompt-cache] history preparation budget expired; preparing locally"
+              : "[prompt-cache] history preparation worker capacity still saturated after wait; preparing locally"
+          : isWorkerTaskError(error, "timeout")
+            ? "[prompt-cache] history preparation worker timed out; preparing locally"
+            : "[prompt-cache] history preparation worker unavailable; preparing locally",
+      );
+      fingerprints = batch.map((message) => fingerprintMessage(message));
     }
     for (let index = 0; index < batch.length; index++) {
       messageFingerprints.set(batch[index]!, fingerprints[index]!);

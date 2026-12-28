@@ -45,13 +45,28 @@ describe("runSessionReadWithCapacityWait", () => {
   it.each([
     ["zero", 0],
     ["negative", -250],
-  ])("does not submit a worker task with a %s capacity wait budget", async (_label, waitMs) => {
-    const run = vi.fn().mockResolvedValue("unexpected submission");
+  ])(
+    "still submits the first attempt when the capacity wait budget is %s",
+    async (_label, waitMs) => {
+      const run = vi.fn().mockResolvedValue("prepared");
 
-    await expect(runSessionReadWithCapacityWait(run, waitMs)).rejects.toThrow(
-      /capacity wait budget exhausted/i,
+      await expect(runSessionReadWithCapacityWait(run, waitMs)).resolves.toBe("prepared");
+      expect(run).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("propagates a recoverable refusal without waiting when the budget is spent", async () => {
+    const capacity = Promise.withResolvers<void>();
+    const refusal = new WorkerTaskError(
+      "worker task capacity reached [shared compute]",
+      "overloaded",
+      { capacityAvailable: capacity.promise },
     );
-    expect(run).not.toHaveBeenCalled();
+    const run = vi.fn().mockRejectedValueOnce(refusal);
+
+    await expect(runSessionReadWithCapacityWait(run, 0)).rejects.toBe(refusal);
+    expect(run).toHaveBeenCalledTimes(1);
+    capacity.resolve();
   });
 
   it("submits normally when the capacity wait budget is positive", async () => {

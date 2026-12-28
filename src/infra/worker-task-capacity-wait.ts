@@ -8,13 +8,12 @@ export async function runSessionReadWithCapacityWait<T>(
   waitMs = SESSION_READ_CAPACITY_WAIT_MS,
   signal?: AbortSignal,
 ): Promise<T> {
-  if (!(waitMs > 0)) {
-    if (signal?.aborted) {
-      signal.throwIfAborted();
-    }
-    throw new WorkerTaskError("worker task capacity wait budget exhausted", "timeout");
+  if (signal?.aborted) {
+    signal.throwIfAborted();
   }
-  const deadline = performance.now() + waitMs;
+  // The first submission is ordinary admission and always runs. `waitMs` only
+  // bounds recovery waits after a recoverable capacity refusal.
+  const deadline = performance.now() + Math.max(0, waitMs);
   for (;;) {
     try {
       return await run();
