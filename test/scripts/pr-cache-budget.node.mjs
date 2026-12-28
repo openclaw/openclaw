@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   openSync,
   realpathSync,
+  renameSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -82,7 +83,7 @@ test(
       );
       db.prepare("UPDATE owner SET sequence = 100 WHERE id = 1").run();
       const stages = [];
-      for (let index = 0; index < 4; index++) {
+      for (let index = 0; index < 6; index++) {
         const stage = join(cache, `install-${process.pid}-${index}`);
         mkdirSync(stage, { mode: 0o700 });
         stages.push(stage);
@@ -117,13 +118,28 @@ test(
         true,
         "selection must reflect newly settled entries",
       );
-      assert.equal(stages.filter(existsSync).length, 2);
+      assert.equal(stages.filter(existsSync).length, 4);
       assert.deepEqual(protectedPaths.map(identity), protectedIdentities);
       assert.equal(
         db.prepare("SELECT settled FROM installations WHERE key = ?").get(key(8)).settled,
         1,
       );
       assert.equal(db.prepare("SELECT count(*) AS n FROM holds").get().n, 1);
+      const published = join(cache, key(205));
+      db.prepare("UPDATE dependency_transitions SET entry_key = ? WHERE kind = 'install'").run(
+        key(205),
+      );
+      renameSync(stages[5], published);
+      const detached = api.withDependencyCacheLock(cache, (lock) =>
+        api.collectUnusedDependencyCaches(lock, published),
+      );
+      for (const path of detached) {
+        rmSync(path, { recursive: true });
+      }
+      assert.deepEqual(stages.filter(existsSync), []);
+      assert.equal(existsSync(published), false, "same-key prerequisites need all four slots");
+      assert.equal(detached.length, 0);
+      assert.equal(existsSync(held), true);
     } finally {
       db.close();
     }

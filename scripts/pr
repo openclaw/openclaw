@@ -1194,7 +1194,7 @@ function repository(url, root) {
   return `${parsed.hostname.toLowerCase()}/${parsed.pathname.replace(/^\/|\/$/g, "").replace(/\.git$/, "").toLowerCase()}`;
 }
 
-const { claimCreatedAnchor, collectUnusedDependencyCaches, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
+const { claimCreatedAnchor, collectAndHoldDependencyCache, dependencyCacheRoot, holdDependencyCache, publishDependencyCache, stageDependencyCache, sweepDependencyCaches, privateDependencyDonor, withDependencyCacheLock } = await import((await import("node:url")).pathToFileURL(process.argv[6]));
 const { bindGitInvocation } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "git-invocation.mjs")));
 const { assertDependencyInstallSpace, projectDependencyInputs } = await import((await import("node:url")).pathToFileURL(join(dirname(process.argv[6]), "materialize-dependencies.mjs")));
 
@@ -1219,12 +1219,12 @@ function dependencyKey(rows, tree, audit) {
 }
 
 function materializeDependencies(owner, canonicalPath, destination, revision) {
-  const collectionPending = process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid);
-  const warnCollection = (error) => console.error(`Warning: retaining PR dependency cache entries: ${error.message}`);
+  const collectionPending = process.env.OPENCLAW_PR_DEFER_CACHE_COLLECTION !== "1" &&
+    process.env.OPENCLAW_PR_CACHE_COLLECTION_PID !== String(process.ppid);
   const collect = () => {
     if (collectionPending) {
       try { sweepDependencyCaches(); }
-      catch (error) { warnCollection(error); }
+      catch (error) { console.error(`Warning: retaining PR dependency cache entries: ${error.message}`); }
     }
   };
   const canonical = realpathSync(canonicalPath);
@@ -1305,20 +1305,13 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   const cache = dependencyCacheRoot();
   const entry = join(cache, key);
   const anchor = claimCreatedAnchor(dirname(destination), process.ppid);
-  const { held, retired, holdError } = withDependencyCacheLock(cache, (lock) => {
-    let retired = [];
-    if (collectionPending) {
-      try { retired = collectUnusedDependencyCaches(lock, entry); }
-      catch (error) { warnCollection(error); }
-    }
-    try { return { held: holdDependencyCache(lock, entry, anchor), retired }; }
-    catch (holdError) { return { held: false, retired, holdError }; }
-  });
-  for (const path of retired) {
-    try { rmSync(path, { recursive: true, force: true }); }
-    catch (error) { warnCollection(error); }
+  const canCollectAndHold = typeof collectAndHoldDependencyCache === "function";
+  if (collectionPending && !canCollectAndHold) {
+    console.error("Skipping PR dependency cache collection: authenticated helper cannot collect and hold the requested installation together.");
   }
-  if (holdError) throw holdError;
+  const held = collectionPending && canCollectAndHold
+    ? collectAndHoldDependencyCache(cache, entry, anchor)
+    : withDependencyCacheLock(cache, (lock) => holdDependencyCache(lock, entry, anchor));
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
     if (holdDependencyCache(lock, entry, anchor)) return;
     if (typeof assertDependencyInstallSpace !== "function") {

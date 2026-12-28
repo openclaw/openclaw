@@ -215,7 +215,9 @@ By default, ordinary wrappers collect once per Bash process. Frozen dependency
 bootstrap excludes its requested installation from idle eviction and acquires its
 hold under the same metadata lock. Interrupted transitions can finish first, and
 an older matching install remains reusable when space is too low for a new one.
-Installed checkouts and matching donors also collect. Same-process anchor handoff
+If the authenticated helper cannot collect and hold together, bootstrap reports
+that it skipped collection and still checks the hold. Installed checkouts and
+matching donors also collect. Same-process anchor handoff
 keeps the collection marker. Supervised reentry uses its own process marker while
 the existing installation hold protects reuse. Discovery and explicit recovery commands
 retain their independent bootstrap behavior. Collection keeps the four most recently used
@@ -223,15 +225,22 @@ settled installations with no holds. Reuse order comes from the ledger's
 sequence, not filesystem modification times. Held or unsettled installations
 remain protected until their lifetime evidence permits settlement. Collection
 retires at most four anchor, stage, or entry directories per sweep. Subsequent
-sweeps drain a larger backlog. When more than four settled, unheld,
-noncurrent installations are eligible at the start, one of those four retirement
-slots is reserved for installation eviction. Housekeeping can use the other
-three. The installation phase reselects under the same lock after settlement,
-so it preserves the newest four eligible installations and the current entry.
-Without an initial excess, housekeeping retains the full budget. The four-retirement
-limit bounds deletion count. Reclaimed bytes and per-directory inspection and
-removal time depend on the selected entries. It rechecks physical identities and never follows
-aliases. The metadata critical section also has an inherited kernel lock, so a
+sweeps drain a larger backlog.
+
+If an interrupted rename leaves the requested directory without an installation
+record, the collector prioritizes its recorded transition, including any publisher
+lifetimes and competing stages for that key. Recovery can use all four slots.
+The usual lease, identity and competing-publisher checks still apply.
+When more than four settled, unheld, noncurrent installations are eligible at
+the start and recovery leaves a slot, the collector reserves one for eviction.
+It reselects under the same lock after settlement to preserve the four newest
+eligible installations and the requested entry.
+
+After releasing the lock, the collector tries every selected detached directory
+even if an earlier removal failed. It reports cleanup failures without masking
+a refused hold. Reclaimed bytes and removal time depend on the selected entries.
+The collector rechecks physical identities and never follows aliases.
+The metadata critical section also has an inherited kernel lock, so a
 killed owner cannot strand its mutex or abandon a still-running deletion helper.
 
 Stage intent commits before directory creation. Publication keeps that intent
