@@ -18,12 +18,12 @@ import { readGatewayLockProcessStartTime } from "../infra/gateway-lock-process.j
 import { acquireGatewayStateOwner } from "../infra/gateway-state-owner.js";
 import { traceStarts } from "../infra/git-worker-lifecycle.test-support.js";
 import { resolveRuntimeWorkerArgv, resolveRuntimeWorkerUrl } from "../infra/runtime-worker-url.js";
+import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import {
   getUpdateRunAsync,
   getUpdateRunStatusAsync,
   listUpdateRunsAsync,
 } from "../infra/update-run-reader.js";
-import { UpdatePreMutationError } from "../infra/update-pre-mutation-error.js";
 import { createUpdateRunAsync } from "../infra/update-run-write.async.js";
 import { readPreferredGitChannelTarget } from "../infra/update-runner-git-target.js";
 import { pluginProcessRuntimeEntrypoints } from "../plugins/process-runtime.test-support.js";
@@ -1265,10 +1265,7 @@ describe("package release conversion", () => {
       });
       const admitTarget = vi.fn(async (_current: boolean, target?: string) => {
         if (refuse) {
-          throw new UpdatePreMutationError(
-            "downgrade-confirmation-required",
-            `${target} is older`,
-          );
+          throw new UpdatePreMutationError("downgrade-confirmation-required", `${target} is older`);
         }
       });
       try {

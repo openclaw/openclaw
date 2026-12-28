@@ -179,7 +179,6 @@ const CONVERSATION_SERVING = new RegExp(
   ` The (?:current|previous) version \\(${VERSION_TOKEN}\\) is still running\\.$`,
   "u",
 );
-const CONVERSATION_OLDER = new RegExp(`^${CONVERSATION_NOT_UPDATED} ${VERSION_TOKEN} is older than `);
 const CONVERSATION_SUCCESS = new RegExp(
   `^OpenClaw (?:updated(?: to ${VERSION_TOKEN})?|completed the repair(?: for ${VERSION_TOKEN})?)\\.$`,
   "u",
@@ -197,7 +196,7 @@ function isUpdateRunConversationOutcome(text: string): boolean {
     CONVERSATION_SUCCESS.test(outcome) ||
     [...CONVERSATION_SKIPPED.values()].includes(outcome) ||
     outcome === CONVERSATION_NOT_UPDATED ||
-    CONVERSATION_OLDER.test(outcome) ||
+    /^OpenClaw wasn’t updated\. [\w.+-]+ is older than /u.test(outcome) ||
     outcome === "A previous update still holds this installation." ||
     (!partial &&
       (outcome === CONVERSATION_ABANDONED ||

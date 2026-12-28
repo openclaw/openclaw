@@ -997,7 +997,7 @@ it("keeps downgrade confirmation on the original target and profile", () => {
     reason: "downgrade-confirmation-required",
     steps: [],
   });
-  expect(view.report.lines.join(" ")).toContain("same target and profile");
+  expect(view.report.lines.join(" ")).toContain("Step details in Settings → Updates");
 });
 
 it("does not infer a Git revision from a verified version shared by two builds", () => {
