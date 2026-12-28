@@ -285,7 +285,7 @@ export function bindLocalSandboxWorkspace(
   sandbox: SandboxContext,
   projection: Omit<
     NonNullable<Awaited<ReturnType<typeof prepareLocalSandboxWorkspace>>>,
-    "protectRuntimeScope"
+    "protectRuntimeScope" | "reuseChecked"
   >,
 ) {
   const backend = sandbox.backend;

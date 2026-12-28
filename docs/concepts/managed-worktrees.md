@@ -22,7 +22,7 @@ If a command fails with `AF_UNIX path too long`, use a shorter workspace path or
 
 In **New session > Place**, choose a Gateway folder, then **Worktree**. The folder must be a Git checkout with at least one commit. You can name the worktree and enter any branch or commit. Branch suggestions come from local refs and do not fetch.
 
-The chat can start before the checkout is ready. Tools that need the files wait for it. If preparation fails, the turn ends with an error that you can retry.
+The chat can start before the checkout is ready. Tools that need the files wait for it. If preparation fails, the turn ends with an error that you can retry. In a chat that already has its sandbox copy, a reply that needs no files can still finish. The first tool that needs the files then reports the error.
 
 ## Existing folders on devices
 
