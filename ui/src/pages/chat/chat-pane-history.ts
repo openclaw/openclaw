@@ -10,7 +10,7 @@ import { t } from "../../i18n/index.ts";
 import {
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
-  prependUniqueNativeMessages,
+  mergeOlderHistory,
 } from "../../lib/chat/history-message-identity.ts";
 import { formatUiError } from "../../lib/format-error.ts";
 import { parseCatalogSessionKey } from "../../lib/sessions/catalog-key.ts";
@@ -31,11 +31,14 @@ import {
   chatHistoryOlderSelector,
   isStagedOlderHistoryPageCurrent,
   loadOlderChatHistoryPage,
+  revalidateHeldDisplay,
   type StagedOlderHistoryPage,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError } from "./chat-history-retry.ts";
 import {
   commitCurrentChatHistorySnapshot,
+  hasMutableChannelDisplay,
+  historyPosition,
   reopenChatHistoryBoundary,
   resolveChatHistoryPagination,
   type ChatHistoryResult,
@@ -475,7 +478,31 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           this.history.olderError = t("chat.thread.earlierInterrupted");
           return false;
         }
-        if (requiresChatHistoryReload(result, expectedSessionId, boundary)) {
+        let reload = requiresChatHistoryReload(
+          result,
+          expectedSessionId,
+          boundary,
+          pagination.displayRevision,
+        );
+        if (
+          !reload &&
+          pagination.displayRevision !== result.displayRevision &&
+          state.chatMessages.some(hasMutableChannelDisplay)
+        ) {
+          const version = chatHistoryRequests(state).historyVersion;
+          const current = () =>
+            isCurrent() && chatHistoryRequests(state).historyVersion === version;
+          reload = !(await revalidateHeldDisplay(
+            state,
+            result.displayRevision,
+            current,
+            read.signal,
+          ));
+          if (!current()) {
+            return false;
+          }
+        }
+        if (reload) {
           this.stagedOlder.controller.abort();
           this.stagedOlder = { controller: new AbortController(), page: null, load: null };
           await reloadChatHistoryWindow(state);
@@ -528,8 +555,49 @@ export abstract class ChatPaneHistory extends ChatPaneSnapshotHydration {
           );
         }
         const previousCount = state.chatMessages.length;
-        const next = prependUniqueNativeMessages(messages, state.chatMessages);
-        visible = contributesContent(next.slice(0, next.length - previousCount));
+        // Shared delivery omits viewer-facing sender data. An older page owns the
+        // exact native occurrence even when its display bytes have changed.
+        const liveUsers = new Map<string, unknown>();
+        for (const entry of projection.entries) {
+          const id = entry.identity;
+          if (
+            entry.live &&
+            !entry.pending &&
+            id?.role === "user" &&
+            !id.isImported &&
+            id.id &&
+            hasMutableChannelDisplay(entry.message)
+          ) {
+            liveUsers.set(id.id, entry.message);
+          }
+        }
+        const superseded = new Set<unknown>();
+        if (liveUsers.size) {
+          for (const row of messages) {
+            const id = readSessionMessageIdentity(row);
+            if (!id?.id || id.role !== "user" || id.isImported) {
+              continue;
+            }
+            const live = liveUsers.get(id.id);
+            const before = historyPosition(live);
+            const after = historyPosition(row);
+            if (
+              before &&
+              after &&
+              before.source === after.source &&
+              before.rawSeq === after.rawSeq
+            ) {
+              superseded.add(live);
+            }
+          }
+        }
+        const { messages: next, added } = mergeOlderHistory(
+          messages,
+          superseded.size
+            ? state.chatMessages.filter((row) => !superseded.has(row))
+            : state.chatMessages,
+        );
+        visible = contributesContent(added);
         publishChatSessionProjectionMessages(state, next);
         const grew = state.chatMessages.length > previousCount;
         state.chatHistoryPagination = nextPagination;

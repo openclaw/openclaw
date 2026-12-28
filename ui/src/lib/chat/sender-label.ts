@@ -62,6 +62,32 @@ export function normalizeSenderIdentity(
   };
 }
 
+/** A saved association is not evidence of a current link. Keep the observation
+ * and its transport label until history supplies a fresh display, including quotes. */
+export function previewCachedSender(message: unknown, includeQuote = true): unknown {
+  const row = asOptionalRecord(message);
+  const metadata = asOptionalRecord(row?.["__openclaw"]);
+  if (!metadata) {
+    return message;
+  }
+  const reply = includeQuote ? asOptionalRecord(metadata.replyToMessage) : undefined;
+  const original = reply?.message;
+  const quoted = original ? previewCachedSender(original, false) : original;
+  if (!metadata.senderDisplayProfileId && quoted === original) {
+    return message;
+  }
+  const preview = { ...metadata };
+  if (metadata.senderDisplayProfileId) {
+    delete preview.senderDisplayProfileId;
+    delete preview.senderDisplayName;
+    delete preview.senderProfileAvatarUrl;
+  }
+  if (quoted !== original) {
+    preview.replyToMessage = { ...reply, message: quoted };
+  }
+  return { ...row, __openclaw: preview };
+}
+
 export function resolveMessageSender(
   metadata: Record<string, unknown> | undefined,
 ): SenderIdentity | null {

@@ -6,6 +6,20 @@ export type TranscriptDisplayPosition = {
   activity?: { afterRawSeq: number | null; scopeId: string; startOrder: number };
 };
 
+// Gateway and its bundled UI share this internal layout. External consumers
+// compare the full opaque revision; neither component grants access.
+export function transcriptDisplayRevision(generation: string, presentation: string): string {
+  return generation + "." + presentation;
+}
+
+export function sameTranscriptGeneration(before?: string, after?: string): boolean {
+  if (!before || !after) {
+    return false;
+  }
+  const separator = before.indexOf(".");
+  return before === after || (separator > 0 && after.startsWith(before.slice(0, separator + 1)));
+}
+
 function isOrdinal(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }

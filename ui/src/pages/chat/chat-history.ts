@@ -1,4 +1,5 @@
 import type { ChatEvent } from "../../../../packages/gateway-protocol/src/schema/logs-chat.ts";
+import { sameTranscriptGeneration } from "../../../../src/chat/transcript-display-position.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { AgentsListResult } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
@@ -38,9 +39,13 @@ export function requiresChatHistoryReload(
   result: ChatHistoryResult,
   sessionId: string,
   boundary?: string | null,
+  heldRevision?: string,
 ): boolean {
   return Boolean(
     result.windowReset ||
+    (heldRevision &&
+      result.displayRevision &&
+      !sameTranscriptGeneration(heldRevision, result.displayRevision)) ||
     (sessionId && historySessionId(result) !== sessionId) ||
     (boundary && nativeHistoryMessageSourceIdentity(result.messages?.[0]) !== boundary),
   );
@@ -171,6 +176,7 @@ export async function loadChatHistory(
         }
         setChatHistoryLoad(state, {
           phase: "committed",
+          nativeSource: result.nativeSource,
           sessions,
           client,
           connectionEpoch,

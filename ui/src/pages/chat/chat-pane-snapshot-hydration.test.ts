@@ -1,10 +1,16 @@
 import { expectDefined } from "@openclaw/normalization-core";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { IDBFactory } from "fake-indexeddb";
 /* @vitest-environment jsdom */
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import { loadSettings } from "../../app/settings.ts";
+import {
+  detachedHistoryPrefix,
+  prependRecoveredHistory,
+} from "../../lib/chat/history-message-identity.ts";
+import { resolveMessageSender } from "../../lib/chat/sender-label.ts";
 import { gatewayHelloForMethods } from "../../test-helpers/gateway-methods.ts";
 import { flush, waitForSolid } from "../../test-helpers/solid-settle.ts";
 import {
@@ -25,6 +31,7 @@ import { applyChatPendingInputs, getChatPendingInputs } from "./chat-pending-inp
 import type { ChatPageHost } from "./chat-state-host.ts";
 import { createTestTranscript } from "./chat-view.test-helpers.ts";
 import { releaseChatMediaResourceOwner } from "./components/chat-message-media.ts";
+import { isOwnSenderGroup } from "./components/chat-message-sender.ts";
 import { mountChatThread } from "./components/chat-thread.test-support.ts";
 import {
   installTranscriptDomMocks,
@@ -33,6 +40,7 @@ import {
 } from "./components/chat-transcript.test-support.ts";
 import {
   observeChatCache,
+  cacheChatSessionSnapshot,
   readChatSessionSnapshot,
   type ChatMessageCache,
 } from "./session-message-cache.ts";
@@ -342,6 +350,117 @@ describe("stored chat snapshot hydration", () => {
         transcript.dispose();
         remounted.disconnectedCallback();
         await store.flush();
+        await clearStoredChatSnapshots();
+      }
+    },
+  );
+
+  it.each(
+    ["memory", "stored"].flatMap((mode) =>
+      ["visible", "older", "unlink"].map((view) => ({ mode, view })),
+    ),
+  )(
+    "shows only the observed sender until revalidating a $mode link ($view)",
+    async ({ mode, view }) => {
+      vi.stubGlobal("indexedDB", new IDBFactory());
+      const key = "agent:main:linked-preview";
+      const senderIdentity = {
+        type: "observation",
+        senderKind: "human",
+        pluginId: "telegram",
+        accountId: "default",
+        id: "42",
+      };
+      const raw = {
+        ...nativeHistoryMessage(1, "cached question"),
+        __openclaw: { id: "question", seq: 1, senderIdentity, senderName: "Channel sender" },
+      };
+      const linked = {
+        ...raw,
+        __openclaw: {
+          ...raw["__openclaw"],
+          senderDisplayProfileId: "alex",
+          senderDisplayName: "Alex",
+          senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
+        },
+      };
+      const rows = (message: unknown) => [
+        message,
+        {
+          ...nativeHistoryMessage(2),
+          __openclaw: { seq: 2, id: "response", replyToMessage: { ok: true, message } },
+        },
+      ];
+      const bounded = view !== "visible";
+      const tail = [nativeHistoryMessage(3)];
+      const detached = mode === "memory" && bounded;
+      const window = (message: unknown) => (bounded ? [...rows(message), ...tail] : rows(message));
+      const snapshot = {
+        messages: detached ? prependRecoveredHistory(rows(linked), tail) : window(linked),
+        sessionId: "saved",
+        displayedLeafEntryId: "leaf",
+        deltaCursor: "saved-cursor",
+        pagination: { hasMore: false as const, displayRevision: "gen.same" },
+      };
+      const request = vi.fn().mockResolvedValue({
+        sessionId: "saved",
+        sessionInfo: { sessionId: "saved", activeLeafEntryId: "leaf" },
+        messages: bounded ? tail : rows(linked),
+        displayRevision: view === "unlink" ? "gen.unlinked" : "gen.same",
+        ...(bounded ? { hasMore: true, olderCursor: "older" } : {}),
+      });
+      const client = createGatewayBrowserClientFixture({
+        request,
+        offlineRecoveryScope: "test-recovery-scope",
+      });
+      const memory: ChatMessageCache = new Map();
+      const pane = createMountedPane(key, memory, client);
+      const store = new SessionSnapshotStore(memory);
+      store.connect();
+      pane.sessionSnapshotStore = store;
+      const host = { settings: loadSettings(), client };
+      if (mode === "stored") {
+        writeSnapshotFixture(store, resolveChatSnapshotKey(host, { sessionKey: key }), snapshot);
+        await store.flush();
+      } else {
+        cacheChatSessionSnapshot(memory, host, { sessionKey: key }, snapshot);
+      }
+      try {
+        const state = startPane(pane);
+        await chatHistoryRequests(state).initialSnapshotHydration?.promise;
+        const sender = () =>
+          resolveMessageSender(
+            asOptionalRecord(asOptionalRecord(state.chatMessages[0])?.["__openclaw"]),
+          ) ?? undefined;
+        expect(state.chatMessages).toHaveLength(bounded ? 3 : 2);
+        expect(isOwnSenderGroup({ sender: sender() }, "alex")).toBe(false);
+        expect(state.chatMessages).toEqual(window(raw));
+        if (detached) {
+          expect.soft(detachedHistoryPrefix(state.chatMessages)).toBe(2);
+        }
+        expect(sender()?.profileAvatarUrl).toBeUndefined();
+        Object.assign(state, { client, connected: true, connectionEpoch: 1 });
+        await loadChatHistory(state, { deferBranches: true });
+        expect(
+          request.mock.calls.find(([method]) => method === "chat.history")?.[1],
+        ).not.toHaveProperty("cursor");
+        if (view === "unlink") {
+          expect(state.chatMessages).toEqual(tail);
+          expect(state.chatHistoryPagination).toMatchObject({
+            hasMore: true,
+            olderCursor: "older",
+          });
+        } else {
+          expect(state.chatMessages).toEqual(window(linked));
+          expect(isOwnSenderGroup({ sender: sender() }, "alex")).toBe(true);
+          if (detached) {
+            expect(detachedHistoryPrefix(state.chatMessages)).toBe(2);
+          }
+        }
+      } finally {
+        pane.disconnectedCallback();
+        store.disconnect();
+        await store.whenIdle();
         await clearStoredChatSnapshots();
       }
     },

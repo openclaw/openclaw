@@ -134,6 +134,157 @@ function renderAvatar(
   return view.container.querySelector<HTMLElement>(".chat-avatar");
 }
 
+it.each(["404", "decode"])(
+  "falls back to the exact DM portrait after a linked profile %s failure",
+  async (failure) => {
+    setAvatarGatewayOrigin(window.location.origin, ["portrait-token"], "/console");
+    const profile = createDeferred<Response>();
+    const fetchAvatar = mockAvatarFetch().mockReturnValueOnce(profile.promise);
+    mockBlobUrls(
+      ...(failure === "decode" ? ["blob:profile"] : []),
+      "blob:native",
+      "blob:replacement",
+    );
+    const [revision, setRevision] = createSignal("first");
+    const sender = () => ({
+      ...nativeSender(),
+      displayProfileId: "riley",
+      profileAvatarUrl: "/api/users/riley/avatar?v=" + revision(),
+    });
+    const source = channelPortrait("/console", failure);
+    const { container } = mountSolid(() => (
+      <>
+        <ChatAvatar role="user" sender={sender()} channelAvatar={source} />
+        <ChatAuthorAvatar sender={sender()} channelAvatar={source} />
+      </>
+    ));
+    const images = () => [...container.querySelectorAll("img")];
+    const sources = () => images().map((image) => image.getAttribute("src"));
+    await vi.waitFor(() => expect(fetchAvatar).toHaveBeenCalledOnce());
+    expectBearerFetch(
+      fetchAvatar,
+      window.location.origin + "/console/api/users/riley/avatar?v=first",
+      "portrait-token",
+    );
+    expect(container.querySelector("openclaw-channel-avatar")).toBeNull();
+    profile.resolve(failure === "404" ? new Response(null, { status: 404 }) : imageResponse());
+    if (failure === "decode") {
+      await vi.waitFor(() => expect(sources()).toEqual(["blob:profile", "blob:profile"]));
+      expect(fetchAvatar).toHaveBeenCalledOnce();
+      for (const image of images()) {
+        image.dispatchEvent(new Event("error"));
+      }
+      flush();
+    }
+    await vi.waitFor(() => expect(sources()).toEqual(["blob:native", "blob:native"]));
+    expect(fetchAvatar).toHaveBeenCalledTimes(2);
+    expectBearerFetch(
+      fetchAvatar,
+      expect.stringContaining(
+        source.channelAvatarUrl + "&provider=telegram&account=sample-bot&sender=1000000001",
+      ),
+      "portrait-token",
+    );
+    const nativeImages = images();
+    setRevision("second");
+    flush();
+    expect(container.querySelector("openclaw-channel-avatar")).toBeNull();
+    await vi.waitFor(() => expect(sources()).toEqual(["blob:replacement", "blob:replacement"]));
+    for (const image of nativeImages) {
+      image.dispatchEvent(new Event("error"));
+    }
+    flush();
+    expect(sources()).toEqual(["blob:replacement", "blob:replacement"]);
+    expect(fetchAvatar).toHaveBeenCalledTimes(3);
+  },
+);
+
+it("keeps initials after a linked miss on an ineligible or unavailable DM portrait", async () => {
+  setAvatarGatewayOrigin(window.location.origin, ["portrait-token"]);
+  const fetchAvatar = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(null, { status: 404 }));
+  const [account, setAccount] = createSignal("wrong-account");
+  const sender = () => ({
+    ...nativeSender(account()),
+    displayProfileId: "riley",
+    profileAvatarUrl: "/api/users/riley/avatar?v=missing",
+  });
+  const source = channelPortrait("", "missing");
+  const { container } = mountSolid(() => (
+    <>
+      <ChatAvatar role="user" sender={sender()} channelAvatar={source} />
+      <ChatAuthorAvatar sender={sender()} channelAvatar={source} />
+    </>
+  ));
+  await vi.waitFor(() =>
+    expect(container.querySelectorAll('[data-avatar-state="failed"]')).toHaveLength(2),
+  );
+  expect(fetchAvatar).toHaveBeenCalledOnce();
+  expect(container.querySelector("openclaw-channel-avatar")).toBeNull();
+  setAccount("sample-bot");
+  flush();
+  await vi.waitFor(() => expect(fetchAvatar).toHaveBeenCalledTimes(2));
+  expect(container.querySelector("img")).toBeNull();
+  expect(
+    [...container.querySelectorAll('[role="img"]')].map((node) => node.textContent?.trim()),
+  ).toEqual(["RA", "RA"]);
+});
+
+it("defers both linked portrait reads while idle and retires the previous native revision", async () => {
+  setAvatarGatewayOrigin(window.location.origin, ["portrait-token"]);
+  const next = createDeferred<Response>();
+  const fetchAvatar = mockAvatarFetch()
+    .mockResolvedValueOnce(new Response(null, { status: 404 }))
+    .mockResolvedValueOnce(imageResponse())
+    .mockReturnValueOnce(next.promise);
+  mockBlobUrls("blob:previous", "blob:next");
+  const sender = {
+    ...nativeSender(),
+    displayProfileId: "riley",
+    profileAvatarUrl: "/api/users/riley/avatar?v=idle",
+  };
+  const [allowed, setAllowed] = createSignal(false);
+  const [source, setSource] = createSignal(channelPortrait("", "previous"));
+  const { container } = mountSolid(() => (
+    <>
+      <ChatAvatar
+        role="user"
+        sender={sender}
+        channelAvatar={source()}
+        mediaReadAllowed={allowed()}
+      />
+      <ChatAuthorAvatar sender={sender} channelAvatar={source()} mediaReadAllowed={allowed()} />
+    </>
+  ));
+  flush();
+  expect(fetchAvatar).not.toHaveBeenCalled();
+  setAllowed(true);
+  await vi.waitFor(() =>
+    expect(container.querySelectorAll('img[src="blob:previous"]')).toHaveLength(2),
+  );
+  expect(fetchAvatar).toHaveBeenCalledTimes(2);
+  const retired = [...container.querySelectorAll("img")];
+  setSource(channelPortrait("", "next"));
+  await vi.waitFor(() => expect(fetchAvatar).toHaveBeenCalledTimes(3));
+  expect(container.querySelector("img")).toBeNull();
+  expectBearerFetch(
+    fetchAvatar,
+    expect.stringContaining("?v=next&provider=telegram"),
+    "portrait-token",
+  );
+  next.resolve(imageResponse());
+  await vi.waitFor(() =>
+    expect(container.querySelectorAll('img[src="blob:next"]')).toHaveLength(2),
+  );
+  for (const image of retired) {
+    image.dispatchEvent(new Event("error"));
+  }
+  flush();
+  expect(container.querySelectorAll('img[src="blob:next"]')).toHaveLength(2);
+  expect(fetchAvatar).toHaveBeenCalledTimes(3);
+});
+
 it("refreshes a mounted channel portrait when Gateway credentials change", async () => {
   setAvatarGatewayOrigin(window.location.origin, ["old-avatar-token"]);
   const fetchAvatar = mockAvatarFetch();

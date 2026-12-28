@@ -63,6 +63,7 @@ type ChatHistoryLoadState =
     } & ChatHistoryLoadRequest)
   | {
       phase: "committed";
+      nativeSource?: string;
       sessions: ChatHistorySessions;
       client: GatewayBrowserClient;
       connectionEpoch: number;

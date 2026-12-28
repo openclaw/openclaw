@@ -197,6 +197,7 @@ function selectSessionTranscriptProjection(
       if (!page.found) {
         return {
           found: false,
+          activeLeafEntryId: projection.state.leafEventId,
           hasOverreadContext: false,
           messages: [],
           offset: 0,
@@ -207,6 +208,9 @@ function selectSessionTranscriptProjection(
       const events = capAnchorEventsByBytes(page.events, selection.options);
       return {
         found: true,
+        ...(page.activeLeafEntryId !== undefined
+          ? { activeLeafEntryId: page.activeLeafEntryId }
+          : {}),
         ...(page.windowReset ? { windowReset: true } : {}),
         ...(page.readWindow ? { readWindow: page.readWindow } : {}),
         displaySource: page.displaySource,
@@ -560,12 +564,16 @@ export function createSessionTranscriptReader(access: SessionTranscriptReadAcces
     const page = await readSnapshotIfPresent(target, { kind: "around-id", options: opts }, opts);
     if (!page?.found) {
       if (opts.allowResetArchiveFallback === true) {
-        return await new ArchivedTranscriptReader({
+        const archive = await new ArchivedTranscriptReader({
           agentId: target.agentId,
           sessionFile,
           sessionId: target.sessionId,
           storePath: target.storePath,
         }).readAroundId(opts);
+        // An archived hit is not evidence of membership in the currently selected path.
+        return archive.found || !page
+          ? archive
+          : { ...archive, activeLeafEntryId: page.activeLeafEntryId };
       }
       return {
         found: false,

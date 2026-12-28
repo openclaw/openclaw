@@ -345,6 +345,8 @@ export function prepareOperatorModelPolicyPresentation(params: {
 
   return {
     restrictsModels: policy !== undefined,
+    // Internal equality receipt for historical message projection, never authority.
+    historyModelMembership: readOperatorModelPolicyMembership(policy),
     session: projectSession,
     message: projectMessage,
     deltaMessage(this: void, value: unknown): unknown {

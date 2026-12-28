@@ -6,7 +6,6 @@ import {
   resolveLocalUserAvatarUrl,
   resolveLocalUserName,
 } from "../../app/user-identity.ts";
-import { ChannelAvatar } from "../../components/solid/channel-avatar.tsx";
 import {
   IdentityAvatarImage,
   createIdentityAvatarPresentation,
@@ -24,17 +23,13 @@ import {
   resolveAgentAvatarUrl,
   resolveAssistantTextAvatar,
 } from "../../lib/avatar.ts";
-import {
-  resolveChannelSenderAvatarUrl,
-  type ChannelSenderAvatarSource,
-} from "../../lib/chat/channel-sender-avatar.ts";
+import type { ChannelSenderAvatarSource } from "../../lib/chat/channel-sender-avatar.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { formatSenderLabel, type SenderIdentity } from "../../lib/chat/sender-label.ts";
 import {
   readCachedAvatarImageUrl,
   resolveAvatarImageUrl,
 } from "../../lib/identity-avatar-loader.ts";
-import type { IdentityAvatarView } from "../../lib/identity-avatar-view.ts";
 import { resolveAvatarInitials } from "../../lib/identity-avatar.ts";
 import { t } from "../../lib/reactive/i18n.ts";
 import { themeBrandingProjection } from "../../lib/reactive/theme-branding.ts";
@@ -89,8 +84,9 @@ export function ChatAvatar(props: ChatAvatarProps) {
           fallback={
             <IdentityAvatar identity={sender()} cachedOnly={props.mediaReadAllowed === false}>
               {(view) => (
-                <ProfileChatAvatar
+                <UserAvatarSlot
                   elementRef={props.elementRef}
+                  label={formatSenderLabel(sender()) ?? ""}
                   sender={sender()}
                   view={view()}
                   channelAvatar={props.channelAvatar}
@@ -108,42 +104,6 @@ export function ChatAvatar(props: ChatAvatarProps) {
           />
         </Show>
       )}
-    </Show>
-  );
-}
-
-function ProfileChatAvatar(props: {
-  elementRef?: (element: HTMLElement) => void;
-  sender: SenderIdentity;
-  view: IdentityAvatarView;
-  channelAvatar?: ChannelSenderAvatarSource;
-  mediaReadAllowed?: boolean;
-}) {
-  const gateway = useAvatarGatewayContext();
-  const label = () => formatSenderLabel(props.sender) ?? "";
-  const photo = createMemo(() =>
-    resolveChannelSenderAvatarUrl(props.sender, props.channelAvatar, gateway().resourceBasePath),
-  );
-  return (
-    <Show
-      when={photo()}
-      fallback={<UserAvatarSlot view={props.view} label={label()} elementRef={props.elementRef} />}
-    >
-      <div
-        ref={(element) => props.elementRef?.(element)}
-        class="chat-avatar user chat-avatar--sender-initials"
-        role="img"
-        aria-label={label()}
-        style={{ background: `hsl(${props.view.fallback.colorSeed % 360} 48% 42%)` }}
-      >
-        <ChannelAvatar
-          routeUrl={photo()}
-          authTokens={gateway().authTokens}
-          authReady={props.mediaReadAllowed !== false && Boolean(gateway().origin)}
-        >
-          {props.view.fallback.initials}
-        </ChannelAvatar>
-      </div>
     </Show>
   );
 }

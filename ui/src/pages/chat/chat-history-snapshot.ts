@@ -1,3 +1,7 @@
+import {
+  readSessionMessageIdentity,
+  readSessionMessageSequence,
+} from "@openclaw/gateway-client/browser";
 import { asSafeIntegerInRange } from "@openclaw/normalization-core/number-coercion";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { normalizeNullableString } from "@openclaw/normalization-core/string-coerce";
@@ -8,10 +12,12 @@ import type {
   ChatHistoryDeltaResult as ProtocolChatHistoryDeltaResult,
   ChatHistoryResetResult,
 } from "../../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
 import type { GatewaySessionRow, GatewaySessionsDefaults } from "../../api/types.ts";
 import { t } from "../../i18n/index.ts";
 import type { ChatMetadataResult } from "../../lib/chat/chat-metadata-cache.ts";
 import {
+  historyRowForRevision,
   nativeHistoryMessageIdentity,
   nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
@@ -35,6 +41,7 @@ import {
 import type { AgentEventPayload } from "./tool-stream-contract.ts";
 
 export type ChatHistoryResult = {
+  displayRevision?: string;
   stateRevision?: ChatHistoryState["stateRevision"];
   activity?: ChatHistoryActivity[];
   pendingInputs?: ChatPendingInputsPage;
@@ -45,6 +52,7 @@ export type ChatHistoryResult = {
   offset?: number;
   nextOffset?: number;
   olderCursor?: string;
+  newerCursor?: string;
   hasMore?: boolean;
   totalMessages?: number;
   completeSnapshot?: boolean;
@@ -88,6 +96,7 @@ export type ChatHistoryObservation = {
 };
 
 export type ObservedChatHistoryResult = ChatHistoryResult & {
+  nativeSource?: string;
   observation: ChatHistoryObservation;
 };
 
@@ -108,17 +117,21 @@ export function resolveChatHistoryPagination(
   const validTotal = asSafeIntegerInRange(result?.totalMessages ?? totalMessages, { min: 0 });
   const nextOffset = asSafeIntegerInRange(result?.nextOffset, { min: 1 });
   const olderCursor = normalizeNullableString(result?.olderCursor);
+  const window = {
+    ...(result?.displayRevision ? { displayRevision: result.displayRevision } : {}),
+    ...(validTotal !== undefined ? { totalMessages: validTotal } : {}),
+  };
   if (result?.hasMore === true || olderCursor) {
     return {
       hasMore: true,
       ...(olderCursor ? { olderCursor } : {}),
       ...(nextOffset !== undefined ? { nextOffset } : {}),
-      ...(validTotal !== undefined ? { totalMessages: validTotal } : {}),
+      ...window,
     };
   }
   return {
     hasMore: false,
-    ...(validTotal !== undefined ? { totalMessages: validTotal } : {}),
+    ...window,
     ...(result?.completeSnapshot === true ? { completeSnapshot: true as const } : {}),
   };
 }
@@ -148,6 +161,7 @@ function hasChannelSender(metadata: Record<string, unknown> | undefined): boolea
   // A missing link is a display result too. Only the Gateway has the private creator evidence.
   return Boolean(
     metadata?.senderDisplayProfileId ||
+    sender?.type === "profile" ||
     (sender?.type === "observation" &&
       sender.senderKind === "human" &&
       sender.pluginId &&
@@ -163,15 +177,29 @@ export function hasMutableChannelDisplay(message: unknown): boolean {
   return hasChannelSender(metadata) || hasChannelSender(asOptionalRecord(quote?.["__openclaw"]));
 }
 
+export function isNativeHistoryRow(message: unknown): boolean {
+  return (
+    !readSessionMessageIdentity(message)?.isImported && readSessionMessageSequence(message) !== null
+  );
+}
+
+export function historyPosition(message: unknown) {
+  return readTranscriptDisplayPosition(
+    asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.transcriptPosition,
+  );
+}
+
 export function reconcileHistoryTail(options: {
+  refreshDisplay: boolean;
+  previousPagination: ChatHistoryPagination;
+  previousSessionId: string | null;
   nextMessages: unknown[];
   nextPagination: ChatHistoryPagination;
   nextSessionId: string | null;
   previousMessages: unknown[];
-  previousPagination: ChatHistoryPagination;
-  previousSessionId: string | null;
 }): { messages: unknown[]; pagination: ChatHistoryPagination } | null {
-  if (!options.previousSessionId || options.previousSessionId !== options.nextSessionId) {
+  const { previousPagination, previousSessionId } = options;
+  if (!previousSessionId || previousSessionId !== options.nextSessionId) {
     return null;
   }
   const previousByIdentity = new Map<string, unknown[]>();
@@ -192,7 +220,7 @@ export function reconcileHistoryTail(options: {
   if (!options.nextPagination.hasMore) {
     return reconciled;
   }
-  const previousTotal = options.previousPagination.totalMessages;
+  const previousTotal = previousPagination.totalMessages;
   const nextTotal = options.nextPagination.totalMessages;
   if (previousTotal !== undefined && nextTotal !== undefined && nextTotal < previousTotal) {
     return reconciled;
@@ -218,32 +246,33 @@ export function reconcileHistoryTail(options: {
   }
   const prefix =
     overlap >= 0 ? options.previousMessages.slice(0, overlap) : options.previousMessages;
-  // A full tail (also used by cursorless CLI sessions) cannot attest to a held link.
-  // Reopen the fresh boundary instead of keeping a hole or an obsolete portrait.
-  if (prefix.some(hasMutableChannelDisplay)) {
+  // The pane owns this window even when its bounded cache copy has been trimmed.
+  const { displayRevision } = options.nextPagination;
+  if (options.refreshDisplay && prefix.some(hasMutableChannelDisplay)) {
     return reconciled;
   }
   const unavailable =
-    options.previousPagination.hasMore &&
-    !options.previousPagination.olderCursor &&
-    !options.previousPagination.needsBoundary;
+    previousPagination.hasMore &&
+    !previousPagination.olderCursor &&
+    !previousPagination.needsBoundary;
   // A missing edge never certified traversal. A fresh edge covers this tail
   // only; any older held prefix must reopen its own source boundary.
   if (unavailable && prefix.length === 0) {
     return reconciled;
   }
-  const previousStart = retainedRawHistoryStart(options.previousPagination);
+  const previousStart = retainedRawHistoryStart(previousPagination);
   const nextOffset =
     previousStart !== null && typeof nextTotal === "number"
       ? nextTotal - previousStart + 1
       : undefined;
   return {
-    messages: [...prefix, ...messages],
+    messages: [...prefix.map((row) => historyRowForRevision(row, displayRevision)), ...messages],
     pagination: {
-      ...options.previousPagination,
+      ...previousPagination,
+      displayRevision,
       ...(unavailable ? { needsBoundary: true as const } : {}),
       ...(nextTotal !== undefined ? { totalMessages: nextTotal } : {}),
-      ...(options.previousPagination.hasMore && nextOffset !== undefined ? { nextOffset } : {}),
+      ...(previousPagination.hasMore && nextOffset !== undefined ? { nextOffset } : {}),
     },
   };
 }

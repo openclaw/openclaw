@@ -1,3 +1,4 @@
+import { historyRowForRevision } from "../../lib/chat/history-message-identity.ts";
 import { areUiSessionKeysEquivalent } from "../../lib/sessions/session-key.ts";
 import { mergeStoredChatSessionSnapshot } from "./chat-board-snapshot.ts";
 import { projectChatFields } from "./chat-field-projection.ts";
@@ -45,8 +46,18 @@ export abstract class ChatPaneSnapshotHydration extends ChatPaneReplyNavigation 
       }
       const cached = mergeStoredChatSessionSnapshot(cache, state, target, storedSnapshot);
       if (!requests.acceptedHistory && cached) {
-        applyChatCacheSnapshot(state, cached);
-        cacheChatSessionSnapshot(cache, state, target, { ...cached, messages: state.chatMessages });
+        const adopted = applyChatCacheSnapshot(state, cached);
+        cacheChatSessionSnapshot(cache, state, target, {
+          ...adopted,
+          // Keep the saved projection for a later remount, not the temporary
+          // preview. The pane still requires a full read before displaying it.
+          messages:
+            adopted === cached
+              ? state.chatMessages
+              : state.chatMessages.map((row) =>
+                  historyRowForRevision(row, cached.pagination.displayRevision),
+                ),
+        });
         this.syncSessionReactions();
         if (cached.progressCard !== undefined) {
           const progressTarget = this.resolveChatReadTarget();

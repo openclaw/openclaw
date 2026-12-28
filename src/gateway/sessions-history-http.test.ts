@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { expectDefined } from "@openclaw/normalization-core/expect";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { persistSessionTranscriptTurn } from "../config/sessions/session-accessor.js";
 import { replaceTranscriptEvents } from "../config/sessions/session-accessor.sqlite-transcript-write.test-support.js";
 import { memorySessionActorOwners } from "../config/sessions/session-actor-memory-owner.js";
 import { commitMemory } from "../config/sessions/session-actor-memory-publication.test-support.js";
@@ -488,6 +489,7 @@ describe("session history HTTP endpoints", () => {
     const { storePath } = await seedSession();
     await withGatewayHarness(async ({ port }) => {
       const profile = await ensureCanonicalUserProfileForEmail("linked-stream@example.test");
+      const unrelated = await ensureCanonicalUserProfileForEmail("unrelated-author@example.test");
       const identity = { channelId: "telegram", accountId: "default", senderId: "stream-sender" };
       linkUserChannelIdentity(profile.id, identity);
       const senderIdentity = {
@@ -499,6 +501,7 @@ describe("session history HTTP endpoints", () => {
       };
       await replaceHistory(storePath, [
         {
+          type: "message",
           id: "linked-stream-row",
           parentId: null,
           message: {
@@ -515,6 +518,9 @@ describe("session history HTTP endpoints", () => {
       expect((await stream.next()).messages?.[0]).toMatchObject({
         __openclaw: { senderIdentity, senderDisplayProfileId: profile.id },
       });
+      await setCanonicalUserProfileDisplayName(unrelated.id, "Unrelated rename");
+      const second = await appendText(storePath, "next");
+      await stream.expectMessage("next", 2, second);
       await setCanonicalUserProfileDisplayName(profile.id, "Renamed stream sender");
       expect((await stream.next()).messages?.[0]).toMatchObject({
         __openclaw: {
@@ -527,14 +533,73 @@ describe("session history HTTP endpoints", () => {
       expect((await stream.reader.read()).done).toBe(true);
       await using reconnected = await openHistoryStream(port, SESSION_KEY);
       const refreshed = await reconnected.next();
-      expect(historyTexts(refreshed)).toEqual(["Linked stream message"]);
+      expect(historyTexts(refreshed)).toEqual(["Linked stream message", "next"]);
       const row = refreshed.messages?.[0];
       expect(row).toMatchObject({ __openclaw: { senderIdentity } });
       expect(row).not.toHaveProperty("__openclaw.senderDisplayProfileId");
       expect(row).not.toHaveProperty("__openclaw.senderProfileAvatarUrl");
       expect(row).not.toHaveProperty("__openclaw.senderDisplayName");
+      await setCanonicalUserProfileDisplayName(unrelated.id, "Another unrelated rename");
       const next = await appendText(storePath, "ordinary append");
-      await reconnected.expectMessage("ordinary append", 2, next);
+      await reconnected.expectMessage("ordinary append", 3, next);
+    });
+  });
+
+  test("reconciles the earlier linked name when a rename overtakes inline preparation", async () => {
+    const { storePath } = await seedSession();
+    await withGatewayHarness(async ({ port }) => {
+      const profile = await ensureCanonicalUserProfileForEmail("queued-author@example.test");
+      linkUserChannelIdentity(profile.id, {
+        channelId: "telegram",
+        accountId: "default",
+        senderId: "queued",
+      });
+      const scope = {
+        storePath,
+        agentId: AGENT_ID,
+        sessionKey: SESSION_KEY,
+        sessionId: "sess-main",
+      };
+      const senderIdentity = {
+        type: "observation",
+        senderKind: "human",
+        pluginId: "telegram",
+        accountId: "default",
+        id: "queued",
+      };
+      const requesterOrigin = { sessionKey: SESSION_KEY, operatorProfileId: profile.id };
+      const post = (content: string) =>
+        persistSessionTranscriptTurn(scope, {
+          expectedSessionId: scope.sessionId,
+          messages: [
+            { message: { role: "user", content, __openclaw: { senderIdentity, requesterOrigin } } },
+          ],
+        });
+      await setCanonicalUserProfileDisplayName(profile.id, "First");
+      await post("before");
+      using fromSnapshot = vi.spyOn(sessionHistoryState.SessionHistorySseState, "fromSnapshot");
+      await using stream = await openHistoryStream(port, SESSION_KEY);
+      expect((await stream.next()).messages?.[0]).toHaveProperty(
+        "__openclaw.senderDisplayName",
+        "First",
+      );
+      const owner = expectDefined(
+        fromSnapshot.mock.results.find((result) => result.type === "return")?.value,
+        "SSE history state",
+      );
+      const prepare = owner.prepareInlineMessage.bind(owner);
+      using _ = vi.spyOn(owner, "prepareInlineMessage").mockImplementationOnce(async (update) => {
+        await setCanonicalUserProfileDisplayName(profile.id, "Second");
+        return prepare(update);
+      });
+      await post("after");
+      expect(await stream.next("message")).toHaveProperty(
+        "message.__openclaw.senderDisplayName",
+        "Second",
+      );
+      await appendText(storePath, "after rename");
+      const renamed = { __openclaw: { senderDisplayName: "Second" } };
+      expect((await stream.next()).messages?.slice(0, 2)).toMatchObject([renamed, renamed]);
     });
   });
 

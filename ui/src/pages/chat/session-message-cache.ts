@@ -6,6 +6,7 @@ import {
 import type { MessageReactionSummary, ProgressCard } from "@openclaw/gateway-protocol";
 import { createSignal } from "solid-js";
 import type { GatewaySessionRow, ModelCatalogEntry } from "../../api/types.ts";
+import { previewHistoryRow } from "../../lib/chat/history-message-identity.ts";
 import type { ChatFastModePresentation } from "../../lib/chat/model-select-state.ts";
 import { readPairingQrContent } from "../../lib/chat/pairing-qr.ts";
 import {
@@ -25,7 +26,7 @@ import type {
   ChatHeaderViewersSnapshot,
 } from "./chat-header-viewers-snapshot.ts";
 import type { ChatHistoryCursor, ChatHistoryPagination } from "./chat-history-pagination.ts";
-import { trimmedChatHistoryPagination } from "./chat-history-pagination.ts";
+import { samePagination, trimmedChatHistoryPagination } from "./chat-history-pagination.ts";
 import type { ChatSessionStateSnapshot } from "./chat-session-state-snapshot.ts";
 import type { ChatHistoryState, ChatTranscriptMetadata } from "./chat-transcript-metadata.ts";
 import { createTranscriptMemo } from "./components/chat-transcript-memo.ts";
@@ -414,10 +415,22 @@ export function applyChatCacheSnapshot(
     currentSessionId?: string | null;
   },
   snapshot: ChatSessionSnapshot,
-): void {
+): ChatSessionSnapshot {
+  let preview: unknown[] | undefined;
+  for (const [index, row] of snapshot.messages.entries()) {
+    const next = previewHistoryRow(row, snapshot.pagination.displayRevision);
+    if (next !== row) {
+      preview ??= snapshot.messages.slice();
+      preview[index] = next;
+    }
+  }
+  // An empty delta cannot restore display fields removed for this first frame.
+  const adopted = preview
+    ? { ...snapshot, messages: preview, deltaCursor: undefined, historyState: undefined }
+    : snapshot;
   reduceChatSessionProjection(
     state,
-    { type: "snapshotLoaded", messages: snapshot.messages },
+    { type: "snapshotLoaded", messages: adopted.messages },
     {
       scope: readChatSessionProjectionScope(state, {
         sessionId: snapshot.sessionId,
@@ -430,7 +443,8 @@ export function applyChatCacheSnapshot(
   state.chatHistoryPagination = snapshot.pagination;
   state.currentSessionId = snapshot.sessionId;
   state.chatDisplayedLeafEntryId = snapshot.displayedLeafEntryId;
-  setChatHistoryCursor(state, snapshot.deltaCursor);
+  setChatHistoryCursor(state, adopted.deltaCursor);
+  return adopted;
 }
 
 export function appendChatMessageToCache(
@@ -694,20 +708,6 @@ function serializedArrayItemWeight(value: unknown): number | null {
   } catch {
     return null;
   }
-}
-
-function samePagination(left: ChatHistoryPagination, right: ChatHistoryPagination): boolean {
-  if (left.hasMore !== right.hasMore || left.totalMessages !== right.totalMessages) {
-    return false;
-  }
-  if (left.hasMore && right.hasMore) {
-    return (
-      left.nextOffset === right.nextOffset &&
-      left.olderCursor === right.olderCursor &&
-      left.needsBoundary === right.needsBoundary
-    );
-  }
-  return !left.hasMore && !right.hasMore && left.completeSnapshot === right.completeSnapshot;
 }
 
 function trimChatSessionSnapshotCache(cache: ChatMessageCache, updatedKey: string): void {

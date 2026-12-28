@@ -3,6 +3,15 @@ import { createSessionProjection, reduceSessionProjection } from "@openclaw/gate
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { afterEach, describe, expect, onTestFinished, test, vi } from "vitest";
 import { createTempDirTracker } from "../../test/helpers/temp-dir.js";
+import { handleChatGatewayEvent } from "../../ui/src/pages/chat/chat-gateway.ts";
+import {
+  loadChatHistory,
+  requiresChatHistoryReload,
+} from "../../ui/src/pages/chat/chat-history.ts";
+import { makeChatHost } from "../../ui/src/pages/chat/chat-host.test-support.ts";
+import { reduceChatSessionProjection } from "../../ui/src/pages/chat/history-merge.ts";
+import { applySessionMessagePayload } from "../../ui/src/pages/chat/session-message-apply.ts";
+import { applyChatCacheSnapshot } from "../../ui/src/pages/chat/session-message-cache.ts";
 import { HEARTBEAT_PROMPT } from "../auto-reply/heartbeat.js";
 import { composeTranscriptDisplay } from "../chat/transcript-display-position.js";
 import { clearConfigCache } from "../config/config.js";
@@ -18,7 +27,10 @@ import {
   closeOpenClawAgentDatabasesForTest,
 } from "../state/openclaw-agent-db.js";
 import * as stateReads from "../state/openclaw-state-db-readonly.js";
-import { linkUserChannelIdentity } from "../state/user-channel-identities.js";
+import {
+  linkUserChannelIdentity,
+  unlinkUserChannelIdentity,
+} from "../state/user-channel-identities.js";
 import * as userProfileList from "../state/user-profile-list.js";
 import { setAvatar } from "../state/user-profile-writes.worker.js";
 import * as userProfiles from "../state/user-profiles.js";
@@ -40,7 +52,12 @@ const tempDirs = createTempDirTracker();
 const prepareProfileCatalog = useUserProfileCatalogForTest();
 
 type ChatMethod = "chat.history" | "chat.startup";
-type History = { deltaCursor: string; messages: unknown[] };
+type History = {
+  deltaCursor: string;
+  messages: unknown[];
+  displayRevision?: string;
+  olderCursor?: string;
+};
 type Envelope = { message: unknown; messageId: string; messageSeq: number };
 type Delta = { kind: string; deltaCursor: string; messages: Envelope[] };
 type RpcResult<T = Record<string, unknown>> = {
@@ -412,6 +429,208 @@ describe("chat.history cursor catch-up", () => {
         .map(([, command]) => command.type)
         .filter((type) => type.startsWith("userProfiles.channelIdentity.")),
     ).toEqual(["userProfiles.channelIdentity.displays"]);
+    const tail = await callChat<History>(context, "chat.history", { limit: 1 });
+    expect(tail.payload).toMatchObject({
+      olderCursor: expect.any(String),
+      deltaCursor: expect.any(String),
+    });
+    const older = () =>
+      callChat<History>(context, "chat.history", { cursor: tail.payload?.olderCursor, limit: 1 });
+    const linked = await older();
+    const alex = profiles[0]!;
+    expect(linked.payload?.messages).toMatchObject([
+      { __openclaw: { id: "alex", senderDisplayProfileId: alex.id } },
+    ]);
+    const saved = (await callChat<History>(context, "chat.history")).payload!;
+    expect(saved.messages).toContainEqual(
+      expect.objectContaining({
+        __openclaw: expect.objectContaining({ senderDisplayProfileId: alex.id }),
+      }),
+    );
+    unlinkUserChannelIdentity(alex.id, {
+      channelId: "telegram",
+      accountId: "default",
+      senderId: alex.senderId,
+    });
+    const preview = makeChatHost({
+      sessionKey: "main",
+      connectionEpoch: 1,
+      requestHandlers: {
+        "chat.history": async (params: Record<string, unknown>) =>
+          (await callChat<History>(context, "chat.history", params)).payload,
+      },
+    });
+    applyChatCacheSnapshot(preview, {
+      sessionId,
+      messages: saved.messages,
+      deltaCursor: saved.deltaCursor,
+      pagination: { hasMore: false, displayRevision: saved.displayRevision },
+    });
+    const restored = () => preview.chatMessages[messageIds(preview.chatMessages).indexOf("alex")];
+    expect(restored()).toHaveProperty("__openclaw.senderIdentity.type", "observation");
+    expect(restored()).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+    await loadChatHistory(preview, { deferBranches: true });
+    expect(restored()).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+    const unlinked = await older();
+    expect(unlinked.payload?.messages).toMatchObject([{ __openclaw: { id: "alex" } }]);
+    expect(unlinked.payload?.messages[0]).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+    expect(tail.payload?.displayRevision).toBeTruthy();
+    expect(linked.payload?.displayRevision).toBe(tail.payload?.displayRevision);
+    expect(unlinked.payload?.displayRevision).not.toBe(tail.payload?.displayRevision);
+    expect(
+      (await callChat<History>(context, "chat.history", { limit: 1 })).payload?.displayRevision,
+    ).toBe(unlinked.payload?.displayRevision);
+  });
+
+  test.each(["gap", "wider"])("discards a tail superseded during %s refill", async (probe) => {
+    await prepareProfileCatalog();
+    const profile = userProfiles.ensureProfileForEmail("refill@example.test");
+    const identity = { channelId: "telegram", accountId: "default", senderId: "42" };
+    linkUserChannelIdentity(profile.id, identity);
+    const gap = probe === "gap";
+    const events = Array.from({ length: gap ? 79 : 80 }, (_, i) =>
+      transcriptEvent(String(i), i ? String(i - 1) : null, "user", "Earlier " + i),
+    );
+    const { context, storePath } = await createCursorSession(events);
+    await appendMessage(storePath, "linked", events.at(-1)!.id, {
+      role: "user",
+      content: "Linked",
+      __openclaw: {
+        requesterOrigin: { sessionKey, operatorProfileId: profile.id },
+        senderIdentity: {
+          type: "observation",
+          senderKind: "human",
+          pluginId: "telegram",
+          accountId: "default",
+          id: "42",
+        },
+      },
+    });
+    const replies: History[] = [];
+    const append = () =>
+      appendMessage(storePath, "new", "linked", { role: "user", content: "New" });
+    const state = makeChatHost({
+      sessionKey: "main",
+      connectionEpoch: 1,
+      requestHandlers: {
+        "chat.history": async (params: Record<string, unknown>) => {
+          if (replies.length === 3) {
+            if (gap) {
+              unlinkUserChannelIdentity(profile.id, identity);
+            } else {
+              await append();
+            }
+          }
+          const result = await callChat<History>(context, "chat.history", params);
+          if (!result.ok || !result.payload) {
+            throw new Error("history unavailable");
+          }
+          replies.push(result.payload);
+          return result.payload;
+        },
+      },
+    });
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.chatMessages.at(-1)).toHaveProperty(
+      "__openclaw.senderDisplayProfileId",
+      profile.id,
+    );
+    expect(setAvatar(profile.id, new Uint8Array([1]), "image/png").ok).toBe(true);
+    if (gap) {
+      await append();
+    }
+    await loadChatHistory(state, { deferBranches: true });
+    expect(replies[1]).toMatchObject({ kind: "reset" });
+    expect(replies[2]?.messages).toHaveLength(80);
+    expect(replies[3]?.displayRevision === replies[2]?.displayRevision).toBe(!gap);
+    if (gap) {
+      expect(messageIds(replies[3]!.messages)).toEqual(["0"]);
+      expect(state.chatMessages.at(-2)).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      expect(messageIds(state.chatMessages)[0]).toBe("0");
+    } else {
+      expect(replies[3]).toMatchObject({ offset: 0, sessionInfo: { activeLeafEntryId: "new" } });
+    }
+    expect(state.chatDisplayedLeafEntryId).toBe("new");
+    expect(messageIds(state.chatMessages).at(-1)).toBe("new");
+  });
+
+  test("keeps an authorized display on a genuine duplicate, not a rewritten same-ID broadcast", async () => {
+    await prepareProfileCatalog();
+    const { context, storePath } = await createCursorSession();
+    const profile = userProfiles.ensureProfileForEmail("duplicate@example.test");
+    linkUserChannelIdentity(profile.id, {
+      channelId: "telegram",
+      accountId: "default",
+      senderId: "42",
+    });
+    const senderIdentity = {
+      type: "observation",
+      senderKind: "human",
+      pluginId: "telegram",
+      accountId: "default",
+      id: "42",
+    };
+    const message = { role: "user", content: "Same content", __openclaw: { senderIdentity } };
+    const scope = currentScope(storePath);
+    await appendMessage(storePath, "same", "cached", {
+      ...message,
+      __openclaw: {
+        senderIdentity,
+        requesterOrigin: { sessionKey, operatorProfileId: profile.id },
+      },
+    });
+    const state = makeChatHost({
+      sessionKey: "main",
+      connectionEpoch: 1,
+      requestHandlers: {
+        "chat.history": async () => (await callChat<History>(context, "chat.history")).payload,
+      },
+    });
+    await loadChatHistory(state, { deferBranches: true });
+    const held = state.chatMessages.at(-1);
+    expect(held).toHaveProperty("__openclaw.senderDisplayProfileId", profile.id);
+    const send = vi.fn();
+    const publish = createTranscriptUpdateBroadcastHandler({
+      getSessionRowProjection: () => getSessionRowProjection(context),
+      broadcastToConnIds: send,
+      sessionEventSubscribers: { getAll: () => new Set<string>() },
+      sessionMessageSubscribers: { get: () => new Set(["subscriber"]) },
+    });
+    const replay = async () => {
+      send.mockClear();
+      await publish({ target: scope, messageId: "same", message });
+      expect(send.mock.calls[0]?.[0]).toBe("session.message");
+      const live = send.mock.calls[0]?.[1];
+      expect(live).toMatchObject({ messageId: "same", messageSeq: 2 });
+      applySessionMessagePayload(state, live, false, { kind: "live", activeRunId: null });
+      return asOptionalRecord(asOptionalRecord(live.message)?.["__openclaw"])?.transcriptPosition;
+    };
+    const before = await replay();
+    const heldRevision = state.chatHistoryPagination.displayRevision;
+    expect(heldRevision).toBeTruthy();
+    expect(held).toHaveProperty("__openclaw.transcriptPosition", before);
+    expect(state.chatMessages.at(-1)).toHaveProperty(
+      "__openclaw.senderDisplayProfileId",
+      profile.id,
+    );
+    await replaceTranscriptEvents(scope, [
+      transcriptEvent("cached", null, "user", "cached"),
+      { ...transcriptEvent("same", "cached", "user", "Same content"), message },
+    ]);
+    await waitForSessionTranscriptProjection(scope);
+    const reopened = await callChat<History>(context, "chat.history", {
+      sessionId,
+      messageId: "same",
+      limit: 1,
+    });
+    expect(reopened.payload?.messages).toMatchObject([{ __openclaw: { id: "same" } }]);
+    expect(reopened.payload?.displayRevision).toBeTruthy();
+    expect(reopened.payload?.displayRevision).not.toBe(heldRevision);
+    expect(requiresChatHistoryReload(reopened.payload!, sessionId, "id:same", heldRevision)).toBe(
+      true,
+    );
+    expect(await replay()).not.toEqual(before);
+    expect(state.chatMessages.at(-1)).not.toHaveProperty("__openclaw.senderDisplayProfileId");
   });
 
   test("refreshes sender display across transferred history pages and cursor deltas", async () => {
@@ -526,6 +745,203 @@ describe("chat.history cursor catch-up", () => {
     ]);
   });
 
+  test.each(["hidden", "rewrite", "contaminated"])(
+    "keeps pending and concurrent rows only on the active path (%s)",
+    async (mode) => {
+      await prepareProfileCatalog();
+      const { context, storePath } = await createCursorSession();
+      const scope = currentScope(storePath);
+      const profile = userProfiles.ensureProfileForEmail("refresh@example.test");
+      const hidden = mode === "hidden";
+      await appendMessage(storePath, "prior", "cached", {
+        role: "assistant",
+        content: mode !== "rewrite" ? "NO_REPLY" : "Visible",
+      });
+      await waitForSessionTranscriptProjection(scope);
+      const replies: History[] = [];
+      const state = makeChatHost({
+        sessionKey: "main",
+        connectionEpoch: 1,
+        requestHandlers: {
+          "chat.history": async (params: Record<string, unknown>) => {
+            const response = await callChat<History>(context, "chat.history", params);
+            if (!response.ok || !response.payload) {
+              throw new Error("history unavailable");
+            }
+            replies.push(response.payload);
+            expect(response.payload).not.toHaveProperty("nativeSource");
+            return response.payload;
+          },
+        },
+      });
+      await loadChatHistory(state, { deferBranches: true });
+      expect(state.chatDisplayedLeafEntryId).toBe("prior");
+      expect(messageIds(state.chatMessages)).toEqual(
+        mode !== "rewrite" ? ["cached"] : ["cached", "prior"],
+      );
+      const pending = {
+        role: "user",
+        content: "Pending",
+        __openclaw: { idempotencyKey: "queued:user" },
+      };
+      reduceChatSessionProjection(state, {
+        type: "sendPending",
+        runId: "queued",
+        message: pending,
+      });
+      if (hidden) {
+        expect(setAvatar(profile.id, new Uint8Array([1]), "image/png").ok).toBe(true);
+        await appendMessage(storePath, "next", "prior", { role: "user", content: "Next" });
+      } else {
+        await replaceTranscriptEvents(scope, [
+          transcriptEvent("cached", null, "user", "Replacement"),
+          transcriptEvent(
+            "prior",
+            "cached",
+            "assistant",
+            mode === "rewrite" ? "Reused ID" : "NO_REPLY",
+          ),
+          transcriptEvent("next", "prior", "user", "Next"),
+        ]);
+      }
+      await waitForSessionTranscriptProjection(scope);
+      if (mode === "contaminated") {
+        const latest = await callChat<History>(context, "chat.history", { limit: 1 });
+        applySessionMessagePayload(state, { message: latest.payload?.messages[0] }, false, {
+          kind: "live",
+          activeRunId: null,
+        });
+        expect(messageIds(state.chatMessages)).toContain("next");
+      }
+      const refresh = loadChatHistory(state, { deferBranches: true });
+      handleChatGatewayEvent(state, {
+        state: "final",
+        sessionKey: "main",
+        runId: "live",
+        message: { role: "assistant", content: "Concurrent" },
+      });
+      await refresh;
+      expect(replies[1]).toMatchObject({ kind: "reset" });
+      expect(state.chatDisplayedLeafEntryId).toBe("next");
+      expect(state.chatMessages.includes(pending)).toBe(hidden);
+      expect(
+        state.chatMessages.some((row) => asOptionalRecord(row)?.content === "Concurrent"),
+      ).toBe(hidden);
+      if (hidden) {
+        expect(replies.at(-1)).toMatchObject({
+          sessionInfo: { activeLeafEntryId: "next" },
+          messages: [],
+          newerCursor: expect.any(String),
+        });
+      }
+    },
+  );
+
+  test.each(["sibling", "append"])(
+    "publishes concurrent actual fanout only on the selected branch (%s)",
+    async (mode) => {
+      await prepareProfileCatalog();
+      const profile = userProfiles.ensureProfileForEmail("order@example.test");
+      const sibling = mode === "sibling";
+      const kinds: string[] = [];
+      const { context, storePath } = await createCursorSession();
+      const scope = currentScope(storePath);
+      const append = async (id: string, parent: string) => {
+        await appendMessage(storePath, id, parent, { role: "user", content: id });
+        await waitForSessionTranscriptProjection(scope);
+      };
+      const gate = Promise.withResolvers<void>();
+      let hold = false;
+      const state = makeChatHost({
+        sessionKey: "main",
+        connectionEpoch: 1,
+        requestHandlers: {
+          "chat.history": async (params: Record<string, unknown>) => {
+            if (hold) {
+              await gate.promise;
+            }
+            const payload = (
+              await callChat<History & { kind?: string }>(context, "chat.history", params)
+            ).payload;
+            kinds.push(payload?.kind ?? "page");
+            return payload;
+          },
+        },
+      });
+      await loadChatHistory(state, { deferBranches: true });
+      hold = true;
+      const refresh = loadChatHistory(state, { deferBranches: true });
+      const send = vi.fn();
+      const publish = createTranscriptUpdateBroadcastHandler({
+        getSessionRowProjection: () => getSessionRowProjection(context),
+        broadcastToConnIds: send,
+        sessionEventSubscribers: { getAll: () => new Set<string>() },
+        sessionMessageSubscribers: { get: () => new Set(["subscriber"]) },
+      });
+      await append("first", "cached");
+      await append("delivered", "first");
+      await publish({
+        target: scope,
+        messageId: "delivered",
+        message: { role: "user", content: "delivered" },
+      });
+      expect(send.mock.calls[0]?.[0]).toBe("session.message");
+      applySessionMessagePayload(state, send.mock.calls[0]?.[1], false, {
+        kind: "live",
+        activeRunId: null,
+      });
+      expect(messageIds(state.chatMessages)).toContain("delivered");
+      if (sibling) {
+        await append("selected", "cached");
+      }
+      expect(setAvatar(profile.id, new Uint8Array([1]), "image/png").ok).toBe(true);
+      gate.resolve();
+      await refresh;
+      expect(kinds.slice(0, 3)).toEqual(["page", "reset", "page"]);
+      expect(messageIds(state.chatMessages)).toEqual(
+        sibling ? ["cached", "selected"] : ["cached", "first", "delivered"],
+      );
+    },
+  );
+
+  test("distinguishes a sibling leaf from the selected path on a bounded read", async () => {
+    const { context, storePath } = await createCursorSession();
+    const append = async (id: string, parent: string) => {
+      const result = await appendMessage(storePath, id, parent, { role: "user", content: id });
+      expect(result.effectiveParentId).toBe(parent);
+      await waitForSessionTranscriptProjection(currentScope(storePath));
+    };
+    await append("a1", "cached");
+    const ancestor = await callChat<History>(context, "chat.history", { limit: 1 });
+    await append("b1", "cached");
+    const before = await callChat<History>(context, "chat.history", { limit: 1 });
+    await append("a2", "a1");
+    const after = await callChat<History>(context, "chat.history", { limit: 1 });
+    const anchor = (messageId: string) =>
+      callChat<History>(context, "chat.history", { messageId, limit: 1 });
+    const hidden = await anchor("b1");
+    const active = await anchor("a1");
+    const metadata = asOptionalRecord(
+      asOptionalRecord(before.payload?.messages[0])?.["__openclaw"],
+    );
+    const source = asOptionalRecord(metadata?.transcriptPosition)?.source;
+    expect(source).toEqual(expect.any(String));
+    // These rows look consecutive in both sequence spaces but are on different branches.
+    expect(before.payload?.messages).toMatchObject([
+      { __openclaw: { id: "b1", seq: 2, transcriptPosition: { source, rawSeq: 2 } } },
+    ]);
+    expect(after.payload?.messages).toMatchObject([
+      { __openclaw: { id: "a2", seq: 3, transcriptPosition: { source, rawSeq: 3 } } },
+    ]);
+    expect(hidden.payload?.messages).toEqual([]);
+    expect(ancestor.payload?.messages).toMatchObject([
+      { __openclaw: { id: "a1", seq: 2, transcriptPosition: { source, rawSeq: 1 } } },
+    ]);
+    expect(active.payload?.messages).toEqual(ancestor.payload?.messages);
+    expect(active.payload).toMatchObject({ sessionInfo: { activeLeafEntryId: "a2" } });
+    expect(hidden.payload).toMatchObject({ sessionInfo: { activeLeafEntryId: "a2" } });
+  });
+
   test("resets cached history after an appended leaf rewinds the active branch", async () => {
     const { context, storePath } = await createCursorSession([
       transcriptEvent("root", null, "user", "retained"),
@@ -556,6 +972,8 @@ describe("chat.history cursor catch-up", () => {
     });
     const delta = await callChat(context, "chat.history", { cursor: cached.payload!.deltaCursor });
     expect(delta).toMatchObject({ ok: true, payload: { kind: "reset" } });
+    const abandoned = await callChat(context, "chat.history", { messageId: "abandoned", limit: 1 });
+    expect(abandoned).toMatchObject({ ok: true, payload: { messages: [] } });
   });
 
   test.each(["offset", "messageId"] as const)("rejects cursor with %s", async (field) => {

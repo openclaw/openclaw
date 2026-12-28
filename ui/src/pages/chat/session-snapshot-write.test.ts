@@ -2,6 +2,10 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createDeferred } from "../../../../test/helpers/promise.js";
 import { requestResult, transactionComplete } from "../../lib/chat/control-ui-database.runtime.ts";
+import {
+  prependRecoveredHistory,
+  prependUniqueNativeMessages,
+} from "../../lib/chat/history-message-identity.ts";
 import type { ChatSessionSnapshot } from "./session-message-cache.ts";
 import {
   CHAT_SNAPSHOT_METADATA_STORE_NAME,
@@ -89,7 +93,7 @@ describe("snapshot write serialization and scheduling", () => {
     const value: ChatSessionSnapshot = {
       ...snapshot(),
       messages,
-      pagination,
+      pagination: { ...pagination, displayRevision: "display-1" },
       deltaCursor: "latest-cursor",
       transcriptMetadata: { key: "agent:main:saved", kind: "direct", contextTokens: 200_000 },
       messageReactions: { "message-0": reactions, "message-1099": reactions, missing: reactions },
@@ -103,6 +107,7 @@ describe("snapshot write serialization and scheduling", () => {
     );
     expect(restored?.pagination).toEqual({
       hasMore: true,
+      displayRevision: "display-1",
       needsBoundary: true,
       totalMessages: pagination.totalMessages,
     });
@@ -112,6 +117,35 @@ describe("snapshot write serialization and scheduling", () => {
     expect(restored?.transcriptMetadata?.contextTokens).toBe(200_000);
     expect(value.messages).toHaveLength(1_100);
     expect(JSON.stringify(restored).length).toBeLessThan(220_000);
+  });
+
+  it("restores only the contiguous cursor window when a recovered row fits on disk", async () => {
+    const row = {
+      role: "user",
+      content: "local",
+      __openclaw: { id: "local", seq: 1, transcriptPosition: { source: "native", rawSeq: 0 } },
+    };
+    const imported = (id: string) => ({
+      role: "assistant",
+      content: id,
+      __openclaw: { id, importedFrom: "claude-cli", cliSessionId: "cli", externalId: id },
+    });
+    const tail = imported("tail"),
+      gap = imported("gap");
+    const pagination = {
+      hasMore: true as const,
+      olderCursor: "before-tail",
+      displayRevision: "gen.current",
+    };
+    const messages = prependRecoveredHistory([row], [tail]);
+    writeSnapshotFixture(store, sessionKey, { ...snapshot(), messages, pagination });
+    await store.flush();
+    store.clearMemory();
+    const restored = await store.read(sessionKey);
+    expect(restored?.pagination).toEqual(pagination);
+    const backfill = prependUniqueNativeMessages([gap], restored?.messages ?? []);
+    expect(prependUniqueNativeMessages([row], backfill)).toEqual([row, gap, tail]);
+    expect(messages).toEqual([row, tail]);
   });
 
   it("keeps projected siblings at the tail boundary together", async () => {

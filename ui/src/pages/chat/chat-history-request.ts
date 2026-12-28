@@ -1,13 +1,22 @@
-import { DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS } from "@openclaw/gateway-client/browser";
+import {
+  DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS,
+  GatewayProtocolRequestTimeoutError,
+  type SessionProjectionEntry,
+} from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
 import type { GatewayBrowserClient } from "../../api/gateway.ts";
 import type { GatewaySessionRow } from "../../api/types.ts";
 import {
+  detachedHistoryPrefix,
+  historyRowForRevision,
   nativeHistoryMessageSourceId,
+  nativeHistoryMessageIdentity,
+  nativeHistoryMessageSourceIdentity,
   oldestNativeHistoryMessage,
 } from "../../lib/chat/history-message-identity.ts";
 import { visibleChatHistoryMessages } from "../../lib/chat/message-visibility.ts";
+import { isGatewayAccessDeniedError } from "../../lib/gateway-errors.ts";
 import {
   isUiSelectedGlobalSessionKey,
   resolveUiSelectedSessionAgentId,
@@ -28,6 +37,9 @@ import {
   isHistoryCursor,
   resolveChatHistoryPagination,
   historySessionId,
+  historyPosition,
+  isNativeHistoryRow,
+  hasMutableChannelDisplay,
 } from "./chat-history-snapshot.ts";
 import {
   chatHistoryRequests,
@@ -365,7 +377,224 @@ export async function requestChatSessionSnapshot(
   };
 }
 
-type OlderHistorySelector = { cursor: string } | { messageId: string; sessionId: string };
+/** A probe is only evidence for carrying old rows. Denials and unexpected errors remain terminal. */
+export function optionalHistoryProbe(error: unknown): undefined {
+  if (isGatewayAccessDeniedError(error)) {
+    throw error;
+  }
+  if (
+    error instanceof GatewayProtocolRequestTimeoutError ||
+    (error instanceof Error &&
+      error.name === "AbortError" &&
+      error.cause instanceof GatewayProtocolRequestTimeoutError) ||
+    (error instanceof GatewayRequestError && error.gatewayCode === "UNAVAILABLE")
+  ) {
+    return undefined;
+  }
+  throw error;
+}
+
+// Missing evidence can prevent reuse. Only an explicit contradiction invalidates
+// the candidate tail. Directional pages normally omit the active leaf.
+export function checkHistoryProbe(
+  page: ChatHistoryResult | undefined,
+  sessionId: string | null,
+  revision: string | undefined,
+  leaf: string | null | undefined,
+): boolean | null {
+  if (!page) {
+    return false;
+  }
+  const session = historySessionId(page);
+  const selected = page.sessionInfo?.activeLeafEntryId;
+  if (
+    page.windowReset ||
+    (session && sessionId && session !== sessionId) ||
+    (page.displayRevision && revision && page.displayRevision !== revision) ||
+    (selected !== undefined && leaf !== undefined && selected !== leaf)
+  ) {
+    return null;
+  }
+  return sessionId !== null && session === sessionId && page.displayRevision === revision;
+}
+
+// The server selects the active path. A live row is not a witness to the old
+// generation, and the CLI merge's ordinals do not locate the native head.
+export async function readHistoryAdvance(options: {
+  previousLeaf: string;
+  nextLeaf: string;
+  sessionId: string;
+  messagesAtRequest: unknown[];
+  tail: ChatHistoryResult;
+  acceptedSource?: string;
+  sameWindow?: boolean;
+  previousRevision?: string;
+  currentEntries: () => readonly SessionProjectionEntry[];
+  readAnchor: (id: string, limit?: number) => Promise<ChatHistoryResult>;
+  isCurrent: () => boolean;
+}): Promise<{ carry: boolean; selectedRows?: unknown[] } | null> {
+  const { previousLeaf, nextLeaf, sessionId, tail, acceptedSource, sameWindow } = options;
+  const matches = (id: string) => (row: unknown) =>
+    nativeHistoryMessageSourceIdentity(row) === "id:" + id;
+  const prior = matches(previousLeaf);
+  const selected = matches(nextLeaf);
+  const previous = historyPosition(options.messagesAtRequest.findLast(prior));
+  const current = historyPosition(tail.messages?.find(prior));
+  const first = tail.messages?.find(isNativeHistoryRow);
+  const source = historyPosition(first)?.source;
+  const sameSource = source && (acceptedSource ?? previous?.source) === source;
+  const sameRow = (position: ReturnType<typeof historyPosition>) =>
+    Boolean(
+      previous &&
+      position &&
+      previous.source === position.source &&
+      previous.rawSeq === position.rawSeq &&
+      (!acceptedSource || position.source === acceptedSource),
+    );
+  const check = (page?: ChatHistoryResult) =>
+    checkHistoryProbe(page, sessionId, tail.displayRevision, nextLeaf);
+  let carry = sameRow(current);
+  let selectedRows: unknown[] = [];
+  if (
+    !current &&
+    (sameWindow || sameSource || (previous && !first)) &&
+    (!previous || resolveChatHistoryPagination(tail).hasMore)
+  ) {
+    const anchor = await options.readAnchor(previousLeaf);
+    const verified = check(anchor);
+    if (!options.isCurrent() || verified === null) {
+      return null;
+    }
+    // A hidden anchor issues a continuation only on a hit. Archive and closed
+    // interval hits cannot attest to the currently selected leaf.
+    carry =
+      verified &&
+      anchor.sessionInfo?.activeLeafEntryId === nextLeaf &&
+      (previous
+        ? sameRow(historyPosition(anchor.messages?.find(prior)))
+        : Boolean(anchor.newerCursor));
+    if (carry && !first) {
+      selectedRows = anchor.messages?.filter(prior) ?? [];
+    }
+  }
+  const present = new Set(
+    [...(tail.messages ?? []), ...selectedRows].map(nativeHistoryMessageSourceIdentity),
+  );
+  // Membership proves the detached prefix even when a native append has
+  // entered the import tail. The contiguous page owns all overlapping rows.
+  const held = options.messagesAtRequest;
+  if (carry && tail.displayRevision && tail.displayRevision === options.previousRevision) {
+    const retained = held
+      .slice(0, detachedHistoryPrefix(held))
+      .filter((row) => !present.has(nativeHistoryMessageSourceIdentity(row)))
+      .map((row) => historyRowForRevision(row, tail.displayRevision));
+    selectedRows = retained.concat(selectedRows);
+    for (const row of retained) {
+      present.add(nativeHistoryMessageSourceIdentity(row));
+    }
+  }
+  // A cursorless refresh can start after live delivery. Native deltas also
+  // mark backscroll live, so keep their existing in-flight boundary.
+  const entries = options.currentEntries();
+  const priorDelta = first && tail.deltaCursor ? new Set(held) : undefined;
+  const missing = new Set<string>();
+  for (const { message, live } of entries) {
+    if (first && (!live || priorDelta?.has(message))) {
+      continue;
+    }
+    if (!prior(message) && historyPosition(message)) {
+      const id = nativeHistoryMessageSourceId(message);
+      if (id && !present.has("id:" + id)) {
+        missing.add(id);
+      }
+    }
+  }
+  const candidate =
+    !tail.messages?.some(selected) && entries.some(({ message }) => selected(message))
+      ? nextLeaf
+      : [...missing].at(-1);
+  if (candidate) {
+    missing.add(candidate);
+    // An exact ID centers a merged page, not a run of visible deliveries.
+    // Imports and hidden rows consume slots. Never chase beyond one page.
+    const limit = missing.size > 1 ? CHAT_HISTORY_OLDER_PAGE_LIMIT : 1;
+    const page = await options.readAnchor(candidate, limit).catch(optionalHistoryProbe);
+    const verified = check(page);
+    if (!options.isCurrent() || verified === null) {
+      return null;
+    }
+    if (verified && page?.sessionInfo?.activeLeafEntryId === nextLeaf) {
+      const rows = page.messages?.filter(
+        (row) => isNativeHistoryRow(row) && missing.has(nativeHistoryMessageSourceId(row) ?? ""),
+      );
+      if (rows?.length) {
+        // Positions order already verified native rows, never prove ancestry.
+        // Stable ties preserve all projections of the same source message.
+        selectedRows = selectedRows.concat(rows).toSorted((a, b) => {
+          const left = historyPosition(a);
+          const right = historyPosition(b);
+          return left && right && left.source === right.source ? left.rawSeq - right.rawSeq : 0;
+        });
+      }
+    }
+  }
+  return { carry, selectedRows };
+}
+
+type OlderHistorySelector =
+  | { cursor: string }
+  | { messageId: string; sessionId?: string; limit?: number };
+
+/** A global display invalidation need not collapse unaffected backscroll. One
+ * bounded head read must cover every held sender/quote; never chase older pages. */
+export async function revalidateHeldDisplay(
+  state: ChatState,
+  revision: string | undefined,
+  isCurrent: () => boolean,
+  signal: AbortSignal,
+): Promise<boolean | null> {
+  const { client, currentSessionId, chatDisplayedLeafEntryId, chatMessages } = state;
+  if (!client || !currentSessionId || !chatDisplayedLeafEntryId || !revision) {
+    return false;
+  }
+  const held = chatMessages.filter(hasMutableChannelDisplay);
+  if (
+    !held.length ||
+    held.length > CHAT_HISTORY_OLDER_PAGE_LIMIT ||
+    held.some((row) => !historyPosition(row))
+  ) {
+    return false;
+  }
+  const check = await requestOlderChatHistoryPage(
+    client,
+    state.sessionKey,
+    isUiSelectedGlobalSessionKey(state, state.sessionKey)
+      ? resolveUiSelectedSessionAgentId(state)
+      : undefined,
+    { offset: 0 },
+    isCurrent,
+    signal,
+  ).catch(optionalHistoryProbe);
+  const verified = checkHistoryProbe(check, currentSessionId, revision, chatDisplayedLeafEntryId);
+  if (!verified) {
+    return verified;
+  }
+  if (
+    !check ||
+    !isCurrent() ||
+    check.sessionInfo?.activeLeafEntryId !== chatDisplayedLeafEntryId ||
+    state.chatMessages !== chatMessages
+  ) {
+    return false;
+  }
+  const displayed = new Set(
+    check.messages?.filter(hasMutableChannelDisplay).map(nativeHistoryMessageIdentity),
+  );
+  return held.every((row) => {
+    const key = nativeHistoryMessageIdentity(row);
+    return key !== null && displayed.has(key);
+  });
+}
 
 export function chatHistoryOlderSelector(state: ChatState): OlderHistorySelector | null {
   const pagination = state.chatHistoryPagination;
@@ -384,7 +613,7 @@ export async function requestOlderChatHistoryPage(
   client: GatewayBrowserClient,
   sessionKey: string,
   requestAgentId: string | undefined,
-  selector: OlderHistorySelector,
+  selector: OlderHistorySelector | { offset: 0 },
   isCurrent: () => boolean,
   signal?: AbortSignal,
 ): Promise<ChatHistoryResult> {
@@ -401,9 +630,9 @@ export async function requestOlderChatHistoryPage(
             sessionKey,
             toolResultMaxChars: CHAT_HISTORY_TOOL_RESULT_MAX_CHARS,
             ...(requestAgentId ? { agentId: requestAgentId } : {}),
-            limit: "messageId" in selector ? 1 : CHAT_HISTORY_OLDER_PAGE_LIMIT,
-            maxBytes: CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
             ...selector,
+            limit: "messageId" in selector ? (selector.limit ?? 1) : CHAT_HISTORY_OLDER_PAGE_LIMIT,
+            maxBytes: CHAT_HISTORY_OLDER_PAGE_MAX_BYTES,
           },
           { signal: readSignal },
         ),

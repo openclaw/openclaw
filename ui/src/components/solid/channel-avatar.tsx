@@ -33,17 +33,22 @@ export const ChannelAvatar = defineSolidBridge<ChannelAvatarProps>(
     return (
       <>
         <span style={{ display: blobUrl() ? "none" : "contents" }}>{props.children}</span>
-        <Show when={blobUrl()}>
+        <Show when={blobUrl()} keyed>
           {(url) => (
             <img
               class="channel-avatar"
-              src={url()}
+              src={url}
               alt=""
               aria-hidden="true"
               width="20"
               height="20"
               decoding="async"
-              onError={() => setUndecodableRouteUrl(props.routeUrl ?? null)}
+              onError={() => {
+                // A retired image can report an error after a new revision has loaded.
+                if (blobUrl() === url) {
+                  setUndecodableRouteUrl(props.routeUrl ?? null);
+                }
+              }}
             />
           )}
         </Show>

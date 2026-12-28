@@ -2,6 +2,8 @@ import { prependUniqueNativeMessages } from "../../lib/chat/history-message-iden
 import type { ChatHistoryPagination } from "./chat-history-pagination.ts";
 import {
   CHAT_HISTORY_OLDER_PAGE_LIMIT,
+  checkHistoryProbe,
+  optionalHistoryProbe,
   requestOlderChatHistoryPage,
 } from "./chat-history-request.ts";
 import {
@@ -56,7 +58,7 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
   tail: Tail,
   isCurrent: () => boolean,
   signal: AbortSignal,
-): Promise<Tail> {
+): Promise<Tail | null> {
   const cursor = heldHistoryGapCursor({
     result: tail,
     previousMessages: state.chatMessages,
@@ -71,10 +73,16 @@ export async function fillHeldHistoryGap<Tail extends ChatHistoryResult>(
         { cursor },
         isCurrent,
         signal,
-      ).catch(() => undefined)
+      ).catch(optionalHistoryProbe)
     : undefined;
-  if (!older || older.windowReset || historySessionId(older) !== historySessionId(tail)) {
-    return tail;
+  const verified = checkHistoryProbe(
+    older,
+    historySessionId(tail),
+    tail.displayRevision,
+    tail.sessionInfo?.activeLeafEntryId,
+  );
+  if (!verified || !older) {
+    return verified === null ? null : tail;
   }
   return {
     ...tail,

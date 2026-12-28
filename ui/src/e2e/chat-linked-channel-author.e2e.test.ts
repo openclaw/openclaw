@@ -117,9 +117,10 @@ suite.define(() => {
         for (const id of ["observed-before", "observed-after"]) {
           const peer = page.locator(`.chat-group.user:has([data-entry-id="${id}"])`);
           expect(await peer.getAttribute("class")).toContain("chat-group--peer");
-          expect(
-            await peer.locator('.chat-avatar-slot img[src*="/api/users/alex/avatar"]').count(),
-          ).toBe(0);
+          // Authenticated profile images use blob URLs; neither peer has a photo.
+          expect(await peer.locator(".chat-avatar-slot img, .chat-avatar.user img").count()).toBe(
+            0,
+          );
         }
       },
     );

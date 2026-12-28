@@ -12,6 +12,8 @@ import { loadOlderChatHistoryPage, requestSharedHistory } from "./chat-history-r
 import { getChatHistoryLoadState, isChatHistoryRetrying } from "./chat-history-state.ts";
 import { loadChatHistory } from "./chat-history.ts";
 import { makeChatHost } from "./chat-host.test-support.ts";
+import { reduceChatSessionProjection } from "./history-merge.ts";
+import { applySessionMessagePayload } from "./session-message-apply.ts";
 import { cacheChatSessionSnapshot, readChatMessagesFromCache } from "./session-message-cache.ts";
 
 let historyClient: GatewayBrowserClient | undefined;
@@ -92,6 +94,73 @@ const requestError = (code: string, message: string, retryable: boolean, retryAf
   new GatewayRequestError({ code, message, retryable, retryAfterMs });
 
 describe("shared chat history transient recovery", () => {
+  it.each(["UNAVAILABLE", "FORBIDDEN", "arrival", "timeout", "denied arrival"])(
+    "handles a secondary anchor failure without admitting denied data (%s)",
+    async (mode) => {
+      const arrival = mode === "arrival" || mode === "timeout" || mode === "denied arrival";
+      const denied = mode === "FORBIDDEN" || mode === "denied arrival";
+      const row = (id: string, seq: number) => ({
+        role: "user",
+        content: id,
+        __openclaw: { id, seq, transcriptPosition: { source: "native", rawSeq: seq } },
+      });
+      const page = (id: string, seq: number) => ({
+        sessionInfo: { sessionId: "current", activeLeafEntryId: id },
+        messages: [row(id, seq)],
+        hasMore: true,
+        olderCursor: "older",
+      });
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce(page("prior", 1))
+        .mockResolvedValueOnce(arrival ? { ...page("new", 90), messages: [] } : page("new", 90));
+      if (arrival) {
+        request.mockResolvedValueOnce({ ...page("new", 90), messages: [row("prior", 1)] });
+      }
+      request.mockRejectedValueOnce(
+        requestError(
+          denied ? "FORBIDDEN" : "UNAVAILABLE",
+          "Probe failed",
+          mode === "timeout",
+          120_000,
+        ),
+      );
+      const state = makeChatHost({
+        sessionKey: "main",
+        connectionEpoch: 1,
+        requestHandlers: { "chat.history": request },
+      });
+      await loadChatHistory(state, { deferBranches: true });
+      const pending = {
+        role: "user",
+        content: "Pending",
+        __openclaw: { idempotencyKey: "local:user" },
+      };
+      if (arrival) {
+        reduceChatSessionProjection(state, {
+          type: "sendPending",
+          runId: "local",
+          message: pending,
+        });
+        applySessionMessagePayload(state, { message: row("new", 90) }, false, {
+          kind: "live",
+          activeRunId: null,
+        });
+      }
+      const refresh = loadChatHistory(state, { deferBranches: true });
+      if (mode === "timeout") {
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      await refresh;
+      expect(request).toHaveBeenCalledTimes(arrival ? 4 : 3);
+      expect(state.chatDisplayedLeafEntryId).toBe(denied ? "prior" : "new");
+      expect(getChatHistoryLoadState(state).phase).toBe(denied ? "failed" : "committed");
+      if (arrival && !denied) {
+        expect(state.chatMessages).toEqual([row("prior", 1), pending]);
+      }
+    },
+  );
+
   it.each([
     ["older", "recover"],
     ["older", "retire"],

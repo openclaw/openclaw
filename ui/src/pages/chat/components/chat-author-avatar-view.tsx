@@ -1,4 +1,4 @@
-import { createMemo, Show } from "solid-js";
+import { createMemo, Show, type Accessor } from "solid-js";
 import { ChannelAvatar } from "../../../components/solid/channel-avatar.tsx";
 import {
   IdentityAvatarImage,
@@ -43,6 +43,24 @@ function InitialsAvatar(props: {
   );
 }
 
+function createSenderAvatarPresentation(
+  view: Accessor<IdentityAvatarView>,
+  sender: Accessor<IdentityAvatarInput | undefined>,
+  channel: Accessor<ChannelSenderAvatarSource | undefined>,
+) {
+  const gateway = useAvatarGatewayContext();
+  const presentation = createIdentityAvatarPresentation(view);
+  const channelPhoto = createMemo(() => {
+    const state = presentation.state();
+    const author = sender();
+    // Do not mount a second authenticated loader while the profile is pending or usable.
+    return author && (state === "none" || state === "failed")
+      ? resolveChannelSenderAvatarUrl(author, channel(), gateway().resourceBasePath)
+      : null;
+  });
+  return { gateway, presentation, channelPhoto };
+}
+
 /** Small author marker shared by transcript bubbles and the pending-send queue. */
 export function ChatAuthorAvatar(props: ChatAuthorAvatarProps) {
   const authorGateway = useAvatarGatewayContext();
@@ -57,15 +75,11 @@ export function ChatAuthorAvatar(props: ChatAuthorAvatarProps) {
     sender: IdentityAvatarInput;
     label: string;
   }) {
-    const gateway = useAvatarGatewayContext();
-    const channelPhoto = createMemo(() =>
-      resolveChannelSenderAvatarUrl(
-        childProps.sender,
-        props.channelAvatar,
-        gateway().resourceBasePath,
-      ),
+    const { gateway, presentation, channelPhoto } = createSenderAvatarPresentation(
+      () => childProps.view,
+      () => childProps.sender,
+      () => props.channelAvatar,
     );
-    const presentation = createIdentityAvatarPresentation(() => childProps.view);
     return (
       <span
         ref={(element) => props.elementRef?.(element)}
@@ -144,10 +158,20 @@ export function UserAvatarSlot(props: {
   view: IdentityAvatarView;
   label: string;
   elementRef?: (element: HTMLElement) => void;
+  sender?: IdentityAvatarInput;
+  channelAvatar?: ChannelSenderAvatarSource;
+  mediaReadAllowed?: boolean;
 }) {
-  const presentation = createIdentityAvatarPresentation(() => props.view);
+  const { presentation, channelPhoto } = createSenderAvatarPresentation(
+    () => props.view,
+    () => props.sender,
+    () => props.channelAvatar,
+  );
   return (
-    <Show when={Boolean(props.view.imageUrl)} fallback={<UserInitials {...props} />}>
+    <Show
+      when={Boolean(props.view.imageUrl) && !channelPhoto()}
+      fallback={<UserInitials {...props} channelPhoto={channelPhoto()} />}
+    >
       <span
         ref={(element) => props.elementRef?.(element)}
         data-avatar-state={presentation.state()}
@@ -172,7 +196,10 @@ function UserInitials(props: {
   view: IdentityAvatarView;
   label?: string;
   elementRef?: (element: HTMLElement) => void;
+  channelPhoto?: string | null;
+  mediaReadAllowed?: boolean;
 }) {
+  const gateway = useAvatarGatewayContext();
   return (
     <div
       ref={(element) => props.elementRef?.(element)}
@@ -182,7 +209,15 @@ function UserInitials(props: {
       aria-label={props.label}
       aria-hidden={props.label ? undefined : "true"}
     >
-      {props.view.fallback.initials}
+      <Show when={props.channelPhoto} fallback={props.view.fallback.initials}>
+        <ChannelAvatar
+          routeUrl={props.channelPhoto}
+          authTokens={gateway().authTokens}
+          authReady={props.mediaReadAllowed !== false && Boolean(gateway().origin)}
+        >
+          {props.view.fallback.initials}
+        </ChannelAvatar>
+      </Show>
     </div>
   );
 }

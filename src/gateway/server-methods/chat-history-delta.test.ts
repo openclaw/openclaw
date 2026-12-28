@@ -4,6 +4,11 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createTempDirTracker } from "../../../test/helpers/temp-dir.js";
 import {
+  prependRecoveredHistory,
+  prependUniqueNativeMessages,
+} from "../../../ui/src/lib/chat/history-message-identity.ts";
+import { attachHistoryActivity } from "../../../ui/src/pages/chat/chat-history-request.ts";
+import {
   clearRuntimeConfigSnapshot,
   setRuntimeConfigSnapshot,
 } from "../../config/runtime-snapshot.js";
@@ -318,7 +323,14 @@ it("keeps stored calls unknown until the page includes their result", async () =
     activity: [activity("stored-result", completed)],
   });
   const refreshedDelta = await readDelta(scope, cursor);
-  for (const refreshed of [await readTail(scope), refreshedDelta]) {
+  const full = await readTail(scope);
+  const anchor = await readTail(scope, undefined, 1, "stored-call");
+  expectUnknownRead(anchor.activity);
+  const rows = (page: typeof full) =>
+    attachHistoryActivity({ messages: page.messages, activity: page.activity }).messages;
+  const detached = prependRecoveredHistory(rows(anchor), []);
+  expect(prependUniqueNativeMessages(rows(full), detached)).toEqual(rows(full));
+  for (const refreshed of [full, refreshedDelta]) {
     expect(refreshed.activity).toMatchObject([
       activity("stored-call", completed),
       activity("stored-result", completed),
@@ -409,7 +421,7 @@ async function readDelta(scope: TranscriptScope, cursor: string) {
   return result;
 }
 
-function readTail(scope: TranscriptScope, offset?: number, max = 20) {
+function readTail(scope: TranscriptScope, offset?: number, max = 20, messageId?: string) {
   return readChatHistoryPage({
     entry: { sessionId, updatedAt: 42 },
     provider: "openai",
@@ -421,7 +433,7 @@ function readTail(scope: TranscriptScope, offset?: number, max = 20) {
     maxHistoryBytes: maxBytes,
     effectiveMaxChars: 10_000,
     offset,
-    messageId: undefined,
+    messageId,
     ignoreCliSessionImports: true,
   });
 }

@@ -110,7 +110,7 @@ export async function handleChatHistoryRequest({
   const includePluginSteering = client?.connect.client?.id === GATEWAY_CLIENT_IDS.CONTROL_UI;
   const messageId = pageCursor?.messageId ?? wireMessageId;
   const deltaCursor = pageCursor ? undefined : cursor;
-  const displayCursor = createChatHistoryDisplayCursor();
+  const display = createChatHistoryDisplayCursor();
   const retainedSessionId = retainedTranscript?.sessionId;
   const requestedSessionId = retainedSessionId ?? pageCursor?.sessionId ?? wireSessionId;
   const selectorError = resolveChatHistorySelectorError(params, pageCursor, retainedSessionId);
@@ -539,7 +539,7 @@ export async function handleChatHistoryRequest({
                 toolResultMaxChars,
                 includePluginSteering,
                 agentId: sessionAgentId,
-                cursor: displayCursor.read(deltaCursor),
+                cursor: display.read(deltaCursor),
                 maxBytes: maxResponseBytes,
                 scope,
                 sessionKey: canonicalKey,
@@ -585,7 +585,7 @@ export async function handleChatHistoryRequest({
               kind: "delta",
               messages: delta.messages,
               ...(delta.activity.length > 0 ? { activity: delta.activity } : {}),
-              ...displayCursor.write(delta.deltaCursor),
+              ...display.write(delta.deltaCursor),
               pendingInputs,
               ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
               sessionInfo,
@@ -610,7 +610,7 @@ export async function handleChatHistoryRequest({
         ...responseFields,
         pendingInputs,
         ...(inputReceipts ? { inputReceipts, inputConsumptions } : {}),
-        ...(supportsDelta ? displayCursor.write(historyPage.deltaCursor) : {}),
+        ...display.page(sessionId, historyPage, Boolean(supportsDelta)),
         ...(historyPage.windowReset ? { windowReset: true } : {}),
         ...(historyPage.responseOffset !== undefined ? { offset: historyPage.responseOffset } : {}),
         defaults,

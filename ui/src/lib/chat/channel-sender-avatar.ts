@@ -8,7 +8,7 @@ export type ChannelSenderAvatarSource = Pick<
   "key" | "origin" | "channelAvatarUrl"
 >;
 
-/** A DM's native photo is presentation, never a profile or an ownership assertion. */
+/** Bind the native fallback to its exact DM. The renderer owns image precedence. */
 export function resolveChannelSenderAvatarUrl(
   sender: SenderIdentity,
   session: ChannelSenderAvatarSource | undefined,
@@ -18,7 +18,6 @@ export function resolveChannelSenderAvatarUrl(
   const origin = session?.origin;
   const route = session?.channelAvatarUrl;
   if (
-    sender.displayProfileId ||
     identity?.type !== "observation" ||
     identity.senderKind !== "human" ||
     !identity.pluginId ||

@@ -704,6 +704,7 @@ export function readSessionTranscriptHistoryAnchorPageFromProjection(
   const events = readVisibleHistoryRange(projection, start, endExclusive, history);
   return {
     events,
+    activeLeafEntryId: projection.state.leafEventId,
     ...(windowChange ? { windowReset: true } : {}),
     ...(windowChange || options.captureReadWindow
       ? { readWindow: captureHistoryReadWindow(history, events) }

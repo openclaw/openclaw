@@ -6,6 +6,8 @@ import {
 } from "@openclaw/gateway-client/browser";
 import { asNonArrayRecord } from "@openclaw/normalization-core/record-coerce";
 import { readTranscriptSenderIdentity } from "../../../../src/chat/sender-identity.js";
+import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { retainRecoveredPlacement } from "../../lib/chat/history-message-identity.ts";
 import { extractText } from "../../lib/chat/message-extract.ts";
 import { normalizeRoleForGrouping } from "../../lib/chat/message-normalizer.ts";
 import { sessionParticipantIdentityKey } from "../../lib/chat/sender-label.ts";
@@ -150,7 +152,11 @@ export function applySessionMessagePayload(
       );
       const metadata = asNonArrayRecord(asNonArrayRecord(previous?.message)["__openclaw"]);
       const prior = readTranscriptSenderIdentity(metadata.senderIdentity);
+      const held = readTranscriptDisplayPosition(metadata.transcriptPosition);
+      const live = readTranscriptDisplayPosition(sourceMetadata.transcriptPosition);
       if (
+        held?.source === live?.source &&
+        held?.rawSeq === live?.rawSeq &&
         metadata.senderDisplayProfileId &&
         prior &&
         sessionParticipantIdentityKey(prior) === sessionParticipantIdentityKey(sender)
@@ -163,6 +169,7 @@ export function applySessionMessagePayload(
       }
     }
   }
+  retainRecoveredPlacement(state.chatMessages, message);
   const projection = reduceChatSessionProjection(
     state,
     {

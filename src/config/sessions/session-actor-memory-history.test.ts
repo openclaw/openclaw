@@ -194,6 +194,12 @@ describe("memory actor history", () => {
       },
     });
     expect(messageIds(historical.messages)).toEqual(["old-user", "old-answer"]);
+    expect(historical.activeLeafEntryId).toBeUndefined();
+    expect(
+      await read("around-id", { options: { messageId: "current", maxMessages: 1 } }),
+    ).toMatchObject({
+      activeLeafEntryId: "current",
+    });
     expect(
       await read("by-id", {
         messageId: "old-answer",

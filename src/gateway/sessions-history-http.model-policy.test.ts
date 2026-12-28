@@ -20,6 +20,7 @@ import { prepareUserProfileCatalog } from "../state/user-profile-list.js";
 import {
   ensureCanonicalUserProfileForEmail,
   setCanonicalUserProfileRole,
+  setCanonicalUserProfileDisplayName,
 } from "../state/user-profile-writes.js";
 import { createOpenClawTestState } from "../test-utils/openclaw-test-state.js";
 import { resolveGatewayAuth } from "./auth.js";
@@ -237,6 +238,8 @@ describe("HTTP historical model disclosure", () => {
     await using stream = await openStream();
     expect(await stream.next()).toEqual(json);
 
+    const unrelated = await ensureCanonicalUserProfileForEmail("unrelated-reader@example.test");
+    await setCanonicalUserProfileDisplayName(unrelated.id, "New unrelated name");
     const id = await append("inline private model reply");
     const inline = await stream.next("message");
     expect(inline).toMatchObject({

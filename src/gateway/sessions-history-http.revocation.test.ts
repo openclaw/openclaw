@@ -126,6 +126,7 @@ vi.mock("./session-utils.js", () => ({
 
 // mock-isolation: Hold refresh and inline payload admission in memory without opening a transcript store.
 vi.mock("./session-history-state.js", () => ({
+  MAX_SESSION_HISTORY_LIMIT: 1000,
   readSessionHistorySnapshotAsync: async () => {
     if (fixture.readError) {
       throw fixture.readError;

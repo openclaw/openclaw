@@ -567,7 +567,9 @@ describe("chat history cursor revalidation", () => {
         },
         senderDisplayProfileId: "alex",
       });
-      const after = message("assistant", "After", "after", 4);
+      const after = message("assistant", "After", "after", 4, {
+        transcriptPosition: { source: "native", rawSeq: 4 },
+      });
       const fresh = message("assistant", "Recent", "recent", 103);
       const newer = message("user", "Still live", "live", 104);
       const tail =
@@ -625,7 +627,9 @@ describe("chat history cursor revalidation", () => {
   );
 
   it("keeps pending sends and native arrivals across a cursorless append", async () => {
-    const previous = message("assistant", "Previous", "previous", 2);
+    const previous = message("assistant", "Previous", "previous", 2, {
+      transcriptPosition: { source: "native", rawSeq: 2 },
+    });
     const appended = message("user", "Linked", "appended", 3, { senderDisplayProfileId: "alex" });
     const state = createState(() => ({
       messages: [previous, appended],
@@ -675,20 +679,30 @@ describe("chat history cursor revalidation", () => {
       };
       const previous = message("assistant", "Previous", "previous", 2);
       const tail = importsOnly ? [imported] : [imported, previous];
-      const state = createState(() => ({
-        messages: tail,
-        sessionInfo: sessionInfo({ activeLeafEntryId: "previous" }),
-        hasMore: true,
-        totalMessages: 250,
-        nextOffset: 2,
-        olderCursor: "cli-older",
-      }));
+      const state = createState(
+        vi
+          .fn()
+          .mockImplementationOnce(() => ({
+            messages: [old, previous],
+            sessionInfo: sessionInfo({ activeLeafEntryId: "previous" }),
+          }))
+          .mockImplementation(() => ({
+            messages: tail,
+            sessionInfo: sessionInfo({ activeLeafEntryId: "previous" }),
+            displayRevision: "same",
+            hasMore: true,
+            totalMessages: 250,
+            nextOffset: 2,
+            olderCursor: "cli-older",
+          })),
+      );
       state.chatDisplayedLeafEntryId = "previous";
       const old = message("user", "Older", "old", 1, {
         senderIdentity,
         senderDisplayProfileId: "alex",
       });
-      seedCachedHistory(state, [old, previous]);
+      seedCachedHistory(state, []);
+      await loadChatHistory(state);
       applySessionMessagePayload(
         state,
         persisted(message("user", "Older", "old", 1, { senderIdentity })),
@@ -703,6 +717,9 @@ describe("chat history cursor revalidation", () => {
         activeRunId: null,
       });
       await refresh;
+      expect(state.chatMessages).toEqual([...tail, newer]);
+      // On the next refresh the native arrival is held, not concurrent.
+      await loadChatHistory(state);
       expect(state.chatMessages).toEqual([...tail, newer]);
     },
   );
@@ -722,8 +739,13 @@ describe("chat history cursor revalidation", () => {
       senderDisplayName: "Alex",
       senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
     });
-    const state = createState(() => delta("unchanged", []));
-    seedCachedHistory(state, [linked], "unchanged");
+    const state = createState((params) =>
+      asOptionalRecord(params)?.cursor === "unchanged"
+        ? delta("unchanged", [])
+        : { messages: [linked], sessionInfo: sessionInfo(), deltaCursor: "unchanged" },
+    );
+    seedCachedHistory(state, []);
+    await loadChatHistory(state);
     applySessionMessagePayload(state, persisted(raw), false, { kind: "live", activeRunId: null });
     await loadChatHistory(state);
     expect(state.chatMessages).toEqual([linked]);
@@ -738,7 +760,9 @@ describe("chat history cursor revalidation", () => {
   it.each(["before", "during"])(
     "keeps only unsequenced finals arriving during a leaf refresh (arrival: %s)",
     async (arrival) => {
-      const common = message("user", "Shared parent", "parent", 1);
+      const common = message("user", "Shared parent", "parent", 1, {
+        transcriptPosition: { source: "native", rawSeq: 1 },
+      });
       const selected = message("assistant", "Selected child", "selected", 2);
       const page = createDeferred();
       const state = createState(async (params) => {
@@ -785,7 +809,17 @@ describe("chat history cursor revalidation", () => {
     },
   );
 
-  it.each(["append", "cursorless", "rewind", "rewrite"])(
+  const leafChanges = [
+    "append",
+    "cursorless",
+    "rewind",
+    "rewrite",
+    "sibling",
+    "ancestor",
+    "switch",
+    "advance",
+  ];
+  it.each(leafChanges)(
     "checks concurrent final custody when a bounded %s omits the previous leaf",
     async (mode) => {
       const cli = mode === "cursorless";
@@ -798,20 +832,37 @@ describe("chat history cursor revalidation", () => {
           externalId: "cli-turn",
         },
       };
-      const previous = message("user", "Previous", "previous", 20, {
-        transcriptPosition: { source: "native", rawSeq: 22 },
+      const fork = mode === "ancestor" || mode === "sibling";
+      const previous = message("user", "Previous", "previous", fork ? 2 : 20, {
+        transcriptPosition: { source: "native", rawSeq: fork ? (mode === "ancestor" ? 1 : 2) : 22 },
       });
-      const recent = message("user", "Recent", "recent", 102, {
+      const recent = message("user", "Recent", "recent", fork ? 3 : 102, {
         transcriptPosition: {
           source: mode === "rewrite" ? "other" : "native",
-          rawSeq: mode === "rewind" ? 106 : 104,
+          rawSeq: fork ? 3 : mode === "rewind" ? 106 : 104,
         },
       });
       const started = createDeferred();
       const release = createDeferred();
+      let tails = 0;
       const state = createState(async (params) => {
         if (asOptionalRecord(params)?.cursor) {
           return { kind: "reset" };
+        }
+        if (asOptionalRecord(params)?.messageId === "previous") {
+          return {
+            sessionInfo: sessionInfo({
+              activeLeafEntryId: mode === "switch" || mode === "advance" ? "other" : "recent",
+            }),
+            messages: mode === "sibling" || mode === "rewind" ? [] : [previous],
+          };
+        }
+        if (++tails === 2 && mode === "advance") {
+          return {
+            messages: [recent, message("user", "Latest", "other", 103)],
+            sessionInfo: sessionInfo({ activeLeafEntryId: "other" }),
+            hasMore: true,
+          };
         }
         started.resolve();
         await release.promise;
@@ -821,7 +872,7 @@ describe("chat history cursor revalidation", () => {
           hasMore: true,
           olderCursor: "older",
           nextOffset: cli ? 2 : 1,
-          totalMessages: cli ? 240 : 102,
+          totalMessages: fork ? 3 : cli ? 240 : 102,
           ...(!cli ? { deltaCursor: "fresh" } : {}),
         };
       });
@@ -833,7 +884,7 @@ describe("chat history cursor revalidation", () => {
         content: "Pending",
         __openclaw: { idempotencyKey: "queued:user" },
       };
-      if (cli) {
+      if (cli || fork) {
         reduceChatSessionProjection(state, {
           type: "sendPending",
           runId: "queued",
@@ -851,13 +902,32 @@ describe("chat history cursor revalidation", () => {
       expect(state.chatMessages.map(extractText)).toContain("Concurrent final");
       release.resolve();
       await refresh;
-      if (cli) {
+      if (mode === "advance") {
+        expect(state.chatMessages.map(extractText)).toEqual([
+          "Recent",
+          "Latest",
+          "Concurrent final",
+        ]);
+        expect(state.chatDisplayedLeafEntryId).toBe("other");
+        expect(tails).toBe(2);
+        return;
+      }
+      if (mode === "switch") {
+        expect(tails).toBe(2);
+        expect(state.chatDisplayedLeafEntryId).toBe("previous");
+        expect(state.chatMessages).not.toContainEqual(recent);
+        expect(cachedSnapshot(state)?.messages).not.toContainEqual(recent);
+        return;
+      }
+      if (cli || mode === "ancestor") {
         expect(state.chatMessages).toContainEqual(pending);
+      } else if (mode === "sibling") {
+        expect(state.chatMessages).toEqual([recent]);
       }
       expect(state.chatMessages.filter((item) => item !== pending).map(extractText)).toEqual(
         cli
           ? ["Imported", "Recent", "Concurrent final"]
-          : mode === "append"
+          : mode === "append" || mode === "ancestor"
             ? ["Recent", "Concurrent final"]
             : ["Recent"],
       );
@@ -865,6 +935,52 @@ describe("chat history cursor revalidation", () => {
       expect(state.chatHistoryPagination).toMatchObject({ olderCursor: "older" });
     },
   );
+
+  it("does not publish a bounded tail superseded during the previous-leaf probe", async () => {
+    const previous = message("user", "Previous", "previous", 2, {
+      transcriptPosition: { source: "native", rawSeq: 1 },
+    });
+    const stale = message("user", "Stale", "stale", 3, {
+      transcriptPosition: { source: "native", rawSeq: 3 },
+    });
+    const latest = message("user", "Latest", "latest", 3);
+    const issued = createDeferred();
+    const release = createDeferred();
+    const replacing = createDeferred();
+    const deliver = createDeferred();
+    let reads = 0;
+    const state = createState(async (params) => {
+      if (asOptionalRecord(params)?.messageId === "previous") {
+        issued.resolve();
+        await release.promise;
+        return { sessionInfo: sessionInfo({ activeLeafEntryId: "stale" }), messages: [previous] };
+      }
+      if (++reads === 1) {
+        return {
+          sessionInfo: sessionInfo({ activeLeafEntryId: "stale" }),
+          messages: [stale],
+          hasMore: true,
+        };
+      }
+      replacing.resolve();
+      await deliver.promise;
+      return { sessionInfo: sessionInfo({ activeLeafEntryId: "latest" }), messages: [latest] };
+    });
+    state.chatDisplayedLeafEntryId = "previous";
+    seedCachedHistory(state, [previous]);
+    const first = loadChatHistory(state);
+    await issued.promise;
+    const fresh = loadChatHistory(state, { supersedeInFlight: true });
+    release.resolve();
+    await replacing.promise;
+    expect(state.chatMessages).toEqual([previous]);
+    expect(cachedSnapshot(state)?.messages).toEqual([previous]);
+    deliver.resolve();
+    await expect(first).resolves.toMatchObject({ messages: [latest] });
+    await fresh;
+    expect(state.chatMessages).toEqual([latest]);
+    expect(cachedSnapshot(state)?.messages).toEqual([latest]);
+  });
 
   it("retains matching live pairing and compaction presentation on a leaf advance", async () => {
     const text = { type: "text", text: "Pairing details" };

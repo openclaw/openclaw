@@ -71,6 +71,8 @@ export type ChatHistoryPageAnchor = Pick<ChatHistoryPageCursor, "sessionId" | "s
 };
 
 export type ChatHistoryPage = {
+  /** Internal generation input for the opaque display receipt, never a CLI page coordinate. */
+  nativeSource?: string;
   encodedResponse?: Omit<ChatHistoryResponsePage, "messages" | "activity"> & {
     messages: Uint8Array<ArrayBuffer>;
     activity?: Uint8Array<ArrayBuffer>;

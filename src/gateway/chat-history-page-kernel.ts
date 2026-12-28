@@ -117,8 +117,13 @@ export async function readChatHistoryPageKernel(
     if (pageCursor && (!readPage.found || readPage.windowReset || source !== pageCursor.source)) {
       return { messages: [], windowReset: true };
     }
+    // An exact lookup can attest to the selected leaf only from the anchor's own read.
+    const selectedLeaf =
+      !direction && entry?.sessionId === sessionId && readPage.activeLeafEntryId !== undefined
+        ? { activeLeafEntryId: readPage.activeLeafEntryId }
+        : {};
     if (!readPage.found) {
-      return { messages: [] };
+      return { messages: [], ...selectedLeaf };
     }
     let pageMessages = readPage.messages;
     let overreadContextMessage = readPage.hasOverreadContext ? pageMessages[0] : undefined;
@@ -230,6 +235,8 @@ export async function readChatHistoryPageKernel(
     );
     const oldestSeq = readSequence(cursorMessages[0]);
     return {
+      ...selectedLeaf,
+      nativeSource: source,
       messages: attachReplyMessages(projected),
       ...(projection.activity.length ? { activity: projection.activity } : {}),
       ...(source
@@ -273,6 +280,7 @@ export async function readChatHistoryPageKernel(
     ? createTranscriptDisplaySource([readPage.displaySource])
     : undefined;
   return {
+    nativeSource: source,
     ...(incrementalTail.windowReset ? { windowReset: true } : {}),
     ...(includeActiveLeaf ? { activeLeafEntryId } : {}),
     ...(includeActiveLeaf &&

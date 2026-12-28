@@ -416,6 +416,7 @@ export function readSessionActorMemoryProjection(
       if (!row) {
         return {
           found: false,
+          activeLeafEntryId: tree.leafId,
           messages: [],
           totalMessages: history.length,
           hasOverreadContext: false,
@@ -431,6 +432,7 @@ export function readSessionActorMemoryProjection(
       if (!rows) {
         return {
           found: false,
+          activeLeafEntryId: tree.leafId,
           messages: [],
           totalMessages: history.length,
           hasOverreadContext: false,
@@ -462,6 +464,7 @@ export function readSessionActorMemoryProjection(
       const selected = rows.slice(start, endExclusive);
       return {
         found: true,
+        ...(rows === history ? { activeLeafEntryId: tree.leafId } : {}),
         messages: messages(selected, start),
         totalMessages: rows.length,
         hasOverreadContext: range.hasOverreadContext && start === range.readStart,

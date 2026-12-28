@@ -451,9 +451,21 @@ describe("full tail after a long live turn", () => {
     expect(state.chatHistoryPagination).toEqual({ hasMore: false, totalMessages: 7 });
   });
 
-  it("keeps the retryable boundary when the gap read fails", async () => {
+  it("clears history when access is denied during gap refill", async () => {
     const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
-      throw new Error("offline");
+      throw new GatewayRequestError(
+        missingScopeErrorShape({
+          missingScope: "operator.read",
+          requiredScopes: ["operator.read"],
+        }),
+      );
+    });
+    expect(state.chatMessages).toEqual([]);
+  });
+
+  it("keeps the retryable boundary when the gap read is unavailable", async () => {
+    const { state } = await loadAfterLiveTurn(tailFrom(2), async () => {
+      throw new GatewayRequestError({ code: "UNAVAILABLE", message: "offline" });
     });
     expect(state.chatMessages).not.toContainEqual(prompt);
     expect(state.chatHistoryPagination).toEqual({

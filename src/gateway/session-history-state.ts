@@ -11,6 +11,7 @@ import type {
   SessionHistoryTranscriptTarget,
 } from "../config/sessions/session-history-types.js";
 import { isIncognitoSessionKey } from "../shared/incognito-session-key.js";
+import { readUserProfileAliasRevision } from "../state/user-profile-events.js";
 import {
   projectChatDisplayMessages,
   projectChatDisplayMessagesWithState,
@@ -51,6 +52,8 @@ type InlineSessionHistoryAppend = {
   messageSeq?: number;
   shouldRefresh?: boolean;
 };
+
+export const MAX_SESSION_HISTORY_LIMIT = 1000;
 
 export async function readSessionHistorySnapshotAsync(
   params: SessionHistoryReadParams,
@@ -126,6 +129,9 @@ export class SessionHistorySseState {
   private cursor: string | undefined;
   private sentHistory: PaginatedSessionHistory;
   private profileDependent: boolean;
+  private aliases = readUserProfileAliasRevision();
+  // Null marks conflicting displays published since the last full snapshot.
+  private readonly authors = new Map<string, { avatar: unknown; label?: unknown } | null>();
   private rawTranscriptSeq: number;
   private turnBoundaryPending: boolean;
   private assistantErrorPending: boolean;
@@ -151,6 +157,7 @@ export class SessionHistorySseState {
     this.cursor = snapshot.history.windowReset ? undefined : params.cursor;
     this.sentHistory = snapshot.history;
     this.profileDependent = snapshot.hasProfileDependentSender ?? true;
+    this.rememberAuthors(snapshot.history.messages);
     this.rawTranscriptSeq = snapshot.rawTranscriptSeq;
     this.turnBoundaryPending = snapshot.turnBoundaryPending;
     this.assistantErrorPending = snapshot.assistantErrorPending;
@@ -161,8 +168,72 @@ export class SessionHistorySseState {
     return this.sentHistory;
   }
 
-  get hasProfileDependentSender(): boolean {
-    return this.profileDependent;
+  // Track distinct displayed authors, not transcript bodies. A full stream can
+  // cover more messages than the bounded preview retained for inline appends.
+  private rememberAuthors(messages: readonly SessionHistoryMessage[]): void {
+    if (!this.profileDependent) {
+      return;
+    }
+    for (const message of messages) {
+      if (this.authors.size > MAX_SESSION_HISTORY_LIMIT) {
+        return;
+      }
+      const meta = asOptionalRecord(message["__openclaw"]);
+      const sender = asOptionalRecord(meta?.senderIdentity);
+      const id =
+        meta?.senderDisplayProfileId ?? (sender?.type === "profile" ? sender.id : undefined);
+      if (typeof id !== "string") {
+        continue;
+      }
+      const prior = this.authors.get(id);
+      const avatar = meta?.senderProfileAvatarUrl;
+      if (prior === null) {
+        continue;
+      }
+      if (
+        prior &&
+        (prior.avatar !== avatar ||
+          (meta?.senderDisplayProfileId &&
+            "label" in prior &&
+            prior.label !== meta.senderDisplayName))
+      ) {
+        this.authors.set(id, null);
+      } else if (meta?.senderDisplayProfileId || !prior) {
+        this.authors.set(id, {
+          avatar,
+          ...(meta?.senderDisplayProfileId ? { label: meta.senderDisplayName } : {}),
+        });
+      }
+    }
+  }
+
+  get needsProfileRefresh(): boolean {
+    if (!this.profileDependent) {
+      return false;
+    }
+    // Unlinked observations have no displayed author. Link, unlink and merge
+    // commits advance the alias revision even when this map is empty.
+    if (
+      this.aliases !== readUserProfileAliasRevision() ||
+      this.authors.size > MAX_SESSION_HISTORY_LIMIT
+    ) {
+      return true;
+    }
+    for (const [id, author] of this.authors) {
+      if (!author) {
+        return true;
+      }
+      const display = resolveCurrentUserProfileDisplay(id);
+      if (
+        display.kind !== "resolved" ||
+        display.profileId !== id ||
+        display.avatarUrl !== author.avatar ||
+        ("label" in author && display.label !== author.label)
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   retainRecentMessages(maxMessages: number): PaginatedSessionHistory {
@@ -319,6 +390,7 @@ export class SessionHistorySseState {
           hasMore: false,
         });
         this.profileDependent ||= hasProfileDependentHistorySender(message);
+        this.rememberAuthors([emittedMessage]);
         return { message: emittedMessage, messageSeq: resolveMessageSeq(emittedMessage) };
       }
     }
@@ -341,6 +413,7 @@ export class SessionHistorySseState {
   }
 
   async refreshAsync(): Promise<PaginatedSessionHistory> {
+    const aliases = readUserProfileAliasRevision();
     const snapshot = await readSessionHistorySnapshotAsync({
       target: this.target,
       maxChars: this.maxChars,
@@ -356,6 +429,9 @@ export class SessionHistorySseState {
     this.transcriptPath = resolveTranscriptPathForComparison(snapshot.transcriptPath);
     this.sentHistory = snapshot.history;
     this.profileDependent = snapshot.hasProfileDependentSender ?? true;
+    this.aliases = aliases;
+    this.authors.clear();
+    this.rememberAuthors(snapshot.history.messages);
     return snapshot.history;
   }
 }

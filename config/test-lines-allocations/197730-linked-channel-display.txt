@@ -1,4 +1,4 @@
-# Issue #197730: 1606 net test lines, 1206 above the default allowance.
+# Issue #197730: 3181 net test lines, 2781 above the default allowance.
 # Native admission/persistence and pending-message parity; real Gateway + built UI
 # link/unlink/reassignment (including warm history cursors); independent renderer
 # own-side/source and raw-identity/reprojection contracts. Existing harnesses reused.
@@ -12,4 +12,17 @@
 # Real RPC quote coverage: optional display overflow preserves the sanitized bounded preview.
 # Leaf changes distinguish an already displayed sibling final from an in-flight arrival.
 # Bounded native and cursorless continuity and one-shot pairing/compaction publication across leaf changes.
-1206
+# Both chat renderers recover from failed profile photos; unchanged CLI refreshes retain older sender pages.
+# CLI display receipts survive session edits and cache trimming; staged pages reject mixed revisions.
+# Native pages agree across unlink; real sibling anchors fence pending sends and concurrent finals.
+# Active anchors preserve true ancestors across sibling writes and reject superseded branch reads.
+# Gateway-to-pane hidden and rewritten leaves, bounded catch-up, live imports and unrelated profile edits.
+# Real import-only and rewritten windows, exact live adoption, bounded revalidation and SSE display changes.
+# Real same-ID replacement fanout, concurrent delivery and older-page order across a 120-import CLI window.
+# Rewritten and detached CLI windows, hidden successors, concurrent branch fanout, and SSE replay scope.
+# Paired CLI anchors, optional read failures, restored boundaries and queued sender renames.
+# Scoped memory and disk sender previews, detached group continuity, activity adoption and reader visibility.
+# Off-tail remounts and quotes, superseding unlink, repeated hidden acknowledgements and paired fanout.
+# Gateway refill races and denied reads, spaced deliveries, selected order and mixed CLI tails.
+# Mixed-tail linked delivery before refresh and replacement despite a retained CLI archive hit.
+2781

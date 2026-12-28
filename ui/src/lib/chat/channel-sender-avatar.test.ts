@@ -37,6 +37,9 @@ describe("observed sender channel portraits", () => {
       sender: "1000000001",
     });
     expect(sender).toEqual(before);
+    expect(resolveChannelSenderAvatarUrl({ ...sender, displayProfileId: "person" }, session)).toBe(
+      url.pathname + url.search,
+    );
   });
 
   it.each([
@@ -78,8 +81,5 @@ describe("observed sender channel portraits", () => {
       resolveChannelSenderAvatarUrl({ name: sender.name, id: "1000000001" }, session),
     ).toBeNull();
     expect(resolveChannelSenderAvatarUrl(sender, undefined)).toBeNull();
-    expect(
-      resolveChannelSenderAvatarUrl({ ...sender, displayProfileId: "person" }, session),
-    ).toBeNull();
   });
 });

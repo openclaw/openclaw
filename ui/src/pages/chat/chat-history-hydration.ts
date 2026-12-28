@@ -1,12 +1,15 @@
 import {
-  readSessionMessageIdentity,
+  createSessionProjection,
   readSessionMessageSequence,
 } from "@openclaw/gateway-client/browser";
-import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
-import { readTranscriptDisplayPosition } from "../../../../src/chat/transcript-display-position.js";
+import { sameTranscriptGeneration } from "../../../../src/chat/transcript-display-position.js";
 import { GatewayRequestError } from "../../api/gateway-connect-errors.ts";
+import { t } from "../../i18n/index.ts";
 import { isAssistantHeartbeatAckForDisplay } from "../../lib/chat/heartbeat-display.ts";
-import { nativeHistoryMessageSourceIdentity } from "../../lib/chat/history-message-identity.ts";
+import {
+  nativeHistoryMessageSourceIdentity,
+  prependRecoveredHistory,
+} from "../../lib/chat/history-message-identity.ts";
 import {
   isHiddenAssistantStreamText,
   isVisibleChatHistoryMessage,
@@ -19,11 +22,17 @@ import { subscribeToSharedRequest } from "../../lib/shared-request-subscription.
 import {
   captureChatHistoryRun,
   chatHistoryRequestParams,
+  requestOlderChatHistoryPage,
+  revalidateHeldDisplay,
+  readHistoryAdvance,
+  optionalHistoryProbe,
   requestSharedHistory,
 } from "./chat-history-request.ts";
 import { formatChatHistoryLoadError, isRetryableChatReadError } from "./chat-history-retry.ts";
 import {
   type ObservedChatHistoryResult,
+  historyPosition,
+  isNativeHistoryRow,
   hasMutableChannelDisplay,
   retainedRawHistoryStart,
   isHistoryCursor,
@@ -34,6 +43,7 @@ import {
 } from "./chat-history-snapshot.ts";
 import {
   beginHistoryRequest,
+  getAcceptedChatHistorySession,
   chatHistoryRequests,
   ownsHistoryRequest,
   acceptsHistoryResult,
@@ -75,28 +85,6 @@ import {
 import { reconcileAuthoritativeTerminalHistory } from "./terminal-message-identity.ts";
 import { persistedCurrentToolStreamIds } from "./tool-stream-identity.ts";
 import { resetToolStream } from "./tool-stream-state.ts";
-
-// A bounded tail can omit the old leaf. Within the same native generation,
-// matching forward distances exclude a skipped branch or a reset-relative jump.
-function continuesNativeTail(leaf: unknown, first: unknown): boolean {
-  const position = (message: unknown) =>
-    readTranscriptDisplayPosition(
-      asOptionalRecord(asOptionalRecord(message)?.["__openclaw"])?.transcriptPosition,
-    );
-  const before = position(leaf);
-  const after = position(first);
-  const from = readSessionMessageSequence(leaf);
-  const to = readSessionMessageSequence(first);
-  return Boolean(
-    before &&
-    after &&
-    before.source === after.source &&
-    from !== null &&
-    to !== null &&
-    to > from &&
-    after.rawSeq - before.rawSeq === to - from,
-  );
-}
 
 export async function hydrateChatHistory(
   state: ChatHistoryHost,
@@ -205,34 +193,132 @@ export async function hydrateChatHistory(
     // The snapshot covers activity emitted before the foreground observer was
     // admitted; subsequent activity arrives through its acknowledged full stream.
     const messagesAtRequest = state.chatMessages;
+    const acceptedSource = getAcceptedChatHistorySession(state)
+      ? requests.acceptedHistory?.nativeSource
+      : undefined;
     let response = await request(readChatHistoryCursor(state));
     if (!isCurrent()) {
       return undefined;
     }
     const cursorReset = isHistoryCursor(response) && response.kind === "reset";
-    if (cursorReset) {
-      // Retain the rejected cursor until publication so a superseding read
-      // repeats the reset and fills any held prefix before adopting its tail.
-      response = await request();
-      if (!isCurrent()) {
+    const previousRevision = state.chatHistoryPagination?.displayRevision;
+    let generationChanged = false;
+    let displayRevalidated = false;
+    let carriesPending = false;
+    let selectedRows: unknown[] | undefined;
+    for (let attempt = 0; ; attempt++) {
+      if (attempt === 2) {
+        setChatHistoryLoad(state, {
+          phase: "failed",
+          sessionKey,
+          requestAgentId,
+          startup: method === "chat.startup",
+          message: t("chat.thread.earlierInterrupted"),
+          retryable: true,
+        });
         return undefined;
       }
-    }
-    // Only a Stop-style cursor reset can cut a transcript this pane shows from
-    // its start; a window reset asks for a fresh window instead.
-    if (cursorReset && !isHistoryCursor(response) && !requests.windowReset?.isCurrent()) {
-      const { fillHeldHistoryGap } = await import("./chat-history-held-gap.ts");
-      response = await fillHeldHistoryGap(
-        state,
-        client,
-        sessionKey,
-        requestAgentId,
-        response,
-        isCurrent,
-        read.signal,
-      );
-      if (!isCurrent()) {
-        return undefined;
+      // Keep the rejected cursor until publication. A follow-up read can
+      // supersede the candidate once before we leave a retryable failure.
+      if (cursorReset || attempt > 0) {
+        response = await request();
+        if (!isCurrent()) {
+          return undefined;
+        }
+      }
+      if (isHistoryCursor(response)) {
+        break;
+      }
+      if (cursorReset && !requests.windowReset?.isCurrent()) {
+        const { fillHeldHistoryGap } = await import("./chat-history-held-gap.ts");
+        const filled = await fillHeldHistoryGap(
+          state,
+          client,
+          sessionKey,
+          requestAgentId,
+          response,
+          isCurrent,
+          read.signal,
+        );
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (filled === null) {
+          continue;
+        }
+        response = filled;
+      }
+      const sameWindow =
+        previousRevision && response.displayRevision
+          ? sameTranscriptGeneration(previousRevision, response.displayRevision)
+          : undefined;
+      generationChanged = sameWindow === false;
+      const previousLeaf = state.chatDisplayedLeafEntryId;
+      const nextLeaf = response.sessionInfo?.activeLeafEntryId;
+      const sessionId = historySessionId(response);
+      if (
+        generationChanged ||
+        requests.windowReset?.isCurrent() ||
+        response.windowReset ||
+        !sessionId ||
+        sessionId !== state.currentSessionId ||
+        !previousLeaf ||
+        !nextLeaf
+      ) {
+        break;
+      }
+      if (previousLeaf === nextLeaf) {
+        if (
+          !previousRevision ||
+          !response.displayRevision ||
+          (!cursorReset && previousRevision === response.displayRevision) ||
+          !resolveChatHistoryPagination(response).hasMore
+        ) {
+          break;
+        }
+        const checked = await revalidateHeldDisplay(
+          state,
+          response.displayRevision,
+          isCurrent,
+          read.signal,
+        );
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (checked !== null) {
+          displayRevalidated = checked;
+          break;
+        }
+      } else {
+        const advance = await readHistoryAdvance({
+          previousLeaf,
+          nextLeaf,
+          sessionId,
+          messagesAtRequest,
+          tail: response,
+          acceptedSource,
+          sameWindow,
+          previousRevision,
+          currentEntries: () => getChatSessionProjection(state).entries,
+          readAnchor: (messageId, limit) =>
+            requestOlderChatHistoryPage(
+              client,
+              sessionKey,
+              requestAgentId,
+              { messageId, limit },
+              isCurrent,
+              read.signal,
+            ),
+          isCurrent,
+        }).catch(optionalHistoryProbe);
+        if (!isCurrent()) {
+          return undefined;
+        }
+        if (advance !== null) {
+          carriesPending = advance?.carry ?? false;
+          selectedRows = advance?.selectedRows;
+          break;
+        }
       }
     }
     const inFlightEvents =
@@ -247,8 +333,6 @@ export async function hydrateChatHistory(
     }
     // Live history wins even if a pending IndexedDB read settles in the next microtask.
     retireInitialChatSnapshot(state);
-    const previousMessages = state.chatMessages;
-    const previousPagination = state.chatHistoryPagination;
     const previousSessionId = state.currentSessionId ?? null;
     const previousDisplayedLeafEntryId = state.chatDisplayedLeafEntryId;
     const previousHistoryState = readChatHistoryState(state, readChatHistoryCursor(state));
@@ -317,6 +401,7 @@ export async function hydrateChatHistory(
       );
       return {
         messages: state.chatMessages,
+        nativeSource: acceptedSource,
         deltaCursor: response.deltaCursor,
         pendingInputs: response.pendingInputs,
         inputReceipts: response.inputReceipts,
@@ -330,24 +415,32 @@ export async function hydrateChatHistory(
       throw new Error("chat history page request returned a cursor reset");
     }
     const res = response;
-    // Fence concurrent run lifecycle before applying the response. A remount
-    // may replace the map itself, so compare its canonical run entries.
-    const runProjectionsBeforeApply = readRunProjections(state, sessionKey, requestAgentId);
     const messages = Array.isArray(res.messages) ? res.messages : [];
     const nextPagination = resolveChatHistoryPagination(res);
     const nextSessionId = historySessionId(res);
     const visibleMessages = visibleChatHistoryMessages(messages);
-    const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
-      host: state,
-      previousMessages,
-      sessionKey,
-      visibleMessages,
-    });
     const hasActiveLeafEntryId = Object.hasOwn(res.sessionInfo ?? {}, "activeLeafEntryId");
     const nextDisplayedLeafEntryId = hasActiveLeafEntryId
       ? res.sessionInfo?.activeLeafEntryId?.trim() || null
       : (previousDisplayedLeafEntryId ?? null);
-    const windowReset = requests.windowReset?.isCurrent() || res.windowReset === true;
+    const windowReset =
+      generationChanged || requests.windowReset?.isCurrent() || res.windowReset === true;
+    const refreshDisplay =
+      !displayRevalidated &&
+      (windowReset ||
+        cursorReset ||
+        !previousSessionId ||
+        previousSessionId !== nextSessionId ||
+        !res.displayRevision ||
+        res.displayRevision !== state.chatHistoryPagination.displayRevision);
+    // Capture live arrivals through the last read before publishing the new window.
+    const runProjectionsBeforeApply = readRunProjections(state, sessionKey, requestAgentId);
+    const previousTerminalMessages = reconcileAuthoritativeTerminalHistory({
+      host: state,
+      previousMessages: state.chatMessages,
+      sessionKey,
+      visibleMessages,
+    });
     const retainsTranscriptIdentity =
       !windowReset &&
       (!previousSessionId || !nextSessionId || previousSessionId === nextSessionId) &&
@@ -355,15 +448,18 @@ export async function hydrateChatHistory(
         previousDisplayedLeafEntryId === nextDisplayedLeafEntryId);
     const reconciledHistory = retainsTranscriptIdentity
       ? reconcileHistoryTail({
+          refreshDisplay,
+          previousPagination: state.chatHistoryPagination,
+          previousSessionId,
           nextMessages: visibleMessages,
           nextPagination,
           nextSessionId,
           previousMessages: previousTerminalMessages,
-          previousPagination,
-          previousSessionId,
         })
       : null;
-    const authoritativeMessages = reconciledHistory?.messages ?? visibleMessages;
+    const authoritativeMessages = selectedRows?.length
+      ? prependRecoveredHistory(selectedRows, visibleMessages)
+      : (reconciledHistory?.messages ?? visibleMessages);
     const scope = readChatSessionProjectionScope(state, {
       sessionKey,
       agentId: requestAgentId,
@@ -372,34 +468,10 @@ export async function hydrateChatHistory(
     });
     state.chatSubmissions?.observeInitialSession(sessionKey, client, nextSessionId);
     // CLI page ordinals include imports. Only a native row can establish continuity.
-    const firstNative = authoritativeMessages.find(
-      (message) =>
-        !readSessionMessageIdentity(message)?.isImported &&
-        readSessionMessageSequence(message) !== null,
-    );
-    // A shared parent does not establish custody of its previous child rows.
-    const carriesPending = Boolean(
-      !windowReset &&
-      nextSessionId &&
-      previousSessionId === nextSessionId &&
-      previousDisplayedLeafEntryId &&
-      nextDisplayedLeafEntryId &&
-      previousDisplayedLeafEntryId !== nextDisplayedLeafEntryId &&
-      (visibleMessages.some(
-        (message) =>
-          nativeHistoryMessageSourceIdentity(message) === "id:" + previousDisplayedLeafEntryId,
-      ) ||
-        (nextPagination.hasMore &&
-          continuesNativeTail(
-            messagesAtRequest.findLast(
-              (message) =>
-                nativeHistoryMessageSourceIdentity(message) ===
-                "id:" + previousDisplayedLeafEntryId,
-            ),
-            firstNative,
-          ))),
-    );
-    const selected = getChatSessionProjection(state, scope);
+    const firstNative = authoritativeMessages.find(isNativeHistoryRow);
+    const selected = generationChanged
+      ? createSessionProjection(scope)
+      : getChatSessionProjection(state, scope);
     let snapshotBase = selected;
     if (carriesPending) {
       const previous = getChatSessionProjection(state, {
@@ -408,7 +480,7 @@ export async function hydrateChatHistory(
       });
       const held = new Set(messagesAtRequest);
       // CLI totals include imports. Only the selected native leaf bounds arrivals.
-      const leaf = messages.findLast(
+      const leaf = authoritativeMessages.findLast(
         (message) =>
           nativeHistoryMessageSourceIdentity(message) === "id:" + nextDisplayedLeafEntryId,
       );
@@ -420,7 +492,9 @@ export async function hydrateChatHistory(
         }
         const seq = entry.identity?.sequence;
         return (
-          entry.live && !held.has(entry.message) && (seq == null || head == null || seq > head)
+          entry.live &&
+          !held.has(entry.message) &&
+          (seq == null || (!historyPosition(entry.message) && head != null && seq > head))
         );
       });
       const runs = Object.fromEntries(
@@ -445,7 +519,7 @@ export async function hydrateChatHistory(
     const held = start === null ? new Set(messagesAtRequest) : undefined;
     const retiredLive = new Set<unknown>();
     let reopen = false;
-    for (const entry of selected.entries) {
+    for (const entry of refreshDisplay ? selected.entries : []) {
       const identity = entry.identity;
       if (entry.pending || !identity || identity.isImported || identity.sequence === null) {
         continue;
@@ -602,7 +676,12 @@ export async function hydrateChatHistory(
       resetStream,
     });
 
-    return res;
+    return {
+      ...res,
+      nativeSource:
+        historyPosition(messages.find(isNativeHistoryRow))?.source ??
+        (!refreshDisplay ? acceptedSource : undefined),
+    };
   } catch (err) {
     if (!isCurrent()) {
       return undefined;

@@ -2,8 +2,16 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { STREAM_ERROR_FALLBACK_TEXT } from "@openclaw/ai/internal/shared";
+import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
 import { expect, it, vi } from "vitest";
 import type { ChatHistoryParams } from "../../../packages/gateway-protocol/src/schema/logs-chat.js";
+import { prependUniqueNativeMessages } from "../../../ui/src/lib/chat/history-message-identity.ts";
+import { handleChatGatewayEvent } from "../../../ui/src/pages/chat/chat-gateway.ts";
+import { loadChatHistory } from "../../../ui/src/pages/chat/chat-history.ts";
+import { makeChatHost } from "../../../ui/src/pages/chat/chat-host.test-support.ts";
+import { reduceChatSessionProjection } from "../../../ui/src/pages/chat/history-merge.ts";
+import { applySessionMessagePayload } from "../../../ui/src/pages/chat/session-message-apply.ts";
+import { readTranscriptDisplayPosition } from "../../chat/transcript-display-position.js";
 import { captureRuntimeConfigAsyncReader } from "../../config/config.js";
 import {
   appendTranscriptEvent,
@@ -22,30 +30,26 @@ import {
   linkUserChannelIdentity,
   unlinkUserChannelIdentity,
 } from "../../state/user-channel-identities.js";
-import { ensureCanonicalUserProfileForEmail } from "../../state/user-profile-writes.js";
+import {
+  ensureCanonicalUserProfileForEmail,
+  setCanonicalUserProfileDisplayName,
+} from "../../state/user-profile-writes.js";
 import { withEnvAsync } from "../../test-utils/env.js";
 import {
   withOpenClawTestState,
   type OpenClawTestState,
 } from "../../test-utils/openclaw-test-state.js";
 import { readChatHistoryMessageId } from "../session-history-tail.js";
+import { projectSessionMessagePayload } from "../session-transcript-message.js";
 import { readSessionMessageByIdAsync } from "../session-transcript-readers.js";
 import { historyPayload, historyRpc } from "./chat-history-fixture.test-support.js";
+import {
+  appendLocal,
+  cliMessage,
+  transcriptMessage,
+  writeCliRows,
+} from "./chat-history-handler.cli-import.test-support.js";
 import { createHistoryReadContext } from "./chat-history.test-helpers.js";
-
-function appendLocal(
-  scope: Parameters<typeof appendTranscriptMessage>[0],
-  role: string,
-  content: unknown,
-  timestamp?: number,
-  extra: Record<string, unknown> = {},
-  eventId?: string,
-) {
-  return appendTranscriptMessage(scope, {
-    message: { role, content, timestamp, ...extra },
-    eventId,
-  });
-}
 
 async function seedCliHistory(
   state: OpenClawTestState,
@@ -75,32 +79,18 @@ async function seedCliHistory(
     cliSessionId,
     timestamp,
     sourcePath,
+    archive: async (row: unknown) => {
+      const dir = state.sessionsDir();
+      await fs.mkdir(dir, { recursive: true });
+      await writeCliRows(
+        path.join(dir, `${scope.sessionId}.jsonl.reset.2026-09-30T00-00-00.000Z`),
+        [{ type: "session", version: 3, id: scope.sessionId }, row],
+      );
+    },
     append: appendLocal.bind(null, scope),
     native: cliMessage.bind(null, cliSessionId),
     write: (rows: unknown[]) => writeCliRows(sourcePath, rows),
   };
-}
-
-function cliMessage(
-  sessionId: string,
-  uuid: string,
-  role: string,
-  content: string,
-  timestamp: number,
-  parentUuid: string | null = null,
-) {
-  return {
-    type: role,
-    uuid,
-    parentUuid,
-    sessionId,
-    timestamp: new Date(timestamp).toISOString(),
-    message: { role, content },
-  };
-}
-
-function writeCliRows(sourcePath: string, rows: unknown[]) {
-  return fs.writeFile(sourcePath, rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
 }
 
 function withCliHistory(
@@ -117,22 +107,13 @@ const foundMessage = (content: string) => ({
 });
 const notFound = { ok: false, unavailableReason: "not_found" };
 
-function transcriptMessage(
-  id: string,
-  parentId: string | null,
-  role: string,
-  timestamp: number,
-  content: string,
-  extra: Record<string, unknown> = {},
-) {
-  return { type: "message", id, parentId, message: { role, timestamp, content, ...extra } };
-}
-
 const ids = (page: HistoryPage) => page.messages.map(readChatHistoryMessageId);
 const messageWithId = (page: HistoryPage, id: string) =>
   page.messages.find((message) => readChatHistoryMessageId(message) === id);
 
 type HistoryPage = {
+  displayRevision?: string;
+  stateRevision?: ChatHistoryParams["knownState"];
   messages: unknown[];
   hasMore?: boolean;
   nextOffset?: number;
@@ -173,7 +154,6 @@ async function withImportedHistory(
     fixture: {
       read: (params: HistoryRequest) => Promise<HistoryPage>;
       importedIds: string[];
-      sessionsDir: string;
     } & Awaited<ReturnType<typeof seedCliHistory>>,
   ) => Promise<void>,
   incognito = false,
@@ -204,7 +184,6 @@ async function withImportedHistory(
       ...fixture,
       read: await historyReader(scope.sessionKey, method),
       importedIds,
-      sessionsDir: state.sessionsDir(),
     });
   });
 }
@@ -305,7 +284,7 @@ it.each([false, true])(
 );
 
 it("shares archive visibility across CLI previews and full messages", async () => {
-  await withImportedHistory(1, "seed", async ({ read, sourcePath, sessionsDir, scope }) => {
+  await withImportedHistory(1, "seed", async ({ read, sourcePath, archive, scope }) => {
     await upsertSessionEntryCore(scope, { sessionStartedAt: 2000 });
     await replaceTranscriptEvents(scope, [
       { type: "session", version: 3, id: scope.sessionId },
@@ -330,13 +309,8 @@ it("shares archive visibility across CLI previews and full messages", async () =
         ),
       ),
     ]);
-    await fs.mkdir(sessionsDir, { recursive: true });
-    await writeCliRows(
-      path.join(sessionsDir, `${scope.sessionId}.jsonl.reset.2026-09-30T00-00-00.000Z`),
-      [
-        { type: "session", version: 3, id: scope.sessionId },
-        transcriptMessage("archived-original", null, "assistant", 100, "Retained archive original"),
-      ],
+    await archive(
+      transcriptMessage("archived-original", null, "assistant", 100, "Retained archive original"),
     );
     await writeCliRows(
       sourcePath,
@@ -388,47 +362,57 @@ it("shares archive visibility across CLI previews and full messages", async () =
 it("does not advertise a delta cursor for local rows in a CLI-bound history", async () => {
   await withCliHistory(async ({ scope, timestamp, append }) => {
     const local = await append("user", "Local question before CLI history exists", timestamp);
+    await append("assistant", "Local answer", timestamp + 1);
     const read = await historyReader(scope.sessionKey);
-    const page = await read({ limit: 10 });
-    expect(ids(page)).toContain(local.messageId);
+    const page = await read({ limit: 1 });
     expect(page).not.toHaveProperty("deltaCursor");
+    expect(page.displayRevision).toBeTruthy();
+    expect(page.olderCursor).toBeTruthy();
+    const older = await read({ cursor: page.olderCursor, limit: 1 });
+    expect(ids(older)).toContain(local.messageId);
+    expect(older.displayRevision).toBe(page.displayRevision);
   });
 });
+
+async function linkCliSender(sessionKey: string, senderId: string) {
+  const profile = await ensureCanonicalUserProfileForEmail(senderId + "@example.test");
+  const identity = { channelId: "telegram", accountId: "default", senderId };
+  linkUserChannelIdentity(profile.id, identity);
+  const senderIdentity = {
+    type: "observation",
+    pluginId: identity.channelId,
+    accountId: identity.accountId,
+    id: senderId,
+    senderKind: "human",
+  };
+  const requesterOrigin = { sessionKey, operatorProfileId: profile.id };
+  return {
+    profile,
+    identity,
+    senderIdentity,
+    linked: { __openclaw: { senderIdentity, requesterOrigin } },
+  };
+}
 
 it("displays the linked local sender in process-held CLI history", async () => {
   await withImportedHistory(
     1,
     "Native question",
     async ({ append, scope, read, importedIds, timestamp }) => {
-      const profile = await ensureCanonicalUserProfileForEmail("cli-sender@example.test");
-      const identity = { channelId: "telegram", accountId: "default", senderId: "cli-sender" };
-      linkUserChannelIdentity(profile.id, identity);
-      const senderIdentity = {
-        type: "observation",
-        pluginId: identity.channelId,
-        accountId: identity.accountId,
-        id: identity.senderId,
-        senderKind: "human",
-      };
-      const local = await append("user", "Linked local message", timestamp + 4, {
-        __openclaw: {
-          senderIdentity,
-          requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
-        },
-      });
-      const other = await ensureCanonicalUserProfileForEmail("another-sender@example.test");
-      linkUserChannelIdentity(other.id, { ...identity, senderId: "other" });
-      const adjacent = await append("user", "Adjacent linked message", timestamp + 5, {
-        __openclaw: {
-          senderIdentity: { ...senderIdentity, id: "other" },
-          requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: other.id },
-        },
-      });
+      const {
+        profile,
+        identity,
+        senderIdentity,
+        linked: author,
+      } = await linkCliSender(scope.sessionKey, "cli-sender");
+      const local = await append("user", "Linked local message", timestamp + 4, author);
+      const other = await linkCliSender(scope.sessionKey, "other");
+      const adjacent = await append("user", "Adjacent linked message", timestamp + 5, other.linked);
       using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
       const page = await read({ limit: 10 });
       expect(messageWithId(page, adjacent.messageId)).toHaveProperty(
         "__openclaw.senderDisplayProfileId",
-        other.id,
+        other.profile.id,
       );
       expect(
         reads.mock.calls
@@ -443,10 +427,38 @@ it("displays the linked local sender in process-held CLI history", async () => {
       const imported = messageWithId(page, importedIds[0]!);
       expect(imported).toBeDefined();
       expect(imported).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      const revision = async () => {
+        const tail = await read({ limit: 1, knownState: {} });
+        expect(ids(tail)).toEqual([adjacent.messageId]);
+        expect(tail).not.toHaveProperty("deltaCursor");
+        expect(tail.displayRevision).toBeTruthy();
+        return tail.displayRevision;
+      };
+      const before = await read({ limit: 1, knownState: {} });
+      const linked = before.displayRevision;
+      expect(await revision()).toBe(linked);
+      await upsertSessionEntryCore(scope, { label: "New session label" });
+      const after = await read({ limit: 1, knownState: {} });
+      expect(after.stateRevision?.sessionInfo).not.toBe(before.stateRevision?.sessionInfo);
+      expect(after.displayRevision).toBe(linked);
+      expect(await read({ messageId: local.messageId, limit: 1 })).toMatchObject({
+        sessionInfo: { activeLeafEntryId: adjacent.messageId },
+        messages: [{ __openclaw: { id: local.messageId } }],
+      });
+      expect((await read({ offset: 1, limit: 1 })).displayRevision).toBe(linked);
+      await setCanonicalUserProfileDisplayName(profile.id, "Renamed");
+      const renamed = await revision();
       unlinkUserChannelIdentity(profile.id, identity);
+      const unlinked = await revision();
       const refreshed = messageWithId(await read({ limit: 10 }), local.messageId);
       expect(refreshed).toMatchObject({ __openclaw: { senderIdentity } });
       expect(refreshed).not.toHaveProperty("__openclaw.senderDisplayProfileId");
+      linkUserChannelIdentity(other.profile.id, identity);
+      const reassigned = await revision();
+      unlinkUserChannelIdentity(other.profile.id, identity);
+      linkUserChannelIdentity(profile.id, identity);
+      const relinked = await revision();
+      expect(new Set([linked, renamed, unlinked, reassigned, relinked]).size).toBe(5);
     },
     true,
   );
@@ -459,46 +471,29 @@ it.each([3, 80])(
       count,
       "Native row",
       async ({ append, scope, read, timestamp }) => {
-        const profile = await ensureCanonicalUserProfileForEmail("off-page@example.test");
-        const identity = { channelId: "telegram", accountId: "default", senderId: "off-page" };
-        linkUserChannelIdentity(profile.id, identity);
-        const local = await append("user", "Older linked row", timestamp + 2, {
-          __openclaw: {
-            senderIdentity: {
-              type: "observation",
-              pluginId: identity.channelId,
-              accountId: identity.accountId,
-              id: identity.senderId,
-              senderKind: "human",
-            },
-            requesterOrigin: { sessionKey: scope.sessionKey, operatorProfileId: profile.id },
+        const { profile, identity, linked } = await linkCliSender(scope.sessionKey, "off-page");
+        const local = await append("user", "Older linked row", timestamp + 2, linked);
+        using reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
+        const latest = await read({ limit: 1 });
+        expect(latest.messages).toHaveLength(1);
+        expect(ids(latest)).not.toContain(local.messageId);
+        expect(
+          reads.mock.calls.some(([, command]) =>
+            command.type.startsWith("userProfiles.channelIdentity."),
+          ),
+        ).toBe(false);
+        const anchored = await read({ messageId: local.messageId, limit: 1 });
+        expect(messageWithId(anchored, local.messageId)).toHaveProperty(
+          "__openclaw.senderDisplayProfileId",
+          profile.id,
+        );
+        expect(reads).toHaveBeenCalledWith(
+          {},
+          {
+            type: "userProfiles.channelIdentity.displays",
+            candidates: [{ identity, profileId: profile.id }],
           },
-        });
-        const reads = vi.spyOn(stateReads, "executeExistingOpenClawStateRead");
-        try {
-          const latest = await read({ limit: 1 });
-          expect(latest.messages).toHaveLength(1);
-          expect(ids(latest)).not.toContain(local.messageId);
-          expect(
-            reads.mock.calls.some(([, command]) =>
-              command.type.startsWith("userProfiles.channelIdentity."),
-            ),
-          ).toBe(false);
-          const anchored = await read({ messageId: local.messageId, limit: 1 });
-          expect(messageWithId(anchored, local.messageId)).toHaveProperty(
-            "__openclaw.senderDisplayProfileId",
-            profile.id,
-          );
-          expect(reads).toHaveBeenCalledWith(
-            {},
-            {
-              type: "userProfiles.channelIdentity.displays",
-              candidates: [{ identity, profileId: profile.id }],
-            },
-          );
-        } finally {
-          reads.mockRestore();
-        }
+        );
       },
       true,
     );
@@ -673,6 +668,205 @@ it("deduplicates native history independently of log redaction", async () => {
     } finally {
       applyLoggingConfig(previousLogging);
       resetSecretRedactionRegistryForTest();
+    }
+  });
+});
+
+const delivered = ["live", "order", "successor", "immediate", "midpage", "mixed"];
+const during = ["during", "pair", "spaced"];
+const otherWindows = ["rewrite", "hidden", "profile", "sibling", "plain", "replay", "archive"];
+const windows = [...delivered, ...during, ...otherWindows];
+it.each(windows)("reconciles a merged CLI window (%s)", async (mode) => {
+  await withCliHistory(async ({ scope, timestamp, append, native, write, archive }) => {
+    if (mode === "archive") {
+      await append("user", "Retired", timestamp - 1, {}, "retired");
+    }
+    const { profile, senderIdentity, linked } = await linkCliSender(scope.sessionKey, "21");
+    await append("user", "Local", timestamp, mode === "rewrite" ? linked : {}, "root");
+    const hidden = mode === "hidden" || mode === "profile";
+    if (hidden) {
+      await append("assistant", "NO_REPLY", timestamp + 1, {}, "silent");
+    }
+    const paged = mode === "midpage" || mode === "immediate";
+    const spaced = mode === "spaced";
+    const paired = mode === "pair" || spaced;
+    const length = paged ? 1100 : mode === "order" || spaced ? 120 : 80;
+    const importedIds = Array.from({ length }, (_, i) => "import-" + i);
+    const imports = importedIds.map((uuid, i) =>
+      native(uuid, "assistant", "Imported " + i, timestamp + 100 + i, importedIds[i - 1] ?? null),
+    );
+    await write(mode === "profile" || mode === "replay" ? imports : imports.slice(0, 1));
+    const read = await historyReader(scope.sessionKey);
+    const state = makeChatHost({
+      sessionKey: scope.sessionKey,
+      connectionEpoch: 1,
+      requestHandlers: { "chat.history": read },
+    });
+    const load = () => loadChatHistory(state, { deferBranches: true });
+    await load();
+    expect(state.chatDisplayedLeafEntryId).toBe(hidden ? "silent" : "root");
+    if (mode === "profile") {
+      expect(state.chatMessages.map(readChatHistoryMessageId)).toEqual(importedIds);
+      await setCanonicalUserProfileDisplayName(profile.id, "Renamed");
+    }
+    if (mode === "archive") {
+      expect(state.chatMessages.map(readChatHistoryMessageId)).toContain("retired");
+      await archive(transcriptMessage("retired", null, "user", timestamp - 1, "Retired"));
+      await replaceTranscriptEvents(scope, [
+        transcriptMessage("new", null, "user", timestamp, "New"),
+      ]);
+      await write(imports);
+      const archived = await read({ messageId: "retired", limit: 1 });
+      expect(ids(archived)).toEqual(["retired"]);
+      const tail = await read({ limit: 80 });
+      expect(ids(tail)).toEqual(importedIds);
+      expect(archived.displayRevision).not.toBe(tail.displayRevision);
+      await load();
+      expect(state.chatDisplayedLeafEntryId).toBe("new");
+      expect(state.chatMessages.map(readChatHistoryMessageId)).toEqual(importedIds);
+      return;
+    }
+    const pending = {
+      role: "user",
+      content: "Pending",
+      __openclaw: { idempotencyKey: "queued:user" },
+    };
+    reduceChatSessionProjection(state, {
+      type: "sendPending",
+      runId: "queued",
+      message: pending,
+    });
+    if (mode === "plain" || mode === "replay") {
+      await replaceTranscriptEvents(scope, [
+        transcriptMessage("root", null, "user", timestamp, "Replacement"),
+      ]);
+      if (mode === "replay") {
+        await append("user", "Next", timestamp + 2, linked, "next");
+      }
+    } else if (mode === "rewrite") {
+      expect(state.chatMessages[0]).toHaveProperty("__openclaw.senderDisplayProfileId", profile.id);
+      await replaceTranscriptEvents(scope, [
+        transcriptMessage("root", null, "user", timestamp, "Local", {
+          __openclaw: { senderIdentity },
+        }),
+      ]);
+    } else {
+      if (paired) {
+        await append("user", "Middle", timestamp + 1, linked, "middle");
+      }
+      if (spaced) {
+        await append("assistant", "NO_REPLY", timestamp + 2, {}, "ack");
+      }
+      await append("user", "Next", timestamp + (spaced ? 110 : 2), linked, "next");
+    }
+    const delivery = async (id: string) => {
+      const raw = await readSessionMessageByIdAsync(scope, id);
+      const metadata = asOptionalRecord(asOptionalRecord(raw.message)?.["__openclaw"]);
+      const { payload } = projectSessionMessagePayload({
+        sessionKey: scope.sessionKey,
+        message: raw.message,
+        messageId: id,
+        messageSeq: raw.seq,
+        transcriptPosition: readTranscriptDisplayPosition(metadata?.transcriptPosition),
+      });
+      return () => {
+        expect(payload).not.toHaveProperty("message.__openclaw.requesterOrigin");
+        applySessionMessagePayload(state, payload, false, { kind: "live", activeRunId: null });
+        expect(state.chatMessages.map(readChatHistoryMessageId)).toContain(id);
+      };
+    };
+    const deliver = await delivery(mode === "replay" ? "root" : "next");
+    const middle = paired ? await delivery("middle") : undefined;
+    const recovered = delivered.includes(mode);
+    if (recovered || mode === "replay") {
+      deliver();
+    }
+    if (mode === "mixed") {
+      await append("user", "Latest", timestamp + 200, {}, "latest");
+    }
+    if (mode === "immediate") {
+      await append("assistant", "NO_REPLY", timestamp + 3, {}, "silent");
+    }
+    if (mode === "sibling") {
+      await appendTranscriptMessage(scope, {
+        eventId: "alternative",
+        parentId: "root",
+        message: { role: "assistant", content: "NO_REPLY", timestamp: timestamp + 3 },
+      });
+    }
+    await write(imports);
+    const refresh = load();
+    if (mode === "sibling" || during.includes(mode)) {
+      middle?.();
+      deliver();
+    }
+    handleChatGatewayEvent(state, {
+      state: "final",
+      sessionKey: scope.sessionKey,
+      runId: "live",
+      message: { role: "assistant", content: "Concurrent" },
+    });
+    const result = await refresh;
+    expect(result?.messages).toHaveLength(80);
+    const mixed = mode === "mixed";
+    const tail = mixed ? [...importedIds.slice(-79), "latest"] : importedIds.slice(-80);
+    expect(result?.messages?.map(readChatHistoryMessageId)).toEqual(tail);
+    if (mixed) {
+      expect(state.chatDisplayedLeafEntryId).toBe("latest");
+    }
+    if (mode === "rewrite" || mode === "plain" || mode === "replay") {
+      expect(state.chatMessages.map(readChatHistoryMessageId)).not.toContain("root");
+      expect(state.chatMessages).not.toContainEqual(pending);
+      expect(state.chatHistoryPagination.hasMore).toBe(true);
+    } else if (recovered || during.includes(mode)) {
+      const arrivals = middle ? ["middle", "next"] : ["next"];
+      const selected = mixed ? arrivals : ["root", ...arrivals];
+      const visibleIds = (rows: unknown[]) => rows.map(readChatHistoryMessageId).filter(Boolean);
+      const expectSelected = (expected = tail) => {
+        expect(visibleIds(state.chatMessages)).toEqual([...selected, ...expected]);
+        for (const id of arrivals) {
+          expect(messageWithId({ messages: state.chatMessages }, id)).toHaveProperty(
+            "__openclaw.senderDisplayProfileId",
+            profile.id,
+          );
+        }
+      };
+      expectSelected();
+      if (mode === "successor") {
+        for (const [index, id] of ["silent", "silent-again", "silent-last"].entries()) {
+          await append("assistant", "NO_REPLY", timestamp + 3 + index, {}, id);
+          await load();
+          expect(state.chatDisplayedLeafEntryId).toBe(id);
+          expectSelected();
+        }
+        await append("user", "Latest", timestamp + 200, {}, "latest");
+        await load();
+        expectSelected([...importedIds.slice(-79), "latest"]);
+      }
+      if (mode === "live") {
+        await setCanonicalUserProfileDisplayName(profile.id, "Renamed");
+        await append("assistant", "NO_REPLY", timestamp + 3, {}, "silent");
+        await load();
+        expectSelected();
+      }
+      if (mode === "order" || paged) {
+        if (mode === "midpage") {
+          deliver();
+        }
+        let older = await read({ cursor: result?.olderCursor, limit: 1000 });
+        let merged = prependUniqueNativeMessages(older.messages, state.chatMessages);
+        if (paged) {
+          expect(older.messages).toHaveLength(1000);
+          expect(visibleIds(merged)).toEqual([...selected, ...importedIds.slice(20)]);
+          older = await read({ cursor: older.olderCursor, limit: 1000 });
+          merged = prependUniqueNativeMessages(older.messages, merged);
+        }
+        expect(visibleIds(merged)).toEqual([...selected, ...importedIds]);
+      }
+    } else {
+      expect(state.chatMessages.map(readChatHistoryMessageId)).not.toContain("next");
+      expect(state.chatMessages).toContainEqual(pending);
+      expect(state.chatMessages).toContainEqual(expect.objectContaining({ content: "Concurrent" }));
     }
   });
 });

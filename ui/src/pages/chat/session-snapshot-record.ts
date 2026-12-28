@@ -1,5 +1,6 @@
 import { readSessionMessageSequence } from "@openclaw/gateway-client/browser";
 import { asOptionalRecord } from "@openclaw/normalization-core/record-coerce";
+import { detachedHistoryPrefix } from "../../lib/chat/history-message-identity.ts";
 import { removePairingQrContent } from "../../lib/chat/pairing-qr.ts";
 import {
   MAX_CHAT_THUMBNAILS,
@@ -35,6 +36,7 @@ const nonnegative = json.refine(json.number, (value) => value >= 0);
 const sessionKeySchema = json.refine(json.text, (value) => value.length > 0);
 const completePaginationSchema = json.object(
   {
+    displayRevision: json.optional(json.text),
     completeSnapshot: json.optional(json.literal(true)),
     hasMore: json.literal(false),
     totalMessages: json.optional(nonnegative),
@@ -43,6 +45,7 @@ const completePaginationSchema = json.object(
 );
 const morePaginationSchema = json.object(
   {
+    displayRevision: json.optional(json.text),
     hasMore: json.literal(true),
     nextOffset: json.optional(nonnegative),
     olderCursor: json.optional(json.refine(json.text, (value) => value.length > 0)),
@@ -216,13 +219,19 @@ export async function createSnapshotRecord(
       }
       start--;
     }
-    if (start > 0) {
+    // A detached prefix is not covered by the tail cursor. JSON cannot retain
+    // its object identity, so persist only the contiguous window it certifies.
+    const detached = detachedHistoryPrefix(messages);
+    if (start > detached) {
       // Display rows are not Gateway page boundaries. Reopen the held oldest
       // source before paging; the original cursor would skip the discarded rows.
       changes.messages = messages.slice(start);
       changes.pagination = trimmedChatHistoryPagination(source.pagination);
+    } else if (detached) {
+      start = detached;
+      changes.messages = messages.slice(start);
     }
-    let historyChanged = false;
+    let historyChanged = detached > 0;
     const retainedMessages = changes.messages ?? messages;
     if (retainedMessages.some((message) => readLiveTerminalRunId(message))) {
       const { reconcileTerminalCanvasMessages } = await import("./chat-thread-canvas.ts");

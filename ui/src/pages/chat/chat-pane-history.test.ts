@@ -924,28 +924,89 @@ it.each([
   },
 );
 
+function olderChannelSender() {
+  const senderIdentity = {
+    type: "observation",
+    senderKind: "human",
+    pluginId: "telegram",
+    accountId: "default",
+    id: "42",
+  };
+  const original = { ...nativeHistoryMessage(3), __openclaw: { seq: 3, senderIdentity } };
+  const linked = {
+    ...original,
+    __openclaw: {
+      ...original["__openclaw"],
+      senderDisplayProfileId: "alex",
+      senderDisplayName: "Alex",
+      senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
+    },
+  };
+  return { original, linked };
+}
+
+it.each(["linked", "never linked", "session rename", "run status"])(
+  "keeps older CLI history on cursorless refresh (%s)",
+  async (mode) => {
+    const sessionId = "session-current";
+    const tail = {
+      ...historyPage([5, 6], { sessionId }),
+      ...pagination(6, 2),
+      sessionInfo: { key: "main", kind: "direct", sessionId, activeLeafEntryId: "leaf" },
+      displayRevision: "display-1",
+      stateRevision: { sessionInfo: "unchanged" },
+    };
+    const metadata =
+      mode === "session rename"
+        ? { label: "Renamed" }
+        : mode === "run status"
+          ? { hasActiveRun: true, status: "running" }
+          : null;
+    const refresh = metadata
+      ? {
+          ...tail,
+          sessionInfo: { ...tail.sessionInfo, ...metadata },
+          stateRevision: { sessionInfo: "updated" },
+        }
+      : tail;
+    const { original, linked } = olderChannelSender();
+    const messages = [
+      mode === "linked" || mode === "session rename" ? linked : original,
+      nativeHistoryMessage(4),
+    ];
+    const { pane, state, request } = historyPane(
+      tail,
+      { sessionId, messages, ...pagination(6, 4), displayRevision: "display-1" },
+      refresh,
+      { ...refresh, displayRevision: "display-2" },
+    );
+    await loadChatHistory(state, { deferBranches: true });
+    await pane.loadOlderMessages(false);
+    expect(state.chatMessages).toEqual([...messages, ...tail.messages]);
+    state.chatMessage = "unsent draft";
+    await loadChatHistory(state, { deferBranches: true });
+    expect(request.mock.calls[2]?.[1]).not.toHaveProperty("cursor");
+    expect(state.chatMessages).toEqual([...messages, ...tail.messages]);
+    expect(state.chatHistoryPagination).toEqual({
+      ...pagination(6, 4),
+      displayRevision: "display-1",
+    });
+    await loadChatHistory(state, { deferBranches: true });
+    expect(state.chatMessages).toEqual(tail.messages);
+    expect(state.chatHistoryPagination).toEqual({
+      ...pagination(6, 2),
+      displayRevision: "display-2",
+    });
+    expect(state.chatMessage).toBe("unsent draft");
+  },
+);
+
 it.each(["reset", "cursorless"])(
   "retires a linked older page on a same-session %s refresh",
   async (mode) => {
     const sessionId = "session-current";
     const tail = { ...historyPage([5, 6], { sessionId }), ...pagination(6, 2) };
-    const senderIdentity = {
-      type: "observation",
-      senderKind: "human",
-      pluginId: "telegram",
-      accountId: "default",
-      id: "42",
-    };
-    const original = { ...nativeHistoryMessage(3), __openclaw: { seq: 3, senderIdentity } };
-    const linked = {
-      ...original,
-      __openclaw: {
-        ...original["__openclaw"],
-        senderDisplayProfileId: "alex",
-        senderDisplayName: "Alex",
-        senderProfileAvatarUrl: "/api/users/alex/avatar?v=1",
-      },
-    };
+    const { original, linked } = olderChannelSender();
     const older = { sessionId, ...pagination(6, 4) };
     const { pane, state, request } = historyPane(
       mode === "reset" ? { ...tail, deltaCursor: "before-unlink" } : tail,

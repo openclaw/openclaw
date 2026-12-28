@@ -389,6 +389,12 @@ export async function prepareCliSessionHistoryReader(
     },
     sequence,
     applyPagination(historyPage: ChatHistoryPage) {
+      // The merge key also changes on append. Only the native reader owns generations.
+      if (historyPage.nativeSource === indexCursorSource) {
+        historyPage.nativeSource = cached.displaySource
+          ? createTranscriptDisplaySource([cached.displaySource])
+          : undefined;
+      }
       const pagination = historyPage.pagination ?? historyPage.anchor;
       if (pagination) {
         pagination.messageSequences = Object.fromEntries(
@@ -431,6 +437,7 @@ export async function prepareCliSessionHistoryReader(
         const range = resolveHistoryAnchorPageRange(index.count, ordinal, options);
         return {
           messages: await readRange(range.readStart, range.endExclusive, options.maxBytes),
+          activeLeafEntryId: cached.leafEventId,
           totalMessages: index.count,
           found: true,
           offset: range.offset,

@@ -48,6 +48,7 @@ import { operatorSessionCap } from "./operator-role-policy.js";
 import type { GatewayClient } from "./server-methods/shared-types.js";
 import { resolveSessionHistoryUnavailableMessage } from "./session-history-error.js";
 import {
+  MAX_SESSION_HISTORY_LIMIT,
   readSessionHistorySnapshotAsync,
   SessionHistorySseState,
 } from "./session-history-state.js";
@@ -71,7 +72,6 @@ import {
 
 const log = createSubsystemLogger("gateway/sessions-history-sse");
 
-const MAX_SESSION_HISTORY_LIMIT = 1000;
 type HistoryPresentation = ReturnType<typeof prepareOperatorModelPresentation>;
 
 function projectHistory(snapshot: PaginatedSessionHistory, presentation: HistoryPresentation) {
@@ -499,7 +499,9 @@ async function serveAuthorizedSessionHistory(
   let streamStopped = false;
   let streamQueue = Promise.resolve();
   let pendingRefresh: { profilesOnly: boolean } | undefined;
-  let lastPresentationRestricted = true;
+  const membership = (presentation: HistoryPresentation) =>
+    presentation?.restrictsModels ? presentation.historyModelMembership : "unrestricted";
+  let publishedMembership: string | undefined;
   const streamResources: {
     heartbeat?: ReturnType<typeof setInterval>;
     unsubscribe?: () => void;
@@ -510,7 +512,7 @@ async function serveAuthorizedSessionHistory(
     snapshot: PaginatedSessionHistory,
     presentation: HistoryPresentation,
   ) {
-    lastPresentationRestricted = Boolean(presentation?.restrictsModels);
+    publishedMembership = membership(presentation);
     sseWrite(res, "history", {
       sessionKey: target.canonicalKey,
       ...projectHistory(snapshot, presentation),
@@ -628,9 +630,9 @@ async function serveAuthorizedSessionHistory(
       await publishStream((presentation) => {
         readHistory =
           !refresh.profilesOnly ||
-          lastPresentationRestricted ||
-          sseState.hasProfileDependentSender ||
-          Boolean(presentation?.restrictsModels);
+          publishedMembership === undefined ||
+          publishedMembership !== membership(presentation) ||
+          sseState.needsProfileRefresh;
         // Updates after this read starts need one trailing refresh.
         if (pendingRefresh === refresh) {
           pendingRefresh = undefined;
@@ -724,7 +726,10 @@ async function serveAuthorizedSessionHistory(
         if (refresh || nextEvent?.message === undefined) {
           return;
         }
-        lastPresentationRestricted ||= Boolean(presentation?.restrictsModels);
+        // Mixed disclosures cannot attest to the whole stream until a new snapshot.
+        if (publishedMembership !== membership(presentation)) {
+          publishedMembership = undefined;
+        }
         sseState.retainRecentMessages(MAX_SESSION_HISTORY_LIMIT);
         sseWrite(res, "message", {
           sessionKey: target.canonicalKey,
