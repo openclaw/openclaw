@@ -270,6 +270,12 @@ export class DiscordRealtimeSpeakerSession {
         if (this.lifecycle.status === "stopped") {
           return;
         }
+        if (isFinal && role === "assistant") {
+          const duplicate = this.playback.suppressDuplicateControlSpeech(text);
+          if (!duplicate && this.outputEnabled && !this.policy.handlesAgentConsult && text.trim()) {
+            this.recording.reply(text.trim());
+          }
+        }
         if (this.lifecycle.status === "closing") {
           if (role === "user" && isFinal && text.trim()) {
             this.recording.transcript(text.trim());
@@ -277,9 +283,6 @@ export class DiscordRealtimeSpeakerSession {
           return;
         }
         this.markProviderGenerationObserved();
-        if (isFinal && role === "assistant") {
-          this.playback.suppressDuplicateControlSpeech(text);
-        }
         if (role !== "user") {
           return;
         }

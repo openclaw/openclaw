@@ -17,6 +17,7 @@ export class DiscordRealtimeRecordingInput {
   hasAudio = false;
   eligible = true;
   unavailable: boolean;
+  readonly settled = createDeferred<void>();
   private readonly sealed = { audio: false, batch: false };
   private pending = 0;
   onChange: (() => void) | undefined;
@@ -59,6 +60,7 @@ export class DiscordRealtimeRecordingInput {
       .finally(() => {
         this.pending -= 1;
         this.onChange?.();
+        this.settleWhenComplete();
       });
   }
 
@@ -70,6 +72,13 @@ export class DiscordRealtimeRecordingInput {
   seal(input: "audio" | "batch"): void {
     this.sealed[input] = true;
     this.onChange?.();
+    this.settleWhenComplete();
+  }
+
+  private settleWhenComplete(): void {
+    if (this.complete) {
+      this.settled.resolve();
+    }
   }
 
   get complete(): boolean {
@@ -88,6 +97,9 @@ export class DiscordRealtimeRecording {
   private publishing = false;
   private finishCompletion: ReturnType<typeof createDeferred<void>> | undefined;
   private bytes = 0;
+  private readonly unsettled = new Set<Promise<void>>();
+  private readonly released = createDeferred<void>();
+  private replies: Promise<void> | undefined;
   private finals: Array<{ text: string; bytes: number; startedAt?: number }> = [];
 
   constructor(
@@ -99,6 +111,9 @@ export class DiscordRealtimeRecording {
   ) {}
 
   attach(input: DiscordRealtimeRecordingInput, speaker: { id: string; label: string }): void {
+    const settled = input.settled.promise;
+    this.unsettled.add(settled);
+    void settled.then(() => this.unsettled.delete(settled));
     if (this.stopped) {
       return;
     }
@@ -115,6 +130,7 @@ export class DiscordRealtimeRecording {
           return;
         }
         this.capture = input.capture;
+        this.capture?.replyDrains.add(this.drainReplies);
         this.speaker ??= speaker;
         this.inputCount += 1;
         this.firstStartedAt ??= input.startedAt;
@@ -159,7 +175,48 @@ export class DiscordRealtimeRecording {
     void this.publish();
   }
 
+  reply(text: string): void {
+    const capture = this.capture;
+    if (!capture?.isCurrent()) {
+      return;
+    }
+    const utterance = { text, startedAt: Date.now() };
+    const participants = Promise.race([Promise.all(this.unsettled), this.released.promise]);
+    const replies = Promise.all([this.replies, participants])
+      .then(() =>
+        publishRecordingUtterance(
+          capture,
+          this.params.entry,
+          { id: "assistant", label: "Assistant" },
+          utterance,
+        ),
+      )
+      .catch(() =>
+        this.params.warn(
+          "discord voice: assistant reply recording failed; check transcript storage.",
+        ),
+      )
+      .finally(() => {
+        if (this.replies === replies) {
+          this.replies = undefined;
+        }
+      });
+    this.replies = replies;
+  }
+
+  private readonly drainReplies = (): Promise<void> | undefined => {
+    this.released.resolve();
+    return this.replies;
+  };
+
   finish(): void | Promise<void> {
+    const replies = this.drainReplies();
+    this.capture?.replyDrains.delete(this.drainReplies);
+    const participants = this.finishParticipants();
+    return replies ? Promise.all([participants, replies]).then(() => undefined) : participants;
+  }
+
+  private finishParticipants(): void | Promise<void> {
     if (this.finishCompletion) {
       return this.finishCompletion.promise;
     }
