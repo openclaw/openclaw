@@ -55,25 +55,27 @@ export async function processDiscordVoiceSegment(
     (context) => Boolean(context) && conversationCurrent(),
   );
   const recording = params.recording;
+  const recordingActive = () => recording?.capture.isCurrent() && !recording.capture.stopping;
   let admitted: DiscordVoiceIngressContext | null = null;
-  if (!recording?.capture.isCurrent()) {
+  if (!recordingActive()) {
     params.onConversationOnly();
     admitted = await ingress;
   }
-  if (!recording?.capture.isCurrent() && (!admitted || !conversationCurrent())) {
+  if (!recordingActive() && (!admitted || !conversationCurrent())) {
     logVoiceVerbose(
       `segment unauthorized: guild ${entry.guildId} channel ${entry.channelId} user ${userId}`,
     );
     return { status: "excluded" };
   }
-  const speakerLabel = recording?.capture.isCurrent()
-    ? (await recording.speaker).label
-    : (admitted?.speakerLabel ?? userId);
-  if (!recording?.capture.isCurrent()) {
+  const speakerLabel =
+    recording && recordingActive()
+      ? (await recording.speaker).label
+      : (admitted?.speakerLabel ?? userId);
+  if (!recordingActive()) {
     params.onConversationOnly();
     admitted = await ingress;
   }
-  if (!recording?.capture.isCurrent() && (!admitted || !conversationCurrent())) {
+  if (!recordingActive() && (!admitted || !conversationCurrent())) {
     return { status: "excluded" };
   }
   const cfg = params.cfg;
@@ -105,7 +107,7 @@ export async function processDiscordVoiceSegment(
     );
     return { status: "empty", conversationAuthorized };
   }
-  if (recording?.capture.isCurrent() && !recording.capture.stopping) {
+  if (recording && recordingActive()) {
     await publishRecordingUtterance(
       recording.capture,
       entry,

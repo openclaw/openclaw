@@ -25,6 +25,35 @@ defineDiscordVoiceTests((harness) => {
   } = harness;
   const fixture = createDiscordRecordingFixture(harness);
 
+  it.each(["guest", "100000000000000001"])(
+    "requires conversation admission for queued audio while stop drains (%s)",
+    async (userId) => {
+      const f = await fixture("stt-tts");
+      await startTranscripts(f.manager, f.sink);
+      const queued = createDeferred<void>();
+      const write = createDeferred<void>();
+      f.entry.processingQueue = queued.promise;
+      const capture = f.entry.transcripts!;
+      capture.drains.add(() => write.promise);
+      const receiving = f.begin(userId);
+      f.streams.get(userId)!.end(Buffer.alloc(96_000, 1));
+      await receiving;
+      const stopping = stopTranscripts();
+      try {
+        await vi.waitFor(() => expect(capture.stopping).toBe(true));
+        queued.resolve();
+        await f.entry.processingQueue;
+        await Promise.all(f.conversations.mock.results.map((result) => result.value));
+        expect(transcribeAudioFileMock).toHaveBeenCalledTimes(userId === "guest" ? 0 : 1);
+        expect(f.sink).not.toHaveBeenCalled();
+      } finally {
+        queued.resolve();
+        write.resolve();
+        await stopping;
+      }
+    },
+  );
+
   it("keeps recording when realtime conversation has reached its speaker limit", async () => {
     const f = await fixture();
     await startTranscripts(f.manager, f.sink);

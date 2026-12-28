@@ -582,8 +582,6 @@ export const discordVoiceTranscriptsSourceProvider: TranscriptSourceProvider = {
     }
     capture.stopping = true;
     publishCaptureEpoch(key);
-    // Retirement makes the transcripts runtime reject writes, so accepted ones finish first.
-    // The capture holds them itself: a concurrent leave may already have dropped the voice session.
     const draining = [...capture.drains].flatMap((drain) => drain() ?? []);
     if (draining.length > 0) {
       await Promise.all(draining);
