@@ -376,10 +376,10 @@ describe("RealtimeCallHandler path routing", () => {
     }
   });
 
-  it("preserves a public path prefix ahead of serve.path", () => {
+  it("preserves a public path prefix ahead of serve.path", async () => {
     const { handler } = makeCallHarness({}, { config: { streamPath: "/custom/stream/realtime" } });
     handler.setPublicUrl("https://public.example:8443/api/voice/webhook");
-    const payload = handler.buildTwiMLPayload(
+    const payload = await handler.buildTwiMLPayload(
       makeRequest("/voice/webhook", "127.0.0.1:3334"),
       new URLSearchParams(),
       "CA-prefix",
@@ -391,7 +391,7 @@ describe("RealtimeCallHandler path routing", () => {
     );
   });
 
-  it("returns rejection TwiML when the pending stream-token cap is reached", () => {
+  it("returns rejection TwiML when the pending stream-token cap is reached", async () => {
     const { handler } = makeCallHarness(
       {},
       { deps: { manager: { getMaxConcurrentCalls: () => 1 } } },
@@ -404,7 +404,7 @@ describe("RealtimeCallHandler path routing", () => {
       });
     }
 
-    const payload = handler.buildTwiMLPayload(
+    const payload = await handler.buildTwiMLPayload(
       makeRequest("/voice/webhook", "127.0.0.1:3334"),
       new URLSearchParams("Direction=inbound"),
       "CA-over-cap",
@@ -412,6 +412,49 @@ describe("RealtimeCallHandler path routing", () => {
     expect(payload.statusCode).toBe(200);
     expect(payload.body).toContain("<Reject");
     expect(payload.body).not.toContain("<Stream");
+  });
+
+  it("settles a token-cap refusal before returning rejection TwiML", async () => {
+    const settled = createDeferred<void>();
+    const recordRejection = vi.fn(() => settled.promise);
+    const release = vi.fn();
+    const { handler } = makeCallHarness(
+      {},
+      {
+        deps: {
+          manager: {
+            getMaxConcurrentCalls: () => 1,
+            recordInboundCapacityRejection: recordRejection,
+            releaseInboundCallAdmission: release,
+          },
+        },
+      },
+    );
+    for (let index = 0; index < 10; index++) {
+      handler.issueStreamSession({
+        providerName: "twilio",
+        callId: `CA-cap-${index}`,
+        direction: "inbound",
+      });
+    }
+
+    const pending = handler.buildTwiMLPayload(
+      makeRequest("/voice/webhook", "127.0.0.1:3334"),
+      new URLSearchParams("Direction=inbound"),
+      "CA-over-cap",
+    );
+    let resolved = false;
+    void pending.then(() => {
+      resolved = true;
+    });
+    await Promise.resolve();
+    expect(recordRejection).toHaveBeenCalledOnce();
+    expect(resolved).toBe(false);
+
+    settled.resolve();
+    const payload = await pending;
+    expect(payload.body).toContain("<Reject");
+    expect(release).toHaveBeenCalledWith("CA-over-cap");
   });
 
   it("releases a pending inbound admission when its stream credential expires", () => {

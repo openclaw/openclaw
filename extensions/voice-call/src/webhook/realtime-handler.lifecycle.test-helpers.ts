@@ -124,7 +124,7 @@ export async function startRealtimeServer(
   callId = "CA-test",
   params = new URLSearchParams(),
 ) {
-  const payload = handler.buildTwiMLPayload(makeRequest("/voice/webhook"), params, callId);
+  const payload = await handler.buildTwiMLPayload(makeRequest("/voice/webhook"), params, callId);
   const streamUrl = payload.body.match(/wss:\/\/[^" ]+/)?.[0];
   if (!streamUrl) {
     throw new Error("TwiML did not contain a realtime stream URL");

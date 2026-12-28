@@ -91,6 +91,9 @@ function fixture(
     getActiveCalls: () => calls,
     endCall,
     processEvent,
+    admitInboundCall: vi.fn(async () => true),
+    releaseInboundCallAdmission: vi.fn(),
+    recordInboundCapacityRejection: vi.fn(async () => {}),
     createAutoResponseGuard: () => ({
       isCurrent: () => true,
       waitForPlayback: async () => () => true,
@@ -455,10 +458,8 @@ it("shares failed callbacks and successful retries without leaking stream tokens
     "/voice/stream/realtime",
   );
   const verification = vi.spyOn(carrier, "verifyWebhook");
-  let response = createDeferred<ReturnType<RealtimeCallHandler["buildTwiMLPayload"]>>();
-  const build = vi.fn(
-    () => response.promise as unknown as ReturnType<RealtimeCallHandler["buildTwiMLPayload"]>,
-  );
+  let response = createDeferred<Awaited<ReturnType<RealtimeCallHandler["buildTwiMLPayload"]>>>();
+  const build = vi.fn(() => response.promise);
   realtime(server, build);
   const send = await start("CallSid=CA-concurrent&Direction=inbound&CallStatus=ringing");
   const pair = async (attempt: number) => {
@@ -478,7 +479,7 @@ it("shares failed callbacks and successful retries without leaking stream tokens
   expect((await Promise.all([failed.owner, failed.duplicate])).map((r) => r.status)).toEqual([
     500, 500,
   ]);
-  response = createDeferred<ReturnType<RealtimeCallHandler["buildTwiMLPayload"]>>();
+  response = createDeferred<Awaited<ReturnType<RealtimeCallHandler["buildTwiMLPayload"]>>>();
   const retry = await pair(2);
   response.resolve(streamResponse("one-time-secret"));
   expect(await reply(retry.owner)).toContain("one-time-secret");
@@ -571,7 +572,7 @@ it.each(["outbound-api", "inbound"] as const)(
         '<Response><Play digits="ww123456#" /><Redirect method="POST">https://example.test</Redirect></Response>',
       );
     }
-    const build = vi.fn(() => streamResponse());
+    const build = vi.fn(async () => streamResponse());
     const { server, processEvent } = fixture(
       {
         provider: "twilio",

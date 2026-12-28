@@ -406,6 +406,42 @@ it("keeps a registration-owned reservation when transport cleanup releases it", 
   expect(manager.hasCallCapacity()).toBe(true);
 });
 
+it("reuses a pending reservation acquired during concurrent admission lookups", async () => {
+  const { manager, config } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  const details = { from: "+15550005555", to: "+15550000000" };
+  const results = await Promise.all([
+    manager.admitInboundCall("CA-concurrent", details),
+    manager.admitInboundCall("CA-concurrent", details),
+  ]);
+  expect(results).toEqual([true, true]);
+  expect(manager.hasCallCapacity()).toBe(false);
+});
+
+it("keeps an inbound admission after a failed save while a stream continuation remains", async () => {
+  const { manager, config, holdNextWrite } = await createDelayedStore();
+  config.inboundPolicy = "open";
+  manager.setInboundStreamContinuationProbe(() => true);
+  const gate = holdNextWrite();
+  const pending = manager.processEvent({
+    id: "evt-failed-save-continuation",
+    type: "call.initiated",
+    callId: "provider-failed-save",
+    providerCallId: "provider-failed-save",
+    direction: "inbound",
+    from: "+15550006666",
+    to: "+15550000000",
+    timestamp: Date.now(),
+  });
+  await gate.entered;
+  gate.fail();
+  await expect(pending).rejects.toThrow("Synthetic delayed persistence failure");
+  expect(manager.hasCallCapacity()).toBe(false);
+
+  manager.releaseInboundCallAdmission("provider-failed-save");
+  expect(manager.hasCallCapacity()).toBe(true);
+});
+
 it.each(["foreign", "revoked", "allowed"] as const)(
   "checks registered steering admission and effects (%s)",
   async (admission) => {

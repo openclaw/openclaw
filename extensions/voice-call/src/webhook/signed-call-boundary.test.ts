@@ -372,7 +372,7 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
       );
     }
     expect(processEvent).toHaveBeenCalledTimes(2);
-    expect(lookupCall).toHaveBeenCalledTimes(3);
+    expect(lookupCall).toHaveBeenCalledTimes(4);
     const chunks = [0xff, 0x7f, 0xfe].map((sample) => Buffer.alloc(160, sample));
     sendDocumentedTwilioMedia(matchingWs, MATCHING_STREAM_SID, chunks);
     sendDocumentedTwilioStop(matchingWs, MATCHING_CALL_SID, MATCHING_STREAM_SID);
@@ -401,7 +401,7 @@ it("binds signed Twilio calls before entering realtime lookup and bridge setup",
     if (!mismatched.streamUrl) {
       throw new Error("mismatched signed Twilio webhook did not return a realtime stream URL");
     }
-    expect(lookupCall).toHaveBeenCalledTimes(1);
+    expect(lookupCall).toHaveBeenCalledTimes(2);
     lookupCall.mockClear();
     processEvent.mockClear();
     createBridge.mockClear();

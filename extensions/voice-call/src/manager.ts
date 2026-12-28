@@ -75,6 +75,7 @@ export class CallManager {
   private readonly mutationQueue = new KeyedAsyncQueue();
   private readonly pendingCallAdmissions = new Set<CallId>();
   private readonly registrationOwnedInboundAdmissions = new Set<string>();
+  private inboundStreamContinuationProbe?: (providerCallId: string) => boolean;
   private readonly pendingWork = new Set<Promise<unknown>>();
   private readonly notifyHangupTimers = new Map<CallId, NodeJS.Timeout>();
   private initialization: Promise<void> | null = null;
@@ -518,9 +519,16 @@ export class CallManager {
       claimInboundAdmission: (providerCallId) => {
         this.registrationOwnedInboundAdmissions.add(providerCallId);
       },
-      finishInboundAdmission: (providerCallId) => {
+      finishInboundAdmission: (providerCallId, persisted) => {
         this.registrationOwnedInboundAdmissions.delete(providerCallId);
-        this.pendingCallAdmissions.delete(providerCallId);
+        if (persisted) {
+          this.pendingCallAdmissions.delete(providerCallId);
+          return;
+        }
+        const hasContinuation = this.inboundStreamContinuationProbe?.(providerCallId) ?? false;
+        if (!hasContinuation) {
+          this.pendingCallAdmissions.delete(providerCallId);
+        }
       },
       trackCallWork: this.trackCallWork,
       isStopping: () => this.closing,
@@ -685,9 +693,21 @@ export class CallManager {
     if (this.pendingCallAdmissions.has(providerCallId)) {
       return true;
     }
+    if (this.rejectedProviderCallIds.has(providerCallId)) {
+      return false;
+    }
     const retained = await this.runOperation(() =>
       findCallInStore(this.storePath, providerCallId, this.stateRuntime),
     );
+    if (this.getCallByProviderCallId(providerCallId)) {
+      return true;
+    }
+    if (this.pendingCallAdmissions.has(providerCallId)) {
+      return true;
+    }
+    if (this.rejectedProviderCallIds.has(providerCallId)) {
+      return false;
+    }
     if (retained) {
       return false;
     }
@@ -708,25 +728,26 @@ export class CallManager {
     this.pendingCallAdmissions.delete(providerCallId);
   }
 
+  setInboundStreamContinuationProbe(probe: (providerCallId: string) => boolean): void {
+    this.inboundStreamContinuationProbe = probe;
+  }
+
   recordInboundCapacityRejection(params: {
     providerCallId: string;
     from?: string;
     to?: string;
     timestamp?: number;
   }): Promise<void> {
-    rememberManagerReplayKey(this.rejectedProviderCallIds, params.providerCallId);
+    const providerCallId = params.providerCallId;
+    rememberManagerReplayKey(this.rejectedProviderCallIds, providerCallId);
     return this.runOperation(() =>
       this.mutationQueue.enqueue("state", async () => {
-        const retained = await findCallInStore(
-          this.storePath,
-          params.providerCallId,
-          this.stateRuntime,
-        );
+        const retained = await findCallInStore(this.storePath, providerCallId, this.stateRuntime);
         if (retained) {
           return;
         }
         const now = params.timestamp ?? Date.now();
-        const callId = params.providerCallId;
+        const callId = providerCallId;
         await persistCallRecord(
           this.storePath,
           {
@@ -747,7 +768,10 @@ export class CallManager {
           this.stateRuntime,
         );
       }),
-    );
+    ).catch((error: unknown) => {
+      this.rejectedProviderCallIds.delete(providerCallId);
+      throw error;
+    });
   }
 
   getActiveCalls(): CallRecord[] {

@@ -258,11 +258,11 @@ export class RealtimeCallHandler {
     return `${this.publicPathPrefix}${normalizeWebhookPath(this.config.streamPath ?? "/voice/stream/realtime")}`;
   }
 
-  buildTwiMLPayload(
+  async buildTwiMLPayload(
     req: http.IncomingMessage,
     params: URLSearchParams,
     callId: string,
-  ): WebhookResponsePayload {
+  ): Promise<WebhookResponsePayload> {
     const rawDirection = params.get("Direction");
     const previousOrigin = this.publicOrigin;
     if (!previousOrigin) {
@@ -280,20 +280,13 @@ export class RealtimeCallHandler {
       if (!session) {
         if (direction === "inbound") {
           if (!this.hasUsableInboundStream(callId)) {
-            this.manager.releaseInboundCallAdmission?.(callId);
-            const rejection = this.manager.recordInboundCapacityRejection?.({
+            await this.manager.recordInboundCapacityRejection?.({
               providerCallId: callId,
               from: params.get("From") ?? undefined,
               to: params.get("To") ?? undefined,
               timestamp: Date.now(),
             });
-            if (rejection) {
-              void rejection.catch((error: unknown) => {
-                console.warn(
-                  `[voice-call] Failed to record inbound capacity rejection for ${callId}: ${formatErrorMessage(error)}`,
-                );
-              });
-            }
+            this.manager.releaseInboundCallAdmission?.(callId);
           }
         }
         return {
@@ -633,6 +626,10 @@ export class RealtimeCallHandler {
       }
     }
     return false;
+  }
+
+  hasUsableInboundStreamForCall(callId: string): boolean {
+    return this.hasUsableInboundStream(callId);
   }
 
   private releaseInboundAdmissionIfUnstreamed(callId: string): void {

@@ -576,6 +576,9 @@ export async function createVoiceCallRuntime(params: {
     const realtimeHandler = webhookServer.getRealtimeHandler();
     if (realtimeHandler) {
       manager.streamSessionIssuer = (request) => realtimeHandler.tryIssueStreamSession(request);
+      manager.setInboundStreamContinuationProbe((callId) =>
+        realtimeHandler.hasUsableInboundStreamForCall(callId),
+      );
     }
 
     if (provider.name === "twilio" && config.streaming?.enabled) {

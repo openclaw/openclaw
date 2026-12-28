@@ -378,13 +378,15 @@ async function processEventInQueue(
         ...(callback ? buildCallbackMetadata(callback, effectiveConfig) : {}),
       },
     };
+    let persisted = false;
     try {
       await persistCallRecord(ctx.storePath, call, ctx.stateRuntime);
       ctx.activeCalls.set(callId, call);
       ctx.providerCallIdMap.set(providerCallId, callId);
+      persisted = true;
     } finally {
       if (event.direction === "inbound" && ctx.finishInboundAdmission) {
-        ctx.finishInboundAdmission(pendingKey);
+        ctx.finishInboundAdmission(pendingKey, persisted);
       } else {
         ctx.pendingCallAdmissions.delete(pendingKey);
       }
