@@ -86,10 +86,16 @@ extension OpenClawChatViewModel {
         guard let text = self.inputBeforeCursor,
               text.endIndex < self.input.endIndex || self.composerMentionQuery == nil,
               let hash = text.lastIndex(of: "#"),
-              !self.isPickedMention(at: hash), text[..<hash].last?.isWhitespace != false else { return nil }
+              !self.composerMentionPicks.contains(where: {
+                  let end = $0.start + $0.token.utf16.count
+                  return end > hash.utf16Offset(in: self.input) && $0.start < text.utf16.count
+              }), text[..<hash].last?.isWhitespace != false else { return nil }
         let query = String(text[text.index(after: hash)...])
         let withoutClosedCode = text[..<hash].replacingOccurrences(
-            of: #"(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)"#, with: "", options: .regularExpression)
+            of: #"(?m)^ {0,3}(`{3,})[^`\n]*$[\s\S]*?^ {0,3}\1`*[ \t]*$"# +
+                #"|(?<!`)(?!(?<=^ {0,3})`{3,}[^`\n]*$)(`+)(?!`)[\s\S]*?(?<!`)\2(?!`)"#,
+            with: "",
+            options: .regularExpression)
         if withoutClosedCode.contains("`") { return nil }
         if query.isEmpty, self.input[text.endIndex...].first?.isNumber == true { return nil }
         guard query.count <= 64, !query.contains(where: \.isNewline),

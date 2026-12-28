@@ -10,6 +10,7 @@ struct ChatSessionReferencePickerTests {
         ("see #release ", "release "),
         ("`a` #rel", "rel"),
         ("``a ` b`` #rel", "rel"),
+        ("```sh\nprintf '```'\n```\nsee #rel", "rel"),
         ("#12-hour clock", "12-hour clock"),
         ("#v2.1 notes", "v2.1 notes"),
     ])
@@ -31,6 +32,7 @@ struct ChatSessionReferencePickerTests {
         "``a ` #rel",
         "```\n`a` #rel",
         "```\n#rel",
+        "```sh\nprintf '```'\n#rel",
     ])
     func `other hashes stay text`(input: String) {
         #expect(self.query(in: input) == nil)
@@ -120,6 +122,13 @@ struct ChatSessionReferencePickerTests {
         #expect(model.input == linked + "then @Sam ")
         #expect(model.sessionPresence.composerSelection == NSRange(location: linked.utf16.count, length: 0))
         #expect(model.composerMentionPicks == [sam.shifted(by: linked.utf16.count - 8)])
+    }
+
+    @Test func `a search stops before a picked person`() {
+        let model = self.model(at: "#Release @Sam|")
+        #expect(model.composerSessionQuery == "Release @Sam")
+        model.sessionPresence.mentionPicks = [ChatMentionPick(profileID: "sam", name: "Sam", start: 9)]
+        #expect(model.composerSessionQuery == nil)
     }
 
     private func model(at marked: String) -> OpenClawChatViewModel {
