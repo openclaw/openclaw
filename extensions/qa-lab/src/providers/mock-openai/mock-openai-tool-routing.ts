@@ -371,16 +371,34 @@ function conflictsWithToolPlan(
   const calls = new Map(plan.waits?.map((wait) => [wait.plannedToolCallId, wait]));
   calls.set(plan.plannedToolCallId, plan);
   const current = plan.matchedWait && findCurrentToolOutput(input);
+  // Repeated delivery of one pending receipt can start independent polls.
+  // Only ancestors of the answered poll must themselves still be pending.
+  const ancestors = new Set([plan.plannedToolCallId]);
+  let wait = plan.matchedWait;
+  while (wait?.toolOutputCallId) {
+    const id = wait.toolOutputCallId.split("|", 1)[0];
+    if (ancestors.has(id)) {
+      break;
+    }
+    ancestors.add(id);
+    wait = calls.get(id);
+  }
   return input.some((call) => {
     // A partial replay can omit any call. Every supplied earlier receipt for
     // this poll must still point at its recorded run, even without a chain.
     if (current && call !== current && isResponsesToolCallOutput(call)) {
       const id = readToolOutputCallId(call);
       const prior = calls.get(id) ?? calls.get(id.split("|", 1)[0]);
-      return Boolean(
-        prior &&
-        (!matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId) ||
-          !isDeepStrictEqual(readPendingTarget(call), plan.matchedWait?.plannedToolArgs)),
+      if (!prior) {
+        return false;
+      }
+      if (!matchesMockCall(id, prior.plannedToolCallId, prior.plannedToolItemId)) {
+        return true;
+      }
+      const target = readPendingTarget(call);
+      return (
+        (ancestors.has(prior.plannedToolCallId) || target !== undefined) &&
+        !isDeepStrictEqual(target, plan.matchedWait?.plannedToolArgs)
       );
     }
     if (
@@ -424,34 +442,38 @@ function readEchoedWaits(
   // earlier poll could be silently skipped at restart.
   const calls = new Map<string, ResponsesInputItem>();
   const waits: MockToolPlan[] = [];
+  let toolOutputCallId = readToolOutputCallId(input[chain.first - 1]);
   for (let i = chain.first; i <= chain.last; i++) {
     const item = input[i];
-    if (!item || typeof item.call_id !== "string") {
+    if (!item) {
       continue;
     }
     if (isResponsesToolCallOutput(item)) {
-      const call = calls.get(item.call_id);
-      if (
-        call &&
-        isDeepStrictEqual(readWaitArguments(call), chain.args) !==
-          isDeepStrictEqual(readPendingTarget(item), chain.args)
-      ) {
+      const id = readToolOutputCallId(item);
+      const call = calls.get(id.split("|", 1)[0]);
+      if (!call) {
+        continue;
+      }
+      const sameWait = isDeepStrictEqual(readWaitArguments(call), chain.args);
+      const sameResult = isDeepStrictEqual(readPendingTarget(item), chain.args);
+      if (sameWait !== sameResult || (sameWait && !matchesMockCall(id, call.call_id, call.id))) {
         return null;
+      }
+      if (sameWait) {
+        toolOutputCallId = id;
       }
       continue;
     }
-    if (item.type !== "function_call" || item.name !== "wait") {
+    if (item.type !== "function_call" || item.name !== "wait" || typeof item.call_id !== "string") {
       continue;
     }
     calls.set(item.call_id, item);
-    if (typeof item.id === "string") {
-      calls.set(`${item.call_id}|${item.id}`, item);
-    }
     if (isDeepStrictEqual(readWaitArguments(item), chain.args)) {
       waits.push({
         plannedToolCallId: item.call_id,
         plannedToolName: "wait",
         plannedToolArgs: chain.args,
+        toolOutputCallId,
         ...(typeof item.id === "string" ? { plannedToolItemId: item.id } : {}),
       });
     }
@@ -532,7 +554,7 @@ export function readScenarioToolCompletion(
           ...(hasCodeModeControlOutput ? { plannedWireToolName: "exec" } : {}),
         }
       : undefined;
-  const echoedWaits = echoedPlan && chain ? readEchoedWaits(input, chain) : [];
+  const echoedWaits = !plan && echoedPlan && chain ? readEchoedWaits(input, chain) : [];
   // A result-only poll has no call in this request. Its recorded target
   // still owns every subsequent wait, including after a partial replay.
   const expectedTarget =
@@ -548,7 +570,7 @@ export function readScenarioToolCompletion(
     toolOutput,
     completedToolName,
     echoedPlan,
-    echoedWaits: !plan && echoedWaits ? echoedWaits : [],
+    echoedWaits: echoedWaits ?? [],
     completedToolCallId: plan?.plannedToolCallId,
     conflictingEcho: Boolean(
       changedTarget ||

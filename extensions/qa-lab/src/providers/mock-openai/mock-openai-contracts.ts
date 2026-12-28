@@ -182,7 +182,10 @@ export type MockOpenAiRequestSnapshot = QaMockRequestSnapshot & {
 
 type MockCallIdentity = Pick<MockOpenAiRequestSnapshot, "plannedToolCallId" | "plannedToolItemId">;
 export type MockToolPlan = MockCallIdentity &
-  Pick<MockOpenAiRequestSnapshot, "plannedToolName" | "plannedToolArgs" | "plannedWireToolName">;
+  Pick<
+    MockOpenAiRequestSnapshot,
+    "plannedToolName" | "plannedToolArgs" | "plannedWireToolName" | "toolOutputCallId"
+  >;
 
 export function matchesMockCall(id: string, callId: unknown, itemId: unknown) {
   return (

@@ -2129,7 +2129,7 @@ export async function startQaMockOpenAiServer(params?: QaMockOpenAiServerOptions
         if (task.waits.length === MOCK_OPENAI_DEBUG_REQUEST_LIMIT) {
           task.waits.shift();
         }
-        task.waits.push({ ...plan, root });
+        task.waits.push({ ...plan, root, toolOutputCallId: recorded.toolOutputCallId });
       }
     }
     const repeatedRequestRecovery =

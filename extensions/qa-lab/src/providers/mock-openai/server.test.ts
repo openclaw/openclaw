@@ -1322,6 +1322,14 @@ describe("qa mock openai server", () => {
       findToolCall(await respondOpenAi(server, running, afterSummary), "wait");
       const wait = findToolCall(await respondOpenAi(server, running, options("waiting")), "wait");
       const resumed = toolResult(callIdOf(wait, "wait"), result.output);
+      const concurrent = options("concurrent");
+      const poll = async (input: typeof running) => {
+        const call = findToolCall(await respondOpenAi(server, input, concurrent), "wait");
+        return toolResult(callIdOf(call, "wait"), result.output);
+      };
+      const firstResult = await poll(running);
+      const otherResult = await poll([pending]);
+      expect(await openAiReply(server, [firstResult, otherResult], concurrent)).toBe(marker);
       expect(exec.id).toEqual(expect.any(String));
       const otherRoot = userInputs(
         compactionPrompt,
@@ -1387,13 +1395,22 @@ describe("qa mock openai server", () => {
       for (const earlier of [
         [wrongTarget, stillPending],
         [wait, redirected],
+        [wait, { ...stillPending, call_id: `${stillPending.call_id}|wrong-item` }],
+        [wait, { ...redirected, call_id: `${redirected.call_id}|wrong-item` }],
       ]) {
         expect(await openAiReply(server, [...running, ...earlier, second, done], restored)).toBe(
           "",
         );
         expect(await openAiReply(server, [done], restored)).not.toBe(marker);
       }
+      const composite = { ...stillPending, call_id: `${stillPending.call_id}|${String(wait.id)}` };
+      const priorWait = [...running, wait, composite, second, done];
+      expect(await openAiReply(server, priorWait, restored)).toBe(marker);
+      expect(await openAiReply(server, [redirected, done], restored)).toBe("");
       expect(await openAiReply(server, [...chain, second, done], restored)).toBe(marker);
+      // A second poll issued from the first poll's pending result is a chain.
+      expect(await openAiReply(server, [resumed, done], restored)).toBe("");
+      expect(await openAiReply(server, [resumed, done], options("waiting"))).toBe("");
       for (const invalid of [wrongTarget, otherWait]) {
         expect(await openAiReply(server, [invalid, done], restored)).toBe("");
       }
@@ -3275,6 +3292,8 @@ describe("qa mock openai server", () => {
       [resumed],
       [second],
       [result],
+      [resumed, second],
+      [second, resumed],
       userInputs(compactionPrompt, exec, result),
     ]) {
       expect(await openAiReply(server, input, options)).toBe(
