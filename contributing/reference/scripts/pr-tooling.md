@@ -189,9 +189,12 @@ Keep full-tree isolation until that review and runtime qualification are complet
 Cold dependency preparation requires at least 8 GiB available on the destination
 volume. The 8 GiB minimum combines the managed setup policy's 4 GiB setup allowance
 and 4 GiB reserve. Frozen installs check before exporting a stage and again
-immediately before pnpm. Shared-tooling replacements check before creating their
-checkout and again before pnpm. Matching installed donors and cache hits skip
-these checks. Unavailable or invalid capacity readings refuse a new installation.
+immediately before pnpm. At each checkpoint the wrapper first tries to hold
+the matching entry under the metadata lock. If another wrapper published it
+during export, the caller discards its own stage and uses the held entry.
+Shared-tooling replacements check before creating their checkout and again
+before pnpm. Matching installed donors and existing cache hits skip both checks.
+Unavailable or invalid capacity readings refuse a new installation.
 A late shared-tooling refusal uses the staging cleanup path. Any cleanup failure
 reports the retained path for inspection.
 
@@ -203,8 +206,8 @@ ownership remain unchanged.
 The current wrapper can prepare dependencies for older retained workflows without
 changing their binding or executing newer workflow code in their place.
 If the authenticated helper predates capacity checks, the launcher measures
-available space itself at both checkpoints. It never loads an alternate helper
-from the calling checkout.
+available space itself on a miss at either checkpoint. It never loads an
+alternate helper from the calling checkout.
 
 Each acquisition records an anchor hold in SQLite and marks the installation
 unsettled. Additive tables in the same ledger record operation lifetimes and

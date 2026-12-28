@@ -190,6 +190,9 @@ const git = (args) => {
 };
 const spawn = cp.spawnSync;
 cp.spawnSync = (command, args, options) => {
+  if (command === 'pnpm' || command === process.execPath && args[0] === ${JSON.stringify(owner)}) {
+    assert.ok(!fs.existsSync(mutex));
+  }
   if (command === 'python3' && args[4] === 'retire') {
     const { candidates, limit } = JSON.parse(options.input);
     if (candidates.every(item => item.pending)) {
@@ -241,8 +244,110 @@ syncBuiltinESMExports();
 process.on('exit', () => console.error('capacity-probes=' + calls));
 }
 `);
-  return { root, repo, env, run, revision, preload };
+  const runFrozen = (anchor, fd, readings, helper, publisher) =>
+    run(
+      process.execPath,
+      [
+        "--import",
+        preload(readings),
+        ...(publisher ? ["--import", publisher] : []),
+        "--input-type=module",
+        "-",
+        owner,
+        repo,
+        join(anchor, "node_modules"),
+        revision,
+        helper,
+      ],
+      {
+        input: bootstrap,
+        env: {
+          ...env,
+          OPENCLAW_PR_GIT: "/usr/bin/git",
+          OPENCLAW_PR_CACHE_COLLECTION_PID:
+            !publisher && helper === lifetime ? String(process.pid) : "",
+        },
+        stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+      },
+    );
+  return { root, repo, env, run, runFrozen, revision, preload };
 }
+
+test(
+  "frozen installs reuse a competing publication after export even below the install floor",
+  { skip: process.platform === "win32" },
+  (t) => {
+    const f = fixture(t);
+    const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
+    const anchor = join(f.root, `openclaw-pr-anchor-v3.${process.pid}.consumer`);
+    const publisher = join(f.root, "publish.mjs");
+    writeFileSync(
+      publisher,
+      `import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { join } from "node:path";
+const mkdir = fs.mkdirSync;
+fs.mkdirSync = (path, ...args) => {
+  const result = mkdir(path, ...args);
+  if (!path.endsWith("/.pr-bin")) return result;
+  assert.ok(!fs.existsSync(${JSON.stringify(join(cache, ".metadata-lock"))}));
+  const [, , owner, repo, , revision, helper] = process.argv;
+  const other = join(process.env.HOME, "openclaw-pr-anchor-v3." + process.pid + ".publisher");
+  mkdir(other, { mode: 0o700 });
+  fs.copyFileSync(join(repo, "package.json"), join(other, "package.json"));
+  const fd = fs.openSync(other, "r");
+  try {
+    const published = spawnSync(process.execPath, [
+      "--import", ${JSON.stringify(f.preload([floor, floor]))}, "--input-type=module", "-",
+      owner, repo, join(other, "node_modules"), revision, helper,
+    ], {
+      input: ${JSON.stringify(bootstrap)}, encoding: "utf8", timeout: 10_000,
+      stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
+    });
+    assert.equal(published.status, 0, published.stderr);
+    assert.match(published.stderr, /Installing frozen scripts\\/pr dependencies/);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return result;
+};
+syncBuiltinESMExports();`,
+    );
+    mkdirSync(anchor, { mode: 0o700 });
+    writeFileSync(join(anchor, "package.json"), readFileSync(join(f.repo, "package.json")));
+    const fd = openSync(anchor, "r");
+    try {
+      const result = f.runFrozen(anchor, fd, [floor, floor - 1], lifetime, publisher);
+      succeeded(result);
+      measured(result, [floor]);
+      assert.doesNotMatch(result.stderr, /Installing frozen/);
+      assert.equal(readFileSync(join(f.root, "installed"), "utf8"), "install\n");
+      const entries = readdirSync(cache).filter((name) => /^[a-f0-9]{64}$/.test(name));
+      assert.equal(entries.length, 1);
+      assert.equal(readdirSync(cache).some((name) => name.startsWith("install-")), false);
+      const db = new DatabaseSync(join(cache, "lifetime.sqlite"), { readOnly: true });
+      try {
+        const holds = db
+          .prepare("SELECT anchor_path FROM holds WHERE entry_key = ?")
+          .all(entries[0]);
+        assert.equal(holds.length, 2);
+        assert.ok(holds.some((row) => row.anchor_path === anchor));
+        for (const row of holds) {
+          assert.equal(
+            realpathSync(join(row.anchor_path, "node_modules/tsx")),
+            join(cache, entries[0], "node_modules/tsx"),
+          );
+        }
+      } finally {
+        db.close();
+      }
+    } finally {
+      closeSync(fd);
+    }
+  },
+);
 
 test(
   "frozen installs check capacity around export while reuse stays probe-free",
@@ -255,32 +360,7 @@ test(
     const fd = openSync(anchor, "r");
     const cache = join(f.root, ".cache/openclaw/pr-dependencies/v3");
     const run = (readings, helper = lifetime) =>
-      measured(
-        f.run(
-          process.execPath,
-          [
-            "--import",
-            f.preload(readings),
-            "--input-type=module",
-            "-",
-            owner,
-            f.repo,
-            join(anchor, "node_modules"),
-            f.revision,
-            helper,
-          ],
-          {
-            input: bootstrap,
-            env: {
-              ...f.env,
-              OPENCLAW_PR_GIT: "/usr/bin/git",
-              OPENCLAW_PR_CACHE_COLLECTION_PID: helper === lifetime ? String(process.pid) : "",
-            },
-            stdio: ["pipe", "pipe", "pipe", ...Array(6).fill("ignore"), fd],
-          },
-        ),
-        readings,
-      );
+      measured(f.runFrozen(anchor, fd, readings, helper), readings);
     try {
       for (const readings of [[floor - 1], [floor, floor - 1]]) {
         const result = run(readings);

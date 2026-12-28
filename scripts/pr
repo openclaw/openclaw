@@ -1326,12 +1326,15 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
   if (collectionPending && !canCollectAndHold) {
     console.error("Skipping PR dependency cache collection: authenticated helper cannot collect and hold the requested installation together.");
   }
-  const held = collectionPending && canCollectAndHold
-    ? collectAndHoldDependencyCache(cache, entry, anchor)
-    : withDependencyCacheLock(cache, (lock) => holdDependencyCache(lock, entry, anchor));
+  const held = collectionPending && canCollectAndHold &&
+    collectAndHoldDependencyCache(cache, entry, anchor);
+  const holdOrCheckSpace = (lock, directory) => {
+    if (holdDependencyCache(lock, entry, anchor)) return true;
+    assertDependencyInstallSpace(directory);
+    return false;
+  };
   const stage = held ? undefined : withDependencyCacheLock(cache, (lock) => {
-    if (holdDependencyCache(lock, entry, anchor)) return;
-    assertDependencyInstallSpace(cache);
+    if (holdOrCheckSpace(lock, cache)) return;
     return stageDependencyCache(lock, entry, anchor);
   });
   if (stage) {
@@ -1368,20 +1371,21 @@ function materializeDependencies(owner, canonicalPath, destination, revision) {
       const { env: installEnv } = bindGitInvocation(bin, gitBinary);
       // Lifecycle Git calls must not inherit a hook's checkout or index ownership.
       for (const name of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"]) delete installEnv[name];
-      assertDependencyInstallSpace(stage);
-      console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
-      const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
-        stdio: "inherit", env: installEnv,
-      });
-      rmSync(bin, { recursive: true });
-      if (installed.error) throw installed.error;
-      // Validation writes pins; keep them outside the install that will move.
-      const check = join(stage, ".pr-dependency-check");
-      if (installed.status !== 0 || !materialize(stage, check)) {
-        throw new Error("Frozen dependency installation failed.");
+      const reused = withDependencyCacheLock(cache, (lock) => holdOrCheckSpace(lock, stage));
+      if (!reused) {
+        console.error(`Installing frozen scripts/pr dependencies for ${revision} (key scope: ${identity.scope}${identity.reason ? `, ${identity.reason}` : ""}).`);
+        const installed = spawnSync("pnpm", ["-C", stage, "install", "--frozen-lockfile", "--prefer-offline"], {
+          stdio: "inherit", env: installEnv,
+        });
+        rmSync(bin, { recursive: true });
+        if (installed.error) throw installed.error;
+        const check = join(stage, ".pr-dependency-check");
+        if (installed.status !== 0 || !materialize(stage, check)) {
+          throw new Error("Frozen dependency installation failed.");
+        }
+        rmSync(check, { recursive: true });
+        withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
       }
-      rmSync(check, { recursive: true });
-      withDependencyCacheLock(cache, (lock) => publishDependencyCache(lock, stage, entry, anchor));
     } finally {
       rmSync(stage, { recursive: true, force: true });
     }

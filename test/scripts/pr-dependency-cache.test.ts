@@ -30,6 +30,7 @@ import { requireNodeTool } from "../helpers/node-toolchain.js";
 import { awaitGateBeforeSettlement, createDeferred, withinTest } from "../helpers/promise.js";
 import { useAutoCleanupTempDirTracker } from "../helpers/temp-dir.js";
 import {
+  createIndependentPrFixtureEnv,
   createSettledPrCacheEntry as entry,
   anchoredStdio,
   prDirectoryIdentity,
@@ -959,7 +960,12 @@ describePosix("frozen PR dependency identity", () => {
         `--test-name-pattern=${name}`,
         resolve("test/scripts/pr-dependency-capacity.node.mjs"),
       ],
-      { encoding: "utf8", timeout: 30_000, maxBuffer: 1024 * 1024 },
+      {
+        encoding: "utf8",
+        timeout: 30_000,
+        maxBuffer: 1024 * 1024,
+        env: createIndependentPrFixtureEnv(),
+      },
     );
     expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
   });
