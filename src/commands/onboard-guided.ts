@@ -31,6 +31,7 @@ import {
   type GuidedOnboardingHandoffDeps,
   runInteractiveOnboarding,
 } from "./onboard-interactive-runner.js";
+import { existingRosterMessage } from "./onboard-options.js";
 import type { OnboardOptions } from "./onboard-types.js";
 
 export type GuidedOnboardingDeps = GuidedOnboardingHandoffDeps & {
@@ -110,9 +111,7 @@ async function runGuidedOnboardingFlow(
   const resumingSetup = localSetup?.status === "pending";
   const hasAuthoredRoster = hasResolvedRosterBeforeMigrations(snapshot);
   if (opts.team && hasAuthoredRoster) {
-    throw new Error(
-      "An agent roster already exists. Use `openclaw agents team create` to add a team.",
-    );
+    throw new Error(existingRosterMessage(opts));
   }
   const firstAgent =
     resumingSetup && localSetup?.teamCoordinatorId && !hasAuthoredRoster

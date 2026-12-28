@@ -494,7 +494,7 @@ function migrateFinalLayoutKills(raw: Record<string, unknown>, changes: string[]
 
 function removeUiAssistantIdentity(raw: Record<string, unknown>, changes: string[]): void {
   if (deleteRetiredPath(raw, ["ui", "assistant"])) {
-    changes.push("Removed retired ui.assistant; configure agents.list[].identity instead.");
+    changes.push("Removed retired ui.assistant; configure agents.entries.<id>.identity instead.");
   }
 }
 
@@ -684,7 +684,10 @@ export const LEGACY_CONFIG_MIGRATIONS_RUNTIME_RETIRED: LegacyConfigMigrationSpec
   {
     id: "runtime.ui-assistant-identity",
     legacyRules: [
-      rule(["ui", "assistant"], "ui.assistant was retired; use agents.list[].identity instead."),
+      rule(
+        ["ui", "assistant"],
+        "ui.assistant was retired; use agents.entries.<id>.identity instead.",
+      ),
     ],
     apply: removeUiAssistantIdentity,
   },

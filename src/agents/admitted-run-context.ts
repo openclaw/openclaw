@@ -63,6 +63,8 @@ export type AdmittedRunContext = Readonly<{
 
 /** The permission mode and root a run executes under, fixed when the run is admitted. */
 export type ExecutionGrant = Readonly<{
+  /** The scheduler's restriction survives destination permission changes for this turn. */
+  scheduledOwnerReadOnly?: true;
   permissionMode?: SessionPermissionMode;
   sessionRoot?: string;
   /** Narrower mode of the session that sent this request; enforced per call, not in the tool list. */

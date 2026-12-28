@@ -53,7 +53,7 @@ function SubagentAvatar(props: { row: Subagent; summary?: boolean }) {
             when={isWorking(props.row)}
             fallback={<Icon name="check" class="chat-details-subagents__check" />}
           >
-            <span class="chat-details-subagents__spinner" />
+            <span class="spinner-art chat-details-subagents__spinner" />
           </Show>
         </span>
       </Show>

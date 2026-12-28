@@ -1225,6 +1225,7 @@ suite.define(() => {
       await composer.press("Enter");
       await steer.waitFor({ state: "attached" });
       await gateway.setMethodDelay("sessions.abort", "forever");
+      await page.waitForTimeout(750);
       await stop.click();
       await page.getByText("Queue paused", { exact: true }).waitFor();
       const failedAt = await page.evaluate(() => Date.now());

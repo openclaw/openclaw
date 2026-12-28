@@ -22,17 +22,21 @@ import { AGENT_LANE_SUBAGENT } from "./lanes.js";
 import type {
   ReplyCompletion,
   ReplyCompletionEvidence,
+  ReplyDeliveryState,
   ReplyExpectation,
 } from "./reply-completion.types.js";
 import type { EmbeddedRunTrigger } from "./run-trigger.js";
 import { isSubagentSessionFromEntry } from "./subagents/spawn/subagent-depth-policy.js";
 
-export type { ReplyCompletion, ReplyExpectation } from "./reply-completion.types.js";
+export type {
+  ReplyCompletion,
+  ReplyDeliveryState,
+  ReplyExpectation,
+} from "./reply-completion.types.js";
 
 export function isRequiredReplyExpectation(expectation: ReplyExpectation | undefined): boolean {
   return expectation === "required" || expectation === "result-required";
 }
-export type ReplyDeliveryState = "delivered" | "pending" | "missing";
 export type ReplyDeliveryObserver = (
   minimumAssistantMessageIndex?: number,
   refusedAssistantMessageIndex?: number,
@@ -112,7 +116,7 @@ export function resolveCommandReplyExpectation(params: {
     return "result-required";
   }
   if (isExecCompletionInputProvenance(provenance)) {
-    return "optional";
+    return provenance?.mcpTask ? "result-required" : "optional";
   }
   const peerSend =
     provenance?.kind === "inter_session" &&

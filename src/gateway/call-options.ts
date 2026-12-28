@@ -9,7 +9,10 @@ export type GatewayRequestFunction = <T = Record<string, unknown>>(
   opts?: GatewayClientRequestOptions,
 ) => Promise<T>;
 
-export type CallGatewayBaseOptions = Pick<GatewayClientOptions, "caps" | "onEvent"> &
+export type CallGatewayBaseOptions = Pick<
+  GatewayClientOptions,
+  "caps" | "onEvent" | "traceRequest"
+> &
   GatewayCallDeviceAuthOptions & {
     url?: string;
     expectUrl?: string;

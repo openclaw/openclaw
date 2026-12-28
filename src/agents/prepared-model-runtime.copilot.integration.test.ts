@@ -38,7 +38,7 @@ it("prepares an agent-local Copilot BYOK harness without replacing the active ro
     artifactBasename: "index.ts",
   });
   const loadModule: pluginModuleRuntime.PluginModuleLoader = Object.assign(() => plugin, {
-    prepare: async () => undefined,
+    prepare: async () => false,
   });
   vi.spyOn(pluginModuleRuntime, "createPluginModuleLoader").mockReturnValue(loadModule);
   const env = {

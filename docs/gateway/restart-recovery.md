@@ -20,8 +20,9 @@ continue.
 If the Gateway cannot check that access yet, for example while OpenClaw ID is still connecting,
 the interrupted work stays saved and continues when the check succeeds. Until then, new messages
 from the app return an "unavailable" error; send them again later, or use Stop in the app to end
-the interrupted work. Messages from connected channels, including `/stop`, wait until the check
-succeeds.
+the interrupted work. Stop does not cancel messages that were queued before the restart. They
+still run afterwards, in order. Messages from connected channels, including `/stop`, wait until
+the check succeeds.
 
 ## What survives a restart
 
@@ -31,6 +32,7 @@ succeeds.
 | A running conversation, after a restart or crash  | Continues once                                                                                                             |
 | Messages waiting in the queue                     | Run in order, after the interrupted work continues                                                                         |
 | A running sub-agent                               | Continues, then reports to its parent once                                                                                 |
+| A sub-agent still waiting for a free slot         | Starts with its task after a graceful restart, then reports to its parent once                                             |
 | A sub-agent that cannot continue                  | Stops, and its parent is told that it was interrupted                                                                      |
 | A conversation waiting for a sub-agent or command | Keeps waiting if that work can still finish. Otherwise the agent is asked to continue.                                     |
 | Background commands                               | End. The conversation gets a notice. See [lost background commands](/gateway/background-process#lost-background-commands). |

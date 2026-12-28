@@ -29,6 +29,7 @@ import {
   normalizeWebSearchOutput,
   unwrapWebSearchOutputText,
 } from "../../agents/tools/web-search-output.js";
+import { resolveSearchTimeoutSeconds } from "../../agents/tools/web-search-provider-common.js";
 import { resolveWebSearchToolPolicy } from "../../agents/web-search-tool-policy.js";
 import { resolveConfigWidePluginMetadataSnapshotAsync } from "../../config/io.plugin-metadata.js";
 import { getRuntimeConfigSourceSnapshot } from "../../config/runtime-snapshot.js";
@@ -575,7 +576,7 @@ export const webSearchHandlers: GatewayRequestHandlers = {
         const signal = AbortSignal.any([
           ...(options.signal ? [options.signal] : []),
           ...(options.client?.connectionSignal ? [options.client.connectionSignal] : []),
-          AbortSignal.timeout((config.tools?.web?.search?.timeoutSeconds ?? 30) * 1_000),
+          AbortSignal.timeout(resolveSearchTimeoutSeconds(config.tools?.web?.search) * 1_000),
         ]);
         const executed = await runWebSearch({
           config: {

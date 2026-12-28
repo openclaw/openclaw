@@ -6,6 +6,7 @@ import {
   POSSIBLE_TOOL_SIDE_EFFECTS_NOTE,
   PROVIDER_CYBER_POLICY_NOTICE,
 } from "../../../shared/assistant-error-format.js";
+import { PROVIDER_REFUSAL_NOTICE } from "../../../shared/provider-refusal-notice.test-support.js";
 import { readAgentTerminalPayloadSnapshot } from "../../agent-terminal-snapshot.js";
 import { createSettledProviderFailureAttempt } from "./settled-turn-finalization.test-support.js";
 import { prepareAttempt } from "./terminal-preparation.test-support.js";
@@ -76,7 +77,7 @@ it.each(["prior turn", "current attempt"])(
           payloads: [
             {
               isError: true,
-              text: "The provider refused this request (category: cyber). Revise the request and try again.",
+              text: PROVIDER_REFUSAL_NOTICE,
             },
           ],
         },
@@ -99,8 +100,7 @@ it.each([
   async ({ failureSource, preparedReply, hadPotentialSideEffects }) => {
     const explanation = "Service unavailable. Try again.";
     const rawError = `Anthropic refusal (category: reasoning_extraction): ${explanation}`;
-    const refusalText =
-      "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+    const refusalText = PROVIDER_REFUSAL_NOTICE;
     const payloadText = hadPotentialSideEffects
       ? `${refusalText} ${POSSIBLE_TOOL_SIDE_EFFECTS_NOTE}`
       : refusalText;
@@ -185,8 +185,7 @@ it("retains the tool-effects warning when preparing a refusal after a settled wr
     terminalState: input.terminalState,
     runParams: input.runParams,
   });
-  const refusalText =
-    "The provider refused this request (category: reasoning_extraction). Revise the request and try again.";
+  const refusalText = PROVIDER_REFUSAL_NOTICE;
   expect(input.prepared.payloadsForVisibleCompletion).toMatchObject([
     { isError: true, text: refusalText },
   ]);

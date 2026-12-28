@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { APPROVALS_SCOPE, WRITE_SCOPE } from "../gateway/operator-scopes.js";
 import {
   type ExecSecurity,
@@ -59,6 +60,7 @@ import {
 } from "./exec-node-path-prepend.js";
 import type { AgentToolResult } from "./runtime/index.js";
 import { hasObservedExit } from "./shell-call-receipt.js";
+import { SshMachineCredentialError } from "./ssh-machine-credentials.js";
 import { callGatewayTool } from "./tools/gateway.js";
 
 const APPROVED_NODE_INVOKE_SCOPES = [WRITE_SCOPE, APPROVALS_SCOPE];
@@ -455,6 +457,7 @@ async function reviewNodeHostCommand(
           const reason = outcome.state.deniedReason ?? "approval-required";
           throw execHostShared.execDeniedError(
             `exec denied: ${reason}\n${formatExecDeniedReasonMessage(reason)}`,
+            { timedOut: reason.startsWith("approval-timeout") },
           );
         }
         inlineApprovedByAsk = true;
@@ -610,11 +613,17 @@ async function reviewNodeHostCommand(
                 warnNodePath,
               ),
             );
-          } catch {
+          } catch (error) {
             if (params.signal?.aborted || nodeInvocationCompleted) {
               return;
             }
-            await sendDeniedFollowup("invoke-failed");
+            await sendDeniedFollowup(
+              error instanceof SshMachineCredentialError
+                ? error.message
+                : isRecord(error) && typeof error.deniedReason === "string"
+                  ? error.deniedReason
+                  : "invoke-failed",
+            );
           }
         })()
           .catch(async (error: unknown): Promise<void> => {

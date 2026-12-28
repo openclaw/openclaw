@@ -324,9 +324,16 @@ In custom units:
 - Set an explicit heap limit with native-memory headroom. Only the managed
   installer sizes the heap for you.
 
-Doctor and Gateway status flag `user@<uid>.service` timeouts under 90s
-(Ubuntu 24.04: 5s):
-`systemctl show user@$(id -u).service -p TimeoutStopUSec`.
+Doctor and Gateway status flag `user@<uid>.service` stop timeouts under 90 seconds.
+On Ubuntu 24.04, the timeout can be 5 seconds. `openclaw update status` also
+warns when it can inspect the local Gateway user service. It skips this check
+in Nix mode.
+
+To check directly, run this on the host as the user who runs the Gateway:
+
+```bash
+systemctl show user@$(id -u).service -p TimeoutStopUSec
+```
 
 In `/etc/systemd/system/user@<uid>.service.d/zz-openclaw-stop-timeout.conf`,
 set `TimeoutStopSec=90` under `[Service]`. Use `330` for a 5-minute

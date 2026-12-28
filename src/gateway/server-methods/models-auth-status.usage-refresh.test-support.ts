@@ -72,10 +72,10 @@ export function registerModelAuthStatusUsageRefreshTests({
       });
       const reader = createOptions({}, ["operator.read"]);
       await handler(reader);
-      expect(firstRespondCall(reader)?.[1]?.providers[0]?.usage).not.toHaveProperty(
-        "authProfileId",
-      );
-      expect(firstRespondCall(reader)?.[1]?.providers[0]?.usage).not.toHaveProperty("accountEmail");
+      const readerUsage = firstRespondCall(reader)?.[1]?.providers[0]?.usage;
+      expect(readerUsage?.usageSource).toBe("profile");
+      expect(readerUsage).not.toHaveProperty("authProfileId");
+      expect(readerUsage).not.toHaveProperty("accountEmail");
     });
 
     it.each([false, true])(

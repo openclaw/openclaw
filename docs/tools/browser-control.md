@@ -205,8 +205,13 @@ A `--selector` snapshot that matches nothing returns an empty snapshot at once. 
 
 Ref behavior:
 
+- `eN` and `axN` refs never move to a different element until the Gateway, or the node host
+  running the browser, restarts. An element usually keeps its ref in later snapshots of the
+  same style, but gets a new one if its role or name changes. Snapshots with `--frame` assign
+  new refs each time. Always use the refs from the latest snapshot.
 - Refs are **not stable across navigations**. If an action fails, run `snapshot` again
-  and use a fresh ref. Unknown or stale `axN` refs fail immediately.
+  and use a fresh ref. `eN` and `axN` refs missing from the latest snapshot fail immediately
+  with `Unknown ref`.
 - Use the returned ref rather than building a locator from the displayed name. A missing
   name can mean an empty name or one above 900 UTF-16 units.
 - A batch stops after a main-frame navigation, a reload, or when the page closes. Its

@@ -208,17 +208,6 @@ export function bindBorrowedCachedRegistryView(
   return view;
 }
 
-export function loadOpenClawPluginsCore(
-  ...args: Parameters<typeof loadOpenClawPluginsSteps>
-): PluginRegistry {
-  const steps = loadOpenClawPluginsSteps(...args);
-  let step = steps.next();
-  while (!step.done) {
-    step = steps.next();
-  }
-  return step.value;
-}
-
 export function* loadOpenClawPluginsSteps(
   options: PluginLoadOptions,
   nativeBindings: NativePluginLoadBindings,
@@ -305,6 +294,7 @@ export function* loadOpenClawPluginsSteps(
       pluginSdkResolution: options.pluginSdkResolution,
       expectedSourceDigests: options.expectedSourceDigests,
       bundledCodeReloadPluginIds: options.bundledCodeReloadPluginIds,
+      stagedArtifacts: options.stagedArtifacts,
       ...overrides?.moduleLoader,
     });
     const borrowedSubagent = context.borrowedGatewayRuntime

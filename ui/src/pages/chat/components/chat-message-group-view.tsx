@@ -527,6 +527,13 @@ function FramedMessageGroup(props: {
   const replyElements: ReplyConnectorElements = {};
   const frame = createMemo(() => prepareMessageGroupFrame(props.group, props.options));
   const options = () => frame().options;
+  const steerNow = () => (
+    <ChatSteerNow
+      steering={frame().steering}
+      input={frame().pendingSteer}
+      onSend={options().onSteerNow}
+    />
+  );
   return (
     <div
       ref={(element) => (replyElements.group = element)}
@@ -585,13 +592,15 @@ function FramedMessageGroup(props: {
               },
             ]}
           >
-            <ChatSteerNow
-              steering={frame().steering}
-              input={frame().pendingSteer}
-              onSend={options().onSteerNow}
-            />
             <RowReactions frame={frame()} details={frame().footerActionDetails} />
-            <Show when={!options().activeContinuation && !frame().pendingSteer}>
+            <Show
+              when={!options().activeContinuation && !frame().pendingSteer}
+              fallback={
+                <Show when={frame().steering || frame().pendingSteer}>
+                  <div class="chat-group-footer__meta">{steerNow()}</div>
+                </Show>
+              }
+            >
               <Show when={!frame().isPeerGroup}>
                 <UserFooterActions frame={frame()} />
               </Show>
@@ -606,7 +615,7 @@ function FramedMessageGroup(props: {
                   />
                 ) : undefined}
                 <SenderIdentity frame={frame()} />
-                {}
+                {steerNow()}
                 <Show
                   when={frame().sendStatus?.id}
                   keyed

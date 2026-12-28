@@ -623,11 +623,11 @@ export function Menu(props: BranchProps): JSX.Element {
     </For>
   );
   const body = () => (
-    <>
+    <div {...binding.list()} class="oc-menu__list">
       <MenuNavigationError binding={binding} />
       {props.children}
       {renderEntries(() => props.items)}
-    </>
+    </div>
   );
   return (
     <div class={props.class} dir={direction()}>

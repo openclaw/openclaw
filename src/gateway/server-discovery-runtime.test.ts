@@ -1,4 +1,8 @@
+import { symlinkSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { useAutoCleanupTempDirTracker } from "../../test/helpers/temp-dir.js";
 import { createEnteredGate } from "../agents/entered-gate.test-support.js";
 import { createPluginRuntimeStore } from "../plugin-sdk/runtime-store.js";
 import { createUnavailableRuntime } from "../plugins/api-builder.js";
@@ -42,6 +46,7 @@ vi.mock("../infra/tailscale.js", async (importOriginal) => ({
 }));
 
 const { startGatewayDiscovery } = await import("./server-discovery-runtime.js");
+const tempDirs = useAutoCleanupTempDirTracker(afterEach);
 type Advertise = PluginGatewayDiscoveryServiceRegistration["service"]["advertise"];
 
 const makeLogs = () => ({
@@ -169,6 +174,30 @@ describe("startGatewayDiscovery", () => {
     expect(service.advertise).toHaveBeenCalledWith(expect.objectContaining({ tailnetDns }));
     expect(mocks.getTailnetHostname).not.toHaveBeenCalled();
   });
+
+  it.runIf(process.platform !== "win32")(
+    "advertises the tailnet name read from the macOS app executable",
+    async () => {
+      const bin = tempDirs.make("openclaw-discovery-tailscale-");
+      symlinkSync(
+        fileURLToPath(
+          new URL("../../test/fixtures/tailscale-macos-app-fixture.mjs", import.meta.url),
+        ),
+        path.join(bin, "tailscale"),
+      );
+      process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ""}`;
+      delete process.env.TAILSCALE_BE_CLI;
+      delete process.env.OPENCLAW_TAILNET_DNS;
+      const { getTailnetHostname } =
+        await vi.importActual<typeof import("../infra/tailscale.js")>("../infra/tailscale.js");
+      mocks.getTailnetHostname.mockImplementationOnce(getTailnetHostname);
+      const service = makeDiscoveryService("bonjour");
+      await startDiscovery([service]);
+      expect(service.advertise).toHaveBeenCalledWith(
+        expect.objectContaining({ tailnetDns: "mac.tailnet.ts.net" }),
+      );
+    },
+  );
 
   it("preserves getter discovery descriptors in their projected scope", async () => {
     const builder = createPluginRegistry({

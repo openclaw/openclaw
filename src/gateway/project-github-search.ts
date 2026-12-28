@@ -3,6 +3,7 @@ import {
   normalizeOptionalString,
   readNonBlankString,
 } from "@openclaw/normalization-core/string-coerce";
+import { truncateUtf16Safe } from "@openclaw/normalization-core/utf16-slice";
 import type {
   RemoteProject,
   ProjectsSearchRemoteResult,
@@ -33,7 +34,8 @@ const searchCaches = new WeakMap<
 >();
 
 function boundedString(value: unknown, maxLength: number): string | undefined {
-  return normalizeOptionalString(value)?.slice(0, maxLength);
+  const normalized = normalizeOptionalString(value);
+  return normalized !== undefined ? truncateUtf16Safe(normalized, maxLength) : undefined;
 }
 
 function parseRepository(value: unknown): RemoteProject | null {

@@ -126,6 +126,7 @@ button.chat-working-indicator__subagents {
 }
 
 .chat-reading-indicator svg {
+  overflow: visible;
   width: 18px;
   height: 18px;
   fill: currentColor;
