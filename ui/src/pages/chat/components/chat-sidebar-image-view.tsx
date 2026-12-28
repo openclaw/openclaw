@@ -5,6 +5,7 @@ import { Menu } from "../../../components/solid/menu.tsx";
 import { PanelEmptyState } from "../../../components/solid/panel-empty-state.tsx";
 import { registerChatComposerEnglish } from "../../../i18n/locales/en-chat-composer.ts";
 import { registerChatMediaEnglish } from "../../../i18n/locales/en-chat-media.ts";
+import { registerFilePreviewOptionalEnglish } from "../../../i18n/locales/en-file-preview-optional.ts";
 import { readBlobAsDataUrl } from "../../../lib/blob-data-url.ts";
 import { copyToClipboard } from "../../../lib/clipboard.ts";
 import { copyImageToClipboard, convertImageBlobToPng } from "../../../lib/image-clipboard.ts";
@@ -25,6 +26,8 @@ import { DesktopFileNavigation, SidebarFile, FileAction } from "./chat-sidebar-f
 registerEnglishCatalog(registerChatComposerEnglish);
 
 registerEnglishCatalog(registerChatMediaEnglish);
+
+registerEnglishCatalog(registerFilePreviewOptionalEnglish);
 
 export function SidebarImage(props: {
   content: Extract<SidebarContent, { kind: "image" }>;

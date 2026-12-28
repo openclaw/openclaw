@@ -58,7 +58,7 @@ import { registerDebugEnglish } from "../../ui/src/i18n/locales/en-debug.ts";
 import { registerDesktopEnglish } from "../../ui/src/i18n/locales/en-desktop.ts";
 import { registerDevicePairSecureAccessEnglish } from "../../ui/src/i18n/locales/en-device-pair-secure-access.ts";
 import { registerDevicesEnglish } from "../../ui/src/i18n/locales/en-devices.ts";
-import { registerFilePreviewEnglish } from "../../ui/src/i18n/locales/en-file-preview.ts";
+import { registerFilePreviewOptionalEnglish } from "../../ui/src/i18n/locales/en-file-preview-optional.ts";
 import { registerGitHubConnectionsEnglish } from "../../ui/src/i18n/locales/en-github-connections.ts";
 import { registerGitHubEnglish } from "../../ui/src/i18n/locales/en-github.ts";
 import { registerLabsEnglish } from "../../ui/src/i18n/locales/en-labs.ts";
@@ -211,6 +211,7 @@ const sourceFiles = [
   "en-device-pair-secure-access.ts",
   "en-memory-wiki-panel.ts",
   "en-file-preview.ts",
+  "en-file-preview-optional.ts",
   "en-processes.ts",
   "en-labs.ts",
   "en-login.ts",
@@ -815,7 +816,7 @@ export function loadControlUiSourceCatalog(): TranslationMap {
     registerDevicesEnglish.catalog,
     registerDevicePairSecureAccessEnglish.catalog,
     registerMemoryWikiPanelEnglish.catalog,
-    registerFilePreviewEnglish.catalog,
+    registerFilePreviewOptionalEnglish.catalog,
     registerProcessesEnglish.catalog,
     registerPreferencesEnglish.catalog,
     registerLabsEnglish.catalog,

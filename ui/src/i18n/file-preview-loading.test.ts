@@ -4,10 +4,10 @@ import { useLazyEnglishTest } from "./lazy-english.test-support.ts";
 const loadI18n = useLazyEnglishTest();
 
 it.each([
-  { surface: "bundle preview", load: () => import("../components/file-preview-modal.tsx") },
+  { surface: "skill hovercard", load: () => import("../components/skill-file-hovercard.tsx") },
   { surface: "file draft", load: () => import("../pages/chat/components/chat-file-drafts.ts") },
   { surface: "embedded panel", load: () => import("../pages/chat/chat-pane-embedded-panels.ts") },
-])("loads file preview fallback copy with the $surface instead of startup", async ({ load }) => {
+])("defers preview controls when the $surface loads", async ({ load }) => {
   const { manager } = await loadI18n();
   expect(manager.t("filePreview.label")).toBe("Support files");
   expect(manager.t("filePreview.listLabel")).toBe("filePreview.listLabel");
@@ -24,6 +24,12 @@ it.each([
     });
   try {
     await load();
+    expect(manager.t("filePreview.skill.title")).toBe("Skill file preview");
+    expect(manager.t("chat.detailPanel.draftRecovery.review")).toBe("Review file drafts");
+    expect(manager.t("filePreview.listLabel")).toBe("filePreview.listLabel");
+    expect(manager.t("chat.detailPanel.copyContents")).toBe("chat.detailPanel.copyContents");
+    await import("../components/file-preview-modal.tsx");
+    await import("../pages/chat/components/chat-session-workspace.ts");
   } finally {
     registration.mockRestore();
   }
@@ -36,4 +42,5 @@ it.each([
     "This page can’t reload while you have unsaved file edits. Select Review file drafts.",
   );
   expect(manager.t("chat.detailPanel.copyContents")).toBe("Copy file contents");
+  expect(manager.t("chat.detailPanel.draftRecovery.keep")).toBe("Keep drafts");
 });
