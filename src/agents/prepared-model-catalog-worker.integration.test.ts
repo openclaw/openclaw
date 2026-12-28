@@ -80,6 +80,7 @@ import {
   loadPreparedModelRuntimeAuth,
 } from "./prepared-model-runtime-auth.js";
 import {
+  acquirePublishedPreparedModelRuntime,
   getPreparedModelRuntimeSnapshot,
   publishPreparedModelRuntimeSnapshot,
   refreshPreparedModelRuntimeSnapshots,
@@ -223,18 +224,24 @@ describe("prepared model catalog worker boundary", () => {
     expect(savedBefore.every(({ contents }) => !JSON.parse(contents).providers?.[provider])).toBe(
       true,
     );
-    const snapshot = await publishPreparedModelRuntimeSnapshot(
-      catalogInput(fixture, { config, readOnly: true }),
-      { catalogMode: "static" },
-    );
+    const input = catalogInput(fixture, { config, readOnly: true });
+    const snapshot = await publishPreparedModelRuntimeSnapshot(input, { catalogMode: "static" });
     await loadCompletedFullCatalog(snapshot, { refresh: true });
     expect(
       readCatalogDiscoveryCaptures(fixture.root).some((capture) => capture.threadId !== threadId),
     ).toBe(true);
-    const resolved = await resolveModelAsync(provider, modelId, fixture.agentDir, config, {
-      preparedModelRuntime: snapshot,
-      skipProviderRuntimeHooks: true,
-    });
+    await using lease = await acquirePublishedPreparedModelRuntime(input);
+    const published = snapshot
+      .readPublishedModels?.()
+      ?.get(provider)
+      ?.find((entry) => entry.id === modelId);
+    assert(published);
+    const resolved = await lease.run(() =>
+      resolveModelAsync(provider, modelId, fixture.agentDir, config, {
+        preparedModelRuntime: lease.snapshot,
+        skipProviderRuntimeHooks: true,
+      }),
+    );
     assert(resolved.model?.api === "anthropic-messages", resolved.error);
     const selected = resolved.model as Model<"anthropic-messages">;
     const budgets = [];
@@ -250,6 +257,7 @@ describe("prepared model catalog worker boundary", () => {
       budgets.push(params.max_tokens);
     }
     expect(budgets).toEqual([32_000, 32_768]);
+    expect(resolved.modelRegistry.find(provider, modelId)).toEqual(published);
     const rootAfter = fs.existsSync(rootPath) ? fs.readFileSync(rootPath, "utf8") : null;
     expect(rootAfter).toBe(rootBefore);
     expect(loadPersistedPluginModelCatalogsReadOnly(fixture.agentDir)).toEqual(savedBefore);
