@@ -706,10 +706,6 @@ export function discoverSkillCandidates(
   if (!maxCandidates || params.limits.maxSkillsLoadedPerSource <= 0) {
     return discovered;
   }
-  const remainingCandidates = Math.max(
-    0,
-    maxCandidates - (discovered.rootIsSkill ? 0 : discovered.candidates.length),
-  );
   const markdown = walkDirectorySync(rootDir, {
     maxDepth: 1,
     maxEntries: resolveRawEntryScanLimit(maxCandidates),
@@ -720,9 +716,7 @@ export function discoverSkillCandidates(
       name !== "SKILL.md" &&
       name.toLowerCase().endsWith(".md"),
   });
-  for (const entry of markdown.entries
-    .toSorted((a, b) => a.name.localeCompare(b.name))
-    .slice(0, remainingCandidates)) {
+  for (const entry of markdown.entries.toSorted((a, b) => a.name.localeCompare(b.name))) {
     discovered.candidates.push({
       skillDir: rootDir,
       skillDirRealPath: rootRealPath,
@@ -731,7 +725,7 @@ export function discoverSkillCandidates(
       resourceScope: "file",
     });
   }
-  if (markdown.truncated || markdown.entries.length > remainingCandidates) {
+  if (markdown.truncated) {
     params.onDiagnostic?.({
       kind: "invalid",
       path: rootDir,

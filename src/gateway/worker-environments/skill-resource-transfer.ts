@@ -286,8 +286,10 @@ export async function transferSkillResources(params: {
       };
       skillUsagePaths.push(usage);
       const canonicalSourceFile = sourceSkill && resolveAdmittedSkillInstructionPath(sourceSkill);
-      if (canonicalSourceFile && canonicalSourceFile !== sourceFile) {
-        skillUsagePaths.push({ ...usage, skillFile: canonicalSourceFile });
+      for (const sourcePath of new Set([skill.sourcePath, canonicalSourceFile])) {
+        if (sourcePath && sourcePath !== sourceFile && sourcePath !== sourceReadPath) {
+          skillUsagePaths.push({ ...usage, skillFile: sourcePath });
+        }
       }
       const delivered = clearSkillFileHost({
         ...sourceSkill,

@@ -209,89 +209,96 @@ describe("discoverSkillCandidates", () => {
     const flatFile = path.join(groupDir, "flat.md");
     await fs.writeFile(flatFile, "---\nname: flat-agent\ndescription: Flat instructions\n---\n");
     const agentLimitMessage = "Agent instruction discovery reached its limit.";
-    const discover = (
-      maxCandidatesPerRoot: number,
+    const loadAgents = (
+      maxCandidatesPerRoot = 1,
       maxSkillsLoadedPerSource = 10,
       dir = groupDir,
     ) => {
       const diagnostics: string[] = [];
-      const result = discoverSkillCandidates({
+      const entries = loadSkillRootRecords({
         dir,
         source: "openclaw-extra",
         markdown: true,
-        limits: {
-          ...resolveSkillDiscoveryLimits(),
-          maxCandidatesPerRoot,
-          maxSkillsLoadedPerSource,
-        },
-        allowedSymlinkTargetRealPaths: [],
+        config: { skills: { limits: { maxCandidatesPerRoot, maxSkillsLoadedPerSource } } },
         onDiagnostic: (diagnostic) => diagnostics.push(diagnostic.message),
       });
       return {
-        ...result,
-        files: result.candidates.map((candidate) =>
-          path
-            .relative(groupDir, path.join(candidate.skillDir, candidate.fileName ?? "SKILL.md"))
-            .split(path.sep)
-            .join("/"),
+        names: entries.map((entry) => entry.skill.name),
+        files: entries.map((entry) =>
+          path.relative(groupDir, entry.skill.filePath).split(path.sep).join("/"),
         ),
         diagnostics,
       };
     };
+    const inspect = () =>
+      discoverSkillCandidates({
+        dir: groupDir,
+        source: "openclaw-extra",
+        markdown: true,
+        limits: {
+          ...resolveSkillDiscoveryLimits(),
+          maxCandidatesPerRoot: 1,
+          maxSkillsLoadedPerSource: 10,
+        },
+        allowedSymlinkTargetRealPaths: [],
+      });
+    expect(inspect().rootIsSkill).toBe(false);
     for (const [cap, expected] of [
       [1, ["valid-a/SKILL.md"]],
       [4, ["valid-a/SKILL.md", "valid-b/SKILL.md", "valid-c/SKILL.md", "flat.md"]],
       [0, []],
       [-1, []],
     ] as const) {
-      const result = discover(cap);
-      expect(result.rootIsSkill).toBe(false);
+      const result = loadAgents(cap);
       expect(result.files).toEqual(expected);
       expect(result.diagnostics.filter((message) => message === agentLimitMessage)).toEqual(
         cap === 1 ? [agentLimitMessage] : [],
       );
     }
-    expect(discover(4, 0).files).toEqual([]);
+    expect(loadAgents(4, 0).files).toEqual([]);
     await fs.mkdir(path.join(groupDir, "00-empty"));
-    expect(discover(1).files).toEqual(["flat.md"]);
+    expect(loadAgents().files).toEqual(["flat.md"]);
 
     await skill(groupDir, "direct-root");
-    expect(discover(1)).toMatchObject({
-      rootIsSkill: true,
-      files: ["SKILL.md", "flat.md"],
-    });
-    expect(discover(0, 0).files).toEqual(["SKILL.md"]);
-    expect(discover(0, 0, flatFile)).toMatchObject({
-      rootIsSkill: true,
-      files: ["flat.md"],
-    });
+    expect(inspect().rootIsSkill).toBe(true);
+    expect(loadAgents().files).toEqual(["SKILL.md", "flat.md"]);
+    expect(loadAgents(0, 0).files).toEqual(["SKILL.md"]);
+    expect(loadAgents(0, 0, flatFile).files).toEqual(["flat.md"]);
     await skill(path.join(groupDir, "skills"), "nested-root");
-    expect(discover(1)).toMatchObject({
+    expect(inspect()).toMatchObject({
       rootIsSkill: true,
       configuredRootCandidate: { skillDir: groupDir },
-      files: ["skills/SKILL.md", "flat.md"],
     });
-    const loadAgents = () =>
-      loadSkillRootRecords({
-        dir: groupDir,
-        source: "openclaw-extra",
-        markdown: true,
-        config: {
-          skills: { limits: { maxCandidatesPerRoot: 1, maxSkillsLoadedPerSource: 10 } },
-        },
-      }).map((entry) => entry.skill.name);
-    expect(loadAgents()).toEqual(["direct-root", "flat-agent"]);
+    expect(loadAgents().names).toEqual(["direct-root", "flat-agent"]);
     await fs.writeFile(path.join(groupDir, "SKILL.md"), "---\nname: invalid-root\n---\n");
-    expect(loadAgents()).toEqual(["nested-root", "flat-agent"]);
+    expect(loadAgents().names).toEqual(["nested-root", "flat-agent"]);
     await fs.rm(path.join(groupDir, "skills", "SKILL.md"));
     await skill(path.join(groupDir, "skills", "leaf"), "leaf");
-    expect(discover(1)).toMatchObject({
+    expect(inspect()).toMatchObject({
       rootIsSkill: false,
       configuredRootCandidate: { skillDir: groupDir },
-      files: ["skills/leaf/SKILL.md"],
+    });
+    const fallback = loadAgents();
+    expect(fallback.files).toEqual(["skills/leaf/SKILL.md"]);
+    expect(fallback.names).toEqual(["leaf"]);
+    expect(fallback.diagnostics.toSorted()).toEqual(
+      [agentLimitMessage, "description is required"].toSorted(),
+    );
+    await skill(groupDir, "direct-root");
+    expect(loadAgents()).toMatchObject({
+      names: ["direct-root", "flat-agent"],
+      files: ["SKILL.md", "flat.md"],
+      diagnostics: [],
+    });
+    await fs.writeFile(
+      path.join(groupDir, "later.md"),
+      "---\nname: later-agent\ndescription: Later instructions\n---\n",
+    );
+    expect(loadAgents()).toMatchObject({
+      names: ["direct-root", "flat-agent"],
+      files: ["SKILL.md", "flat.md"],
       diagnostics: [agentLimitMessage],
     });
-    expect(loadAgents()).toEqual(["leaf"]);
   });
 
   it("limits discovery for nested repo-style skills roots (dir/skills/*)", async () => {

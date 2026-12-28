@@ -19,6 +19,8 @@ import { createAgentToolsSandboxContext } from "../../agents/test-helpers/agent-
 import { createInstalledSkillTools } from "../../agents/tools/installed-skill-tools.js";
 import { registerAgentWorkspaceAccess } from "../../agents/workspace-access.js";
 import { NodeWorkerWorkspaceRuntime } from "../../node-host/node-worker-workspace.js";
+import { skillCommandsToExplicitSelections } from "../../skills/discovery/chat-command-invocation.js";
+import { buildWorkspaceSkillCommandSpecs } from "../../skills/discovery/command-specs.js";
 import { recordExplicitSkillSelectionFileHost } from "../../skills/discovery/skill-command-provenance.js";
 import { formatSkillsCompactForPrompt } from "../../skills/loading/skill-contract.js";
 import { loadSkillRootRecords } from "../../skills/loading/skill-root-loader.js";
@@ -262,26 +264,58 @@ it.each(["prompt", "discovery"])(
     const { workspace, filePath } = await createSource(16);
     const agentsDir = path.join(workspace, "agents");
     const reviewerFile = path.join(agentsDir, "reviewer.md");
-    const manualFile = path.join(agentsDir, "manual.md");
+    const manualRoot = path.join(workspace, "manual-real");
+    const manualAlias = path.join(workspace, "manual-alias");
+    const manualFile = path.join(manualAlias, "manual.md");
+    const manualDirectory = path.join(manualAlias, "manual-directory");
+    const manualDirectoryFile = path.join(manualDirectory, "SKILL.md");
     const reviewer = "---\ndescription: Review changes\n---\nReviewer instructions.\n";
     const manual =
-      "---\ndescription: Manual review\ndisable-model-invocation: true\n---\nManual instructions.\n";
+      "---\ndescription: Manual review\nuser-invocable: true\ndisable-model-invocation: true\n---\nManual instructions.\n";
+    const manualDirectoryContent =
+      "---\nname: manual-directory\ndescription: Manual directory\nuser-invocable: true\ndisable-model-invocation: true\n---\nManual directory instructions.\n";
     await writeFile(agentsDir, "reviewer.md", reviewer);
-    await writeFile(agentsDir, "manual.md", manual);
-    const snapshot = await buildSkillSnapshot(workspace, {
-      entries: [
+    await writeFile(manualRoot, "manual.md", manual);
+    await writeFile(manualRoot, "manual-directory/SKILL.md", manualDirectoryContent);
+    await writeFile(manualRoot, "manual-directory/guide.txt", "Manual directory companion");
+    await fs.symlink(manualRoot, manualAlias, directoryLink);
+    const canonicalManualFile = await fs.realpath(manualFile);
+    const canonicalDirectoryFile = await fs.realpath(manualDirectoryFile);
+    const entries = [
+      ...[
         ...loadWorkspaceSkills(workspace, { workspaceOnly: true }),
-        ...loadSkillRootRecords({ dir: agentsDir, source: "openclaw-extra", markdown: true }),
+        ...loadSkillRootRecords({ dir: reviewerFile, source: "openclaw-extra", markdown: true }),
       ].map((entry) =>
         Object.assign({}, entry, {
           skill: recordSkillFileHost(Object.assign({}, entry.skill), "gateway"),
         }),
       ),
-    });
-    const selections = [
-      { name: "reviewer", path: reviewerFile },
-      { name: "manual", path: manualFile },
-    ].map((selection) => recordExplicitSkillSelectionFileHost(selection, "gateway"));
+      ...loadSkillRootRecords({ dir: manualFile, source: "openclaw-extra", markdown: true }),
+      ...loadSkillRootRecords({ dir: manualDirectory, source: "openclaw-extra" }),
+    ];
+    const snapshot = await buildSkillSnapshot(workspace, { entries });
+    const commands = buildWorkspaceSkillCommandSpecs(workspace, { entries });
+    const selections = skillCommandsToExplicitSelections(
+      ["reviewer", "manual", "manual-directory"].map((name) => {
+        const command = commands.find((entry) => entry.skillName === name);
+        expect(command).toBeDefined();
+        return command!;
+      }),
+    );
+    expect(selections.map((selection) => selection.path)).toEqual([
+      reviewerFile,
+      canonicalManualFile,
+      canonicalDirectoryFile,
+    ]);
+    const originalSelections = selections.map((selection) => Object.assign({}, selection));
+    for (const [name, file] of [
+      ["manual", manualFile],
+      ["manual-directory", manualDirectoryFile],
+    ]) {
+      expect(snapshot.resolvedSkills?.some((skill) => skill.name === name)).toBe(false);
+      expect(snapshot.discoverySkills?.some((skill) => skill.name === name)).toBe(false);
+      expect(snapshot.skills.find((skill) => skill.name === name)?.source?.filePath).toBe(file);
+    }
     await fs.writeFile(
       filePath,
       "---\ndescription: Transfer\n---\n# Resources\nRead data.bin and run scripts/check.sh.\n",
@@ -332,22 +366,46 @@ it.each(["prompt", "discovery"])(
           assertCurrent,
         });
         const sourceScript = path.join(path.dirname(filePath), "scripts/check.sh");
+        const references = [
+          reviewerFile,
+          manualFile,
+          manualDirectoryFile,
+          sourceScript,
+          canonicalManualFile,
+          canonicalDirectoryFile,
+          path.join(path.dirname(canonicalDirectoryFile), "guide.txt"),
+        ];
         const rewritten = remapSkillReferencePaths(
-          `Read "${reviewerFile}", "${manualFile}", and "${sourceScript}". Keep "${reviewerFile}.bak".`,
+          `Read ${references.map((file) => `"${file}"`).join(", ")}. Keep "${reviewerFile}.bak".`,
           prepared.skillReferencePaths,
         );
         const locations = [...rewritten.matchAll(/"([^"]+)"/g)].map((match) => match[1]!);
-        for (const [index, content] of [reviewer, manual, "#!/bin/sh\nprintf ready\n"].entries()) {
+        expect(locations).toHaveLength(8);
+        expect(locations[4]).toBe(locations[1]);
+        expect(locations[5]).toBe(locations[2]);
+        expect(locations[6]).toBe(path.join(path.dirname(locations[2]!), "guide.txt"));
+        for (const [index, content] of [
+          reviewer,
+          manual,
+          manualDirectoryContent,
+          "#!/bin/sh\nprintf ready\n",
+        ].entries()) {
           expect(await fs.readFile(locations[index]!, "utf8")).toBe(content);
         }
-        expect(locations[3]).toBe(reviewerFile + ".bak");
+        expect(await fs.readFile(locations[6]!, "utf8")).toBe("Manual directory companion");
+        expect(locations[7]).toBe(reviewerFile + ".bak");
         for (const [index, selection] of selections.entries()) {
           const target = remapExplicitSkillSelectionPath(selection, prepared.skillReferencePaths);
           expect(target).toBe(locations[index]);
           expect(path.basename(target)).toBe("SKILL.md");
-          expect(await fs.readFile(target, "utf8")).toBe(index === 0 ? reviewer : manual);
-          expect(await fs.readdir(path.dirname(target))).toEqual(["SKILL.md"]);
+          expect(await fs.readFile(target, "utf8")).toBe(
+            [reviewer, manual, manualDirectoryContent][index],
+          );
+          expect((await fs.readdir(path.dirname(target))).toSorted()).toEqual(
+            index === 2 ? ["SKILL.md", "guide.txt"] : ["SKILL.md"],
+          );
         }
+        expect(selections).toEqual(originalSelections);
         expect(
           bindHostSkillCatalog({
             ...catalogOptions,
@@ -377,12 +435,13 @@ it.each(["prompt", "discovery"])(
         const catalog = getCatalog();
         expect(catalog.map((skill) => skill.name).toSorted()).toEqual([
           "manual",
+          "manual-directory",
           "reviewer",
           "source",
         ]);
         const sourceCatalog = catalog.find((skill) => skill.name === "source")!;
         expect(sourceCatalog.location).toBe(
-          path.join(path.dirname(path.dirname(locations[2]!)), "SKILL.md"),
+          path.join(path.dirname(path.dirname(locations[3]!)), "SKILL.md"),
         );
         expect(sourceCatalog.location).not.toBe(filePath);
         expect(sourceCatalog.promptListed).toBe(mode === "prompt");

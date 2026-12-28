@@ -264,12 +264,41 @@ export function loadSkillRootRecords(
     }
   }
 
+  const isRootCandidate = (candidate: CandidateSkillDir) =>
+    discovered.rootIsSkill &&
+    (!candidate.fileName ||
+      discoveryRoot.path === path.join(candidate.skillDir, candidate.fileName));
+  if (params.markdown) {
+    let remainingCandidates = Math.max(
+      0,
+      limits.maxCandidatesPerRoot -
+        candidates.filter(
+          (candidate) => candidate.resourceScope !== "file" && !isRootCandidate(candidate),
+        ).length,
+    );
+    const retained = candidates.filter(
+      (candidate) =>
+        candidate.resourceScope !== "file" ||
+        isRootCandidate(candidate) ||
+        remainingCandidates-- > 0,
+    );
+    if (retained.length < candidates.length) {
+      params.onDiagnostic?.({
+        kind: "invalid",
+        path: discoveryRoot.path,
+        message: "Agent instruction discovery reached its limit.",
+      });
+      skillsLogger.warn("Agent instruction discovery reached its limit.", {
+        dir: params.dir,
+        maxCandidatesPerRoot: limits.maxCandidatesPerRoot,
+      });
+    }
+    candidates = retained;
+  }
+
   const additionalSkills: LoadedSkillRecord[] = [];
   for (const candidate of candidates) {
-    const rootSkill =
-      discovered.rootIsSkill &&
-      (!candidate.fileName ||
-        path.resolve(params.dir) === path.join(candidate.skillDir, candidate.fileName));
+    const rootSkill = isRootCandidate(candidate);
     const directSkill =
       unlimitedDirectSkills && path.dirname(candidate.skillDir) === discoveryRoot.path;
     if (
