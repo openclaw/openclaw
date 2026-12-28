@@ -179,6 +179,24 @@ describe("remote skills refresh", () => {
     ).rejects.toBe(error);
   });
 
+  it("preserves the SSH root refusal and redacts the mount for managed refresh", async () => {
+    const { backend, session } = await createCommandCancellationFixture();
+    const cause = Object.assign(new Error("unsafe remote root symlink: /private/root"), {
+      code: 1,
+    });
+    session.runCommand.mockRejectedValueOnce(cause);
+    await expect(
+      backend.withDirectoryListing!(() => backend.runRemoteShellScript({ script: "true" })),
+    ).rejects.toMatchObject({
+      code: "SANDBOX_WORKSPACE_ROOT_SYMLINK",
+      cause,
+      message: "Sandbox workspace root is a symlink. Check the workspace mount.",
+    });
+    expect(session.runCommand).toHaveBeenCalledOnce();
+    expect(session.uploadDirectory).not.toHaveBeenCalled();
+    session.runCommand.mockRejectedValueOnce(cause);
+    await expect(run(backend)).rejects.toBe(cause);
+  });
   it("classifies a blocked skills directory before listing without disclosing its path", async () => {
     const { backend, session } = await createCommandCancellationFixture();
     const cause = Object.assign(new Error("unsafe remote directory symlink: /private/skills"), {

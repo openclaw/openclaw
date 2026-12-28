@@ -294,10 +294,23 @@ export async function validateSandboxContainerEngineTarget(
   if (engine.id === "docker" && expectedTarget) {
     const { assertDockerPersistentTargetCurrent, dockerPersistentTargetFromEngineTarget } =
       await import("./docker-persistent-target.js");
-    await assertDockerPersistentTargetCurrent(
-      dockerPersistentTargetFromEngineTarget(expectedTarget),
-      AbortSignal.timeout(30_000),
-    );
+    const deadline = AbortSignal.timeout(SANDBOX_ENGINE_PROBE_TIMEOUT_MS);
+    try {
+      await assertDockerPersistentTargetCurrent(
+        dockerPersistentTargetFromEngineTarget(expectedTarget),
+        deadline,
+      );
+    } catch (error) {
+      if (
+        deadline.aborted &&
+        error instanceof Error &&
+        error.name === "AbortError" &&
+        Object.isExtensible(error)
+      ) {
+        Object.assign(error, { sandboxDaemonFailure: "SANDBOX_DOCKER_DAEMON" });
+      }
+      throw error;
+    }
   }
   if (engine.id === "podman") {
     const runtimeInfo = await resolvePodmanSandboxRuntimeInfo();

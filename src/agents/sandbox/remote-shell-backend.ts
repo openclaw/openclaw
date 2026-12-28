@@ -381,6 +381,18 @@ class RemoteShellSandboxBackendImpl {
         diagnoseTransport &&
         !signal?.aborted &&
         cause instanceof Error &&
+        cause.message.includes("unsafe remote root symlink:") &&
+        !("code" in cause && typeof cause.code === "string")
+      ) {
+        throw Object.assign(
+          new Error("Sandbox workspace root is a symlink. Check the workspace mount.", { cause }),
+          { code: "SANDBOX_WORKSPACE_ROOT_SYMLINK" },
+        );
+      }
+      if (
+        diagnoseTransport &&
+        !signal?.aborted &&
+        cause instanceof Error &&
         /unsafe remote directory (?:symlink|component):/.test(cause.message) &&
         !("code" in cause && typeof cause.code === "string")
       ) {
