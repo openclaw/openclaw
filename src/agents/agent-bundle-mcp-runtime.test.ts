@@ -25,6 +25,8 @@ import {
   useAutoCleanupTempDirTracker,
 } from "../../test/helpers/temp-dir.js";
 import type { McpConfig, McpServerConfig as ConfiguredMcpServer } from "../config/types.mcp.js";
+import { runWithDiagnosticTraceContext } from "../infra/diagnostic-trace-context.js";
+import { registerDiagnosticTracePropagationBridge } from "../infra/diagnostic-trace-propagation.js";
 import { hasErrnoCode } from "../infra/errno.js";
 import { withPluginRuntimeRegistryScope } from "../plugins/runtime/gateway-request-scope.js";
 import { AsyncWorkScope } from "../shared/async-work-scope.js";
@@ -711,8 +713,8 @@ describe("session MCP runtime", () => {
     const listTools = mcpCatalogListing.listAllMcpTools;
     const listing = vi
       .spyOn(mcpCatalogListing, "listAllMcpTools")
-      .mockImplementation((client, _timeoutMs, requestSignal) =>
-        listTools(client, 50, requestSignal),
+      .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+        listTools(client, 50, requestSignal, runRequest),
       );
     onTestFinished(() => listing.mockRestore());
     const { runtime, logPath } = await stdioRuntime("hangingListTools", { hang: true });
@@ -723,7 +725,12 @@ describe("session MCP runtime", () => {
     try {
       await waitForFixture(signal, logPath, "recv tools/list", catalogResult);
       const result = await withinTest(catalogResult, signal);
-      expect(listing).toHaveBeenCalledWith(expect.anything(), 10_000, expect.any(AbortSignal));
+      expect(listing).toHaveBeenCalledWith(
+        expect.anything(),
+        10_000,
+        expect.any(AbortSignal),
+        expect.any(Function),
+      );
       expect(result.status).toBe("resolved");
       expect(result).toHaveProperty("catalog.tools", []);
       expect(result).toHaveProperty("catalog.servers", {});
@@ -1192,9 +1199,18 @@ describe("session MCP runtime", () => {
         ?.filter((tool) => tool.excludedFromOpenClawCatalog)
         .map((tool) => tool.toolName),
     ).toEqual(["task_only-1", "task_only-2"]);
-    await expect(runtime.callTool("paged", "structured-1", {})).rejects.toThrow(
-      "does not match the tool's output schema",
+    const end = vi.fn();
+    onTestFinished(
+      registerDiagnosticTracePropagationBridge({
+        resolveTraceContext: () => undefined,
+        startMcpRequest: (_, request) => (request.method === "tools/call" ? end : undefined),
+      }),
     );
+    const trace = { traceId: "1".repeat(32), spanId: "2".repeat(16) };
+    await expect(
+      runWithDiagnosticTraceContext(trace, () => runtime.callTool("paged", "structured-1", {})),
+    ).rejects.toThrow("does not match the tool's output schema");
+    expect(end.mock.calls).toEqual([[{ type: "_OTHER" }]]);
   });
 
   it("isolates cyclic catalogs from healthy siblings", async () => {
@@ -2180,8 +2196,8 @@ describe("disposeSession timeout", () => {
       const listTools = mcpCatalogListing.listAllMcpTools;
       const listing = vi
         .spyOn(mcpCatalogListing, "listAllMcpTools")
-        .mockImplementation((client, _timeoutMs, requestSignal) =>
-          listTools(client, 4_000, requestSignal),
+        .mockImplementation((client, _timeoutMs, requestSignal, runRequest) =>
+          listTools(client, 4_000, requestSignal, runRequest),
         );
       onTestFinished(() => listing.mockRestore());
       const runtime = createConfiguredRuntime("session-catalog-single-flight", {

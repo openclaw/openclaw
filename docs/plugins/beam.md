@@ -89,9 +89,9 @@ Send `items` oldest first. `sourceModel` is optional. Beam rejects unknown field
 }
 ```
 
-The URL uses the title slug and a 12-character id prefix. The id is authoritative: bare-id links, longer prefixes, and links with an older title still resolve. A configured Control UI base path prefixes the route. The URL is not public access. Restricted Visitor uploads also return `"canView": true`: that Visitor can open their own snapshot while their invitation is active.
+The URL uses the title slug and a 12-character id prefix. Links with an older title still resolve. A configured Control UI base path prefixes the route. The URL is not public access. Restricted Visitor uploads also return `"canView": true`: that Visitor can open their own snapshot while their invitation is active.
 
-Uploading the same `beamId` with a newer `updatedAt` updates the row. An equal timestamp can refresh it or mark it completed, but not return it to live. Older uploads return `200` and are ignored.
+Uploading the same `beamId` with a newer `updatedAt` updates the row. A completed row cannot return to live with the same timestamp. Older uploads return `200` and are ignored.
 
 ## Read a portable snapshot
 
@@ -101,7 +101,6 @@ For a known full Beam ID, request `GET /api/v2/beam/snapshots/{beamId}/head`. It
 
 - Resolve links against the exact request URL, because a reverse proxy can mount the Gateway under a path.
 - Older rows return `legacy_unbound` and a `snapshotUrl`. Read it with `If-Match` set to the advertised revision.
-- A link to a deleted publication cannot read a later one with the same Beam ID.
 
 ### Publish a portable packet
 
@@ -140,11 +139,11 @@ Publishing shares a read-only snapshot. To move the conversation:
 
 The first message creates one ordinary Team conversation for the selected agent, seeded once with the sanitized history. New messages run there with the destination's own account and tools. Copied history is reference only; only new operator messages authorize actions.
 
-- Reopening the original Beam link opens the same conversation, subject to normal read permissions. Retrying does not import history again.
+- Reopening the original Beam link opens the same conversation, subject to normal read permissions.
 - Released sources reject later uploads with `409`. An expired publication cannot be recreated.
 - Beam does not stop the original local harness. Local turns after release are not Team turns.
 - The source model is matched to an available destination model under normal policy; otherwise the destination default applies. Source credentials and account selections never transfer.
-- Uncertain, pending, deleted, or mismatched destinations require reconciliation; Beam does not create another conversation silently.
+- If the destination is uncertain, deleted, or mismatched, Beam asks for reconciliation instead of creating another conversation.
 
 ## Storage and visibility
 
@@ -168,7 +167,7 @@ OpenClaw operator scopes are not tenant isolation; use a separate Gateway when s
 
 Guest access uses the `beam.owned.list`, `beam.owned.read`, and `beam.owned.continue` methods. Rows without a recorded initial publisher cannot be claimed by a guest.
 
-User turns show the verified publisher of the current snapshot, not individual authors within a multi-user transcript. Shared-token uploads and older snapshots display **User**; upload again through personal authentication to attribute them.
+User turns show the verified publisher of the snapshot, not individual authors. Shared-token uploads display **User**; upload again through personal authentication to attribute them.
 
 The Team conversation belongs to its authenticated creator and follows ordinary session sharing, sandbox, tool, and model policy. Once bound, the Beam link keeps opening it after the snapshot expires or is deleted. A released snapshot that expires before a destination exists cannot be imported later.
 
@@ -182,8 +181,7 @@ Beam publication is not remote control.
 
 - The official skill removes raw tool results, reasoning, prompts, local paths, credentials, cookies, and auth material before upload.
 - The receiver treats every transcript as untrusted text. The first message in the Beam composer is the explicit operator action that copies it into a new session.
-- A v2 publisher can also include one reviewed PNG and an optional PDF in the [same publication](#share-a-screenshot).
-- Requests are rate-limited and concurrency-limited before the body is read.
+- Requests are rate-limited and concurrency-limited.
 
 ## Mirroring
 

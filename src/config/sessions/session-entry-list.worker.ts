@@ -1,12 +1,15 @@
 import type { WorkerTaskControl } from "@openclaw/worker-runtime/worker";
 import { expressionBuilder, sql } from "kysely";
-import { beginEngineStoreReadSnapshot } from "../../infra/database-engine/adapters.js";
 import {
   jsonExtractText,
   jsonNativeFieldsValid,
   jsonObjectFieldsForScan,
   jsonType,
 } from "../../infra/database-engine/json-values.js";
+import {
+  beginOwnedReadSnapshot,
+  runOwnedReadSnapshotSync,
+} from "../../infra/database-engine/owned-read-snapshot.js";
 import {
   executeSqliteQuerySync,
   getNodeSqliteKysely,
@@ -23,7 +26,7 @@ import {
   readSqliteDatabaseWriteRevision,
   readSqliteDatabaseWriteTokenForPath,
 } from "../../infra/sqlite-database-admission.js";
-import { runSqliteReadSnapshotSync } from "../../infra/sqlite-transaction.js";
+import { readSqliteTextEncoding } from "../../infra/sqlite-schema-admission.js";
 import { normalizeAgentId, parseAgentSessionKey } from "../../routing/session-key.js";
 import { isPromptCacheRecoveryCandidate } from "../../sessions/prompt-cache-recovery.js";
 import {
@@ -66,6 +69,7 @@ import type {
 } from "./session-entry-read.types.js";
 import {
   attachSessionEntrySnapshots,
+  projectSessionRowEntry,
   sessionEntrySnapshotColumnsDefinition,
 } from "./session-entry-snapshot-values.js";
 import { LEGACY_SESSION_ENTRY_STATE_FIELDS } from "./session-entry-state-format.js";
@@ -123,12 +127,29 @@ function cleanupCandidate(
     return present;
   }
 
-  // Canonical keys are exact. Session IDs can also match after JavaScript case
-  // folding, so stream the covering ID index before probing any entry JSON.
   const target = cleanup.sessionKey?.trim().toLowerCase();
   const ids: string[] = [];
   const db = getNodeSqliteKysely<DB>(database.db);
-  const query = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  const distinctIds = db.selectFrom("session_nodes").select("current_session_id").distinct();
+  let query = distinctIds;
+  if (target?.startsWith("agent:") && readSqliteTextEncoding(database.db) === "UTF-8") {
+    const paddedIds = distinctIds
+      .where("current_session_id", "<", "!")
+      .unionAll(distinctIds.where("current_session_id", ">=", "\u0080"));
+    query = paddedIds;
+    for (const first of ["A", "a"]) {
+      for (const [start, end] of [
+        ["G", "H"],
+        ["g", "h"],
+      ] as const) {
+        query = query.unionAll(
+          distinctIds
+            .where("current_session_id", ">=", first + start)
+            .where("current_session_id", "<", first + end),
+        );
+      }
+    }
+  }
   for (const { current_session_id: id } of iterateSqliteQuerySync(database.db, query)) {
     if (id.trim().toLowerCase() === target) {
       if (ids.length === SQLITE_BYTE_PAGE_ROWS) {
@@ -149,6 +170,18 @@ function cleanupCandidate(
         .where("current_session_id", "in", sqliteStringSet(ids)),
     );
   return sessionNodeExpression("session_key", "in", keys).and(present);
+}
+
+// Superset of the restart discovery predicate: a stored resume marker, main
+// restart recovery, or a recorded run with no status. Member presence is
+// insensitive to duplicate labels; the caller applies the exact predicate to
+// the decoded entry. Rows the engine cannot decode stay candidates.
+function restartRecoveryCandidate(database: OpenClawAgentReadOnlyDatabase) {
+  const present = (field: string) =>
+    sql`${jsonType(database.db, sessionEntryJson, [field])} IS NOT NULL`;
+  return /* kysely-allow-raw: Select restart candidates by member presence without materializing values. */ sql<boolean>`CASE WHEN ${jsonNativeFieldsValid(database.db, sessionEntryJson)} THEN
+    (${present("resumeAfterRestart")} OR ${present("mainRestartRecovery")}
+      OR (${present("lifecycleRunId")} AND NOT ${present("status")})) ELSE true END`;
 }
 
 function readSessionEntryPage(
@@ -181,6 +214,7 @@ function readSessionEntryPage(
     scope.sessionId !== undefined ||
     scope.spawnedBy !== undefined ||
     cleanup !== undefined ||
+    restartRecovery !== undefined ||
     Boolean(cron);
   const preservePending = filtered || keySelection;
   const pending =
@@ -208,6 +242,12 @@ function readSessionEntryPage(
           ? []
           : [eb("spawned_by", "=", scope.spawnedBy.trim().toWellFormed())]),
         ...(cleanup ? [cleanupCandidate(database, cleanup)] : []),
+        ...(restartRecovery
+          ? [
+              eb("session_key", "in", sqliteStringSet(restartRecovery.sessionKeys)),
+              restartRecoveryCandidate(database),
+            ]
+          : []),
         ...(cron ? [eb("session_key", "like", "agent:%:cron:%:run:%")] : []),
         ...(pending ? [eb("session_key", "in", pending)] : []),
       ]),
@@ -493,7 +533,7 @@ export function readSessionEntryList(
         ) {
           return { entries: [], source, revision, unchanged: true as const };
         }
-        const page = runSqliteReadSnapshotSync(database.db, () => {
+        const page = runOwnedReadSnapshotSync(database.db, () => {
           assertCanonicalSqliteSessionKeysCurrent(database);
           return readSessionEntryPage(database, scope, snapshots);
         });
@@ -543,7 +583,8 @@ export function readSessionStoreProjection(
       const writeToken =
         settledRevision === undefined ? undefined : readSqliteDatabaseWriteTokenForPath(filename);
       const unseededKeys = writeToken === undefined ? undefined : new Set<string>();
-      const snapshot = beginEngineStoreReadSnapshot(database.db);
+      const snapshot = beginOwnedReadSnapshot(database.db);
+      let success = false;
       try {
         control.throwIfCancelled();
         assertCanonicalSqliteSessionKeysCurrent(database);
@@ -558,13 +599,17 @@ export function readSessionStoreProjection(
           control.throwIfCancelled();
           const page = readSessionEntryPage(database, scope, [], true, unseededKeys);
           if (page.entries.length) {
+            for (const summary of page.entries) {
+              summary.entry = projectSessionRowEntry(summary.entry);
+            }
             await sendPage(page.entries);
           }
           scope.afterSessionKey = page.nextSessionKey;
         } while (scope.afterSessionKey !== undefined);
         claim.assertCurrent();
+        success = true;
       } finally {
-        snapshot.close();
+        snapshot.close(success);
       }
       return {
         kind: "session-store-projection",

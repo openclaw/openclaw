@@ -14,7 +14,14 @@ export type OpenClawIdStatusResult = {
   protocol?: { active: "v1" | "v2" | null; offered: "v1" | "v2" };
   pendingSetup?: { hostname: string; bindingDigest: string } | null;
   upgrade?: {
-    state: "available" | "preparing" | "confirmed" | "switching" | "retiring" | "failed";
+    state:
+      | "available"
+      | "unavailable"
+      | "preparing"
+      | "confirmed"
+      | "switching"
+      | "retiring"
+      | "failed";
     hostname: string;
     members?: { accountId: string; label: string; role: string | null }[];
     impact: {
@@ -26,9 +33,16 @@ export type OpenClawIdStatusResult = {
     };
     reason?: string;
   } | null;
+  setupProblem?: string;
   status: {
     state: "off" | "unconfigured" | "on" | "keys_refused" | "failed" | "standby";
-    tunnel?: { state: string; relayOnline?: boolean };
+    missing?: string[];
+    tunnel?: {
+      state: string;
+      relayOnline?: boolean;
+      relayDenied?: string | null;
+      retryInMs?: number;
+    };
     key?: "endpoint" | "gateway";
     hostname?: string;
     reason?:
@@ -139,6 +153,7 @@ export type OpenClawIdOwnerDevice = {
 export type OpenClawIdSignedIn = {
   sub: string;
   email: string | null;
+  emailVerified?: boolean;
   name: string | null;
   exp: number;
   idToken: string;

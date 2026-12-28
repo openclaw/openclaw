@@ -271,14 +271,84 @@ export function compareSessionRowsByActivity(a: GatewaySessionRow, b: GatewaySes
   return compareSessionRowsByTimestamp(a, b, sessionActivityTimestamp);
 }
 
-export function resolveSessionNavigation(input: SessionNavigationInput) {
+function sessionNavigationScope(
+  input: Pick<
+    SessionNavigationInput,
+    "sessionKey" | "assistantAgentId" | "hello" | "showCron" | "showSystem" | "archivedFilter"
+  >,
+) {
   const currentSessionKey = resolveSessionKey(input.sessionKey, input.hello);
   const defaultAgentId = resolveUiSelectedGlobalAgentId({
     assistantAgentId: input.assistantAgentId,
     hello: input.hello,
   });
   const selectedAgentId = parseAgentSessionKey(currentSessionKey)?.agentId ?? defaultAgentId;
-  const shouldFilterByAgent = currentSessionKey.toLowerCase() !== "unknown";
+  const visibilityOptions: VisibleSessionRowOptions = {
+    currentSessionKey: currentSessionKey || undefined,
+    agentId: selectedAgentId,
+    defaultAgentId,
+    filterByAgent: currentSessionKey.toLowerCase() !== "unknown",
+    showCron: input.showCron,
+    showSystem: input.showSystem,
+    archivedFilter: input.archivedFilter,
+  };
+  return { currentSessionKey, selectedAgentId, defaultAgentId, visibilityOptions };
+}
+
+function listsCurrentSession(
+  row: GatewaySessionRow | undefined,
+  currentSessionKey: string,
+  options: VisibleSessionRowOptions,
+): row is GatewaySessionRow {
+  return (
+    row?.key === currentSessionKey &&
+    !isSubagentSessionKey(currentSessionKey) &&
+    sessionMatchesVisibleSessionScope(row, options)
+  );
+}
+
+/**
+ * The route's agent, and whether the route changes the visible list at all. It does not when
+ * the current session is a row that passes the filters on its own: the list then holds the
+ * same rows, in the same order, for every such route of that agent.
+ */
+export function resolveSessionNavigationRoute(
+  input: Pick<
+    SessionNavigationInput,
+    | "result"
+    | "sessionKey"
+    | "assistantAgentId"
+    | "hello"
+    | "showCron"
+    | "showSystem"
+    | "archivedFilter"
+  >,
+) {
+  const { currentSessionKey, selectedAgentId, visibilityOptions } = sessionNavigationScope(input);
+  const row = input.result?.sessions.find((candidate) => candidate.key === currentSessionKey);
+  return {
+    currentSessionKey,
+    selectedAgentId,
+    listed: listsCurrentSession(row, currentSessionKey, visibilityOptions),
+  };
+}
+
+/**
+ * The row standing for the current session: its own row when the matcher accepts it (so a
+ * switch between listed sessions resolves no other key), otherwise the first equivalent row.
+ */
+export function findCurrentSessionRow<Row extends Pick<GatewaySessionRow, "key">>(
+  rows: readonly Row[],
+  currentSessionKey: string,
+  matches: (row: Row) => boolean,
+): Row | undefined {
+  const exact = currentSessionKey ? rows.find((row) => row.key === currentSessionKey) : undefined;
+  return exact && matches(exact) ? exact : rows.find(matches);
+}
+
+export function resolveSessionNavigation(input: SessionNavigationInput) {
+  const { currentSessionKey, selectedAgentId, defaultAgentId, visibilityOptions } =
+    sessionNavigationScope(input);
   let matches: ReturnType<typeof createUiSessionRowMatcher> | undefined;
   const matchesCurrentSession = (row: GatewaySessionRow) => {
     matches ??= createUiSessionRowMatcher(input, currentSessionKey);
@@ -288,7 +358,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     );
   };
   const selectedSession =
-    input.result?.sessions.find(matchesCurrentSession) ??
+    findCurrentSessionRow(input.result?.sessions ?? [], currentSessionKey, matchesCurrentSession) ??
     (input.activeSession && matchesCurrentSession(input.activeSession)
       ? input.activeSession
       : undefined);
@@ -305,20 +375,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
           key: currentSessionKey,
         }
       : undefined;
-  const visibilityOptions: VisibleSessionRowOptions = {
-    currentSessionKey: currentSessionKey || undefined,
-    agentId: selectedAgentId,
-    defaultAgentId,
-    filterByAgent: shouldFilterByAgent,
-    showCron: input.showCron,
-    showSystem: input.showSystem,
-    archivedFilter: input.archivedFilter,
-  };
-  if (
-    selectedSession?.key === currentSessionKey &&
-    !isSubagentSessionKey(currentSessionKey) &&
-    sessionMatchesVisibleSessionScope(selectedSession, visibilityOptions)
-  ) {
+  if (listsCurrentSession(selectedSession, currentSessionKey, visibilityOptions)) {
     visibilityOptions.currentSessionKey = undefined;
   }
   const sortedSessions = (input.projectRows ?? filterVisibleSessionRows)(
@@ -326,7 +383,7 @@ export function resolveSessionNavigation(input: SessionNavigationInput) {
     visibilityOptions,
   ).toSorted(input.compareSessions ?? compareSessionRowsByUpdatedAt);
   let visibleSessions = sortedSessions;
-  let activeRow = visibleSessions.find(matchesCurrentSession);
+  let activeRow = findCurrentSessionRow(visibleSessions, currentSessionKey, matchesCurrentSession);
   if (
     !activeRow &&
     activeSession &&

@@ -12,9 +12,8 @@ sidebarTitle: "Model catalogs"
 This [provider plugin guide](/plugins/sdk-provider-plugins) covers live discovery,
 catalog helpers, pricing and single-provider plugins.
 
-Give each bundled manifest model a recognisable `name`, such as `"GPT-6 Luna"`.
-Pickers and errors show the provider separately. Contract tests reject missing
-names, names matching the ID and names containing "via".
+Give each bundled manifest model a recognisable `name`, such as `"GPT-6 Luna"`. It must differ from the ID and
+must not contain "via". Pickers and errors show the provider separately.
 
 `openclaw/plugin-sdk/model-ref-parse` normalizes model references without loading provider runtime:
 `normalizeGooglePreviewModelId`, `normalizeAntigravityPreviewModelId`,
@@ -66,8 +65,7 @@ catalog: {
 Projections must preserve `inference`, including `chatEvidence`.
 
 A listed model can still fail its first chat request. When the provider answers 400, 403, or 404 saying the
-model cannot serve chat, the turn reports that the provider lists the model but rejected the request, and moves
-to the next configured fallback without a retry.
+model cannot serve chat, the turn reports that and moves to the next configured fallback without a retry.
 
 ### Nonstandard endpoints
 
@@ -88,10 +86,7 @@ liveModelDiscovery: {
 },
 ```
 
-Do not use `endpointUrl` as an unconditional alternate host; `requireBaseUrl` isolates the credential.
-
-Pass `projectRows` when you need custom model semantics. The shared runtime still owns guarded fetches, auth
-headers, caching, and static fallback.
+Do not use `endpointUrl` as an unconditional alternate host. Pass `projectRows` when you need custom model semantics.
 
 ### Local servers during setup
 
@@ -198,10 +193,9 @@ export default definePluginEntry({
 ```
 
 - Keep `run` auth-gated, and return `null` without a usable credential.
-- Keep an offline `staticRun` or static fallback, so setup, docs, tests, and pickers need no network.
+- Keep an offline `staticRun` or static fallback, so setup and pickers need no network.
 - Pass `readRows` only when the response is not `{ data: [{ id, object }] }`.
-- `staticCatalog.run` and `prepareSyntheticAuth` receive an optional `signal`. Stop acquisition when it aborts
-  and finish cleanup before settling.
+- `staticCatalog.run` and `prepareSyntheticAuth` receive an optional `signal`. Stop and clean up when it aborts.
 - Omit `contextWindow` when the provider does not report it, and keep a reported `contextTokens` limit
   separately. Runtime estimates are marked `contextWindowSource: "synthetic"`; never mark curated limits that
   way or persist the marker.
@@ -215,15 +209,13 @@ export default definePluginEntry({
 
 ### Strict discovery outcomes
 
-Bundled providers also set `discoveryMode: "strict"`. It changes only how results are reported: empty results
-stay empty, and failures appear in `ProviderCatalogResult.outcomes` instead of returning seed models. HTTP
-401/403 produces `auth-rejected`; other failures produce `unavailable`. Family providers report each sibling
-separately. Calls that omit it keep the advisory contract.
+Bundled providers also set `discoveryMode: "strict"`. Empty results then stay empty, and failures appear in
+`ProviderCatalogResult.outcomes` instead of returning seed models. HTTP 401/403 produces `auth-rejected`; other
+failures produce `unavailable`. Family providers report each sibling separately.
 
-Custom live builders can use `runLiveProviderCatalog` to report outcomes. Do not retry a rejected account request
-anonymously or substitute seed rows in a strict builder. Public metadata requests declare
-`authentication: "none"`. A retained listing expires at the later of its cache deadline and 15 minutes, then is
-relisted in the background; `ttlMs: 0` disables caching.
+Custom live builders can use `runLiveProviderCatalog` to report outcomes. In a strict builder, do not retry a
+rejected account request anonymously or substitute seed rows. Public metadata requests declare
+`authentication: "none"`. Set `ttlMs: 0` to disable caching.
 
 A `ready` outcome may include:
 
@@ -234,8 +226,7 @@ A `ready` outcome may include:
 | `modelServiceTiers`                                 | `{ modelId, runtimeId, api, baseUrl, serviceTiers }` rows for the outcome's `profileId`. Include only tier IDs the account's response advertised, never static seeds.                                                                                                                   |
 | `modelIdCatalog`: `{ baseUrl, modelIds, aliases? }` | Every server-listed ID before filtering. Core uses it to warn about configured models the server does not list. It never changes availability. For other alias or endpoint rules, supply the pure, synchronous `catalog.getUnlistedConfiguredModelIds(listing, configuredModels)` hook. |
 
-`listedModelIds` and `modelServiceTiers` never appear in public `providerOutcomes`. Only the derived
-`unlistedConfiguredModelIds` advisory is public.
+`listedModelIds` and `modelServiceTiers` stay private. The derived `unlistedConfiguredModelIds` advisory is public.
 
 ### Separate metadata feeds
 
@@ -301,12 +292,11 @@ rows. Its optional top-level `providerIds` selects which `augmentModelCatalog` h
 - Pass `[]` to run none.
 - Pass provider IDs or registered aliases to run matching hooks.
 
-It does **not** filter returned rows; a family hook may return rows for several providers. The v2026.9.4 export has
-no `providerIds` selector and may ignore it, so plugins that depend on it must require a newer host in
-`openclaw.compat.pluginApi`.
+It does **not** filter returned rows; a family hook may return rows for several providers. The selector does not
+exist in v2026.9.4, so plugins that depend on it must require a newer host in `openclaw.compat.pluginApi`.
 
-In `catalog.run`, `ctx.providerIds` lists the provider identities selected for that catalog owner. Return `null`
-before resolving credentials or making requests when the hook serves none of them. Absent means the full catalog.
+In `catalog.run`, `ctx.providerIds` lists the providers requested from this catalog. Return `null` before resolving
+credentials or making requests when the hook serves none of them. Absent means the full catalog.
 
 ### Text transforms
 
@@ -334,8 +324,7 @@ api.registerProvider({
 ```
 
 `input` rewrites the final system prompt and text messages before transport. `output` rewrites assistant text before
-OpenClaw parses control markers or delivers it. Transforms apply only to this provider; the removed
-`api.registerTextTransforms(...)` overlay has no replacement.
+OpenClaw parses control markers or delivers it. Transforms apply only to this provider.
 
 ### Single-provider plugins
 

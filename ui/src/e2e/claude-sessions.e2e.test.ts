@@ -8,7 +8,10 @@ import {
   hostGroupedNativeCatalogs,
   resumableClaudeCatalog,
 } from "./claude-sessions.test-support.ts";
-import { createControlUiE2eSuite } from "./control-ui-e2e-suite.test-support.ts";
+import {
+  createControlUiE2eSuite,
+  waitForSessionCatalog,
+} from "./control-ui-e2e-suite.test-support.ts";
 import { expectVirtualRowPaintProbeLifecycle } from "./virtual-row-anchor.lifecycle.test-support.ts";
 import {
   captureTopVisibleVirtualRow,
@@ -92,28 +95,9 @@ async function catalogHeaderAffordances(header: Locator) {
   });
 }
 
-async function expandCodingSection(page: Page) {
-  const toggle = page.locator('[data-session-section="work"] .sidebar-session-group-toggle');
-  await page.waitForFunction(
-    () =>
-      Boolean(
-        document.querySelector('[data-session-section="work"]') ??
-        document.querySelector('[data-session-section^="catalog:"]'),
-      ),
-    undefined,
-    { timeout: 30_000 },
-  );
-  if ((await toggle.count()) === 0) {
-    return;
-  }
-  if ((await toggle.getAttribute("aria-expanded")) === "false") {
-    await toggle.click();
-  }
-}
-
 async function navigateToClaudeCatalog(page: Page) {
   await page.goto(`${suite.server.baseUrl}chat`);
-  await expandCodingSection(page);
+  await waitForSessionCatalog(page);
 }
 
 async function triggerClaudeCatalogTerminal(page: Page, options: { force?: boolean } = {}) {

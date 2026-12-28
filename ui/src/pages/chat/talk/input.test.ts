@@ -292,15 +292,16 @@ describe("realtime Talk microphone inputs", () => {
   });
 
   it.each([
-    ["legacy WebKit", legacyWebKitOverconstrainedError()],
-    ["standard", new DOMException("missing", "OverconstrainedError")],
-  ])("does not fall back after a %s microphone overconstraint", async (_, cause) => {
+    ["legacy WebKit constraint", legacyWebKitOverconstrainedError()],
+    ["constraint", new DOMException("missing", "OverconstrainedError")],
+    ["unreadable device", new DOMException("busy", "NotReadableError")],
+  ])("offers another input without switching microphones (%s)", async (_, cause) => {
     const getUserMedia = vi.fn().mockRejectedValue(cause);
     stubMediaDevices({ getUserMedia });
     vi.stubGlobal("location", { host: "localhost", pathname: "/", protocol: "http:" });
 
     await expect(openMicrophone("selected-mic")).rejects.toThrow(
-      "The selected microphone is unavailable",
+      "The selected microphone is unavailable. Choose another input or System default.",
     );
     expect(getUserMedia).toHaveBeenCalledExactlyOnceWith({
       audio: {

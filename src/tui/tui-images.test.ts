@@ -238,7 +238,7 @@ const audioFailure = {
   type: "attachment_error",
   attachment: { code: "delivery-failed", kind: "audio", label: "Generated audio 1" },
 };
-const audioReceipt = "⚠️ audio attachment: Delivery failed. Try sending this file again.";
+const audioReceipt = "⚠️ audio attachment: Delivery failed. Try again.";
 const recordingReceipt = `Your recording\n${audioReceipt}`;
 const caption = { type: "text", text: "Your recording" };
 const failureImage = { type: "image", url: "file:///private/image.png" };
@@ -251,7 +251,7 @@ const privateMetadata = {
 const missingImage = "⚠️ image attachment: File not found. Check the path and try again.";
 const blockedVideo =
   "⚠️ video attachment: Rejected by the local attachment allowlist. Send a supported file type.";
-const failedFile = "⚠️ file attachment: Delivery failed. Try sending this file again.";
+const failedFile = "⚠️ file attachment: Delivery failed. Try again.";
 function privateAttachment(kind: string, code: string) {
   return assistant([{ type: "attachment_error", attachment: { kind, code, ...privateMetadata } }]);
 }

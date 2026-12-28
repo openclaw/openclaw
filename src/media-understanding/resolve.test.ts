@@ -1,9 +1,10 @@
 import type { ProviderModelRef } from "@openclaw/model-catalog-core/model-catalog-refs";
 import { setCurrentManifestModelIdNormalizationPolicies } from "@openclaw/model-catalog-core/provider-model-id-normalization";
 import { MAX_TIMER_TIMEOUT_MS } from "@openclaw/normalization-core/number-coercion";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { OpenClawConfig } from "../config/types.js";
 import type { MediaUnderstandingModelConfig } from "../config/types.tools.js";
+import * as publicSurfaceLoader from "../plugins/public-surface-loader.js";
 import { resolveMediaRuntimeTimeoutMs, resolveModelEntries, resolveTimeoutMs } from "./resolve.js";
 import type { MediaUnderstandingCapability } from "./types.js";
 
@@ -41,6 +42,57 @@ describe("media timeout resolution", () => {
 });
 
 describe("resolveModelEntries", () => {
+  it("keeps matching when an Ollama policy omits the alias helper", () => {
+    const artifact = vi
+      .spyOn(publicSurfaceLoader, "loadBundledPluginPublicArtifactModuleFromCandidatesSync")
+      .mockReturnValue({});
+    try {
+      expect(
+        resolve(
+          [{ provider: "ollama", model: "gemma4", capabilities: ["image"] }],
+          "image",
+          undefined,
+          { provider: "ollama", model: "gemma4:latest" },
+        ),
+      ).toEqual([{ entry: { provider: "ollama", model: "gemma4:latest" } }]);
+    } finally {
+      artifact.mockRestore();
+    }
+  });
+
+  it.each([
+    ["ollama", "gemma4", "gemma4:latest", true],
+    ["ollama", "gemma4:latest", "gemma4", true],
+    ["ollama", "team/gemma4", "team/gemma4:latest", true],
+    ["ollama", "ollama/gemma4", "gemma4:latest", false],
+    ["ollama", "gemma4:e4b", "gemma4:latest", false],
+    ["ollama", "gemma4", "gemma4:cloud", false],
+    ["ollama-cloud", "gemma4", "gemma4:latest", false],
+    ["openai", "gemma4", "gemma4:latest", false],
+  ] as const)(
+    "preserves only an equivalent %s media endpoint for %s pinned as %s",
+    (provider, model, requested, matches) => {
+      const entry: MediaUnderstandingModelConfig = {
+        provider,
+        model,
+        capabilities: ["image"],
+        baseUrl: "https://vision.example.test",
+      };
+      const pin = { provider, model: requested };
+      expect(resolve([entry], "image", undefined, pin)).toEqual([
+        matches
+          ? {
+              entry: { ...entry, model: requested },
+              configuredModelIndex: 0,
+              secretOwnerId: "media-model:shared:0",
+            }
+          : { entry: pin },
+      ]);
+      const exact = { ...entry, model: requested, baseUrl: "https://exact.example.test" };
+      expect(resolve([entry, exact], "image", undefined, pin)[0]?.entry).toBe(exact);
+    },
+  );
+
   it.each(["audio", "video"] as const)(
     "pins an explicit %s model, reusing only its exact configured descriptor",
     (capability) => {
@@ -98,6 +150,7 @@ describe("resolveModelEntries", () => {
       const canonical = mode === "prefixed pin" ? `google/${model}` : model;
       const models = [
         alias,
+        ...(mode === "bare preference" ? [{ ...alias, model: `google/${model}` }] : []),
         { ...alias, provider: "google", model: canonical, profile: "google:canonical" },
       ];
       const pin = mode.endsWith("pin") ? { provider: "google", model } : undefined;
@@ -110,21 +163,22 @@ describe("resolveModelEntries", () => {
     },
   );
 
-  it("matches aliases declared by the active provider manifest", () => {
-    const entry: MediaUnderstandingModelConfig = {
+  it("keeps config order for a manifest alias pin despite a competing preference", () => {
+    const work: MediaUnderstandingModelConfig = {
       provider: "acme",
       model: "vision-v2",
       profile: "acme:work",
-      capabilities: ["image"],
+      capabilities: ["audio"],
     };
+    const personal = { ...work, model: "acme/vision-v2", profile: "acme:personal" };
     setCurrentManifestModelIdNormalizationPolicies(
       new Map([["acme", { aliases: { quick: "vision-v2" } }]]),
     );
     try {
-      expect(
-        resolve([entry], "image", undefined, { provider: "acme", model: "quick" })[0]?.entry
-          .profile,
-      ).toBe("acme:work");
+      const pin = { provider: "acme", model: "quick" };
+      expect(resolve([personal, work], "audio", "vision-v2", pin)[0]?.entry.profile).toBe(
+        "acme:personal",
+      );
     } finally {
       setCurrentManifestModelIdNormalizationPolicies(undefined);
     }

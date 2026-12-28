@@ -8,9 +8,8 @@ read_when:
   - You need per-requester MCP transports for a static server name
 ---
 
-Registrars for hooks, Gateway HTTP routes and RPC methods, CLI entries, and
-background services, plus the SDK helpers those surfaces depend on. Part of the
-[Plugin SDK overview](/plugins/sdk-overview).
+How to register hooks, Gateway HTTP routes, RPC methods, and background services, and
+the SDK helpers they use. Part of the [Plugin SDK overview](/plugins/sdk-overview).
 
 ## Infrastructure
 
@@ -60,21 +59,19 @@ state. Operator scope is still checked separately.
 
 ### Gateway access-policy lifetime
 
-`registerGatewayAccessPolicy` accepts a version-2 policy: the `authorize` and
-optional `resume` handlers plus `version: 2` and `bindLifetime(lifetime)`. The host
-calls `bindLifetime` once with a capability whose `terminateGrant(grantId)` stops
-started work that carries that durable grant ID. Await it after the policy commits
-a definitive revocation or expiration.
+`registerGatewayAccessPolicy` accepts a version-2 policy: the `authorize` and optional
+`resume` handlers plus `version: 2` and `bindLifetime(lifetime)`. Keep the `lifetime`
+object. After your policy records that a grant is revoked or expired, await
+`lifetime.terminateGrant(grantId)` to stop work that started under it.
 
 | Result                                            | Meaning                                                             |
 | ------------------------------------------------- | ------------------------------------------------------------------- |
 | `{ status: "stopped" }`                           | The affected work settled.                                          |
 | `{ status: "unconfirmed", workerIds?: string[] }` | Termination could not be confirmed. The access change still stands. |
 
-The host does not retry this Stop across a restart, and the capability rejects
-calls after the plugin closes. Renewal keeps its grant ID and stops nothing.
-Provider unavailability or plugin replacement is not grant termination. Version-1
-policies remain supported; policies that own durable revocation should use version 2.
+The host does not repeat this after a restart. Renewing a grant keeps its ID and stops
+nothing. Do not end a grant because its provider is unavailable. Version-1 policies
+still work.
 
 #### Shared responses for read-only methods
 
@@ -82,8 +79,8 @@ Read-only methods may share WebSocket responses with the registration options
 `shareKey(caller, params)`, `shareInvalidationEvents`, and `shareMaxAgeMs`. Return
 `null` when a request cannot share. The key must include every caller and
 parameter dependency: identity, scopes, capabilities, agent, and account. Errors
-are not cached. The default maximum age is one second, capped at five. The Gateway
-keeps at most 16 responses, each up to 1 MiB.
+are not cached. The default maximum age is one second, capped at five. Responses over
+1 MiB are not shared.
 
 Do not opt in mutations, subscriptions, connection-bound providers, or handlers
 that perform extra caller-specific authorization or nested requests.
@@ -100,10 +97,8 @@ entries in lexical order. They report symlinks without following them.
 | Root is missing                                                                              | `ENOENT`                                                                         |
 | `maxDepth` (default 64, immediate children are 1) or `maxEntries` (default 100,000) exceeded | `DirectoryWalkLimitError` (`ERR_DIRECTORY_WALK_LIMIT`), never a truncated result |
 
-`skipDirectory(entry)` keeps the directory entry but prunes its descendants.
-Unlike `walkDirectory` in `@openclaw/fs-safe/walk`, these never return partial
-results. They do not protect later reads or writes from concurrent path
-replacement; use the root-bound file APIs for that.
+`skipDirectory(entry)` keeps the directory entry but skips its contents. To protect
+later reads or writes from path changes, use the root-bound file APIs.
 
 ### Root-scoped file errors
 
@@ -120,44 +115,38 @@ returns `EMFILE`, `ENFILE`, or `ENOSPC` for an error with `syscall: "watch"`, or
 
 ### Filesystem observation and worker notifications
 
-`openclaw/plugin-sdk/file-access-runtime` also exports `resolveFsObservationMode(env?)`,
+`openclaw/plugin-sdk/file-access-runtime` exports `resolveFsObservationMode(env?)`,
 `resolveFsObservationIntervalMs(env?)`, `admitObservationRoot`, `watch`, and the
 `ObservationRoot`, `WatchOptions`, and `WatchSubscription` types. They follow the
 host's [`CHOKIDAR_*` environment contract](/help/environment#filesystem-observation).
-Use these exports rather than your own fs-safe copy, which cannot observe the
-host's roots. Pass the resolved mode and `pollIntervalMs` to `watch`. With fs-safe,
-native watch capacity is `health.failure.operation === "watch"` and
-`health.failure.code === "watch-limit"`.
+Use these instead of your own fs-safe copy. Pass the resolved mode and
+`pollIntervalMs` to `watch`. When the native watch limit is reached,
+`health.failure.operation` is `"watch"` and `health.failure.code` is `"watch-limit"`.
 
-For same-version workers, `createFileWatchNotifier(output, onFailure)` sends JSON
-lines through a borrowed writable stream. Call
-`send("change" | "unavailable" | "available")`; pending notifications are coalesced,
-so this is current state, not an event history. Await `close()` before retiring the
-worker. The stream stays caller-owned.
+In a worker, `createFileWatchNotifier(output, onFailure)` sends JSON lines through your
+writable stream. Call `send("change" | "unavailable" | "available")`. Pending
+notifications are combined. Await `close()` before you stop the worker.
 
 ### Streaming file verification
 
 `sha256File(pathOrHandle, { maxBytes, signal })` from
 `openclaw/plugin-sdk/file-access-runtime` returns `{ bytes, digest }` without
-loading the file into memory. It rejects files beyond the byte limit and final
-symlinks in path inputs. A borrowed handle stays open at its original offset. The
-result is not a snapshot of concurrent writes.
+loading the file into memory. It rejects files over the byte limit and symlinks. A
+handle you pass stays open. The result does not protect against concurrent writes.
 
 ### Browser lifecycle cleanup
 
 `closeTrackedBrowserTabsForSessions` from `openclaw/plugin-sdk/browser-maintenance`
 accepts these optional checks:
 
-| Check                                | Contract                                                                                                                     |
-| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `prepareCurrent(): Promise<boolean>` | Runs before each new cleanup claim. `false` skips new claims.                                                                |
-| `isCurrent()`                        | Synchronous owner check after preparation.                                                                                   |
-| `sessionEntryCurrent`                | Restricts claims and state writes to current session facts. Requires `prepareCurrent`, or cleanup is refused with a warning. |
+| Check                                | Contract                                                                                             |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------- |
+| `prepareCurrent(): Promise<boolean>` | Runs before each tab is claimed. `false` skips new tabs.                                             |
+| `isCurrent()`                        | Synchronous owner check after preparation.                                                           |
+| `sessionEntryCurrent`                | Limits cleanup to current sessions. Requires `prepareCurrent`, or cleanup is refused with a warning. |
 
-Claimed tabs finish closing even if the caller changes. Artifacts advertise this
-with `supportsSessionEntryCurrent: true`; guarded cleanup against an older artifact
-leaves tabs open and warns. The `SessionEntryCurrentPreparation` and
-`SessionEntryCurrentCheck` types come from `openclaw/plugin-sdk/plugin-state-runtime`.
+The `SessionEntryCurrentPreparation` and `SessionEntryCurrentCheck` types come from
+`openclaw/plugin-sdk/plugin-state-runtime`.
 
 ### SQLite write admission
 
@@ -167,22 +156,19 @@ For runtime storage, use the owning domain's awaited operations or
 The callback helper below is deprecated and supported through 2026-12-31.
 
 `runSqliteImmediateTransaction(db, prepare, options?)` from
-`openclaw/plugin-sdk/sqlite-runtime` waits for write admission without blocking the
-event loop. The SQL still runs synchronously on the caller's thread.
+`openclaw/plugin-sdk/sqlite-runtime` waits for write access without blocking the event
+loop. The SQL still runs synchronously on the caller's thread.
 
 - `prepare` is asynchronous and may run more than once. Read and plan there, then
-  return a **synchronous** transaction callback that revalidates owner and row
-  predicates before writing.
-- Returning `undefined` from `prepare` skips the write. Otherwise the helper
-  resolves to the callback's result. Callback and commit failures are not replayed.
-- It rejects an already active transaction. Keep the handle alive until the
-  promise settles.
-- Retries use the connection's `busy_timeout`, which is not a total deadline.
-  `options` takes the same diagnostics as `runSqliteImmediateTransactionSync`.
+  return a **synchronous** transaction callback that checks the owner and rows again
+  before writing.
+- Returning `undefined` skips the write. Callback and commit failures are not retried.
+- It rejects an already active transaction. Keep the handle open until the promise
+  settles.
 
 Inside a worker backend, `prepareSqliteQuerySync(db, build)` from
-`openclaw/plugin-sdk/sqlite-worker-runtime` compiles a repeated Kysely query once
-and binds fresh parameters per call. Discard it when you close the connection.
+`openclaw/plugin-sdk/sqlite-worker-runtime` compiles a repeated Kysely query once.
+Discard it when you close the connection.
 
 ### Database engine adapters (experimental)
 
@@ -192,39 +178,36 @@ and binds fresh parameters per call. Discard it when you close the connection.
 | `openclaw/plugin-sdk/database-engine-worker-runtime` | Worker only | `openEngineStore` takes the SQLite handle, `StoreSchema`, resolved input, and the store's SQLite open and anchor-preparation callbacks, and returns an `EngineConnection`. `runEngineStoreReadSnapshot` reads snapshots; `runEngineWorkerWrite` writes. `jsonPathValue(connection, value, path, kind)` projects a JSON path as text, a number, or JSON text. Types: `EngineConnection`, `StoreSchema`, `DatabaseEngineAdapter`. |
 
 `StoreSchema` declares the store ID, version, SQLite DDL, and optional generated
-PostgreSQL DDL. A store without PostgreSQL DDL stays on SQLite. A selected
-PostgreSQL store that fails admission never falls back. Open physical connections
-only through `openEngineStore`. See the
+PostgreSQL DDL. A store without PostgreSQL DDL stays on SQLite. A PostgreSQL store that
+cannot be opened never falls back. See the
 [PostgreSQL operator guide](/gateway/postgresql).
 
-For experimental search, call `admitStoreSearch` from the worker entrypoint with an
-admitted store and its index declarations to get `TextIndex` and `VectorIndex`
-handles. `FullTextCapability` supplies Kysely expressions and `VectorCapability`
-owns candidate queries and index maintenance; you keep filters, limits, and scoring.
-`fullText.rank(index, query, { postgres: { normalization: 0 } })` selects
-unnormalized cover density. Omission uses document-length normalization (`2`), and
-SQLite ignores the option. PostgreSQL ranks are not equivalent to SQLite ranks.
+For experimental search, call `admitStoreSearch` from the worker entrypoint to get
+`TextIndex` and `VectorIndex` handles. `FullTextCapability` supplies Kysely expressions
+and `VectorCapability` handles candidate queries and index maintenance. On PostgreSQL,
+`fullText.rank(index, query, { postgres: { normalization: 0 } })` turns off
+document-length normalization (the default is `2`). PostgreSQL and SQLite ranks are not
+comparable.
 
 ### Owned stdio processes
 
 Bundled and official plugins with a bidirectional CLI protocol can use
 `createOwnedStdioProcess(options)` and `closeOwnedStdioProcess(child, options?)`
 from `openclaw/plugin-sdk/process-runtime`, typed by `OwnedStdioProcessOptions` and
-`OwnedStdioProcess`. Creation resolves after startup and private-input delivery. A
-launch that rejects with `OwnedStdioCleanupError` may have left resources open; any
-other rejection means no child remains.
+`OwnedStdioProcess`. A launch that rejects with `OwnedStdioCleanupError` may have left
+resources open. Any other rejection means no child remains.
 
 Pass the command and arguments together as `argv`, with optional `argv0`, `cwd`,
 `env`, and `abortSignal`. `exactEnv: true` keeps a prepared environment and avoids a
 shell wrapper. `windowsShell: true` keeps the Windows wrapper's shell launch.
 
-| Option                            | Contract                                                                                                                                                                                                       |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `terminateOnHostLoss: true`       | On POSIX, terminate the owned process tree when its host disappears, before forwarding input EOF. Explicit `child.stdin.end()` still delivers graceful protocol EOF. Omit for the existing input-EOF behavior. |
-| `secretInput: { fd, createData }` | Deliver one credential buffer through a private descriptor numbered 3 or higher. The owner closes the descriptor after delivery and clears the returned buffer.                                                |
-| `assertCurrent`                   | Revalidate the caller's authority during launch preparation and before private-input delivery.                                                                                                                 |
-| `stdoutConsumption: "awaited"`    | Return an additional `consumeStdout(listener)` method. Subscribe once; it awaits each accepted chunk, decoder flush, and EOF.                                                                                  |
-| `stderrDestination`               | Send stderr to the supplied writable stream instead of callback observation.                                                                                                                                   |
+| Option                            | Contract                                                                                                                      |
+| --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `terminateOnHostLoss: true`       | On POSIX, terminate the process tree when its host disappears.                                                                |
+| `secretInput: { fd, createData }` | Deliver one credential buffer through a private descriptor numbered 3 or higher.                                              |
+| `assertCurrent`                   | Check the caller's authority during launch and before private input is delivered.                                             |
+| `stdoutConsumption: "awaited"`    | Return an additional `consumeStdout(listener)` method. Subscribe once; it awaits each accepted chunk, decoder flush, and EOF. |
+| `stderrDestination`               | Send stderr to the supplied writable stream instead of callback observation.                                                  |
 
 Use `onStdout`, `onStderr`, `onExit`, and `onError` for observation. `wait()` joins
 the command's result but does not prove that descendants stopped. To shut down,
@@ -234,49 +217,44 @@ await `closeOwnedStdioProcess(child)`: it sends input EOF, waits up to `graceMs`
 
 ### Worker task admission
 
-`WorkerTaskPool` from `openclaw/plugin-sdk/process-runtime` runs reusable
-computation workers for bundled and official plugins. Inside workers, import
-`serveWorkerTasks` and `WorkerTaskControl` from
-`openclaw/plugin-sdk/worker-task-server`. The older serving exports in
-`process-runtime` remain for released official plugins.
+`WorkerTaskPool` from `openclaw/plugin-sdk/process-runtime` runs computation workers
+for bundled and official plugins. Inside workers, import `serveWorkerTasks` and
+`WorkerTaskControl` from `openclaw/plugin-sdk/worker-task-server`.
 
-| Option or method                     | Contract                                                                                                                                                                                                                                                                                   |
-| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `maxPendingTasks`, `maxPendingBytes` | Positive limits. Defaults: 128 outstanding tasks and 256 MiB of reported input.                                                                                                                                                                                                            |
-| `run(input, { inputBytes })`         | Report retained input; omission counts as zero.                                                                                                                                                                                                                                            |
-| `sharedCompute: true`                | For stateless work. Also shares a 128-task/256-MiB budget and CPU capacity with other participating pools.                                                                                                                                                                                 |
-| `timeoutMs`                          | Includes host callbacks. Expiry aborts the callback's `signal` and retires the worker.                                                                                                                                                                                                     |
-| `hostTimeout: "owner"`               | Suspends the pool clock during host callbacks when the owner enforces its own deadline and returns the remaining budget.                                                                                                                                                                   |
-| `yieldSignal`                        | Asks an interactive task waiting on the host to checkpoint so queued work can run.                                                                                                                                                                                                         |
-| `workerOptions`                      | Static Node.js Worker settings.                                                                                                                                                                                                                                                            |
-| `prepareWorker()`                    | Runs once per Worker creation and returns `{ options, temporaryDirectory? }`. `options` shallowly override `workerOptions`: `env`, `workerData`, and `resourceLimits` replace the whole value. The pool deletes `temporaryDirectory` after the Worker exits, so keep persistent files out. |
-| `retryFailedRetirements()`           | Retries workers whose native termination failed, without replaying work or closing the pool.                                                                                                                                                                                               |
-| `close()`                            | Waits for pending file cleanup. Stop new admissions and drain tasks first.                                                                                                                                                                                                                 |
+| Option or method                     | Contract                                                                                                                                                                                                                                                    |
+| ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `maxPendingTasks`, `maxPendingBytes` | Positive limits. Defaults: 128 outstanding tasks and 256 MiB of reported input.                                                                                                                                                                             |
+| `run(input, { inputBytes })`         | Run a task. Report its input size; omission counts as zero.                                                                                                                                                                                                 |
+| `sharedCompute: true`                | For stateless work. Shares a 128-task and 256-MiB budget and CPU capacity with other pools that use it.                                                                                                                                                     |
+| `timeoutMs`                          | Includes host callbacks. Expiry aborts the callback's `signal` and stops the worker.                                                                                                                                                                        |
+| `hostTimeout: "owner"`               | Pauses the timeout during host callbacks when your code enforces its own deadline and returns the remaining budget.                                                                                                                                         |
+| `yieldSignal`                        | Asks an interactive task that waits on the host to checkpoint so queued work can run.                                                                                                                                                                       |
+| `workerOptions`                      | Static Node.js Worker settings.                                                                                                                                                                                                                             |
+| `prepareWorker()`                    | Runs once per Worker and returns `{ options, temporaryDirectory? }`. `env`, `workerData`, and `resourceLimits` replace the whole value in `workerOptions`. The pool deletes `temporaryDirectory` when the Worker exits, so keep persistent files elsewhere. |
+| `retryFailedRetirements()`           | Retries stopping workers that failed to terminate.                                                                                                                                                                                                          |
+| `close()`                            | Waits for file cleanup. Stop new tasks and drain running ones first.                                                                                                                                                                                        |
 
 At capacity, `run()` rejects with `WorkerTaskError.code = "overloaded"`. Report the
-operation as unsuccessful: do not substitute an empty result or fall back to
-synchronous execution. Retry only after pressure drains and you recheck authority
-and deadline.
+operation as failed. Do not return an empty result or run it synchronously. Check
+authority and the deadline again before you retry.
 
-Forward the callback signal into queued reads, writes, locks, and network requests.
-A host-wait timeout emits `WORKER_HOST_CALLBACK_TIMEOUT` with the operation name.
-`openclaw.worker.task` diagnostics include `hostWaitMs`, already counted in `runMs`.
+Pass the callback signal to queued reads, writes, locks, and network requests. A host-wait
+timeout emits `WORKER_HOST_CALLBACK_TIMEOUT` with the operation name.
 
-`serveWorkerTasks` passes `WorkerTaskControl` as the third handler argument. Await
-`control.runNativeSection(() => nativeOperation())` around each bounded native
-operation that must finish before termination, and call `control.throwIfCancelled()`
-between units of work. Do not fence a whole document, network calls, or user input:
-a deadline cannot interrupt a stuck native call, and an unfenced worker is
-terminated immediately.
+`serveWorkerTasks` passes `WorkerTaskControl` as the third handler argument. Wrap each
+short native operation that must finish before termination in
+`await control.runNativeSection(() => nativeOperation())`, and call
+`control.throwIfCancelled()` between units of work. Do not wrap a whole document, a
+network call, or user input.
 
 ### SQLite worker stores
 
-For canonical agent databases, use `openOpenClawAgentSqliteWorkerStoreV2` with
+For agent databases, use `openOpenClawAgentSqliteWorkerStoreV2` with
 `{ version: 2, assertCurrent }`. Call `prepare()` to create storage;
 `executeExisting` leaves missing storage absent. See the
 [migration example](/plugins/sdk-migration/how-to-migrate#replace-native-sqlite-runtime-writes).
-Released raw native callbacks warn on use and are removed in the first January 2027
-stable release.
+The older native database callbacks warn on use and are removed in the first January
+2027 stable release.
 
 Use `openSqliteWorkerStore<Operations>` from `openclaw/plugin-sdk/sqlite-runtime` to
 move a feature's SQLite work off the event loop. Call it from the main application
@@ -285,40 +263,37 @@ its `{ input, output }` types, and `store.execute({ type, input }, { signal }?)`
 returns the output promise. Only filesystem-backed databases work: empty paths,
 SQLite URIs, `:memory:`, and the reserved incognito basename are refused.
 
-- `moduleUrl` is a trusted module exporting
+- `moduleUrl` is a trusted module that exports
   `createSqliteWorkerBackend(input, { databasePath })`. Its factory opens the
-  database and sets up the schema. Its **synchronous** `execute(command)` owns
+  database and sets up the schema. Its **synchronous** `execute(command)` runs
   queries and transactions; `close()` may await cleanup.
-- Send serializable domain commands and results, never SQL strings, callbacks, or
-  Kysely builders.
+- Send serializable commands and results, never SQL strings, callbacks, or Kysely
+  builders.
 - Declare build entries with
   [`openclaw.build.workerEntries`](/plugins/dependency-resolution#native-imports-from-a-standalone-source-build)
   and derive locations from `api.runtimeSource`.
 - `existingOnly: true` returns `undefined` when the file is absent. The module must
-  export `openExistingSqliteWorkerBackend(input, { databasePath })`, which opens
-  with SQLite's read-only or existing-file mode and validates the schema without
-  creating or migrating it. Later commands are not read-only.
-- Abort signals remove only queued operations. `close()` drains accepted ones.
-- Close and drain a database's clients before replacing or moving its file.
+  export `openExistingSqliteWorkerBackend(input, { databasePath })`, which opens the
+  file without creating or migrating it. Later commands are not read-only.
+- Abort signals remove only queued operations. `close()` waits for accepted ones.
+  Close every client before you replace or move the file.
 
 <Warning>
 An error with `code: "outcome-unknown"` means the operation may have committed.
-Inspect authoritative state before deciding what to do. The host never retries a
-write automatically.
+Check the stored data before you decide what to do. The host never retries a write
+automatically.
 </Warning>
 
-| Limit                     | Value                                                                        |
-| ------------------------- | ---------------------------------------------------------------------------- |
-| Shared workers            | Two to eight on Node; up to 64 dedicated on Bun                              |
-| Open store clients        | 64                                                                           |
-| Outstanding operations    | 128 per worker; overflow waits in FIFO order for up to ten seconds           |
-| Queued and retained input | 256 MiB across workers                                                       |
-| Input message             | 32 MiB; larger execute inputs arrive in 8 MiB chunks, factory input does not |
-| Commands that can queue   | Up to 64 MiB; larger ones need an idle worker                                |
-| Inline results            | Up to 64 MiB; larger results arrive in 8 MiB chunks                          |
+| Limit                  | Value                                                                |
+| ---------------------- | -------------------------------------------------------------------- |
+| Open store clients     | 64                                                                   |
+| Outstanding operations | 128 per worker; more wait up to ten seconds                          |
+| Queued input           | 256 MiB across workers                                               |
+| Input message          | 32 MiB for factory input; larger `execute` inputs are sent in chunks |
+| Commands that queue    | Up to 64 MiB; larger ones need an idle worker                        |
 
-Byte, message, and store limits reject immediately with `code: "overloaded"`.
-Operations for one database execute in order on one connection.
+Byte, message, and store limits reject with `code: "overloaded"`. Operations for one
+database run in order.
 
 ### Computation worker entrypoints
 
@@ -336,19 +311,16 @@ result is `{ ok: false }`; the helper already sent the error.
 
 For a custom error after a body read, await
 `sendHttpRequestRejection(req, res, statusCode, body, contentType?)` instead of
-calling `res.end()` and destroying the request. Cleanup takes at most one second. A
-disconnected peer or exhausted budget can prevent delivery. Rejections emit response
-`close` without `finish`, so record healthy activity on `finish` with a
-success-status check.
+calling `res.end()` and destroying the request. Rejections emit response `close`
+without `finish`, so record healthy activity on `finish` with a success-status check.
 
 Gateway HTTP requests run in order on each connection; use separate connections for
 concurrency. Call the release hook from `beginWebhookRequestPipelineOrReject` in
 `finally`.
 
-Channel listeners that own their `createServer` should serialize connections with
+Channels with their own `createServer` should run requests through
 `runHttpConnectionRequest(req, run, res?)` from the same entrypoint. Pass the
-`ServerResponse` unless the dispatch writes no response; without it, the next
-request can start before the current response finishes.
+`ServerResponse` unless you write no response.
 
 #### Webhook routes and legacy listeners
 
@@ -373,13 +345,13 @@ Shipped channels can keep an old port alive with `legacyListener: { port, host? 
 - A bind failure warns without disabling the Gateway route. Stop registering the
   endpoint after the operator moves the callback to the Gateway port.
 
-The private `openclaw/plugin-sdk/gateway-config-runtime` facade (bundled plugins only)
-exports `classifyGatewayProbePath(pathname)`. Normalize input with
-`new URL(rawPath, "http://localhost").pathname`. Results `live`, `ready`, and
-`startup` are paths owned by Gateway checks, so choose another webhook path;
+Do not use a path that belongs to Gateway checks. Bundled plugins can test a path with
+`classifyGatewayProbePath(pathname)` from the private
+`openclaw/plugin-sdk/gateway-config-runtime`, after normalizing it with
+`new URL(rawPath, "http://localhost").pathname`. `live`, `ready`, and `startup` are taken;
 `namespace` and `outside` are not. It also exports `resolvePluginRoutePathContext` and
 `isProtectedPluginRoutePathFromContext`. Move callbacks out of protected namespaces
-before pointing them at the Gateway port.
+before you point them at the Gateway port.
 
 #### Legacy listener migration in Doctor
 
@@ -401,16 +373,15 @@ shipped default. To retire a historical default:
 - Return listener guidance in `runConfigSequence().infoNotes`, problems in
   `warningNotes`, and applied repairs in `changeNotes`.
 
-Doctor backs up the config, then pins existing accounts and records them in
-`meta.migrations.webhookListeners`. Removing a pin while keeping that marker does not
-recreate it. Retained host artifacts also expose `normalizeHistoricalWebhookConfig` for
-missing plugins; external plugins need not implement it. See
+Doctor backs up the config, then writes explicit endpoints for existing accounts and
+records them in `meta.migrations.webhookListeners`. If the operator later removes an
+endpoint, Doctor does not add it again. See
 [webhook migrations](/gateway/doctor/config-migrations#channel-webhook-listeners).
 
 ### Post-ack webhook work
 
-Webhook routes that acknowledge a request before processing finishes must move that
-work onto its own admission root:
+A webhook route that replies before processing finishes must run that work through this
+helper:
 
 ```typescript
 import { runDetachedWebhookWork } from "openclaw/plugin-sdk/webhook-request-guards";
@@ -421,10 +392,9 @@ void runDetachedWebhookWork(() => processWebhookEvent(event)).catch((error) => {
 });
 ```
 
-Call it synchronously while the HTTP request is still admitted. The callback starts in
-the next microtask, so the handler can acknowledge first, and restart or suspension
-drains wait for the work. You still handle rejections. Handlers that await all
-processing before returning do not need this helper.
+Call it synchronously, before the HTTP request ends. The work starts right after your
+handler replies, and a Gateway restart waits for it. You still handle rejections.
+Handlers that await all processing before returning do not need it.
 
 ### Requester-scoped MCP connections
 
@@ -463,13 +433,12 @@ api.registerMcpServerConnectionResolver({
 - Connections are revalidated at most every 5 minutes per requester, so a revoked or
   rotated credential can stay in use for up to 5 minutes. A `null` result revokes it.
 - Resolved `headers` are never logged or persisted.
-- Requester-scoped servers do not create MCP App views.
-- They never enter harness-native MCP client config (Codex `mcp_servers`, CLI
-  `-c mcp_servers=…`). Harnesses deliver them as run-scoped tools; the Codex app-server
-  uses `materializeRequesterScopedMcpToolsForHarnessRun`.
-- Tool specs are advertised after the first successful resolve and stay stable for the
-  session. Unauthenticated requesters on a shared thread still see them; calling one
-  returns a not-connected tool error. OpenClaw never uses another requester's credentials.
+- Requester-scoped servers do not create MCP App views and never enter a harness's native
+  MCP config. Harnesses get them as run-scoped tools; the Codex app-server uses
+  `materializeRequesterScopedMcpToolsForHarnessRun`.
+- After the first successful resolve, tool specs stay visible for the session. A requester
+  who is not connected still sees them, and a call returns a not-connected tool error.
+  OpenClaw never uses another requester's credentials.
 
 ### Memory prompts and interactive replies
 
@@ -483,9 +452,8 @@ Use `registerMemoryPromptPreparation(...)` when prompt text depends on async sta
 runs once before each full agent prompt with the same context and returns lines for that
 run only. Do not poll or read files from a prompt builder.
 
-Telegram interactive handlers can return `{ submitText }` to send text through the normal
-inbound agent path. The callback button stays if processing is skipped or fails, so the
-user can retry.
+Telegram interactive handlers can return `{ submitText }` to send text to the agent. The
+button stays if processing fails, so the user can retry.
 
 ### Doctor plugin-state repairs
 
@@ -501,15 +469,15 @@ Gateway runtime.
 available in the offline `after-session-repair` phase. Each replacement pairs an exact
 `PluginDoctorRawStateEntry` from `readPluginStateEntriesInKeyRange` with a JSON-compatible
 `value`. An empty read prefix scans the namespace in pages of up to 512 rows. The host
-verifies a backup, then replaces all values in one transaction, keeping keys, creation
-timestamps, and expiry. Any changed row refuses the whole batch. Older hosts may omit this
-capability.
+makes a backup, then replaces all values in one transaction and keeps keys, creation
+times, and expiry. If any row changed, nothing is written. Older hosts may lack this
+method.
 
 ## Durable session work in services
 
 Register `apiVersion: 3` to get `context.sessionWork` alongside `context.scheduler`.
-Versions 1 and 2 remain supported. Your feature owns job state, wake deadlines, startup
-scanning, cancellation, and publication idempotency.
+Versions 1 and 2 still work. Your feature stores its own job state and deadlines, and
+handles startup scanning, cancellation, and duplicate publication.
 
 | Method                                                                                   | Use                                                                                                                                                                                                                                                                             |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -517,11 +485,10 @@ scanning, cancellation, and publication idempotency.
 | `sessionWork.withCurrent({ agentId, sessionKey, toolName }, async (current) => { ... })` | Access from a live tool invocation without recording accepted work. Compare every field of `current.target`, including `lifecycleRevision`, when reading retained state.                                                                                                        |
 | `sessionWork.run(id, async (current) => { ... })`                                        | Call from a scheduled callback. The host revalidates current policy on every wake. The callback gets only `current.target`, `current.signal`, and `current.assertCurrent`, not an agent caller or arbitrary RPC access.                                                         |
 
-Recheck `current.assertCurrent()` after awaits and before effects and publication, and do
-not keep the borrow after the callback settles. Unavailable admission returns
-`{ status: "unavailable", reason }` without running the callback; `retryAfterMs` appears
-only for temporary failures, and you must bound retries. Other execution failures can
-throw.
+Recheck `current.assertCurrent()` after awaits and before effects and publication. Do not
+keep `current` after the callback ends. When work cannot run, the call returns
+`{ status: "unavailable", reason }`. `retryAfterMs` appears only for temporary failures;
+limit your retries. Other failures can throw.
 
 <Warning>
 Persist a deferred or indeterminate result. Never treat a timeout or lost submission

@@ -5,6 +5,8 @@ import {
 } from "@openclaw/model-catalog-core/provider-id";
 import { isRecord } from "@openclaw/normalization-core/record-coerce";
 import { toAgentEntriesRecord } from "../agents/agent-scope-config.js";
+import { getScopedAuthProfileEnv } from "../agents/auth-profiles/runtime-scope.js";
+import { isSharedAuthProfileWrite } from "../agents/auth-profiles/shared-store-bootstrap.js";
 import type { AuthProfileCredential } from "../agents/auth-profiles/types.js";
 import { isNonSecretApiKeyMarker } from "../agents/model-auth-markers.js";
 import { resolveModelRuntimePolicy } from "../agents/model-runtime-policy.js";
@@ -230,10 +232,25 @@ export function mergeSavedSetupInferenceConfig(base: OpenClawConfig, saved: unkn
     return applyMergePatch(base, saved);
   }
   const providers = { ...base.models?.providers };
-  for (const provider of Object.keys(savedProviders)) {
+  for (const [provider, config] of Object.entries(savedProviders)) {
     const currentKey = findNormalizedProviderKey(providers, provider);
     if (currentKey) {
       delete providers[currentKey];
+    }
+    if (!isRecord(config) || !Array.isArray(config.models)) {
+      continue;
+    }
+    for (const model of config.models) {
+      if (!isRecord(model)) {
+        continue;
+      }
+      if (Array.isArray(model.input) && model.input.includes("document")) {
+        model.input = model.input.filter((item) => item !== "document");
+      }
+      if (isRecord(model.compat)) {
+        delete model.compat.supportsTopP;
+        delete model.compat.supportedServiceTiers;
+      }
     }
   }
   return applyMergePatch({ ...base, models: { ...base.models, providers } }, saved);
@@ -245,6 +262,7 @@ export function projectSetupInferenceConfig(params: {
   modelRef: string;
   sourceModelRef?: string;
   agentId: string;
+  agentDir?: string;
   profileId?: string;
   credential?: AuthProfileCredential;
   pluginId?: string;
@@ -270,10 +288,22 @@ export function projectSetupInferenceConfig(params: {
         if (!parseSecretRef(selectedProvider.apiKey, params.prepared.secrets?.defaults)) {
           const key =
             params.credential.type === "api_key" ? params.credential.key : params.credential.token;
-          selectedProvider.apiKey =
-            key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })
-              ? key.trim()
-              : params.profileId;
+          if (key && isNonSecretApiKeyMarker(key, { includeEnvVarName: false })) {
+            selectedProvider.apiKey = key.trim();
+          } else if (
+            params.credential.type === "api_key" &&
+            params.credential.setup &&
+            !resolveMergedModelProviderEntry(params.base, provider)?.providerConfig.apiKey &&
+            !isSharedAuthProfileWrite({
+              agentDir: params.agentDir,
+              allowExplicitMain: true,
+              env: getScopedAuthProfileEnv() ?? process.env,
+            })
+          ) {
+            delete selectedProvider.apiKey;
+          } else {
+            selectedProvider.apiKey = params.profileId;
+          }
         }
       } else {
         delete selectedProvider.apiKey;

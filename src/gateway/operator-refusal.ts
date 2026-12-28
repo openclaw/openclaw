@@ -40,9 +40,9 @@ const refusalCauses = {
     nextStep: "Ask the Gateway owner to do it.",
   },
   "session-owner-required": {
-    why: "Only a trusted agent can do that when its owner asks directly.",
+    why: "The trusted agent cannot act for the Gateway owner on this request.",
     nextStep:
-      "If both conditions apply, omit the user field entirely, even if it is empty. Ask for a child session using normal delegation rules in all other cases.",
+      "Ask the Gateway owner to start a non-sandboxed turn with the trusted agent. Omit the user field.",
   },
   "channel-unverified": {
     why: "This channel cannot confirm who you are.",
@@ -116,6 +116,10 @@ const refusalCauses = {
     why: "This script runs outside a chat and cannot use the restricted environment your session requires.",
     nextStep: "Use a conversation automation that supports these restrictions instead.",
   },
+  "automation-gateway-secret-changed": {
+    why: "OpenClaw's sign-in token or password changed, which stops automations approved before then.",
+    nextStep: "Its owner needs to sign in with the new one, then turn this automation on again.",
+  },
   "automation-channel-settings": {
     why: "An agent created this automation in a conversation, so it cannot change channel settings.",
     nextStep: "Ask the Gateway owner to create it in the Control UI or with the openclaw CLI.",
@@ -145,10 +149,20 @@ const refusalCauses = {
     nextStep:
       "Create it on the Automations page and choose the other agent. [Learn more](https://docs.openclaw.ai/automation/cron-jobs/troubleshooting#creating-an-automation-for-another-agent).",
   },
+  "automation-turn-limited": {
+    why: "This turn has limited access to automations.",
+    nextStep:
+      "If you can normally do this in this chat, ask again when the chat is idle. Otherwise, use the Automations page if you have access.",
+  },
   "automation-account-missing": {
     why: "Its pinned inference account no longer exists.",
     nextStep:
       "Pick another account with `openclaw automations edit <jobId> --model <provider/model>@<account>`, or remove the pin with `--model <provider/model>`.",
+  },
+  "automation-channel-and-gateway": {
+    why: "This automation has no recorded creator channel. Chat access alone can't renew its original Gateway authorization.",
+    nextStep:
+      'To run under the channel account, pause the original on the Automations page. Then recreate it in the original chat with the same tools and toolsAllowMode set to "exact".',
   },
   "automation-owner-unrecorded": {
     why: "The automation's human owner is not recorded.",
@@ -275,6 +289,9 @@ export function accessLossStopText(runs: number, name: string): string {
   return `Stopped ${runs} ${runs === 1 ? "run" : "runs"} started by ${name}: their access to this session changed.`;
 }
 
+export const AUTOMATION_ROLE_LOWERED_TEXT =
+  "Stopped because the role of the person this automation runs as was lowered. A repeating automation runs again on its schedule. Start a one-time automation again yourself.";
+
 export class OperatorRefusalError extends Error {
   constructor(
     readonly refusal: OperatorRefusalCause,
@@ -282,6 +299,12 @@ export class OperatorRefusalError extends Error {
   ) {
     super(operatorRefusalText(refusal, options?.action), options);
     this.name = "OperatorRefusalError";
+  }
+}
+
+export class GatewaySecretChangedRefusal extends OperatorRefusalError {
+  constructor() {
+    super("sign-in-ended");
   }
 }
 

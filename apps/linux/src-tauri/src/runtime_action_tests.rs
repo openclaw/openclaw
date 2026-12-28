@@ -259,6 +259,60 @@ fn fresh_setup_failure_does_not_install_or_publish_the_launcher() {
 }
 
 #[test]
+fn fresh_install_inside_a_shared_container_shows_the_refusal_guidance_instead_of_a_retry() {
+    let fixture = Fixture::new();
+    let wrapper = fixture.canonical_launcher();
+    let original = fs::read(&wrapper).unwrap();
+    fixture.write_state(&fixture.absent());
+    let refusal = "Gateway install blocked: OpenClaw is running inside the distrobox container \"dev-box\". This container shares the host's systemd user manager, so the service would run on the host, outside the container.";
+    let hints = [
+        "Run the Gateway in the container instead: openclaw gateway run",
+        "To run it as a service, install OpenClaw on the host and install the service there.",
+        "See https://docs.openclaw.ai/cli/gateway/service#inside-distrobox-or-toolbx",
+    ];
+    fs::write(
+        fixture.0.join("install-refusal"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "action": "install", "ok": false, "error": refusal, "hints": hints,
+            "result": "container-shares-host-manager"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let error = fresh(&fixture.cli(), &fixture.runtime(), &|| true).unwrap_err();
+
+    assert_eq!(
+        error,
+        format!(
+            "Bundled runtime activation failed: {refusal}\n{}",
+            hints.join("\n")
+        )
+    );
+    assert_eq!(fixture.installs(), 1);
+    assert_eq!(fs::read(wrapper).unwrap(), original);
+}
+
+#[test]
+fn install_refusals_without_the_container_result_keep_the_manual_runtime_command() {
+    let fixture = Fixture::new();
+    let cli = fixture.cli();
+    let confirmed = inspect(&cli).unwrap();
+    fs::write(
+        fixture.0.join("install-refusal"),
+        r#"{"action":"install","ok":false,"error":"Gateway install blocked: fixture policy"}"#,
+    )
+    .unwrap();
+
+    let error = activate(&cli, &fixture.runtime(), &confirmed, &|| true).unwrap_err();
+
+    assert!(error.contains("Gateway install blocked: fixture policy"));
+    assert!(error.ends_with(
+        "No automatic rollback was performed. To select the previous runtime manually, run:\nopenclaw gateway install --force --runtime node --runtime-path '/operator/node'"
+    ));
+}
+
+#[test]
 fn fresh_setup_refuses_existing_or_unknown_services_before_profile_changes() {
     for kind in ["running", "paused", "unknown"] {
         let fixture = Fixture::new();

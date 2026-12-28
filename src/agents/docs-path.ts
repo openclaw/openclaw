@@ -2,7 +2,6 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveOpenClawPackageRoot } from "../infra/openclaw-root.js";
 import { isPathInside } from "../infra/path-guards.js";
-import { MATERIALIZED_SANDBOX_DOCS } from "../shared/sandbox-workspace-paths.js";
 import { resolveSandboxPathMapping } from "./path-policy.js";
 import { resolveSandboxReferencePath } from "./sandbox/fs-bridge.js";
 import type { SandboxContext } from "./sandbox/types.js";
@@ -15,10 +14,7 @@ type ResolveOpenClawReferencePathParams = {
   argv1?: string;
   cwd?: string;
   moduleUrl?: string;
-  sandbox?:
-    | (Pick<SandboxContext, "enabled" | "fsBridge" | "readOnlyResourceMounts"> &
-        Partial<Pick<SandboxContext, "containerWorkdir">>)
-    | null;
+  sandbox?: Pick<SandboxContext, "enabled" | "fsBridge"> | null;
 };
 
 export async function resolveOpenClawReferencePaths(
@@ -55,22 +51,12 @@ export async function resolveOpenClawReferencePaths(
   };
   const packageRoot = await resolveOpenClawPackageRoot(params);
   const workspaceDir = params.workspaceDir?.trim();
-  const sandbox = params.sandbox;
-  const documentationTarget = sandbox?.containerWorkdir
-    ? path.posix.join(sandbox.containerWorkdir, MATERIALIZED_SANDBOX_DOCS)
-    : undefined;
-  const documentationMount = sandbox?.enabled
-    ? sandbox.readOnlyResourceMounts?.find((mount) => mount.containerPath === documentationTarget)
-    : undefined;
   return {
     docsPath:
       (workspaceDir
         ? await resolveReference(path.join(workspaceDir, "docs"), "docs.json")
         : null) ??
-      (packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null) ??
-      (documentationMount
-        ? await resolveReference(documentationMount.hostPath, "docs.json")
-        : null),
+      (packageRoot ? await resolveReference(path.join(packageRoot, "docs"), "docs.json") : null),
     sourcePath: packageRoot ? await resolveReference(packageRoot, ".git") : null,
   };
 }

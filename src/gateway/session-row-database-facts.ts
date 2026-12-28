@@ -43,6 +43,7 @@ export async function withSessionRowDatabaseFacts(
     env: NodeJS.ProcessEnv;
     selected?: ReadonlySet<string>;
     transcript?: boolean;
+    reusePreparedArchiveAcp?: boolean;
   },
   consume: {
     refreshPending: (ids: readonly string[]) => boolean;
@@ -177,7 +178,13 @@ export async function withSessionRowDatabaseFacts(
             }
           }
         }
-        const sharedRead = prepareSessionRowSharedFacts({ rows, facts, env, shared });
+        const sharedRead = prepareSessionRowSharedFacts({
+          rows,
+          facts,
+          env,
+          shared,
+          reusePreparedArchiveAcp: owner.reusePreparedArchiveAcp,
+        });
         if (sharedRead) {
           await sharedRead.accept(await sharedRead.reply);
         }

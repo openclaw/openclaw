@@ -765,6 +765,27 @@ describe("CronService failure alerts", () => {
     }),
   );
 
+  it("gives only the sign-in step when a changed Gateway secret stops a run from starting", () =>
+    withAlerts(async ({ addJob, runJob, sendCronFailureAlert }) => {
+      const job = await addJob("Weekly report", {
+        delivery: { mode: "announce", ...telegramRoute },
+        failureAlert: { channel: "discord", to: "alerts" },
+      });
+      await runJob(job, 1, {
+        status: "error",
+        error: operatorRefusalText("automation-gateway-secret-changed", "run this automation"),
+        errorClassification: { kind: "permanent" },
+        executionStarted: false,
+      });
+      expect(alertCallArg(sendCronFailureAlert).text).toBe(
+        [
+          'Automation "Weekly report" failed',
+          "Cause: automation-gateway-secret-changed",
+          "OpenClaw's sign-in token or password changed, which stops automations approved before then. Its owner needs to sign in with the new one, then turn this automation on again.",
+        ].join("\n"),
+      );
+    }));
+
   it("alerts once for blocked local-provider runs and recovers without repair or backoff", () =>
     withAlerts(
       async ({
@@ -1222,6 +1243,24 @@ describe("CronService failure alerts", () => {
           : {}),
         runResult: { status: "skipped", error: "requests-in-flight" },
       },
+    );
+  });
+
+  it("suppresses a matching primary webhook without falling back to the global alert", () => {
+    const primary = { mode: "webhook", to: "https://example.test/report" } as const;
+    const failureAlert = { mode: "webhook", to: "https://example.test/alerts" } as const;
+    return withAlerts(
+      async ({ addJob, runJob, sendCronFailureAlert }) => {
+        const matching = await addJob("matching", {
+          delivery: { ...primary, failureDestination: primary },
+        });
+        await runJob(matching, 0);
+
+        const inherited = await addJob("inherited", { delivery: primary });
+        await runJob(inherited, 1);
+        expectAlertFields(sendCronFailureAlert, failureAlert);
+      },
+      { failureAlert },
     );
   });
 

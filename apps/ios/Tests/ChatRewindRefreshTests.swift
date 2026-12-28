@@ -1,5 +1,7 @@
 import Foundation
 import GRDB
+import SwiftUI
+import Testing
 import XCTest
 @testable import OpenClawChatUI
 
@@ -29,6 +31,41 @@ final class ChatRewindRefreshTests: XCTestCase {
         let rows = await reopened.store(gatewayID: "gateway").loadSessions(agentID: "main")
         XCTAssertEqual(rows, [original])
         XCTAssertEqual(live.lifecycleRevision, "cut")
+    }
+
+    func testOnlyAnAppliedRewindClosesTheOpenArtifact() async throws {
+        let transport = Transport()
+        let model = OpenClawChatViewModel(sessionKey: "main", transport: transport)
+        defer { model.detachTransport() }
+        let stage = OpenClawChatArtifactStage()
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: OpenClawChatView(viewModel: model, loadsOnAppear: false, showsComposer: false)
+                .environment(\.openClawChatArtifactStage, stage))
+        window.isHidden = false
+        window.layoutIfNeeded()
+        defer { window.isHidden = true }
+        func open() {
+            stage.present(ChatArtifact(title: nil, content: .reader(ChatBlockReader())))
+        }
+
+        open()
+        transport.rejectTarget = "older"
+        await model.rewindToMessage(
+            OpenClawChatMessage(role: "user", content: [], timestamp: nil, transcriptMessageID: "older"))
+        model.invalidateHistoryCursor(replacingCanonicalHistory: true)
+        _ = await model.refreshHistoryAfterRun(historyRequest: model.beginHistoryRequest())
+        XCTAssertEqual(transport.targets, ["older"])
+        XCTAssertEqual(transport.requests, [.history])
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertTrue(stage.isPresented)
+
+        await model.rewindToMessage(self.target)
+        try await TestWait.state("rewind closed the artifact") { !stage.isPresented }
+        open()
+        try await model.handleTransportEvent(self.change("other"))?.value
+        try await TestWait.state("another client's rewind closed the artifact") { !stage.isPresented }
     }
 
     func testRewindRefreshesOnceRegardlessOfEventOrder() async throws {
