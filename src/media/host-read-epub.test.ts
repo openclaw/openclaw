@@ -20,6 +20,7 @@ function buildZip(
     centralOnly?: boolean;
     localOffsetOverride?: number;
     localCompressedSizeOverride?: number;
+    zip64?: boolean;
   } = {},
 ): Buffer {
   const localParts: Buffer[] = [];
@@ -62,6 +63,28 @@ function buildZip(
   const comment = Buffer.from(options.comment ?? "", "utf8");
   const eocd = Buffer.alloc(22);
   eocd.writeUInt32LE(0x06054b50, 0);
+  if (options.zip64) {
+    const zip64EocdOffset = localOffset + centralDirectorySize;
+    const zip64Eocd = Buffer.alloc(56);
+    zip64Eocd.writeUInt32LE(0x06064b50, 0);
+    zip64Eocd.writeBigUInt64LE(44n, 4);
+    zip64Eocd.writeUInt16LE(45, 12);
+    zip64Eocd.writeUInt16LE(45, 14);
+    zip64Eocd.writeBigUInt64LE(BigInt(entries.length), 24);
+    zip64Eocd.writeBigUInt64LE(BigInt(entries.length), 32);
+    zip64Eocd.writeBigUInt64LE(BigInt(centralDirectorySize), 40);
+    zip64Eocd.writeBigUInt64LE(BigInt(localOffset), 48);
+    const locator = Buffer.alloc(20);
+    locator.writeUInt32LE(0x07064b50, 0);
+    locator.writeBigUInt64LE(BigInt(zip64EocdOffset), 8);
+    locator.writeUInt32LE(1, 16);
+    eocd.writeUInt16LE(0xffff, 8);
+    eocd.writeUInt16LE(0xffff, 10);
+    eocd.writeUInt32LE(0xffffffff, 12);
+    eocd.writeUInt32LE(0xffffffff, 16);
+    eocd.writeUInt16LE(comment.length, 20);
+    return Buffer.concat([...localParts, ...centralParts, zip64Eocd, locator, eocd, comment]);
+  }
   eocd.writeUInt16LE(entries.length, 8);
   eocd.writeUInt16LE(entries.length, 10);
   eocd.writeUInt32LE(centralDirectorySize, 12);
@@ -79,6 +102,13 @@ describe("isAllowedHostReadEpub", () => {
       CONTAINER_ENTRY,
       { name: "OEBPS/content.opf", data: "<package/>" },
     ]);
+    await expect(isAllowedHostReadEpub(epub)).resolves.toBe(true);
+  });
+
+  it("accepts an in-limit ZIP64 EPUB", async () => {
+    const epub = buildZip([{ name: "mimetype", data: "application/epub+zip" }, CONTAINER_ENTRY], {
+      zip64: true,
+    });
     await expect(isAllowedHostReadEpub(epub)).resolves.toBe(true);
   });
 

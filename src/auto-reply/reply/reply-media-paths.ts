@@ -89,10 +89,10 @@ function resolveReplyMediaFailureCode(error: unknown): ReplyMediaFailure["code"]
     ) {
       return "file-not-found";
     }
-    if (
-      current instanceof HostReadMediaTypeError ||
-      (current instanceof LocalMediaAccessError && current.code === "unsupported-media-type")
-    ) {
+    if (current instanceof HostReadMediaTypeError) {
+      return current.reason === "epub-invalid" ? "epub-invalid" : "unsupported-format";
+    }
+    if (current instanceof LocalMediaAccessError && current.code === "unsupported-media-type") {
       return "unsupported-format";
     }
     current = current.cause;

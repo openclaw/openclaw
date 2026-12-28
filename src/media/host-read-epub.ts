@@ -7,6 +7,10 @@ export const HOST_READ_EPUB_MAX_UNCOMPRESSED_BYTES = 1024 * 1024 * 1024;
 const EOCD_SIGNATURE = 0x06054b50;
 const EOCD_MIN_BYTES = 22;
 const EOCD_MAX_COMMENT_BYTES = 0xffff;
+const ZIP64_EOCD_LOCATOR_SIGNATURE = 0x07064b50;
+const ZIP64_EOCD_LOCATOR_BYTES = 20;
+const ZIP64_EOCD_SIGNATURE = 0x06064b50;
+const ZIP64_EOCD_MIN_BYTES = 56;
 const CENTRAL_DIRECTORY_SIGNATURE = 0x02014b50;
 const CENTRAL_DIRECTORY_HEADER_BYTES = 46;
 
@@ -20,6 +24,11 @@ function declaredUncompressedSize(file: unknown): number | undefined {
   }
   const size = (data as { uncompressedSize?: unknown }).uncompressedSize;
   return typeof size === "number" && Number.isSafeInteger(size) && size >= 0 ? size : undefined;
+}
+
+function readSafeUInt64LE(buffer: Buffer, offset: number): number | undefined {
+  const value = buffer.readBigUInt64LE(offset);
+  return value > BigInt(Number.MAX_SAFE_INTEGER) ? undefined : Number(value);
 }
 
 function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
@@ -38,14 +47,56 @@ function hasExactCentralDirectoryMember(buffer: Buffer, name: string): boolean {
   if (eocdOffset < 0) {
     return false;
   }
-  const totalEntries = buffer.readUInt16LE(eocdOffset + 10);
-  const centralDirectorySize = buffer.readUInt32LE(eocdOffset + 12);
-  const centralDirectoryOffset = buffer.readUInt32LE(eocdOffset + 16);
-  if (totalEntries === 0 || totalEntries === 0xffff || centralDirectoryOffset === 0xffffffff) {
+  let totalEntries = buffer.readUInt16LE(eocdOffset + 10);
+  let centralDirectorySize = buffer.readUInt32LE(eocdOffset + 12);
+  let centralDirectoryOffset = buffer.readUInt32LE(eocdOffset + 16);
+  let directoryBound = eocdOffset;
+  if (
+    totalEntries === 0xffff ||
+    centralDirectorySize === 0xffffffff ||
+    centralDirectoryOffset === 0xffffffff
+  ) {
+    if (eocdOffset < ZIP64_EOCD_LOCATOR_BYTES) {
+      return false;
+    }
+    const locatorOffset = eocdOffset - ZIP64_EOCD_LOCATOR_BYTES;
+    if (buffer.readUInt32LE(locatorOffset) !== ZIP64_EOCD_LOCATOR_SIGNATURE) {
+      return false;
+    }
+    const zip64EocdOffset = readSafeUInt64LE(buffer, locatorOffset + 8);
+    if (
+      zip64EocdOffset === undefined ||
+      zip64EocdOffset + ZIP64_EOCD_MIN_BYTES > locatorOffset ||
+      buffer.readUInt32LE(zip64EocdOffset) !== ZIP64_EOCD_SIGNATURE
+    ) {
+      return false;
+    }
+    if (
+      buffer.readUInt32LE(zip64EocdOffset + 16) !== 0 ||
+      buffer.readUInt32LE(zip64EocdOffset + 20) !== 0
+    ) {
+      return false;
+    }
+    const entriesOnDisk = readSafeUInt64LE(buffer, zip64EocdOffset + 24);
+    totalEntries = readSafeUInt64LE(buffer, zip64EocdOffset + 32) ?? -1;
+    centralDirectorySize = readSafeUInt64LE(buffer, zip64EocdOffset + 40) ?? -1;
+    centralDirectoryOffset = readSafeUInt64LE(buffer, zip64EocdOffset + 48) ?? -1;
+    if (
+      entriesOnDisk === undefined ||
+      totalEntries !== entriesOnDisk ||
+      totalEntries <= 0 ||
+      centralDirectorySize < 0 ||
+      centralDirectoryOffset < 0
+    ) {
+      return false;
+    }
+    directoryBound = zip64EocdOffset;
+  }
+  if (totalEntries === 0 || totalEntries > HOST_READ_EPUB_MAX_ENTRIES) {
     return false;
   }
   const centralDirectoryEnd = centralDirectoryOffset + centralDirectorySize;
-  if (centralDirectoryEnd > eocdOffset || centralDirectoryEnd > buffer.length) {
+  if (centralDirectoryEnd > directoryBound || centralDirectoryEnd > buffer.length) {
     return false;
   }
   let cursor = centralDirectoryOffset;
