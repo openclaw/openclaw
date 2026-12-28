@@ -43,6 +43,7 @@ export async function executeWorkerSessionSend(operation: {
       agentSessionKey: operation.source.sessionKey,
       agentId: operation.source.agentId,
       agentSessionId: operation.source.sessionId,
+      requesterTurnRunId: operation.source.turnClaim.runId,
       assertSourceCurrent: operation.assertSource,
       agentChannel: sessionDeliveryChannel(operation.source.entry),
       expectedTargetSessionId: operation.target.sessionId,

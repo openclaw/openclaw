@@ -445,6 +445,130 @@ describe("requester settle wake product flow", () => {
     },
   );
 
+  it("keeps a spent launch through a child completion after a registry restart", async () => {
+    const { reserveTaskLaunch } = await import("../spawn/subagent-launch-budget.js");
+    const { decideChannelOwnerPrincipal } = await import("../../../gateway/operator-admission.js");
+    const { captureChannelOperatorRunAuthority } =
+      await import("../../../gateway/operator-run-authority.js");
+    const { withOperatorToolGatewayAuthority } =
+      await import("../../../gateway/server-plugin-in-process-dispatch.js");
+    const { withPluginRuntimeGatewayContextResolver } =
+      await import("../../../plugins/runtime/gateway-request-scope.js");
+    const { resumeMarkedSessions } = await import("../../../gateway/session-restart-resume.js");
+    const cfg = getRuntimeConfig();
+    const config = {
+      ...cfg,
+      commands: { ...cfg.commands, ownerAllowFrom: ["discord:111"] },
+      agents: {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          subagents: { ...cfg.agents?.defaults?.subagents, maxLaunchesPerTask: 1 },
+        },
+      },
+    };
+    setRuntimeConfigSnapshot(config);
+    loadConfigMock.mockReturnValue(config);
+    const context = await activateRegistry();
+    const principal = decideChannelOwnerPrincipal(config, {
+      channelId: "discord",
+      accountId: "default",
+      senderId: "111",
+    });
+    if (!principal) {
+      throw new Error("Missing test principal");
+    }
+    const authority = captureChannelOperatorRunAuthority({
+      ...principal,
+      getRuntimeConfig: () => config,
+    });
+    const scope = {
+      agentId: "main",
+      sessionKey: MAIN_REQUESTER_SESSION_KEY,
+      storePath: sessionStorePath,
+    };
+    const readParent = () => loadExactSessionEntryReadOnly(scope)?.entry;
+    const reserve = (turnId: string, requestId: string) =>
+      reserveTaskLaunch({ ...scope, limit: 1, turnId, requestId, entry: readParent() });
+    const child = visibleChild("restore");
+    const turnId = "initial-turn";
+    const launch = await reserve(turnId, "first");
+    if ("error" in launch) {
+      throw new Error(launch.error);
+    }
+    launch.dispatch();
+    const sessionEntry = await prepareChildSession(child.childSessionKey, "session-restore");
+    await withPluginRuntimeGatewayContextResolver(context.resolveGatewayContext, () =>
+      withOperatorToolGatewayAuthority(
+        {
+          operatorRunAuthority: authority,
+          operatorRoleActor: { kind: "system" },
+          scopes: authority.scopes,
+        },
+        () =>
+          registry.registerSubagentRun(
+            createSubagentRunParams({
+              ...child,
+              gatewayContextResolver: context.resolveGatewayContext,
+              sessionEntry,
+              requesterSessionKey: scope.sessionKey,
+              requesterTurnRunId: turnId,
+              launchOrigin: launch.origin,
+              requesterAgentId: scope.agentId,
+              completionRequesterSessionId: launch.origin.sessionId,
+            }),
+          ),
+      ),
+    );
+    await createRequesterYieldTool(scope.sessionKey, turnId).execute("yield", {});
+    await settleTurn(turnId, [child]);
+    await flushOwnedWork();
+    expect(subagentRuns.get(child.runId)?.requesterSettleWake).toMatchObject({
+      requesterYieldBatch: true,
+    });
+    await registry.resetSubagentRegistryForTests({ persist: false });
+    expect(subagentRuns.has(child.runId)).toBe(false);
+    const restarted = await activateRegistry();
+    await resumeMarkedSessions({
+      context: restarted,
+      signal: new AbortController().signal,
+      log: { warn: vi.fn() },
+    });
+    expect(subagentRuns.get(child.runId)?.launchOrigin).toEqual(launch.origin);
+    expect(subagentRuns.get(child.runId)?.requesterOperatorSource?.kind).toBe("channel-owner");
+    expect(getAgentCalls()).toHaveLength(0);
+    emitCompleted(child.runId, child.childSessionKey, "restored completion");
+    await vi.advanceTimersByTimeAsync(0);
+    await flushOwnedWork();
+    await registry.testing.sweepOnceForTests();
+    await flushOwnedWork();
+    const restored = subagentRuns.get(child.runId);
+    expect({
+      dispatches: getAgentCalls().map((c) => c.params?.inputProvenance?.sourceTool),
+      delivery: restored?.delivery?.status,
+      wake: restored?.requesterSettleWake?.status,
+      execution: restored?.execution.status,
+    }).toEqual({
+      dispatches: ["subagent_settle"],
+      delivery: "delivered",
+      wake: undefined,
+      execution: "terminal",
+    });
+    const wakeId = getRequesterWakeCalls()[0]?.params?.idempotencyKey;
+    if (!wakeId) {
+      throw new Error("Missing recovered requester wake");
+    }
+    expect(readParent()?.subagentLaunchTurns).toContainEqual(
+      expect.objectContaining({ runId: wakeId, origin: launch.origin }),
+    );
+    expect(await reserve(wakeId, "next")).toMatchObject({
+      error: expect.stringContaining("maxLaunchesPerTask (1/1)"),
+    });
+    expect(await reserve("fresh-user-turn", "next")).toMatchObject({
+      origin: { taskId: "fresh-user-turn" },
+    });
+  });
+
   registerRequesterWakeReceiptBoundaryTests({
     ...requesterFixture,
     sendMessageMock,

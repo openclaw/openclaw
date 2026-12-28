@@ -412,6 +412,7 @@ export async function maybeSpawnVisibleSession(
         agentId: requesterAgentId,
         sessionKey: requesterKey,
         entry: requesterEntry,
+        storePath: controllerTarget.readSource?.path,
         turnId: params.options?.requesterTurnRunId ?? params.options?.requesterRunId,
         requestId: params.options?.launchRequestId ?? crypto.randomUUID(),
       });
@@ -442,7 +443,9 @@ export async function maybeSpawnVisibleSession(
           requestParams,
           {
             via: "spawn",
-            ...(taskLaunch ? { bindSubagentLaunch: taskLaunch.bindTurn } : {}),
+            ...(taskLaunch
+              ? { bindSubagentLaunch: taskLaunch.bindTurn, onSubagentDispatch: taskLaunch.dispatch }
+              : {}),
             actor: attributeDelegatedSessionCreator(
               { type: "agent", id: requesterAgentId },
               creatorProfileId,
@@ -520,6 +523,7 @@ export async function maybeSpawnVisibleSession(
                 ...(worktreeBaseRef ? { worktreeBaseRef } : {}),
               }),
       };
+      const attempt = taskLaunch?.dispatch;
       response = await runWithAgentToolSourceExecutionScope(assertActive, () =>
         remote
           ? createGatewayCall("sessions.create", createParams, {
@@ -532,9 +536,10 @@ export async function maybeSpawnVisibleSession(
                 requesterCommitGuard: assertActive,
                 timeoutMs: null,
               })
-            : taskLaunch && params.options?.callGateway
+            : taskLaunch && attempt && params.options?.callGateway
               ? createGatewayCall("sessions.create", createParams, {
                   bindSubagentLaunch: taskLaunch.bindTurn,
+                  trackSubagentLaunch: (send) => trackLaunchAttempt(attempt, send),
                 })
               : createGatewayCall("sessions.create", createParams),
       );

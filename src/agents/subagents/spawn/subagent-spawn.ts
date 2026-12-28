@@ -180,6 +180,7 @@ export async function spawnSubagentDirect(
         sessionKey: requesterInternalKey,
         agentId: requesterAgentId,
         entry: requestResolution.resolved.requesterEntry,
+        storePath: requestResolution.resolved.requesterTarget.readSource?.path,
         turnId: ctx.requesterTurnRunId ?? ctx.requesterRunId,
         requestId: ctx.launchRequestId ?? childIdem,
       });

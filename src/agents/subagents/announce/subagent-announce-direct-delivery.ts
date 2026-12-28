@@ -420,7 +420,7 @@ async function sendSubagentAnnounceDirectlyBound(
         await bindLaunchTurn(params.launchOrigin, {
           ...requesterRun,
           agentId: requesterAgentId,
-          storePath: requester.storePath,
+          storePath: requester.physicalStorePath ?? requester.storePath,
         });
       }
       directAnnounceResponse = await runAnnounceAgentCall({

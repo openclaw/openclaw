@@ -271,7 +271,9 @@ describe("trusted in-process Gateway session creation", () => {
         { agentId: "main", parentSessionKey: "agent:main:main", spawnDepth: 1 },
         { ...creation, bindSubagentLaunch },
       ),
-    ).rejects.toThrow("requires in-process Gateway dispatch");
+    ).rejects.toThrow(
+      "requires in-process Gateway dispatch. Omit visible or start the task from a Gateway session.",
+    );
     expect(mocks.callGatewayTool).not.toHaveBeenCalled();
     expect(bindSubagentLaunch).not.toHaveBeenCalled();
   });

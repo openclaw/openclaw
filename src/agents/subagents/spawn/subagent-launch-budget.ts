@@ -1,9 +1,15 @@
 import { createHash } from "node:crypto";
+import { getRuntimeConfig } from "../../../config/config.js";
 import { patchSessionEntryCore } from "../../../config/sessions/session-accessor.sqlite-entry.js";
-import { resolveSessionStorePathForScope } from "../../../config/sessions/session-store-path.js";
+import type { SessionEntryUpdater } from "../../../config/sessions/session-entry-patch-source.js";
+import { preparePhysicalSessionStorePath } from "../../../config/sessions/session-store-path.js";
 import type { InternalSessionEntry, SubagentLaunchOrigin } from "../../../config/sessions/types.js";
 import { DEDUPE_MAX, DEDUPE_TTL_MS } from "../../../gateway/server-constants.js";
 import { getAgentRunContext, hasLiveAgentRunContext } from "../../../infra/agent-run-registry.js";
+import {
+  isIncognitoSessionKey,
+  resolveAgentIdFromSessionKey,
+} from "../../../routing/session-key.js";
 import { resolveTaskLaunchAdmission } from "../../child-admission.js";
 import { hasOutstandingSubagentCompletion } from "../registry/subagent-delivery-state.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
@@ -11,6 +17,7 @@ import {
   isRetainedUnendedSubagentRun,
   isYieldedSubagentRun,
 } from "../registry/subagent-run-liveness.js";
+import { withSubagentSessionSource } from "./subagent-session-source.js";
 
 const RECENT_TASKS = 32;
 const historyFull =
@@ -42,12 +49,61 @@ type LaunchTurn = {
   storePath?: string;
 };
 
-function launchScope(scope: Pick<LaunchTurn, "agentId" | "sessionKey" | "storePath">) {
+type LaunchScope = { agentId: string; sessionKey: string; storePath?: string };
+
+async function launchScope(
+  input: Pick<LaunchTurn, "agentId" | "sessionKey" | "storePath">,
+): Promise<LaunchScope> {
+  const { sessionKey } = input;
+  const agentId = input.agentId ?? resolveAgentIdFromSessionKey(sessionKey);
+  if (isIncognitoSessionKey(sessionKey)) {
+    return { agentId, sessionKey, storePath: input.storePath };
+  }
+  let storePath = input.storePath;
+  if (!storePath) {
+    const { resolveGatewaySessionStoreTargetInWorker } =
+      await import("../../../gateway/session-utils-store-worker.js");
+    const target = await resolveGatewaySessionStoreTargetInWorker({
+      cfg: getRuntimeConfig(),
+      agentId,
+      key: sessionKey,
+      projection: "list",
+    });
+    storePath = target.readSource?.path ?? target.storePath;
+  }
   return {
-    agentId: scope.agentId,
-    sessionKey: scope.sessionKey,
-    storePath: resolveSessionStorePathForScope(scope),
+    agentId,
+    sessionKey,
+    storePath: await preparePhysicalSessionStorePath({ agentId, sessionKey, storePath }),
   };
+}
+
+function storeIdentity(scope: LaunchScope) {
+  return scope.storePath && !isIncognitoSessionKey(scope.sessionKey)
+    ? digest([scope.agentId, scope.storePath])
+    : undefined;
+}
+
+function scopedOrigin(origin: SubagentLaunchOrigin, scope: LaunchScope) {
+  if (origin.agentId !== scope.agentId || origin.sessionKey !== scope.sessionKey) {
+    return origin;
+  }
+  const storeId = storeIdentity(scope);
+  if (origin.storeId && origin.storeId !== storeId) {
+    return undefined;
+  }
+  return storeId && !origin.storeId ? { ...origin, storeId } : origin;
+}
+
+function patchLaunchEntry(scope: LaunchScope, update: SessionEntryUpdater) {
+  if (!isIncognitoSessionKey(scope.sessionKey)) {
+    return patchSessionEntryCore(scope, update, writeOptions);
+  }
+  return withSubagentSessionSource(scope, async (memory) =>
+    memory
+      ? patchSessionEntryCore({ ...scope, storePath: memory.path }, update, writeOptions)
+      : null,
+  );
 }
 
 function inheritedOrigin(
@@ -73,7 +129,8 @@ function activeTaskIds(entry: InternalSessionEntry, owner: SubagentLaunchOrigin)
   const belongs = (origin: SubagentLaunchOrigin) =>
     origin.agentId === owner.agentId &&
     origin.sessionKey === owner.sessionKey &&
-    origin.sessionId === owner.sessionId;
+    origin.sessionId === owner.sessionId &&
+    (!owner.storeId || !origin.storeId || owner.storeId === origin.storeId);
   for (const turn of entry.subagentLaunchTurns ?? []) {
     if (belongs(turn.origin) && hasLiveAgentRunContext(turn.runId)) {
       active.add(turn.origin.taskId);
@@ -151,6 +208,7 @@ function launchBindingPatch(
     if (
       prior.taskId !== origin.taskId ||
       prior.sessionId !== origin.sessionId ||
+      prior.storeId !== origin.storeId ||
       prior.sessionKey !== origin.sessionKey ||
       prior.agentId !== origin.agentId
     ) {
@@ -173,40 +231,44 @@ export async function prepareLaunchTurn(
   resumesRunId?: string,
 ) {
   let owner: SubagentLaunchOrigin | undefined;
-  await patchSessionEntryCore(
-    launchScope(turn),
-    (entry) => {
-      if (entry.sessionId !== turn.sessionId || entry.swarmCollector) {
-        return null;
-      }
-      const task = resolveLaunchTask(entry, turn, resumesRunId);
-      owner = task.origin;
-      if (task.needsBinding) {
-        return launchBindingPatch(entry, turn.runId, task.origin);
-      }
-      if (task.continuing || entry.subagentTaskLaunches?.some((row) => row.taskId === turn.runId)) {
-        return null;
-      }
-      return taskHistoryPatch(entry, task.origin, []);
-    },
-    writeOptions,
-  );
+  const scope = await launchScope(turn);
+  await patchLaunchEntry(scope, (entry) => {
+    if (entry.sessionId !== turn.sessionId || entry.swarmCollector) {
+      return null;
+    }
+    const task = resolveLaunchTask(entry, turn, resumesRunId);
+    owner = scopedOrigin(task.origin, scope);
+    if (!owner) {
+      return null;
+    }
+    if (task.needsBinding) {
+      return launchBindingPatch(entry, turn.runId, owner);
+    }
+    if (task.continuing || entry.subagentTaskLaunches?.some((row) => row.taskId === turn.runId)) {
+      return null;
+    }
+    return taskHistoryPatch(entry, owner, []);
+  });
   return owner;
 }
 
 export async function bindLaunchTurn(origin: SubagentLaunchOrigin, turn: LaunchTurn) {
+  const scope = await launchScope(turn);
+  const boundOrigin = scopedOrigin(origin, scope);
+  if (
+    !boundOrigin ||
+    isIncognitoSessionKey(origin.sessionKey) !== isIncognitoSessionKey(turn.sessionKey)
+  ) {
+    throw new Error(missingTask);
+  }
   let bound = false;
-  await patchSessionEntryCore(
-    launchScope(turn),
-    (entry) => {
-      if (entry.sessionId !== turn.sessionId) {
-        return null;
-      }
-      bound = true;
-      return launchBindingPatch(entry, turn.runId, origin);
-    },
-    writeOptions,
-  );
+  await patchLaunchEntry(scope, (entry) => {
+    if (entry.sessionId !== turn.sessionId) {
+      return null;
+    }
+    bound = true;
+    return launchBindingPatch(entry, turn.runId, boundOrigin);
+  });
   if (!bound) {
     throw new Error(missingTask);
   }
@@ -229,6 +291,7 @@ export async function reserveTaskLaunch(params: {
   sessionKey: string;
   agentId: string;
   entry?: Pick<InternalSessionEntry, "sessionId" | "subagentLaunchTurns">;
+  storePath?: string;
   turnId?: string;
   requestId: string;
 }): Promise<TaskLaunch | { error: string }> {
@@ -238,42 +301,53 @@ export async function reserveTaskLaunch(params: {
   if (!turnId || !sessionId) {
     return { error: missingTask };
   }
-  const turn = { agentId, sessionKey, sessionId, runId: turnId };
-  const { origin, continuing, needsBinding } = resolveLaunchTask(entry, turn);
+  const turn = { agentId, sessionKey, sessionId, runId: turnId, storePath: params.storePath };
+  const { origin: source, continuing, needsBinding } = resolveLaunchTask(entry, turn);
+  if (isIncognitoSessionKey(source.sessionKey) !== isIncognitoSessionKey(sessionKey)) {
+    return { error: missingTask };
+  }
+  const local =
+    source.sessionId === sessionId &&
+    source.sessionKey === sessionKey &&
+    source.agentId === agentId;
+  const scope = await launchScope({
+    agentId: source.agentId,
+    sessionKey: source.sessionKey,
+    storePath: local ? params.storePath : undefined,
+  });
+  const origin = scopedOrigin(source, scope);
+  if (!origin) {
+    return { error: missingTask };
+  }
   if (needsBinding) {
     await bindLaunchTurn(origin, turn);
   }
-  const scope = launchScope(origin);
   const request = digest([agentId, sessionKey, sessionId, turnId, params.requestId]);
   let denial: string | undefined = missingTask;
-  const written = await patchSessionEntryCore(
-    scope,
-    (current) => {
-      const tasks = current.subagentTaskLaunches ?? [];
-      const task = tasks.find((row) => row.taskId === origin.taskId);
-      const missingContinuation = !task && continuing;
-      if (
-        current.sessionId !== origin.sessionId ||
-        (missingContinuation &&
-          (current.subagentLaunchHistoryPruned ||
-            origin.sessionId !== sessionId ||
-            origin.agentId !== agentId ||
-            origin.sessionKey !== sessionKey))
-      ) {
-        return null;
-      }
-      const requests = task?.requests ?? [];
-      const admission = resolveTaskLaunchAdmission(requests, request, limit);
-      if (!admission.ok) {
-        denial = admission.error;
-        return null;
-      }
-      const patch = taskHistoryPatch(current, origin, [...requests, request]);
-      denial = patch ? undefined : historyFull;
-      return patch;
-    },
-    writeOptions,
-  );
+  const written = await patchLaunchEntry(scope, (current) => {
+    const tasks = current.subagentTaskLaunches ?? [];
+    const task = tasks.find((row) => row.taskId === origin.taskId);
+    const missingContinuation = !task && continuing;
+    if (
+      current.sessionId !== origin.sessionId ||
+      (missingContinuation &&
+        (current.subagentLaunchHistoryPruned ||
+          origin.sessionId !== sessionId ||
+          origin.agentId !== agentId ||
+          origin.sessionKey !== sessionKey))
+    ) {
+      return null;
+    }
+    const requests = task?.requests ?? [];
+    const admission = resolveTaskLaunchAdmission(requests, request, limit);
+    if (!admission.ok) {
+      denial = admission.error;
+      return null;
+    }
+    const patch = taskHistoryPatch(current, origin, [...requests, request]);
+    denial = patch ? undefined : historyFull;
+    return patch;
+  });
   if (denial || !written) {
     return { error: denial ?? missingTask };
   }
@@ -284,7 +358,6 @@ export async function reserveTaskLaunch(params: {
     wasDispatched: () => dispatched,
     async bindTurn(child) {
       await bindLaunchTurn(origin, child);
-      dispatched = true;
     },
     dispatch() {
       const previouslyDispatched = dispatched;
@@ -298,23 +371,15 @@ export async function reserveTaskLaunch(params: {
         return;
       }
       released = true;
-      await patchSessionEntryCore(
-        scope,
-        (current) => {
-          const tasks = current.subagentTaskLaunches;
-          const task = tasks?.find((row) => row.taskId === origin.taskId);
-          if (
-            current.sessionId !== origin.sessionId ||
-            !tasks ||
-            !task?.requests.includes(request)
-          ) {
-            return null;
-          }
-          task.requests = task.requests.filter((id) => id !== request);
-          return { subagentTaskLaunches: tasks };
-        },
-        writeOptions,
-      );
+      await patchLaunchEntry(scope, (current) => {
+        const tasks = current.subagentTaskLaunches;
+        const task = tasks?.find((row) => row.taskId === origin.taskId);
+        if (current.sessionId !== origin.sessionId || !tasks || !task?.requests.includes(request)) {
+          return null;
+        }
+        task.requests = task.requests.filter((id) => id !== request);
+        return { subagentTaskLaunches: tasks };
+      });
     },
   };
 }

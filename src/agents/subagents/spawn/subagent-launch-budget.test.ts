@@ -1,3 +1,4 @@
+import path from "node:path";
 import { afterEach, assert, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { createTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { createMinimalRunAgentTurnParams } from "../../../auto-reply/reply/agent-runner-execution.test-support.js";
@@ -51,6 +52,8 @@ it("serializes the last slot across nested parents and preserves it for a recove
     const reserved = await launch(parent, "root-turn", child.sessionId);
     assert("origin" in reserved);
     await reserved.bindTurn({ ...child, runId: child.sessionId });
+    expect(reserved.wasDispatched()).toBe(false);
+    reserved.dispatch();
     await reserved.releaseUnsent();
     await bindLaunchTurn(reserved.origin, { ...parent, runId: "wake" });
   }
@@ -140,7 +143,7 @@ it("does not recreate a missing origin after history eviction or session replace
   ).rejects.toThrow("could not verify");
 });
 
-it("never reopens a spent root or wake after 32 later independent tasks", async () => {
+it("protects replayable tasks, then refuses a wake after the original budget actually ages out", async () => {
   const scope = { agentId: "main", sessionKey: "agent:main:busy" };
   const entry = { sessionId: "same-chat", updatedAt: 1 };
   await replaceSessionEntry(scope, entry);
@@ -183,6 +186,28 @@ it("never reopens a spent root or wake after 32 later independent tasks", async 
     await reserveTaskLaunch({ ...scope, entry, turnId: "first", requestId: "different", limit: 1 }),
   ).toHaveProperty("error");
   expect(await start("independent")).toHaveProperty("origin");
+  const { DEDUPE_TTL_MS } = await import("../../../gateway/server-constants.js");
+  const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
+  expect(loadSessionEntry(scope)?.subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(
+    true,
+  );
+  using clock = vi.spyOn(Date, "now");
+  clock.mockReturnValue(Date.now() + DEDUPE_TTL_MS + 1);
+  expect(await start("after-window")).toHaveProperty("origin");
+  const old = loadSessionEntry(scope);
+  expect(old?.subagentLaunchHistoryPruned).toBe(true);
+  expect(old?.subagentTaskLaunches?.some((row) => row.taskId === "first")).toBe(false);
+  await prepareLaunchTurn({ ...scope, sessionId: entry.sessionId, runId: "late-wake" }, "first");
+  const late = loadSessionEntry(scope);
+  expect(
+    await reserveTaskLaunch({
+      ...scope,
+      entry: late,
+      turnId: "late-wake",
+      requestId: "late",
+      limit: 1,
+    }),
+  ).toEqual({ error: expect.stringContaining("could not verify") });
 });
 
 it("keeps the same root through successive host-bound resumptions", async () => {
@@ -320,7 +345,7 @@ it("retains the original budget while a nested descendant is still active", asyn
   }
 });
 
-it.each(["spent", "fresh", "expired", "resumed"] as const)(
+it.each(["spent", "fresh", "expired", "resumed", "caller-owned"] as const)(
   "binds an owned persistent child follow-up before dispatch (%s sender)",
   async (sender) => {
     const { dispatchSessionsSendFollowup } = await import("../../tools/sessions-send-followup.js");
@@ -336,12 +361,13 @@ it.each(["spent", "fresh", "expired", "resumed"] as const)(
     const only = await reserveTaskLaunch({
       ...parent,
       entry: await read(parent),
-      turnId: sender === "spent" ? "top" : "earlier",
+      turnId: sender === "spent" || sender === "caller-owned" ? "top" : "earlier",
       limit: 1,
       requestId: "only",
     });
     assert("origin" in only);
     await only.bindTurn({ ...child, runId: "original-child" });
+    only.dispatch();
     if (sender === "resumed") {
       const claim = claimAgentRunContext(
         "top",
@@ -381,6 +407,7 @@ it.each(["spent", "fresh", "expired", "resumed"] as const)(
         runId,
         sessionKey: child.sessionKey,
         sessionStoreTarget: target,
+        expectedSessionId: sender === "caller-owned" ? child.sessionId : undefined,
         sendParams: {
           agentId: child.agentId,
           message: "continue",
@@ -425,3 +452,79 @@ it.each(["spent", "fresh", "expired", "resumed"] as const)(
     expect(await launch(child, "new-user", "nested")).toHaveProperty("origin");
   },
 );
+
+it("reserves and refunds against the Gateway-selected existing store instead of the configured store", async () => {
+  const { loadSessionEntry } = await import("../../../config/sessions/session-accessor.js");
+  const { preparePhysicalSessionStorePath } =
+    await import("../../../config/sessions/session-store-path.js");
+  const root = { agentId: parent.agentId, sessionKey: parent.sessionKey };
+  const original = await preparePhysicalSessionStorePath(root, {});
+  await replaceSessionEntry(root, { sessionId: parent.sessionId, updatedAt: 1 });
+  const cfg = {
+    session: {
+      store: path.join(
+        dirs.make("other-budget-"),
+        "agents",
+        "{agentId}",
+        "sessions",
+        "sessions.json",
+      ),
+    },
+  };
+  setRuntimeConfigSnapshot(cfg);
+  const other = await preparePhysicalSessionStorePath(root, cfg);
+  expect(other).not.toBe(original);
+  const selected = await resolveGatewaySessionStoreTargetInWorker({
+    cfg,
+    key: root.sessionKey,
+    agentId: root.agentId,
+    projection: "full",
+  });
+  const entry = selected.store[selected.canonicalKey];
+  expect(entry?.sessionId).toBe(parent.sessionId);
+  const storePath = selected.readSource?.path ?? selected.storePath;
+  expect(storePath).toBe(original);
+  const request = { ...root, entry, storePath, limit: 2, turnId: "parent-task", requestId: "one" };
+  const slot = await reserveTaskLaunch(request);
+  expect(slot).toHaveProperty("origin");
+  assert("origin" in slot);
+  const stored = (p: string) =>
+    loadSessionEntry({ ...root, storePath: p })?.subagentTaskLaunches?.[0]?.requests;
+  expect(stored(original)).toHaveLength(1);
+  const child = {
+    agentId: root.agentId,
+    sessionKey: "agent:main:subagent:inherited-store",
+    sessionId: "branch",
+  };
+  await replaceSessionEntry(
+    { ...child, storePath: other },
+    { sessionId: child.sessionId, updatedAt: 1 },
+  );
+  await bindLaunchTurn(slot.origin, { ...child, storePath: other, runId: "branch-turn" });
+  const childEntry = loadSessionEntry({ ...child, storePath: other });
+  const nestedRequest = {
+    ...child,
+    entry: childEntry,
+    storePath: other,
+    limit: 2,
+    turnId: "branch-turn",
+    requestId: "nested",
+  };
+  const nested = await reserveTaskLaunch(nestedRequest);
+  assert("origin" in nested);
+  expect(stored(original)).toHaveLength(2);
+  await nested.releaseUnsent();
+  await replaceSessionEntry(
+    { ...root, storePath: other },
+    { sessionId: parent.sessionId, updatedAt: 2 },
+  );
+  await expect(
+    reserveTaskLaunch({ ...nestedRequest, requestId: "after-change" }),
+  ).rejects.toMatchObject({ code: "SESSION_CANONICAL_KEY_MIGRATION_REQUIRED" });
+  await expect(
+    bindLaunchTurn(slot.origin, { ...parent, storePath: other, runId: "wrong-store" }),
+  ).rejects.toThrow("could not verify");
+  await slot.releaseUnsent();
+  expect(stored(original)).toHaveLength(0);
+  expect(stored(other)).toBeUndefined();
+});

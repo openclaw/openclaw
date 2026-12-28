@@ -780,6 +780,7 @@ export const sessionCreateHandlers: GatewayRequestHandlers = {
           runId: initialRunId,
         });
         await dispatchSessionCreateInitialTurn(options, {
+          onDispatch: sessionCreation.onSubagentDispatch,
           opening: prepareSessionCreateOpening({
             client,
             context,

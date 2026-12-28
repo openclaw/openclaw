@@ -53,6 +53,7 @@ import { callGatewayTool } from "./gateway.js";
 
 type InProcessGatewayCallOptions = {
   bindSubagentLaunch?: TrustedSessionCreation["bindSubagentLaunch"];
+  trackSubagentLaunch?: <T>(send: () => Promise<T>) => Promise<T>;
   scopes?: CallGatewayOptions["scopes"];
   onExecution?: (execution: Promise<void>) => void;
   resolveGatewayContext?: GatewayContextResolver;
@@ -482,9 +483,9 @@ async function callInProcessGatewayToolBound<T>(
         if (creation?.via === "operator") {
           throw new Error("Creating sessions as the user requires the live in-process Gateway.");
         }
-        if (creation?.bindSubagentLaunch) {
+        if (creation?.bindSubagentLaunch || creation?.onSubagentDispatch) {
           throw new Error(
-            "A visible child with a task launch limit requires in-process Gateway dispatch.",
+            "A visible child with a task launch limit requires in-process Gateway dispatch. Omit visible or start the task from a Gateway session.",
           );
         }
         if (creation?.childSessionPublication) {

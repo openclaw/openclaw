@@ -17,6 +17,7 @@ import {
   resolveSubagentCapabilityStore,
 } from "./subagent-capabilities.js";
 import { getSubagentDepthFromSessionStore } from "./subagent-depth.js";
+import { bindLaunchTurn, reserveTaskLaunch } from "./subagent-launch-budget.js";
 import { createSubagentSessionStore } from "./subagent-session-store.js";
 
 const memoryIO = await vi.hoisted(
@@ -140,6 +141,72 @@ it.each([
       expect(explicitStore.get("agent:research:dashboard:incognito-missing")).toBeUndefined();
     };
     await (bound ? withMemorySource(childOwner, childKey, read) : read());
+  },
+);
+
+it.each([false, true])(
+  "charges an incognito root from the child's own actor without disk (cross-agent=%s)",
+  async (crossAgent) => {
+    const parentKey = await create(parent, "budget-root");
+    const owner = crossAgent ? sibling : parent;
+    const childKey = await create(
+      owner,
+      "branch",
+      { spawnedBy: parentKey, spawnDepth: 1 },
+      "subagent",
+    );
+    const first = await withMemorySource(parent, parentKey, () =>
+      reserveTaskLaunch({
+        limit: 2,
+        sessionKey: parentKey,
+        agentId: parent.agentId,
+        entry: { sessionId: "budget-root" },
+        turnId: "root-turn",
+        requestId: "branch",
+      }),
+    );
+    if ("error" in first) {
+      throw new Error(first.error);
+    }
+    first.dispatch();
+    await withMemorySource(owner, childKey, async () => {
+      await bindLaunchTurn(first.origin, {
+        agentId: owner.agentId,
+        sessionKey: childKey,
+        sessionId: "branch",
+        runId: "branch-turn",
+      });
+      const entry = expectDefined(owner.readSession(childKey, authority)?.entry, "incognito child");
+      const claim = (requestId: string) =>
+        reserveTaskLaunch({
+          limit: 2,
+          sessionKey: childKey,
+          agentId: owner.agentId,
+          entry,
+          turnId: "branch-turn",
+          requestId,
+        });
+      const held = await claim("nested");
+      if ("error" in held) {
+        throw new Error(held.error);
+      }
+      await held.releaseUnsent();
+      const nested = await claim("nested");
+      if ("error" in nested) {
+        throw new Error(nested.error);
+      }
+      nested.dispatch();
+      expect(await claim("extra")).toEqual({
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
+      expect(owner.readSession(childKey, authority)?.entry?.subagentTaskLaunches).toBeUndefined();
+      expect(
+        parent.readSession(parentKey, authority)?.entry?.subagentTaskLaunches?.[0]?.requests,
+      ).toHaveLength(2);
+      await expect(
+        patchSessionEntryCore({ agentId: parent.agentId, sessionKey: parentKey }, () => null),
+      ).rejects.toThrow("another session");
+    });
   },
 );
 

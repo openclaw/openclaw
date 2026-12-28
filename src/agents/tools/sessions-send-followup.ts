@@ -101,6 +101,8 @@ export async function dispatchSessionsSendFollowup(
     requesterSessionKey: string;
     requesterAgentId: string;
     requesterTurnRunId?: string;
+    requesterSession?: { sessionId: string; storePath: string };
+    targetStorePath?: string;
     targetSession?: AgentStepSession & { label?: string };
     withRequesterAuthority?: <T>(run: () => T) => T;
   },
@@ -120,22 +122,29 @@ export async function dispatchSessionsSendFollowup(
     throw new Error("Child followup completion requires its original requester session.");
   }
   const active = await trySessionsSendActiveRunDelivery(params, options.ownChild);
-  const registryTurn = options.ownChild && !("ok" in active) ? requesterTurn : undefined;
+  const startsChildTurn = options.ownChild && !("ok" in active);
+  const registryTurn = startsChildTurn ? requesterTurn : undefined;
   let launchOrigin: SubagentLaunchOrigin | undefined;
   if (
-    registryTurn &&
-    options.targetSession &&
-    replyContext.requesterSession &&
+    startsChildTurn &&
+    options.nativeChild &&
+    !params.targetSessionEntry?.swarmCollector &&
     params.cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined
   ) {
+    const sender =
+      options.requesterSession ?? (sameRequester ? replyContext.requesterSession : undefined);
+    if (!sender || !options.targetSession || !options.requesterTurnRunId) {
+      throw new Error("Child followup requires its original task session.");
+    }
     const { bindLaunchTurn, prepareLaunchTurn } =
       await import("../subagents/spawn/subagent-launch-budget.js");
     params.assertSendCurrent?.();
     launchOrigin = await prepareLaunchTurn({
       agentId: options.requesterAgentId,
       sessionKey: options.requesterSessionKey,
-      sessionId: replyContext.requesterSession.sessionId,
-      runId: registryTurn,
+      sessionId: sender.sessionId,
+      storePath: options.requesterSession?.storePath,
+      runId: options.requesterTurnRunId,
     });
     if (!launchOrigin) {
       throw new Error("Child followup requires its original task session.");
@@ -145,7 +154,7 @@ export async function dispatchSessionsSendFollowup(
       agentId: params.sessionStoreTarget.agentId,
       sessionKey: params.sessionStoreTarget.canonicalKey,
       sessionId: options.targetSession.sessionId,
-      storePath: params.sessionStoreTarget.storePath,
+      storePath: options.targetStorePath ?? params.sessionStoreTarget.storePath,
       runId: params.runId,
     });
   }

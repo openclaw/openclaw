@@ -517,6 +517,7 @@ export type InternalSessionForkSource = NonNullable<SessionEntryCore["forkSource
 
 export type SubagentLaunchOrigin = {
   agentId: string;
+  storeId?: string;
   sessionKey: string;
   sessionId: string;
   taskId: string;

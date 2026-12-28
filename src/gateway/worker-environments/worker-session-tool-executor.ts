@@ -410,24 +410,26 @@ export function createWorkerSessionToolExecutor(
               }
               assertSource();
               assertActiveChildPlacement();
-              return callGateway(
-                {
-                  method: "agent",
-                  agentRunTracking: "native_subagent",
-                  params: {
-                    sessionKey: operation.childSessionKey,
-                    sessionId: childSessionId,
-                    expectedExistingSessionId: childSessionId,
-                    message: operation.request.task,
-                    deliver: false,
-                    sessionEffects: "visible",
-                    idempotencyKey: `worker-session-spawn:${childRunId}`,
+              const send = () =>
+                callGateway(
+                  {
+                    method: "agent",
+                    agentRunTracking: "native_subagent",
+                    params: {
+                      sessionKey: operation.childSessionKey,
+                      sessionId: childSessionId,
+                      expectedExistingSessionId: childSessionId,
+                      message: operation.request.task,
+                      deliver: false,
+                      sessionEffects: "visible",
+                      idempotencyKey: `worker-session-spawn:${childRunId}`,
+                    },
+                    ...(operation.signal ? { signal: operation.signal } : {}),
+                    timeoutMs: null,
                   },
-                  ...(operation.signal ? { signal: operation.signal } : {}),
-                  timeoutMs: null,
-                },
-                sessionSpawnContext,
-              );
+                  sessionSpawnContext,
+                );
+              return options?.trackSubagentLaunch ? options.trackSubagentLaunch(send) : send();
             });
             const runId = typeof run.runId === "string" ? run.runId : undefined;
             return {

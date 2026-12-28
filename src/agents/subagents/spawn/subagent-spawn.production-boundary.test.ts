@@ -19,6 +19,7 @@ import {
   getRpcSource,
   getRpcSourceIdentity,
 } from "../../../sessions/session-controller.rpc-sources.js";
+import { normalizeAcceptedSessionSpawnResult } from "../../accepted-session-spawn.js";
 import {
   createOperationalRunInstanceRef,
   getAdmittedRunDelegatedAuthority,
@@ -34,6 +35,7 @@ import {
   withGatewayToolCallerIdentity,
 } from "../../tools/gateway-caller-context.js";
 import { callInProcessGatewayTool } from "../../tools/in-process-gateway.js";
+import { createSessionsSpawnTool } from "../../tools/sessions-spawn-tool.js";
 import { subagentRuns } from "../registry/subagent-registry-memory.js";
 import { resolveSubagentSessionStatus } from "../registry/subagent-session-metrics.js";
 import {
@@ -162,6 +164,132 @@ describe("recursive spawn production boundary", () => {
       }
     },
   );
+
+  it("shares two launch receipts across actual native Gateway descendants", async () => {
+    await boundSpawnFixture.configure((cfg) => ({
+      ...cfg,
+      agents: {
+        ...cfg.agents,
+        defaults: {
+          ...cfg.agents?.defaults,
+          subagents: { maxLaunchesPerTask: 2, maxSpawnDepth: 5 },
+        },
+      },
+    }));
+    const bound = await createBoundParent();
+    const { runtime, context } = await createBoundGateway(bound);
+    const failures: unknown[] = [];
+    let parentChildId: string | undefined;
+    let leafId: string | undefined;
+    const branch = holdModelRun(bound, "branch complete", async (params) => {
+      const admitted = await resolvePreparedRunAdmission({
+        runId: params.runId,
+        runtimeKind: "embedded",
+        admittedRunContext: params.admittedRunContext,
+        preparedRunAdmission: params.preparedRunAdmission,
+      });
+      const sessionKey = expectDefined(params.sessionKey, "admitted child key");
+      const caller = createAdmittedGatewayToolCallerIdentity({
+        admittedRunContext: admitted,
+        agentId: "main",
+        sessionKey,
+      });
+      const tool = createSessionsSpawnTool({
+        config: bound.cfg,
+        agentSessionKey: sessionKey,
+        expectedParentSessionId: params.sessionId,
+        requesterTurnRunId: params.runId,
+        requesterRunId: params.runId,
+      });
+      const invoke = (id: string) =>
+        withPluginRuntimeGatewayRequestScope(
+          {
+            context,
+            resolveGatewayContext: bound.resolveGatewayContext,
+            isWebchatConnect: () => false,
+          },
+          () =>
+            withGatewayToolCallerIdentity(caller, () =>
+              tool.execute(id, {
+                task: "inspect",
+                context: "isolated",
+                expectsCompletionMessage: false,
+              }),
+            ),
+        );
+      const accepted = await invoke("second");
+      expect(accepted.details).toMatchObject({ status: "accepted" });
+      leafId = expectDefined(normalizeAcceptedSessionSpawnResult(accepted), "nested receipt").runId;
+      const refused = await invoke("third");
+      expect(refused.details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask (2/2)"),
+      });
+    });
+    const leaf = holdModelRun(bound, "leaf complete");
+    try {
+      const first = await createBoundSpawnInvocation(bound, {
+        context: "isolated",
+        expectsCompletionMessage: false,
+      })("first");
+      expect(first.details).toMatchObject({ status: "accepted" });
+      parentChildId = expectDefined(
+        normalizeAcceptedSessionSpawnResult(first),
+        "branch receipt",
+      ).runId;
+      await withTimeout(branch.started, 15_000, { message: "branch not admitted" });
+      const nestedId = expectDefined(leafId, "leaf");
+      await waitForEmbeddedRun(bound, nestedId, leaf.started, 2);
+      expect(subagentRuns.get(parentChildId)?.launchOrigin).toMatchObject({ taskId: parentRunId });
+      expect(subagentRuns.get(nestedId)?.launchOrigin).toEqual(
+        subagentRuns.get(parentChildId)?.launchOrigin,
+      );
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      leaf.finish();
+      branch.finish();
+      failures.push(...(await closeBoundGateway(bound, runtime, parentChildId)));
+      throwBoundFailures(failures);
+    }
+    const next = await createSpawnBoundaryParent({
+      stateDir: boundSpawnFixture.stateDir(),
+      parentSessionKey,
+      parentRunId: "next-user-turn",
+      requesterOrigin: {
+        sessionKey: parentSessionKey,
+        messageProvider: "telegram",
+        senderId: "456",
+      },
+    });
+    const fresh = await createBoundGateway(next);
+    const child = holdModelRun(next, "fresh task complete");
+    let freshRunId: string | undefined;
+    try {
+      const result = await createBoundSpawnInvocation(next, {
+        context: "isolated",
+        expectsCompletionMessage: false,
+      })("first");
+      expect(result.details).toMatchObject({ status: "accepted" });
+      freshRunId = expectDefined(
+        normalizeAcceptedSessionSpawnResult(result),
+        "fresh receipt",
+      ).runId;
+      await waitForEmbeddedRun(next, freshRunId, child.started, 3);
+      expect(
+        readSession(next)?.subagentTaskLaunches?.map((row) => [row.taskId, row.requests.length]),
+      ).toEqual([
+        [parentRunId, 2],
+        [next.parentRunId, 1],
+      ]);
+    } catch (error) {
+      failures.push(error);
+    } finally {
+      child.finish();
+      failures.push(...(await closeBoundGateway(next, fresh.runtime, freshRunId)));
+      throwBoundFailures(failures);
+    }
+  });
 
   registerNativePluginSpawnCases(boundSpawnFixture);
   registerCollectorResultSpawnCases(boundSpawnFixture);

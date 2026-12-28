@@ -351,7 +351,12 @@ describe("sessions_spawn visible work receipts", () => {
             sessionId: "child",
             runId: "other-child",
           });
-          throw new Error("worker acknowledgement lost");
+          if (!options?.trackSubagentLaunch) {
+            throw new Error("Missing launch owner");
+          }
+          return options.trackSubagentLaunch(async () => {
+            throw new Error("worker acknowledgement lost");
+          });
         },
       });
       await expect(uncertain.execute("sent", { task: "review", visible: true })).rejects.toThrow(
@@ -361,6 +366,177 @@ describe("sessions_spawn visible work receipts", () => {
         status: "forbidden",
         error: expect.stringContaining("maxLaunchesPerTask"),
       });
+    });
+  });
+
+  it.each([false, true])(
+    "settles worker initial-turn refusal per attempt (lost acknowledgement=%s)",
+    async (lost) => {
+      await withOpenClawTestState({ prefix: "worker-slot-" }, async () => {
+        const config = {
+          agents: {
+            defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
+            entries: { main: {} },
+          },
+        };
+        setRuntimeConfigSnapshot(config);
+        const parent = "agent:main:main";
+        const child = "agent:main:dashboard:worker";
+        await upsertSessionEntryCore(
+          { sessionKey: parent, agentId: "main" },
+          { sessionId: "parent", updatedAt: 1 },
+        );
+        await upsertSessionEntryCore(
+          { sessionKey: child, agentId: "main" },
+          { sessionId: "worker", updatedAt: 1 },
+        );
+        const options = {
+          agentSessionKey: parent,
+          requesterTurnRunId: "root",
+          config,
+          registerRun: vi.fn(),
+          countActiveRuns: () => 0,
+        };
+        const call = createSessionsSpawnTool({
+          ...options,
+          callGateway: async (_method, _params, launch) => {
+            const { executeWorkerSessionToolWithReplay } =
+              await import("../../gateway/worker-environments/worker-session-tool-result.js");
+            const { unwrapGatewayMethodDispatchResponse } =
+              await import("../../gateway/server-in-process-dispatch.js");
+            return executeWorkerSessionToolWithReplay(async (replay) => {
+              await launch?.bindSubagentLaunch?.({
+                agentId: "main",
+                sessionKey: child,
+                sessionId: "worker",
+                runId: "worker-turn",
+              });
+              if (!launch?.trackSubagentLaunch) {
+                throw new Error("Missing worker launch owner");
+              }
+              return launch.trackSubagentLaunch(async () => {
+                if (lost && !replay) {
+                  throw new Error("acknowledgement lost");
+                }
+                unwrapGatewayMethodDispatchResponse("agent", {
+                  ok: false,
+                  error: { code: "FORBIDDEN", message: "initial turn refused" },
+                });
+                throw new Error("unexpected acceptance");
+              });
+            });
+          },
+        });
+        await expect(call.execute("first", { task: "review", visible: true })).rejects.toThrow(
+          "outcome is unknown",
+        );
+        hoisted.inProcessCreationMock.mockResolvedValue({
+          key: child,
+          sessionId: "worker",
+          runStarted: true,
+          runId: "retry",
+        });
+        const retry = createSessionsSpawnTool(options);
+        const result = await retry.execute("next", { task: "review", visible: true });
+        expect(result.details).toMatchObject({ status: lost ? "forbidden" : "accepted" });
+        expect(
+          (await retry.execute("extra", { task: "review", visible: true })).details,
+        ).toMatchObject({ status: "forbidden" });
+        expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(lost ? 0 : 1);
+      });
+    },
+  );
+
+  it("keeps the worker parent's spent task through sessions_send to its idle child", async () => {
+    const { executeWorkerSessionSend } =
+      await import("../../gateway/worker-environments/worker-session-tool-send.js");
+    const { resolveWorkerSessionToolTarget } =
+      await import("../../gateway/worker-environments/worker-session-tool-topology.js");
+    await withOpenClawTestState({ prefix: "worker-task-limit-" }, async () => {
+      const config = {
+        agents: {
+          defaults: { model: "mock-provider/primary", subagents: { maxLaunchesPerTask: 1 } },
+          entries: { main: {} },
+        },
+      };
+      setRuntimeConfigSnapshot(config);
+      const parent = "agent:main:dashboard:parent";
+      const child = "agent:main:dashboard:child";
+      const entry = await upsertSessionEntryCore(
+        { agentId: "main", sessionKey: parent },
+        { sessionId: "parent", updatedAt: 1 },
+      );
+      if (!entry) {
+        throw new Error("missing worker parent");
+      }
+      const source = {
+        agentId: "main",
+        sessionKey: parent,
+        sessionId: entry.sessionId,
+        entry,
+        turnClaim: {
+          sessionId: entry.sessionId,
+          runId: "admitted-turn",
+          claimId: "test-claim",
+          placementGeneration: 1,
+          owner: { kind: "worker" as const, environmentId: "fixture", ownerEpoch: 1 },
+        },
+      };
+      hoisted.inProcessCreationMock.mockImplementation(
+        async (_method, _params, creation: TrustedSessionCreation) => {
+          await upsertSessionEntryCore(
+            { agentId: "main", sessionKey: child },
+            {
+              sessionId: "child",
+              updatedAt: 1,
+              parentSessionKey: parent,
+              parentSessionId: entry.sessionId,
+              spawnedBy: parent,
+              spawnDepth: 1,
+            },
+          );
+          await creation.bindSubagentLaunch?.({
+            agentId: "main",
+            sessionKey: child,
+            sessionId: "child",
+            runId: "initial",
+          });
+          return { key: child, sessionId: "child", runStarted: true, runId: "initial" };
+        },
+      );
+      const invoke = (agentSessionKey: string, requesterTurnRunId: string) =>
+        createSessionsSpawnTool({
+          agentSessionKey,
+          requesterTurnRunId,
+          config,
+          countActiveRuns: () => 0,
+          registerRun: vi.fn(),
+        }).execute("launch", { task: "check", visible: true });
+      expect((await invoke(parent, source.turnClaim.runId)).details).toMatchObject({
+        status: "accepted",
+      });
+      const callGateway = vi.fn().mockResolvedValue({ status: "accepted", runId: "followup" });
+      const target = await resolveWorkerSessionToolTarget({ source, requestedSessionKey: child });
+      const sent = await executeWorkerSessionSend({
+        source,
+        target,
+        request: { toolCallId: "send", sessionKey: child, message: "next", timeoutSeconds: 0 },
+        idempotencyKey: "followup",
+        assertSource: () => {},
+        callGateway,
+      });
+      expect(sent.details).toMatchObject({ status: "accepted" });
+      expect(callGateway).toHaveBeenCalledWith(
+        expect.objectContaining({
+          method: "agent",
+          params: expect.objectContaining({ idempotencyKey: "followup" }),
+        }),
+      );
+      expect((await invoke(child, "followup")).details).toMatchObject({
+        status: "forbidden",
+        error: expect.stringContaining("maxLaunchesPerTask"),
+      });
+      expect(hoisted.inProcessCreationMock).toHaveBeenCalledTimes(1);
     });
   });
 
