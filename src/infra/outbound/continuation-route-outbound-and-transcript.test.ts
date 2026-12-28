@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, describe, expect, it, vi } from "vitest";
 import { appendSessionTranscriptMessage } from "../../agents/sessions/session-manager-message-runtime.js";
 import { SessionManager } from "../../agents/sessions/session-manager.js";
 import { captureSessionStoreReadCandidate } from "../../config/sessions/session-store-read-candidates.js";
@@ -20,7 +20,13 @@ import { openOpenClawAgentDatabase } from "../../state/openclaw-agent-db.js";
 import { closeOpenClawStateDatabaseForTest } from "../../state/openclaw-state-db-cache.js";
 import { createChannelHandler } from "./deliver-channel.js";
 import { recoverPendingDeliveries } from "./delivery-queue-recovery.js";
-import { enqueueDelivery } from "./delivery-queue-storage.js";
+import {
+  claimDeliveryPlatformSendAttempt,
+  enqueueDelivery,
+  loadPendingDelivery,
+  markDeliveryPlatformSendAttemptStarted,
+  reserveDeliveryAttempt,
+} from "./delivery-queue-storage.js";
 
 const tempDirs: string[] = [];
 
@@ -658,6 +664,67 @@ describe("Tier 2 real routes: deliver-channel.ts & session-manager-append.ts", (
       )
       .all() as Array<{ effect_outcome: string; in_flight_active: number }>;
     expect(ops5).toEqual([{ effect_outcome: "confirmed_failed", in_flight_active: 0 }]);
+  });
+
+  it("records an open effect as unknown when a retried final reply comes back empty", async () => {
+    const stateDir = makeTempDir("oc-qrec-empty-final-");
+    const env = { ...process.env, OPENCLAW_STATE_DIR: stateDir };
+    const db = openOpenClawAgentDatabase({ env, agentId: "main" }).db as DatabaseSync;
+    seedAdoption(db, "entry-final", "root-final", "T_FINAL", Date.now());
+    const id = await enqueueDelivery(
+      {
+        channel: "testchan",
+        to: "chat-final",
+        payloads: [{ text: "final reply" }],
+        retryAmbiguousFinalText: true,
+        requiresProducerClaim: true,
+      },
+      stateDir,
+    );
+    const claimId = await claimDeliveryPlatformSendAttempt(id, stateDir);
+    assert(claimId);
+    await reserveDeliveryAttempt(id, 2, stateDir, claimId);
+    await markDeliveryPlatformSendAttemptStarted(id, stateDir, undefined, claimId);
+    const deliver = vi.fn(
+      async (params: { onPlatformSendDispatch?: () => Promise<void> }): Promise<unknown[]> => {
+        await params.onPlatformSendDispatch?.();
+        return [];
+      },
+    );
+    const log = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const recover = () =>
+      runWithContinuationTurnContext(
+        { db, turnRunId: "T_FINAL", entryIds: ["entry-final"], rootEntryIds: ["root-final"] },
+        () =>
+          recoverPendingDeliveries({ cfg: {} as never, stateDir, deliver: deliver as never, log }),
+      );
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 60_000);
+    try {
+      await expect(recover()).resolves.toMatchObject({ recovered: 0, failed: 1 });
+      expect(log.info).toHaveBeenCalledWith(
+        `Delivery entry ${id} retrying an unconfirmed final text reply`,
+      );
+      expect(deliver).toHaveBeenCalledOnce();
+      expect(
+        db
+          .prepare(
+            `SELECT effect_outcome, in_flight_active FROM agent_effect_operations WHERE turn_run_id = 'T_FINAL'`,
+          )
+          .all(),
+      ).toEqual([{ effect_outcome: "registered_unknown", in_flight_active: 0 }]);
+      expect(
+        db
+          .prepare(
+            `SELECT has_ended_unknown FROM agent_turn_effect_inventory WHERE turn_run_id = 'T_FINAL'`,
+          )
+          .get(),
+      ).toEqual({ has_ended_unknown: 1 });
+      expect(await loadPendingDelivery(id, stateDir)).toBeNull();
+      await recover();
+      expect(deliver).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it.each([
