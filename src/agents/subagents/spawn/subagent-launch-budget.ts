@@ -49,6 +49,48 @@ function inheritedOrigin(
     : undefined;
 }
 
+function taskHistoryPatch(
+  tasks: NonNullable<InternalSessionEntry["subagentTaskLaunches"]>,
+  taskId: string,
+  requests: string[],
+) {
+  const others = tasks.filter((row) => row.taskId !== taskId);
+  const next = retainReplayable(others, (row) => row.taskId);
+  if (next.length >= DEDUPE_MAX) {
+    return null;
+  }
+  return {
+    ...(next.length < others.length ? { subagentLaunchHistoryPruned: true as const } : {}),
+    subagentTaskLaunches: [...next, { taskId, updatedAt: Date.now(), requests }],
+  };
+}
+
+export async function prepareLaunchTurn(
+  turn: LaunchTurn & { agentId: string },
+  resumesRunId?: string,
+) {
+  if (resumesRunId) {
+    await bindLaunchTurn({ resumesRunId, agentId: turn.agentId }, turn);
+    return;
+  }
+  await patchSessionEntryCore(
+    turn,
+    (entry) => {
+      const tasks = entry.subagentTaskLaunches ?? [];
+      if (
+        entry.sessionId !== turn.sessionId ||
+        entry.swarmCollector ||
+        tasks.some((row) => row.taskId === turn.runId) ||
+        inheritedOrigin(entry, turn.agentId, turn.sessionKey, turn.runId)
+      ) {
+        return null;
+      }
+      return taskHistoryPatch(tasks, turn.runId, []);
+    },
+    writeOptions,
+  );
+}
+
 export async function bindLaunchTurn(
   source: SubagentLaunchOrigin | { resumesRunId: string; agentId: string },
   turn: LaunchTurn,
@@ -165,20 +207,9 @@ export async function reserveTaskLaunch(params: {
         denial = admission.error;
         return null;
       }
-      const others = tasks.filter((row) => row !== task);
-      const next = retainReplayable(others, (row) => row.taskId);
-      if (next.length >= DEDUPE_MAX) {
-        denial = historyFull;
-        return null;
-      }
-      denial = undefined;
-      return {
-        ...(next.length < others.length ? { subagentLaunchHistoryPruned: true as const } : {}),
-        subagentTaskLaunches: [
-          ...next,
-          { taskId: origin.taskId, updatedAt: Date.now(), requests: [...requests, request] },
-        ],
-      };
+      const patch = taskHistoryPatch(tasks, origin.taskId, [...requests, request]);
+      denial = patch ? undefined : historyFull;
+      return patch;
     },
     writeOptions,
   );

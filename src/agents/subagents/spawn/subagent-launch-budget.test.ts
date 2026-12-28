@@ -214,10 +214,35 @@ it("keeps the same root through successive host-bound resumptions", async () => 
   });
 });
 
+async function prepareTurn(runId: string, resumesRunId?: string) {
+  const cfg = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
+  const entry = await read(parent);
+  const turn = createMinimalRunAgentTurnParams();
+  turn.sessionKey = parent.sessionKey;
+  turn.getActiveSessionEntry = () => entry;
+  turn.followupRun.run.agentId = parent.agentId;
+  turn.followupRun.run.sessionId = parent.sessionId;
+  if (resumesRunId) {
+    turn.followupRun.run.internalEventExecution = {
+      resumesRunId,
+      onStarted: vi.fn(),
+      onTerminal: vi.fn(),
+    };
+  }
+  const admission = prepareSystemAgentRunAdmission(cfg, runId, parent.agentId, "fixture");
+  const claim = claimAgentRunContext(runId, { ...parent, resumesRunId }, { trackOwner: true });
+  try {
+    await prepareReplySubagentContinuation(turn, runId, cfg, admission);
+  } finally {
+    admission.close();
+    releaseAgentRunContext(runId, claim);
+  }
+  await closeOpenClawAgentDatabasesAsync();
+}
+
 it("retains a spent budget through a resume that starts no children", async () => {
   const entry = { sessionId: parent.sessionId, updatedAt: 1 };
   await replaceSessionEntry(parent, entry);
-  const cfg = { agents: { defaults: { subagents: { maxLaunchesPerTask: 1 } } } };
   const first = await reserveTaskLaunch({
     ...parent,
     entry,
@@ -227,39 +252,32 @@ it("retains a spent budget through a resume that starts no children", async () =
   });
   assert("origin" in first);
   first.dispatch();
-  for (const [runId, resumesRunId] of [
-    ["B", "A"],
-    ["C", "B"],
-  ] as const) {
-    const turn = createMinimalRunAgentTurnParams();
-    turn.sessionKey = parent.sessionKey;
-    turn.getActiveSessionEntry = () => entry;
-    turn.followupRun.run.agentId = parent.agentId;
-    turn.followupRun.run.sessionId = parent.sessionId;
-    turn.followupRun.run.internalEventExecution = {
-      resumesRunId,
-      onStarted: vi.fn(),
-      onTerminal: vi.fn(),
-    };
-    const admission = prepareSystemAgentRunAdmission(cfg, runId, parent.agentId, "fixture");
-    const claim = claimAgentRunContext(runId, { ...parent, resumesRunId }, { trackOwner: true });
-    try {
-      await prepareReplySubagentContinuation(turn, runId, cfg, admission);
-      if (runId === "C") {
-        expect(
-          await reserveTaskLaunch({
-            ...parent,
-            entry: await read(parent),
-            limit: 1,
-            turnId: runId,
-            requestId: "next",
-          }),
-        ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask") });
-      }
-    } finally {
-      admission.close();
-      releaseAgentRunContext(runId, claim);
-    }
-    await closeOpenClawAgentDatabasesAsync();
-  }
+  await prepareTurn("A");
+  await prepareTurn("B", "A");
+  await prepareTurn("C", "B");
+  expect(
+    await reserveTaskLaunch({
+      ...parent,
+      entry: await read(parent),
+      limit: 1,
+      turnId: "C",
+      requestId: "next",
+    }),
+  ).toEqual({ error: expect.stringContaining("maxLaunchesPerTask") });
+});
+
+it("keeps a fresh root's first launch available after unrelated history was pruned", async () => {
+  await replaceSessionEntry(parent, {
+    sessionId: parent.sessionId,
+    updatedAt: 1,
+    subagentLaunchHistoryPruned: true,
+  });
+  await prepareTurn("new-task");
+  await prepareTurn("resumed-task", "new-task");
+  const request = { ...parent, entry: await read(parent), limit: 1, turnId: "resumed-task" };
+  const first = await reserveTaskLaunch({ ...request, requestId: "first" });
+  expect(first).toMatchObject({ origin: { taskId: "new-task" } });
+  expect(await reserveTaskLaunch({ ...request, requestId: "second" })).toEqual({
+    error: expect.stringContaining("maxLaunchesPerTask"),
+  });
 });

@@ -14,18 +14,22 @@ export async function prepareReplySubagentContinuation(
   cfg: OpenClawConfig,
   admission: PreparedAgentRunAdmission,
 ): Promise<void> {
+  const entry = turn.getActiveSessionEntry();
   const run = turn.followupRun.run;
+  const provenance = run.inputProvenance;
   const resumesRunId = run.internalEventExecution?.resumesRunId;
+  const userTurn =
+    !run.internalEventExecution && (!provenance || provenance.kind === "external_user");
   if (
     cfg.agents?.defaults?.subagents?.maxLaunchesPerTask !== undefined &&
-    resumesRunId &&
+    (resumesRunId || userTurn) &&
     turn.sessionKey &&
-    run.sessionId
+    run.sessionId &&
+    !entry?.swarmCollector
   ) {
-    const { bindLaunchTurn } =
+    const { prepareLaunchTurn } =
       await import("../../agents/subagents/spawn/subagent-launch-budget.js");
-    await bindLaunchTurn(
-      { resumesRunId, agentId: run.agentId },
+    await prepareLaunchTurn(
       {
         agentId: run.agentId,
         sessionKey: turn.sessionKey,
@@ -33,10 +37,9 @@ export async function prepareReplySubagentContinuation(
         storePath: turn.storePath,
         runId,
       },
+      resumesRunId,
     );
   }
-  const entry = turn.getActiveSessionEntry();
-  const provenance = turn.followupRun.run.inputProvenance;
   const handoff =
     provenance?.kind === "internal_system" &&
     (provenance.sourceTool === "tool_handoff" || provenance.sourceTool === "exec");
