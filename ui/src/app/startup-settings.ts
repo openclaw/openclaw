@@ -27,29 +27,9 @@ import {
 type PendingNativeControlAuth = {
   gatewayUrl: string;
   nativeConnectAuth: ReturnType<typeof createNativeGatewayConnectAuth>;
-  admitted: Promise<void>;
+  admitted: Promise<string>;
   deferBrowserStart: boolean;
 };
-
-function preserveAdmittedGatewayRoute(pageGatewayUrl: string, requestedGatewayUrl: string): string {
-  try {
-    const page = new URL(pageGatewayUrl);
-    const requested = new URL(requestedGatewayUrl);
-    const pagePath = page.pathname === "/" ? "/" : page.pathname.replace(/\/+$/, "");
-    const allowedPaths = pagePath === "/" ? new Set(["/"]) : new Set([pagePath, `${pagePath}/`]);
-    if (!allowedPaths.has(requested.pathname)) {
-      return pageGatewayUrl;
-    }
-    if (requested.pathname === page.pathname) {
-      return pageGatewayUrl;
-    }
-    page.pathname = requested.pathname;
-    page.search = "";
-    return page.toString();
-  } catch {
-    return pageGatewayUrl;
-  }
-}
 
 type NativeControlAuth = {
   gatewayUrl?: string | null;
@@ -141,19 +121,19 @@ export function resolveApplicationStartupSettings(
     requestedNativeGateway &&
     pageGatewayUrl &&
     gatewayCredentialScope(requestedNativeGateway) === gatewayCredentialScope(pageGatewayUrl)
-      ? preserveAdmittedGatewayRoute(pageGatewayUrl, requestedNativeGateway)
+      ? pageGatewayUrl
       : null;
   let pendingNativeControlAuth: PendingNativeControlAuth | null = null;
   if (matchedNativeGateway) {
-    let admit: (() => void) | undefined;
-    const admitted = new Promise<void>((resolve) => {
+    let admit: ((gatewayUrl: string) => void) | undefined;
+    const admitted = new Promise<string>((resolve) => {
       admit = resolve;
     });
     pendingNativeControlAuth = {
       gatewayUrl: matchedNativeGateway,
       nativeConnectAuth: createNativeGatewayConnectAuth(matchedNativeGateway, {
         messagePort: true,
-        onMessagePort: () => admit?.(),
+        onMessagePort: (admittedGatewayUrl) => admit?.(admittedGatewayUrl),
       }),
       admitted,
       deferBrowserStart: isAndroidWebViewHost(),

@@ -88,6 +88,7 @@ export function createApplicationGateway(
 ): ApplicationGateway {
   let settings = initialSettings;
   let persistConnectionSettings = options.persistDefaultConnectionSettings !== false;
+  let connectionDeferred = options.deferConnectionStart === true;
   let connection: ApplicationGatewayConnection = {
     gatewayUrl: settings.gatewayUrl,
     token: settings.token,
@@ -353,6 +354,9 @@ export function createApplicationGateway(
     overrides: ApplicationGatewayConnectOptions = {},
     accessWithdrawnClient = false,
   ) => {
+    if (connectionDeferred) {
+      return;
+    }
     const nextGatewayUrl = overrides.gatewayUrl ?? connection.gatewayUrl;
     if (configuredUiDevGateway() && !isConfiguredUiDevGateway(nextGatewayUrl)) {
       gateway.stop();
@@ -762,6 +766,9 @@ export function createApplicationGateway(
       return eventLog.revision;
     },
     connect: (overrides) => connect(overrides),
+    releaseDeferredConnection: () => {
+      connectionDeferred = false;
+    },
     defer: deferredIntents.defer,
     setSessionKey: (sessionKey) => {
       const nextSessionKey = sessionKey.trim();

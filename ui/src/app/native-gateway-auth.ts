@@ -19,7 +19,7 @@ type NativeAuthHost = Window & {
 
 export function createNativeGatewayConnectAuth(
   gatewayUrl: string,
-  options: { messagePort?: boolean; onMessagePort?: () => void } = {},
+  options: { messagePort?: boolean; onMessagePort?: (gatewayUrl: string) => void } = {},
 ): NativeGatewayConnectAuth {
   // SAFETY: This only adds optional app bridge properties; presence and responses are validated below.
   const host = window as NativeAuthHost;
@@ -81,7 +81,7 @@ export function createNativeGatewayConnectAuth(
       stopPortMessage = listen(port, "message", (reply) => accept(reply.data));
       port.start();
       stopPortHandshake();
-      options.onMessagePort?.();
+      options.onMessagePort?.(value.gatewayUrl);
       for (const [id, message] of waitingForPort) {
         try {
           port.postMessage(message);

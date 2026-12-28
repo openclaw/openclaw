@@ -66,6 +66,7 @@ export type ApplicationGatewayConnectOptions = Partial<ApplicationGatewayConnect
 
 export type ApplicationGatewayOptions = {
   persistDefaultConnectionSettings?: boolean;
+  deferConnectionStart?: boolean;
   ownsWarmBoot?: boolean;
   resourceBasePath?: string;
   bootstrapProfile?: ControlUiBootstrapProfileHint;
@@ -100,6 +101,7 @@ export type ApplicationGateway = {
   readonly eventLog: readonly EventLogEntry[];
   readonly eventLogRevision: number;
   connect: (connection?: ApplicationGatewayConnectOptions) => void;
+  releaseDeferredConnection?: () => void;
   defer: (intent: ApplicationGatewayDeferredIntent) => boolean;
   setSessionKey: (sessionKey: string) => void;
   start: () => void;

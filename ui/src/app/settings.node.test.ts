@@ -154,7 +154,7 @@ describe("resolveApplicationStartupSettings", () => {
       hash: `#nativeControlAuth=${encodeURIComponent("wss://gateway.example/openclaw/")}`,
     });
     expect(startup.settings.gatewayUrl).toBe(savedGatewayUrl);
-    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe("wss://gateway.example/openclaw/");
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe("wss://gateway.example/openclaw");
   });
 
   it("clears a cached shared token when the native dashboard selects browser identity", () => {

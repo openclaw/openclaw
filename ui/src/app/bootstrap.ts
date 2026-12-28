@@ -136,6 +136,7 @@ export function bootstrapApplication(
       earlyGateway,
       connectionBootstrap,
       persistDefaultConnectionSettings: documentMode === null,
+      deferConnectionStart: pendingNativeControlAuth?.deferBrowserStart === true,
       ownsWarmBoot,
       resourceBasePath,
       get chatTimeouts() {
@@ -183,14 +184,15 @@ export function bootstrapApplication(
   const startupLifecycle = createStartupLifecycle();
   if (pendingNativeControlAuth) {
     const pending = pendingNativeControlAuth;
-    void pending.admitted.then(() => {
+    void pending.admitted.then((admittedGatewayUrl) => {
       if (startupLifecycle.signal.aborted || !connectionClientOptions) {
         return;
       }
       connectionClientOptions.nativeConnectAuth = pending.nativeConnectAuth;
       setNativeControlHost(true);
+      gateway.releaseDeferredConnection?.();
       gateway.connect({
-        gatewayUrl: pending.gatewayUrl,
+        gatewayUrl: admittedGatewayUrl,
         token: "",
         password: "",
       });
@@ -676,7 +678,11 @@ export function bootstrapApplication(
         !token &&
         !password &&
         isDocumentGateway();
-      if (!startupLifecycle.signal.aborted && !waitForHello) {
+      if (
+        !startupLifecycle.signal.aborted &&
+        !waitForHello &&
+        !pendingNativeControlAuth?.deferBrowserStart
+      ) {
         void config.refresh({ ifNeeded: true, signal: startupLifecycle.signal });
       }
       const stopRouter = () => router.stop();

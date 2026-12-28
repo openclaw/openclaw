@@ -70,7 +70,12 @@ function deliverPort(port: MessagePort, source: unknown = null, origin = "", tar
 }
 
 class RecordingSocket extends MockWebSocket {
+  readonly url: string;
   readonly connect = createDeferred<{ id: string; params: ConnectParams }>();
+  constructor(url: string) {
+    super(url);
+    this.url = url;
+  }
   readonly closed = createDeferred();
   override send(data: string) {
     super.send(data);
@@ -231,16 +236,18 @@ describe("native authenticated Control UI", () => {
     stopped = false;
     gateway = createApplicationGateway(startup.settings, "", "", {
       persistDefaultConnectionSettings: false,
+      deferConnectionStart: pending?.deferBrowserStart === true,
       clientOptions,
     });
     if (pending) {
-      void pending.admitted.then(() => {
+      void pending.admitted.then((admittedGatewayUrl) => {
         if (stopped || !clientOptions) {
           return;
         }
         clientOptions.nativeConnectAuth = pending.nativeConnectAuth;
         setNativeControlHost(true);
-        gateway?.connect({ gatewayUrl: pending.gatewayUrl, token: "", password: "" });
+        gateway?.releaseDeferredConnection?.();
+        gateway?.connect({ gatewayUrl: admittedGatewayUrl, token: "", password: "" });
       });
     }
     return startup;
@@ -334,32 +341,60 @@ describe("native authenticated Control UI", () => {
     expect(bridge.postMessage).not.toHaveBeenCalled();
   });
 
+  it("uses the exact route from the admitted Android port", async () => {
+    const routeGatewayUrl = "wss://gateway.example/openclaw//";
+    const routeLocation = new URL("https://gateway.example/openclaw/");
+    vi.stubGlobal("location", routeLocation);
+    Object.assign(window, { location: routeLocation });
+    Reflect.deleteProperty(window, "__OPENCLAW_NATIVE_CONTROL_AUTH__");
+    Object.assign(window, { OpenClawNativeGatewayAuth: undefined });
+    window.location.hash = `nativeControlAuth=${encodeURIComponent(routeGatewayUrl)}`;
+    const { channel, send } = nativePort();
+    channel.port1.on("message", (message: string) => {
+      channel.port1.postMessage(JSON.stringify(nativeAuthorization(JSON.parse(message))));
+    });
+    const startup = createGateway(makeUiSettings(routeGatewayUrl));
+    expect(startup.pendingNativeControlAuth?.gatewayUrl).toBe("wss://gateway.example/openclaw");
+    deliverPort(channel.port2, null, "", routeGatewayUrl);
+    await vi.advanceTimersByTimeAsync(0);
+    const socket = currentSocket();
+    expect(socket.url).toBe(routeGatewayUrl);
+    const frame = await socket.connect.promise;
+    expectNativeGrant(frame.params, { deviceToken: "synthetic-native-grant" });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it.each(["legacy port", "native reply"] as const)(
     "retires a cancelled challenge before a late %s arrives",
     async (transport) => {
       let request: Challenge | undefined;
       if (transport === "legacy port") {
         usePortTransport();
-      } else {
-        bridge.postMessage.mockImplementation((message) => {
-          request = JSON.parse(message);
-        });
-      }
-      const socket = connect();
-      if (transport === "native reply") {
-        await vi.waitFor(() => expect(request).toBeDefined());
-      }
-      stopped = true;
-      gateway!.stop();
-      if (transport === "legacy port") {
+        const startup = createGateway(
+          makeUiSettings(gatewayUrl, { token: "obsolete-browser-secret" }),
+        );
+        expect(startup.pendingNativeControlAuth?.deferBrowserStart).toBe(true);
+        expect(wsInstances).toHaveLength(0);
+        stopped = true;
+        gateway!.stop();
         const { channel, send } = nativePort();
         deliverPort(channel.port2);
         await vi.advanceTimersByTimeAsync(0);
         expect(send).not.toHaveBeenCalled();
-      } else {
-        bridge.onmessage?.({ data: JSON.stringify(nativeAuthorization(request!)) });
-        await vi.advanceTimersByTimeAsync(0);
+        expect(wsInstances).toHaveLength(0);
+        expect(vi.getTimerCount()).toBe(0);
+        expect(localStorage.getItem(identityKey)).toBeNull();
+        return;
       }
+      bridge.postMessage.mockImplementation((message) => {
+        request = JSON.parse(message);
+      });
+      const socket = connect();
+      await vi.waitFor(() => expect(request).toBeDefined());
+      stopped = true;
+      gateway!.stop();
+      bridge.onmessage?.({ data: JSON.stringify(nativeAuthorization(request!)) });
+      await vi.advanceTimersByTimeAsync(0);
       expect(socket.sent).toEqual([]);
       expect(vi.getTimerCount()).toBe(0);
       expect(localStorage.getItem(identityKey)).toBeNull();

@@ -2,6 +2,7 @@
 /* @vitest-environment-options {"url":"https://gateway.example/"} */
 
 import { webcrypto } from "node:crypto";
+import { MessageChannel } from "node:worker_threads";
 import type { ConnectParams } from "@openclaw/gateway-client/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ConnectErrorDetailCodes } from "../../../packages/gateway-protocol/src/connect-error-details.js";
@@ -563,13 +564,68 @@ describe("pending Gateway credentials", () => {
       "",
       `/#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
     );
+    const fetchMock = vi.fn(async () => Response.json({ basePath: "" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await startDocument();
+    expect(start).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(localStorage.getItem("openclaw-device-identity-v1")).toBeNull();
+  });
+
+  it("activates the native handoff through the application runtime after port admission", async () => {
+    vi.stubGlobal("navigator", {
+      language: "en-US",
+      platform: "Linux armv8l",
+      userAgent:
+        "Mozilla/5.0 (Linux; Android 10; Pixel 8; wv) AppleWebKit/537.36 Version/4.0 Chrome/153.0.0.0 Mobile Safari/537.36",
+    });
+    vi.stubGlobal("WebSocket", MockWebSocket);
+    vi.stubGlobal("crypto", webcrypto);
     vi.stubGlobal(
       "fetch",
       vi.fn(async () => Response.json({ basePath: "" })),
     );
-    await startDocument();
-    expect(start).not.toHaveBeenCalled();
-    expect(localStorage.getItem("openclaw-device-identity-v1")).toBeNull();
+    const seen: GatewayBrowserClientOptions[] = [];
+    captureGatewayClients((_client, options) => {
+      seen.push(options);
+    });
+    window.history.replaceState(
+      {},
+      "",
+      `/settings/appearance#nativeControlAuth=${encodeURIComponent("wss://gateway.example")}`,
+    );
+    runtime = bootstrapApplication();
+    vi.spyOn(runtime.router, "start").mockResolvedValue(undefined);
+    await runtime.start();
+    expect(seen).toHaveLength(0);
+    const channel = new MessageChannel();
+    try {
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          data: JSON.stringify({
+            type: "openclaw.native-control-auth",
+            gatewayUrl: "wss://gateway.example",
+          }),
+          origin: "",
+          ports: [channel.port2 as unknown as MessagePort],
+        }),
+      );
+      await vi.waitFor(() => expect(seen).toHaveLength(1));
+      expect(seen[0]?.nativeConnectAuth).toBeTypeOf("function");
+      expect(seen[0]?.url).toBe("wss://gateway.example");
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
+    }
+  });
+
+  it("pauses connection attempts until deferred native admission releases", () => {
+    const store = createGatewayStoreTestStore({ deferConnectionStart: true });
+    store.gateway.connect();
+    expect(store.clients).toHaveLength(0);
+    store.gateway.releaseDeferredConnection?.();
+    store.gateway.connect();
+    expect(store.clients).toHaveLength(1);
   });
 
   it("keeps automatic browser sign-in recovery when a native hint is pending", async () => {
