@@ -390,7 +390,7 @@ describe("Telegram setup", () => {
     expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ initialValue: true }));
     expect(resolveTelegramToken(cfg, { accountId: "work" }).token).toBe("shared-token");
   });
-  it("keeps the named account as default when the channel has a name", () => {
+  it("does not create a default account from the channel name", () => {
     const cfg: OpenClawConfig = {
       channels: { telegram: { name: "Work Bot", accounts: { work: { botToken: "work-token" } } } },
     };
@@ -405,6 +405,25 @@ describe("Telegram setup", () => {
     });
     expect(Object.keys(next.channels?.telegram?.accounts ?? {})).toEqual(["work", "ops"]);
     expect(next.channels?.telegram?.accounts?.work?.name).toBe("Work Bot");
+  });
+  it("keeps the saved account when its name is written differently and groups are set up", async () => {
+    vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
+    const { prompter } = createQueuedWizardPrompter({ textValues: [] });
+    const accounts = {
+      "Work Team": {
+        botToken: "work-token",
+        allowFrom: ["77"],
+        groups: { "*": { requireMention: false } },
+      },
+    };
+    const { cfg } = await runSetupWizardConfigure({
+      configure: createPluginSetupWizardConfigure(telegramSetupPlugin),
+      cfg: { channels: { telegram: { botToken: "main-token", accounts } } },
+      prompter: { ...prompter, confirm: vi.fn(async () => true) },
+      accountOverrides: { telegram: "work-team" },
+      options: { secretInputMode: "plaintext" as const },
+    });
+    expect(cfg.channels?.telegram?.accounts).toEqual(accounts);
   });
   it("asks for a token when the account name is written differently", async () => {
     vi.mocked(probeTelegram).mockResolvedValueOnce({ ok: true, elapsedMs: 1 });
