@@ -1091,4 +1091,164 @@ describe("channel notification destination", () => {
     await deliver({ ...intent, replyOrigins: undefined });
     expect(mocks.send).not.toHaveBeenCalled();
   });
+
+  it("routes retired deleted isolated one-shots to automations activity and keeps surviving shared chats linked", async () => {
+    const { resolveEventNotificationIntent } = await import("./notification-intent.js");
+    link("alice", SLACK);
+    enable("alice", [
+      [
+        SLACK,
+        { enabled: true, categories: { scheduledTaskFinished: true }, detailLevel: "identified" },
+      ],
+    ]);
+    const retiredOneShot = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "oneshot-iso",
+        runId: "run-iso-1",
+        sessionKey: "agent:research:cron:oneshot-iso:run:sess-retired",
+        sessionId: "sess-retired",
+        job: { name: "One-Shot Cleanup", agentId: "research" },
+      },
+      {
+        agentId: "research",
+        sessionKeys: ["agent:research:cron:oneshot-iso:run:sess-retired"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+
+    mocks.sessions.set("agent:research:cron:oneshot-iso:run:sess-retired", {
+      target: null,
+      membership: new Set(),
+    });
+    mocks.sessions.set("agent:research:cron:oneshot-iso", {
+      target: null,
+      membership: new Set(),
+    });
+    await deliver(retiredOneShot);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    const viewerDestination = createChannelNotificationDestination({
+      getRuntimeConfig: () => ({
+        gateway: {
+          publicOrigin: "https://claw.example",
+          roles: {
+            default: "reader",
+            definitions: {
+              reader: {
+                sessions: { others: "view" },
+                agents: "*",
+                scopes: ["operator.read"],
+              },
+            },
+          },
+        },
+      }),
+    });
+    await viewerDestination.deliver(retiredOneShot);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]![0].payloads[0]).toMatchObject({
+      text: "research\nOne-Shot Cleanup finished. Check Automations in OpenClaw.\nhttps://claw.example/automations?activity",
+      presentation: {
+        title: "research",
+        titleUrl: "https://claw.example/automations?activity",
+        blocks: [
+          { type: "text", text: "One-Shot Cleanup finished. Check Automations in OpenClaw." },
+        ],
+      },
+      presentationTextMode: "fallback",
+    });
+
+    mocks.send.mockClear();
+    const unlinkedDestination = createChannelNotificationDestination({
+      getRuntimeConfig: () => ({
+        gateway: {
+          roles: {
+            default: "reader",
+            definitions: {
+              reader: {
+                sessions: { others: "view" },
+                agents: "*",
+                scopes: ["operator.read"],
+              },
+            },
+          },
+        },
+      }),
+    });
+    await unlinkedDestination.deliver(retiredOneShot);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]![0].payloads[0]).toEqual({
+      text: "research\nOne-Shot Cleanup finished. Check Automations in OpenClaw.",
+      presentation: {
+        title: "research",
+        blocks: [
+          { type: "text", text: "One-Shot Cleanup finished. Check Automations in OpenClaw." },
+        ],
+      },
+      presentationTextMode: "fallback",
+    });
+
+    mocks.send.mockClear();
+    const sharedOneShot = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "oneshot-shared",
+        runId: "run-shared-1",
+        sessionKey: "agent:research:shared-thread",
+        sessionId: "sess-shared-1",
+        job: { name: "Shared One-Shot", agentId: "research" },
+      },
+      {
+        agentId: "research",
+        sessionKeys: ["agent:research:shared-thread"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+    mocks.sessions.set("agent:research:shared-thread", {
+      target: {
+        agentId: "research",
+        storePath: "/tmp/sessions.json",
+        storeKey: "agent:research:shared-thread",
+        canonicalKey: "agent:research:shared-thread",
+        entry: { sessionId: "sess-shared-1", visibility: "shared" },
+      } as never,
+      membership: new Set(["alice"]),
+    });
+    const invitedDestination = createChannelNotificationDestination({
+      getRuntimeConfig: () => ({
+        gateway: {
+          publicOrigin: "https://claw.example",
+          roles: {
+            default: "invitedMember",
+            definitions: {
+              invitedMember: {
+                sessions: { others: "invited" },
+                agents: "*",
+                scopes: ["operator.read"],
+              },
+            },
+          },
+        },
+      }),
+    });
+    await invitedDestination.deliver(retiredOneShot);
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await invitedDestination.deliver(sharedOneShot);
+    expect(mocks.send).toHaveBeenCalledTimes(1);
+    expect(mocks.send.mock.calls[0]![0].payloads[0]).toMatchObject({
+      text: "research\nShared One-Shot finished. Check Automations in OpenClaw.\nhttps://claw.example/chat/research/shared-thread",
+      presentation: {
+        title: "research",
+        titleUrl: "https://claw.example/chat/research/shared-thread",
+      },
+    });
+  });
 });

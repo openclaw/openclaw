@@ -70,6 +70,7 @@ type CronEventContext = {
   completionNotification?: {
     summary?: string;
     replyDisposition?: AgentRunTerminalReplySnapshot["disposition"];
+    hasFinalOutput?: boolean;
     finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
     finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
   };

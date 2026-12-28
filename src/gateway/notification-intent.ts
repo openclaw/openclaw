@@ -10,18 +10,17 @@ import type {
 } from "../../packages/gateway-protocol/src/schema/push.js";
 import { GATEWAY_OWNER_PROFILE_ID } from "../../packages/gateway-protocol/src/schema/users.js";
 import { tryResolveAmbientOwnerAgentId } from "../agents/agent-scope-config.js";
-import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
-import { isSilentReplyText } from "../auto-reply/tokens.js";
 import {
   holdsRetainedCronRun,
   retainedCronRunBaseKey,
 } from "../config/sessions/cron-run-retention.js";
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import { normalizeCronCompletionText } from "../cron/completion-status.js";
 import { createCronExecutionId } from "../cron/run-id.js";
 import { sanitizeExecApprovalDisplayText } from "../infra/exec-approval-text-sanitize.js";
 import { normalizeWebPushDisplayLabel } from "../infra/push-web-preferences.js";
 import { redactToolPayloadText } from "../logging/redact.js";
-import { parseAgentSessionKey } from "../routing/session-key.js";
+import { isCronSessionKey, parseAgentSessionKey } from "../routing/session-key.js";
 import { formatFencedCodeBlock } from "../shared/markdown-code.js";
 import { isTranscriptOnlyOpenClawAssistantMessage } from "../shared/transcript-only-openclaw-assistant.js";
 import { APPROVALS_SCOPE, QUESTIONS_SCOPE } from "./method-scopes.js";
@@ -146,27 +145,21 @@ function readChatMessageText(message: unknown): string | undefined {
     : text || undefined;
 }
 
-export function normalizeCronCompletionText(value: unknown): string | undefined {
-  const text = normalizeOptionalString(value);
-  if (!text) {
-    return undefined;
+export { normalizeCronCompletionText };
+
+type DeletedCronCompletionDestination =
+  | { kind: "session"; sessionKey: string }
+  | { kind: "activity" };
+
+function resolveDeletedCronCompletionDestination(params: {
+  runSessionKey?: string;
+  lookupTarget: (sessionKey: string) => SessionSharingTarget | null;
+}): DeletedCronCompletionDestination {
+  const { runSessionKey, lookupTarget } = params;
+  if (runSessionKey && !isCronSessionKey(runSessionKey) && lookupTarget(runSessionKey)) {
+    return { kind: "session", sessionKey: runSessionKey };
   }
-  const plain = flattenMarkdownToPlainText(text).trim();
-  if (!plain || isSilentReplyText(text) || isSilentReplyText(plain)) {
-    return undefined;
-  }
-  const plainStripped = stripHeartbeatToken(plain, { mode: "message" });
-  if (plainStripped.shouldSkip) {
-    return undefined;
-  }
-  const stripped = stripHeartbeatToken(text, { mode: "message" });
-  if (stripped.shouldSkip) {
-    return undefined;
-  }
-  return (
-    (stripped.didStrip ? stripped.text : plainStripped.didStrip ? plainStripped.text : text) ||
-    undefined
-  );
+  return { kind: "activity" };
 }
 
 function buildCronAutomationIntentBase(params: {
@@ -337,22 +330,71 @@ function cronRunCompletionVisibility(params: {
     ? jobSessionKeys.filter((key) => key !== runSessionKey)
     : jobSessionKeys;
   return ({ cfg, client, sessionAccess }) => {
-    if ((owningSessionKeys.length === 0 || jobDeleted) && !runSessionKey) {
+    const prepared = sessionAccess();
+    if (jobDeleted) {
+      const destination = resolveDeletedCronCompletionDestination({
+        runSessionKey,
+        lookupTarget: (key) => prepared.target(key),
+      });
+      if (destination.kind === "activity") {
+        if (
+          !canReceiveSessionlessCronCompletion({
+            cfg,
+            client,
+            sessionAccess: () => prepared,
+            jobAgentId,
+          })
+        ) {
+          return false;
+        }
+        const liveOwningSessionKeys = owningSessionKeys.filter(
+          (key) => prepared.target(key) !== null,
+        );
+        return (
+          liveOwningSessionKeys.length === 0 ||
+          canReceiveSessionEvent({
+            cfg,
+            client,
+            prepared,
+            sessionKeys: liveOwningSessionKeys,
+            ...(jobAgentId ? { agentId: jobAgentId } : {}),
+            event,
+            payload,
+          })
+        );
+      }
       if (
-        !canReceiveSessionlessCronCompletion({
+        owningSessionKeys.length > 0 &&
+        !canReceiveSessionEvent({
           cfg,
           client,
-          sessionAccess,
-          jobAgentId,
+          prepared,
+          sessionKeys: owningSessionKeys,
+          ...(jobAgentId ? { agentId: jobAgentId } : {}),
+          event,
+          payload,
         })
       ) {
         return false;
       }
-      if (owningSessionKeys.length === 0) {
-        return true;
-      }
+      return canReceiveSessionEvent({
+        cfg,
+        client,
+        prepared,
+        sessionKeys: [destination.sessionKey],
+        ...(runAgentId ? { agentId: runAgentId } : {}),
+        event,
+        payload,
+      });
     }
-    const prepared = sessionAccess();
+    if (owningSessionKeys.length === 0 && !runSessionKey) {
+      return canReceiveSessionlessCronCompletion({
+        cfg,
+        client,
+        sessionAccess: () => prepared,
+        jobAgentId,
+      });
+    }
     if (
       owningSessionKeys.length > 0 &&
       !canReceiveSessionEvent({
@@ -521,21 +563,24 @@ export function resolveEventNotificationIntent(
       return null;
     }
     const hasDeliveredOutput =
-      value.delivered === true ||
-      value.deliveryStatus === "delivered" ||
-      opts?.cronNotification?.hasOutput === true ||
-      normalizeCronCompletionText(result?.summary) !== undefined ||
-      normalizeCronCompletionText(value.summary) !== undefined;
+      opts?.cronNotification?.hasOutput !== undefined
+        ? opts.cronNotification.hasOutput
+        : value.delivered === true ||
+          value.deliveryStatus === "delivered" ||
+          normalizeCronCompletionText(result?.summary) !== undefined ||
+          normalizeCronCompletionText(value.summary) !== undefined;
     if (!hasDeliveredOutput) {
       return null;
     }
     const jobDeleted = opts?.cronNotification?.jobDeleted === true;
+    const completionAgentId =
+      agentId ?? normalizeOptionalString(opts?.cronNotification?.effectiveAgentId);
     const meta = buildCronAutomationIntentBase({
       event,
       payload,
       value,
       outcome: "finished",
-      agentId,
+      agentId: completionAgentId,
       sessionKeys,
       jobDeleted,
     });
@@ -560,29 +605,21 @@ export function resolveEventNotificationIntent(
     ];
     const replyOrigins = opts?.cronNotification?.replyOrigins;
     const resolveDeletedRunPath =
-      jobDeleted && runSessionKey
+      jobDeleted && runSessionKey && !isCronSessionKey(runSessionKey)
         ? (
             cfg: OpenClawConfig,
             snapshot?: { sessions: ReadonlyMap<string, { target: SessionSharingTarget | null }> },
           ): string => {
-            let targetSessionKey = runSessionKey;
-            if (
-              snapshot &&
-              !snapshot.sessions.get(runSessionKey)?.target &&
-              retainedBaseSessionKey &&
-              meta.jobId &&
-              runSessionId
-            ) {
-              const base = snapshot.sessions.get(retainedBaseSessionKey)?.target;
-              if (
-                holdsRetainedCronRun(base?.entry, { jobId: meta.jobId, sessionId: runSessionId })
-              ) {
-                targetSessionKey = retainedBaseSessionKey;
-              }
+            const destination = resolveDeletedCronCompletionDestination({
+              runSessionKey,
+              lookupTarget: (key) => snapshot?.sessions.get(key)?.target ?? null,
+            });
+            if (destination.kind === "activity") {
+              return "automations?activity";
             }
             const sessionPath = buildControlUiSessionPath({
               namespace: "chat",
-              sessionKey: targetSessionKey,
+              sessionKey: destination.sessionKey,
               fallbackAgentId: runAgentId,
               mainKey: cfg.session?.mainKey,
               exactKey: true,

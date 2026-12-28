@@ -644,6 +644,7 @@ export type CronNotificationFacts = Readonly<{
   suppressed?: true;
   hasOutput?: true;
   jobDeleted?: true;
+  effectiveAgentId?: string;
   replyOrigins?: readonly NotificationReplyOrigin[];
 }>;
 

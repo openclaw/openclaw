@@ -1,4 +1,31 @@
+import { normalizeOptionalString } from "@openclaw/normalization-core";
+import { flattenMarkdownToPlainText } from "@openclaw/normalization-core/markdown-plain-text";
+import { stripHeartbeatToken } from "../auto-reply/heartbeat.js";
 import type { NormalizeReplySkipReason } from "../auto-reply/reply/normalize-reply-skip-reason.js";
+import { isSilentReplyText } from "../auto-reply/tokens.js";
+
+export function normalizeCronCompletionText(value: unknown): string | undefined {
+  const text = normalizeOptionalString(value);
+  if (!text) {
+    return undefined;
+  }
+  const plain = flattenMarkdownToPlainText(text).trim();
+  if (!plain || isSilentReplyText(text) || isSilentReplyText(plain)) {
+    return undefined;
+  }
+  const plainStripped = stripHeartbeatToken(plain, { mode: "message" });
+  if (plainStripped.shouldSkip) {
+    return undefined;
+  }
+  const stripped = stripHeartbeatToken(text, { mode: "message" });
+  if (stripped.shouldSkip) {
+    return undefined;
+  }
+  return (
+    (stripped.didStrip ? stripped.text : plainStripped.didStrip ? plainStripped.text : text) ||
+    undefined
+  );
+}
 
 type CronCompletionRunStatus = "ok" | "error" | "skipped";
 

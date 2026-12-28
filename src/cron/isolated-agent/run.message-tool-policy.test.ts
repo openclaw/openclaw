@@ -595,5 +595,162 @@ describe("runCronIsolatedAgentTurn delivery policy", () => {
         });
       },
     );
+
+    it("sets hasFinalOutput from settled child delivery, final message-tool reports, and suppresses progress-only runs", async () => {
+      const { progressSendMark } =
+        await import("../../agents/embedded-agent-helpers/messaging-dedupe.js");
+
+      mockAnnounce();
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        acceptedSessionSpawns: [{ childSessionKey: "agent:main:subagent:child-1", runId: "c-1" }],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryReceipts: [{ channel: "messagechat", to: "123", messageId: "child-msg-1" }],
+        summary: "Child report delivered.",
+        outputText: "Child report delivered.",
+        synthesizedText: "Child report delivered.",
+        deliveryPayloads: [{ text: "Child report delivered." }],
+      });
+      const childAdopted = await runJob(announce);
+      expect(childAdopted.status).toBe("ok");
+      expect(childAdopted.replyDisposition).toBe("silent");
+      expect(childAdopted.hasFinalOutput).toBe(true);
+
+      mockAnnounce();
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [sentTarget],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const silentWithFinalTool = await runJob(announce);
+      expect(silentWithFinalTool.status).toBe("ok");
+      expect(silentWithFinalTool.hasFinalOutput).toBe(true);
+      expect(silentWithFinalTool.finalMessageToolSentTo).toEqual([
+        { channel: "messagechat", to: "123" },
+      ]);
+
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [
+          { ...sentTarget, ...progressSendMark("message", { final: false }) },
+        ],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: true,
+        deliveryAttempted: true,
+        deliveryState: {
+          status: "delivered",
+          delivered: true,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const progressOnlyAnnounce = await runJob(announce);
+      expect(progressOnlyAnnounce.status).toBe("ok");
+      expect(progressOnlyAnnounce.hasFinalOutput).toBe(false);
+      expect(progressOnlyAnnounce.finalMessageToolSentTo).toEqual([]);
+
+      h.resolveCronDeliveryPlanMock.mockReturnValue({ requested: false, mode: "none" });
+      h.runEmbeddedAgentMock.mockResolvedValueOnce({
+        payloads: [{ text: "NO_REPLY" }],
+        didSendViaMessagingTool: true,
+        messagingToolSentTargets: [
+          { ...sentTarget, ...progressSendMark("message", { final: false }) },
+        ],
+        meta: {
+          agentMeta: { usage },
+          terminalReply: { disposition: "silent", rawText: "NO_REPLY", text: "" },
+        },
+      });
+      h.resolveCronPayloadOutcomeMock.mockReturnValueOnce({
+        summary: undefined,
+        outputText: undefined,
+        synthesizedText: undefined,
+        deliveryPayload: undefined,
+        deliveryPayloads: [{ text: "NO_REPLY" }],
+        deliveryDisposition: { kind: "silent" },
+        deliveryPayloadHasStructuredContent: false,
+        hasFatalErrorPayload: false,
+        hasFatalStructuredErrorPayload: false,
+      });
+      h.dispatchCronDeliveryMock.mockResolvedValueOnce({
+        delivered: false,
+        deliveryAttempted: false,
+        deliveryState: {
+          status: "not-requested",
+          delivered: false,
+          failureNotification: { status: "not-requested" },
+        },
+        deliveryPayloads: [],
+      });
+      const progressOnlyNone = await runJob({ mode: "none" });
+      expect(progressOnlyNone.status).toBe("ok");
+      expect(progressOnlyNone.hasFinalOutput).toBe(false);
+      expect(progressOnlyNone.finalMessageToolSentTo).toEqual([]);
+    });
   });
 });

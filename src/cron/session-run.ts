@@ -21,6 +21,7 @@ import { PluginStateStoreError } from "../plugin-state/plugin-state-error.js";
 import { parseAgentSessionKey } from "../routing/session-key.js";
 import { resolveHookExternalContentSource } from "../security/external-content-source.js";
 import { isCronWithinActiveHours } from "./active-hours.js";
+import { normalizeCronCompletionText } from "./completion-status.js";
 import { isCronExecutionIdle } from "./execution-idle.js";
 import { requiresExternalCronDelivery } from "./isolated-agent/delivery-target.js";
 import {
@@ -430,6 +431,52 @@ export async function runCronSessionTurn(
     const delivered = result.deliveryAmbiguous
       ? undefined
       : result.delivered || conversationDelivered;
+    const finalDeliveredRoutes = result.deliveredRoutes?.length
+      ? result.deliveredRoutes.flatMap((deliveredRoute) => {
+          const channel = deliveredRoute.channel?.trim();
+          if (!channel) {
+            return [];
+          }
+          const to = deliveredRoute.to?.trim() || undefined;
+          const accountId = deliveredRoute.accountId?.trim() || undefined;
+          const threadId =
+            typeof deliveredRoute.threadId === "number"
+              ? Number.isFinite(deliveredRoute.threadId)
+                ? String(deliveredRoute.threadId)
+                : undefined
+              : deliveredRoute.threadId?.trim() || undefined;
+          return [
+            {
+              channel,
+              ...(to ? { to } : {}),
+              ...(accountId ? { accountId } : {}),
+              ...(threadId ? { threadId } : {}),
+            },
+          ];
+        })
+      : undefined;
+    const finalMessageToolSentTo = delivery
+      ? collectFinalCronMessageToolTargets({
+          sourceDeliveryOutcome: result.sourceDeliveryOutcome ?? {
+            visibleDeliveries: [],
+            verifiedMessageToolDelivery: false,
+            satisfiesSourceDelivery: delivered === true,
+            unverifiedMessageToolDelivery: false,
+          },
+          resolvedDelivery: delivery.resolvedDelivery,
+        })
+      : undefined;
+    const finalSuppressionReason = result.deliverySuppressionReason ?? deliverySuppressionReason;
+    const hasFinalOutput =
+      !result.admissionDeferred &&
+      result.status === "completed" &&
+      result.executionStarted !== false &&
+      finalSuppressionReason === undefined &&
+      result.automationResult?.result?.outcome !== "no_change" &&
+      ((finalMessageToolSentTo?.length ?? 0) > 0 ||
+        (finalDeliveredRoutes?.length ?? 0) > 0 ||
+        conversationDelivered ||
+        normalizeCronCompletionText(result.summary) !== undefined);
     return {
       ...result.automationResult,
       ...(unsubmittedNoticeAtMs !== undefined && { unsubmittedNoticeAtMs }),
@@ -456,6 +503,7 @@ export async function runCronSessionTurn(
       sessionKey: expectedTarget.sessionKey,
       executionStarted: result.executionStarted,
       delivered,
+      hasFinalOutput,
       deliveryState: result.deliveryAmbiguous
         ? ({
             status: "unknown",
@@ -464,33 +512,8 @@ export async function runCronSessionTurn(
         : undefined,
       deliveryError: result.deliveryError ?? deliveryError,
       deliveryAttempted: result.deliveryAttempted || conversationDelivered,
-      deliverySuppressionReason: result.deliverySuppressionReason ?? deliverySuppressionReason,
-      ...(result.deliveredRoutes?.length
-        ? {
-            finalDeliveredRoutes: result.deliveredRoutes.flatMap((deliveredRoute) => {
-              const channel = deliveredRoute.channel?.trim();
-              if (!channel) {
-                return [];
-              }
-              const to = deliveredRoute.to?.trim() || undefined;
-              const accountId = deliveredRoute.accountId?.trim() || undefined;
-              const threadId =
-                typeof deliveredRoute.threadId === "number"
-                  ? Number.isFinite(deliveredRoute.threadId)
-                    ? String(deliveredRoute.threadId)
-                    : undefined
-                  : deliveredRoute.threadId?.trim() || undefined;
-              return [
-                {
-                  channel,
-                  ...(to ? { to } : {}),
-                  ...(accountId ? { accountId } : {}),
-                  ...(threadId ? { threadId } : {}),
-                },
-              ];
-            }),
-          }
-        : {}),
+      deliverySuppressionReason: finalSuppressionReason,
+      ...(finalDeliveredRoutes?.length ? { finalDeliveredRoutes } : {}),
       ...(delivery
         ? {
             delivery: buildCronDeliveryTrace({
@@ -505,15 +528,7 @@ export async function runCronSessionTurn(
               fallbackUsed: conversationDelivered,
               delivered,
             }),
-            finalMessageToolSentTo: collectFinalCronMessageToolTargets({
-              sourceDeliveryOutcome: result.sourceDeliveryOutcome ?? {
-                visibleDeliveries: [],
-                verifiedMessageToolDelivery: false,
-                satisfiesSourceDelivery: delivered === true,
-                unverifiedMessageToolDelivery: false,
-              },
-              resolvedDelivery: delivery.resolvedDelivery,
-            }),
+            finalMessageToolSentTo,
           }
         : {}),
       ...(result.nextCheckMs !== undefined ? { nextCheck: { delayMs: result.nextCheckMs } } : {}),

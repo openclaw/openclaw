@@ -413,6 +413,9 @@ export async function finalizeCompletedCronRunOutcomes(
               completionNotification: {
                 ...(outcome.summary !== undefined ? { summary: outcome.summary } : {}),
                 ...(outcome.replyDisposition ? { replyDisposition: outcome.replyDisposition } : {}),
+                ...(outcome.hasFinalOutput !== undefined
+                  ? { hasFinalOutput: outcome.hasFinalOutput }
+                  : {}),
                 ...(outcome.finalMessageToolSentTo !== undefined
                   ? { finalMessageToolSentTo: outcome.finalMessageToolSentTo }
                   : {}),

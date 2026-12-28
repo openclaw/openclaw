@@ -270,10 +270,46 @@ describe("notification intents", () => {
     expect(second.tag).toBe("openclaw-cron-finished-briefing-cron:briefing:1700000000000");
     expect(second.tag).not.toBe(first.tag);
     expect(second.path).toBe("automations?activity");
-    expect(resolveNotificationPath(deletedConversationRun, {})).toBe("chat/ops/shared-thread");
-    expect(resolveNotificationPath(deletedIsolatedRun, {})).toBe(
-      "chat/ops/cron/briefing/run/sess-del-1",
-    );
+    expect(
+      resolveNotificationPath(
+        deletedConversationRun,
+        {},
+        {
+          cfg: {},
+          sessions: new Map([
+            [
+              "agent:ops:shared-thread",
+              { target: { entry: { sessionId: "shared-1" } } as never, membership: new Set() },
+            ],
+          ]),
+        },
+      ),
+    ).toBe("chat/ops/shared-thread");
+    expect(
+      resolveNotificationPath(
+        deletedConversationRun,
+        {},
+        {
+          cfg: {},
+          sessions: new Map([["agent:ops:shared-thread", { target: null, membership: new Set() }]]),
+        },
+      ),
+    ).toBe("automations?activity");
+    expect(
+      resolveNotificationPath(
+        deletedIsolatedRun,
+        {},
+        {
+          cfg: {},
+          sessions: new Map([
+            [
+              "agent:ops:cron:briefing:run:sess-del-1",
+              { target: { entry: { sessionId: "sess-del-1" } } as never, membership: new Set() },
+            ],
+          ]),
+        },
+      ),
+    ).toBe("automations?activity");
     expect(
       resolveNotificationPath(
         deletedIsolatedRun,
@@ -288,8 +324,46 @@ describe("notification intents", () => {
           ]),
         },
       ),
-    ).toBe("chat/ops/cron/briefing");
+    ).toBe("automations?activity");
+    expect(
+      resolveNotificationPath(
+        deletedIsolatedRun,
+        {},
+        {
+          cfg: {},
+          sessions: new Map([
+            ["agent:ops:cron:briefing:run:sess-del-1", { target: null, membership: new Set() }],
+            ["agent:ops:cron:briefing", { target: null, membership: new Set() }],
+          ]),
+        },
+      ),
+    ).toBe("automations?activity");
     expect(deletedFailure.path).toBe("automations?activity");
+
+    const keylessFailure = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "error",
+        jobId: "keyless-cmd",
+        job: { name: "Keyless Command" },
+      },
+      undefined,
+    )!;
+    expect(keylessFailure.category).toBe("scheduled-task-failed");
+    expect(keylessFailure.agentId).toBeUndefined();
+    const keylessCompletion = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        jobId: "keyless-cmd",
+        job: { name: "Keyless Command" },
+      },
+      { cronNotification: { hasOutput: true, effectiveAgentId: "main" } },
+    )!;
+    expect(keylessCompletion.category).toBe("scheduled-task-finished");
+    expect(keylessCompletion.agentId).toBe("main");
 
     expect(renderNotificationCopy(first, "private")).toEqual({
       title: "Automation finished",
@@ -606,6 +680,32 @@ describe("notification intents", () => {
     }
     expect(check(makeRoleClient("viewer-1", "viewer"), "invited", deletedOwnedCommand)).toBe(false);
     expect(check(makeRoleClient("reader-1", "reader"), "view", deletedOwnedCommand)).toBe(true);
+
+    const retiredDeletedIsolated = resolveEventNotificationIntent(
+      "cron",
+      {
+        action: "finished",
+        status: "ok",
+        deliveryStatus: "not-requested",
+        jobId: "oneshot-isolated",
+        runId: "run-oneshot-isolated",
+        sessionKey: "agent:ops:cron:oneshot-isolated:run:sess-gone",
+        sessionId: "sess-gone",
+        job: { name: "Deleted Isolated One-Shot", agentId: "ops" },
+      },
+      {
+        agentId: "ops",
+        sessionKeys: ["agent:ops:cron:oneshot-isolated:run:sess-gone"],
+        cronNotification: { hasOutput: true, jobDeleted: true },
+      },
+    )!;
+    expect(check(makeRoleClient("viewer-1", "viewer"), "invited", retiredDeletedIsolated)).toBe(
+      false,
+    );
+    expect(
+      check(makeRoleClient("researcher-1", "researchOnly"), "view", retiredDeletedIsolated),
+    ).toBe(false);
+    expect(check(makeRoleClient("reader-1", "reader"), "view", retiredDeletedIsolated)).toBe(true);
   });
 
   it.each([

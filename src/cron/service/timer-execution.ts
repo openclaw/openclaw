@@ -587,6 +587,7 @@ async function executeDetachedCronJob(
       delivered: res.delivered,
       deliveryAttempted: res.deliveryAttempted,
       delivery: res.delivery,
+      hasFinalOutput: res.hasFinalOutput,
       diagnostics: res.diagnostics,
       failureNotificationDetail: res.failureNotificationDetail,
     };
@@ -658,6 +659,7 @@ async function executeDetachedCronJob(
     delivered: res.delivered,
     deliveryAttempted: res.deliveryAttempted,
     delivery: res.delivery,
+    hasFinalOutput: res.hasFinalOutput,
     finalMessageToolSentTo: res.finalMessageToolSentTo,
     sessionId: res.sessionId,
     sessionKey: res.sessionKey,

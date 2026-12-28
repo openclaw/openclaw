@@ -26,6 +26,7 @@ export type RunCronAgentTurnResult = {
   deliveryError?: string;
   deliverySuppressionReason?: NormalizeReplySkipReason;
   delivery?: CronDeliveryTrace;
+  hasFinalOutput?: boolean;
   finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
   nextCheck?: CronNextCheckProposal;
 } & CronRunOutcome &

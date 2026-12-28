@@ -234,6 +234,7 @@ export type CronRunDeliveryResult = {
   deliverySuppressionReason?: NormalizeReplySkipReason;
   deliveryState?: CronResolvedDeliveryState;
   delivery?: CronDeliveryTrace;
+  hasFinalOutput?: boolean;
   finalMessageToolSentTo?: readonly CronDeliveryTraceMessageTarget[];
   finalDeliveredRoutes?: readonly CronDeliveryTraceMessageTarget[];
 };

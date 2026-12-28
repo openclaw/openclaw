@@ -2578,9 +2578,73 @@ describe("buildGatewayCronService", () => {
           summary: "Main session reply delivered to DM.",
           executionStarted: true,
           delivered: true,
+          hasFinalOutput: true,
           finalDeliveredRoutes: [{ channel: "telegram", accountId: "default", to: "42" }],
         });
         await state.cron.run(systemEventJob.id, "force");
+
+        const failedKeylessCommand = await addCommandJob(
+          state,
+          "failed-keyless-command",
+          "process.exit(1)",
+          {
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        await state.cron.run(failedKeylessCommand.id, "force");
+
+        const childAdoptedJob = await addAgentTurnJob(state, "silent-parent-child", "spawn", {
+          agentId: "main",
+          deleteAfterRun: false,
+          delivery: { mode: "announce", channel: "slack", accountId: "work", to: "U1" },
+        });
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          summary: "QA-SUBAGENT-DIRECT-FALLBACK-OK",
+          replyDisposition: "silent",
+          delivered: true,
+          hasFinalOutput: true,
+          delivery: {
+            intended: { channel: "slack", accountId: "work", to: "U1", source: "explicit" },
+            resolved: {
+              ok: true,
+              channel: "slack",
+              accountId: "work",
+              to: "U1",
+              source: "explicit",
+            },
+            receipts: [{ channel: "slack", accountId: "work", to: "U1", messageId: "sl-child-1" }],
+            fallbackUsed: true,
+            delivered: true,
+          },
+        });
+        await state.cron.run(childAdoptedJob.id, "force");
+
+        const progressOnlyDeliveredJob = await addAgentTurnJob(
+          state,
+          "progress-only-delivered",
+          "check",
+          {
+            agentId: "main",
+            deleteAfterRun: false,
+            delivery: { mode: "none" },
+          },
+        );
+        mocks.runAgent.mockResolvedValueOnce({
+          status: "ok",
+          replyDisposition: "silent",
+          delivered: true,
+          hasFinalOutput: false,
+          delivery: {
+            intended: { channel: "last", to: null, source: "last" },
+            messageToolSentTo: [{ channel: "telegram", accountId: "default", to: "42" }],
+            fallbackUsed: false,
+            delivered: true,
+          },
+          finalMessageToolSentTo: [],
+        });
+        await state.cron.run(progressOnlyDeliveredJob.id, "force");
       },
       {
         broadcast: (event, payload, opts) => {
@@ -2596,12 +2660,12 @@ describe("buildGatewayCronService", () => {
         entry.payload !== null &&
         (entry.payload as { action?: string }).action === "finished",
     );
-    expect(finished).toHaveLength(8);
+    expect(finished).toHaveLength(11);
     expect(finished[0]?.payload).not.toHaveProperty("summary");
     expect(finished[0]?.opts).toMatchObject({
-      agentId: "main",
       cronNotification: {
         hasOutput: true,
+        effectiveAgentId: "main",
         replyOrigins: [{ channel: "telegram", accountId: "default", to: "42", threadId: "77" }],
       },
     });
@@ -2611,19 +2675,22 @@ describe("buildGatewayCronService", () => {
     expect(finished[1]?.opts).toMatchObject({
       cronNotification: {
         hasOutput: true,
+        effectiveAgentId: "main",
       },
     });
     expect(
       (finished[1]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("replyOrigins");
+    expect(finished[2]?.opts).not.toHaveProperty("agentId");
     expect(finished[2]?.opts).toMatchObject({
-      agentId: "main",
-      cronNotification: { hasOutput: true },
+      cronNotification: { hasOutput: true, effectiveAgentId: "main" },
     });
     expect(
       (finished[2]?.opts as { cronNotification?: Record<string, unknown> })?.cronNotification,
     ).not.toHaveProperty("summary");
-    expect((finished[3]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+    expect(finished[3]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
     expect(finished[4]?.opts).toMatchObject({
       cronNotification: { suppressed: true },
     });
@@ -2631,13 +2698,26 @@ describe("buildGatewayCronService", () => {
       cronNotification: { runNotStarted: true },
     });
     expect(finished[6]?.opts).toMatchObject({
-      cronNotification: { hasOutput: true, jobDeleted: true },
+      cronNotification: { hasOutput: true, jobDeleted: true, effectiveAgentId: "main" },
     });
     expect(finished[7]?.opts).toMatchObject({
       cronNotification: {
         hasOutput: true,
+        effectiveAgentId: "main",
         replyOrigins: [{ channel: "telegram", accountId: "default", to: "42" }],
       },
+    });
+    expect(finished[8]?.opts).not.toHaveProperty("agentId");
+    expect((finished[8]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+    expect(finished[9]?.opts).toMatchObject({
+      cronNotification: {
+        hasOutput: true,
+        effectiveAgentId: "main",
+        replyOrigins: [{ channel: "slack", accountId: "work", to: "U1" }],
+      },
+    });
+    expect(finished[10]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
     });
   });
 
@@ -2706,7 +2786,9 @@ describe("buildGatewayCronService", () => {
         (entry.payload as { action?: string }).action === "finished",
     );
     expect(finished).toHaveLength(1);
-    expect((finished[0]?.opts as { cronNotification?: unknown })?.cronNotification).toBeUndefined();
+    expect(finished[0]?.opts).toMatchObject({
+      cronNotification: { suppressed: true },
+    });
   });
 
   it("keeps progress-only message-tool sends out of cronNotification.replyOrigins", async () => {

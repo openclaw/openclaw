@@ -1,5 +1,6 @@
 import { asPositiveFiniteNumber as resolvePositiveContextTokens } from "@openclaw/normalization-core/number-coercion";
 import { normalizeOptionalString } from "@openclaw/normalization-core/string-coerce";
+import { hasOutboundReplyContent } from "openclaw/plugin-sdk/reply-payload";
 import { hasOwedSessionSpawn } from "../../agents/accepted-session-spawn.js";
 import { listChatRunningSessions } from "../../agents/bash-tools.exec-notify.js";
 import {
@@ -22,6 +23,7 @@ import type { ReplyOperation } from "../../sessions/session-controller.contracts
 import { readSessionWatchdogFailure } from "../../sessions/session-controller.watchdog-error.js";
 import { createLazyImportLoader } from "../../shared/lazy-promise.js";
 import { hasPendingAutomationContinuation } from "../automation-result.js";
+import { normalizeCronCompletionText } from "../completion-status.js";
 import { learningReportError } from "../conversation-learning.js";
 import {
   createCronRunDiagnosticsFromAgentResult,
@@ -355,8 +357,42 @@ export async function finalizeCronRun(params: {
       : disposition && !useRunFailure
         ? { summary: result?.summary, outputText: result?.outputText }
         : { summary, outputText };
+    const finalStatus = failure || hasFatalErrorPayload ? "error" : "ok";
+    const resolvedResult =
+      pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
+        ? undefined
+        : params.automationResult;
+    const resolvedSummary =
+      resolvedResult && !hasFatalErrorPayload && !failure && disposition?.kind !== "pending"
+        ? resolvedResult.outcome === "no_change"
+          ? undefined
+          : resolvedResult.summary
+        : output.summary;
+    const hasFinalMessageToolReport = (result?.finalMessageToolSentTo?.length ?? 0) > 0;
+    const settledPayloads = result?.deliveryPayloads ?? deliveryPayloads;
+    const hasVisibleSettledOutput =
+      normalizeCronCompletionText(resolvedSummary) !== undefined ||
+      normalizeCronCompletionText(output.outputText) !== undefined ||
+      (deliveryDisposition.kind === "visible" &&
+        settledPayloads.some((payload) =>
+          hasOutboundReplyContent({ ...payload, text: undefined }, { trimText: true }),
+        ));
+    const deliveredFinalResult =
+      result?.deliveryState?.status === "delivered" &&
+      (!sourceDeliveryOutcome.verifiedMessageToolDelivery ||
+        sourceDeliveryOutcome.satisfiesSourceDelivery ||
+        (result?.delivery?.receipts?.length ?? 0) > 0 ||
+        hasVisibleSettledOutput);
+    const hasFinalOutput =
+      finalStatus === "ok" &&
+      disposition?.kind !== "suppressed" &&
+      result?.deliverySuppressionReason === undefined &&
+      resolvedResult?.outcome !== "no_change" &&
+      (hasFinalMessageToolReport ||
+        deliveredFinalResult ||
+        ((spawnOnlyHandoff || replyDisposition !== "silent") && hasVisibleSettledOutput));
     return finishRun({
-      status: failure || hasFatalErrorPayload ? "error" : "ok",
+      status: finalStatus,
       ...(useRunFailure &&
       !hasTerminalToolFailure &&
       !pendingPresentationWarningError &&
@@ -375,21 +411,10 @@ export async function finalizeCronRun(params: {
           ? { error: runError }
           : {}),
       ...output,
-      result:
-        pendingContinuation || spawnOnlyHandoff || disposition?.kind === "pending"
-          ? undefined
-          : params.automationResult,
-      ...(params.automationResult &&
-      !pendingContinuation &&
-      !spawnOnlyHandoff &&
-      !hasFatalErrorPayload &&
-      !failure &&
-      disposition?.kind !== "pending"
+      result: resolvedResult,
+      ...(resolvedResult && !hasFatalErrorPayload && !failure && disposition?.kind !== "pending"
         ? {
-            summary:
-              params.automationResult.outcome === "no_change"
-                ? undefined
-                : params.automationResult.summary,
+            summary: resolvedResult.outcome === "no_change" ? undefined : resolvedResult.summary,
           }
         : {}),
       replyDisposition,
@@ -402,6 +427,7 @@ export async function finalizeCronRun(params: {
       deliveryError,
       deliverySuppressionReason: result?.deliverySuppressionReason,
       delivery: result?.delivery,
+      hasFinalOutput,
       finalMessageToolSentTo: result?.finalMessageToolSentTo,
       diagnostics: mergeCronRunDiagnostics(
         runDiagnostics,
