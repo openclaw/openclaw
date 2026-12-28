@@ -289,35 +289,71 @@ function nativeCallArguments(text: string, python: boolean) {
   return offsets;
 }
 
-function swiftDeadlineAssignments(code: string) {
+const connectionTimeoutFields = ["connectTimeout", "readTimeout"];
+const nativeDeadlineFields = {
+  swift: new Map([
+    ["Foundation.URLRequest", ["timeoutInterval"]],
+    [
+      "Foundation.URLSessionConfiguration",
+      ["timeoutIntervalForRequest", "timeoutIntervalForResource"],
+    ],
+  ]),
+  kotlin: new Map([
+    ["java.net.URLConnection", connectionTimeoutFields],
+    ["java.net.HttpURLConnection", connectionTimeoutFields],
+    ["javax.net.ssl.HttpsURLConnection", connectionTimeoutFields],
+  ]),
+};
+
+function nativeDeadlineAssignments(code: string, language: keyof typeof nativeDeadlineFields) {
   const offsets = new Set<number>();
-  const owners = new Map<string, string>();
+  const owners = new Map<string, string[]>();
+  const fields = nativeDeadlineFields[language];
+  const imports = new Map<string, string>();
+  if (language === "swift") {
+    for (const type of fields.keys()) {
+      imports.set(type.slice("Foundation.".length), type);
+    }
+  } else {
+    for (const [, type, alias] of code.matchAll(
+      /(?:^|;)[ \t]*import[ \t]+([\w.]+)(?:[ \t]+as[ \t]+(\w+))?[ \t]*(?=;|\r?$)/gmu,
+    )) {
+      const name = alias ?? type!.split(".").at(-1)!;
+      imports.set(name, imports.has(name) ? "" : type!);
+    }
+  }
   const localTypes = new Set(
     Array.from(
       code.matchAll(
-        /\b(?:actor|class|enum|func|let|protocol|struct|typealias|var)\s+(URLRequest|URLSessionConfiguration)\b/gu,
+        /\b(?:actor|class|enum|func|interface|let|object|protocol|struct|typealias|val|var)\s+`?(\w+)/gu,
       ),
       (match) => match[1],
     ),
   );
+  if (language === "kotlin") {
+    for (const [, parameters] of code.matchAll(
+      /\b(?:fun|(?:class|interface|typealias)\s+`?\w+`?)\s*<([^(){}]+)>/gu,
+    )) {
+      for (const [, name] of parameters!.matchAll(
+        /(?:^|,)\s*(?:(?:in|out|reified)\s+)*`?(\w+)/gu,
+      )) {
+        localTypes.add(name);
+      }
+    }
+  }
   for (const { 0: statement, index } of code.matchAll(/[{}]|[^{};\n]+/gu)) {
     if (!statement.trim()) {
       continue;
     }
     const member = /^\s*(\w+)\s*\.\s*(\w+)\s*=(?!=)/u.exec(statement);
     if (member) {
-      const owner = owners.get(member[1]!);
       const field = member[2]!;
-      if (
-        (owner === "URLRequest" && field === "timeoutInterval") ||
-        (owner === "URLSessionConfiguration" &&
-          /^timeoutIntervalFor(?:Request|Resource)$/u.test(field))
-      ) {
+      if (owners.get(member[1]!)?.includes(field)) {
         offsets.add(index + member[0].lastIndexOf(field));
       }
       continue;
     }
-    const declaration = /^\s*(?:let|var)\s+(\w+)\s*(?::\s*([\w.]+)\s*)?=\s*(.*?)\s*$/u.exec(
+    const declaration = /^\s*(?:let|val|var)\s+(\w+)\s*(?::\s*([\w.]+)\s*)?=\s*(.*?)\s*$/u.exec(
       statement,
     );
     if (!declaration) {
@@ -325,17 +361,23 @@ function swiftDeadlineAssignments(code: string) {
       continue;
     }
     const [, name, annotation, initializer] = declaration;
-    const type =
-      annotation ??
-      /^((?:Foundation\.)?(?:URLRequest|URLSessionConfiguration))\((?:[^()]|\([^()]*\))*\)$/u.exec(
-        initializer!,
-      )?.[1] ??
-      /^((?:Foundation\.)?URLSessionConfiguration)\.(?:default|ephemeral)$/u.exec(
-        initializer!,
-      )?.[1];
-    const owner = type?.replace(/^Foundation\./u, "");
-    if (owner && (type !== owner || !localTypes.has(owner))) {
-      owners.set(name!, owner);
+    let type = annotation;
+    if (!type && language === "swift") {
+      type =
+        /^((?:Foundation\.)?(?:URLRequest|URLSessionConfiguration))\((?:[^()]|\([^()]*\))*\)$/u.exec(
+          initializer!,
+        )?.[1] ??
+        /^((?:Foundation\.)?URLSessionConfiguration)\.(?:default|ephemeral)$/u.exec(
+          initializer!,
+        )?.[1];
+    }
+    const root = type?.split(".")[0];
+    const members =
+      type && root && !localTypes.has(root) && (type === root || !imports.has(root))
+        ? fields.get(imports.get(type) ?? type)
+        : undefined;
+    if (members) {
+      owners.set(name!, members);
     } else {
       owners.delete(name!);
     }
@@ -609,7 +651,10 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
       : language === "rust"
         ? rustCallArguments(code)
         : nativeCallArguments(code, language === "python");
-  const provenMembers = language === "swift" && code ? swiftDeadlineAssignments(code) : undefined;
+  const provenMembers =
+    code && (language === "kotlin" || language === "swift")
+      ? nativeDeadlineAssignments(code, language)
+      : undefined;
   const memberAssignment = /(?<=\.\s*)\w+\s*=(?!=)/uy;
   let offset = 0;
   const fixed =

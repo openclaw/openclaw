@@ -121,8 +121,51 @@ it("requires a known deadline owner for native member assignments", async () => 
     [
       "scripts/telemetry.kt",
       [
+        ["import java.net.URLConnection", null],
+        ["import javax.net.ssl.HttpsURLConnection as SecureConnection", null],
         ["val connection = Telemetry(); connection.readTimeout = 71", false],
         ["withTimeout(72) { fetch() }", true],
+        ["val wire: java.net.HttpURLConnection = open()", null],
+        ["wire.connectTimeout = 5_000", true],
+        ["wire.writeTimeout = 5_001", false],
+        ["var stream: URLConnection = open(); stream.readTimeout = 73", true],
+        ["val secure: SecureConnection = open(); secure.connectTimeout = 74", true],
+        [
+          'val tls: javax.net.ssl.HttpsURLConnection = open(); val note = "tls.readTimeout = 75;"; tls.readTimeout = 76',
+          [
+            ["readTimeout = 75", false],
+            ["readTimeout = 76", true],
+          ],
+        ],
+        ["val client: diagnostic.HttpURLConnection = sample(); client.readTimeout = 77", false],
+        ["val log: java.net.HttpsURLConnection = sample(); log.connectTimeout = 78", false],
+        ["val unknown: HttpURLConnection = sample(); unknown.readTimeout = 79", false],
+        ["val outer: URLConnection = open()", null],
+        ["run { val outer = Telemetry(); outer.readTimeout = 80 }", false],
+      ],
+    ],
+    [
+      "scripts/local.kt",
+      [
+        ["import java.net.HttpURLConnection", null],
+        ["import diagnostic.HttpsURLConnection", null],
+        ["class HttpURLConnection { var readTimeout = 0 }", null],
+        ["val local: HttpURLConnection = sample(); local.readTimeout = 81", false],
+        ["val fake: HttpsURLConnection = sample(); fake.connectTimeout = 82", false],
+        ["val real: java.net.HttpURLConnection = open(); real.readTimeout = 83", true],
+        [
+          'val note = "val marker: java.net.URLConnection = open()"; marker.readTimeout = 84',
+          false,
+        ],
+      ],
+    ],
+    [
+      "scripts/generic.kt",
+      [
+        ["import java.net.URLConnection", null],
+        ["fun <URLConnection : Diagnostic> record(sample: URLConnection) {", null],
+        ["val link: URLConnection = sample; link.readTimeout = 85", false],
+        ["}", null],
       ],
     ],
     [
@@ -152,19 +195,22 @@ it("requires a known deadline owner for native member assignments", async () => 
       if (blocks === null) {
         continue;
       }
-      const line = file + ":" + (i + 1) + " fixed ";
-      expect
-        .soft(
-          blocking.some((hit) => hit.startsWith(line)),
-          source,
-        )
-        .toBe(blocks);
-      expect
-        .soft(
-          advisory.some((hit) => hit.startsWith(line)),
-          source,
-        )
-        .toBe(!blocks);
+      const expected = typeof blocks === "boolean" ? [["", blocks] as const] : blocks;
+      for (const [key, deadline] of expected) {
+        const prefix = file + ":" + (i + 1) + " fixed " + key;
+        expect
+          .soft(
+            blocking.some((hit) => hit.startsWith(prefix)),
+            source,
+          )
+          .toBe(deadline);
+        expect
+          .soft(
+            advisory.some((hit) => hit.startsWith(prefix)),
+            source,
+          )
+          .toBe(!deadline);
+      }
     }
   }
 });
