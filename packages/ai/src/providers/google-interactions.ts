@@ -521,12 +521,12 @@ export const streamGoogleInteractions: StreamFunction<
         }
       };
 
-      const endCurrentBlock = () => {
+      const endCurrentBlock = (settleTiming = true) => {
         if (!currentBlock) {
           return;
         }
         if (currentBlock.type === "toolCall") {
-          if (toolTiming) {
+          if (settleTiming && toolTiming) {
             toolTiming.confirmed = false;
           }
           if (currentBlock.partialJson?.trim()) {
@@ -539,7 +539,7 @@ export const streamGoogleInteractions: StreamFunction<
             "decode",
           );
           delete currentBlock.partialJson;
-          if (toolTiming) {
+          if (settleTiming && toolTiming) {
             toolTiming.confirmed = true;
             toolTiming = undefined;
           }
@@ -835,7 +835,7 @@ export const streamGoogleInteractions: StreamFunction<
 
       throwIfModelStreamAborted(options?.signal);
 
-      endCurrentBlock();
+      endCurrentBlock(terminalAt !== undefined);
 
       if (terminalAt === undefined) {
         throw Object.assign(new Error("Google Interactions stream ended before a terminal event"), {

@@ -743,9 +743,12 @@ export async function runAnthropicStreamLifecycle(params: {
         if (output.stopReason === "aborted" || output.stopReason === "error") {
           throw new Error(output.errorMessage ?? "An unknown error occurred");
         }
-        for (const { seed, live } of toolInputs.values()) {
-          seed.confirmed = false;
-          live.confirmed = false;
+        const terminalReceived = messageStopAt !== undefined || stopReasonAt !== undefined;
+        if (terminalReceived) {
+          for (const { seed, live } of toolInputs.values()) {
+            seed.confirmed = false;
+            live.confirmed = false;
+          }
         }
         if ([...blockIndexes.values()].some((index) => blocks[index]?.type === "toolCall")) {
           throw new Error(
@@ -754,11 +757,7 @@ export async function runAnthropicStreamLifecycle(params: {
               : "Provider completed stream with an incomplete tool call",
           );
         }
-        if (
-          (sawMessageStart || blocks.length > 0) &&
-          messageStopAt === undefined &&
-          stopReasonAt === undefined
-        ) {
+        if ((sawMessageStart || blocks.length > 0) && !terminalReceived) {
           throw new Error("Anthropic stream ended before a terminal event");
         }
         const streamedArguments = (block: Extract<AnthropicStreamBlock, { type: "toolCall" }>) =>

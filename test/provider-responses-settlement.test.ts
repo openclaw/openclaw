@@ -1463,238 +1463,269 @@ it.each([
   },
 );
 
-it.each(["seed", "replaced", "live", "invalid", "drop", "seed drop"] as const)(
-  "Anthropic settles seed and live tool arguments: %s",
-  async (mode) => {
-    const start = 1_800_000_000_000;
-    let now = start;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const host = getAiTransportHost();
-    const encoder = new TextEncoder();
-    let input: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        input = controller;
-      },
-    });
-    const send = (type: string, fields: Record<string, unknown> = {}) =>
-      input.enqueue(
-        encoder.encode(
-          "event: " + type + "\ndata: " + JSON.stringify({ type, ...fields }) + "\n\n",
-        ),
-      );
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async () =>
-        new Response(body, { headers: { "content-type": "text/event-stream" } }),
-    });
-    const model = { ...anthropicModel, reasoning: false };
-    const seed = mode !== "live" && mode !== "drop";
-    const dropped = mode.endsWith("drop");
-    const invalid = mode === "invalid";
-    const args = { query: mode === "seed" ? "draft" : "final" };
-    const finish = () => {
-      now = start + 100;
-      if (dropped) {
-        input.error(new Error("wire interrupted"));
-        return;
+it.each([
+  "seed",
+  "replaced",
+  "live",
+  "invalid",
+  "drop",
+  "seed drop",
+  "eof",
+  "seed eof",
+  "open eof",
+] as const)("Anthropic settles seed and live tool arguments: %s", async (mode) => {
+  const start = 1_800_000_000_000;
+  let now = start;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const host = getAiTransportHost();
+  const encoder = new TextEncoder();
+  let input: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      input = controller;
+    },
+  });
+  const send = (type: string, fields: Record<string, unknown> = {}) =>
+    input.enqueue(
+      encoder.encode("event: " + type + "\ndata: " + JSON.stringify({ type, ...fields }) + "\n\n"),
+    );
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async () =>
+      new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  });
+  const eof = mode.endsWith("eof");
+  const model = {
+    ...anthropicModel,
+    reasoning: false,
+    ...(eof ? { provider: "synthetic", baseUrl: "https://example.test" } : {}),
+  };
+  const seed = mode.startsWith("seed") || mode === "replaced" || mode === "invalid";
+  const dropped = mode.endsWith("drop") || eof;
+  const invalid = mode === "invalid";
+  const args = { query: mode === "seed" ? "draft" : "final" };
+  const finish = () => {
+    now = start + 100;
+    if (eof) {
+      if (mode !== "open eof") {
+        send("content_block_stop", { index: 0 });
       }
-      send("content_block_stop", { index: 0 });
-      send("message_delta", { delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } });
-      send("message_stop");
       input.close();
-    };
-    try {
-      const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
-        createAnthropicMessagesTransportStreamFn(),
-        {
-          runId: "messages",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "model-call",
-        },
-      );
-      const stream = await invoke(
-        model,
-        { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-        { apiKey: "synthetic" },
-      );
-      const accepted = [];
-      const delivered = [];
-      const preview = invalid ? '{"query":"incomplete' : JSON.stringify(args);
-      send("message_start", { message: { id: "message", usage: { input_tokens: 1 } } });
-      for await (const event of stream) {
-        if (event.type === "start") {
-          now = start + 30;
-          send("content_block_start", {
+      return;
+    }
+    if (dropped) {
+      input.error(new Error("wire interrupted"));
+      return;
+    }
+    send("content_block_stop", { index: 0 });
+    send("message_delta", { delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } });
+    send("message_stop");
+    input.close();
+  };
+  try {
+    const invoke = wrapStreamFnWithDiagnosticModelCallEvents(
+      createAnthropicMessagesTransportStreamFn(),
+      {
+        runId: "messages",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await invoke(
+      model,
+      { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+      { apiKey: "synthetic" },
+    );
+    const accepted = [];
+    const delivered = [];
+    const preview = invalid ? '{"query":"incomplete' : JSON.stringify(args);
+    send("message_start", { message: { id: "message", usage: { input_tokens: 1 } } });
+    for await (const event of stream) {
+      if (event.type === "start") {
+        now = start + 30;
+        send("content_block_start", {
+          index: 0,
+          content_block: {
+            type: "tool_use",
+            id: "call",
+            name: "read",
+            input: seed ? { query: "draft" } : {},
+          },
+        });
+      } else if (event.type === "toolcall_start") {
+        if (mode === "seed") {
+          finish();
+        } else {
+          now = start + 60;
+          send("content_block_delta", {
             index: 0,
-            content_block: {
-              type: "tool_use",
-              id: "call",
-              name: "read",
-              input: seed ? { query: "draft" } : {},
-            },
+            delta: { type: "input_json_delta", partial_json: preview },
           });
-        } else if (event.type === "toolcall_start") {
-          if (mode === "seed") {
-            finish();
-          } else {
-            now = start + 60;
-            send("content_block_delta", {
-              index: 0,
-              delta: { type: "input_json_delta", partial_json: preview },
-            });
-          }
-        } else if (event.type === "toolcall_delta") {
-          delivered.push(event.delta);
-          finish();
-        } else if (event.type === "toolcall_end") {
-          accepted.push(event.toolCall.arguments);
         }
-      }
-      const reply = await stream.result();
-      expect(delivered).toEqual(mode === "seed" ? [] : [preview]);
-      expect(reply.stopReason, reply.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
-      expect(accepted).toEqual(invalid || dropped ? [] : [args]);
-      expect(reply.content).toMatchObject(
-        invalid || dropped ? [] : [{ type: "toolCall", arguments: args }],
-      );
-      const exact = mode === "live" || mode === "replaced";
-      expect(await exportedTiming()).toEqual({
-        first: exact ? 60 : undefined,
-        generation: exact ? 40 : undefined,
-        bound: mode === "seed" || mode === "seed drop" ? 30 : mode === "drop" ? 60 : undefined,
-      });
-    } finally {
-      configureAiTransportHost(host);
-    }
-  },
-);
-
-it.each(["accepted", "invalid", "return", "seeded", "invalid seed", "drop", "seed drop"] as const)(
-  "Google Interactions settles tool timing at validation: %s",
-  async (outcome) => {
-    const start = 1_800_000_000_000;
-    let now = start;
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const model = makeProviderModelFixture<"google-interactions">({
-      api: "google-interactions",
-      provider: "google",
-      id: "test",
-      baseUrl: "https://example.test/v1beta",
-    });
-    const host = getAiTransportHost();
-    const encoder = new TextEncoder();
-    let input: ReadableStreamDefaultController<Uint8Array>;
-    const body = new ReadableStream<Uint8Array>({
-      start(controller) {
-        input = controller;
-      },
-    });
-    const send = (event: unknown) =>
-      input.enqueue(encoder.encode("data: " + JSON.stringify(event) + "\n\n"));
-    configureAiTransportHost({
-      ...host,
-      buildModelFetch: () => async () =>
-        new Response(body, { headers: { "content-type": "text/event-stream" } }),
-    });
-    const seeded = outcome.includes("seed");
-    const invalid = outcome.startsWith("invalid");
-    const dropped = outcome.endsWith("drop");
-    const finish = () => {
-      now = start + 100;
-      if (dropped) {
-        input.error(new Error("wire interrupted"));
-        return;
-      }
-      send({ event_type: "step.stop" });
-      send({
-        event_type: "interaction.completed",
-        interaction: { id: "response", status: "requires_action" },
-      });
-      input.close();
-    };
-    try {
-      const call = wrapStreamFnWithDiagnosticModelCallEvents(
-        () =>
-          streamGoogleInteractions(
-            model,
-            { messages: [{ role: "user", content: "test", timestamp: 1 }] },
-            { apiKey: "synthetic" },
-          ),
-        {
-          runId: "interactions",
-          provider: model.provider,
-          model: model.id,
-          api: model.api,
-          trace: createDiagnosticTraceContext(),
-          nextCallId: () => "model-call",
-        },
-      );
-      const stream = await call(model, { messages: [] });
-      const args = { q: "ready" };
-      const preview = invalid ? '{"q":"unfinished' : JSON.stringify(args);
-      const seen = [];
-      const accepted = [];
-      for await (const event of stream) {
-        if (event.type === "start") {
-          now = start + 40;
-          send({
-            event_type: "step.start",
-            step: {
-              type: "function_call",
-              name: "read",
-              id: "call",
-              arguments: seeded ? args : {},
-            },
-          });
-        } else if (event.type === "toolcall_start") {
-          if (outcome === "seeded") {
-            finish();
-          } else {
-            now = start + 60;
-            send({
-              event_type: "step.delta",
-              delta: { type: "arguments_delta", arguments: preview },
-            });
-          }
-        } else if (event.type === "toolcall_delta") {
-          seen.push(event.delta);
-          if (outcome === "return") {
-            break;
-          }
-          finish();
-        } else if (event.type === "toolcall_end") {
-          accepted.push(event.toolCall.arguments);
-        }
-      }
-      const interrupted = outcome === "return";
-      if (interrupted) {
+      } else if (event.type === "toolcall_delta") {
+        delivered.push(event.delta);
         finish();
+      } else if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
       }
-      const result = await stream.result();
-      expect(seen).toEqual(outcome === "seeded" ? [] : [preview]);
-      expect(result.stopReason, result.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
-      if (invalid) {
-        expect(result.errorCode).toBe("malformed_tool_call_arguments");
-      } else if (dropped) {
-        expect(result.errorMessage).toContain("wire interrupted");
-      } else {
-        expect(result.content).toMatchObject([{ type: "toolCall", arguments: args }]);
-      }
-      expect(accepted).toEqual(invalid || interrupted || dropped ? [] : [args]);
-      expect(await exportedTiming()).toEqual({
-        bound: interrupted || dropped ? (seeded ? 40 : 60) : outcome === "seeded" ? 40 : undefined,
-        first: outcome === "accepted" ? 60 : undefined,
-        generation: outcome === "accepted" ? 40 : undefined,
-      });
-    } finally {
-      configureAiTransportHost(host);
     }
-  },
-);
+    const reply = await stream.result();
+    expect(delivered).toEqual(mode === "seed" ? [] : [preview]);
+    expect(reply.stopReason, reply.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
+    expect(accepted).toEqual(invalid || dropped ? [] : [args]);
+    expect(reply.content).toMatchObject(
+      invalid || dropped ? [] : [{ type: "toolCall", arguments: args }],
+    );
+    const exact = mode === "live" || mode === "replaced";
+    expect(await exportedTiming()).toEqual({
+      first: exact ? 60 : undefined,
+      generation: exact ? 40 : undefined,
+      bound: dropped ? (seed ? 30 : 60) : mode === "seed" ? 30 : undefined,
+    });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
+
+it.each([
+  "accepted",
+  "invalid",
+  "return",
+  "seeded",
+  "invalid seed",
+  "drop",
+  "seed drop",
+  "eof",
+  "seed eof",
+] as const)("Google Interactions settles tool timing at validation: %s", async (outcome) => {
+  const start = 1_800_000_000_000;
+  let now = start;
+  vi.spyOn(Date, "now").mockImplementation(() => now);
+  const model = makeProviderModelFixture<"google-interactions">({
+    api: "google-interactions",
+    provider: "google",
+    id: "test",
+    baseUrl: "https://example.test/v1beta",
+  });
+  const host = getAiTransportHost();
+  const encoder = new TextEncoder();
+  let input: ReadableStreamDefaultController<Uint8Array>;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      input = controller;
+    },
+  });
+  const send = (event: unknown) =>
+    input.enqueue(encoder.encode("data: " + JSON.stringify(event) + "\n\n"));
+  configureAiTransportHost({
+    ...host,
+    buildModelFetch: () => async () =>
+      new Response(body, { headers: { "content-type": "text/event-stream" } }),
+  });
+  const seeded = outcome.includes("seed");
+  const invalid = outcome.startsWith("invalid");
+  const eof = outcome.endsWith("eof");
+  const dropped = outcome.endsWith("drop") || eof;
+  const finish = () => {
+    now = start + 100;
+    if (eof) {
+      input.close();
+      return;
+    }
+    if (dropped) {
+      input.error(new Error("wire interrupted"));
+      return;
+    }
+    send({ event_type: "step.stop" });
+    send({
+      event_type: "interaction.completed",
+      interaction: { id: "response", status: "requires_action" },
+    });
+    input.close();
+  };
+  try {
+    const call = wrapStreamFnWithDiagnosticModelCallEvents(
+      () =>
+        streamGoogleInteractions(
+          model,
+          { messages: [{ role: "user", content: "test", timestamp: 1 }] },
+          { apiKey: "synthetic" },
+        ),
+      {
+        runId: "interactions",
+        provider: model.provider,
+        model: model.id,
+        api: model.api,
+        trace: createDiagnosticTraceContext(),
+        nextCallId: () => "model-call",
+      },
+    );
+    const stream = await call(model, { messages: [] });
+    const args = { q: "ready" };
+    const preview = invalid || eof ? '{"q":"unfinished' : JSON.stringify(args);
+    const seen = [];
+    const accepted = [];
+    for await (const event of stream) {
+      if (event.type === "start") {
+        now = start + 40;
+        send({
+          event_type: "step.start",
+          step: {
+            type: "function_call",
+            name: "read",
+            id: "call",
+            arguments: seeded ? args : {},
+          },
+        });
+      } else if (event.type === "toolcall_start") {
+        if (outcome === "seeded") {
+          finish();
+        } else {
+          now = start + 60;
+          send({
+            event_type: "step.delta",
+            delta: { type: "arguments_delta", arguments: preview },
+          });
+        }
+      } else if (event.type === "toolcall_delta") {
+        seen.push(event.delta);
+        if (outcome === "return") {
+          break;
+        }
+        finish();
+      } else if (event.type === "toolcall_end") {
+        accepted.push(event.toolCall.arguments);
+      }
+    }
+    const interrupted = outcome === "return";
+    if (interrupted) {
+      finish();
+    }
+    const result = await stream.result();
+    expect(seen).toEqual(outcome === "seeded" ? [] : [preview]);
+    expect(result.stopReason, result.errorMessage).toBe(invalid || dropped ? "error" : "toolUse");
+    if (invalid) {
+      expect(result.errorCode).toBe("malformed_tool_call_arguments");
+    } else if (eof) {
+      expect(result.errorMessage).toMatch(/malformed JSON arguments|before a terminal event/);
+    } else if (dropped) {
+      expect(result.errorMessage).toContain("wire interrupted");
+    } else {
+      expect(result.content).toMatchObject([{ type: "toolCall", arguments: args }]);
+    }
+    expect(accepted).toEqual(invalid || interrupted || dropped ? [] : [args]);
+    expect(await exportedTiming()).toEqual({
+      bound: interrupted || dropped ? (seeded ? 40 : 60) : outcome === "seeded" ? 40 : undefined,
+      first: outcome === "accepted" ? 60 : undefined,
+      generation: outcome === "accepted" ? 40 : undefined,
+    });
+  } finally {
+    configureAiTransportHost(host);
+  }
+});
 
 it.each([
   { finish: "model_length", stop: "length" },
