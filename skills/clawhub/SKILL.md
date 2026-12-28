@@ -30,16 +30,20 @@ openclaw plugins search "notion"
 Use the target Gateway host and profile for previews, updates and handoffs.
 Preserve settings and get approval for new capabilities.
 
-For requested updates, keep [skills](#manage-installed-skills) in their original
-scope. Check the plugin's saved spec with `openclaw plugins inspect <id> --json`
-and preview with `openclaw plugins update <id> --dry-run`. Ask before changing
-or removing a pin. For an applicable update, have the operator stop that Gateway,
-rerun without `--dry-run`, then restart it. For skipped sources, check the updater.
+For a requested plugin update, inspect the installed ID and source with
+`openclaw plugins inspect <id> --json`. Preview `openclaw plugins update <id> --dry-run`
+on that profile, including for a copied directory or template archive. For a
+newer release from the saved source, use `openclaw plugins update <id>` while
+that Gateway is stopped. Coordinate the stop and restart with the operator.
+Verify the version and enablement on the same profile. Keep [skill updates](#manage-installed-skills)
+in their original scope.
 
-Use the [exact handoff](#exact-handoff) for every reinstall (direct or through
-an updater), specific releases, external install-only references and shared
-skill installs. For other installs, offer a card with `message` for the user
-to review and install. Omit `channel` and `target`:
+For a changed source, pin, trust requirement or wider capabilities, show the
+change and have the owner review the interactive update prompt. Keep capability
+checks enabled. Report a skipped update with its reason.
+Use the [exact handoff](#exact-handoff) for reinstalls, specific install releases,
+external install-only references and shared skill installs. For other new installs,
+offer a card with `message` for the user to review and install. Omit `channel` and `target`:
 
 - A named app: `message(action: "send", clawhub: {query: "Gmail", kind: "app"})`.
   Pass the app name, not the whole request.

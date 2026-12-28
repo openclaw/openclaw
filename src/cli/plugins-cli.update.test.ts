@@ -143,6 +143,27 @@ afterEach(() => {
   originalEnv.restore();
 });
 
+it.each(["sample", "--all"])("selects local copies only by explicit ID: %s", async (target) => {
+  const records = {
+    sample: {
+      source: "archive" as const,
+      sourcePath: "/tmp/sample.tgz",
+      installPath: "/tmp/extensions/sample",
+    },
+  };
+  const config = withRecords({}, records);
+  configMock.mockReturnValue(config);
+  setInstalledPluginIndexInstallRecords(records);
+  primePluginUpdate(config);
+  await update(target, "--dry-run");
+  expect(expectSingleCallParams(updatePlugins)).toMatchObject({
+    pluginIds: ["sample"],
+    explicitLocalUpdate: target === "sample",
+    dryRun: true,
+  });
+  expectNoCalls(configWriteMock, writeInstallRecords, refreshRegistry);
+});
+
 it("refuses plugin updates in Nix mode before package-manager work", async () => {
   process.env.OPENCLAW_NIX_MODE = "1";
   await expect(update("--all")).rejects.toThrow("OPENCLAW_NIX_MODE=1");

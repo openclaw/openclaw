@@ -1,3 +1,5 @@
+import { lstat, realpath } from "node:fs/promises";
+import path from "node:path";
 import { PLUGIN_CAPABILITY_CONSENT_REQUIRED } from "../../packages/gateway-protocol/src/capability-consent-error-details.js";
 import type { PluginInstallRecord } from "../config/types.plugins.js";
 import { resolveNpmSpecMetadata } from "../infra/install-source-utils.js";
@@ -35,6 +37,7 @@ import type { installPluginFromNpmSpec } from "./install.js";
 import { buildNpmResolutionInstallFields, artifactKey, recordPluginInstall } from "./installs.js";
 import { resolveRetainedManagedNpmInstallPackageInfo } from "./managed-npm-retention.js";
 import { ManagedPluginLifecycleError } from "./management-lifecycle-error.js";
+import { loadPluginManifest } from "./manifest.js";
 import type { PackageManifest } from "./manifest.js";
 import {
   resolveTrustedSourceLinkedOfficialClawHubInstall as resolveOfficialClawHubInstall,
@@ -214,7 +217,11 @@ async function runInstalledPluginUpdate(
       }
     }
 
-    if (!isPluginInstallRecordUpdateSource(record)) {
+    const local = record.source === "path" || record.source === "archive";
+    if (
+      !isPluginInstallRecordUpdateSource(record) &&
+      !(local && params.explicitLocalUpdate && params.pluginIds?.includes(pluginId))
+    ) {
       recordSkippedOutcome(pluginId, `Skipping "${pluginId}" (source: ${record.source}).`);
       continue;
     }
@@ -425,7 +432,48 @@ async function runInstalledPluginUpdate(
       pluginId,
       installPath,
     });
+    if (local) {
+      const source = record.sourcePath;
+      if (
+        !source ||
+        !path.isAbsolute(source) ||
+        !record.installPath ||
+        !extensionsDir ||
+        record.integrity ||
+        record.spec ||
+        params.specOverrides?.[pluginId]
+      ) {
+        recordSkippedOutcome(
+          pluginId,
+          `Review the recorded source and pins for "${pluginId}" before replacing it.`,
+        );
+        continue;
+      }
+      try {
+        const manifest = loadPluginManifest(installPath);
+        const stat = await lstat(source);
+        if (
+          !(await lstat(installPath)).isDirectory() ||
+          !manifest.ok ||
+          manifest.manifest.id !== pluginId ||
+          !currentVersion ||
+          (record.version && record.version !== currentVersion) ||
+          (record.source === "path" ? !stat.isDirectory() : !stat.isFile()) ||
+          (await realpath(source)) === (await realpath(installPath))
+        ) {
+          recordSkippedOutcome(
+            pluginId,
+            `Expected an existing managed copy of "${pluginId}" and its original ${record.source} source. Review the installation.`,
+          );
+          continue;
+        }
+      } catch (err) {
+        recordFailure(pluginId, `Cannot verify the local update for "${pluginId}": ${String(err)}`);
+        continue;
+      }
+    }
     const stableVersion = createStablePluginUpdateVersionPolicy({
+      requireNewer: local,
       pluginId,
       currentVersion: currentVersion ?? record.version,
       minimumStableVersion,
@@ -621,9 +669,11 @@ async function runInstalledPluginUpdate(
                 phase,
                 error: result.error,
               })
-            : record.source === "git"
-              ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
-              : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
+            : local
+              ? `Failed to ${phase} ${pluginId}: ${result.error} (${record.source}).`
+              : record.source === "git"
+                ? `Failed to ${phase} ${pluginId}: ${result.error} (git ${effectiveSpec}).`
+                : `Failed to ${phase} ${pluginId}: ${result.error} (marketplace plugin ${record.marketplacePlugin} from ${record.marketplaceSource}).`;
       await recordSourceFailure(
         message + sourceFallbackSuffix,
         code,
@@ -685,6 +735,8 @@ async function runInstalledPluginUpdate(
           ...buildClawHubPluginInstallRecordFields(clawhubResult.clawhub),
           spec: recordSpec ?? record.spec ?? `clawhub:${record.clawhubPackage!}`,
         };
+      } else if (local) {
+        installRecord = { source: record.source, sourcePath: record.sourcePath };
       } else if (record.source === "git") {
         const gitResult = result as GitPluginUpdateSuccess;
         installRecord = {

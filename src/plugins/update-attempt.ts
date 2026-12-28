@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { ClawHubTrustErrorCode } from "../infra/clawhub-install-trust.js";
 import { isPackageVersionDowngrade } from "../infra/package-update-utils.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
@@ -22,7 +23,6 @@ import {
   type PluginUpdateIntegrityDriftParams,
   type PluginUpdateLogger,
   type PluginUpdateOutcome,
-  type UpdatablePluginInstallRecord,
 } from "./update-source.js";
 
 export function formatNewerExactPinnedNpmDefaultLineMessage(params: {
@@ -157,7 +157,7 @@ type PluginUpdateAttemptResult = {
 
 type PluginUpdateVersionOutcomeParams = {
   pluginId: string;
-  record: UpdatablePluginInstallRecord;
+  record: PluginInstallRecord;
   result: PluginUpdateSuccess;
   currentVersion?: string;
   nextVersion?: string;
@@ -260,7 +260,7 @@ export async function buildPluginUpdateVersionOutcome(
 
 export async function runPluginUpdateAttempt(params: {
   pluginId: string;
-  record: UpdatablePluginInstallRecord;
+  record: PluginInstallRecord;
   config: OpenClawConfig;
   dryRun: boolean;
   effectiveSpec?: string;
@@ -347,6 +347,12 @@ export async function runPluginUpdateAttempt(params: {
         });
       },
       isRetryable: (attempt) => !attempt.ok && isUnavailableClawHubTarget(attempt),
+    });
+  } else if (params.record.source === "path" || params.record.source === "archive") {
+    const { installPluginFromPath } = await import("./install.js");
+    result = await installPluginFromPath({
+      path: params.record.sourcePath!,
+      ...commonInstallOptions,
     });
   } else if (params.record.source === "git") {
     const { installPluginFromGitSpec } = await import("./git-install.js");

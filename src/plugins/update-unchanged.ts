@@ -1,4 +1,5 @@
 import type { OpenClawConfig } from "../config/types.openclaw.js";
+import type { PluginInstallRecord } from "../config/types.plugins.js";
 import type { NpmSpecResolution } from "../infra/npm-registry-spec.js";
 import type { UpdateChannel } from "../infra/update-channels.js";
 import { buildNpmResolutionInstallFields } from "./installs.js";
@@ -6,13 +7,12 @@ import { formatNewerExactPinnedNpmDefaultLineMessage } from "./update-attempt.js
 import {
   resolveNewerExactPinnedNpmDefaultLine,
   type PluginUpdateOutcome,
-  type UpdatablePluginInstallRecord,
 } from "./update-source.js";
 
 export async function reconcileUnchangedUpdate(params: {
   config: OpenClawConfig;
   pluginId: string;
-  record: UpdatablePluginInstallRecord;
+  record: PluginInstallRecord;
   currentVersion: string;
   recordSpec?: string;
   resolution: NpmSpecResolution;
@@ -84,7 +84,7 @@ export async function reconcileUnchangedUpdate(params: {
 export function reconcileRetainedSpec(
   config: OpenClawConfig,
   pluginId: string,
-  record: UpdatablePluginInstallRecord,
+  record: PluginInstallRecord,
   recordSpec: string | undefined,
 ): OpenClawConfig {
   if (recordSpec === undefined || recordSpec === record.spec) {

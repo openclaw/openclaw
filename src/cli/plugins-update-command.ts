@@ -124,7 +124,16 @@ async function confirmUpdateIntegrityDrift(
 function mayMutatePluginInstallRecord(
   record: PluginInstallRecord | undefined,
   specOverride: string | undefined,
+  explicitLocalUpdate: boolean,
 ): boolean {
+  if (record?.source === "path" || record?.source === "archive") {
+    return Boolean(
+      explicitLocalUpdate &&
+      record.sourcePath &&
+      record.installPath &&
+      record.sourcePath !== record.installPath,
+    );
+  }
   if (!isPluginInstallRecordUpdateSource(record)) {
     return false;
   }
@@ -400,6 +409,7 @@ async function runPluginUpdateCommandUnlocked(
       return mayMutatePluginInstallRecord(
         pluginInstallRecords[pluginId],
         pluginSelection.specOverrides?.[pluginId],
+        !params.opts.all,
       );
     });
   const hookUpdateMayMutate =
@@ -500,6 +510,7 @@ async function runPluginUpdateCommandUnlocked(
               {
                 config: cfgWithPluginInstallRecords,
                 pluginIds: pluginSelection.pluginIds,
+                explicitLocalUpdate: !params.opts.all,
                 packagePluginIds,
                 specOverrides: pluginSelection.specOverrides,
                 dryRun: params.opts.dryRun,
