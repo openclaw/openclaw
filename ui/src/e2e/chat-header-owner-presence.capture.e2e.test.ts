@@ -53,6 +53,7 @@ async function checkHeader(face: "chat" | "dashboard") {
       const gateway = await installMockGateway(page, {
         hasMultipleSessionSharingIdentities: true,
         authMethod: "device-token",
+        authMode: "trusted-proxy",
         presenceUsers: [
           watcher("Operator", true),
           ...["Ada", "Zoe", "Lin", "Sam", "Kai"].map((name) => watcher(name)),

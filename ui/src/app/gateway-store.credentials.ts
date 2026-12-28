@@ -68,8 +68,9 @@ export function createGatewayCredentials(ownsWarmBoot: boolean) {
         capturedOwner = bootRecordOwner(boot);
         selectBootRecordSignIn(boot.authMethod);
       }
+      const credential = boot && !boot.proxy ? boot.credential : "";
       return {
-        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential: boot.credential },
+        offlineRecoveryAuth: boot && { authMethod: boot.authMethod, credential },
         offlineRecoveryScope:
           canOwnWarmBoot && !credentialsChanged
             ? (previousClient?.offlineRecoveryScope ?? boot?.recoveryScope)

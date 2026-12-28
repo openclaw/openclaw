@@ -389,6 +389,7 @@ suite.define(() => {
       const gateway = await installMockGateway(page, {
         sessionKey,
         authMethod: "device-token",
+        authMode: "trusted-proxy",
         heldMethods: ["connect", "canvas.document.view"],
         methodResponses: { "canvas.document.view": canvasView(html) },
         historyMessages: [

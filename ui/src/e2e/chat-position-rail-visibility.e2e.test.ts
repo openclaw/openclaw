@@ -28,6 +28,7 @@ suite.define(() => {
       sessionKey,
       sessions: [session],
       authMethod: "device-token",
+      authMode: "trusted-proxy",
       deferredMethods: ["connect"],
       historyMessages: [
         ...Array.from({ length: 60 }, (_, index) =>

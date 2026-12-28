@@ -96,6 +96,7 @@ suite.define(() => {
           sessions: [parent, session],
           historyMessages: [{ role: "assistant", content: text }],
           authMethod: "device-token",
+          authMode: "trusted-proxy",
           deferredMethods: ["connect"],
         });
         await page.goto(controlUiSessionUrl(suite.server.baseUrl, session.key));
@@ -257,6 +258,7 @@ suite.define(() => {
           [other.key]: { messages: [message("Other conversation reply", "other")] },
         },
         authMethod: "device-token",
+        authMode: "trusted-proxy",
         deferredMethods: ["connect"],
       });
       await page.goto(controlUiSessionUrl(suite.server.baseUrl, first.key));

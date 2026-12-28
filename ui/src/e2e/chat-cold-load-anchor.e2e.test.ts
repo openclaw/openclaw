@@ -238,6 +238,7 @@ suite.define(() => {
           sessionKey,
           authMethod: "device-token",
           subscriptionInitialHistory: false,
+          authMode: "trusted-proxy",
           featureMethods: ["chat.metadata", "chat.startup", "progressCard.get"],
           heldMethods: ["connect"],
           sessions: [session],

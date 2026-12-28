@@ -285,6 +285,7 @@ suite.define(() => {
           ...scenario,
           authMethod: "device-token",
           subscriptionInitialHistory: false,
+          authMode: "trusted-proxy",
           heldMethods: ["connect", "chat.startup"],
           methodResponses: {
             "artifacts.list": {

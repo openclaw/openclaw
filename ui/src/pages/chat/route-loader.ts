@@ -460,6 +460,9 @@ export async function loadChatRoute(
     }
   }
   if (!localRow && !preferenceDerived && !revalidation) {
+    if (context.gateway.snapshot.client?.offlineRecoveryPending) {
+      await waitForGatewayClient(context.gateway, signal);
+    }
     const snapshot = await findSnapshotSessionReference(context, target);
     signal.throwIfAborted();
     if (snapshot) {

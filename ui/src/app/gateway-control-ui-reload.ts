@@ -1,9 +1,11 @@
 import { CONTROL_UI_BOOTSTRAP_PROFILE_FRAGMENT_PARAM } from "../../../src/gateway/control-ui-bootstrap-contract.js";
-import type { ApplicationGateway } from "./gateway.ts";
 import { reloadControlUiDocument } from "./stale-chunk-reload.ts";
 
 export function createGatewayControlUiReloadOptions(
-  gateway: ApplicationGateway,
+  gateway: {
+    connection: { gatewayUrl: string; bootstrapToken: string; bootstrapProfile?: string };
+    snapshot: { client: object | null };
+  },
   canReload?: () => boolean,
 ) {
   const {
@@ -38,3 +40,6 @@ export function isSameOriginGateway(gatewayUrl: string): boolean {
   const url = URL.parse(gatewayUrl.replace(/^ws/u, "http"));
   return url !== null && url.origin === globalThis.location?.origin;
 }
+
+export const isDocumentGatewayScope = (scope: string, basePath: string): boolean =>
+  scope === location.origin.replace(/^http/u, "ws") + basePath;

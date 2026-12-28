@@ -97,11 +97,11 @@ export function createChatPaneView(runtime: ChatPaneRuntime) {
     "revealedMessage",
   ]);
   const [ready, setReady] = createSignal(false);
-  const presentationOwner = gatewayPresentationScope(runtime.context.gateway);
+  const initialScope = gatewayPresentationScope(runtime.context.gateway);
   const admitted = () =>
     ready() &&
     !projectGateway(runtime.context.gateway).read().snapshot.client?.offlineRecoveryPending &&
-    gatewayPresentationScope(runtime.context.gateway) === presentationOwner;
+    (runtime.isConnected || gatewayPresentationScope(runtime.context.gateway) === initialScope);
   let preparedInlineCommands: InlineCommandPresentation | undefined;
   let preparationError: string | undefined;
   let disposed = false;

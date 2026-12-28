@@ -163,7 +163,7 @@ export function bootstrapApplication(
   const router = createApplicationRouter();
   const early = earlyGateway?.transport.client.offlineRecoveryPending && earlyGateway.credentials;
   const bootRecord = early ? early.readPending() : initial.bootRecord;
-  const pendingIdentity = bootRecord && needsConfirmation(bootRecord.scope, bootRecord);
+  const pendingIdentity = needsConfirmation(bootRecord);
   if (early && !bootRecord) {
     retireBootComposer();
   }

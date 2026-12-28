@@ -66,6 +66,7 @@ suite.define(() => {
             sessionKey,
             sessions: [session],
             authMethod: "device-token",
+            authMode: "trusted-proxy",
             historyMessages: fixture.saved,
             deferredMethods: ["connect"],
             methodResponses: {
@@ -223,6 +224,7 @@ suite.define(() => {
         sessionKey,
         sessions: [row],
         authMethod: "device-token",
+        authMode: "trusted-proxy",
         historyMessages: projectChatDisplayMessages([
           message,
           {
