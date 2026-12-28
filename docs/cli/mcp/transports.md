@@ -205,16 +205,28 @@ later, and OpenClaw adds `offline_access` when the provider supports it. To make
   OpenClaw shows `***` for parts that can hold private data, such as everything after
   `?`, `#`, or `=`. Get the full name from your provider.
 - When OpenClaw renews a sign-in, it asks only for the listed scopes that the provider
-  reported for it. If the provider grants `offline_access` without reporting it, OpenClaw
-  leaves it out. You may then need to sign in again when the token expires.
+  reported for it.
 - OpenClaw saves only scopes that it asked for. If a renewal, or a sign-in that you
   started before you changed the list, returns another listed scope, OpenClaw does not
   save the new token. Sign in again to ask for the full list.
-- If the provider or OpenClaw refuses the renewal, sign in again.
 - An existing sign-in needs a new sign-in if it has a scope that is not listed, or if
   its scopes were never recorded. The same happens when you remove a scope from the list.
 - If a sign-in already needed a new sign-in before you set `strictScope`, it still does.
   The new sign-in asks only for the listed scopes.
+
+Some providers need a new sign-in under `strictScope` where they would otherwise keep
+renewing the current one:
+
+- The provider refuses a renewal that names scopes.
+- The provider keeps renewing only with `offline_access`, and you did not list it.
+- The provider grants `offline_access` but does not report it, so OpenClaw leaves it out
+  of the renewal.
+- The provider returns an empty scope or a scope that OpenClaw did not ask for.
+
+The request that needs the account then fails with an error. Sign in again in
+**Settings → MCP** or with `openclaw mcp login <name>`. In a new direct chat, you can
+also ask the agent to connect. A chat that already uses the server does not show the
+**Sign in** button. Automations that use the server fail until someone signs in again.
 
 `strictScope` relies on the scopes that the provider reports. It does not revoke access
 that you already granted at the provider; do that in the provider's account settings.
