@@ -791,7 +791,13 @@ it.skipIf(process.platform === "win32")(
       const { base, linked, invoke } = await reader();
       const tip = git(origin, ["rev-parse", "refs/heads/main"]).trim();
       const patch = ["show", "--format=", "-U0", tip];
-      type TraceEvent = { event: string; sid?: string; argv?: string[]; name?: string };
+      type TraceEvent = {
+        event: string;
+        sid?: string;
+        argv?: string[];
+        name?: string;
+        ancestry?: string[];
+      };
       let describeTrace = () => "";
       const traceShow = async (name: string, args: string[], cwd = linked, offline = false) => {
         const trace = path.join(root, `show-${name}.trace`);
@@ -829,6 +835,9 @@ it.skipIf(process.platform === "win32")(
                 (event) => event.sid === record.sid && ["cmd_name", "start"].includes(event.event),
               )?.name;
             const probe = record.argv?.indexOf("--get-regexp") ?? -1;
+            const ancestry = events.find(
+              (event) => event.event === "cmd_ancestry" && event.sid === record.sid,
+            )?.ancestry;
             return [
               {
                 owner: owners.get(record.sid ?? "") ?? null,
@@ -836,13 +845,27 @@ it.skipIf(process.platform === "win32")(
                 parent: owners.get(parent ?? "") ?? null,
                 command:
                   ["config", "show", "fetch"].find((command) => command === commandName) ?? "other",
+                ancestry: ancestry
+                  ?.slice(0, 4)
+                  .map((ancestor) =>
+                    ["sh", "bash", "dash"].includes(ancestor)
+                      ? "shell"
+                      : (["git", "node", "nodejs", "bun"].find((label) => label === ancestor) ??
+                        "other"),
+                  ) ?? ["unavailable"],
                 probe:
                   probe < 0
                     ? undefined
                     : record.argv?.[probe + 1] ===
                         "^(remote\\..*\\.(url|promisor|partialclonefilter)|core[.](sparsecheckout|packedgitwindowsize|packedgitlimit)|extensions[.]partialclone|log[.]follow)$"
                       ? "blobless-probe"
-                      : "other-regexp",
+                      : record.argv?.[probe + 1] ===
+                          "^remote\\..*\\.(skipfetchall|skipdefaultupdate)$"
+                        ? "fetch-skip-probe"
+                        : record.argv?.[probe + 1] ===
+                            "^((core|extensions|url|http|credential|protocol|fetch|transfer|ssh|pack|index|fsck)\\.|safe\\.directory$|remote\\.origin\\.)"
+                          ? "worktree-transport-probe"
+                          : "other-regexp",
               },
             ];
           });

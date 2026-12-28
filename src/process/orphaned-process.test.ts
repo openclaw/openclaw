@@ -27,6 +27,7 @@ const processes = new Map<number, KernelProcess>();
 const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
 const uidDescriptor = Object.getOwnPropertyDescriptor(process, "getuid");
 let killSpy: MockInstance<typeof process.kill>;
+let foreignGroupProbe: string | undefined;
 let onPs: ((pid?: number) => void) | undefined;
 let onSignal: (...args: Parameters<typeof process.kill>) => void;
 
@@ -63,6 +64,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
   processes.clear();
+  foreignGroupProbe = undefined;
   onPs = undefined;
   onSignal = exit;
   Object.defineProperty(process, "platform", { configurable: true, value: "darwin" });
@@ -93,6 +95,32 @@ beforeEach(() => {
   });
   killSpy = vi.spyOn(process, "kill").mockImplementation((pid, signal) => {
     onSignal(pid, signal);
+    if (pid < 0 && signal === 0 && foreignGroupProbe === undefined) {
+      const owners = [
+        "src/process/scoped-child-reaper.ts",
+        "src/process/child-process-tree.ts",
+        "src/process/exec-termination.ts",
+        "src/process/exec-spawn.ts",
+        "src/process/supervisor/service-child-group-ownership.ts",
+        "src/process/spawn-broker/cleanup.ts",
+        "scripts/lib/managed-child-process.mts",
+      ];
+      const frames = (new Error().stack ?? "")
+        .replaceAll("\\", "/")
+        .split("\n")
+        .slice(1, 17)
+        .flatMap((line) =>
+          owners.flatMap((owner) => {
+            const marker = `/${owner}:`;
+            const offset = line.lastIndexOf(marker);
+            const position =
+              offset < 0 ? null : /^(\d+)(?::\d+)?\)?$/.exec(line.slice(offset + marker.length));
+            return position ? [`${owner}:${position[1]}`] : [];
+          }),
+        )
+        .slice(0, 4);
+      foreignGroupProbe = `foreign-group-probe: ${frames.join(" <- ") || "no-allowlisted-frame"}`;
+    }
     return true;
   });
 });
@@ -205,7 +233,7 @@ it.each<[string, Partial<KernelProcess>]>([
   );
   await vi.advanceTimersByTimeAsync(10_000);
   await rejected;
-  expect(killSpy).toHaveBeenCalledExactlyOnceWith(100, "SIGTERM");
+  expect(killSpy, foreignGroupProbe).toHaveBeenCalledExactlyOnceWith(100, "SIGTERM");
 });
 
 it("finishes only captured children after root exit, even when the wall clock rewinds", async () => {
