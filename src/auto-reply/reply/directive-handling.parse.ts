@@ -91,8 +91,21 @@ function scanSessionDirectives<TModel extends DirectiveMatch>(
     return parsed;
   };
   // A quoted model or account ID can contain the spelling of another directive.
-  const model = parseScopedDirective("model", parseModel);
-  const think = parseScopedDirective("think", extractThinkDirective);
+  const initialModel = parseScopedDirective("model", parseModel);
+  let exposesCompactDirective = false;
+  const think = parseScopedDirective("think", (value, parseOptions) =>
+    extractThinkDirective(value, {
+      ...parseOptions,
+      onRemove: (start, end, syntaxStart, syntaxEnd) => {
+        exposesCompactDirective = value[syntaxEnd] === "/";
+        parseOptions.onRemove?.(start, end, syntaxStart, syntaxEnd);
+      },
+    }),
+  );
+  const model =
+    !initialModel.hasDirective && think.thinkLevel && exposesCompactDirective
+      ? parseScopedDirective("model", parseModel)
+      : initialModel;
   const verbose = parseScopedDirective("verbose", extractVerboseDirective);
   const trace = parseScopedDirective("trace", extractTraceDirective);
   const fast = parseScopedDirective("fast", extractFastDirective);
