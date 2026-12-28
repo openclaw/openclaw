@@ -106,15 +106,111 @@ async function nativeCode(text: string, language: string) {
   return parts.join("");
 }
 
-function rustCallArguments(text: string) {
+function rustTimePaths(text: string) {
+  type Scope = { start: number; end: number };
+  const scopes = [{ start: 0, end: text.length }];
+  const modules: Scope[] = [];
+  const unknown: Scope[] = [];
+  const imports = new Map<string, { path: string; scope: Scope } | undefined>();
+  const timeouts = new Set(["timeout"]);
+  const remaining = text.replace(
+    /\buse\s+([^;]+);|\bmod\s+\w+\s*\{|[{}]/gu,
+    (token: string, tree: string | undefined, index: number) => {
+      if (!tree) {
+        if (token.endsWith("{")) {
+          const scope = { start: index, end: text.length };
+          scopes.push(scope);
+          if (token !== "{") {
+            modules.push(scope);
+          }
+        } else if (scopes.length > 1) {
+          scopes.pop()!.end = index;
+        }
+        return token;
+      }
+      const scope = scopes.at(-1)!;
+      const group = /^((?:::)?(?:\w+::)+)\{([^{}]*)\}$/u.exec(tree.trim());
+      for (const item of (group?.[2] ?? tree)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean)) {
+        const part = /^((?:::)?(?:\w+::)*\w+)(?:\s+as\s+(\w+))?$/u.exec(item);
+        if (!part) {
+          unknown.push(scope);
+          continue;
+        }
+        const path =
+          part[1] === "self" && group ? group[1]!.slice(0, -2) : (group?.[1] ?? "") + part[1];
+        const name = part[2] ?? path.split("::").at(-1)!;
+        if (path.endsWith("::timeout")) {
+          timeouts.add(name);
+        }
+        imports.set(name, imports.has(name) ? undefined : { path, scope });
+      }
+      return " ";
+    },
+  );
+  const certain = new Map<string, boolean>();
+  function resolvePath(path: string, index: number, seen = new Set<string>()): string | undefined {
+    if (path.startsWith("::")) {
+      return path.slice(2);
+    }
+    const root = path.split("::", 1)[0]!;
+    const visible = (scope: Scope) => scope.start <= index && index < scope.end;
+    let ok = certain.get(root);
+    if (ok === undefined) {
+      const word = "\\b" + escapeRegExp(root) + "\\b";
+      const ambiguous = timeouts.has(root)
+        ? "(?<![.:]\\s*)" + word + "(?!\\s*(?:::|\\(|:\\s*\\d))"
+        : "[<,]\\s*" + word + "(?=\\s*[:,>])";
+      ok = !new RegExp(
+        "\\b(?:as|const|crate|enum|fn|let|mod|mut|static|struct|trait|type|union)\\s+" +
+          word +
+          "|" +
+          ambiguous,
+        "u",
+      ).test(remaining);
+      certain.set(root, ok);
+    }
+    if (!ok || unknown.some(visible) || seen.has(root)) {
+      return undefined;
+    }
+    if (!imports.has(root)) {
+      return path;
+    }
+    const binding = imports.get(root);
+    if (
+      !binding ||
+      !visible(binding.scope) ||
+      modules.some((scope) => scope.start > binding.scope.start && visible(scope))
+    ) {
+      return undefined;
+    }
+    seen.add(root);
+    const target = resolvePath(binding.path, binding.scope.start, seen);
+    return target && target + path.slice(root.length);
+  }
+  return { resolvePath, timeouts };
+}
+
+function rustCallArguments(text: string, literalCalls: Set<string>) {
   const consumed = new Set<number>();
   const mutable = new WeakSet<Set<number>>();
   const durations = new Map<number, number>();
-  if (!/\b(?:mod|as)\s+tokio\b|\b(?:struct|enum|type|as)\s+Duration\b/u.test(text)) {
-    for (const { 0: call, index } of text.matchAll(
-      /(?<![\w.:])(?:::)?tokio::time::timeout(?:::<[\w:,\s]+>)?\s*\(\s*(?:std::time::)?Duration::from_(?:secs|millis)\s*\(/gu,
-    )) {
-      durations.set(index + call.lastIndexOf("from_"), index + call.indexOf("timeout"));
+  const { resolvePath, timeouts } = rustTimePaths(text);
+  for (const { 0: call, 1: callee, 2: name, 3: type, index } of text.matchAll(
+    /(?<![\w.:])((?:::)?(?:\w+::)*(\w+))(?:::<[\w:,\s]+>)?\s*\(\s*((?:::)?(?:\w+::)*\w+)::from_(?:secs|millis)\s*\(/gu,
+  )) {
+    if (!timeouts.has(name!)) {
+      continue;
+    }
+    const start = callee!.length - name!.length;
+    literalCalls.add(call.slice(start));
+    if (
+      resolvePath(callee!, index) === "tokio::time::timeout" &&
+      /^(?:(?:std|tokio)::time::)?Duration$/u.test(resolvePath(type!, index) ?? "")
+    ) {
+      durations.set(index + call.lastIndexOf("from_"), index + start);
     }
   }
   const tokens = Array.from(
@@ -823,11 +919,12 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
   const hits: TimeoutHit[] = [];
   const language = nativeLanguages.get(extname(file));
   const code = language && (await nativeCode(text, language));
+  const rustCalls = new Set<string>();
   const operands =
     code === undefined
       ? shellArguments
       : language === "rust"
-        ? rustCallArguments(code)
+        ? rustCallArguments(code, rustCalls)
         : nativeCallArguments(code, language!);
   const provenMembers =
     code && (language === "kotlin" || language === "swift")
@@ -837,12 +934,21 @@ async function nativeTimeouts(file: string, text: string, shellArguments?: Set<n
   let offset = 0;
   const fixed =
     /\b(?:withTimeout(?:OrNull)?|timeMillis|timeoutInterval(?:ForRequest|ForResource)?|connectTimeout|readTimeout|writeTimeout|callTimeout|(?:connect_|read_|write_)?timeout|set(?:Read|Write|Connect)Timeout)\s*(?:[(:=]\s*|\s+)(?:(?:std::time::)?Duration::from_(?:secs|millis)\s*\(\s*)?([0-9][0-9_.]*)(?:L|\.seconds|\.milliseconds)?(?=\s*(?:$|[),;{}]|\\$))|(?:(?:--(?:(?:[a-z\d]+-)*timeout(?:-(?:ms|seconds))?|max-time)|-TimeoutSec)(?:=|\s+)|\btimeout\s+)(\d+(?:\.\d+)?)(?=$|[\s;&|)"'])/gu;
+  const candidates = rustCalls.size
+    ? new RegExp(
+        fixed.source +
+          "|\\b(?:" +
+          [...rustCalls].map(escapeRegExp).join("|") +
+          ")\\s*([0-9][0-9_.]*)(?=\\s*(?:$|[),;{}]))",
+        "gu",
+      )
+    : fixed;
   for (const [index, line] of text.split("\n").entries()) {
     const lineStart = offset;
     offset += line.length + 1;
     const commentLine = /^\s*(?:#|\/\/|\*)/u.test(line);
-    for (const hit of line.matchAll(fixed)) {
-      if (!(Number.parseFloat((hit[1] ?? hit[2]!).replaceAll("_", "")) > 0)) {
+    for (const hit of line.matchAll(candidates)) {
+      if (!(Number.parseFloat((hit[1] ?? hit[2] ?? hit[3]!).replaceAll("_", "")) > 0)) {
         continue;
       }
       const at = lineStart + hit.index;
@@ -1533,6 +1639,51 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
       : origin.module.replace(/^node:/u, "");
     return module + "." + member;
   }
+  const hasAxios = Array.from(imports.values()).some((item) => item.module === "axios");
+  type OptionMember = { api: string; owner: ts.Node };
+  const replaced = new Map<string, Set<ts.Node>>();
+  function optionMember(
+    expression: ts.Expression,
+    seen = new Set<ts.Expression>(),
+  ): OptionMember | undefined {
+    const node = unwrapExpression(expression);
+    const direct = importedMember(node);
+    let member: OptionMember | undefined;
+    if (direct) {
+      member = { api: direct, owner: source };
+    } else if (hasAxios && !seen.has(node)) {
+      seen.add(node);
+      if (ts.isIdentifier(node)) {
+        const decl = checker.getSymbolAtLocation(node)?.valueDeclaration?.resolve();
+        if (
+          decl &&
+          ts.isVariableDeclaration(decl) &&
+          decl.initializer &&
+          ts.isVariableDeclarationList(decl.parent) &&
+          decl.parent.flags & ts.NodeFlags.Const
+        ) {
+          const alias = optionMember(decl.initializer, seen);
+          return alias?.api.startsWith("axios.") ? alias : undefined;
+        }
+      } else if (
+        ts.isCallExpression(node) &&
+        optionMember(node.expression, seen)?.api === "axios.create"
+      ) {
+        member = { api: "axios.default", owner: node };
+      } else if (ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)) {
+        const receiver = optionMember(node.expression, seen);
+        const name = ts.isPropertyAccessExpression(node)
+          ? node.name.text
+          : ts.isStringLiteral(node.argumentExpression)
+            ? node.argumentExpression.text
+            : undefined;
+        if (receiver?.api === "axios.default" && name) {
+          member = { api: "axios." + name, owner: receiver.owner };
+        }
+      }
+    }
+    return member && !replaced.get(member.api)?.has(member.owner) ? member : undefined;
+  }
   function deadlineReceiver(receiver: ts.Identifier) {
     const value = resolveObjectInitializer(receiver);
     if (!value || (!ts.isCallExpression(value) && !ts.isNewExpression(value))) {
@@ -1914,6 +2065,19 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
     }
     if (ts.isBinaryExpression(node)) {
       recordWrite(node);
+      if (
+        hasAxios &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment &&
+        (ts.isPropertyAccessExpression(node.left) || ts.isElementAccessExpression(node.left))
+      ) {
+        const member = optionMember(node.left);
+        if (member?.api.startsWith("axios.")) {
+          const owners = replaced.get(member.api) ?? new Set();
+          owners.add(member.owner);
+          replaced.set(member.api, owners);
+        }
+      }
     }
     node.forEachChild(collectWrites);
   }
@@ -1945,7 +2109,7 @@ function fixedTimeouts(source: ts.SourceFile, checker: Checker, file: string) {
           }
         }
       }
-      const api = importedMember(unwrapExpression(node.expression)) ?? "";
+      const api = optionMember(node.expression)?.api ?? "";
       const slots = optionSlots(node, api);
       const keys =
         api === "src/gateway/call.js.callGateway"

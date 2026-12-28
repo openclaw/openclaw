@@ -1340,6 +1340,156 @@ it("distinguishes defaults and diagnostic data from deadlines that reach a reque
       axiosImport + "const api = axios.create({}); api.patch(url, {timeout: 5000})",
       false,
     ],
+    ...(
+      [
+        ["read", "const api=axios.create({});api.get(url,{timeout:5000})", true],
+        ["write", "const api=axios.create();api.patch(url,data,{timeout:5000})", true],
+        ["form-data", "const api=axios.create();api.putForm(url,{timeout:5000})", false],
+        ["form-options", "const api=axios.create();api.putForm(url,data,{timeout:5000})", true],
+        ["callable", "const api=axios.create();api({url,timeout:5000})", true],
+        [
+          "method-alias",
+          "const api=axios.create();const send=api.head;send(url,{timeout:5000})",
+          true,
+        ],
+        [
+          "receiver-alias",
+          "const api=axios.create();const other=api;other.delete(url,{timeout:5000})",
+          true,
+        ],
+        [
+          "shadow",
+          "const api=axios.create();function report(api){api.get(url,{timeout:5000})}",
+          false,
+        ],
+        ["fake", "const api=diagnostic.create();api.get(url,{timeout:5000})", false],
+        [
+          "replaced-method",
+          "const api=axios.create();const alias=api;alias.get=record;api.get(url,{timeout:5000})",
+          false,
+        ],
+        [
+          "replaced-factory",
+          "axios.create=makeSample;const api=axios.create();api.get(url,{timeout:5000})",
+          false,
+        ],
+        ["rebound", "let api=axios.create();api=diagnostic;api.get(url,{timeout:5000})", false],
+        [
+          "factory-shadow",
+          "function run(axios){const api=axios.create();api.get(url,{timeout:5000})}",
+          false,
+        ],
+      ] as const
+    ).map(
+      ([name, body, blocks]) =>
+        ["ts", "axios-created-" + name, axiosImport + body, blocks] as const,
+    ),
+    [
+      "ts",
+      "axios-factory-alias",
+      'import {default as http} from "axios";const client=http;const make=client.create;const api=make();api.request(url,{timeout:5000})',
+      true,
+    ],
+    [
+      "ts",
+      "axios-unrelated-export",
+      'import {toFormData as factory} from "axios";const api=factory({});api.get(url,{timeout:5000})',
+      false,
+    ],
+    ...(
+      [
+        [
+          "import",
+          "use tokio::time::timeout; timeout(std::time::Duration::from_secs(30),work);",
+          true,
+        ],
+        [
+          "renamed",
+          "use tokio::time::timeout as wait; wait(std::time::Duration::from_millis(30),work);",
+          true,
+        ],
+        [
+          "module",
+          "use tokio::time as clock; clock::timeout(std::time::Duration::from_secs(30),work);",
+          true,
+        ],
+        [
+          "duration",
+          "use tokio::time::{timeout,Duration as Span}; timeout(Span::from_millis(30),work);",
+          true,
+        ],
+        [
+          "field",
+          "use tokio::time::timeout as wait; let opts=Options { timeout: 30 }; wait(std::time::Duration::from_secs(opts.timeout),work);",
+          true,
+        ],
+        [
+          "typed-duration",
+          "use std::time::Duration;use tokio::time::timeout;fn run(other:Duration){timeout(Duration::from_secs(30),work);}",
+          true,
+        ],
+        [
+          "direct-field",
+          "use tokio::time::timeout;let opts=Options { timeout: 30 }; timeout(std::time::Duration::from_secs(opts.timeout),work);",
+          true,
+        ],
+        [
+          "inside",
+          "fn run(){use tokio::time::timeout; timeout(std::time::Duration::from_secs(30),work);}",
+          true,
+        ],
+        [
+          "generic-duration",
+          "use tokio::time::timeout;fn run<Duration:Sample>(){timeout(Duration::from_secs(30),work);}",
+          false,
+        ],
+        [
+          "local-module",
+          "mod tokio;use tokio::time::timeout;timeout(std::time::Duration::from_secs(30),work);",
+          false,
+        ],
+        [
+          "adjusted",
+          "use tokio::time::timeout; timeout(std::time::Duration::from_secs(30).min(limit),work);",
+          false,
+        ],
+        [
+          "unrelated",
+          "use sample::timeout; timeout(std::time::Duration::from_secs(30),work);",
+          false,
+        ],
+        [
+          "local",
+          "fn timeout(a: Span,b: Job){} timeout(std::time::Duration::from_secs(30),work);",
+          false,
+        ],
+        [
+          "shadow",
+          "use tokio::time::timeout as wait; fn run(wait: Callback){wait(std::time::Duration::from_secs(30),work);}",
+          false,
+        ],
+        [
+          "local-duration",
+          "use tokio::time::timeout; type Duration=Sample; timeout(Duration::from_secs(30),work);",
+          false,
+        ],
+        [
+          "unrelated-duration",
+          "use metrics::Duration; tokio::time::timeout(Duration::from_secs(30),work);",
+          false,
+        ],
+        [
+          "qualified-duration",
+          "struct Duration; tokio::time::timeout(std::time::Duration::from_secs(30),work);",
+          true,
+        ],
+        [
+          "nested-import",
+          "fn one(){use tokio::time::timeout;} fn two(){timeout(std::time::Duration::from_secs(30),work);}",
+          false,
+        ],
+      ] as const
+    ).map(([name, source, blocks]) => ["rs", "tokio-consumer-" + name, source, blocks] as const),
     ["ts", "axios-form", axiosImport + "axios.putForm(url, {timeout: 5000})", false],
     ["ts", "axios-read", axiosImport + "axios.get(url,{timeout:5000})", true],
     [
