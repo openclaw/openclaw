@@ -161,6 +161,43 @@ class ChatUnifiedToolActivityTest {
     assertEquals("check draft", completedCommandText(observed))
   }
 
+  @Test fun omittedChildInputKeepsTheRequestSeparateFromTheExecutedCommand() {
+    val input = Json.parseToJsonElement("""{"command":"wc -l draft.txt"}""").jsonObject
+    val executed = Json.parseToJsonElement("""{"command":"wc -l checked.txt"}""").jsonObject
+    val child = ChatToolActivity("count", "exec", null, null, false, parentToolCallId = "outer")
+
+    fun display(
+      name: String,
+      call: ChatToolActivity = child,
+      sibling: Boolean = false,
+    ): ChatToolActivity {
+      val wrapper = ChatToolActivity("outer", name, null, null, false, arguments = input, dispatcher = true)
+      val parent = ChatMessage("request", "assistant", listOf(ChatMessageContent(type = "toolCall", toolActivity = wrapper)), 1, runId = "run")
+      val parts =
+        buildList {
+          add(ChatMessageContent(type = "toolCall", toolActivity = call))
+          add(ChatMessageContent(type = "toolResult", toolActivity = child.copy(result = "saved count")))
+          if (sibling) add(ChatMessageContent(type = "toolCall", toolActivity = child.copy(toolCallId = "other")))
+        }
+      val nested = ChatMessage("nested", "custom", parts, 2, runId = "run")
+      val rows = timeline(listOf(user, parent, nested), emptyList()).items.filterIsInstance<ChatTimelineItem.ToolActivity>()
+      return rows.flatMap { it.tools }.single { it.key == "run:count" }.activity
+    }
+
+    for (name in listOf("draft-report", "exec")) {
+      val missing = display(name)
+      assertEquals("Requested: wc -l draft.txt", completedToolResultPresentation(missing).commandSummary)
+      assertNull(missing.arguments)
+      assertEquals("saved count", missing.result)
+      val recorded = display(name, child.copy(arguments = executed))
+      assertNull(completedToolResultPresentation(recorded).commandSummary)
+      assertEquals("wc -l checked.txt", completedCommandText(recorded))
+      val ambiguous = display(name, sibling = true)
+      assertNull(completedCommandText(ambiguous))
+      assertNull(completedToolResultPresentation(ambiguous).commandSummary)
+    }
+  }
+
   @Test fun omittedChildUsesOnlyItsOwnSavedDispatcherPreview() {
     val omitted = "[Nested tool output omitted: exceeds display limit]"
     val target = ChatToolActivity("exec", "exec", null, null, false, parentToolCallId = "dispatch")

@@ -708,9 +708,9 @@ private fun projectTranscriptToolActivity(
       val raw = content.toolActivity ?: return@forEach
       val result = content.type.equals("toolResult", ignoreCase = true)
       if (raw.dispatcher && toolLinks.hasChild(toolIdentity(message.runId, raw.toolCallId))) return@forEach
-      val source =
+      val requested =
         if (!result && raw.parentToolCallId != null && raw.arguments == null && raw.detail == null) {
-          toolLinks.commandSource(toolIdentity(message.runId, raw.toolCallId), raw.name)
+          toolLinks.requestedCommand(toolIdentity(message.runId, raw.toolCallId), raw.name)
         } else {
           null
         }
@@ -718,8 +718,7 @@ private fun projectTranscriptToolActivity(
       val tool =
         raw.copy(
           name = if (raw.dispatcher || isToolDispatcher(raw.name)) prepared.dispatcherTargetName() ?: raw.name else raw.name,
-          arguments = raw.arguments ?: source?.arguments,
-          detail = raw.detail ?: source?.detail,
+          requestedCommand = requested,
           activity = prepared,
           activityPrepared = message.activity != null,
         )

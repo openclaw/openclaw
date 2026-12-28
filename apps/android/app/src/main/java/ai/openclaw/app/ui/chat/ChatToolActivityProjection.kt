@@ -17,7 +17,7 @@ internal class ChatToolLinks(
   private val parents = mutableMapOf<ToolKey, ToolKey>()
   private val nested = mutableMapOf<ToolKey, ToolKey?>()
   private val previews = mutableMapOf<ToolKey, String?>()
-  private val invocations = mutableMapOf<ToolKey, ChatToolActivity?>()
+  private val requests = mutableMapOf<ToolKey, String?>()
 
   fun record(
     runId: String?,
@@ -32,7 +32,7 @@ internal class ChatToolLinks(
     if (dispatcher) {
       dispatchers[key] = presentationKey ?: key
       if (savedDispatcher?.result != null) previews[key] = savedDispatcher.result.takeUnless { key in previews }
-      if (savedDispatcher?.arguments != null) invocations[key] = savedDispatcher.takeUnless { key in invocations }
+      if (savedDispatcher?.arguments != null) requests[key] = savedDispatcher.arguments.commandArgument()?.takeUnless { key in requests }
     }
     if (parentId != null) {
       val parent = toolIdentity(runId, parentId)
@@ -47,24 +47,23 @@ internal class ChatToolLinks(
 
   fun omittedResultPreview(key: ToolKey): String? = singleParent(key)?.let(previews::get)
 
-  fun commandSource(
+  fun requestedCommand(
     key: ToolKey,
     name: String,
-  ): ChatToolActivity? = singleParent(key)?.let(invocations::get)?.takeIf { it.name == name && completedToolKind(name) == CompletedToolKind.Command }
+  ): String? = if (completedToolKind(name) == CompletedToolKind.Command) singleParent(key)?.let(requests::get) else null
 
   fun withVisibleCommand(
     row: ChatTimelineTool,
     live: List<ChatPendingToolCall>,
   ): ChatToolActivity {
     val tool = row.activity
-    if (tool.parentToolCallId == null || tool.arguments != null || tool.detail != null || completedToolKind(tool.name) != CompletedToolKind.Command) return tool
+    if (tool.parentToolCallId == null || tool.arguments != null || tool.detail != null || tool.requestedCommand != null || completedToolKind(tool.name) != CompletedToolKind.Command) return tool
     val parent = history?.singleParent(row.identity) ?: return tool
     if (parent in nested && nested[parent] != row.identity) return tool
     val dispatcher = live.singleOrNull { it.dispatcher && toolIdentity(it.runId, it.toolCallId) == parent } ?: return tool
     val display = unwrapToolCallForDisplay(dispatcher.name, dispatcher.args, dispatcher.activity?.name)
-    if (display.name != tool.name) return tool
-    val args = toolPresentationArguments(display.args) ?: return tool
-    return tool.copy(arguments = args, detail = toolDetail(args))
+    val requested = toolPresentationArguments(display.args).commandArgument() ?: return tool
+    return tool.copy(requestedCommand = requested)
   }
 
   fun expansionOwner(key: ToolKey): ToolKey? {

@@ -3031,7 +3031,11 @@ private fun ToolActivityItem(
   val resultPresentation = completedToolResultPresentation(tool, live?.commandSummary)
   val isError = tool.hasFailedOutcome
   val outcome = resultPresentation.outcome ?: if (running) nativeString("OpenClaw is working") else null
-  val command = if (kind == CompletedToolKind.Command) completedCommandText(tool) else null
+  val command =
+    resultPresentation.shellCommand
+      ?.lineSequence()
+      ?.firstOrNull { it.isNotBlank() }
+      ?.trim()
   val preview =
     tool.detail
       ?.lineSequence()
@@ -3115,7 +3119,7 @@ private fun ToolActivityItem(
       }
     }
     if (expanded && kind == CompletedToolKind.Command) {
-      CompletedCommandOutput(tool, resultPresentation)
+      CompletedCommandOutput(resultPresentation)
     } else if (expanded) {
       tool.detail?.let { detail ->
         Text(
@@ -3158,10 +3162,7 @@ private fun ToolActivityItem(
 }
 
 @Composable
-private fun CompletedCommandOutput(
-  tool: ChatToolActivity,
-  resultPresentation: CompletedToolResultPresentation,
-) {
+private fun CompletedCommandOutput(resultPresentation: CompletedToolResultPresentation) {
   val shellShape = RoundedCornerShape(14.dp)
   Column(
     modifier =
@@ -3176,7 +3177,7 @@ private fun CompletedCommandOutput(
   ) {
     SelectionContainer {
       Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        completedCommandText(tool, singleLine = false)?.takeIf(String::isNotBlank)?.let { commandText ->
+        resultPresentation.shellCommand?.let { commandText ->
           Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Text(
               text = nativeString("\$"),

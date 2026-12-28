@@ -241,6 +241,7 @@ data class ChatToolActivity(
   val dispatcher: Boolean = false,
   val parentToolCallId: String? = null,
   val resultOmitted: Boolean = false,
+  @kotlinx.serialization.Transient val requestedCommand: String? = null,
 )
 
 @Serializable
