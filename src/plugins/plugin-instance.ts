@@ -360,7 +360,7 @@ export class PluginInstance {
       ...[...this.consumers].flatMap(([token, { kind }]) => (kind === "work" ? [token] : [])),
       ...[...this.calls].flatMap(([token, call]) => (blocksServiceStop(call) ? [token] : [])),
     ];
-    const admitted = new Set(pending());
+    const admitted = new WeakSet(pending());
     const settled = () => !pending().some((token) => admitted.has(token));
     return waitForPluginInstanceSettlement(this.pluginId, this.waiters, settled, signal);
   }
