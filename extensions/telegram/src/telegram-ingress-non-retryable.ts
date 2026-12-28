@@ -15,6 +15,8 @@ const MISSING_AGENT_HARNESS_MESSAGE_RE = /Requested agent harness "[^"]+" is not
 const TELEGRAM_UNREACHABLE_RECIPIENT_RE =
   /\b403\b[\s\S]*\b(?:bot was blocked by the user|bot was kicked|user is deactivated)\b/iu;
 
+export const TELEGRAM_SESSION_RESTART_REQUIRED_REASON = "session-restart-required";
+
 export class TelegramCallbackProcessingError extends Error {
   constructor(cause: unknown) {
     super(String(cause), { cause });
@@ -62,6 +64,14 @@ export function resolveTelegramIngressNonRetryableFailure(err: unknown) {
     }
     if (candidate instanceof TelegramMessageDispatchReplayForgetError) {
       return { reason: "dispatch-dedupe-rollback-failed" as const, message };
+    }
+    if (
+      readErrorName(candidate) === "SessionSharingAuthorityUnknownError" ||
+      (isRecord(candidate) &&
+        isRecord(candidate.details) &&
+        candidate.details.code === "SESSION_RESTART_REQUIRED")
+    ) {
+      return { reason: TELEGRAM_SESSION_RESTART_REQUIRED_REASON, message };
     }
     if (
       typeof candidate === "object" &&

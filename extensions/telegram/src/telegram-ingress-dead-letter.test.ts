@@ -6,9 +6,12 @@ import { setTelegramRuntime } from "./runtime.js";
 import { createTelegramDeadLetterNotice } from "./telegram-ingress-dead-letter.js";
 
 const OWNER_ID = 111;
+const OTHER_ID = 222;
 const STRANGER_ID = 999;
 const cfg: OpenClawConfig = {
-  channels: { telegram: { dmPolicy: "allowlist", allowFrom: [String(OWNER_ID)] } },
+  channels: {
+    telegram: { dmPolicy: "allowlist", allowFrom: [String(OWNER_ID), String(OTHER_ID)] },
+  },
 };
 
 beforeEach(() => setTelegramRuntime(createPluginRuntimeMock()));
@@ -43,50 +46,56 @@ function setup(accountId: string, config: OpenClawConfig = cfg, abortSignal?: Ab
   const onLog = vi.fn();
   const create = () =>
     createTelegramDeadLetterNotice({
-      api: { sendMessage },
+      api: { getChat: async () => ({}), sendMessage },
       accountId,
       getConfig: () => config,
       onLog,
       ...(abortSignal ? { abortSignal } : {}),
     });
-  return { notice: create(), create, sendMessage, onLog, signal: new AbortController().signal };
+  const waitForNotices = (...chatIds: number[]) =>
+    vi.waitFor(() => expect(sendMessage.mock.calls.map(([chatId]) => chatId)).toEqual(chatIds));
+  return { notice: create(), create, sendMessage, onLog, waitForNotices };
 }
 
 it("tells an authorized sender once per chat that the Gateway needs a restart", async () => {
-  const { notice, sendMessage, signal } = setup("once-per-chat");
-  await notice(tap(OWNER_ID), restart, signal);
-  await notice(dm(OWNER_ID), restart, signal);
-  expect(sendMessage.mock.calls).toEqual([
-    [
-      OWNER_ID,
-      expect.stringMatching(/Gateway restarts.*send your message again/),
-      undefined,
-      expect.any(AbortSignal),
-    ],
+  const { notice, sendMessage, waitForNotices } = setup("once-per-chat");
+  notice(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
+  notice(dm(OWNER_ID), restart);
+  notice(dm(OTHER_ID), restart);
+  await waitForNotices(OWNER_ID, OTHER_ID);
+  expect(sendMessage.mock.calls[0]).toEqual([
+    OWNER_ID,
+    expect.stringMatching(/Gateway restarts.*send your message again/),
+    undefined,
+    expect.any(AbortSignal),
   ]);
 });
 
 it("stays silent for other dead-letter reasons and for senders who cannot act on it", async () => {
-  const { notice, sendMessage, onLog, signal } = setup("silent");
-  await notice(dm(OWNER_ID), { reason: "retry-limit-exceeded" }, signal);
-  await notice(dm(STRANGER_ID), restart, signal);
+  const { notice, sendMessage, onLog } = setup("silent");
+  notice(dm(OWNER_ID), { reason: "retry-limit-exceeded" });
+  notice(dm(STRANGER_ID), restart);
+  await vi.waitFor(() =>
+    expect(onLog).toHaveBeenCalledWith(expect.stringContaining("not command-authorized")),
+  );
   expect(sendMessage).not.toHaveBeenCalled();
-  expect(onLog).toHaveBeenCalledWith(expect.stringContaining("not command-authorized"));
 });
 
 it("keeps one notice per chat across ingress monitor replacements and concurrent lanes", async () => {
-  const { create, sendMessage, signal } = setup("replaced-monitor");
-  await Promise.all([
-    create()(tap(OWNER_ID), restart, signal),
-    create()(dm(OWNER_ID), restart, signal),
-  ]);
-  await create()(tap(OWNER_ID), restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(1);
+  const { create, waitForNotices } = setup("replaced-monitor");
+  create()(tap(OWNER_ID), restart);
+  create()(dm(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
+  create()(tap(OWNER_ID), restart);
+  create()(tap(OTHER_ID), restart);
+  await waitForNotices(OWNER_ID, OTHER_ID);
 });
 
 it("tells a chat again after the Gateway restarts in the same process", async () => {
-  const { create, sendMessage, signal } = setup("in-process-restart");
-  await create()(tap(OWNER_ID), restart, signal);
+  const { create, waitForNotices } = setup("in-process-restart");
+  create()(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
   // SAFETY: Gateway close runs the resets that global singletons register under this key.
   const resets = Reflect.get(
     globalThis,
@@ -96,36 +105,35 @@ it("tells a chat again after the Gateway restarts in the same process", async ()
   expect(notices?.lifecycle).toBe("close-and-restart");
   await notices?.reset();
 
-  await create()(tap(OWNER_ID), restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(2);
+  create()(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID, OWNER_ID);
 });
 
 it("lets the next refusal notify the chat when a queued notice misses its deadline", async () => {
-  const { notice, sendMessage, onLog, signal } = setup("missed-deadline");
+  const { notice, sendMessage, onLog, waitForNotices } = setup("missed-deadline");
   const deadline = new AbortController();
   vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
   sendMessage.mockImplementationOnce(() => new Promise(() => {}));
-  const returned = vi.fn();
-  void notice(tap(OWNER_ID), restart, signal).then(returned);
-  await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
-  await notice(tap(OWNER_ID), restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(1);
+  notice(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
+  notice(tap(OWNER_ID), restart);
+  notice(tap(OTHER_ID), restart);
+  await waitForNotices(OWNER_ID, OTHER_ID);
 
   deadline.abort();
   await vi.waitFor(() =>
     expect(onLog).toHaveBeenCalledWith(expect.stringContaining("notice failed for chat 111")),
   );
-  await notice(tap(OWNER_ID), restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(2);
+  notice(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID, OTHER_ID, OWNER_ID);
 });
 
 it("cancels a pending notice when the ingress monitor stops", async () => {
   const stop = new AbortController();
-  const { notice, sendMessage, onLog, signal } = setup("stopped-monitor", cfg, stop.signal);
+  const { notice, sendMessage, onLog, waitForNotices } = setup("stopped-monitor", cfg, stop.signal);
   sendMessage.mockImplementationOnce(() => new Promise(() => {}));
-  const returned = vi.fn();
-  void notice(tap(OWNER_ID), restart, signal).then(returned);
-  await vi.waitFor(() => expect(returned).toHaveBeenCalledOnce());
+  notice(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
   expect(sendMessage.mock.calls[0]?.[3]).toHaveProperty("aborted", false);
 
   stop.abort();
@@ -136,24 +144,26 @@ it("cancels a pending notice when the ingress monitor stops", async () => {
 });
 
 it("follows reply visibility for ordinary messages but still answers a button tap", async () => {
-  const { notice, sendMessage, onLog, signal } = setup("message-tool-only", {
+  const { notice, sendMessage, onLog, waitForNotices } = setup("message-tool-only", {
     ...cfg,
     messages: { visibleReplies: "message_tool" },
   });
-  await notice(dm(OWNER_ID), restart, signal);
+  notice(dm(OWNER_ID), restart);
+  await vi.waitFor(() =>
+    expect(onLog).toHaveBeenCalledWith(expect.stringContaining("message-tool only")),
+  );
   expect(sendMessage).not.toHaveBeenCalled();
-  expect(onLog).toHaveBeenCalledWith(expect.stringContaining("message-tool only"));
-  await notice(tap(OWNER_ID), restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(1);
+  notice(tap(OWNER_ID), restart);
+  await waitForNotices(OWNER_ID);
 });
 
 it("keeps an explicit command's notice visible when replies are message-tool only", async () => {
-  const { notice, sendMessage, signal } = setup("message-tool-command", {
+  const { notice, waitForNotices } = setup("message-tool-command", {
     ...cfg,
     messages: { visibleReplies: "message_tool" },
   });
   const command = dm(OWNER_ID);
   command.message.text = "/status";
-  await notice(command, restart, signal);
-  expect(sendMessage).toHaveBeenCalledTimes(1);
+  notice(command, restart);
+  await waitForNotices(OWNER_ID);
 });

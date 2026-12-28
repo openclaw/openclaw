@@ -36,7 +36,7 @@ function disposition(
 }
 
 describe("ingress retry policy", () => {
-  it("fails a session that needs a Gateway restart instead of retrying it", () => {
+  it("keeps the replay window for a session that needs a Gateway restart", () => {
     const restart = new SessionMutationFactsUnavailableError({
       cause: new SessionSharingAuthorityUnknownError(),
     });
@@ -44,15 +44,8 @@ describe("ingress retry policy", () => {
       structuredClone(errorShapeFromError(ErrorCodes.UNAVAILABLE, restart)),
     );
     for (const err of [wrapError(restart), wrapError(overGateway)]) {
-      expect(disposition(err, 0)).toMatchObject({
-        kind: "fail",
-        reason: "session-restart-required",
-        attempt: 1,
-      });
+      expect(disposition(err, 0)).toMatchObject({ kind: "release", attempt: 1 });
     }
-    expect(disposition(wrapError(new SessionMutationFactsUnavailableError()), 0)).toMatchObject({
-      kind: "release",
-    });
   });
 
   it("delays pending custody without spending attempts or clearing recovery failures", () => {

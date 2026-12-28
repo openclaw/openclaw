@@ -122,6 +122,11 @@ function restartRequiredError(): Error {
   );
 }
 
+const deadLetterApi = (sendMessage: () => Promise<unknown>) => ({
+  getChat: async () => ({}),
+  sendMessage,
+});
+
 function forumFlag(chatId: number, isForum: boolean) {
   return resolveTelegramForumFlag({ chatId, chatType: "supergroup", isGroup: true, isForum });
 }
@@ -454,7 +459,7 @@ describe("createTelegramIngressMonitor", () => {
       const monitor = makeMonitor({
         dispatch,
         onDeadLetter: createTelegramDeadLetterNotice({
-          api: { sendMessage },
+          api: deadLetterApi(sendMessage),
           accountId: "restart-required-lane",
           getConfig: () => cfg,
         }),
@@ -471,17 +476,89 @@ describe("createTelegramIngressMonitor", () => {
     });
   });
 
+  it("sends the restart notice to the forum topic that getChat resolves without holding the lane", async () => {
+    await withTempState(async ({ queue, monitor: makeMonitor }) => {
+      const chatId = -1004242;
+      for (const updateId of [7, 8]) {
+        const base = callbackPayload(updateId);
+        const update = {
+          update_id: updateId,
+          callback_query: {
+            ...base.update.callback_query,
+            message: {
+              text: "Choose",
+              chat: { id: chatId, type: "supergroup" },
+              message_thread_id: 42,
+            },
+          },
+        };
+        await queue.enqueue(
+          String(updateId).padStart(16, "0"),
+          { ...base, update },
+          { laneKey: telegramSpooledUpdateLaneKey(update) },
+        );
+      }
+      const topicConfig: OpenClawConfig = {
+        channels: {
+          telegram: {
+            allowFrom: ["999"],
+            groupAllowFrom: ["999"],
+            groups: { [String(chatId)]: { topics: { "42": { allowFrom: ["111"] } } } },
+          },
+        },
+      };
+      const dispatch = vi
+        .fn<MonitorOptions["dispatch"]>()
+        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
+      const chat = deferred<{ is_forum: boolean }>();
+      const sendMessage = vi.fn(async (..._args: unknown[]): Promise<unknown> => ({}));
+      const monitor = makeMonitor({
+        dispatch,
+        onDeadLetter: createTelegramDeadLetterNotice({
+          api: { getChat: () => chat.promise, sendMessage },
+          accountId: "restart-required-topic",
+          getConfig: () => topicConfig,
+        }),
+      });
+
+      monitor.start();
+      try {
+        await vi.waitFor(() => expect(dispatch).toHaveBeenCalledTimes(2), { timeout: 5_000 });
+        expect(sendMessage).not.toHaveBeenCalled();
+        chat.resolve({ is_forum: true });
+        await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());
+      } finally {
+        chat.resolve({ is_forum: true });
+        await monitor.stop();
+      }
+      expect(sendMessage).toHaveBeenCalledExactlyOnceWith(
+        chatId,
+        expect.stringContaining("Gateway restarts"),
+        { message_thread_id: 42 },
+        expect.any(AbortSignal),
+      );
+    });
+  });
+
   it("dead-letters a session that needs a Gateway restart instead of replaying it", async () => {
     await withTempState(async ({ queue, monitor: makeMonitor, enqueue }) => {
       await enqueue(3, true);
       await enqueue(4);
       const dispatch = vi
         .fn<MonitorOptions["dispatch"]>()
-        .mockResolvedValue({ kind: "failed-retryable", error: restartRequiredError() });
+        .mockResolvedValueOnce({ kind: "failed-retryable", error: restartRequiredError() })
+        .mockResolvedValue({
+          kind: "failed-retryable",
+          error: new Error("Session access facts are unavailable", {
+            cause: Object.assign(new Error("Session sharing authority is unknown"), {
+              name: "SessionSharingAuthorityUnknownError",
+            }),
+          }),
+        });
       const sendMessage = vi.fn(async (): Promise<unknown> => ({}));
       const onDeadLetter = vi.fn<NonNullable<MonitorOptions["onDeadLetter"]>>(
         createTelegramDeadLetterNotice({
-          api: { sendMessage },
+          api: deadLetterApi(sendMessage),
           accountId: "restart-required-drain",
           getConfig: () => cfg,
         }),

@@ -125,13 +125,15 @@ export function respondApprovalStorageUnavailable(params: {
   params.context.logGateway?.error?.(
     `approval ${params.operation} storage failure: ${String(params.error)}`,
   );
-  const message = `approval ${params.operation} unavailable`;
   params.respond(
     false,
     undefined,
     isSessionRestartRequiredError(params.error)
-      ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, { message })
-      : errorShape(ErrorCodes.UNAVAILABLE, message),
+      ? errorShapeFromError(ErrorCodes.UNAVAILABLE, params.error, {
+          message:
+            "This session is unavailable until the Gateway restarts. Restart the Gateway, then try again.",
+        })
+      : errorShape(ErrorCodes.UNAVAILABLE, `approval ${params.operation} unavailable`),
   );
 }
 

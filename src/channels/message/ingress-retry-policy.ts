@@ -1,10 +1,6 @@
 import { collectNestedErrorCandidates } from "@openclaw/normalization-core/error-coercion";
 import { PreparedModelRuntimeRecoveryError } from "../../agents/prepared-model-runtime-admission-errors.js";
 import { InboundDedupePendingError } from "../../auto-reply/reply/inbound-dedupe-error.js";
-import {
-  SESSION_RESTART_REQUIRED_CODE,
-  SessionSharingAuthorityUnknownError,
-} from "../../config/sessions/session-accessor.sqlite-entry-cache-publication-state.js";
 import { computeBackoff } from "../../infra/backoff.js";
 import { pruneMapToMaxSize } from "../../infra/map-size.js";
 
@@ -92,22 +88,6 @@ export function shouldDeadLetterRetryableIngressEvent(
   return attempt >= maxAttempts && now - event.receivedAt >= deadLetterMinAgeMs;
 }
 
-function isSessionRestartRequired(error: unknown): boolean {
-  if (error instanceof SessionSharingAuthorityUnknownError) {
-    return true;
-  }
-  if (typeof error !== "object" || error === null || !("details" in error)) {
-    return false;
-  }
-  const { details } = error;
-  return (
-    typeof details === "object" &&
-    details !== null &&
-    "code" in details &&
-    details.code === SESSION_RESTART_REQUIRED_CODE
-  );
-}
-
 export function resolveIngressFailureDisposition(params: {
   err: unknown;
   event: IngressRetryEventFacts;
@@ -142,9 +122,6 @@ export function resolveIngressFailureDisposition(params: {
         nextEligibleAt: now + pendingDelayMs,
       },
     };
-  }
-  if (errors.some(isSessionRestartRequired)) {
-    return { kind: "fail", reason: "session-restart-required", message, attempt };
   }
   const nonRetryable = params.resolveNonRetryableFailure?.(params.err) ?? null;
   if (nonRetryable) {

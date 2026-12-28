@@ -328,11 +328,7 @@ type CreateTelegramIngressMonitorParams = {
   pollIntervalMs?: number;
   dispatch: TelegramIngressDrainDispatch;
   onDurableAdmission?: (update: unknown, context: { isNew: boolean }) => void | Promise<void>;
-  onDeadLetter?: (
-    update: unknown,
-    failure: { reason: string; message: string },
-    signal: AbortSignal,
-  ) => Promise<void>;
+  onDeadLetter?: (update: unknown, failure: { reason: string; message: string }) => void;
   onLog?: (message: string) => void;
   onError?: (error: unknown) => void;
   abortSignal?: AbortSignal;
@@ -529,8 +525,8 @@ export function createTelegramIngressMonitor(params: CreateTelegramIngressMonito
       resolveNonRetryableFailure: resolveTelegramIngressNonRetryableFailure,
       ...(onDeadLetter
         ? {
-            onDeadLetter: (record, failure, signal) =>
-              onDeadLetter(restoreSpooledUpdate(record.payload), failure, signal),
+            onDeadLetter: (record, failure) =>
+              onDeadLetter(restoreSpooledUpdate(record.payload), failure),
           }
         : {}),
       shouldSupersedePending: createShouldSupersedeTelegramSpooledPending({

@@ -1,11 +1,13 @@
-import type { Api } from "grammy";
 import { readRuntimeConfig as getRuntimeConfig } from "openclaw/plugin-sdk/runtime-config-snapshot";
 import { isRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import type { TelegramBotInfo } from "./bot-info.js";
 import { runWithTelegramUpdateProcessingFrame } from "./bot-processing-outcome.js";
 import { startTelegramCallbackQueryAnswer } from "./callback-query-answer-state.js";
 import { TELEGRAM_STOP_CALLBACK_DATA } from "./native-command-callback-data.js";
-import { createTelegramDeadLetterNotice } from "./telegram-ingress-dead-letter.js";
+import {
+  createTelegramDeadLetterNotice,
+  type TelegramDeadLetterApi,
+} from "./telegram-ingress-dead-letter.js";
 import {
   createTelegramIngressMonitor,
   resolveTelegramAdoptionStallTimeoutMs,
@@ -16,14 +18,8 @@ import { readTelegramWidgetQueryId, telegramWidgetApi } from "./widgets/widget-b
 type TelegramSpooledBot = {
   nativeCommandNames?: ReadonlyMap<string, string>;
   handleUpdate: (update: never) => Promise<void>;
-  api: {
+  api: TelegramDeadLetterApi & {
     answerCallbackQuery: (callbackQueryId: string) => Promise<unknown>;
-    sendMessage: (
-      chatId: number,
-      text: string,
-      other?: Record<string, unknown>,
-      signal?: Parameters<Api["sendMessage"]>[3],
-    ) => Promise<unknown>;
     raw: object;
   };
 };

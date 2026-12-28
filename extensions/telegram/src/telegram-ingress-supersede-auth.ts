@@ -91,7 +91,7 @@ export type TelegramSupersedeAuthContext = {
 
 export async function isTelegramSpooledUpdateSenderAuthorized(
   update: unknown,
-  auth: TelegramSupersedeAuthContext,
+  auth: TelegramSupersedeAuthContext & { isForum?: boolean },
 ): Promise<boolean> {
   const facts = extractUpdateSenderFacts(update);
   if (!facts) {
@@ -101,7 +101,7 @@ export async function isTelegramSpooledUpdateSenderAuthorized(
   const dmPolicy = accountCfg.dmPolicy ?? "pairing";
   const allowFrom = accountCfg.allowFrom;
   const groupAllowFrom = accountCfg.groupAllowFrom ?? accountCfg.allowFrom;
-  const threadSpec = resolveTelegramMessageThreadSpec(facts.message);
+  const threadSpec = resolveTelegramMessageThreadSpec(facts.message, auth.isForum);
   const groupAllowContext = await resolveTelegramGroupAllowFromContext({
     cfg: auth.cfg,
     chatId: facts.chatId,

@@ -398,7 +398,8 @@ describe("approval authority boundaries", () => {
       ok: false,
       error: {
         code: "UNAVAILABLE",
-        message: "approval lookup unavailable",
+        message:
+          "This session is unavailable until the Gateway restarts. Restart the Gateway, then try again.",
         retryable: false,
         details: { code: "SESSION_RESTART_REQUIRED" },
       },
