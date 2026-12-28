@@ -1,4 +1,5 @@
 import { LOCAL_SERVICE_ERROR_CODE } from "@openclaw/ai/diagnostics";
+import { parseGoogleRetryDelaySeconds } from "@openclaw/ai/internal/retry-after";
 import { safeParseJsonRecord } from "@openclaw/normalization-core/json-coercion";
 import {
   normalizeLowercaseStringOrEmpty,
@@ -136,12 +137,7 @@ function classifyFailoverClassificationFromMessage(
   if (isImageDimensionErrorMessage(raw) || isImageSizeError(raw)) {
     return null;
   }
-  if (
-    requestBodyTooLarge &&
-    /\b(?:(?:unknown|unsupported) parameter|unrecognized request arguments?|extra inputs are not permitted)\b/i.test(
-      raw,
-    )
-  ) {
+  if (requestBodyTooLarge && /\b(?:unknown|unsupported) parameter\b/i.test(raw)) {
     return toReasonClassification("format");
   }
   const priorityReason = PRIORITY_MESSAGE_CLASSIFIERS.find(([matches]) =>
@@ -262,26 +258,19 @@ function hasIndependentTransientMessage(
 const OUTAGE_CODE_RE = /(?:^|_)temporarily_unavailable$/i;
 
 function isOutageTypedAsInvalidRequest(signal: FailoverSignal, status: number): boolean {
-  const [rawBody = "", ...details] = signal.details ?? [];
-  const body = safeParseJsonRecord(rawBody);
+  const { code, type, message, ...rest }: Record<string, unknown> =
+    safeParseJsonRecord(signal.details?.[0] ?? "") ?? {};
   return (
-    body !== undefined &&
+    signal.providerSentRetryAfter === true &&
     OUTAGE_CODE_RE.test(signal.code ?? "") &&
-    body.code === signal.code &&
-    body.type === "invalid_request_error" &&
-    Object.entries(body).every(
-      ([key, value]) =>
-        value === null ||
-        key === "code" ||
-        key === "type" ||
-        (key === "message" && typeof value === "string"),
-    ) &&
-    [signal.message ?? "", ...details].every(
-      (text) =>
-        failoverReasonFromClassification(
-          classifyFailoverDetailCandidates([text], signal.provider, status, true),
-        ) !== "format",
-    )
+    code === signal.code &&
+    type === "invalid_request_error" &&
+    typeof message === "string" &&
+    Object.values(rest).every((value) => value === null) &&
+    parseGoogleRetryDelaySeconds(message) === undefined &&
+    failoverReasonFromClassification(
+      classifyFailoverDetailCandidates([message], signal.provider, status, true),
+    ) !== "format"
   );
 }
 

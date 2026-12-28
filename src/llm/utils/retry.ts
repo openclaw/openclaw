@@ -76,6 +76,7 @@ export function isRetryableAssistantError(message: AssistantHistoryMessage): boo
     provider: message.provider,
     code: message.errorCode,
     errorType: message.errorType,
+    providerSentRetryAfter: typeof message.retryAfterMs === "number",
     details: extractFailoverSignalDetails(message.errorBody),
     ...(status === undefined ? {} : { status }),
   };

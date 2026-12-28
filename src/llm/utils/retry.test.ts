@@ -53,6 +53,23 @@ describe("isRetryableAssistantError", () => {
     },
   );
 
+  it.each([
+    [15_000, true],
+    [undefined, false],
+  ])("retries a named outage by the provider's delay: %s", (retryAfterMs, retry) => {
+    const error = {
+      code: "model_temporarily_unavailable",
+      message: "Model is not in its catalog",
+      type: "invalid_request_error",
+    };
+    expectRetry(`503 ${error.message}`, retry, {
+      errorCode: error.code,
+      errorType: error.type,
+      errorBody: JSON.stringify(error),
+      retryAfterMs,
+    });
+  });
+
   it.each([undefined, "invalid"])("keeps identity conflicts terminal: %s", (errorBody) => {
     expectRetry(
       "Responses stream changed output item identity; connection reset",

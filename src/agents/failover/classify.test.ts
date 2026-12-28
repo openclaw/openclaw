@@ -96,11 +96,12 @@ describe("failover classification", () => {
     ["the plain error object", [JSON.stringify(catalogMiss)], "server_error"],
     ["no error body", undefined, "format"],
     ["the whole response envelope", [JSON.stringify({ error: catalogMiss })], "format"],
-  ])("reads an outage code on a generic 503 with %s", (_name, details, reason) => {
+  ])("generic 503 outage code with %s", (_name, details, reason) => {
     const signal = {
       status: 503,
       errorType: catalogMiss.type,
       code: catalogMiss.code,
+      providerSentRetryAfter: true,
       message: catalogMiss.message,
       details,
     };
@@ -171,7 +172,7 @@ describe("failover classification", () => {
     expect(shouldRetryFailoverSignal({ signal, classification })).toBe(false);
   });
 
-  it("retries the reported catalog outage through the provider projection", () => {
+  it("retries the reported catalog outage", () => {
     const error = {
       ...catalogMiss,
       message: `${catalogMiss.message}. It was being served moments ago, so its host is probably restarting; retry in 15 s.`,
@@ -201,9 +202,11 @@ describe("failover classification", () => {
   const wrappedInvalid = JSON.stringify({ error: invalid });
   const diagnostic = "Provider detail. ".repeat(40);
   const rejectedArgument = "Unrecognized request argument supplied: 'temporarily unavailable'";
+  const unlisted = "The 'logprobs' option was not accepted";
   type Layout = {
     name: string;
     fields: Record<string, unknown>;
+    retryAfter?: false;
     lifted?: true;
     formatOnMain?: (string | undefined)[];
   };
@@ -221,19 +224,31 @@ describe("failover classification", () => {
       formatOnMain: types,
     },
     { name: "rejected argument", fields: { message: rejectedArgument } },
-    { name: "outage, rejected argument", fields: { ...outage, message: rejectedArgument } },
     {
-      name: "outage, rejected arguments",
-      fields: { ...outage, message: "Unrecognized request arguments supplied: logprobs, seed" },
-    },
-    {
-      name: "outage, extra input",
-      fields: { ...outage, message: "logprobs: Extra inputs are not permitted" },
+      name: "outage, rejected argument",
+      fields: { ...outage, message: rejectedArgument },
+      lifted: true,
     },
     {
       name: "outage, unlisted wording",
-      fields: { ...outage, message: "The 'logprobs' option was not accepted" },
+      fields: { ...outage, message: unlisted },
       lifted: true,
+    },
+    { name: "outage, no Retry-After", fields: outage, retryAfter: false },
+    {
+      name: "outage, unlisted, no Retry-After",
+      fields: { ...outage, message: unlisted },
+      retryAfter: false,
+    },
+    {
+      name: "outage, Retry-After in message",
+      fields: { ...outage, message: "Request rejected. Retry-After: 15 seconds" },
+      retryAfter: false,
+    },
+    {
+      name: "outage, retryDelay in message",
+      fields: { ...outage, message: 'Option rejected: {"retryDelay":"15s"}' },
+      retryAfter: false,
     },
     ...["param", "detail", "body"].map((key) => ({
       name: `outage echoed in ${key}`,
@@ -296,11 +311,15 @@ describe("failover classification", () => {
     [404, 503].flatMap((status) =>
       types.flatMap((type) =>
         layouts.map(
-          (layout) => [`${status} ${type} (${layout.name})`, { status, type, layout }] as const,
+          (layout) =>
+            [
+              `${status} ${type === generic ? "generic" : type} (${layout.name})`,
+              { status, type, layout },
+            ] as const,
         ),
       ),
     ),
-  )("lifts only a plain generic outage error: %s", (_name, { status, type, layout }) => {
+  )("outage table: %s", (_name, { status, type, layout }) => {
     const { errorBody, ...error }: Record<string, unknown> = {
       ...(type && { type }),
       message: rejected.message,
@@ -311,6 +330,7 @@ describe("failover classification", () => {
       message: `${status} ${String(error.message)}`,
       error,
       ...(errorBody ? { errorBody } : {}),
+      ...(layout.retryAfter !== false && { headers: new Headers({ "retry-after": "15" }) }),
     });
     expect(projected.errorBody?.endsWith("[truncated]")).toBe("diagnostic" in layout.fields);
     const signal = buildAssistantFailoverSignal(

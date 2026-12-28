@@ -29,6 +29,7 @@ export function buildAssistantFailoverSignal(
   return {
     status: extractErrorHttpStatus(msg.errorMessage?.trim() ?? "")?.code,
     ...(retryAfterMs === undefined ? {} : { retryAfterMs }),
+    ...(typeof msg.retryAfterMs === "number" && { providerSentRetryAfter: true }),
     code: msg.errorCode,
     errorType: msg.errorType,
     message: msg.errorMessage?.trim() || undefined,

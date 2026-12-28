@@ -169,18 +169,6 @@ describe("HTTP 413 request bodies without token wording (#194854)", () => {
     ).toMatchObject({ kind: "reason", reason: "format" });
   });
 
-  it.each([
-    ["rejected argument", "Unrecognized request argument supplied: logprobs"],
-    ["extra input", "logprobs: Extra inputs are not permitted"],
-  ])("keeps a size-related 413 terminal: %s", (_name, detail) => {
-    expect(
-      classifyFailoverSignal(
-        { status: 413, message: "413 Request entity too large", details: [detail] },
-        { providerPlugin: null },
-      ),
-    ).toMatchObject({ kind: "reason", reason: "format" });
-  });
-
   it("ignores a generic invalid request type found only in the body of a size-related 413", () => {
     expect(
       classifyFailoverSignal(

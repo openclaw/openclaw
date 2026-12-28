@@ -629,6 +629,7 @@ export function renderRecordedAssistantFailureCopy(
     errorBody?: unknown;
     errorCode?: unknown;
     errorType?: unknown;
+    retryAfterMs?: unknown;
     observedFailure?: { code?: unknown; reason?: unknown };
   },
   options?: FailureCopyOptions,
@@ -641,6 +642,7 @@ export function renderRecordedAssistantFailureCopy(
     message: raw,
     code,
     errorType: typeof message.errorType === "string" ? message.errorType : info?.type,
+    providerSentRetryAfter: typeof message.retryAfterMs === "number",
     status,
     details: extractFailoverSignalDetails(message.errorBody),
   });

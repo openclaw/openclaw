@@ -40,6 +40,7 @@ export function normalizeProviderFailoverReason(
 export type FailoverSignal = {
   status?: number;
   retryAfterMs?: number;
+  providerSentRetryAfter?: boolean;
   code?: string;
   errorType?: string;
   message?: string;
