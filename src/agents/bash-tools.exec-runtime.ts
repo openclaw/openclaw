@@ -57,6 +57,7 @@ import { prepareHostExecSpawn, resolveExecLaunchEnv } from "./bash-tools.exec-ho
 import { createExecLaunchLifecycle } from "./bash-tools.exec-launch.js";
 import {
   armExecStallNotice,
+  captureExecRequesterSource,
   maybeNotifyOnExit,
   prepareExecExitNotification,
 } from "./bash-tools.exec-notify.js";
@@ -359,6 +360,10 @@ export async function runExecProcess({
   if (notificationTarget) {
     await notificationTarget;
   }
+  // The launch below runs outside the tool call that knows who asked.
+  const operatorSource = opts.durable
+    ? captureExecRequesterSource(session.notifySessionTarget)
+    : undefined;
 
   let onUpdate = initialOnUpdate && AsyncLocalStorage.bind(initialOnUpdate);
   let assertPolicyCurrent = initialAssertCurrent;
@@ -653,7 +658,7 @@ export async function runExecProcess({
             beforeSpawn: assertHostPolicyCurrent,
             initiateSpawn: launchLifecycle.wrap(assertCurrent, assertHostPolicyCurrent),
           },
-          durable,
+          { ...durable, operatorSource },
           opts.spillOwner,
         );
       }

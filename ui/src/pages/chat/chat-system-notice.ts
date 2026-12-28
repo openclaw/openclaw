@@ -45,9 +45,8 @@ function readSubmittedModel(value: unknown): SubmittedModel | undefined {
     : undefined;
 }
 
-export function createSubmittedModelNoticeProjector() {
-  let previous: SubmittedModel | undefined;
-  let hasConversation = false;
+export function createSubmittedModelNoticeProjector(seed = "[null,false]") {
+  let [previous, hasConversation]: [SubmittedModel | null | undefined, boolean] = JSON.parse(seed);
   const project = (item: Extract<ChatItem, { kind: "message" }>): ChatItem | undefined => {
     const raw = asRecord(item.message);
     const metadata = asRecord(raw?.["__openclaw"]);
