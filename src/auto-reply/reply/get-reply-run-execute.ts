@@ -809,6 +809,7 @@ export async function executePreparedReplyRun(
       steeringIntent: resolveReplySteeringIntent({
         directives: params.directives,
         resetTriggered: effectiveResetTriggered,
+        recorder: userTurnTranscriptRecorder,
       }),
       commandBody: prefixedCommandBody,
       transcriptCommandBody,

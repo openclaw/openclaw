@@ -11,6 +11,7 @@ import { setRuntimeConfigSnapshot } from "../../config/runtime-snapshot.js";
 import type { OpenClawConfig } from "../../config/types.openclaw.js";
 import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
 import { reserveTestPortListener } from "../../test-utils/port-claims.js";
+import * as preprocessing from "./get-reply-preprocessing.js";
 import { getReplyFromConfig } from "./get-reply.js";
 
 beforeEach(bindSessionMcpRuntimeTestScheduler);
@@ -56,6 +57,8 @@ type Options = {
   script?: string;
   /** Collects one entry per transcriber run. */
   runs?: string[];
+  /** An earlier turn takes the session while the voice note is preprocessed. */
+  busy?: "steer" | "collect";
   audio?: NonNullable<NonNullable<OpenClawConfig["tools"]>["media"]>["audio"];
 };
 
@@ -74,13 +77,17 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
     async (state) => {
       installPrivateUpdateHandoffStore(state.root);
       let bodies: string[] = [];
+      let release = () => {};
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
       const server = await reserveTestPortListener({
         offsets: [0],
         createListener: () =>
           createServer((request, reply) => {
             const chunks: Buffer[] = [];
             request.on("data", (chunk: Buffer) => chunks.push(chunk));
-            request.on("end", () => {
+            request.on("end", async () => {
               bodies.push(`${request.url}\n${Buffer.concat(chunks).toString("utf8")}`);
               if (options.fallback && request.url?.startsWith("/optin/")) {
                 reply.writeHead(401, { "content-type": "application/json" });
@@ -96,6 +103,9 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
                 calls: [],
               });
               reply.writeHead(200, { "content-type": "text/event-stream" });
+              if (options.busy && bodies.at(-1)?.includes("keep working")) {
+                await released;
+              }
               void response.text().then((body) => reply.end(body));
             });
           }),
@@ -142,6 +152,7 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
               other: provider("other", options.otherMode ?? null),
             },
           },
+          ...(options.busy ? { messages: { queue: { mode: options.busy } } } : {}),
           ...(options.channelModel
             ? { channels: { modelByChannel: { telegram: { "123": "optin/voice" } } } }
             : {}),
@@ -193,15 +204,67 @@ async function converse(turns: Turn[], options: Options = {}): Promise<string[]>
           }
           // Channels put their own transcript in the message body.
           const text = turn.preflight ? `${turn.text}\nchannel words` : turn.text;
-          await getReplyFromConfig(
-            {
-              ...buildContext(text, `${index}`),
-              ...(media.length ? { media } : {}),
-              ...(turn.preflight ? { Transcript: "channel words" } : {}),
-            },
-            {},
-            cfg,
-          );
+          const context = {
+            ...buildContext(text, `${index}`),
+            ...(media.length ? { media } : {}),
+            ...(turn.preflight ? { Transcript: "channel words" } : {}),
+          };
+          if (options.busy && media.length) {
+            const apply = preprocessing.applyMediaUnderstandingIfNeeded;
+            const spy = vi.spyOn(preprocessing, "applyMediaUnderstandingIfNeeded");
+            const hold = () => {
+              const reached = Promise.withResolvers<void>();
+              const resume = Promise.withResolvers<void>();
+              spy.mockImplementationOnce(async (params) => {
+                reached.resolve();
+                await resume.promise;
+                return await apply(params);
+              });
+              return { reached: reached.promise, resume: resume.resolve };
+            };
+            // An earlier note is still being prepared, so the session is not busy yet.
+            const earlier = path.join(inbound, "earlier.ogg");
+            await fs.writeFile(earlier, clips[1]!);
+            const first = hold();
+            const running = getReplyFromConfig(
+              {
+                ...buildContext("keep working", "busy"),
+                media: [{ path: earlier, contentType: "audio/ogg", kind: "audio" as const }],
+              },
+              {},
+              cfg,
+            );
+            await first.reached;
+            const second = hold();
+            const late = getReplyFromConfig(context, {}, cfg);
+            await second.reached;
+            // Transcription was already skipped; now the earlier turn takes the session.
+            const before = bodies.length;
+            first.resume();
+            await vi.waitFor(() => expect(bodies.length).toBeGreaterThan(before), 30_000);
+            const { resume } = second;
+            resume();
+            // A steered input settles only after the running turn reaches its next model call.
+            const unblock = setTimeout(release, 8_000);
+            await late;
+            // A second queued input gives "collect" something to merge.
+            await getReplyFromConfig(buildContext("one more thing", "extra"), {}, cfg);
+            clearTimeout(unblock);
+            release();
+            await running;
+            await vi.waitFor(
+              () =>
+                expect(
+                  [text, "one more thing"].every((words) =>
+                    bodies.some((body) => body.includes(words)),
+                  ),
+                ).toBe(true),
+              30_000,
+            );
+            sent.push(bodies.find((body) => body.includes(text)) ?? "");
+            continue;
+          }
+          await getReplyFromConfig(context, {}, cfg);
           expect(bodies.length).toBeGreaterThan(0);
           sent.push(bodies.at(-1) ?? "");
         }
@@ -294,6 +357,14 @@ describe("channel voice notes from the reply entry to the provider request", () 
       const [voice, followUp] = await converse(note, { mode, script: "exit 1" });
       expect(originals(voice!)).toEqual([original(0)]);
       expect(originals(followUp!)).toEqual([]);
+    },
+  );
+
+  it.each(["steer", "collect"] as const)(
+    "keeps the recording when the session turns busy after transcription was skipped (%s)",
+    async (busy) => {
+      const [, voice] = await converse([{ text: "hello" }, ...note.slice(0, 1)], { busy });
+      expect(originals(voice!)).toEqual([original(0)]);
     },
   );
 

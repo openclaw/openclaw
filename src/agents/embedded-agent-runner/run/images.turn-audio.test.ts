@@ -3,6 +3,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { useAutoCleanupTempDirTracker } from "../../../../test/helpers/temp-dir.js";
 import { resolvePreferredOpenClawTmpDir } from "../../../infra/tmp-openclaw-dir.js";
+import { attachRuntimePromptMediaFacts } from "../../../media/media-facts.js";
 import type { AgentMessage } from "../../runtime/index.js";
 import { convertToLlm } from "../../sessions/messages.js";
 import { materializeProviderContext } from "./images.js";
@@ -71,3 +72,32 @@ it.each([
     expect(received).toEqual(sent);
   },
 );
+
+it.each([
+  { name: "the recording", size: MiB, sent: ["audio/ogg"] },
+  { name: "a late transcript", size: 17 * MiB, sent: ["late words"] },
+])("gives a workspace-relative upload $name", async ({ size, sent }) => {
+  const dir = tempDirs.make("turn-audio-relative-", resolvePreferredOpenClawTmpDir());
+  const stored = await recording(dir, "note.ogg", size);
+  // Sandbox staging records the upload relative to its workspace.
+  const note = { ...stored, path: "note.ogg", workspaceDir: dir };
+  const [message] = convertToLlm([
+    { role: "user", content: "now", timestamp: 1 } as unknown as AgentMessage,
+  ]);
+  const request = await materializeProviderContext({
+    context: { messages: [attachRuntimePromptMediaFacts(message!, [note])] },
+    turnAudio: { send: [note], transcribe: [note] },
+    transcribeTurnAudio: async () => ["late words"],
+    supportsNativeAudio: true,
+    workspaceDir: dir,
+  });
+  const content = request.messages[0]!.content;
+  expect(
+    (Array.isArray(content) ? content : []).flatMap((block) => {
+      if (block.type === "audio") {
+        return [block.mimeType];
+      }
+      return block.type === "text" && block.text.includes("late words") ? ["late words"] : [];
+    }),
+  ).toEqual(sent);
+});

@@ -49,6 +49,8 @@ With `"original"`, OpenClaw skips automatic transcription for an eligible turn. 
 
 It also transcribes as usual when the session is busy, has a model or runtime override, `channels.modelByChannel` is set, the message contains a `/` command, a clip is over the size limit, or the model or a fallback does not use the `openclaw` runtime. If that transcription yields no text, the recording can still be sent.
 
+If the session becomes busy only after transcription was skipped, the note is not steered into the running turn. It waits for its own turn and keeps the recording.
+
 In both modes:
 
 - Only your model config grants it. Catalog or plugin model metadata does not.

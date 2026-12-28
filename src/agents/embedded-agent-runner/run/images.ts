@@ -890,24 +890,24 @@ export async function hydratePromptMediaMessages(
   return await materializePromptMediaMessages(messages, options);
 }
 
+/** Where a recording is. Staged facts are workspace-relative until their path is resolved. */
+function recordingRefs(fact: MediaFact): string[] {
+  return [fact.url, fact.path && resolveTranscriptMediaPath(fact.path, fact.workspaceDir)].filter(
+    (ref): ref is string => Boolean(ref),
+  );
+}
+
 /** The message that records any of this turn's permitted recordings, or -1. */
 function findTurnAudioMessage(
   messages: readonly AgentMessage[],
   clips: readonly MediaFact[],
 ): number {
-  const refs = new Set(
-    clips
-      .flatMap((fact) => [
-        fact.url,
-        fact.path && resolveTranscriptMediaPath(fact.path, fact.workspaceDir),
-      ])
-      .filter(Boolean),
-  );
+  const refs = new Set(clips.flatMap(recordingRefs));
   return messages.findLastIndex(
     (message) =>
       message.role === "user" &&
-      (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some(
-        (fact) => refs.has(fact.url) || refs.has(fact.path),
+      (readRuntimePromptMediaFacts(message) ?? readPersistedMediaFacts(message))?.some((fact) =>
+        recordingRefs(fact).some((ref) => refs.has(ref)),
       ),
   );
 }
