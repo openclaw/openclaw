@@ -107,7 +107,11 @@ export class OpenShellFsBridge implements SandboxFsBridge {
     resolvePolicyPaths: async (params) => {
       const paths = await this.resolveCopySourcePolicyPaths(params);
       const inventory = this.mirrorSkillsWorkspaceAvailableEntries();
-      if (params.recursive && inventory?.has("d:")) {
+      if (
+        params.recursive &&
+        inventory &&
+        this.mirrorSkillsPublicationAffectsPath(this.resolveTarget(params).containerPath)
+      ) {
         this.recursiveInventories.set(paths, inventory);
       }
       return paths;
@@ -556,7 +560,7 @@ export class OpenShellFsBridge implements SandboxFsBridge {
       return true;
     }
     const relative = path.posix.relative(skillsRemote, containerPath);
-    if (recursive && availableEntries.has("d:") && availableEntries.has(`d:${relative}`)) {
+    if (recursive && availableEntries.has(`d:${relative}`)) {
       return false;
     }
     return !availableEntries.has(`f:${relative}`);

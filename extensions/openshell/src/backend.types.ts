@@ -24,7 +24,8 @@ export type OpenShellMirrorBackend = {
   /**
    * Reports host skills entries verified present in the guest inventory for an
    * `incomplete` publication. Keys are `<type>:<path>` where type is `d` or `f`
-   * and path is relative to the materialized skills workspace root.
+   * and path is relative to the materialized skills workspace root. Directory
+   * keys certify complete guest subtrees; the root key is `d:`.
    */
   skillsWorkspacePublicationAvailableEntries?: () => ReadonlySet<string> | undefined;
   resolveLegacySkillsWorkspacePublication?: (

@@ -1989,6 +1989,14 @@ it.each([undefined, "uploaded", "empty", "absent", "incomplete"] as const)(
     probe = await skillsProbeOutput(guest);
     await expect(admission.readDirectory(before)).rejects.toThrow("changed after authorization");
     await expect(authorize(root)).rejects.toThrow("publication is incomplete");
+    expect(await traverse(root + "/demo")).toEqual([root + "/demo/SKILL.md=host skill"]);
+    const completeDemo = await authorize(root + "/demo");
+    await writeFiles(guest, { "demo/guest-only.md": "missing inside requested subtree" });
+    probe = await skillsProbeOutput(guest);
+    await expect(admission.readDirectory(completeDemo)).rejects.toThrow(
+      "changed after authorization",
+    );
+    await expect(authorize(root + "/demo")).rejects.toThrow("publication is incomplete");
     publicationStore.failRegister = false;
     await expect(bridge.readFile(await authorize(root + "/demo/SKILL.md"))).resolves.toEqual(
       Buffer.from("host skill"),

@@ -734,10 +734,22 @@ class OpenShellSandboxBackendImpl {
     if (!hasUnpublished && availableEntries.size === guestKeys.size) {
       return { state: "uploaded" };
     }
-    // A verified directory view requires coverage in the other direction too.
-    // A successful zero-entry probe proves the root itself, not its host children.
-    if (availableEntries.size === guestKeys.size) {
-      availableEntries.add("d:");
+    // Only ancestors of an unmatched guest entry lose subtree completeness.
+    // Keep verified files and complete sibling directories independently usable.
+    availableEntries.add("d:");
+    for (const key of guestKeys) {
+      if (availableEntries.has(key)) {
+        continue;
+      }
+      availableEntries.delete("d:");
+      const relative = key.slice(2);
+      for (
+        let slash = relative.indexOf("/");
+        slash >= 0;
+        slash = relative.indexOf("/", slash + 1)
+      ) {
+        availableEntries.delete("d:" + relative.slice(0, slash));
+      }
     }
     return { state: "incomplete", availableEntries };
   }
