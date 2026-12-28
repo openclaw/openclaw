@@ -240,7 +240,10 @@ export async function sendGatewayHello(
         GATEWAY_SERVER_CAPS.CHAT_SEND_ROUTING_CONTRACT,
         ...(controlUiBuildSource === "bundled" &&
         context.configSnapshot.gateway?.controlUi?.enabled !== false
-          ? [GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS]
+          ? [
+              GATEWAY_SERVER_CAPS.CONTROL_UI_BROWSER_FOCUS,
+              GATEWAY_SERVER_CAPS.CONTROL_UI_DASHBOARD_PANELS,
+            ]
           : []),
         GATEWAY_SERVER_CAPS.GATEWAY_HTTP_AUTHORIZATION,
         GATEWAY_SERVER_CAPS.GATEWAY_RESTART_TARGET_SAFE,

@@ -80,6 +80,7 @@ import { SettingsManager } from "../../sessions/settings-manager.js";
 import { TOOL_FAILURE_INSTRUCTION } from "../../tool-outcome-instructions.js";
 import { wrapStreamFnWithModelRequestGate } from "../model-request-hook.js";
 import { createPromptCacheRequestObserver } from "../prompt-cache-request-observer.js";
+import { clearProviderPromptState, getProviderPromptState } from "../provider-prompt-state.js";
 import {
   createToolResultPromptProjectionState,
   persistSessionSystemPrompt,
@@ -2610,11 +2611,14 @@ describe("idle summary held by keep-warm", () => {
   async function idleSession(
     options: {
       endedAt?: number;
+      tokensBefore?: number;
       firstKeptEntryId?: string;
       callableToolNames?: ReadonlySet<string>;
       config?: OpenClawConfig;
       toolSafe?: boolean;
       beforeBoundaryCompaction?: () => Promise<string>;
+      summary?: string;
+      resolveOutputTokens?: NonNullable<Parameters<typeof fixture>[0]>["resolveOutputTokens"];
     } = {},
     store?: Awaited<ReturnType<typeof storedManager>>,
   ) {
@@ -2642,9 +2646,9 @@ describe("idle summary held by keep-warm", () => {
         expiresAt: (options.endedAt ?? Date.now() - 6 * 60_000) + 5 * 60_000,
         endedAt: options.endedAt ?? Date.now() - 6 * 60_000,
         result: {
-          summary: heldSummary,
+          summary: options.summary ?? heldSummary,
           firstKeptEntryId: options.firstKeptEntryId ?? anchorId,
-          tokensBefore: 150_000,
+          tokensBefore: options.tokensBefore ?? 150_000,
         },
       });
     return {
@@ -2656,6 +2660,7 @@ describe("idle summary held by keep-warm", () => {
         callableToolNames: options.callableToolNames,
         toolSafe: options.toolSafe,
         beforeBoundaryCompaction: options.beforeBoundaryCompaction,
+        resolveOutputTokens: options.resolveOutputTokens,
       })),
     };
   }
@@ -2696,6 +2701,171 @@ describe("idle summary held by keep-warm", () => {
     });
     return { ...attempt, retry, compactHook };
   }
+
+  it.each([true, false])(
+    "records an active compaction for the running turn only at the trigger: %s",
+    async (atTrigger) => {
+      const recordCompaction = vi.fn();
+      Object.assign(getProviderPromptState("warm-run"), {
+        persistentReasoning: { recordCompaction },
+      });
+      try {
+        const f = await idleSession(atTrigger ? { endedAt: Date.now() } : {});
+        await expect(f.prepareRequest(atTrigger ? 7_000 : undefined)).rejects.toThrow();
+        const [applied] = compactionEntries(f.manager);
+        expect(applied).toMatchObject({ summary: heldSummary });
+        expect(recordCompaction).toHaveBeenCalledTimes(atTrigger ? 1 : 0);
+        expect(applied?.type === "compaction" && applied["__openclaw"]?.idle).toBe(
+          atTrigger ? undefined : true,
+        );
+        expect(applied?.type === "compaction" && applied.tokensBefore === 150_000).toBe(!atTrigger);
+        expect(requests).toHaveLength(0);
+      } finally {
+        clearProviderPromptState("warm-run");
+      }
+    },
+  );
+
+  it.each([true, false])(
+    "does not apply a ready summary that exceeds the verified input limit (at the trigger: %s)",
+    async (atTrigger) => {
+      hookCalls.length = 0;
+      const summary = `${heldSummary}${" detail".repeat(2_500)}`;
+      const f = await idleSession({
+        ...(atTrigger ? { endedAt: Date.now() } : {}),
+        summary,
+        resolveOutputTokens: () => ({ contextWindow: 8_000, maxTokens: 6_500 }),
+      });
+      replies = ["summary"];
+      await f.prepareRequest(atTrigger ? 7_000 : 100).catch(() => {});
+      expect(requests.map(isSummaryRequest)).toEqual(atTrigger ? [true] : []);
+      expect(compactionEntries(f.manager)).toHaveLength(atTrigger ? 1 : 0);
+      expect(JSON.stringify(compactionEntries(f.manager))).not.toContain(" detail detail");
+      expect(hookCalls.filter((call) => call === "hooks:before")).toHaveLength(1);
+      expect(heldFor(f.manager)).toBeUndefined();
+      expect(
+        f.events.flatMap(({ type }) => (type.startsWith("compaction_") ? [type] : [])),
+      ).toEqual(atTrigger ? ["compaction_start", "compaction_end"] : []);
+    },
+  );
+
+  it("applies a ready summary after its first try failed on the model credentials", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const held = heldFor(f.manager);
+    vi.spyOn(f.modelRegistry, "getApiKeyAndHeaders").mockRejectedValue(new Error("no credentials"));
+    replies = [];
+    await f.prepareRequest(7_000).catch(() => {});
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
+    requests.length = 0;
+    const next = await fixture({ history: f.manager, config: idleOn });
+    await expect(next.prepareRequest(7_000)).rejects.toThrow();
+    expect(compactionEntries(f.manager)).toEqual([
+      expect.objectContaining({ summary: heldSummary }),
+    ]);
+    expect(requests).toHaveLength(0);
+  });
+
+  it("compacts at once when background summaries are turned off during one", async () => {
+    const f = await idleSession({
+      endedAt: Date.now(),
+      config: { agents: { defaults: { compaction: { idle: false } } } },
+    });
+    const cancel = vi.fn();
+    promptCacheKeepWarmState.early.set(idleKey, {
+      route: { provider: model.provider, model: model.id },
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
+      cancel,
+      cancelIfReplaced: () => {},
+      done: new Promise<boolean>(() => {}),
+    });
+    try {
+      replies = ["summary"];
+      await expect(f.prepareRequest(7_000)).rejects.toThrow();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(requests.map(isSummaryRequest)).toEqual([true]);
+      expect(compactionEntries(f.manager)).toHaveLength(1);
+    } finally {
+      promptCacheKeepWarmState.early.delete(idleKey);
+    }
+  });
+
+  it("records an ordinary compaction for the running turn", async () => {
+    const recordCompaction = vi.fn();
+    Object.assign(getProviderPromptState("warm-run"), {
+      persistentReasoning: { recordCompaction },
+    });
+    try {
+      const f = await fixture();
+      replies = ["summary", "done"];
+      await f.submit();
+      expect(completedCompactions(f.events)).toHaveLength(1);
+      expect(recordCompaction).toHaveBeenCalledOnce();
+    } finally {
+      clearProviderPromptState("warm-run");
+    }
+  });
+
+  it("answers a fitting tool result without waiting for or applying a summary", async () => {
+    const f = await idleSession({ endedAt: Date.now() });
+    const evidence = "Release evidence. ".repeat(1_200);
+    f.session.agent.state.tools[0]!.execute = async () => ({
+      content: [{ type: "text", text: evidence }],
+      details: {},
+    });
+    promptCacheKeepWarmState.early.set(idleKey, {
+      route: { provider: model.provider, model: model.id },
+      sent: {
+        throughEntryId: expectDefined(heldFor(f.manager), "held summary").source.entryId,
+        ended: new Promise<void>(() => {}),
+        end: () => {},
+      },
+      cancel: vi.fn(),
+      cancelIfReplaced: () => {},
+      done: new Promise<boolean>(() => {}),
+    });
+    try {
+      replies = ["tool", "done"];
+      await f.submit();
+      expect(requests.map(isSummaryRequest)).toEqual([false, false]);
+      expect(JSON.stringify(requests[1]!.messages)).toContain(evidence);
+      expect(compactionEntries(f.manager)).toHaveLength(0);
+      expect(heldFor(f.manager)).toBeDefined();
+    } finally {
+      promptCacheKeepWarmState.early.delete(idleKey);
+    }
+  });
+
+  it("keeps the held summary until its replacement is ready", async () => {
+    const f = await idleSession();
+    const { held } = promptCacheKeepWarmState;
+    const target = f.manager.getSessionTarget()!;
+    const first = expectDefined(heldFor(f.manager), "held summary");
+    const second = { ...first, result: { ...first.result, summary: "Newer summary." } };
+    {
+      held.prepare(idleKey, target, first.source.storePath)[Symbol.dispose]();
+      expect(heldFor(f.manager)).toBe(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      replacement.hold(second);
+    }
+    expect(heldFor(f.manager)).toBe(second);
+    {
+      using replacement = held.prepare(idleKey, target, first.source.storePath);
+      held.discard(idleKey, second);
+      expect(heldFor(f.manager)).toBeUndefined();
+      replacement.hold(first);
+    }
+    expect(heldFor(f.manager)).toBe(first);
+    held.discard(idleKey, first);
+    expect(heldFor(f.manager)).toBeUndefined();
+  });
 
   it("settles the model-selected checkpoint when the bounded history header displaces it", async () => {
     const store = await storedManager();
@@ -2943,6 +3113,20 @@ describe("idle summary held by keep-warm", () => {
     expect(checkpoint).not.toHaveBeenCalled();
   });
 
+  it("saves the notes that an early summary still needs before it applies it", async () => {
+    let compactionsAtCheckpoint: number | undefined;
+    const checkpoint = vi.fn(async () => {
+      compactionsAtCheckpoint = compactionEntries(f.manager).length;
+      return "flushed";
+    });
+    const f = await idleSession({ beforeBoundaryCompaction: checkpoint });
+    expectDefined(heldFor(f.manager), "held summary").notesDue = true;
+    await f.submit("what is the codeword?");
+    expect(checkpoint).toHaveBeenCalledOnce();
+    expect(compactionsAtCheckpoint).toBe(0);
+    expect(compactionEntries(f.manager)).toMatchObject([{ summary: heldSummary }]);
+  });
+
   it("keeps the summary and refuses another write when failure reconciliation cannot read history", async () => {
     const f = await idleSession();
     const held = heldFor(f.manager);
@@ -3087,7 +3271,7 @@ describe("idle summary held by keep-warm", () => {
       const assembled = JSON.stringify(first.onModelRequest.mock.calls[0]?.[1].messages);
       expect(assembled).toContain(original);
       expect(assembled).not.toContain(later);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager)).toBeDefined();
       expect(requests).toHaveLength(0);
       expect(first.onCompacted).toHaveBeenCalledOnce();
       const resumed = await fixture({
@@ -3557,22 +3741,18 @@ describe("idle summary held by keep-warm", () => {
       expect(ordinaryRequestMessages()).toContain("what is the codeword?");
       expect(lookup).not.toHaveBeenCalled();
       expect(compactionEntries(reopened)).toHaveLength(0);
-      expect(heldFor(manager)).toBeUndefined();
+      expect(heldFor(manager) !== undefined).toBe(change === "warm");
     },
   );
 
   it.each([
-    ["a reply after the summarized one", "reply"],
-    ["a model change", "model_change"],
     ["kept history off the branch", "kept"],
     ["keep-warm was turned off", "off"],
     ["the original generation was replaced", "generation"],
     ["another session reused the key", "sessionId"],
     ["another store reused the key", "storePath"],
-    ["an unsafe tool boundary", "unsafe"],
   ] as const)("discards a held summary after %s", async (_name, change) => {
     const f = await idleSession({
-      toolSafe: change !== "unsafe",
       ...(change === "kept" ? { firstKeptEntryId: "missing" } : {}),
       ...(change === "off"
         ? {
@@ -3582,14 +3762,7 @@ describe("idle summary held by keep-warm", () => {
           }
         : {}),
     });
-    if (change === "reply") {
-      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
-      await f.manager.appendMessageAsync(
-        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
-      );
-    } else if (change === "model_change") {
-      await f.manager.appendModelChange(model.provider, "claude-other");
-    } else if (change === "sessionId" || change === "storePath" || change === "generation") {
+    if (change === "sessionId" || change === "storePath" || change === "generation") {
       const held = heldFor(f.manager)!;
       held.source = { ...held.source, [change]: "other" };
     }
@@ -3597,6 +3770,27 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(f.manager.getEntries().some((entry) => entry.type === "compaction")).toBe(false);
     expect(heldFor(f.manager)).toBeUndefined();
+  });
+
+  it.each([
+    ["a reply after the summarized one", "reply"],
+    ["a model change", "model_change"],
+    ["an unsafe tool boundary", "unsafe"],
+  ] as const)("keeps a held summary for the trigger after %s", async (_name, change) => {
+    const f = await idleSession({ toolSafe: change !== "unsafe" });
+    if (change === "reply") {
+      await f.manager.appendMessageAsync({ role: "user", content: "and now?", timestamp: 20 });
+      await f.manager.appendMessageAsync(
+        createAssistant(model, [{ type: "text", text: "still copper" }], "stop", 30),
+      );
+    } else if (change === "model_change") {
+      await f.manager.appendModelChange(model.provider, "claude-other");
+    }
+    const held = expectDefined(heldFor(f.manager), "held summary");
+    await f.submit("what is the codeword?");
+    expect(requests.map(isSummaryRequest)).toEqual([false]);
+    expect(compactionEntries(f.manager)).toHaveLength(0);
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it("keeps another model's held summary for its switch view and never commits it", async () => {
@@ -3607,7 +3801,6 @@ describe("idle summary held by keep-warm", () => {
     expect(requests.map(isSummaryRequest)).toEqual([false]);
     expect(compactionEntries(f.manager)).toHaveLength(0);
     expect(heldFor(f.manager)).toBe(held);
-    // Back on its own route after another reply, the commit check refuses it as before.
     held.route.model = model.id;
     await f.manager.appendMessageAsync(
       createAssistant(model, [{ type: "text", text: "copper" }], "stop", 40),
@@ -3615,7 +3808,7 @@ describe("idle summary held by keep-warm", () => {
     const back = await fixture({ history: f.manager, config: idleOn });
     await back.submit("and now?");
     expect(compactionEntries(f.manager)).toHaveLength(0);
-    expect(heldFor(f.manager)).toBeUndefined();
+    expect(heldFor(f.manager)).toBe(held);
   });
 
   it.each([
