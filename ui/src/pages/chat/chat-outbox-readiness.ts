@@ -107,7 +107,7 @@ const resetRetryState = (
 };
 
 export type ChatRetryIntent =
-  | { source: "user" }
+  | { source: "user"; action?: "steer" }
   | { source: "automatic"; canDispatch: () => boolean };
 
 export async function retryStoppedChatDelivery(
@@ -312,6 +312,7 @@ export async function retryChatDelivery(
     ? {
         routingSessionKey: host.sessionKey,
         userInitiated,
+        explicitSteer: userInitiated && intent.action === "steer" ? retry : undefined,
         canDispatch,
         ...(retriesFailedDelivery && !retry.offlineTarget ? { allowActiveRunSend: true } : {}),
       }

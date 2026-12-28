@@ -1,6 +1,7 @@
 import { createDeferredCore, type Deferred } from "../../../../src/shared/deferred.js";
 import { compareChatQueueOrder } from "../../lib/chat/chat-queue-order.ts";
 import type { ChatQueueItem } from "../../lib/chat/chat-types.ts";
+import { sameQueuedDeliveryVersion } from "../../lib/chat/outbox-store-codec.ts";
 import {
   type StoredChatOutboxScope,
   storedChatOutboxScopeKey,
@@ -77,12 +78,15 @@ export class ChatOutboxAdmissions {
     }
   }
 
-  deliveryBarrier(id: string) {
+  deliveryBarrier(item: ChatQueueItem, explicitSteer?: ChatQueueItem) {
+    const { id } = item;
+    const steered =
+      explicitSteer && item.queueMode === "steer" && sameQueuedDeliveryVersion(item, explicitSteer);
     for (const { resumed, row, verify } of this.reservations) {
       if (verify && row?.id === id && verify() !== "admitted") {
         return "unverified" as const;
       }
-      if (resumed && (resumed.order.get(id) ?? -1) > resumed.index) {
+      if (!steered && resumed && (resumed.order.get(id) ?? -1) > resumed.index) {
         return resumed;
       }
     }

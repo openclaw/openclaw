@@ -306,7 +306,7 @@ export function finishChatDeliveryAdmission(
       : current.sendState === "held") ||
     isQueuedMessageBeingEdited(host, current.id) ||
     parkedChatQueueRows(host, scope)?.has(current.id) ||
-    deferResumedChatQueueItem(host, scope, current)
+    deferResumedChatQueueItem(host, scope, current, options?.explicitSteer)
   ) {
     return "pending";
   }

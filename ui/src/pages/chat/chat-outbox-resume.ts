@@ -11,8 +11,9 @@ export function deferResumedChatQueueItem(
   host: ChatHost,
   scope: StoredChatOutboxScope,
   item: ChatQueueItem,
+  explicitSteer?: ChatQueueItem,
 ): boolean {
-  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(item.id);
+  const predecessor = chatOutboxOwner(host).admissions.deliveryBarrier(item, explicitSteer);
   if (!predecessor) {
     return false;
   }

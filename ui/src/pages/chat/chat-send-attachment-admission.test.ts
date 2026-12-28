@@ -1018,8 +1018,91 @@ function stopFileFixture(caption: string, activeRun = true, mode: "queue" | "ste
     },
   });
   const wire = () => send.mock.calls.map(([params]) => requireRecord(params, "send"));
-  return { host, attachments, dataUrls, wire };
+  return { host, attachments, dataUrls, wire, send };
 }
+
+it.for(["Steer", "Resume only", "unverified Steer"] as const)(
+  "prioritizes only a verified explicit Steer over a resumed PDF: %s",
+  async (action, { signal }) => {
+    const { host, attachments, dataUrls, wire, send } = stopFileFixture("First PDF");
+    const owner = chatOutboxOwner(host);
+    onTestFinished(owner.subscribe(host));
+    const stop = () => handleAbortChat(host, { scope: "session", preserveDraft: true });
+    const stored = () => listStoredChatOutboxes(host).flatMap(({ queue }) => queue);
+    const drain = () => resumeStoredChatOutboxes(host, chatOutboxDrainDependencies);
+    const gate = holdPayloadWrite();
+    host.chatAttachments = [attachments[1]!];
+    const first = handleSendChat(host);
+    onTestFinished(async () => {
+      gate.release.resolve();
+      await first;
+    });
+    await enteredBeforeSettling(gate.entered.promise, first);
+    await stop();
+    const pdf = expectDefined([...owner.admissions.waitingRows()][0], "saving PDF");
+    expect(parkedChatQueueRows(host)?.has(pdf.id)).toBe(true);
+    host.chatAttachments = [];
+    handleChatDraftChange(host, "Use the shorter version");
+    expect(await withinTest(handleSendChat(host), signal)).toBe(true);
+    const text = expectDefined(stored()[0], "saved text");
+    await stop();
+    expect([...(parkedChatQueueRows(host) ?? [])]).toEqual([pdf.id, text.id]);
+    host.chatRunId = null;
+    send.mockImplementationOnce((params) => ({
+      runId: requireRecord(params, "correction").idempotencyKey,
+      status: "started",
+      messageSeq: 1,
+    }));
+    expect(await withinTest(handleSendChat(host, "Fresh correction"), signal)).toBe(true);
+    expect(wire()).toMatchObject([{ message: "Fresh correction" }]);
+    expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
+    handleChatDraftChange(host, "Keep drafting");
+    resumeChatQueue(host);
+    await drain();
+    expect(parkedChatQueueRows(host)).toBeUndefined();
+    expect(wire()).toHaveLength(1);
+    expect(host.chatRunId).toBe(wire()[0]?.idempotencyKey);
+    if (action !== "Resume only") {
+      const recover =
+        action === "unverified Steer" ? interruptQueueReadback(host, text.text) : undefined;
+      await withinTest(steerQueuedChatMessage(host, text.id), signal);
+      recover?.();
+      await drain();
+      if (recover) {
+        expect(stored()[0]?.queueMode).toBe("steer");
+        await retryQueuedChatMessage(host, text.id, {
+          source: "automatic",
+          canDispatch: () => true,
+        });
+      }
+    }
+    const steered = action === "Steer";
+    const selected = { message: "Use the shorter version", idempotencyKey: text.sendRunId };
+    if (steered) {
+      expect(wire().slice(1)).toMatchObject([{ ...selected, queueMode: "steer" }]);
+      expect(wire()[1]?.attachments).toBeUndefined();
+      expect(stored()).toEqual([]);
+    } else {
+      expect(wire()).toHaveLength(1);
+      expect(stored()).toMatchObject([{ id: text.id, sendRunId: text.sendRunId, sendAttempts: 0 }]);
+    }
+    expect(host.chatMessage).toBe("Keep drafting");
+    host.chatRunId = null;
+    gate.release.resolve();
+    expect(await withinTest(first, signal)).toBe(true);
+    await drain();
+    const file = {
+      message: "First PDF",
+      idempotencyKey: pdf.sendRunId,
+      attachments: [{ fileName: "brief.pdf", content: dataUrls[1]!.split(",")[1] }],
+    };
+    expect(wire().slice(1)).toMatchObject(steered ? [selected, file] : [file, selected]);
+    expect(new Set(wire().map(({ idempotencyKey }) => idempotencyKey)).size).toBe(3);
+    expect(stored()).toEqual([]);
+    expect(owner.allItems(host)).toEqual([]);
+    expect(host.chatMessage).toBe("Keep drafting");
+  },
+);
 
 it.for(["durable text", "file finishes first", "failed first file", "clear after Resume"] as const)(
   "preserves submission order across separate Stops: %s",
@@ -2119,9 +2202,14 @@ it.each(["Steer", "reorder", "Edit"] as const)(
     expect(wire()).toEqual([]);
     if (action === "Edit") {
       expect(beginQueuedMessageEdit(host, followUp.id)).toBe("unavailable");
+    } else if (action === "Steer") {
+      await steerQueuedChatMessage(host, followUp.id);
+      expect(wire()).toEqual([]);
+      expect(owner.admissions.hasWaitingInput).toBe(true);
     }
     recover();
     if (action === "Steer") {
+      expect(listStoredChatOutboxes(host)[0]?.queue[1]?.queueMode).toBeUndefined();
       await steerQueuedChatMessage(host, followUp.id);
       expect(listStoredChatOutboxes(host)[0]?.queue[1]).toMatchObject({ queueMode: "steer" });
     } else if (action === "reorder") {

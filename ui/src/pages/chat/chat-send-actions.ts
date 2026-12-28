@@ -126,7 +126,7 @@ export async function steerQueuedChatMessage(host: ChatHost, id: string): Promis
     setChatError(host, chatOfflineQueueStorageError());
     return;
   }
-  await retryQueuedChatMessage(host, id, { source: "user" });
+  await retryQueuedChatMessage(host, id, { source: "user", action: "steer" });
 }
 
 type ChatQueueMoveResult = "moved" | "rejected" | "noop";

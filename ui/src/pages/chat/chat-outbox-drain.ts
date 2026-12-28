@@ -84,6 +84,7 @@ export type QueuedChatSendResult = "sent" | "pending" | "failed" | "storage-fail
 export type QueuedChatStorageMode = "durable" | "memory";
 export type QueuedChatSendOptions = PendingComposerSnapshot & {
   allowActiveRunSend?: boolean;
+  explicitSteer?: ChatQueueItem;
   userInitiated?: boolean;
   refreshTarget?: ChatRefreshSendTarget;
   precedingRunIds?: readonly string[];
@@ -397,7 +398,8 @@ async function drainStoredChatOutbox(
     const blockRoute = () => {
       blockedRoutes.add(routeKey);
     };
-    if (deferResumedChatQueueItem(host, scope, item)) {
+    const pendingOptions = lane.pendingOptions.get(item.id);
+    if (deferResumedChatQueueItem(host, scope, item, pendingOptions?.explicitSteer)) {
       blockRoute();
       continue;
     }
@@ -440,7 +442,7 @@ async function drainStoredChatOutbox(
         !(
           freshItem &&
           item.retryAbortedAttempt &&
-          lane.pendingOptions.get(item.id)?.retryAbortedAttempt === item.retryAbortedAttempt
+          pendingOptions?.retryAbortedAttempt === item.retryAbortedAttempt
         )) ||
       item.sendState === "executing-command" ||
       (item.sendState === "waiting-model" && !lane.pendingOptions.has(item.id)) ||
@@ -566,7 +568,6 @@ async function drainStoredChatOutbox(
       return stop();
     }
     const freshAdmission = lane.freshAdmissions.delete(item.id);
-    const pendingOptions = lane.pendingOptions.get(item.id);
     const offline =
       storedItem.offlineTarget && storedItem.sendAttempts === 0
         ? captureOfflineDelivery(host, scope, routingSessionKey)
