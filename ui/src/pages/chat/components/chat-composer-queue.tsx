@@ -72,10 +72,47 @@ const QUEUE_ROW_CONTROL_SELECTOR = "a, button, input, select, textarea";
 const QUEUE_DRAG_SCROLL_EDGE = 24;
 const QUEUE_DRAG_SCROLL_MAX_SPEED = 12;
 const queueMentionInputs = new WeakMap<HTMLTextAreaElement, HumanMentionInput>();
-const queueMentionHistory = new WeakMap<
-  HTMLTextAreaElement,
-  { text: string; mentions: readonly HumanMention[] }[]
->();
+type QueueMentionHistory = {
+  steps: { text: string; mentions: readonly HumanMention[] }[];
+  at: number;
+};
+const queueMentionHistory = new WeakMap<HTMLTextAreaElement, QueueMentionHistory>();
+
+function resetQueueMentionHistory(
+  textarea: HTMLTextAreaElement,
+  text: string,
+  mentions: readonly HumanMention[],
+): void {
+  queueMentionHistory.set(textarea, { steps: [{ text, mentions }], at: 0 });
+}
+
+function replayQueueMentions(
+  history: QueueMentionHistory,
+  text: string,
+  inputType: string | undefined,
+): readonly HumanMention[] | undefined {
+  const direction = inputType === "historyUndo" ? -1 : inputType === "historyRedo" ? 1 : 0;
+  if (!direction) {
+    return undefined;
+  }
+  for (let at = history.at + direction; at >= 0 && at < history.steps.length; at += direction) {
+    if (history.steps[at]!.text === text) {
+      history.at = at;
+      return history.steps[at]!.mentions;
+    }
+  }
+  return undefined;
+}
+
+function recordQueueMentions(
+  history: QueueMentionHistory,
+  text: string,
+  mentions: readonly HumanMention[],
+): void {
+  history.steps.splice(history.at + 1);
+  history.steps.push({ text, mentions });
+  history.at = history.steps.length - 1;
+}
 function QueueWaitingIcon() {
   return (
     <StrokeIcon aria-hidden="true">
@@ -156,7 +193,7 @@ function mountQueueEditInput(
   mentions: readonly HumanMention[] = [],
 ): void {
   element.value = value;
-  queueMentionHistory.set(element, [{ text: value, mentions }]);
+  resetQueueMentionHistory(element, value, mentions);
   queueMicrotask(() => {
     if (element.isConnected) {
       fitQueueEditInput(element);
@@ -630,9 +667,9 @@ function ChatQueueItem(rowProps: {
             fitQueueEditInput(textarea);
             const input = queueMentionInputs.get(textarea);
             queueMentionInputs.delete(textarea);
-            const history = queueMentionHistory.get(textarea) ?? [];
-            const replayed = input?.inputType.startsWith("history")
-              ? history.findLast((entry) => entry.text === textarea.value)?.mentions
+            const history = queueMentionHistory.get(textarea);
+            const replayed = history
+              ? replayQueueMentions(history, textarea.value, input?.inputType)
               : undefined;
             const currentMentions = mentions() ?? [];
             const nextMentions =
@@ -640,8 +677,9 @@ function ChatQueueItem(rowProps: {
               (currentMentions.length
                 ? updateHumanMentions(mentionText(), textarea.value, currentMentions, input)
                 : []);
-            history.push({ text: textarea.value, mentions: nextMentions });
-            queueMentionHistory.set(textarea, history);
+            if (history && !replayed) {
+              recordQueueMentions(history, textarea.value, nextMentions);
+            }
             edit()?.onEditChange?.(textarea.value, nextMentions);
           }}
           onKeyDown={(event) =>
@@ -703,7 +741,7 @@ function ChatQueueItem(rowProps: {
                   edit()?.onEditChange?.(mentionText(), []);
                   const editor = queueEditor.read();
                   if (editor) {
-                    queueMentionHistory.set(editor, [{ text: mentionText(), mentions: [] }]);
+                    resetQueueMentionHistory(editor, mentionText(), []);
                   }
                   focusComposerInput(editor, { preventScroll: true });
                 }}

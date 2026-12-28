@@ -251,8 +251,10 @@ it("uses the current composer send shortcut when editing a paused queued message
   expect(onEditSubmit).toHaveBeenCalledTimes(3);
 });
 
-it("brings back a queued mention when undo restores its deleted name", async () => {
-  const alex = { profileId: "alex", start: 0, end: 5 };
+const alex = { profileId: "alex", start: 0, end: 5 };
+const undo = () => userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+
+async function editQueuedMention() {
   const [draft, setDraft] = createSignal({
     text: "@Alex please review this",
     mentions: [alex] as readonly HumanMention[],
@@ -276,14 +278,35 @@ it("brings back a queued mention when undo restores its deleted name", async () 
   const editor = page.getByRole("textbox", { name: "Edit queued message", exact: true });
   await expect.element(editor).toHaveFocus();
   container.querySelector<HTMLTextAreaElement>(".chat-queue__edit-input")!.setSelectionRange(1, 5);
+  return { editor, onEditChange };
+}
+
+it("brings back a queued mention when undo restores its deleted name", async () => {
+  const { editor, onEditChange } = await editQueuedMention();
   await userEvent.keyboard("{Backspace}");
   await expect.element(editor).toHaveValue("@ please review this");
   expect(onEditChange).toHaveBeenLastCalledWith("@ please review this", []);
 
-  await userEvent.keyboard(`{${historyModifier}>}z{/${historyModifier}}`);
+  await undo();
   await expect.element(editor).toHaveValue("@Alex please review this");
   expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", [alex]);
   await expect.element(page.getByRole("button", { name: "Remove mention" })).toBeVisible();
+});
+
+it("restores the mention of the step being undone when the name was pasted back as text", async () => {
+  const { editor, onEditChange } = await editQueuedMention();
+  await userEvent.copy();
+  await userEvent.keyboard("{Backspace}");
+  await userEvent.paste();
+  await expect.element(editor).toHaveValue("@Alex please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", []);
+
+  await undo();
+  await expect.element(editor).toHaveValue("@ please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@ please review this", []);
+  await undo();
+  await expect.element(editor).toHaveValue("@Alex please review this");
+  expect(onEditChange).toHaveBeenLastCalledWith("@Alex please review this", [alex]);
 });
 
 describe("queued message action menu", () => {
