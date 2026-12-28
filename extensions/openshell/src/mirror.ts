@@ -124,14 +124,30 @@ async function mirrorReadDirectoryNamesStrict(
 ): Promise<string[]> {
   const bufferNames = await fs.readdir(parentDir, { encoding: "buffer" });
   const names: string[] = [];
+  const parentPrefix = parentDir.endsWith(path.sep)
+    ? Buffer.from(parentDir)
+    : Buffer.from(`${parentDir}${path.sep}`);
   for (const nameBuffer of bufferNames) {
     const name = nameBuffer.toString("utf8");
-    if (!Buffer.from(name, "utf8").equals(nameBuffer)) {
-      throw new Error(
-        `Sandbox copy listing failed (invalid UTF-8 name): cannot list ${directoryRemotePath}. Remove or rename the entry and retry.`,
-      );
+    if (Buffer.from(name, "utf8").equals(nameBuffer)) {
+      names.push(name);
+      continue;
     }
-    names.push(name);
+    let stats: Awaited<ReturnType<typeof fs.lstat>>;
+    try {
+      stats = await fs.lstat(Buffer.concat([parentPrefix, nameBuffer]));
+    } catch (error) {
+      if (hasNodeErrorCode(error, "ENOENT") || hasNodeErrorCode(error, "ENOTDIR")) {
+        continue;
+      }
+      throw error;
+    }
+    if (!stats.isFile() && !stats.isDirectory()) {
+      continue;
+    }
+    throw new Error(
+      `Sandbox copy listing failed (invalid UTF-8 name): cannot list ${directoryRemotePath}. Remove or rename the entry and retry.`,
+    );
   }
   return names;
 }
