@@ -535,10 +535,9 @@ export function bootstrapApplication(
     const samePage = routerStarted && sameRouteLocation(history.location(), location);
     const historyMode = samePage ? "replace" : requested;
     const previousRequest = canonicalRequest;
+    // Only context.replace supplies canonicalSource; the history delegate still validates the write.
     canonicalRequest =
-      requested === "replace" &&
-      canonicalSource &&
-      sameRouteLocation(history.location(), canonicalSource)
+      canonicalSource && sameRouteLocation(history.location(), canonicalSource)
         ? { source: { ...canonicalSource }, destination: { ...location } }
         : undefined;
     try {
