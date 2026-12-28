@@ -15,6 +15,21 @@ function mutate(config: Parameters<typeof apply>[0]["config"], mutation: unknown
 const synthesis = { title: "Alpha *Synthesis* #", body: "Summary.", sourceIds: ["source.alpha"] };
 
 describe("applyMemoryWikiMutation", () => {
+  it("preserves a quoted title with a literal CR when updating metadata", async () => {
+    const { config, write, read } = await createVault();
+    const target = "entities/mixed.md";
+    const title = "Alpha\r  Beta";
+    await write(
+      target,
+      '---\npageType: entity\nid: entity.mixed\ntitle: "' + title + '"\n---\n\n# Mixed\n',
+    );
+    await mutate(config, { op: "metadata", lookup: "entity.mixed", status: "review" });
+    expect(parseWikiMarkdown(await read(target)).frontmatter).toMatchObject({
+      title,
+      status: "review",
+    });
+  });
+
   it.each([false, true])("persists page state (update: %s)", async (update) => {
     const { config, write, read } = await createVault();
     const kind = update ? "entity" : "synthesis";

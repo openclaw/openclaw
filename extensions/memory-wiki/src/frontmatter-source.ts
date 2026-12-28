@@ -2,16 +2,32 @@ import { isDeepStrictEqual } from "node:util";
 import { asNullableRecord } from "openclaw/plugin-sdk/string-coerce-runtime";
 import YAML, { type Document, type Scalar, type ScalarTag } from "yaml";
 
-export const FRONTMATTER_PATTERN =
-  /^\uFEFF?---(?:\r\n|\r(?!\n)|\n)([\s\S]*?)(?:\r\n?|\n)---[ \t]*(?:\r\n?|\n|$)/;
+const FRONTMATTER_PATTERN = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 const NUMERIC_FRONTMATTER_TAGS = new Set(["tag:yaml.org,2002:int", "tag:yaml.org,2002:float"]);
 type FrontmatterNumericSource = { value: number; source: string };
+
+export function matchWikiFrontmatter(content: string) {
+  const match = content.match(FRONTMATTER_PATTERN);
+  if (!/^\uFEFF?---[\r\n]/.test(content)) {
+    return null;
+  }
+  // Prefer existing YAML semantics, including literal CR in quoted scalars.
+  if (match && (!/\r(?!\n)/.test(match[1]!) || YAML.parseDocument(match[1]!).errors.length === 0)) {
+    return match;
+  }
+  const normalized = content.replace(/\r(?!\n)/g, "\n").match(FRONTMATTER_PATTERN);
+  if (!normalized) {
+    return match;
+  }
+  const doc = YAML.parseDocument(normalized[1]!);
+  return doc.errors.length === 0 && YAML.isMap(doc.contents) ? normalized : match;
+}
 
 export function renderWikiFrontmatter(
   frontmatter: Record<string, unknown>,
   original?: string,
 ): string {
-  const source = original === undefined ? null : (original.match(FRONTMATTER_PATTERN)?.[1] ?? null);
+  const source = original === undefined ? null : (matchWikiFrontmatter(original)?.[1] ?? null);
   const document = source === null ? null : readFrontmatterDocument(source);
   if (!document) {
     return YAML.stringify(frontmatter).trimEnd();
@@ -33,7 +49,7 @@ export function renderWikiFrontmatter(
 
 function readFrontmatterDocument(source: string): Document.Parsed | null {
   const numericSources = new WeakMap<Scalar, FrontmatterNumericSource>();
-  const document = YAML.parseDocument(source.replace(/\r(?!\n)/g, "\n"), {
+  const document = YAML.parseDocument(source, {
     keepSourceTokens: true,
     prettyErrors: false,
     customTags: (tags) =>

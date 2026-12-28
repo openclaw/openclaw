@@ -8,7 +8,7 @@ import type { OpenClawConfig } from "../api.js";
 import { listMemoryWikiPageFiles } from "./bounded-walk.js";
 import { filterMemoryWikiBridgeArtifacts, resolveMemoryWikiVaultAgentId } from "./bridge.js";
 import type { ResolvedMemoryWikiConfig } from "./config.js";
-import { FRONTMATTER_PATTERN } from "./frontmatter-source.js";
+import { matchWikiFrontmatter } from "./frontmatter-source.js";
 import { parseWikiMarkdown } from "./markdown.js";
 import { probeObsidianCli } from "./obsidian.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
@@ -75,7 +75,7 @@ async function collectVaultCounts(vaultPath: string) {
             try {
               const raw = await fs.readFile(path.join(vaultPath, relativePath), "utf8");
               const markdown =
-                size > LARGE_WIKI_PAGE_BYTES ? (raw.match(FRONTMATTER_PATTERN)?.[0] ?? "") : raw;
+                size > LARGE_WIKI_PAGE_BYTES ? (matchWikiFrontmatter(raw)?.[0] ?? "") : raw;
               frontmatter = parseWikiMarkdown(markdown).frontmatter;
             } catch {
               return;

@@ -11,7 +11,7 @@ import {
 } from "openclaw/plugin-sdk/string-coerce-runtime";
 import { truncateUtf8Prefix } from "openclaw/plugin-sdk/text-utility-runtime";
 import YAML from "yaml";
-import { FRONTMATTER_PATTERN, renderWikiFrontmatter } from "./frontmatter-source.js";
+import { matchWikiFrontmatter, renderWikiFrontmatter } from "./frontmatter-source.js";
 import { extractWikiLinks, maskMarkdownCode } from "./markdown-links.js";
 import { WIKI_PAGE_GROUPS, type WikiPageKind } from "./wiki-page-kinds.js";
 
@@ -136,11 +136,12 @@ export function parseWikiMarkdown(
   content: string,
   format: "wiki" | "okf" = "wiki",
 ): ParsedWikiMarkdown {
-  const match = content.match(format === "okf" ? OKF_FRONTMATTER_PATTERN : FRONTMATTER_PATTERN);
+  const match =
+    format === "okf" ? content.match(OKF_FRONTMATTER_PATTERN) : matchWikiFrontmatter(content);
   if (!match) {
     return { hasFrontmatter: false, frontmatter: {}, body: content };
   }
-  const frontmatter = format === "wiki" ? match[1]!.replace(/\r(?!\n)/g, "\n") : match[1]!;
+  const frontmatter = match[1]!;
   const parsed = asNullableRecord(YAML.parse(frontmatter) as unknown);
   if (!parsed) {
     throw new TypeError("Wiki frontmatter must be a YAML mapping");

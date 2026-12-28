@@ -135,6 +135,17 @@ describe("wiki query page reads", () => {
     },
   );
 
+  it("keeps CR-only Markdown between thematic breaks searchable and readable", async () => {
+    const { get, search, targetPath, relativePath } = await createReadVault();
+    await fs.writeFile(targetPath, "---\r\r# Report\r\rCopperleaf is ready.\r\r---\r");
+    await expect(get(relativePath, 5, 1)).resolves.toMatchObject({
+      content: "Copperleaf is ready.",
+    });
+    await expect(search("Copperleaf")).resolves.toMatchObject([
+      { path: relativePath, snippet: "Copperleaf is ready." },
+    ]);
+  });
+
   it.each(["\r\n", "\r", "\n"])(
     "reads IDs and claims after a dash-prefixed key with body-only snippets (%j)",
     async (eol) => {
